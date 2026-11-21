@@ -1,0 +1,95 @@
+/* Colors follow the system's light or dark appearance. */
+:root {
+  color-scheme: light dark;
+  --background: light-dark(#ffffff, #1c1c1e);
+  --bar: light-dark(#f0f0f2, #2a2a2d);
+  --line: light-dark(#d4d4d8, #3a3a3e);
+  --text: light-dark(#1c1c1e, #e6e6e8);
+  --accent: light-dark(#2563eb, #60a5fa);
+  --selected: light-dark(#dbeafe, #1e3a5f);
+  font: 13px/1.4 system-ui, sans-serif;
+}
+
+body {
+  margin: 0;
+  color: var(--text);
+  background: var(--line);
+}
+
+/* The tiling layout: the first window fills the first column, the others stack in the second. */
+db-tiling {
+  display: grid;
+  grid-auto-flow: column;
+  grid-auto-columns: minmax(0, 1fr);
+  grid-template-rows: repeat(var(--stack, 1), minmax(0, 1fr));
+  gap: 1px;
+  height: 100vh;
+}
+
+db-window {
+  display: flex;
+  flex-direction: column;
+  min-height: 0;
+  background: var(--background);
+  outline: none;
+}
+
+db-window:first-child {
+  grid-row: 1 / -1;
+}
+
+/* The title bar; the window with the keyboard focus has an accent line. */
+db-window > header {
+  padding: 2px 8px;
+  background: var(--bar);
+  border-top: 2px solid transparent;
+  user-select: none;
+}
+
+db-window:focus-within > header {
+  border-top-color: var(--accent);
+}
+
+db-window > div {
+  flex: 1;
+  min-height: 0;
+  overflow: auto;
+}
+
+/* The table: every row is 24px high, as ROW_HEIGHT in table.ts. */
+.table .spacer {
+  position: relative;
+}
+
+.table .rows {
+  position: absolute;
+  left: 0;
+  right: 0;
+}
+
+.table .row {
+  display: grid;
+  grid-template-columns: repeat(var(--columns, 1), minmax(8rem, 1fr));
+  height: 24px;
+  line-height: 24px;
+}
+
+.table .row > div {
+  padding: 0 8px;
+  overflow: hidden;
+  white-space: nowrap;
+  text-overflow: ellipsis;
+}
+
+.table .header {
+  position: sticky;
+  top: 0;
+  z-index: 1;
+  background: var(--bar);
+  font-weight: 600;
+}
+
+.table .rows .row:hover,
+.table .row.selected {
+  background: var(--selected);
+}

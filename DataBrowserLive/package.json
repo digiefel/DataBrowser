@@ -1,0 +1,23 @@
+{
+  "name": "databrowser-live",
+  "private": true,
+  "version": "0.1.0",
+  "type": "module",
+  "scripts": {
+    "dev": "vite",
+    "build": "tsc --noEmit && vite build",
+    "tauri": "tauri",
+    "mock-host": "node test/mock-host.mjs",
+    "test": "tsc --noEmit && node test/check-browser.mjs"
+  },
+  "dependencies": {
+    "apache-arrow": "21.2.0"
+  },
+  "devDependencies": {
+    "@tauri-apps/cli": "2.12.6",
+    "playwright": "1.62.1",
+    "typescript": "7.0.2",
+    "vite": "8.3.8",
+    "ws": "8.23.0"
+  }
+}
