@@ -1,0 +1,127 @@
+# The *runtime interface* is the protocol between a client, which shows the views of a workspace,
+# and the Julia process that holds the workspace. `serve` offers it over a WebSocket, at
+# `ws://HOST:PORT/runtime`. Each text frame is a JSON object with a field `op`:
+#
+# ```text
+#     client                                               host
+#     {"op":"hello"}                                    ─▶
+#                                                       ◀─ {"op":"hello","capabilities":["subscribe","scan","write"]}
+#     {"op":"subscribe","address":A}                    ─▶
+#                                                       ◀─ {"op":"revision","address":A,"revision":N}
+#                                                          now, and again at each new revision
+#     {"op":"unsubscribe","address":A}                  ─▶
+#     {"op":"scan","request":R,"address":A,
+#      "rows":[first,last],"columns":[...]}             ─▶
+#                                                       ◀─ {"op":"scan","request":R,"address":A,
+#                                                           "revision":N,"totalRows":M}
+#                                                       ◀─ one binary frame: the rows as an Arrow IPC stream
+#     {"op":"write","address":A,"value":V}              ─▶
+# ```
+#
+# An *address* names a value of the workspace, such as `views` or `view/table1/input/rows`, and a
+# *revision* is a number that increases each time the value changes: see `subscribe`, `scan` and
+# `write!` of DataBrowserCore, which answer these messages. In a scan, `rows` counts from 0 and
+# leaves `last` out, and both `rows` and `columns` are optional. A request that fails gets the reply
+# `{"op":"error","request":R,"message":"..."}`, where `request` is `null` for a message other than
+# a scan.
+
+import Arrow
+import HTTP
+import JSON
+
+# A cell as an Arrow column can hold it: numbers, strings and lists of them stay, and any other
+# value, such as a dictionary, becomes its JSON text.
+# TODO: the normalization layer of the stores will give each value a portable type.
+portable(cell::Union{Missing,Real,AbstractString}) = cell
+portable(cell::Symbol) = String(cell)
+# An empty list has no entry to take its type from.
+portable(cell::AbstractVector) = isempty(cell) ? String[] : map(portable, cell)
+portable(cell) = JSON.json(cell)
+
+# A column as Arrow can write it. A column whose cells have several types becomes text.
+function portable_column(column::AbstractVector)
+    cells = map(portable, column)
+    isconcretetype(nonmissingtype(eltype(cells))) && return cells
+    return Union{Missing,String}[cell isa Union{Missing,AbstractString} ? cell : JSON.json(cell) for cell in cells]
+end
+
+# A page served from this machine, or the Tauri client.
+# TODO: a page of another origin cannot connect, and any local program can; add a token.
+local_origin(_, origin)::Bool = origin === nothing ||
+    occursin(r"^(https?|tauri)://(localhost|127\.0\.0\.1|tauri\.localhost)(:\d+)?$", origin)
+
+"""
+    serve(workspace; host="127.0.0.1", port=8710) -> HTTP.WebSockets.Server
+
+Offer the runtime interface of `workspace` at `ws://HOST:PORT/runtime`, and return the server at
+once. A client that connects there, such as the DataBrowserLive application, lists the views of
+the workspace, follows their values and writes to them. `close` on the returned server ends every
+connection. `serve` opens no window.
+
+```julia
+workspace = open_workspace(project, "data")
+visualize!(workspace, TableView())
+server = serve(workspace)
+# ...
+close(server)
+```
+
+The server accepts pages served from this machine and the Tauri client.
+"""
+function serve(workspace; host::AbstractString="127.0.0.1", port::Integer=8710)
+    return HTTP.WebSockets.listen!(host, port; check_origin=local_origin) do socket
+        socket.handshake_request.target == "/runtime" && answer(workspace, socket)
+    end
+end
+
+# Answer the messages of one client until it disconnects.
+function answer(workspace, socket)::Nothing
+    subscriptions = Dict{String,Any}()
+    ## One frame at a time: the two frames of a scan reply stay together.
+    sending = ReentrantLock()
+    send(message) = @lock sending HTTP.WebSockets.send(socket, JSON.json(message))
+    try
+        for frame in socket
+            message = JSON.parse(frame)
+            op, address = get(message, "op", nothing), get(message, "address", "")
+            try
+                if op == "hello"
+                    send((; op="hello", capabilities=["subscribe", "scan", "write"]))
+                elseif op == "subscribe"
+                    ## A second subscription to an address replaces the first, and sends the
+                    ## revision again.
+                    haskey(subscriptions, address) && close(pop!(subscriptions, address))
+                    subscriptions[address] = subscribe(workspace, address) do revision
+                        try
+                            send((; op="revision", address, revision))
+                        catch error
+                            ## The client left.
+                            error isa HTTP.WebSockets.WebSocketError || rethrow()
+                        end
+                    end
+                elseif op == "unsubscribe"
+                    haskey(subscriptions, address) && close(pop!(subscriptions, address))
+                elseif op == "scan"
+                    rows = get(message, "rows", nothing)
+                    found = scan(workspace, address; columns=get(message, "columns", nothing),
+                        rows=rows === nothing ? nothing : Int(rows[1])+1:Int(rows[2]))
+                    batch = IOBuffer()
+                    Arrow.write(batch, map(portable_column, found.table))
+                    @lock sending begin
+                        send((; op="scan", request=message["request"], address, found.revision, totalRows=found.total))
+                        HTTP.WebSockets.send(socket, take!(batch))
+                    end
+                elseif op == "write"
+                    write!(workspace, address, message["value"])
+                else
+                    error("The runtime interface has no op '$op'")
+                end
+            catch error
+                send((; op="error", request=get(message, "request", nothing), message=sprint(showerror, error)))
+            end
+        end
+    finally
+        foreach(close, values(subscriptions))
+    end
+    return nothing
+end

@@ -1,7 +1,7 @@
 """
 DataBrowser and all its parts. `using DataBrowser` loads DataBrowserAPI, DataBrowserRecipes,
 DataBrowserSources, DataBrowserCore and DataBrowserPlots, and exports the names that each of them
-exports.
+exports. It also exports [`serve`](@ref), which offers a workspace to clients over a WebSocket.
 """
 module DataBrowser
 
@@ -14,6 +14,9 @@ using Reexport
 @reexport using DataBrowserCore
 @reexport using DataBrowserPlots
 
+include("RuntimeInterface.jl")
 include("Precompile.jl")
+
+export serve
 
 end

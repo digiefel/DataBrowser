@@ -1,0 +1,62 @@
+# A check of the runtime interface with a Julia WebSocket client:
+#
+#     julia --project=. --threads=auto examples/test_live.jl
+#
+# TODO: move this file to `test/` as a workload of the DataBrowser package.
+using Test
+using DataBrowser
+import Arrow, HTTP, JSON
+using CSV
+using DataFrames: DataFrame
+
+@testset "the runtime interface over a WebSocket" begin
+    project = define_project("RuntimeInterface")
+    register_item!(project, :iv;
+        detect=file -> endswith(file.filename, ".csv"),
+        read=file -> DataFrame(CSV.File(file.filepath; ntasks=1)),
+        label=(data, metadata) -> metadata[:filename],
+    )
+    workspace = open_workspace(project, joinpath(@__DIR__, "..", "test", "fixtures", "TASE"); cache=false)
+    server = serve(workspace; port=0)
+    try
+        wait_workspace_idle!(workspace)
+        ids = query_items(workspace)
+        visualize!(workspace, TableView(); id="table")
+        visualize!(workspace, TableView(; rows=Link("table", :selection)); id="linked")
+        HTTP.WebSockets.open("ws://" * HTTP.WebSockets.server_addr(server) * "/runtime") do socket
+            say(message) = HTTP.WebSockets.send(socket, JSON.json(message))
+            hear() = JSON.parse(HTTP.WebSockets.receive(socket))
+            function scanned(address; range...)
+                say((; op="scan", request=1, address, range...))
+                return hear(), Arrow.Table(HTTP.WebSockets.receive(socket))
+            end
+
+            say((; op="hello"))
+            @test hear()["capabilities"] == ["subscribe", "scan", "write"]
+            _, views = scanned("views")
+            @test views.kind == ["table", "table"]
+            rows = JSON.parse(views.inputs[1])["rows"]
+
+            # A new selection gives the input a new revision, and a scan gives its rows.
+            say((; op="subscribe", address=rows))
+            first = hear()["revision"]
+            select!(workspace, ids[1:2])
+            @test hear()["revision"] > first
+            header, table = scanned(rows; rows=[1, 2], columns=["id", "label"])
+            @test header["totalRows"] == 2
+            @test table.id == ids[2:2]
+            say((; op="unsubscribe", address=rows))
+
+            # Writing an output wakes the subscriber of the input linked to it.
+            say((; op="subscribe", address="view/linked/input/rows"))
+            first = hear()["revision"]
+            say((; op="write", address="view/table/output/selection", value=ids[1:1]))
+            @test hear()["revision"] > first
+            @test scanned("view/linked/input/rows")[2].id == ids[1:1]
+            @test scanned("view/table/state/scrollTop")[2].value == [0.0]
+        end
+    finally
+        close(server)
+        close_workspace!(workspace)
+    end
+end
