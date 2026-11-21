@@ -3,8 +3,9 @@
 [Architecture](../ARCHITECTURE.md) describes today's workspace, where `DataBrowserCore` runs the
 work of both DBCore and the Julia host in one process, and the [vision](../vision.md) (§8 and §14)
 defines the target pieces, their roles, and the kinds of clients. The messages between DBCore and a
-host, the path from a saved edit to redrawing, what crosses to a client for a visualizer, and
-process boundaries remain open.
+host, the path from a saved edit to redrawing, and process boundaries remain open. The
+[embeddable visualization plan](DataBrowser%20embeddable%20visualization%20plan.md) describes views
+and what a client receives to draw them.
 
 ## The provider protocol
 
@@ -13,7 +14,7 @@ same regardless of the host's language. Types cross as names: DBCore never inter
 asking the host whatever it needs to know about a type instead.
 
 Providers come in two kinds. A *function* is repeatable, and a revision identifies its result:
-`read`, `process`, a function passed to `evaluate`, and a visualizer's `settings` and `prepare!`.
+`read`, `process`, and a function passed to `evaluate`.
 A *service* has a lifetime and holds state: a source or a store.
 
 The message names and fields below are proposals:
@@ -53,7 +54,7 @@ lists optional capabilities where the language allows them.
 ## From a save to the redraw
 
 The end-to-end target is measured on one scenario: the user edits a `process` method in any editor
-and saves, while a client window displays a visualizer `v` whose input item `a` comes from that
+and saves, while a client window displays a view `v` whose input item `a` comes from that
 method.
 
 ```mermaid
@@ -65,15 +66,15 @@ sequenceDiagram
     E->>H: saves the file
     Note over H: loads the edit with Revise,<br/>new code revision of process
     H->>D: code changed: process
-    Note over D: marks stale: process on a,<br/>prepare! of v
+    Note over D: marks stale: process on a,<br/>the value of v
     D-->>C: changed: a is working
     Note over C: keeps the old picture
     D->>H: run process on a, first
     Note over H: runs process
     H-->>D: result of process on a
-    D->>H: run prepare! of v
-    Note over H: runs prepare!
-    H-->>D: result of prepare! of v
+    D->>H: compute the value of v
+    Note over H: computes the value
+    H-->>D: result for v
     D-->>C: changed: a and v
     C->>D: value of v
     D->>H: value of v
@@ -88,7 +89,7 @@ sequenceDiagram
    function reached by the edit.
 3. **`code changed`.** The host sends DBCore the functions whose code revision changed.
 4. **Mark stale.** DBCore marks the `process` call on `a` stale along with every downstream call
-   reading its result, here `prepare!` of `v`, and sends `cancel` for stale calls currently running.
+   reading its result, here the value of `v`, and sends `cancel` for stale calls currently running.
 5. **First `changed`.** DBCore notifies each client displaying `a` or `v` that they are working,
    carrying the generation and the changed ids among those the client shows. The client keeps its old
    picture on screen and marks it as updating.
@@ -97,11 +98,11 @@ sequenceDiagram
    revision, and reports back to DBCore. If the value is `isequal` to the previous one, the host
    reports that too; the result keeps its earlier revision and downstream calls turn current without
    running.
-8. **`prepare!`.** DBCore asks the host to run `prepare!` for `v`, whose input now carries a new
+8. **The view.** DBCore asks the host to compute the value of `v`, whose input now carries a new
    revision.
 9. **Second `changed`.** DBCore updates the items and notifies the client that `a` and `v` changed.
 10. **`value`.** The client requests `v` in a drawable form, the host returns it, and the client
-    redraws. [What crosses for a visualizer](#what-crosses-for-a-visualizer) lists those forms.
+    redraws.
 
 From saving the file to marking the screen, the target path pays only for detecting the changed file,
 loading the edit in Revise, recomputing affected code revisions, and publishing once; the rest is
@@ -158,28 +159,6 @@ description](https://viralinstruction.com/posts/cancellation/); Julia's source h
   already-running tasks keep the old code. The host reports detectable cases as warnings in
   `code changed`.
 
-## What crosses for a visualizer
-
-Because `prepare!` for a runtime visualizer runs in a host while a client draws, data must cross
-between them in one of three forms:
-
-| What crosses | Who draws | Interaction |
-| --- | --- | --- |
-| Value data: a representation of the value | a client visualizer using the client's UI toolkit | handled entirely in the client |
-| A figure description: axes, plots, data, and attributes (e.g. Makie SpecAPI) | Makie inside the client, such as GLMakie in the desktop browser | pan, zoom, and hover stay in the client |
-| A rendered image: PNG or SVG drawn by CairoMakie in the host | any client, agent, or export target | every view change needs a new image |
-
-Under this proposal, a Julia plot crosses as a figure description when the client includes Makie and
-as a rendered image otherwise; in the desktop browser, drawing images in ImGui is simplest. Whether
-Makie becomes an optional transport offered to capable clients or "client-rendered" and
-"server-rendered" visualizers become formal kinds remains open.
-
-Two constraints affect figure descriptions. First, SpecAPI descriptions have not yet been tested
-across two Julia processes, and function-valued attributes (such as tick formatters) or
-project-defined plot types would still require rendered images. Second, WGLMakie renders in a web
-page via JavaScript backed by a Julia process holding the figure, so in a web client the crossing
-traffic is WGLMakie's own protocol between host and browser.
-
 ## Proposals
 
 - **One protocol for all clients:** commands, change events, opaque ids, and representations of
@@ -195,17 +174,9 @@ traffic is WGLMakie's own protocol between host and browser.
   the Python package. It must keep the full Julia compiler to load and compile project code; a
   PackageCompiler prototype compiles new code and installs packages
   ([check](../../work/runtime-app-check/README.md)).
-- **Boundary test:** an automated check that fails whenever the GUI calls a non-public Core symbol.
-- **Visualizer representations as MIME bytes.** Runtime visualizers already use
-  `show(io, mime, visualizer)` and `showable(mime, visualizer)` for browser export. Sending the same
-  `(mime, bytes)` pairs across the protocol handles exports in any client, fallback pictures in
-  clients without native drawing, and PNGs for agents, while client visualizers export natively.
 
 ## Open questions
 
-- **Where the browser runs.** Running in the host's process passes Makie figures from `prepare!` to
-  `draw!` by reference as today, which lets project code hang the browser; running in its own
-  process isolates the UI and sends figures as descriptions or images.
 - **Where Julia scripts and the REPL run.** Because scripts and the REPL inspect project-defined
   types directly, they need project code loaded: inside the Julia host they receive values by
   reference, whereas in a separate Julia process each value arrives as a copy.
@@ -220,9 +191,9 @@ traffic is WGLMakie's own protocol between host and browser.
   exception when reading a member's value, while a cancellation check inside tight loops (like
   `Base.@cancel_check` proposed for Julia 1.14) could stop compute-bound calls; either mechanism
   affects user-authored project methods.
-- **Fallback for unsupported visualizers.** When a client lacks a drawer for a visualizer, should it
+- **Fallback for unsupported views.** When a client lacks a renderer for a view, should it
   show a host-rendered image, a generic table or text view, or nothing?
-- **Python providers.** Should Python sources, `process` methods, and visualizers run in a dedicated
+- **Python providers.** Should Python sources, `process` methods, and views run in a dedicated
   Python host or inside the Julia host via PythonCall? Building a separate language host requires
   implementing the full left column of [what a host does](#what-a-host-does).
 - **Notebook client.** Should DataBrowser ship a notebook-like client, building blocks for one, or

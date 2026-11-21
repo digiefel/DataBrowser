@@ -181,22 +181,7 @@ keeps only drawing specifications (mapping and plot type) while plotting code st
    filters.
 4. Values unsuitable for memoization: values mutated in place and code that code revisions cannot
    follow.
-5. Visualizer selections as computations (a Table window's output is already `view(item, selection)`
-   per item):
-   - A selection restricts data in visualizer-specific ways (rows and visible columns for a Table, a
-     crop for a matrix, a region for an image). It stays in memory uncached, and its definition enters
-     downstream ids, while the type API governs which downstream results are cached.
-   - Keeping or dropping a manual selection when underlying data changes belongs to the visualizer.
-   - **View vs. copy.** For each data type, a visualizer provides both a view (`view(V, mask)`,
-     `view(df, rows, cols)`) and a copy (`V[mask]`). A reader receives the view when Julia inference
-     proves both identical return types and no visible side effects (`effect_free`), and receives a
-     per-request copy otherwise — or whenever the value would live inside a retained or cached
-     result, since a view pins its parent array. Checked via `Base.infer_return_type` and
-     `Base.infer_effects` on Julia 1.13, users never choose manually: concrete struct fields like
-     `V::Vector{Float64}` always receive a copy; conservative inference gives a copy to functions
-     that mutate local buffers or call `@info`; and inference ignores access speed, even where a
-     masked view iterates more slowly than a copy.
-6. Whether Core needs a concrete `Group` type; today a computation's result keeps its own type and
+5. Whether Core needs a concrete `Group` type; today a computation's result keeps its own type and
    `storage(project, T)` picks a store by that type.
 7. Storage encoding and code-based function lookup across restarts (lookup by module and enclosing
    function, captured values in ids, and package-defined functions).

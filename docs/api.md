@@ -6,7 +6,7 @@ The runtime, DataBrowserCore, reads the data of a source with the code of a proj
 data and keeps the results. Code that uses the API is either a provider or a client:
 
 - A *provider* is called by DataBrowser. A project is a provider: the runtime calls it to read and
-  process data. A visualizer is a provider too: a client calls it to display a value.
+  process data.
 - A *client* calls DataBrowser. A script that asks the runtime for processed data is a client.
 
 The API is divided into surfaces: groups of functions and types that are used together. Each
@@ -16,7 +16,6 @@ surface is a provider surface or a client surface.
 |:----------------------------------|:---------|:--------------------------------------------------------------------------|:-------------------|
 | [Type API](#Type-API)             | provider | Types and methods that describe a project: its items, processing and storage | DataBrowserAPI |
 | [Sources](#Sources)               | provider | Types and methods that find source items and report their changes        | DataBrowserAPI, DataBrowserSources |
-| [Visualizers](#Visualizers)       | provider | Types that display data and metadata, in any form the data needs          | DataBrowserAPI     |
 | [Workspace](#Workspace)           | client   | Functions that open a project on a source, select items and return their data | DataBrowserCore |
 
 Two packages are built on these surfaces and add functions of their own:
@@ -107,27 +106,6 @@ DataBrowserSources.SourceFile
 DataBrowserSources.SourceDirectory
 ```
 
-### Visualizers
-
-A visualizer shows one value in the form its domain needs: an X-ray diffraction pattern with its
-indexed peaks, the wind field of a weather simulation on a globe, a crystal structure that the user
-can rotate, a micrograph with its grain boundaries drawn over it. A client calls `prepare!` when
-the value changes and `draw!` to draw it.
-
-```@docs
-DataBrowserAPI.AbstractVisualizer
-DataBrowserAPI.Setting
-DataBrowserAPI.prepare!
-DataBrowserAPI.draw!
-DataBrowserAPI.draw_header!
-DataBrowserAPI.settings
-DataBrowserAPI.initial_size
-DataBrowserAPI.output
-DataBrowserAPI.select!
-DataBrowserAPI.selection(::DataBrowserAPI.AbstractVisualizer)
-DataBrowserAPI.export!
-```
-
 ## Client surfaces
 
 ### Workspace
@@ -169,20 +147,6 @@ DataBrowserAPI.inputs
 DataBrowserAPI.last_execution
 DataBrowserAPI.ComputationExecution
 DataBrowserAPI.cache_info
-```
-
-#### Visualizers
-
-`visualize!` adds a visualizer to the workspace: an object with an id, settings and an input, which
-shows a value with a visualizer type, such as a table or a plot. Every client shows the same
-visualizers.
-
-```@docs
-DataBrowserCore.visualize!(::DataBrowserCore.Workspace.Workspace, ::DataBrowserAPI.AbstractVisualizer)
-DataBrowserCore.LiveSelection
-DataBrowserCore.FixedItems
-DataBrowserAPI.id(::DataBrowserCore.Workspace.Visualizer)
-Base.close(::DataBrowserCore.Workspace.Visualizer)
 ```
 
 #### Tags

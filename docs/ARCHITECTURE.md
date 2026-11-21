@@ -43,7 +43,7 @@ flowchart TB
     end
 
     subgraph contracts["Contracts"]
-        api["<b>DataBrowserAPI</b><br/>project, source, item, group,<br/>store and visualizer interfaces"]
+        api["<b>DataBrowserAPI</b><br/>project, source, item, group,<br/>and store interfaces"]
     end
 
     db --> recipes
@@ -353,8 +353,8 @@ the workspace — each snapshot is replaced whole and never mutated, so reading 
   version of `items` from the catalog whenever items change — at once while a script
   waits for an item or when no work remains, and otherwise at most every 0.05 s. It also inserts rows
   for new computations passed to `evaluate` into the catalog.
-- The *shared state*: the workspace selection, tags, item order, and visualizers. `select!`,
-  `tag!`, `untag!`, `sort!`, and `visualize!` replace it whole, one update at a time. Before
+- The *shared state*: the workspace selection, tags, and item order. `select!`,
+  `tag!`, `untag!`, and `sort!` replace it whole, one update at a time. Before
   installing the new state, `tag!` saves tags to `tags.txt` in the active Julia environment folder
   with one section per project. Every script sees the same shared state.
 
@@ -431,52 +431,12 @@ vector), which the producing row's store already holds.
 | [`Selection.jl`](code/lib/DataBrowserCore/src/Workspace/Selection.md) | `select`, the `Selection` it returns, and reading item data |
 | [`Operations.jl`](code/lib/DataBrowserCore/src/Workspace/Operations.md) | opening, rebuilding, and closing a workspace, `select!`, and shared state |
 
-### Visualizers
+### Views
 
-A *visualizer* in a workspace displays a value, such as a plot of the selected items. It holds an
-id, the settings of its visualizer type, an input, and optionally a *transform* — a project
-function applied to its input values. `visualize!(workspace, V())` adds a visualizer of type `V` to
-the workspace. A *client* is a program that shows the visualizers of a workspace. Every client shows
-the same object: `v.name = value` updates a setting in every client showing `v`, and `v` stays in
-the workspace until `close(v)`.
-
-A visualizer's input is the workspace selection (`LiveSelection()`), fixed items
-(`FixedItems(ids)`), items matching a filter function, or another visualizer. A client draws the
-visualizer's value using its own instance of the visualizer type and can publish that instance's
-output (such as table rows selected by the user) for downstream visualizers to consume:
-
-```mermaid
-flowchart LR
-    selection["the selection<br/>of the workspace"]
-    subgraph workspace["the workspace"]
-        table["visualizer 1:<br/>a table"]
-        plot["visualizer 2: a plot,<br/>input = visualizer 1"]
-    end
-    w1["a client"]
-    w2["a client"]
-    script["a script"]
-    selection --> table
-    table -- "value" --> w1
-    w1 -- "output!: the rows<br/>that the user selects" --> table
-    table -- "output" --> plot
-    plot -- "value" --> w2
-    script -- "v.name = value" --> plot
-```
-
-A transform receives each item of the input, or the whole `Selection` if its method accepts only a
-`Selection`. When the input holds several items, a client arranges them as a *Stack* (one at a
-time), a *Grid* (one instance per item), or an *Overlay* (one instance for the whole selection).
-An instance takes its value with `prepare!` and draws it with `draw!`. `close(v)` also returns any
-downstream visualizers that used `v` as their input back to following the workspace selection.
-
-The workspace computes each visualizer's value in its own task, once for all clients showing it,
-and only while at least one client requests it with `refresh!`.
-It recomputes when input items get later versions, when the input produces different items, or when
-the transform's code changes.
-
-| Page | What it explains |
-| --- | --- |
-| [`Visualizers.jl`](code/lib/DataBrowserCore/src/Workspace/Visualizers.md) | `visualize!`, visualizer inputs, and when values recompute |
+A *view* shows a part of the workspace, such as a plot of the selected items. A view is declared in
+Julia with its kind, its inputs, its outputs and its persisted state. A *renderer* draws one kind of
+view, and each *client*, a program that shows views, uses the renderers it has. The Tauri client
+`DataBrowserLive` replaces the CImGui client. The [embeddable visualization plan](plans/DataBrowser%20embeddable%20visualization%20plan.md) describes views, renderers and clients.
 
 <!-- TODO: move the sections below into the code that they describe (Items.jl, Calls.jl). -->
 
@@ -488,7 +448,7 @@ their inputs directly, such as the items in a plot fit. `evaluate(workspace, c)`
 ahead of background work, waits for its result, and keeps the row until the workspace closes. In
 subsequent sessions, the same computation receives the same key and loads its result from its store
 if kept. Any workspace item passed among `args` refers to its latest version, so the next `evaluate`
-reruns after that item changes; visualizers run their transforms this way.
+reruns after that item changes.
 
 `computation(workspace, id)` returns the computation for an item's latest version, and `inputs(c)`
 returns the computations among `c`'s arguments without loading results or running project code.

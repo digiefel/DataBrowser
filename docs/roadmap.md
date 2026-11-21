@@ -32,8 +32,6 @@ workspace internals.
   ([#5](https://github.com/digiefel/MeasurementBrowser/pull/5))
 - [x] Split the monolith into the `DataBrowser` package family.
   ([#6](https://github.com/digiefel/MeasurementBrowser/pull/6))
-- [x] Make `DataBrowserGUI` the lightweight GUI host and `DataBrowserPlots` its default Makie
-  extension. ([#7](https://github.com/digiefel/MeasurementBrowser/pull/7))
 - [x] Move the cache below Core and make tabular cache storage use the Tables.jl interface.
   ([#8](https://github.com/digiefel/MeasurementBrowser/pull/8))
 - [x] Add the public documentation book and runnable examples.
@@ -267,26 +265,6 @@ workloads, completed disk writes, cache reads and process memory measurements.
   of registrations.
 - [ ] Strengthen internal module boundaries and import hygiene across the package family.
 
-### 0.2.5 GUI as one caller of the API
-
-- [x] Share table preparation between the inspector and X/Y plot. GUI owns `ItemTable`,
-  table merging, and selected-item table materialization; Core provides processed items.
-- [x] Build the rows of the tree only when the workspace, the filter, the open groups or the tags
-  change, and draw only the visible rows at each frame.
-- [x] Create the dedicated I/O thread once per process, with `Base.OncePerProcess`.
-
-- [ ] Move the reads of Core internals by DataBrowserGUI and DataBrowserPlots onto public functions.
-  On 30 October they used 61 names that Core does not export, at 267 places; the
-  [boundary inventory](../work/runtime-boundary/inventory.md) lists them. This is the first step
-  toward the shared command layer of 0.6.0.
-- [ ] Remove duplicated GUI state, such as filters held both as Julia strings and ImGui pointers and
-  synced every frame.
-- [ ] Tighten the extension boundary: reduce the eleven-hook protocol to what the one extension
-  uses. Since the plots and the plot builder are visualizers, the extension uses `init!`,
-  `is_ready`, `warmup!` and `item_context_menu!` only.
-- [ ] Split `BrowserState` into selection/filter, windows, diagnostics, persistence,
-  and lifecycle state. Last, because the items above shrink it first.
-
 ### 0.2.6 Cache internals
 
 - [x] Wait for the payload writer tasks with `waitall(tasks; failfast=false)`: every writer
@@ -453,10 +431,6 @@ The measure of success: a user who cannot read the source of the package or of t
 from the REPL everything the GUI allows. They find out what exists by asking the workspace, and act
 on it with a few verbs.
 
-- [x] Draw registered plots without the GUI. `DataBrowserPlots` does not depend on `DataBrowserGUI`:
-  the plot windows are an extension of `DataBrowserPlots` that loads with `DataBrowserGUI` and
-  GLMakie. A script can draw a registered plot to a file with any backend, and
-  `DataBrowserRecipes` can depend on `DataBrowserPlots`.
 - [x] `select(workspace, ids)` gives the items as a `Selection`, a Tables.jl table, and changes
   nothing. `select!(workspace, ids)` changes the one shared selection of the workspace, and
   `selection(workspace)` reads it.
@@ -529,8 +503,8 @@ through natural Python containers.
   the runtimes permit it.
 - [ ] Support Python readers and processors through explicit callback bridges.
 - [ ] Drive figure composition and the plot builder from Python.
-- [ ] Prototype the Python-native visualization path and settle the roles of Matplotlib, lightweight
-  ImPlot views, and Julia-owned `DataBrowserPlots` visualizers.
+- [ ] Prototype the Python-native visualization path and settle the roles of Matplotlib and
+  Julia-owned `DataBrowserPlots` views.
 
 ## 0.10.0 — Figure annotations
 
@@ -544,198 +518,36 @@ additions.
 - [ ] Integrate fit results and region selections without coupling them to item tags or notes.
 - [ ] Preserve figure annotations with composed-figure state.
 
-## 0.11.0 — Core visualizers
+## 0.11.0 — Views and the desktop client
 
-Make common inspection fast without requiring Makie or project-specific plot code. Expand the base
-GUI with lightweight visualizers, using ImPlot where it provides the right interaction and keeping
-the table as a first-class view.
+Views are declared in Julia and drawn by the renderers of each client, and the Tauri client
+`DataBrowserLive` replaces the CImGui client. The [embeddable visualization plan](plans/DataBrowser%20embeddable%20visualization%20plan.md) describes both.
 
-- [x] Define the visualizer contract in `DataBrowserAPI`: `AbstractVisualizer`, `prepare!` and
-  `draw!`. A browser window pairs one visualizer with one input, which is the selection or a fixed
-  list of items. Its header has a menu to change the visualizer and "Live", which makes the window
-  follow the selection. Its title names the items. The table is the first visualizer, and
-  "+ Window" opens it.
-- [x] Let a visualizer declare its settings with `settings`. The window draws them in its
-  header and gives the value to the visualizer again when the user changes one.
-- [x] Make the registered plots a visualizer. One "Plot" visualizer shows the plots a project
-  registered; the plot is a setting in the header. It replaces "Plot Area", "Detach" and the
-  detached plot windows. No visualizer windows open automatically; choose one from `+ Window`.
-- [x] Replace the "Table Plot" window with the plot builder below, so that every window that shows
-  items has the same header.
-- [x] Let a window take its input from another window. A visualizer says what its window passes
-  on with `output`; without a method the window passes on its own value. The header has a menu,
-  after "from", to choose the selection or another window. The table passes on the selected rows
-  as items: each item that has some, with only those rows and the columns it shows. Another window
-  shows them as it shows any items, and its function receives them one by one.
-- [x] "Export" in the header of every window offers the MIME types the visualizer can `show`, and
-  calls `export!(visualizer, path)`. Without one, it saves a picture of what the visualizer draws
-  as PNG, without the title and header of the window.
-- [x] The table exports its rows as CSV, with the columns it shows.
-- [x] A figure exports as PNG and JPEG with GLMakie, and as PDF, SVG and EPS when CairoMakie is
-  installed. CairoMakie loads with the first file it saves.
-- [x] Save the windows with the view in `databrowser.toml`: their visualizer, input, transform
-  and settings. The browser opens them again with the workspace; a window whose visualizer is not
-  loaded stays in the file until it is.
-- [x] Curate [plans/visualizers.md](plans/visualizers.md) for windows, tabs and inputs; drop the
-  superseded canvas model.
-- [x] Accept AlgebraOfGraphics declarations through `DataBrowserPlots.figure` as an optional
-  integration. Preserving category identity in computed guide labels and GUI/code editing remain
-  open.
 - [x] `@plot header begin ... end` declares one panel: a header that every layer shares, and one
   layer per line. Named layers, whose results later lines use, remain open.
-- [x] Let a window pass its value through a function of the project, chosen by name in the
-  header after "through". The function receives each item of the window's value, and the
-  workspace computes each result in the background, and again when the item or the function's code
-  changes. A function with a method for a `Selection` and none for the
-  items receives the whole selection and gives one value, such as a mean over the items. A "Value" visualizer shows any value as the REPL prints it.
-- [x] A window has its items processed and computed in the background, and shows its previous
-  value, with "Loading", until they are ready.
-- [x] Prepare a window's value in the background with exclusive access to its persistent
-  visualizer instance. Pause that window's controls and drawing until preparation completes;
-  keep graphics attachment and cleanup on the UI thread.
-- [x] Plots drawn with ImPlot, which draw at once and compile nothing: "Line plot" of a vector, or
-  of `x => y` or `(x, y)`; "Histogram" of a vector; "Bar chart" of named numbers. Each visualizer
-  takes only the values of its own shape; a transform turns other values into that shape.
-- [x] A "Code" visualizer shows how a window's items, or its computed values after "through", were
-  made, as a timeline: each function that ran, from `read` at the top to the last at the bottom,
-  with the file and line of its code, the item it ran for (or how many, listed when hovered), how
-  many failed, and the type a function gives. Items made by the same code share a row. Lines join
-  each function to the functions that read its results. ↗ opens the code in the editor, and the
-  name shows the method's docstring when hovered.
-- [x] A single "Vector" visualizer combines an index plot, a sideways histogram, a color strip
-  and an ECDF. Index and value ranges are linked across the relevant panels. Histogram controls
-  choose an explicit bin count and count or density, with an optional Gaussian density estimate.
-  A thin numeric strip spans the full width above the plots, followed by aligned summary
-  statistics. It shows each index above its value, in original order, and scrolls horizontally
-  without a visible scrollbar. A thin color strip uses the trace's own Index axis. The histogram
-  and ECDF have equal drawing widths, allowing extra frame width for the ECDF's right-hand
-  Value axis. New Vector windows default to 900 × 360 pixels.
-  Nonfinite values leave gaps and do not enter distributions or statistics.
-  Open it from **+ Window → Vector** and select one item whose data is an `AbstractVector{<:Real}`,
-  or select one numeric column in a Table window and use that window as the source. A table with
-  exactly one real-valued column is unwrapped; multiple columns require an explicit selection.
-  Other data is not plotted; "through" can return a vector as a computed value.
-  Restored windows retain their saved size; docked windows follow their docking region.
-- [x] A "Frequency Analysis" toggle in the Vector visualizer: one-sided FFT amplitude, a Hann
-  periodogram (PSD) and normalized autocorrelation. Sample spacing defaults to 1; the user can
-  change it, switch frequency and amplitude axes between linear and logarithmic scales with
-  compact `f: Linear/Log` and `A: Linear/Log` buttons, and choose whether to remove the mean from
-  the spectra. Log amplitude applies to FFT and PSD; autocorrelation retains a linear value axis.
-  A Markers checkbox is available in both modes. Log frequency omits the zero-frequency bin.
-  Nonfinite samples are rejected in this mode because removing them would change sample timing.
+- [x] `fit(curve, starts) * visual(Lines)` fits a curve to the header's points, once for each
+  group of its categorical roles, and draws it on the header's axes and roles. Each group is a
+  `Computation` of the workspace, which computes it again when one of its items changes;
+  `name = fit(...)` keeps the results for later lines.
+- [x] `scales(color = ...)` and `legend(color = "$(:Chip): Rc = $(contacts.Rc) Ω")` lines in
+  `@plot`. The legend has a section per role; roles share a section when one determines the
+  others; `legend(merge = (:color, :linestyle))` or `merge = true` merges them on request. A text
+  reads any value the entry determines, mapped or not; `legend(position = :bottom)` and Makie's
+  `Legend` settings go in the same line.
 
-- [ ] More outputs, for example the marks the user brushed in a plot. "Live" for an input from
-  another window. Names for windows, so that the input menu can tell two tables apart.
-- [ ] Save the theme of the plots and the plot chosen for each type of item.
-- [ ] Label the control that chooses the transform of a window **Process** instead of "through".
-- [ ] Open and change windows from Julia with the functions the menus call (see 0.6.0).
 - [ ] Decide the open questions of the [group](plans/groupings.md),
   [processing](plans/processing.md) and [storage](plans/storage.md) plans.
-- [ ] Tabs: a Julia file together with its windows, which the user, the browser and an agent all
+- [ ] Tabs: a Julia file together with its windows, which the user, a client and an agent all
   work on ([plans/tabs.md](plans/tabs.md)). The plan is written; nothing of it is built.
 - [ ] Resolve tab loading and external editing without rerunning arbitrary top-level effects.
   Processing, analysis, and visualization edits still refresh affected active results automatically.
-- [ ] Move waiting I/O and expensive CPU preparation off the GUI frame path. Graphics-resource
-  updates stay on the required thread; pending work leaves unrelated windows usable.
 - [ ] Measure responsiveness on representative scientific projects through the existing benchmarks.
   Separate loading, warm presentation, interaction, copies, and work repeated after display-only
   edits. Choose workloads from actual use; illustrative dataset sizes are not product requirements.
 - [ ] Review the standalone graphics grammar, statistical results, shared attribute schemas, and
   GUI/code editing proposal in [Graphics grammar and plot builder](plans/graphics-grammar.md).
-- [ ] Plot builder: a window that draws a plot written as code, for the selection. The user names
-  the plot in the header, and its code is the file `plots/<name>.jl`, shown under the figure and
-  edited there or in any other editor. It runs with `selection` set to the selected items, and its
-  last value is an AlgebraOfGraphics declaration, such as one written with `@plot`, or a Makie
-  figure. A new plot starts with code that draws the selection's columns. The browser offers the
-  builder when AlgebraOfGraphics is loaded.
-  - [x] Edit and save the code in the window; a saved file draws the plot again, and a change
-    from another editor is shown when the window has no unsaved code.
-  - [x] The file runs in a module of its own that uses AlgebraOfGraphics, Makie and
-    DataBrowserPlots; other packages are loaded with `using` in the file.
-  - [x] Names in `mapping` are paths into the selected items, such as `:device` and `:data.V`,
-    and formulas of them run once per item; `@plot` needs no `data(...)`. `unnest` puts values
-    of several items together in one table.
-  - [x] `fit(curve, starts) * visual(Lines)` fits a curve to the header's points, once for each
-    group of its categorical roles, and draws it on the header's axes and roles. Each group is a
-    `Computation` of the workspace, which computes it again when one of its items changes;
-    `name = fit(...)` keeps the results for later lines.
-  - [x] `scales(color = ...)` and `legend(color = "$(:Chip): Rc = $(contacts.Rc) Ω")` lines in
-    `@plot`. The legend has a section per role; roles share a section when one determines the
-    others; `legend(merge = (:color, :linestyle))` or `merge = true` merges them on request. A text
-    reads any value the entry determines, mapped or not; `legend(position = :bottom)` and Makie's
-    `Legend` settings go in the same line.
-  - [ ] The plot file's own grammar: `mapping`, `data`, `visual` and the statistics as our names,
-    without AlgebraOfGraphics in the plot file. Each statistic gives a value, drawn with `visual`,
-    such as `histogram(bins=20) * visual(Stairs)`.
-  - [ ] Inline controls on literal values, an inspector of the declaration, and fit results
-    ([plot-editor.md](plot-editor.md)).
-  - [ ] A draggable border between the figure and the code.
-- [ ] More ImPlot plots: scatter, a 2D histogram of two vectors, a heatmap of a matrix.
-- [ ] Failures in the Code visualizer: a window leaves out its failed items, so the visualizer never
-  receives them and its rows show no failures.
-- [ ] Show the line of code that called each function, under its row.
-- [ ] A great table:
-  - [x] Numbers right-aligned, with the decimal points lined up in each column; one format per
-    column chosen from its values; in a column with very small or very large numbers, each number
-    with a power of ten of its own, a multiple of 3.
-  - [ ] `missing`, `NaN` and `nothing` dimmed; booleans as checkmarks; dates in one fixed format.
-  - [ ] The element type under each column name.
-  - [ ] Long text cut with "…", and the full text on hover.
-  - [x] Columns fitted to their content when the data changes.
-  - [x] Hide columns, from the "Columns" list in the top line of the window or the header's menu.
-  - [x] Move columns by dragging their headers.
-  - [ ] Freeze the first column; an optional row-number column.
-  - [x] Sort by a column with the arrow in its header, and by several with Shift-click. With several
-    items, the rows of each item are sorted, under the row with its label.
-  - [x] Select columns by clicking their headers, with Shift-click and Cmd-click as for rows.
-  - [ ] Pass on the selected columns.
-  - [x] The items one after the other, each under a row with its label, which stays in place when
-    the table scrolls sideways.
-  - [x] Fold an item to the row with its label. "Expand all" and "Collapse all" in the menu of that
-    row; Enter folds the items whose rows with their labels are selected.
-  - [x] "Group by item", a checkbox in the top line of the window and in the menus, switches between
-    the rows under the labels of their items and a column `item`, which sorts with all rows.
-  - [x] Right-click menus: copy cells, rows and the labels of items; fold items; sort from the
-    header. Right-clicking a row that is not selected selects it first.
-  - [ ] Show an item in the tree, and open it in a new window, from the menu of its row.
-  - [x] The row with the label of an item stays below the column names while the item's rows scroll.
-  - [ ] A folded item shows how many values it has, in a way still to find.
-  - [x] Metadata columns that the user picks from the "Metadata" list in the top line of the window,
-    in one cell beside the rows of each item.
-  - [x] Every list of names to pick from narrows to the names that match what the user types, and
-    takes the arrow keys and Enter. The same list will pick plot types.
-  - [x] Nested values (`NamedTuple`, `Dict`) as groups of columns that unfold in place, with one
-    header row for each level. Data that is not a table shows in one row.
-  - [ ] Structs as groups of columns, once it is clear which types count.
-  - [x] A cell that holds a vector, a matrix, a table or a block of names zooms in place: the window
-    shows the value as a table, under a path back to the items. Data that is a vector or a matrix
-    shows its columns.
-  - [x] Right-clicking such a cell opens a new window that shows the same items, zoomed into it.
-  - [ ] The browser saves the zoom of a window.
-  - [x] A filter for each column, from a right-click on its header: a Julia function of the value.
-  - [ ] For a column with one value for each item, a checkbox for each value, which writes the
-    filter.
-  - [ ] A search box that filters rows.
-  - [ ] A summary of a column on hover over its header: minimum, maximum, mean, number missing,
-    number of distinct values.
-  - [ ] Optional cell colors on a numeric column, from a color scale.
-  - [ ] A cell holding a vector shows its type and length; clicking it opens it in a new window.
-  - [ ] One row, such as a `NamedTuple`, shown as a table of names and values.
-  - [ ] Copy with the header row, or as CSV or Markdown.
-- [ ] More visualizers:
-  - [ ] Inspector: a tree that expands nested values (`NamedTuple`, `Dict`, structs, vectors).
-  - [ ] Metadata table: one row for each selected item, one column for each metadata key.
-  - [ ] Summary: one row for each column of a table, with type, minimum, maximum, mean and
-    number missing.
-  - [ ] Image: PNG and JPEG files.
-  - [ ] Text and Markdown, for strings and notes.
-- [ ] Let users open several independent visualizer windows over different live selections.
-- [ ] Show the tree of groups in a visualizer of a group, like every other window. To settle first:
-  its input, since the items at the top of the tree are no group; how the
-  visualizer learns that a group with many members changed without preparing all
-  its members again; how selecting a group differs from selecting its members (see
-  [plans/tabs.md](plans/tabs.md#selection)).
-- [ ] Register every built-in visualizer by defining its type, as any package does.
+- [ ] Inline controls on literal values, an inspector of the declaration, and fit results
+  ([plot-editor.md](plot-editor.md)).
 
 ## 0.12.0 — Array and image visualizers
 
@@ -895,8 +707,7 @@ environment through Pkg when opened.
 Extend the basic shared definitions, saved work, and tabs of 0.6/0.11 with richer graphical editing
 of analysis workflows. Basic agent/GUI interplay and reopenable work are earlier requirements.
 Full editing of arbitrary Julia programs is not promised; recognized expressions remain editable
-through both code and menus. See [plans/tabs.md](plans/tabs.md) and
-[plans/visualizers.md](plans/visualizers.md).
+through both code and menus. See [plans/tabs.md](plans/tabs.md).
 
 ### Production streaming and acquisition
 
