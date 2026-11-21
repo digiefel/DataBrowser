@@ -20,7 +20,7 @@ export default renderer('table', (el, rt, view) => {
 
   let top = 0 // the scroll position to draw
   let written = 0 // the scroll position last written to the view's state
-  let selected = -1 // TODO: follow view.outputs.selection, which other views and the host can also write
+  let selected = '' // the id of the selected row. TODO: follow view.outputs.selection, which other views and the host can also write
   let drawing = false
   let again = false
 
@@ -49,8 +49,9 @@ export default renderer('table', (el, rt, view) => {
         rows.replaceChildren(
           ...batch.table.toArray().map((values, i) => {
             const row = document.createElement('div')
-            row.className = first + i === selected ? 'row selected' : 'row'
+            row.className = values.id === selected ? 'row selected' : 'row'
             row.dataset.row = String(first + i)
+            row.dataset.id = String(values.id)
             row.append(...names.map(name => cell(String(values[name]))))
             return row
           }),
@@ -68,11 +69,11 @@ export default renderer('table', (el, rt, view) => {
     top = el.scrollTop
     draw()
   }
-  // TODO: write the row's reference once rows have one; the row number changes meaning between revisions.
+  // The selection holds ids, which keep their meaning when the rows change.
   rows.onclick = event => {
     const row = (event.target as HTMLElement).closest<HTMLElement>('.row')
     if (!row) return
-    selected = Number(row.dataset.row)
+    selected = row.dataset.id!
     rt.write(view.outputs.selection, [selected])
     draw()
   }

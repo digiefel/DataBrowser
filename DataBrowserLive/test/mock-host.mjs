@@ -44,7 +44,7 @@ export async function startHost(port = 0) {
     if (address === ROWS) {
       const rows = []
       for (let row = Math.max(0, first); row < Math.min(TOTAL, last); row++) rows.push(row)
-      const table = { row: Int32Array.from(rows), name: rows.map(row => `item ${row}`), revision: Int32Array.from(rows, () => revision(ROWS)) }
+      const table = { id: rows.map(row => `item-${row}`), row: Int32Array.from(rows), name: rows.map(row => `item ${row}`), revision: Int32Array.from(rows, () => revision(ROWS)) }
       return [tableFromArrays(table), TOTAL]
     }
     if (typeof values.get(address) === 'number') return [tableFromArrays({ value: Float64Array.of(values.get(address)) }), 1]

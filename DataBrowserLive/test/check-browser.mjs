@@ -47,7 +47,7 @@ try {
 
   // A click writes the selection.
   await page.locator('.row[data-row="50003"]').click()
-  await wrote(SELECTION, [50003])
+  await wrote(SELECTION, ['item-50003'])
 
   // A new revision from the host redraws.
   host.publish(ROWS)
