@@ -8,7 +8,8 @@
     "build": "tsc --noEmit && vite build",
     "tauri": "tauri",
     "mock-host": "node test/mock-host.mjs",
-    "test": "tsc --noEmit && node test/check-browser.mjs"
+    "test": "tsc --noEmit && node test/check-browser.mjs",
+    "test:host": "node test/check-host.mjs"
   },
   "dependencies": {
     "apache-arrow": "21.2.0"
