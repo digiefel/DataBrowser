@@ -63,11 +63,11 @@ function modify_workspace!(
             fresh = Workspace(workspace.project, opened_source; rebuild,
                 cache=something(cache, workspace.disk_cache),
                 background_processing=something(background_processing, workspace.background_processing))
-            ## What a browser keeps of the workspace stays: its lock, its shared state, its
+            ## What a browser keeps of the workspace stays: its lock, its shared state, its views, its
             ## generation. The table `items` comes last, with its catalog: a frame that finds it open
             ## reads the other fields of the rebuilt workspace.
             for field in fieldnames(typeof(workspace))
-                field in (:lifecycle_lock, :shared, :shared_lock, :generation, :status, :work, :items) ||
+                field in (:lifecycle_lock, :shared, :shared_lock, :views, :generation, :status, :work, :items) ||
                     setfield!(workspace, field, getfield(fresh, field))
             end
             workspace.items = fresh.items
@@ -109,11 +109,13 @@ function close_workspace!(workspace::Workspace)::Nothing
     end
 end
 
-# Start the tasks that keep the table `items` and the answers of `select`, the workers, the scan,
-# and the watchers of the source and of the code.
+# Start the tasks that keep the table `items` and the answers of `select` and that call the
+# subscribers of the views, the workers, the scan, and the watchers of the source and of the code.
 function start!(workspace::Workspace; rebuild::Bool)::Nothing
     track_task!(workspace, Threads.@spawn keep!(workspace.items, workspace))
     track_task!(workspace, Threads.@spawn answer!(workspace.items, workspace))
+    @atomic workspace.views.closed = false
+    track_task!(workspace, Threads.@spawn tell!(workspace.views, workspace))
     start_workers!(workspace)
     scan_source!(workspace; rebuild)
     watch_source(workspace.source, event -> publish_source_event!(workspace, event);
@@ -129,6 +131,8 @@ function stop!(workspace::Workspace)::Nothing
     cancel(workspace.cancel_source)
     cancel_scan!(workspace)
     close(workspace.items)
+    @atomic workspace.views.closed = true
+    notify(workspace.views.event)
     foreach(task -> istaskdone(task) || wait(task), lock(copy, workspace.background_tasks))
     lock(empty!, workspace.background_tasks)
     stop_workers!(workspace)
@@ -161,7 +165,7 @@ end
 
 Internal. Replace the [`Shared`](@ref) state of `workspace` with the current one merged with
 `change(shared)`, a named tuple of the parts that change, at the next generation, and wake
-[`answer!`](@ref). Writers take `workspace.shared_lock`, one at a time, and `change` runs under it,
+[`answer!`](@ref) and [`tell!`](@ref). Writers take `workspace.shared_lock`, one at a time, and `change` runs under it,
 so that `tag!` writes `tags.txt` in the order of the changes. A browser restores its saved selection
 this way.
 """
@@ -172,6 +176,7 @@ function share!(change::Function, workspace::Workspace)::Nothing
             merge(shared, change(shared), (; generation=Threads.atomic_add!(workspace.generation, 1) + 1))
     end
     notify(workspace.items.asking)
+    notify(workspace.views.event)
     return nothing
 end
 

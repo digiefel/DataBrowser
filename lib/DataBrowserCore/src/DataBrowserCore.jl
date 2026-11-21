@@ -29,7 +29,12 @@ using .Workspace:
     Tag,
     tags,
     tag!,
-    untag!
+    untag!,
+    TableView,
+    visualize!,
+    subscribe,
+    scan,
+    write!
 
 export Computation,
     ComputationExecution,
@@ -52,6 +57,11 @@ export Computation,
     Tag,
     tags,
     tag!,
-    untag!
+    untag!,
+    TableView,
+    visualize!,
+    subscribe,
+    scan,
+    write!
 
 end

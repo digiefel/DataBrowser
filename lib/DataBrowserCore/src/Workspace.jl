@@ -72,6 +72,7 @@ import DataBrowserAPI:
     select!,
     selection,
     watch_source
+import DataBrowserAPI: AbstractView, ViewInput, ViewOutput, LiveSelection, FixedItems, Link, kind
 
 
 """
@@ -388,6 +389,41 @@ function write!(items::Items, column::Column{T}, number::Integer, value)::Bool w
 end
 
 """
+A function that [`subscribe`](@ref) registered for the value at an address. `close(subscription)`
+ends it.
+"""
+mutable struct Subscription
+    const f::Any
+    const address::String
+    ## Under the lock of the views: the last revision given to `f`, and whether a call of `f` runs.
+    sent::Int
+    running::Bool
+    @atomic closed::Bool
+end
+
+"""
+The views of a workspace, by their ids and in the order in which `visualize!` added them, with the
+values written to their outputs and states. See [`Views.jl`](Workspace/Views.md).
+"""
+mutable struct Views
+    const lock::ReentrantLock
+    ## Under `lock`: the views; the value last written at each address of an output or a state; the
+    ## number of writes at each address, and under "views" the number of views added; and the
+    ## subscriptions of each address.
+    const views::Dict{String,AbstractView}
+    const order::Vector{String}
+    const values::Dict{String,Any}
+    const revisions::Dict{String,Int}
+    const subscriptions::Dict{String,Vector{Subscription}}
+    ## Notified when the revision of an address may have changed, and when the workspace stops: it
+    ## wakes `tell!`.
+    const event::Base.Event
+    @atomic closed::Bool
+end
+Views() = Views(ReentrantLock(), Dict{String,AbstractView}(), String[], Dict{String,Any}(), Dict{String,Int}(),
+    Dict{String,Vector{Subscription}}(), Base.Event(true), false)
+
+"""
 One open project/source pair and all package-managed state belonging to it.
 
 The computations are the rows of `catalog`. Every field from `catalog` to `completed` is read and
@@ -451,6 +487,7 @@ mutable struct Workspace
     ## The shared state, and the lock that its writers take; see `share!`.
     @atomic shared::Shared
     shared_lock::ReentrantLock
+    views::Views
     cache::WorkspaceCache
     scan::WorkspaceScan
     ## The cache is the persistence side of the scan, not a separately cancellable job, so it needs
@@ -555,6 +592,7 @@ function Workspace(
             (by=labels, order=Base.Order.ord(labels, Base.identity, false))
         end, generation=0),
         ReentrantLock(),
+        Views(),
         WorkspaceCache(identity, cache_db, disk_error, :load),
         WorkspaceScan(),
         :idle, "", "",
@@ -594,6 +632,7 @@ include("Workspace/Evaluate.jl")
 include("Workspace/Operations.jl")
 include("Workspace/Status.jl")
 include("Workspace/Calls.jl")
+include("Workspace/Views.jl")
 include("Workspace/MemoryDiagnostics.jl")
 
 function open_workspace(

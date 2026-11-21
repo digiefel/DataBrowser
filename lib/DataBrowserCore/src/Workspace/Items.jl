@@ -178,6 +178,8 @@ function keep!(items::Items, workspace::Workspace)::Nothing
                                 workspace.errors, counts, Threads.atomic_add!(workspace.generation, 1) + 1, catalog)
                             isempty(items.answers) || (union!(items.pending, items.shown); notify(items.asking))
                         end
+                        ## The subscribers of the views follow each version; see `tell!`.
+                        notify(workspace.views.event)
                         empty!(items.shown)
                         items.draft, items.changed = items.draft + 1, false
                         last = time()

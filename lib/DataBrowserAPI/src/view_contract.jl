@@ -1,0 +1,78 @@
+"""
+Supertype for views. A *view* is a declaration of something that a client can show, such as a
+table: a struct whose fields give its inputs, its outputs and its state.
+
+- A field of type [`ViewInput`](@ref) is an *input*. The field holds where the value of the input
+  comes from: [`LiveSelection`](@ref), [`FixedItems`](@ref) or a [`Link`](@ref) to an output of
+  another view.
+- A field of type [`ViewOutput`](@ref) is an *output*, a value that the view writes, such as the
+  items that a person selects in it.
+- Every other field is *state*, a value that the workspace keeps for the view, such as how far a
+  table is scrolled. The field holds the first value of the state.
+
+[`kind`](@ref) names the kind of the view, and a client draws each view of a kind that it has a
+renderer for. A table view with one input, one output and one state:
+
+```julia
+struct TableView <: AbstractView
+    rows::ViewInput
+    selection::ViewOutput
+    scrollTop::Float64
+end
+DataBrowserAPI.kind(::Type{TableView}) = :table
+```
+
+`visualize!` of DataBrowserCore adds a view to a workspace.
+"""
+abstract type AbstractView end
+
+"""
+    kind(::Type{<:AbstractView}) -> Symbol
+    kind(view::AbstractView) -> Symbol
+
+The kind of a view, such as `:table`. Every view type defines the first method: there is no
+default.
+"""
+function kind end
+kind(view::AbstractView)::Symbol = kind(typeof(view))
+
+"""
+Supertype for where the value of an input of a view comes from: [`LiveSelection`](@ref),
+[`FixedItems`](@ref) or [`Link`](@ref). The value of an input is a list of items.
+"""
+abstract type ViewInput end
+
+"""
+    LiveSelection()
+
+The items selected in the workspace, which `select!` sets. The input follows the selection as it
+changes.
+"""
+struct LiveSelection <: ViewInput end
+
+"""
+    FixedItems(ids)
+
+The items with the ids `ids`, whatever the workspace selects.
+"""
+struct FixedItems <: ViewInput
+    ids::Vector{String}
+end
+
+"""
+    Link(view, output)
+
+The value of the output `output` of the view with the id `view`, which holds the ids of items. For
+example, `Link("tree", :selection)` gives a table the items selected in the view `tree`.
+"""
+struct Link <: ViewInput
+    view::String
+    output::Symbol
+end
+
+"""
+    ViewOutput()
+
+Marks a field of a view as an output. An output has no value until the view first writes it.
+"""
+struct ViewOutput end

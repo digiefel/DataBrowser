@@ -22,6 +22,7 @@ include("item_contract.jl")
 include("computation_contract.jl")
 include("storage_contract.jl")
 include("pipeline_contract.jl")
+include("view_contract.jl")
 include("timing_debug.jl")
 include("errors.jl")
 
@@ -53,6 +54,13 @@ export AbstractProject,
     metadata,
     members,
     select!,
-    selection
+    selection,
+    AbstractView,
+    kind,
+    ViewInput,
+    LiveSelection,
+    FixedItems,
+    Link,
+    ViewOutput
 
 end
