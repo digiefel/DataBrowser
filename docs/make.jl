@@ -8,7 +8,7 @@ const ROOT = dirname(@__DIR__)
 # The API page shows the docstrings of the packages, which the bench environment loads.
 pushfirst!(LOAD_PATH, joinpath(ROOT, "bench"))
 import DataBrowserAPI, DataBrowserSources, DataBrowserRecipes, DataBrowserCore, DataBrowserPlots,
-    DataBrowserGUI, DataBrowserCache, DataBrowserAnnotations, DataBrowserProfiling
+    DataBrowserCache, DataBrowserAnnotations, DataBrowserProfiling
 include("codemap.jl")
 const GENERATED = joinpath(@__DIR__, "generated")
 # The folders whose Julia files become pages, in the order of the sidebar.
@@ -27,7 +27,7 @@ mkpath(joinpath(GENERATED, "assets"))
 cp(joinpath(@__DIR__, "codemap-view.js"), joinpath(GENERATED, "assets", "codemap-view.js"))
 write_codemap(joinpath(GENERATED, "assets", "codemap.js"),
     [DataBrowserAPI, DataBrowserSources, DataBrowserRecipes, DataBrowserCore, DataBrowserPlots,
-        DataBrowserGUI, DataBrowserCache, DataBrowserAnnotations, DataBrowserProfiling], ROOT)
+        DataBrowserCache, DataBrowserAnnotations, DataBrowserProfiling], ROOT)
 
 # The Julia files that git tracks and that exist, and the new ones that it does not ignore.
 files = readlines(Cmd(`git ls-files --cached --others --exclude-standard -- '*.jl'`; dir=ROOT))

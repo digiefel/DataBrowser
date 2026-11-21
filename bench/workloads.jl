@@ -121,7 +121,6 @@ function with_benchmark_cache(f)
     end
 end
 
-# TODO: give the per-frame work of the browser (bench/browser.jl) the same scaling check.
 """
 Time of the first scan, including saving the index at close, and of a reopen from that index, for
 sources of increasing size; callbacks only return prepared data. Each exponent is the least-squares

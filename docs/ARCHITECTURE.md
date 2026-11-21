@@ -7,22 +7,20 @@ live in `docs/plans/`.
 
 DataBrowser is a Julia environment for scientific data. It performs the steps a scientist
 otherwise runs by hand in a REPL: finding files or database records, loading them, extracting tables,
-computing values, and writing figure code. In the browser, you open a project, select measurements,
-and change the plots and tables that display them without reading the same source data again.
+computing values, and writing figure code. You open a project, select measurements, and plot them
+without reading the same source data again.
 
 Project code describes a project as a script would: which measurements the data contains, how to
 load them, and how to display them. The DataBrowser packages scan the source, maintain the cache,
-run background jobs, and track browser state. A workspace stays open while source items arrive or
-change, so its windows update without a reload.
+and run background jobs. A workspace stays open while source items arrive or change, so its results
+follow them without a reload.
 
 ## Package map
 
 A solid arrow from A to B means A depends on B to build, and an arrow to a box points to every
 package inside it. A dotted arrow from A to B means A calls functions whose methods B defines,
-without depending on B. An arrow labeled with an extension of A, such as `DataBrowserPlotsGUIExt`,
-means Julia loads that extension when B is also loaded. The remaining labels name functions and
-types that A uses from B, and `@timed_dbg` marks code timed by `DataBrowserProfiling`. 🦆 marks
-DuckDB, 📈 GLMakie, and 🖼 CImGui / GLFW.
+without depending on B. The labels name functions and types that A uses from B, and `@timed_dbg`
+marks code timed by `DataBrowserProfiling`. 🦆 marks DuckDB.
 
 ```mermaid
 flowchart TB
@@ -35,10 +33,7 @@ flowchart TB
         userpkg["⋯<br/>any user-authored<br/>project package"]
     end
 
-    subgraph frontend["Frontend"]
-        gui["<b>DataBrowserGUI</b> 🖼<br/>main GUI functionality"]
-        plots["<b>DataBrowserPlots</b> 📈<br/>plot registration; plot windows<br/>load with GLMakie"]
-    end
+    plots["<b>DataBrowserPlots</b><br/>plot declarations and registration"]
 
     subgraph engine["Engine"]
         core["<b>DataBrowserCore</b><br/>workspace, job scheduling, coordination"]
@@ -52,14 +47,10 @@ flowchart TB
     end
 
     db --> recipes
-    db --> frontend
+    db --> plots
     db --> engine
     db --> fitting
     db --> contracts
-    gui -->|"select<br/>select!<br/>sort!<br/>visualize!<br/>modify_workspace!<br/>rebuild_cache!<br/>workspace_status"| core
-    gui --> cache
-    gui --> api
-    plots -->|"DataBrowserPlotsGUIExt:<br/>GuiExtension<br/>register_gui_extension!<br/>CodeFile"| gui
     plots -->|"Selection<br/>Computation<br/>evaluate"| core
     plots --> fitting
     plots --> api
@@ -76,16 +67,13 @@ flowchart TB
     prof --> api
 
     core -.->|"read<br/>process"| projects
-    gui -.->|"draw!<br/>menu!<br/>init!"| plots
     cache -.->|"@timed_dbg"| prof
     core -.->|"@timed_dbg"| prof
-    gui -.->|"@timed_dbg"| prof
     plots -.->|"@timed_dbg"| prof
     recipes -.->|"@timed_dbg"| prof
 
     classDef umbrellaC fill:#f7c9b8,stroke:#b5623f,color:#2b2b2b
     classDef plotsC fill:#f2c6d4,stroke:#b0466a,color:#2b2b2b
-    classDef guiC fill:#d9c6ec,stroke:#7d54b0,color:#2b2b2b
     classDef coreC fill:#bcd4f0,stroke:#3f6fb0,color:#2b2b2b
     classDef recipesC fill:#f5ecc0,stroke:#b09a3f,color:#2b2b2b
     classDef srcC fill:#c9e4c5,stroke:#5a9a52,color:#2b2b2b
@@ -99,7 +87,6 @@ flowchart TB
     class db umbrellaC
     class plots plotsC
     class fitting plotsC
-    class gui guiC
     class core coreC
     class recipes recipesC
     class src srcC
@@ -115,11 +102,11 @@ A *workspace* is one live opening of a project. It reads one source, such as a f
 database, or an instrument, which lists *source items* such as individual files or database tables.
 The project, a value of a subtype of `AbstractProject`, defines in Julia how to read each source
 item and how to process the resulting items. The workspace runs those functions, stores their
-results, and reruns them when the source or the code changes. You can open a workspace from a
-script in the REPL or view it in browser windows:
+results, and reruns them when the source or the code changes. You open a workspace from a script
+or the REPL:
 
 ```text
-                                     windows of the browser and scripts
+                                               scripts
                                          │ ask for items and their results
                                          ▼
     the source ── source items ──▶ the workspace, with its catalog ─ reads, writes ─▶ the cache
@@ -198,7 +185,7 @@ the item returned by row 1. A row that takes an item and returns one with the sa
 later *version* of it: rows 1, 2, and 7 produce three versions of `a`. The *depth* of a version is
 the number of `process` calls between it and `read`: 0 for row 1, 1 for row 2, and 2 for row 7.
 
-Windows show the *latest version* of each item, its deepest version: here `a` from row 7, `b` from
+The *latest version* of each item is its deepest version: here `a` from row 7, `b` from
 row 8, `g` from row 5, and `fit` (a new item) from row 6. A call receives each other input at its
 latest version that does not depend on the call's own result. Thus a group `process` receives, for
 each member, its latest version matching the method's parameter type — here from rows 2 and 4,
@@ -207,13 +194,14 @@ while a member that is itself a group without that type expands into the matchin
 own members, so a method on the top group reaches everything below it. When a member's latest
 version failed, the group `process` falls back to its previous version. By default
 `background_processing` is off: the workspace runs reads automatically, and runs a `process` row only
-when a window shows its item or a script asks for it, so rows 7 and 8 appear only after rows 2 and
+when a script asks for its item, so rows 7 and 8 appear only after rows 2 and
 4 run. A group `process` then takes each member at the latest matching version among versions that
 already have a result or are scheduled to run.
 
 Results never depend on the order in which rows finish. When two rows return versions of the same
 item at the same depth, or when two rows that take no earlier version of an item both return it,
-neither result counts as a version and the status panel flags the conflict next to both rows. Once
+neither result counts as a version and the status of the workspace shows the conflict next to both
+rows. Once
 one of those rows stops returning that id, the other supplies its version again without rerunning.
 Also, a group `process` fails if it takes a member version produced by a member `process` of the
 same group, because each would endlessly trigger a later version of the other (for example, row 6
@@ -251,7 +239,7 @@ store and a store can keep results across sessions:
     store of its type       the revision of a      the item a
 ```
 
-A computation evaluated by a script or window returns one result, stored under its result revision;
+A computation evaluated by a script returns one result, stored under its result revision;
 when a row gets a result with a new revision, its previous result leaves the store.
 `storage(project, T)` chooses the store for results of type `T`:
 
@@ -293,7 +281,7 @@ fails without caching the error, so the next session runs the row again.
 ```
 
 The workspace *wants* every `read` row (and every other row when `background_processing=true`) to run
-in the background. A window or script *requests* the rows it needs, which run ahead of wanted rows.
+in the background. A script *requests* the rows it needs, which run ahead of wanted rows.
 Worker tasks — at least two, and one per Julia thread — run missing or stale rows that are wanted or
 requested. The *revision of a result* is a hash identifying that result across sessions. Before
 running a row, the workspace computes the *revision of the row* that its result will receive:
@@ -353,23 +341,22 @@ These pages of `DataBrowserCore` explain the details:
 | [`Evaluate.jl`](code/lib/DataBrowserCore/src/Workspace/Evaluate.md) | how rows run, computation ids, result revisions, stores, and code changes |
 | [`CodeRevisions.jl`](code/lib/DataBrowserCore/src/CodeRevisions.md) | function code revisions: what Revise tracks and what it misses |
 
-### How windows and scripts read the workspace
+### How scripts read the workspace
 
 Workers execute project code without holding a lock, taking the *catalog lock* only before and
-after a row runs so one task modifies the catalog at a time. Windows and scripts never wait for that
-lock, so browser frames never block behind workers. Instead, they read two snapshots *published* by
+after a row runs so one task modifies the catalog at a time. Scripts never wait for that lock.
+Instead, they read two snapshots *published* by
 the workspace — each snapshot is replaced whole and never mutated, so reading needs no lock:
 
 - The *table `items`*, with one row per item (including groups): its id, label, type, readiness,
   groups, metadata, and where its latest version lives. A background *publishing task* builds a new
-  version of `items` from the catalog whenever items change — at once while a window or script
+  version of `items` from the catalog whenever items change — at once while a script
   waits for an item or when no work remains, and otherwise at most every 0.05 s. It also inserts rows
   for new computations passed to `evaluate` into the catalog.
 - The *shared state*: the workspace selection, tags, item order, and visualizers. `select!`,
   `tag!`, `untag!`, `sort!`, and `visualize!` replace it whole, one update at a time. Before
   installing the new state, `tag!` saves tags to `tags.txt` in the active Julia environment folder
-  with one section per project. Every window and script sees the same shared state, so selecting
-  items in a script selects them in the browser too.
+  with one section per project. Every script sees the same shared state.
 
 ```mermaid
 flowchart LR
@@ -380,7 +367,7 @@ flowchart LR
         table["the latest version<br/>of the table items"]
         shared["the shared state:<br/>selection, tags, order"]
     end
-    clients["windows and scripts"]
+    clients["scripts"]
     workers -- "results, under<br/>the lock of the catalog" --> catalog
     catalog -- "the rows that changed" --> task
     task -- "publishes" --> table
@@ -411,8 +398,8 @@ sequenceDiagram
 ```
 
 The workspace keeps a filter answer until 10 s after the last call with `f`. `sort!(workspace; by,
-lt, rev)` sets the order of every answer and of the browser tree; by default, items sort by label
-with embedded numbers compared numerically.
+lt, rev)` sets the order of every answer; by default, items sort by label with embedded numbers
+compared numerically.
 
 A `Selection` is a Tables.jl table with columns `id`, `label`, `groups`, and `tags`, plus one
 column per metadata key. Accessing `selection.data` reads item data only on demand, and property
@@ -426,18 +413,15 @@ schedule the requested items or computation ahead of background work and wait fo
 while `wait_workspace_idle!` waits until no scan and no job remain. Each call waits in its own task
 for a table version showing what it requested, so multiple callers can wait concurrently.
 
-The browser draws each frame from the latest `items` table and shared state. A background task
-builds the tree from one `select(workspace, f)` answer in the order set by `sort!`, rebuilding
-only when that answer changes. An item held by multiple groups appears under each of them; clicking
-a group selects the group itself, while its context menu selects its members. Also,
-`modify_workspace!` replaces the catalog and the `items` table together so a frame never sees one
-out of sync with the other.
+Also, `modify_workspace!` replaces the catalog and the `items` table together so a reader never sees
+one out of sync with the other.
 
 Only one read path acquires the catalog lock: fetching a result whose store no longer holds it,
 which the caller recomputes in its own task. The caller holds the lock briefly to read the row and
 its inputs, then runs the function unlocked. A `MemoryStore` loses every result when Julia exits.
 Four other kinds of results never enter a store: `nothing`; a `Selection`, which queries the
-workspace whenever read; a window's restriction of an item, such as rows selected in a table; and
+workspace whenever read; the part of an item given by `view(item, selection)`, such as some rows of
+a table; and
 one item extracted from another row's result (such as an item from a `process` call returning a
 vector), which the producing row's store already holds.
 
@@ -451,10 +435,10 @@ vector), which the producing row's store already holds.
 
 A *visualizer* in a workspace displays a value, such as a plot of the selected items. It holds an
 id, the settings of its visualizer type, an input, and optionally a *transform* — a project
-function applied to its input values. `visualize!(workspace, TableView())` adds a visualizer to the
-workspace, and `visualize!(browser, v)` opens `v` in a browser window. Scripts and the browser edit
-the same object: `v.name = value` updates a setting in every client showing `v`, and closing the
-window leaves `v` in the workspace until `close(v)`.
+function applied to its input values. `visualize!(workspace, V())` adds a visualizer of type `V` to
+the workspace. A *client* is a program that shows the visualizers of a workspace. Every client shows
+the same object: `v.name = value` updates a setting in every client showing `v`, and `v` stays in
+the workspace until `close(v)`.
 
 A visualizer's input is the workspace selection (`LiveSelection()`), fixed items
 (`FixedItems(ids)`), items matching a filter function, or another visualizer. A client draws the
@@ -465,11 +449,11 @@ output (such as table rows selected by the user) for downstream visualizers to c
 flowchart LR
     selection["the selection<br/>of the workspace"]
     subgraph workspace["the workspace"]
-        table["visualizer 1:<br/>TableView"]
-        plot["visualizer 2:<br/>PlotView, input = visualizer 1"]
+        table["visualizer 1:<br/>a table"]
+        plot["visualizer 2: a plot,<br/>input = visualizer 1"]
     end
-    w1["window of the browser"]
-    w2["window of the browser"]
+    w1["a client"]
+    w2["a client"]
     script["a script"]
     selection --> table
     table -- "value" --> w1
@@ -480,21 +464,13 @@ flowchart LR
 ```
 
 A transform receives each item of the input, or the whole `Selection` if its method accepts only a
-`Selection`. When the input holds several items, a window arranges them as a *Stack* (one at a
+`Selection`. When the input holds several items, a client arranges them as a *Stack* (one at a
 time), a *Grid* (one instance per item), or an *Overlay* (one instance for the whole selection).
-The visualizer prepares its value via `prepare!` in the background with exclusive access to its
-instance while the window keeps displaying the previous value. Export in a window header offers the
-MIME types the instance can `show`, falling back to saving a picture of what `draw!` draws.
-`close(v)` also closes windows showing `v`, returning any downstream visualizers that used `v` as
-their input back to following the workspace selection. `DataBrowserGUI` provides `TableView`,
-`CodeView`, `ValueView`, `VectorView`, `LinePlotView`, `HistogramView`, and `BarChartView`.
-
-The browser saves its windows, visualizers, inputs, settings, and layouts in `databrowser.toml`
-inside the active Julia environment folder, with one table per project. Because it rewrites the file
-while open, external edits made by another program are overwritten.
+An instance takes its value with `prepare!` and draws it with `draw!`. `close(v)` also returns any
+downstream visualizers that used `v` as their input back to following the workspace selection.
 
 The workspace computes each visualizer's value in its own task, once for all clients showing it,
-and only while at least one client requests it with `refresh!` (as browser windows do each frame).
+and only while at least one client requests it with `refresh!`.
 It recomputes when input items get later versions, when the input produces different items, or when
 the transform's code changes.
 
@@ -506,7 +482,7 @@ the transform's code changes.
 
 ### Other computations
 
-Scripts and windows also compute results outside any project `process` method because a user picks
+Scripts also compute results outside any project `process` method because a user picks
 their inputs directly, such as the items in a plot fit. `evaluate(workspace, c)` runs a computation
 `c = Computation(f, args...; settings...)`: the workspace inserts its row into the catalog, runs it
 ahead of background work, waits for its result, and keeps the row until the workspace closes. In
@@ -521,14 +497,6 @@ current result in this session (or `nothing` if restored from cache), while `cac
 whether the store keeps its result and its byte size. Calling `evaluate(c)` without a workspace
 calls `f` directly.
 
-### The code view
-
-The *code view* is a browser window showing the selected items' computations as function calls in
-execution order: each source item's `read` first, then each `process`. Items processed by the same
-code share one call entry. Selecting an entry exposes its computations as the window's output so
-another window can inspect their results; below the list, the view shows whether the store retains
-that call's result, its size, and when its last run finished and how long it took.
-
 ## Subpackages
 
 The [code map](codemap.md) diagrams the types of every package in boxes by file and package, with
@@ -541,20 +509,13 @@ build, and every type links directly to its source.
 subfolders as `SourceDirectory`s while watching the folder for changes. A `SourceDirectory` holds
 members so a project's `read` can return a group for it, and a file's `FileFingerprint` (its path,
 size, and modification time) serves as its fingerprint. `DataBrowserSources` adds methods to
-`DataBrowserAPI` functions such as `id` and `label` on `SourceFile`, allowing `DataBrowserCache`,
-`DataBrowserGUI`, and `DataBrowserPlots` to call them through `DataBrowserAPI` without depending
-on `DataBrowserSources`.
+`DataBrowserAPI` functions such as `id` and `label` on `SourceFile`, allowing `DataBrowserCache`
+and `DataBrowserPlots` to call them through `DataBrowserAPI` without depending on
+`DataBrowserSources`.
 
 ### DataBrowserRecipes
 
 `DataBrowserRecipes` defines a project using callbacks instead of custom types: `define_project`,
 `register_item!`, `register_collection!`, and `register_csv!` supply the project's `read` and
-`process` methods. `project_name` names its cache folder, its `tags.txt` section, and its
-`databrowser.toml` table, defaulting to the project type name.
-
-### DataBrowserGUI
-
-`open_browser(workspace)` opens the browser and returns a `BrowserSession`; Julia must run with
-`--threads=auto,1` so thread 1 drives the UI. Closing the browser window leaves the workspace open,
-and `close_browser!` closes it from code. Packages extend the browser by subtyping `GuiExtension`
-and calling `register_gui_extension!`.
+`process` methods. `project_name` names its cache folder and its `tags.txt` section, defaulting to
+the project type name.

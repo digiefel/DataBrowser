@@ -7,7 +7,7 @@ const ROOT = dirname(@__DIR__)
 const BENCH = joinpath(ROOT, "bench")
 const RESULTS = joinpath(BENCH, "results")
 const PACKAGES = sort(["DataBrowser" * name for name in
-    ("API", "Annotations", "Cache", "Core", "GUI", "Plots", "Profiling", "Recipes", "Sources")])
+    ("API", "Annotations", "Cache", "Core", "Plots", "Profiling", "Recipes", "Sources")])
 const RECORD_FILE = joinpath(RESULTS, "checks.toml")
 
 function hash_files(io, path)
@@ -120,7 +120,7 @@ function julia_command(arguments; depot)
     return addenv(command, "JULIA_DEPOT_PATH" => depot * string(Sys.iswindows() ? ';' : ':'))
 end
 
-"""Run selected package tests; the full selection also runs clean compilation and smoke benchmarks."""
+"""Run selected package tests; the full selection also runs clean compilation and the engine benchmark."""
 function check(args=ARGS)
     force = "--force" in args
     selected = filter(!=("--force"), args)
@@ -133,15 +133,11 @@ function check(args=ARGS)
     depot = measurement_depot()
     if full || precompile_only
         names = collect(keys(Pkg.project().dependencies))
-        # Named selection can omit extensions whose triggers include other extensions.
-        # Prepare the environment, then require its plotting stack without another cache build.
+        # Prepare the environment, then load the packages without another cache build.
         prepare = """
             using Pkg
             Pkg.precompile(; strict=true)
-            using DataBrowser, DataBrowserPlots, GLMakie
-            for extension in (:DataBrowserPlotsGUIExt,)
-                Base.get_extension(DataBrowserPlots, extension) === nothing && error("Extension failed to load: \$extension")
-            end
+            using DataBrowser
             """
         command = julia_command(["--compiled-modules=strict", "-e", prepare]; depot)
         code = fingerprint(names, command)
@@ -157,7 +153,6 @@ function check(args=ARGS)
             fingerprint(names, command) == code || error("Package code changed during precompilation")
             # Startup measurements must use the newly completed compiled cache.
             delete!(records, "engine")
-            delete!(records, "browser")
             Dict("seconds" => seconds)
         end
     end
@@ -182,20 +177,15 @@ function check(args=ARGS)
         end
     end
     if full || benchmark
-        workloads = full || length(selected) == 1 ? ["engine", "browser"] : selected[2:end]
-        for workload in workloads
-            workload in ("engine", "browser") || error("Unknown benchmark: $workload")
-            files = workload == "engine" ? ["bench/run.jl", "bench/worker.jl", "bench/workloads.jl"] :
-                ["bench/run.jl", "bench/worker.jl", "bench/browser.jl", "bench/smoke_project.jl", "test/fixtures/public_api", "test/fixtures/public_api_variants"]
-            command = julia_command(String[]; depot)
-            key = fingerprint(["DataBrowser"], command; workload=files)
-            record = checked(records, workload, key; force) do
-                result = measure_benchmark(workload, command)
-                fingerprint(["DataBrowser"], command; workload=files) == key || error("Benchmark inputs changed during the run")
-                Dict("result" => result)
-            end
-            TOML.print(stdout, record["result"]; sorted=true)
+        files = ["bench/run.jl", "bench/worker.jl", "bench/workloads.jl"]
+        command = julia_command(String[]; depot)
+        key = fingerprint(["DataBrowser"], command; workload=files)
+        record = checked(records, "engine", key; force) do
+            result = measure_benchmark(command)
+            fingerprint(["DataBrowser"], command; workload=files) == key || error("Benchmark inputs changed during the run")
+            Dict("result" => result)
         end
+        TOML.print(stdout, record["result"]; sorted=true)
         full && write_report(records)
     end
     return nothing

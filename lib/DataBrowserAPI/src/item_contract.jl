@@ -82,3 +82,17 @@ Base.hash(item::AbstractDataItem, h::UInt) = hash((typeof(item), data(item), met
 Base.isequal(a::AbstractGroup, b::AbstractGroup) = typeof(a) === typeof(b) && isequal((data(a), metadata(a), members(a)), (data(b), metadata(b), members(b)))
 Base.hash(group::AbstractGroup, h::UInt) = hash((typeof(group), data(group), metadata(group), members(group)), h)
 
+
+"""
+    select!(workspace, ids)
+
+Select the items with the ids `ids` in `workspace`. Every client shows the same selection.
+"""
+function select! end
+
+"""
+    selection(workspace) -> Selection
+
+The items selected in `workspace`.
+"""
+function selection end

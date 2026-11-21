@@ -52,27 +52,3 @@ end
 
 # The workload logs nothing, so that its lines do not show among the output of precompilation.
 @compile_workload Base.CoreLogging.with_logger(_precompile_engine, Base.CoreLogging.NullLogger())
-
-# The parts of a browser frame, compiled without drawing: the browser needs an interactive thread, and
-# the precompile process has only one thread. Code that the parts reach only through dynamic calls
-# still compiles on the first frames.
-let Browser = DataBrowserGUI.Browser, State = DataBrowserGUI.Browser.BrowserState,
-        Workspace = DataBrowserCore.Workspace.Workspace
-    for part in (
-        Browser._reveal_selected_items!, Browser._add_new_extensions!, Browser._extensions_ready,
-        Browser.render_toolbar!, Browser.render_selection_window, Browser.render_info_window,
-        Browser.render_windows!, Browser.render_perf_window, Browser.render_debug_tools!,
-        Browser._save_project_view_if_changed!, Browser.render_cache_rebuild_modal,
-    )
-        precompile(part, (State,))
-    end
-    precompile(Browser._check_source_identity!, (State, Workspace))
-    precompile(Browser._check_cache_error!, (State, Workspace))
-    precompile(Browser._load_project_view, (Workspace,))
-    precompile(Browser._render_workspace_updating!, ())
-    precompile(Browser._render_startup_preparation!, ())
-    # A Table window draws through dynamic calls; compiling its drawing took 2.5 s of the first
-    # frame that showed it.
-    precompile(DataBrowserAPI.draw!, (Browser.TableView, Browser.WindowContext))
-    precompile(DataBrowserAPI.draw_header!, (Browser.TableView, Browser.WindowContext))
-end

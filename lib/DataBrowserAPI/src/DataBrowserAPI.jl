@@ -1,11 +1,10 @@
 """
-The types and functions that connect projects, sources, stores and visualizers to the workspace.
+The types and functions that connect projects, sources and stores to the workspace.
 
 A project defines methods of `read` and `process` for its item types, a source lists its source
-items with `items`, a store saves the results of the workspace, and a visualizer shows a value in a
-window of the browser. `DataBrowserCore` calls these functions. `DataBrowserSources`,
-`DataBrowserCache`, `DataBrowserRecipes`, `DataBrowserGUI` and `DataBrowserPlots` define methods of
-them, as a project does.
+items with `items`, and a store saves the results of the workspace. `DataBrowserCore` calls these
+functions. `DataBrowserSources`, `DataBrowserCache`, `DataBrowserRecipes` and `DataBrowserPlots`
+define methods of them, as a project does.
 """
 module DataBrowserAPI
 
@@ -23,7 +22,6 @@ include("item_contract.jl")
 include("computation_contract.jl")
 include("storage_contract.jl")
 include("pipeline_contract.jl")
-include("visualizer_contract.jl")
 include("timing_debug.jl")
 include("errors.jl")
 
@@ -33,7 +31,6 @@ export AbstractProject,
     AbstractDataItem,
     AbstractGroup,
     SourceGroup,
-    AbstractVisualizer,
     Computation,
     ComputationExecution,
     last_execution,
@@ -44,7 +41,6 @@ export AbstractProject,
     storage,
     stored_size,
     cache_info,
-    Setting,
     open_source,
     close_source!,
     watch_source,
@@ -56,13 +52,6 @@ export AbstractProject,
     label,
     metadata,
     members,
-    prepare!,
-    settings,
-    initial_size,
-    draw_header!,
-    export!,
-    draw!,
-    output,
     select!,
     selection
 

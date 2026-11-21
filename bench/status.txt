@@ -12,12 +12,3 @@ reopen_us_per_item                  55.4912
 scan_exponent                        0.9354
 scan_us_per_item                   104.2869
 write_mib_s                        117.7858
-# browser: 2026-11-15T17:20:29.934; inputs 5387bb54d72883323e8c3f2a718143f9acb9479c3df3a2cd4c81d9efec1f010e
-browser_open_s                      12.2412
-browser_reopen_s                    11.6417
-frame_gap_ms                      1024.9569
-frame_ui_ms                          0.0243
-import_s                             8.4700
-browser_peak_rss_mib              2075.9844
-plot_windows_open_s                 13.1109
-plot_windows_reopen_s               12.1020

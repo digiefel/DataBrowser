@@ -1,4 +1,4 @@
-using Test, DataBrowserPlots, GLMakie
+using Test, DataBrowserPlots, Makie
 
 # Each section of the figure's legend: its title and its entries' texts.
 function sections(drawn)

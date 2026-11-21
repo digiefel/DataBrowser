@@ -5,7 +5,5 @@ test/*
 !test/runtests.jl
 !test/README.md
 
-imgui.ini
-
 docs/build/
 docs/generated/

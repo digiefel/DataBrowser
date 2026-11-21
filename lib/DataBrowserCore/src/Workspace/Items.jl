@@ -27,8 +27,8 @@
 # the order of the items. Each time the workspace publishes a version of the table or of the shared
 # state, it gives the published copy the next *generation*, a number that increases by one each
 # time, so that `select(workspace, f)` can wait for an answer that shows a given change. The section
-# [How windows and scripts read the
-# workspace](../../../../../ARCHITECTURE.md#How-windows-and-scripts-read-the-workspace) of the
+# [How scripts read the
+# workspace](../../../../../ARCHITECTURE.md#How-scripts-read-the-workspace) of the
 # architecture shows how these parts fit together.
 #
 # Windows and scripts *ask for* an item when they need its result: a window for the items that it

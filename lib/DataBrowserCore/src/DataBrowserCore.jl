@@ -29,10 +29,7 @@ using .Workspace:
     Tag,
     tags,
     tag!,
-    untag!,
-    visualize!,
-    LiveSelection,
-    FixedItems
+    untag!
 
 export Computation,
     ComputationExecution,
@@ -55,9 +52,6 @@ export Computation,
     Tag,
     tags,
     tag!,
-    untag!,
-    visualize!,
-    LiveSelection,
-    FixedItems
+    untag!
 
 end

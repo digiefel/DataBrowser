@@ -2,8 +2,7 @@
 Plots of ordinary Julia data and of selected items.
 
 `@plot` writes a plot declaration in [`Grafico`](@ref) syntax, and `figure` draws it. A project can
-also add plots for a kind of item with `register_plot!`. The plot windows of the browser and its
-plot builder are an extension of this package, which loads with DataBrowserGUI and GLMakie.
+also add plots for a kind of item with `register_plot!`.
 """
 module DataBrowserPlots
 

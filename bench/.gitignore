@@ -1,8 +1,7 @@
 /data/
 /results/
-# The files that recipe projects and the browser keep in the folder of the active environment,
-# when bench is the active environment, as in tests: kept results, tags and the saved view.
+# The files that recipe projects keep in the folder of the active environment, when bench is the
+# active environment, as in tests: kept results and tags.
 /values.duckdb
 /values.duckdb.wal
-/databrowser.toml
 /tags.txt

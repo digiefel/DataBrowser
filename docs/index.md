@@ -1,16 +1,13 @@
 # DataBrowser
 
 DataBrowser is a Julia environment for scientific data. It reads data from files, databases,
-instruments and other sources, processes it with your Julia code, keeps the results, and shows them
-in an interactive browser.
+instruments and other sources, processes it with your Julia code, and keeps the results.
 
 You describe your data once, in a Julia project: how to read it, which measurements it contains and
 how to process each of them. DataBrowser reads all of the data, processes what you select,
 keeps the results between sessions, and updates them when the data changes.
 
-In the browser you select measurements, compare them and show them in windows: plots, tables,
-images, or displays that your project defines for its own data. From a script or the REPL you open
-the same project and work with the same data and results.
+From a script or the REPL you open the project, select measurements, and plot them.
 
 ## This documentation
 

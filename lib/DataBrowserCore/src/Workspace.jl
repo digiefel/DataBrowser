@@ -44,7 +44,7 @@ using ..Catalogs: Input
 using ..DataBrowserCore: Computation, MemberValues, pick
 using DataBrowserAPI: ComputationExecution
 import DataBrowserAPI: last_execution, cache_info
-using DataBrowserAPI: AbstractStore, AbstractVisualizer
+using DataBrowserAPI: AbstractStore
 import DataBrowserAPI: computation, inputs, evaluate
 import DataBrowserAPI
 import DataBrowserAPI:
@@ -89,15 +89,15 @@ WorkspaceScan()::WorkspaceScan = WorkspaceScan(:idle, "", nothing, Base.Threads.
 """
 The *shared state* of a workspace: the ids of its selection, in the order given, with ids of items
 that the workspace does not have yet or no longer has; its tags, as `tags.txt` keeps them, and why
-that file could not be read, if it could not; the order of its items, set by `sort!`; its
-visualizers, in the order they were added; and the generation of the write that made it. Clients
+that file could not be read, if it could not; the order of its items, set by `sort!`; and the
+generation of the write that made it. Clients
 set it, and every client sees it: a script that selects items selects them in the browser too.
 
 A write replaces the shared state whole with [`share!`](@ref), so a reader loads
 `@atomic workspace.shared` and reads it without a lock. A published value never changes.
 """
 const Shared = @NamedTuple{selection::Vector{String}, tags::TagState, tags_error::String,
-    order::@NamedTuple{by::Any, order::Base.Order.Ordering}, visualizers::Vector{Any}, generation::Int}
+    order::@NamedTuple{by::Any, order::Base.Order.Ordering}, generation::Int}
 
 """
 Loaded cache state for one workspace.
@@ -448,8 +448,7 @@ mutable struct Workspace
     stores::Dict{Type,Union{Nothing,AbstractStore}}
     stores_lock::ReentrantLock
     items::Items
-    ## The shared state, and the lock that its writers take, and the writers of the definitions of
-    ## its visualizers; see `share!` and `define!`.
+    ## The shared state, and the lock that its writers take; see `share!`.
     @atomic shared::Shared
     shared_lock::ReentrantLock
     cache::WorkspaceCache
@@ -554,7 +553,7 @@ function Workspace(
         ## The items sort by their labels until a call to `sort!`.
         (; selection=String[], tags(project, folder)..., order=let labels = SortKeys([:label => false])
             (by=labels, order=Base.Order.ord(labels, Base.identity, false))
-        end, visualizers=Any[], generation=0),
+        end, generation=0),
         ReentrantLock(),
         WorkspaceCache(identity, cache_db, disk_error, :load),
         WorkspaceScan(),
@@ -596,7 +595,6 @@ include("Workspace/Operations.jl")
 include("Workspace/Status.jl")
 include("Workspace/Calls.jl")
 include("Workspace/MemoryDiagnostics.jl")
-include("Workspace/Visualizers.jl")
 
 function open_workspace(
     project::AbstractProject,
