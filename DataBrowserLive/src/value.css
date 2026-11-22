@@ -1,0 +1,189 @@
+/* The value view: one section for each item, with its label over its data. The colors come from style.css. */
+.value {
+  display: flex;
+  flex-direction: column;
+  flex: 1;
+  min-height: 0;
+  overflow: auto;
+}
+
+.value-item {
+  display: flex;
+  flex-direction: column;
+  flex: none;
+  border-bottom: 1px solid var(--line);
+}
+
+/* A single item takes the whole window, and its data scrolls inside it. */
+.value.alone > .value-item {
+  flex: 1;
+  min-height: 0;
+  border-bottom: 0;
+}
+
+.value-title {
+  display: flex;
+  align-items: baseline;
+  flex: none;
+  gap: 8px;
+  height: 24px;
+  padding: 0 8px;
+  line-height: 24px;
+  white-space: nowrap;
+  box-shadow: inset 0 -1px var(--line);
+}
+
+.value-label {
+  font-weight: 600;
+}
+
+.value-type {
+  flex: 1;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  color: var(--dim);
+  font: 11px var(--mono);
+}
+
+/* The button that shows arrays as images is marked while it is pressed. */
+.value-image {
+  padding: 0 6px;
+  border-radius: 4px;
+  line-height: 18px;
+  color: var(--dim);
+}
+
+.value-image:hover {
+  color: var(--text);
+  background: var(--hover);
+}
+
+.value-image[aria-pressed='true'] {
+  color: var(--background);
+  background: var(--accent);
+}
+
+/* The data of an item: at most 320px high among other items, and scrolled inside. */
+.value-body {
+  position: relative;
+  max-height: 320px;
+  overflow: auto;
+}
+
+.value.alone > .value-item > .value-body {
+  flex: 1;
+  min-height: 0;
+  max-height: none;
+}
+
+/* A table or a grid among other items is as high as its rows, up to the 320px. */
+.value-body.table {
+  height: 320px;
+}
+
+.value-inside > .value-body.table {
+  height: 240px;
+}
+
+/* The numbers of the rows stay at the left while the columns scroll. */
+.value-body .row > .index {
+  z-index: 1;
+  color: var(--dim);
+  background: var(--background);
+  box-shadow: inset -1px 0 var(--line);
+}
+
+.value-body .header > .index {
+  box-shadow: inset -1px -1px var(--line);
+}
+
+.value-body .rows .row:hover > .index {
+  background: var(--hover);
+}
+
+.value-text {
+  margin: 0;
+  padding: 6px 8px;
+  font: 12px/1.5 var(--mono);
+  white-space: pre-wrap;
+  overflow-wrap: anywhere;
+}
+
+.value-body.failed {
+  color: light-dark(#d1343f, #f0616d);
+}
+
+.value-note {
+  padding: 4px 8px;
+  color: var(--dim);
+}
+
+.value-scalar {
+  padding: 4px 8px;
+  font: 12px var(--mono);
+}
+
+/* An image shows each element of its array as one pixel, enlarged to the width of the window at most. */
+.value-body canvas,
+.value-body img {
+  display: block;
+  max-width: 100%;
+  margin: 8px;
+  image-rendering: pixelated;
+}
+
+.value-body canvas {
+  min-width: min(320px, calc(100% - 16px));
+}
+
+.value-body iframe {
+  display: block;
+  width: 100%;
+  height: 300px;
+  border: 0;
+  background: #ffffff;
+}
+
+/* The fields of a structure: a triangle, the name, then the value or what the value is. */
+.value-field {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  height: 22px;
+  padding: 0 8px 0 4px;
+  white-space: nowrap;
+}
+
+.value-field:hover {
+  background: var(--hover);
+}
+
+.value-twisty {
+  flex: none;
+  width: 14px;
+  text-align: center;
+  color: var(--dim);
+}
+
+.value-name {
+  font: 12px var(--mono);
+}
+
+.value-short {
+  overflow: hidden;
+  text-overflow: ellipsis;
+  font: 12px var(--mono);
+  color: var(--accent);
+}
+
+.value-summary {
+  overflow: hidden;
+  text-overflow: ellipsis;
+  color: var(--dim);
+}
+
+/* The value of an open field lies under its line, moved to the right. */
+.value-inside {
+  margin-left: 17px;
+  border-left: 1px solid var(--line);
+}

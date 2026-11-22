@@ -9,9 +9,10 @@ import './table.css'
 import { commands, keyOf, keys } from './commands'
 import { pick } from './picker'
 import { renderer } from './renderer'
+import { whole } from './runtime'
 
-const ROW_HEIGHT = 24
-const WIDTH = 140 // the width of a column that nobody resized
+export const ROW_HEIGHT = 24
+export const WIDTH = 140 // the width of a column that nobody resized
 const MIN_WIDTH = 40
 const BUTTON = 24 // the room that the header keeps for its button, after the last column
 
@@ -32,7 +33,7 @@ const shown = (value: unknown, format = digits): string =>
 
 // The cell of `value`. The tooltip of a cell holds its whole value, with every digit of a number.
 // `json` says that the value is JSON text, as in a column whose cells have several types.
-const cell = (value: unknown, json = false) => {
+export const cell = (value: unknown, json = false) => {
   const div = document.createElement('div')
   if (json && value != null) value = JSON.parse(String(value))
   const text = shown(value)
@@ -47,6 +48,41 @@ const cell = (value: unknown, json = false) => {
     div.children[1].textContent = text.slice(slash)
   } else div.textContent = text
   return div
+}
+
+/** A column of a drawn table: its name, its place in pixels, and whether its cells hold numbers or JSON text. */
+export type Column = { name: string; left: number; width: number; number?: boolean; json?: boolean }
+
+/**
+ * Draw a part of a table: the names of `columns` in `header`, and in `rows` the `count` rows
+ * from the row number `first`, where `at(row, column)` gives the value of a cell of the part.
+ * The table view and the value view both draw their rows with it.
+ */
+export function fill(header: HTMLElement, rows: HTMLElement, columns: Column[], first: number, count: number, at: (row: number, column: Column) => unknown) {
+  const place = (div: HTMLElement, column: Column) => {
+    div.style.left = `${column.left}px`
+    div.style.width = `${column.width}px`
+    return div
+  }
+  header.replaceChildren(
+    ...columns.map(column => {
+      const name = place(cell(column.name), column)
+      name.dataset.column = column.name
+      name.classList.toggle('number', !!column.number)
+      return name
+    }),
+  )
+  rows.style.top = `${first * ROW_HEIGHT}px`
+  // TODO: reuse the row elements.
+  rows.replaceChildren(
+    ...Array.from({ length: count }, (_, i) => {
+      const row = document.createElement('div')
+      row.className = 'row'
+      row.dataset.row = String(first + i)
+      row.append(...columns.map(column => place(cell(at(i, column), column.json), column)))
+      return row
+    }),
+  )
 }
 
 // The command `table.columns` opens the picker of columns of the table in the focused window.
@@ -125,46 +161,32 @@ export default renderer('table', (el, rt, view) => {
           rows: [first, first + Math.ceil(el.clientHeight / ROW_HEIGHT) + 1],
           columns: [...new Set(['id', ...placed.map(column => column.name)])],
         })
+        // The input holds items, or the table that a computation gave.
+        if (!('table' in batch)) continue
         const fields = new Map(batch.table.schema.fields.map(field => [field.name, field]))
-        const place = (div: HTMLElement, column: (typeof placed)[0]) => {
-          div.style.left = `${column.left}px`
-          div.style.width = `${column.width}px`
-          return div
-        }
         const width = all.reduce((sum, column) => sum + column.width, BUTTON)
         header.style.width = rows.style.width = spacer.style.width = `${width}px`
+        const values = batch.table.toArray()
+        const typed = placed.map(column => {
+          const type = fields.get(column.name)!.type
+          return { ...column, number: DataType.isInt(type) || DataType.isFloat(type), json: fields.get(column.name)!.metadata.has('json') }
+        })
+        fill(header, rows, typed, first, values.length, (row, column) => values[row][column.name])
         // Each name has a grip at its right border, which changes the width of the column.
-        header.replaceChildren(
-          ...placed.map(column => {
-            const name = place(cell(column.name), column)
-            name.dataset.column = column.name
-            const type = fields.get(column.name)!.type
-            name.classList.toggle('number', DataType.isInt(type) || DataType.isFloat(type))
-            if (column.name === sortBy) name.ariaSort = descending ? 'descending' : 'ascending'
-            name.append(Object.assign(document.createElement('i'), { className: 'grip' }))
-            return name
-          }),
-          marker,
-          button,
-        )
+        for (const name of header.children as Iterable<HTMLElement>) {
+          if (name.dataset.column === sortBy) name.ariaSort = descending ? 'descending' : 'ascending'
+          name.append(Object.assign(document.createElement('i'), { className: 'grip' }))
+        }
+        header.append(marker, button)
         button.title = [commands.get('table.columns')?.title, keyOf('table.columns')].filter(Boolean).join(' · ')
-        total = batch.totalRows
+        total = batch.total
         const chosen = new Set(selected)
         spacer.style.height = `${total * ROW_HEIGHT}px`
-        rows.style.top = `${first * ROW_HEIGHT}px`
-        // TODO: reuse the row elements.
-        rows.replaceChildren(
-          ...batch.table.toArray().map((values, i) => {
-            const row = document.createElement('div')
-            row.className = 'row'
-            row.classList.toggle('selected', chosen.has(String(values.id)))
-            row.classList.toggle('cursor', first + i === cursor)
-            row.dataset.row = String(first + i)
-            row.dataset.id = String(values.id)
-            row.append(...placed.map(column => place(cell(values[column.name], fields.get(column.name)!.metadata.has('json')), column)))
-            return row
-          }),
-        )
+        for (const [i, row] of ([...rows.children] as HTMLElement[]).entries()) {
+          row.classList.toggle('selected', chosen.has(String(values[i].id)))
+          row.classList.toggle('cursor', first + i === cursor)
+          row.dataset.id = String(values[i].id)
+        }
         // The element can scroll only now that the spacer has its height.
         if (el.scrollTop !== top) el.scrollTop = top
         if (top !== written) rt.write(view.state.scrollTop, (written = top))
@@ -188,7 +210,7 @@ export default renderer('table', (el, rt, view) => {
     cursor = row
     if (how !== 'range') anchor = row
     const batch = await rt.scan(view.inputs.rows, { rows: [Math.min(from, row), Math.max(from, row) + 1], columns: ['id'] })
-    const found = batch.table.toArray().map(values => String(values.id))
+    const found = 'table' in batch ? batch.table.toArray().map(values => String(values.id)) : []
     if (how !== 'toggle') selected = found
     else selected = selected.includes(found[0]) ? selected.filter(id => id !== found[0]) : [...selected, found[0]]
     rt.write(view.outputs.selection, selected)
@@ -271,30 +293,31 @@ export default renderer('table', (el, rt, view) => {
   const follow = (address: string, set: (value: any) => void) => {
     let first = true
     rt.subscribe(address, async () => {
-      set((await rt.scan(address)).table.getChildAt(0)?.get(0))
+      set(whole(await rt.scan(address)))
       if (first) waiting--
       first = false
       draw()
     })
   }
-  follow(view.state.widths, value => (widths = JSON.parse(value)))
+  follow(view.state.widths, value => (widths = value))
   follow(view.state.order, value => (order = [...value]))
   follow(view.state.hidden, value => (hidden = [...value]))
   follow(view.state.sortBy, value => (sortBy = value))
   follow(view.state.descending, value => (descending = value))
   // The selection can also change in the host, or in another view that writes this output.
   rt.subscribe(view.outputs.selection, async () => {
-    selected = [...((await rt.scan(view.outputs.selection)).table.getChildAt(0)?.get(0) ?? [])].map(String)
+    selected = ((whole(await rt.scan(view.outputs.selection)) as unknown[] | null) ?? []).map(String)
     draw()
   })
   // The table starts from the scroll position kept in the state, and writes its own from then on.
   // TODO: two windows of one view should each keep their own scroll position.
   rt.scan(view.state.scrollTop).then(batch => {
-    top = written = Number(batch.table.getChildAt(0)?.get(0) ?? 0)
+    top = written = Number(whole(batch) ?? 0)
     waiting--
     // A scan of no rows gives the columns of the input, which can change with each revision.
     rt.subscribe(view.inputs.rows, async () => {
-      names = (await rt.scan(view.inputs.rows, { rows: [0, 0] })).table.schema.fields.map(field => field.name)
+      const batch = await rt.scan(view.inputs.rows, { rows: [0, 0] })
+      names = 'table' in batch ? batch.table.schema.fields.map(field => field.name) : []
       await draw()
     })
   })

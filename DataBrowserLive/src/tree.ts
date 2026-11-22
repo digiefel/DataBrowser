@@ -4,7 +4,7 @@
 
 import './tree.css'
 import { renderer } from './renderer'
-import type { Batch } from './runtime'
+import { whole, type Reply } from './runtime'
 
 const LINE_HEIGHT = 22
 const INDENT = 14
@@ -13,7 +13,7 @@ const TRIANGLE = '<svg viewBox="0 0 8 8" width="8" height="8"><path d="M2 1l4 3-
 type Line = { id: string; label: string; depth: number; group: boolean; expanded: boolean; count: number; readiness: string }
 
 // The list of ids that a state or an output holds; an output that was never written holds none.
-const ids = (batch: Batch): string[] => [...(batch.table.getChildAt(0)?.get(0) ?? [])].map(String)
+const ids = (reply: Reply): string[] => ((whole(reply) as unknown[] | null) ?? []).map(String)
 
 export default renderer('tree', (el, rt, view) => {
   // The spacer has the height of the whole tree, and holds only the visible lines.
@@ -50,7 +50,8 @@ export default renderer('tree', (el, rt, view) => {
         again = false
         first = Math.floor(top / LINE_HEIGHT)
         const batch = await rt.scan(view.inputs.items, { rows: [first, first + Math.ceil(el.clientHeight / LINE_HEIGHT) + 1] })
-        total = batch.totalRows
+        if (batch.kind !== 'items') continue
+        total = batch.total
         shown = batch.table.toArray().map(row => ({
           id: String(row.id),
           label: String(row.label),
@@ -105,7 +106,7 @@ export default renderer('tree', (el, rt, view) => {
     cursor = line
     if (how !== 'range') anchor = line
     const batch = await rt.scan(view.inputs.items, { rows: [Math.min(from, line), Math.max(from, line) + 1], columns: ['id'] })
-    const found = [...new Set(batch.table.toArray().map(row => String(row.id)))]
+    const found = batch.kind === 'items' ? [...new Set(batch.table.toArray().map(row => String(row.id)))] : []
     if (how !== 'toggle') selected = found
     else selected = selected.includes(found[0]) ? selected.filter(x => x !== found[0]) : [...selected, found[0]]
     rt.write(view.outputs.selection, selected)
@@ -125,7 +126,7 @@ export default renderer('tree', (el, rt, view) => {
       const at = (start + scanned) % total
       const end = Math.min(at + 1000, total)
       const batch = await rt.scan(view.inputs.items, { rows: [at, end], columns: ['label'] })
-      const found = batch.table.toArray().findIndex(row => String(row.label).toLowerCase().startsWith(typed))
+      const found = batch.kind !== 'items' ? -1 : batch.table.toArray().findIndex(row => String(row.label).toLowerCase().startsWith(typed))
       if (found >= 0) return select(at + found)
       scanned += end - at
     }
@@ -179,7 +180,7 @@ export default renderer('tree', (el, rt, view) => {
   // Start from the scroll position kept in the view's state, when the host has one.
   // TODO: two windows of one view should each keep their own scroll position.
   rt.scan(view.state.scrollTop)
-    .then(batch => (top = written = Number(batch.table.getChildAt(0)?.get(0) ?? 0)))
+    .then(batch => (top = written = Number(whole(batch) ?? 0)))
     .catch(() => {})
     .finally(() => rt.subscribe(view.inputs.items, draw))
 })
