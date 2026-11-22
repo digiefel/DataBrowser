@@ -9,6 +9,7 @@ module DataBrowserPlots
 using Reexport: @reexport
 @reexport using Grafico
 
+import DataBrowserAPI
 import DataBrowserAPI: @timed_dbg
 import DataBrowserCore.Workspace
 using DataBrowserCore: Selection
@@ -18,6 +19,7 @@ using Grafico: Analysis, Declaration, Fit, ITEM, PlotLines, PlotTheme, Points, R
 import Tables
 
 include("plots.jl")
+include("plot_view.jl")
 
 Grafico.is_item_source(::Selection) = true
 
@@ -78,5 +80,6 @@ Base.which(value::Workspace.Computation{<:Analysis}) = only(methods(value.f.poin
 
 # TODO: move to DataBrowserRecipes with plots.jl.
 export register_plot!
+export PlotView
 
 end

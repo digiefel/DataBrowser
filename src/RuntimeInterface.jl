@@ -70,8 +70,13 @@ close(server)
 ```
 
 The server accepts pages served from this machine and the Tauri client.
+
+After `using WGLMakie, Bonito`, `serve` also calls `serve_plots` of DataBrowserPlots, which draws
+each `PlotView` of the workspace in a web page.
 """
 function serve(workspace; host::AbstractString="127.0.0.1", port::Integer=8710)
+    ## TODO: `close` on the returned server leaves the server of the plot pages open.
+    applicable(DataBrowserPlots.serve_plots, workspace) && DataBrowserPlots.serve_plots(workspace; host)
     return HTTP.WebSockets.listen!(host, port; check_origin=local_origin) do socket
         socket.handshake_request.target == "/runtime" && answer(workspace, socket)
     end
