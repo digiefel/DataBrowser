@@ -1,20 +1,28 @@
-//! The terminals held by the server: their settings, their processes and the file that lists them.
+//! The terminals held by the server: their settings and their processes. The server keeps no list
+//! of them on disk: a client says what to start with `terminal.start`, and only the output of a
+//! terminal stays in the folder of the server.
 
 use std::collections::BTreeMap;
 use std::fs;
 use std::io::{Read, Write};
 use std::path::PathBuf;
-use std::sync::{Arc, Mutex};
+use std::sync::{mpsc, Arc, Mutex};
 use std::thread;
 
 use portable_pty::{native_pty_system, ChildKiller, CommandBuilder, MasterPty, PtySize};
-use serde::{Deserialize, Serialize};
 
 use crate::client::Client;
 use crate::output::Output;
 
-/// The settings and the state of one terminal, as saved in `terminals.json`.
-#[derive(Clone, Serialize, Deserialize)]
+/// How a process ended: with an exit code, or by a signal, named as the operating system names it.
+#[derive(Clone)]
+pub enum Exit {
+    Code(i64),
+    Signal(String),
+}
+
+/// The settings and the state of one terminal.
+#[derive(Clone)]
 pub struct Record {
     pub id: String,
     pub command: String,
@@ -28,8 +36,8 @@ pub struct Record {
     pub limit: u64,
     /// How many processes this terminal has started.
     pub starts: u64,
-    /// The exit code of the last process, or `None` while it runs.
-    pub exit: Option<i64>,
+    /// How the last process ended, or `None` while it runs.
+    pub exit: Option<Exit>,
     /// How many times the size changed.
     pub resizes: u64,
 }
@@ -51,18 +59,18 @@ pub struct Terminal {
     pub record: Mutex<Record>,
     pub output: Mutex<Output>,
     process: Mutex<Option<Process>>,
-    /// The input of the process. It has its own lock because a write waits while the process
-    /// does not read.
-    input: Mutex<Option<Box<dyn Write + Send>>>,
+    /// The queue of the input of the process. A thread of its own writes the queue to the PTY,
+    /// because a write waits while the process does not read.
+    // TODO: the queue has no limit, so it grows while a process reads nothing.
+    input: Mutex<Option<mpsc::Sender<Vec<u8>>>>,
 }
 
 impl Terminal {
-    /// Send `bytes` to the process as if they were typed.
+    /// Send `bytes` to the process as if they were typed. The call never waits for the process.
     pub fn write(&self, bytes: &[u8]) -> Result<(), String> {
-        match self.input.lock().unwrap().as_mut() {
-            Some(input) => input.write_all(bytes).map_err(text),
-            None => Err("the process has exited".into()),
-        }
+        let input = self.input.lock().unwrap();
+        let sent = input.as_ref().map(|input| input.send(bytes.to_vec()).is_ok());
+        if sent == Some(true) { Ok(()) } else { Err("the process has exited".into()) }
     }
 
     /// Stop the process, if one runs.
@@ -78,6 +86,9 @@ fn text(error: impl ToString) -> String {
     error.to_string()
 }
 
+/// The name of the file, in the folder of the server, that holds the path of the socket.
+pub const SOCKET_FILENAME: &str = "terminal.socket";
+
 /// Everything the server holds, shared by all its threads.
 pub struct Server {
     pub folder: PathBuf,
@@ -87,21 +98,6 @@ pub struct Server {
 }
 
 impl Server {
-    /// Load the terminals saved in the folder. Each one that was running gets a new process.
-    pub fn restore(self: &Arc<Self>) {
-        let saved = fs::read(self.folder.join("terminals.json")).unwrap_or_default();
-        let records: Vec<Record> = serde_json::from_slice(&saved).unwrap_or_default();
-        for record in records {
-            let run = record.exit.is_none();
-            let Ok(terminal) = self.add(record) else { continue };
-            // 127 is the exit code that a shell gives for a command it cannot start.
-            if run && self.launch(&terminal).is_err() {
-                terminal.record.lock().unwrap().exit = Some(127);
-            }
-        }
-        self.save();
-    }
-
     /// Hold a terminal with the settings of `record`, with no process yet.
     pub fn add(&self, record: Record) -> Result<Arc<Terminal>, String> {
         let folder = self.folder.join(format!("{}.output", record.id));
@@ -120,7 +116,7 @@ impl Server {
     pub fn launch(self: &Arc<Self>, terminal: &Arc<Terminal>) -> Result<(), String> {
         let mut record = terminal.record.lock().unwrap();
 
-        // The PTY has the saved size, and the process the saved command, folder and environment.
+        // The PTY has the size of the settings, and the process their command, folder and environment.
         let size = PtySize { rows: record.rows, cols: record.columns, pixel_width: 0, pixel_height: 0 };
         let pty = native_pty_system().openpty(size).map_err(text)?;
         let mut command = CommandBuilder::new(&record.command);
@@ -134,7 +130,12 @@ impl Server {
         // The server's copy of the process's end of the PTY has to close, or the output never ends.
         drop(pty.slave);
         let mut reader = pty.master.try_clone_reader().map_err(text)?;
-        *terminal.input.lock().unwrap() = Some(pty.master.take_writer().map_err(text)?);
+        // The thread of the input ends when the queue closes, at the exit of the process, or
+        // when a write fails.
+        let mut writer = pty.master.take_writer().map_err(text)?;
+        let (input, queue) = mpsc::channel::<Vec<u8>>();
+        thread::spawn(move || queue.iter().all(|bytes| writer.write_all(&bytes).is_ok()));
+        *terminal.input.lock().unwrap() = Some(input);
         *terminal.process.lock().unwrap() =
             Some(Process { master: pty.master, killer: child.clone_killer() });
         record.starts += 1;
@@ -142,12 +143,12 @@ impl Server {
         let (id, starts) = (record.id.clone(), record.starts);
         drop(record);
 
-        // One thread for each process appends the output to disk, then waits for the exit code.
+        // One thread for each process appends the output to disk, then waits for the exit.
         // The status therefore changes to exited after the whole output is saved, which is when
         // the last process that has the PTY open closes it.
-        let status = format!("terminal/{id}/status");
-        let (server, terminal, changed) = (self.clone(), terminal.clone(), status.clone());
+        let (server, shown, output) = (self.clone(), terminal.clone(), id.clone());
         thread::spawn(move || {
+            let (terminal, id) = (shown, output);
             let mut bytes = vec![0; 64 << 10];
             loop {
                 let count = match reader.read(&mut bytes) {
@@ -159,25 +160,32 @@ impl Server {
                 }
                 server.notify(&format!("terminal/{id}/output"));
             }
-            let code = child.wait().map(|status| status.exit_code() as i64).unwrap_or(-1);
+            let exit = match child.wait() {
+                Ok(status) => match status.signal() {
+                    Some(signal) => Exit::Signal(signal.to_string()),
+                    None => Exit::Code(status.exit_code() as i64),
+                },
+                Err(_) => Exit::Code(-1),
+            };
             // A terminal that started another process since then keeps the state of that one.
             let mut record = terminal.record.lock().unwrap();
             if record.starts != starts {
                 return;
             }
-            record.exit = Some(code);
+            record.exit = Some(exit);
             *terminal.process.lock().unwrap() = None;
             *terminal.input.lock().unwrap() = None;
             drop(record);
-            server.save();
-            server.notify(&changed);
+            server.notify(&format!("terminal/{id}/status"));
         });
-        self.save();
-        self.notify(&status);
+        // A client that subscribed before the terminal started learns that it has values now.
+        for part in ["status", "size", "output"] {
+            self.notify(&format!("terminal/{id}/{part}"));
+        }
         Ok(())
     }
 
-    /// Give the PTY of `terminal` a new size and save it.
+    /// Give the PTY of `terminal` a new size.
     pub fn resize(&self, terminal: &Terminal, rows: u16, columns: u16) {
         let mut record = terminal.record.lock().unwrap();
         (record.rows, record.columns, record.resizes) = (rows, columns, record.resizes + 1);
@@ -187,7 +195,6 @@ impl Server {
         }
         let id = record.id.clone();
         drop(record);
-        self.save();
         self.notify(&format!("terminal/{id}/size"));
     }
 
@@ -196,20 +203,8 @@ impl Server {
         let terminal = self.terminals.lock().unwrap().remove(id).ok_or("no such terminal")?;
         terminal.kill();
         terminal.output.lock().unwrap().remove();
-        self.save();
         self.notify(&format!("terminal/{id}/status"));
         Ok(())
-    }
-
-    /// Write the list of terminals to `terminals.json`, replacing the file in one step.
-    pub fn save(&self) {
-        let terminals = self.terminals.lock().unwrap();
-        let records: Vec<Record> =
-            terminals.values().map(|terminal| terminal.record.lock().unwrap().clone()).collect();
-        let (new, saved) = (self.folder.join("terminals.json.new"), self.folder.join("terminals.json"));
-        if fs::write(&new, serde_json::to_vec_pretty(&records).unwrap()).is_ok() {
-            let _ = fs::rename(new, saved);
-        }
     }
 
     /// Tell every client subscribed to `address` that it has a new revision.
@@ -225,12 +220,18 @@ impl Server {
         !self.clients.lock().unwrap().is_empty() || self.terminals.lock().unwrap().values().any(running)
     }
 
-    /// Stop every process and end the server. The terminals stay saved for the next start.
+    /// Stop every process and end the server. The output of each terminal stays in the folder.
     pub fn stop(&self) -> ! {
         for terminal in self.terminals.lock().unwrap().values() {
             terminal.kill();
         }
+        // The file with the path of the socket may belong to a later server of the same folder.
+        let found = self.folder.join(SOCKET_FILENAME);
+        if fs::read_to_string(&found).is_ok_and(|path| self.socket == PathBuf::from(path)) {
+            let _ = fs::remove_file(found);
+        }
         let _ = fs::remove_file(&self.socket);
+        let _ = self.socket.parent().map(fs::remove_dir);
         std::process::exit(0)
     }
 }

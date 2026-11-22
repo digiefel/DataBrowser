@@ -16,10 +16,15 @@ fn serve(folder: &Path) -> Child {
         .arg(folder)
         .spawn()
         .unwrap();
-    while UnixStream::connect(folder.join("terminal.sock")).is_err() {
+    while connect(folder).is_none() {
         sleep(Duration::from_millis(10));
     }
     server
+}
+
+/// A connection to the server of `folder`, whose file `terminal.socket` holds the path of its socket.
+fn connect(folder: &Path) -> Option<UnixStream> {
+    UnixStream::connect(std::fs::read_to_string(folder.join("terminal.socket")).ok()?).ok()
 }
 
 /// End the server and delete its folder.
@@ -56,8 +61,7 @@ struct Client {
 
 impl Client {
     fn connect(folder: &Path) -> Client {
-        let socket = UnixStream::connect(folder.join("terminal.sock")).unwrap();
-        Client { socket, waiting: Vec::new() }
+        Client { socket: connect(folder).unwrap(), waiting: Vec::new() }
     }
 
     /// Send one frame.
@@ -88,15 +92,11 @@ impl Client {
     /// Start the terminal `id` with a command and a limit for its output.
     fn start(&mut self, id: &str, command: &str, args: &[&str], limit: u64) {
         let args = Value::Array(args.iter().map(|&argument| argument.into()).collect());
-        let arguments = map([
-            ("id", id.into()),
-            ("command", command.into()),
-            ("args", args),
-            ("limit", limit.into()),
-        ]);
+        let arguments = map([("command", command.into()), ("args", args), ("limit", limit.into())]);
         self.send([
             ("op", "request".into()),
             ("request", 1.into()),
+            ("address", format!("terminal/{id}").into()),
             ("name", "terminal.start".into()),
             ("arguments", arguments),
         ]);
@@ -118,7 +118,7 @@ impl Client {
             ("op", "scan".into()),
             ("request", 2.into()),
             ("address", address.into()),
-            ("bytes", Value::Array(vec![from.into(), to.into()])),
+            ("range", Value::Array(vec![from.into(), to.into()])),
         ]);
         let reply = self.receive("scan");
         let number = |key| field(&reply, key).as_u64().unwrap();
@@ -141,20 +141,24 @@ impl Client {
         (output, end)
     }
 
-    /// Wait until the process of the terminal `id` has exited.
-    fn wait_for_exit(&mut self, id: &str) {
+    /// The status of the terminal `id`: the value of each field, by its name.
+    fn status(&mut self, id: &str) -> Vec<(String, Value)> {
         let address = format!("terminal/{id}/status");
-        self.send([("op", "subscribe".into()), ("address", address.as_str().into())]);
+        self.send([("op", "scan".into()), ("request", 3.into()), ("address", address.into())]);
+        let reply = self.receive("scan");
+        let fields = field(&reply, "fields").as_array().unwrap().iter();
+        fields.map(|entry| (field(entry, "name").as_str().unwrap().to_string(), field(entry, "value").clone())).collect()
+    }
+
+    /// Wait until the process of the terminal `id` has exited. The result is its status.
+    fn wait_for_exit(&mut self, id: &str) -> Vec<(String, Value)> {
+        let address = format!("terminal/{id}/status");
+        self.send([("op", "subscribe".into()), ("address", address.into())]);
         loop {
             self.receive("revision");
-            self.send([
-                ("op", "scan".into()),
-                ("request", 3.into()),
-                ("address", address.as_str().into()),
-            ]);
-            let reply = self.receive("scan");
-            if field(field(&reply, "value"), "state").as_str() == Some("exited") {
-                return;
+            let status = self.status(id);
+            if status[0].1.as_str() == Some("exited") {
+                return status;
             }
         }
     }
@@ -201,11 +205,41 @@ fn a_restarted_server_keeps_the_output_and_starts_a_new_process() {
     server.kill().unwrap();
     server.wait().unwrap();
 
+    // The new server holds no terminal until a client starts it again with the same request.
     let server = serve(&folder);
     let mut client = Client::connect(&folder);
+    assert_eq!(client.status("a")[0].1.as_str(), Some("absent"));
+    client.start("a", "sh", &[], 0);
     assert_eq!(client.scan("a", 0, end).2, old);
     client.write("a", "echo t''wo\n");
     client.wait_for("a", end, "two");
+    finish(server, &folder);
+}
+
+#[test]
+fn input_that_a_process_does_not_read_delays_no_other_message() {
+    let folder = folder("input");
+    let server = serve(&folder);
+    let mut client = Client::connect(&folder);
+    // Out of line mode, a PTY takes about 1 KiB of input that its process does not read, and a
+    // write of more waits. `sleep` reads nothing.
+    client.start("a", "sh", &["-c", "stty -icanon -echo; echo rea''dy; sleep 30"], 0);
+    client.wait_for("a", 0, "ready");
+    client.write("a", &"x".repeat(1 << 20));
+    client.socket.set_read_timeout(Some(Duration::from_secs(5))).unwrap();
+    assert_eq!(client.status("a")[0].1.as_str(), Some("running"));
+    finish(server, &folder);
+}
+
+#[test]
+fn a_process_ended_by_a_signal_reports_the_signal() {
+    let folder = folder("signal");
+    let server = serve(&folder);
+    let mut client = Client::connect(&folder);
+    client.start("a", "sh", &["-c", "kill -TERM $$"], 0);
+    let status = client.wait_for_exit("a");
+    assert_eq!(status[1].0, "signal");
+    assert!(status[1].1.as_str().unwrap().starts_with("Terminated"));
     finish(server, &folder);
 }
 

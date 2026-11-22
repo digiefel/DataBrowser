@@ -10,7 +10,7 @@ use std::thread;
 
 use rmpv::Value;
 
-use crate::terminal::{Record, Server, Terminal};
+use crate::terminal::{Exit, Record, Server, Terminal};
 
 pub struct Client {
     /// The socket, locked for the time it takes to send one frame.
@@ -148,27 +148,31 @@ fn answer(server: &Arc<Server>, client: &Client, message: &Value) -> Result<Opti
                 ("request", request),
                 ("address", address.into()),
             ];
-            match part {
+            match (terminal, part) {
                 // The bytes are read from disk while the output is locked, so that the revision,
                 // the first position kept and the bytes belong together.
-                "output" => {
-                    let range = message_field(message, "bytes").and_then(Value::as_array);
+                (Some(terminal), "output") => {
+                    let range = message_field(message, "range").and_then(Value::as_array);
                     let bound = |index: usize| range.and_then(|range| range.get(index)?.as_u64());
                     let output = terminal.output.lock().unwrap();
-                    let bytes = output.read(bound(0).unwrap_or(0), bound(1).unwrap_or(u64::MAX));
+                    let from = bound(0).unwrap_or(0).max(output.start).min(output.end);
+                    let bytes = output.read(from, bound(1).unwrap_or(u64::MAX)).map_err(|error| error.to_string())?;
+                    reply.push(("kind", "bytes".into()));
                     reply.push(("revision", output.end.into()));
+                    reply.push(("range", Value::Array(vec![from.into(), (from + bytes.len() as u64).into()])));
+                    reply.push(("total", output.end.into()));
                     reply.push(("start", output.start.into()));
-                    reply.push(("bytes", Value::Binary(bytes.map_err(|error| error.to_string())?)));
+                    reply.push(("bytes", Value::Binary(bytes)));
                 }
-                "size" => {
+                (Some(terminal), "size") => {
                     let record = terminal.record.lock().unwrap();
                     reply.push(("revision", record.resizes.into()));
-                    reply.push(("value", size(&record)));
+                    reply.extend(structure(size(&record)));
                 }
-                "status" => {
-                    let record = terminal.record.lock().unwrap();
-                    reply.push(("revision", record.status_revision().into()));
-                    reply.push(("value", status(&record)));
+                (terminal, "status") => {
+                    let record = terminal.as_ref().map(|terminal| terminal.record.lock().unwrap());
+                    reply.push(("revision", record.as_ref().map_or(0, |record| record.status_revision()).into()));
+                    reply.extend(structure(status(record.as_deref())));
                 }
                 _ => return Err(format!("{address} cannot be scanned")),
             }
@@ -178,6 +182,7 @@ fn answer(server: &Arc<Server>, client: &Client, message: &Value) -> Result<Opti
             let address = text("address").ok_or("no address")?;
             let value = message_field(message, "value").ok_or("no value")?;
             let (terminal, part) = find(server, address)?;
+            let terminal = terminal.ok_or(format!("{address} has no terminal"))?;
             match part {
                 "input" => {
                     let bytes = value.as_slice().or(value.as_str().map(str::as_bytes));
@@ -193,14 +198,16 @@ fn answer(server: &Arc<Server>, client: &Client, message: &Value) -> Result<Opti
             }
             Ok(None)
         }
+        // A request names its terminal by the address `terminal/<id>`.
         "request" => {
             let none = Value::Nil;
             let arguments = message_field(message, "arguments").unwrap_or(&none);
+            let id = text("address").and_then(|address| address.strip_prefix("terminal/"));
+            let id = id.filter(|id| !id.is_empty() && !id.contains('/'));
             let result = match text("name").ok_or("no name")? {
-                "terminal.start" => start(server, arguments)?,
+                "terminal.start" => start(server, id.ok_or("the address names no terminal")?, arguments)?,
                 "terminal.stop" => {
-                    let id = message_field(arguments, "id").and_then(Value::as_str);
-                    server.remove(id.ok_or("no id")?)?;
+                    server.remove(id.ok_or("the address names no terminal")?)?;
                     Value::Nil
                 }
                 "terminal.list" => {
@@ -217,29 +224,24 @@ fn answer(server: &Arc<Server>, client: &Client, message: &Value) -> Result<Opti
     }
 }
 
-/// Answer `terminal.start`: the terminal with the id in `arguments` runs after this request.
-fn start(server: &Arc<Server>, arguments: &Value) -> Result<Value, String> {
-    let text = |key| message_field(arguments, key).and_then(Value::as_str).map(String::from);
+/// Answer `terminal.start`: the terminal `id` runs after this request.
+fn start(server: &Arc<Server>, id: &str, arguments: &Value) -> Result<Value, String> {
+    let text = |key| message_field(arguments, key).and_then(Value::as_str).filter(|text| !text.is_empty()).map(String::from);
     let number = |key| message_field(arguments, key).and_then(Value::as_u64);
     let pairs = |key| message_field(arguments, key).and_then(Value::as_map).into_iter().flatten();
-    let id = text("id").ok_or("no id")?;
-    // The id is part of an address and of a folder name.
-    let plain = |letter: char| letter.is_ascii_alphanumeric() || letter == '-' || letter == '_';
-    if id.is_empty() || !id.chars().all(plain) {
-        return Err("an id has only letters, digits, - and _".into());
-    }
 
     // A terminal that runs stays as it is: a client that restarts finds its process again.
-    let old = server.terminals.lock().unwrap().get(&id).cloned();
+    let old = server.terminals.lock().unwrap().get(id).cloned();
     let old_record = old.as_ref().map(|terminal| terminal.record.lock().unwrap().clone());
     if let Some(record) = old_record.as_ref().filter(|record| record.exit.is_none()) {
         return Ok(describe(record));
     }
 
-    // A new terminal, or one whose process has exited, takes the settings of this request.
+    // A new terminal, or one whose process has exited, takes the settings of this request. A
+    // setting left out, or empty, takes the value that the server chooses.
     let folder = std::env::current_dir().map(|folder| folder.to_string_lossy().into_owned());
     let record = Record {
-        id,
+        id: id.to_string(),
         command: text("command").or(std::env::var("SHELL").ok()).unwrap_or("sh".into()),
         args: message_field(arguments, "args")
             .and_then(Value::as_array)
@@ -255,7 +257,7 @@ fn start(server: &Arc<Server>, arguments: &Value) -> Result<Value, String> {
         columns: number("columns").unwrap_or(80) as u16,
         limit: number("limit").unwrap_or(1 << 30),
         starts: old_record.as_ref().map_or(0, |record| record.starts),
-        exit: old_record.as_ref().and_then(|record| record.exit),
+        exit: old_record.as_ref().and_then(|record| record.exit.clone()),
         resizes: old_record.as_ref().map_or(0, |record| record.resizes),
     };
     let terminal = match old {
@@ -278,39 +280,61 @@ fn start(server: &Arc<Server>, arguments: &Value) -> Result<Value, String> {
     Ok(describe(&record))
 }
 
-/// The terminal named by `address`, and the part of the address after its id.
-fn find<'a>(server: &Server, address: &'a str) -> Result<(Arc<Terminal>, &'a str), String> {
+/// The terminal named by `address`, or `None` when the server holds no terminal with that id,
+/// and the part of the address after the id.
+fn find<'a>(server: &Server, address: &'a str) -> Result<(Option<Arc<Terminal>>, &'a str), String> {
     let mut parts = address.splitn(3, '/');
     let (Some("terminal"), Some(id), Some(part)) = (parts.next(), parts.next(), parts.next()) else {
         return Err(format!("{address} is not an address of a terminal"));
     };
-    let terminal = server.terminals.lock().unwrap().get(id).cloned();
-    Ok((terminal.ok_or(format!("no terminal {id}"))?, part))
+    Ok((server.terminals.lock().unwrap().get(id).cloned(), part))
 }
 
-/// The current revision of `address`.
+/// The current revision of `address`, which is 0 for a terminal that the server does not hold.
 fn revision(server: &Server, address: &str) -> Result<u64, String> {
     let (terminal, part) = find(server, address)?;
-    let record = terminal.record.lock().unwrap();
-    match part {
-        "output" => Ok(terminal.output.lock().unwrap().end),
-        "size" => Ok(record.resizes),
-        "status" => Ok(record.status_revision()),
-        _ => Err(format!("{address} has no revisions")),
+    if !["output", "size", "status"].contains(&part) {
+        return Err(format!("{address} has no revisions"));
     }
+    let Some(terminal) = terminal else { return Ok(0) };
+    let record = terminal.record.lock().unwrap();
+    Ok(match part {
+        "output" => terminal.output.lock().unwrap().end,
+        "size" => record.resizes,
+        _ => record.status_revision(),
+    })
 }
 
 /// The value of the address `terminal/<id>/size`.
-fn size(record: &Record) -> Value {
-    map([("rows", record.rows.into()), ("columns", record.columns.into())])
+fn size(record: &Record) -> Vec<(&'static str, Value)> {
+    vec![("rows", record.rows.into()), ("columns", record.columns.into())]
 }
 
-/// The value of the address `terminal/<id>/status`.
-fn status(record: &Record) -> Value {
-    match record.exit {
-        None => map([("state", "running".into())]),
-        Some(code) => map([("state", "exited".into()), ("code", code.into())]),
+/// The value of the address `terminal/<id>/status`. A terminal that the server does not hold,
+/// because no client started it since the server started, is absent.
+fn status(record: Option<&Record>) -> Vec<(&'static str, Value)> {
+    match record.map(|record| &record.exit) {
+        None => vec![("state", "absent".into())],
+        Some(None) => vec![("state", "running".into())],
+        Some(Some(Exit::Code(code))) => vec![("state", "exited".into()), ("code", (*code).into())],
+        Some(Some(Exit::Signal(signal))) => vec![("state", "exited".into()), ("signal", signal.as_str().into())],
     }
+}
+
+/// The fields of a scan reply whose value is a structure with the fields `fields`, as the Julia
+/// host writes a structure: each field with its name, its kind, a summary and its value.
+fn structure(fields: Vec<(&'static str, Value)>) -> Vec<(&'static str, Value)> {
+    let total = fields.len();
+    let field = |(name, value): (&str, Value)| {
+        let kind = if value.is_str() { "text" } else { "scalar" };
+        let summary = value.as_str().map_or(value.to_string(), String::from);
+        map([("name", name.into()), ("kind", kind.into()), ("summary", summary.into()), ("value", value)])
+    };
+    vec![
+        ("kind", "structure".into()),
+        ("fields", Value::Array(fields.into_iter().map(field).collect())),
+        ("total", total.into()),
+    ]
 }
 
 /// One terminal as `terminal.start` and `terminal.list` give it.
@@ -325,7 +349,7 @@ fn describe(record: &Record) -> Value {
         ("rows", record.rows.into()),
         ("columns", record.columns.into()),
         ("limit", record.limit.into()),
-        ("status", status(record)),
+        ("status", map(status(Some(record)))),
     ])
 }
 
