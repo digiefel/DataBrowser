@@ -73,7 +73,7 @@ import DataBrowserAPI:
     select!,
     selection,
     watch_source
-import DataBrowserAPI: AbstractView, ViewInput, ViewOutput, LiveSelection, FixedItems, Link, Computed, kind
+import DataBrowserAPI: AbstractView, ViewInput, ViewOutput, LiveSelection, FixedItems, Link, Computed, kind, portable
 
 
 """
@@ -642,6 +642,7 @@ include("Workspace/Evaluate.jl")
 include("Workspace/Operations.jl")
 include("Workspace/Status.jl")
 include("Workspace/Calls.jl")
+include("Workspace/Values.jl")
 include("Workspace/Views.jl")
 include("Workspace/Tree.jl")
 include("Workspace/MemoryDiagnostics.jl")
