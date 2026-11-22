@@ -13,22 +13,13 @@ import { commands, keyOf, run } from './commands'
 import { pick } from './picker'
 import { ancestors, leaves, neighbor, place, replace, tile, type Direction, type Layout, type Leaf, type Rect, type Split } from './layout'
 
-declare global {
-  interface Window {
-    DATABROWSER_HOST?: string
-  }
-}
-
-// The host's address: `?host=` in a browser, the Tauri process's DATABROWSER_HOST, or the default.
 // Whether two JSON values are equal, whatever the order of their keys.
 const same = (a: any, b: any): boolean =>
   a === b ||
   (!!a && !!b && typeof a === 'object' && typeof b === 'object' &&
     Object.keys(a).length === Object.keys(b).length && Object.keys(a).every(key => same(a[key], b[key])))
 
-const rt = connect(
-  new URLSearchParams(location.search).get('host') ?? window.DATABROWSER_HOST ?? 'ws://127.0.0.1:8710/runtime',
-)
+const rt = connect()
 
 // The drawing of each button: 12 by 12, in the color of the text.
 const icon = (path: string) => `<svg viewBox="0 0 12 12" width="12" height="12" fill="none" stroke="currentColor">${path}</svg>`

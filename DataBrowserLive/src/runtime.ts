@@ -1,14 +1,79 @@
-// The runtime client: the runtime interface over a WebSocket, as renderers use it.
-// The protocol is JSON text frames with a field `op`; a scan reply is one text frame followed by
-// one binary frame, the batch as an Arrow IPC stream.
+// The runtime client: the runtime interface as renderers use it. Under it are four commands of the
+// Rust side of the client (`src-tauri/src/main.rs`), which sends each address to the host that
+// owns it and connects again to a host that restarts:
+//
+//     renderers ── rt.subscribe, rt.scan, rt.write ──▶ invoke('subscribe' | 'unsubscribe' | 'scan' | 'write')
+//
+// The reply to a scan arrives as the bytes of the MessagePack map that the host sent.
 
+import { Channel, invoke } from '@tauri-apps/api/core'
+import { decode as unpack } from '@msgpack/msgpack'
 import { tableFromIPC, type Table } from 'apache-arrow'
 
-/** The reply to a scan: the rows asked for, the revision they belong to, and the size of the whole table. */
-export type Batch = { table: Table; revision: number; totalRows: number }
+/** A range `[first, last)`, counted from 0, with an optional step. */
+export type Span = [number, number] | [number, number, number]
 
-/** The part of a table to scan: rows `[first, last)`, counted from 0, and column names. */
-export type Range = { rows?: [number, number]; columns?: string[] }
+/**
+ * The part of a value to scan, in the terms of its kind; a part left out is the whole. `path`
+ * leads from the value at the address to the value to read, such as `[id, 'data']` for the data
+ * of an item of an input. `mime` asks for a representation of the value in place of a part.
+ */
+export type Part = {
+  path?: string[]
+  /** For a table or a list of items: the rows, and the names of the columns. */
+  rows?: Span
+  columns?: string[]
+  /** For an array: a range for each dimension, where null is the whole dimension. */
+  ranges?: (Span | null)[]
+  /** For a text or bytes: a range of bytes. */
+  range?: Span
+  /** For a structure: a range of its fields. */
+  fields?: Span
+  mime?: string
+}
+
+/** A field of a structure: its name, the kind and a summary of its value, and the value itself when it is a scalar or a short text. */
+export type Field = { name: string; kind: string; summary: string; value: unknown }
+
+/**
+ * The reply to a scan. `kind` says what kind of value the reply holds, and so which fields it has.
+ * `working` tells that a later value is on its way, and a new revision then follows. A value
+ * also has `type`, the name of its Julia type, and `representations`, the MIME types that it
+ * can be shown as.
+ */
+export type Reply = { revision: number; working: boolean; type?: string; representations?: string[] } & (
+  | { kind: 'table' | 'items' | 'views'; table: Table; total: number; columns?: string[] }
+  /** The elements in `values`, the first dimension running fastest; `shape` is the size of the part, and `size` of the whole array. With `json`, each element is JSON text. */
+  | { kind: 'array'; values: ArrayLike<unknown>; json: boolean; shape: number[]; size: number[]; ranges: number[][] }
+  | { kind: 'text'; text: string; range: [number, number]; total: number }
+  | { kind: 'bytes'; bytes: Uint8Array; range: [number, number]; total: number }
+  | { kind: 'scalar'; value: unknown }
+  | { kind: 'structure'; fields: Field[]; total: number }
+  | { kind: 'representation'; mime: string; bytes: Uint8Array }
+)
+
+/** The reply to a scan, from the fields of the message of the host, where a binary field holds bytes. */
+export function decode(message: Record<string, any>): Reply {
+  if (message.table) message.table = tableFromIPC(message.table)
+  if (message.values) {
+    const column = tableFromIPC(message.values).getChildAt(0)!
+    message.json = tableFromIPC(message.values).schema.fields[0].metadata.has('json')
+    message.values = column.toArray()
+  }
+  return message as Reply
+}
+
+/**
+ * The whole value of a reply that holds a small value, such as a state of a view: a number, a
+ * text, a list, or an object with the fields of a structure.
+ */
+export function whole(reply: Reply): any {
+  if (reply.kind === 'scalar') return reply.value
+  if (reply.kind === 'text') return reply.text
+  if (reply.kind === 'array') return reply.json ? Array.from(reply.values, value => JSON.parse(String(value))) : Array.from(reply.values)
+  if (reply.kind === 'structure') return Object.fromEntries(reply.fields.map(field => [field.name, field.value]))
+  return undefined
+}
 
 /** What a renderer uses to reach the workspace. Addresses come from the view it draws. */
 export interface Runtime {
@@ -17,120 +82,51 @@ export interface Runtime {
    * called again until its previous call returned. The function returned stops the calls.
    */
   subscribe(address: string, f: (revision: number) => unknown): () => void
-  /** Ask for a part of the table at `address`. */
-  scan(address: string, range?: Range): Promise<Batch>
+  /** Ask for a part of the value at `address`. */
+  scan(address: string, part?: Part): Promise<Reply>
   /** Make a new revision of `address` with `value`. Nothing waits for the host. */
   write(address: string, value: unknown): void
 }
 
-type Subscriber = { f: (revision: number) => unknown; newest?: number; seen?: number; running: boolean }
-type Scan = { message: object; resolve: (batch: Batch) => void; reject: (error: Error) => void }
-
-/** Connect to the host at `url`, and connect again whenever the connection closes. */
-export function connect(url: string): Runtime {
-  let socket: WebSocket
-  let requests = 0
-  // The text frame of a scan reply, kept until its binary frame arrives.
-  let header: { request: number; revision: number; totalRows: number } | undefined
-  const scans = new Map<number, Scan>()
-  const subscribers = new Map<string, Set<Subscriber>>()
-  const revisions = new Map<string, number>()
-
-  const send = (message: object) => {
-    if (socket.readyState === WebSocket.OPEN) socket.send(JSON.stringify(message))
-  }
-
-  // Call a subscriber until it has seen the newest revision; revisions that arrive during a call replace each other.
-  const run = async (subscriber: Subscriber) => {
-    if (subscriber.running) return
-    subscriber.running = true
-    while (subscriber.seen !== subscriber.newest) {
-      subscriber.seen = subscriber.newest
-      try {
-        await subscriber.f(subscriber.seen!)
-      } catch (error) {
-        console.error(error)
-      }
-    }
-    subscriber.running = false
-  }
-
-  const receive = (data: string | ArrayBuffer) => {
-    // A binary frame is the batch of the scan reply announced by the text frame before it.
-    if (typeof data !== 'string') {
-      const scan = header && scans.get(header.request)
-      if (!header || !scan) return
-      scans.delete(header.request)
-      scan.resolve({ table: tableFromIPC(new Uint8Array(data)), revision: header.revision, totalRows: header.totalRows })
-      return
-    }
-    const message = JSON.parse(data)
-    if (message.op === 'scan') header = message
-    if (message.op === 'error') {
-      scans.get(message.request)?.reject(new Error(message.message))
-      scans.delete(message.request)
-    }
-    if (message.op === 'revision') {
-      revisions.set(message.address, message.revision)
-      for (const subscriber of subscribers.get(message.address) ?? []) {
-        subscriber.newest = message.revision
-        run(subscriber)
-      }
-    }
-    // TODO: keep the capabilities of the `hello` reply, so that a view can disable what the host lacks.
-  }
-
-  const open = () => {
-    socket = new WebSocket(url)
-    socket.binaryType = 'arraybuffer'
-    socket.onmessage = event => receive(event.data)
-    socket.onclose = () => setTimeout(open, 500)
-    // A new connection may be a restarted host: subscribe again, redraw everything, and repeat the scans without a reply.
-    socket.onopen = () => {
-      header = undefined
-      revisions.clear()
-      send({ op: 'hello' })
-      for (const [address, set] of subscribers) {
-        for (const subscriber of set) subscriber.seen = undefined
-        send({ op: 'subscribe', address })
-      }
-      for (const scan of scans.values()) send(scan.message)
-    }
-  }
-  open()
-
+/** The runtime interface of the workspace that the Rust side of the client reaches. */
+export function connect(): Runtime {
   return {
     subscribe(address, f) {
-      const subscriber: Subscriber = { f, running: false }
-      const set = subscribers.get(address) ?? new Set()
-      subscribers.set(address, set.add(subscriber))
-      // The host sends the revision once for each address, so a later subscriber starts from the one already known.
-      if (set.size === 1) send({ op: 'subscribe', address })
-      else if (revisions.has(address)) {
-        subscriber.newest = revisions.get(address)
-        run(subscriber)
-      }
+      // The revision that waits for a call of `f`; revisions that arrive during a call replace each other.
+      let waiting: number | undefined
+      let running = false
+      let stopped = false
+      const onRevision = new Channel<number>(async revision => {
+        waiting = revision
+        if (running) return
+        running = true
+        while (waiting !== undefined && !stopped) {
+          const newest = waiting
+          waiting = undefined
+          try {
+            await f(newest)
+          } catch (error) {
+            console.error(error)
+          }
+        }
+        running = false
+      })
+      const id = invoke<number>('subscribe', { address, onRevision })
       return () => {
         // A subscriber that stopped is never called again, even with a revision waiting.
-        subscriber.newest = subscriber.seen
-        set.delete(subscriber)
-        if (set.size > 0 || subscribers.get(address) !== set) return
-        subscribers.delete(address)
-        revisions.delete(address)
-        send({ op: 'unsubscribe', address })
+        stopped = true
+        id.then(id => invoke('unsubscribe', { id }))
       }
     },
-    scan(address, range = {}) {
-      const request = ++requests
-      const message = { op: 'scan', request, address, ...range }
-      return new Promise((resolve, reject) => {
-        scans.set(request, { message, resolve, reject })
-        send(message)
-      })
+    async scan(address, part = {}) {
+      // A scan that fails rejects with the message of the host.
+      const bytes = await invoke<ArrayBuffer>('scan', { address, part }).catch(message => Promise.reject(new Error(message)))
+      return decode(unpack(new Uint8Array(bytes)) as Record<string, any>)
     },
     // TODO: a write made while the host is away is lost.
+    // TODO: keep the capabilities of the `hello` reply, so that a view can disable what the host lacks.
     write(address, value) {
-      send({ op: 'write', address, value })
+      invoke('write', { address, value })
     },
   }
 }

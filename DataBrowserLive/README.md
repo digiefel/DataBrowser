@@ -13,12 +13,14 @@ data of its own. The design is in
 | `src/layout.ts` | The layout as a value: a tree of splits |
 | `src/commands.ts` | Commands, key bindings and the command palette |
 | `src/picker.ts` | The picker: a list that filters as the user types |
-| `src/runtime.ts` | The runtime client: `subscribe`, `scan` and `write` over a WebSocket |
+| `src/runtime.ts` | The runtime client: `subscribe`, `scan` and `write`, through the commands of the Rust side |
 | `src/renderer.ts` | The renderers of this client, one for each kind of view |
 | `src/table.ts` | The renderer of the kind `table` |
 | `src/plot.ts` | The renderer of the kind `plot` |
-| `src-tauri/` | The Tauri application: one OS window that loads the shell |
-| `test/` | A mock host and a browser test |
+| `src/value.ts` | The renderer of the kind `value`: the data of items, whatever its type |
+| `src-tauri/` | The Tauri application: one OS window that loads the shell, and the Rust side, which offers the runtime interface to the shell as commands |
+| `src-tauri/router/` | The crate `databrowser-router`: it sends each address to the host that owns it, on that host's socket |
+| `test/` | A check of the shell and the renderers against the Julia host |
 
 ## Windows
 
@@ -83,27 +85,35 @@ npm install
 npm run tauri dev
 ```
 
-The client connects to the host at `ws://127.0.0.1:8710/runtime`. Set `DATABROWSER_HOST` to use
-another address:
+The client shows the workspace whose folder the environment variable `DATABROWSER_WORKSPACE`
+names, or the workspace of the current folder. The folder is the one that holds
+`databrowser.toml`: `serve(workspace)` in Julia writes there, in `databrowser.socket`, the path of
+the socket that the client connects to. For example, with the workspace of `examples/live.jl`:
 
 ```bash
-DATABROWSER_HOST=ws://127.0.0.1:9000/runtime npm run tauri dev
+julia --project=examples --threads=auto examples/live.jl /tmp/live    # from the repository
+DATABROWSER_WORKSPACE=/tmp/live npm run tauri dev
 ```
 
-Without a Julia host, `npm run mock-host` starts a mock host at the default address, with one
-table of 100 000 rows, a smaller table, and a view with no renderer.
+The web page of the client reaches the workspace only through its Rust side:
 
-The shell also runs in a browser: `npm run dev`, then open
-`http://localhost:1420/?host=ws://127.0.0.1:8710/runtime`.
+```text
+    web page ── commands of Tauri ──▶ Rust side ── Unix socket ──▶ Julia host
+    (shell, renderers)                (src-tauri/router)
+```
 
 ## Test
 
 ```bash
-npm test
+npm test                                          # the shell and the renderers
+(cd src-tauri && cargo test -p databrowser-router)    # the Rust side
 ```
 
-The test checks the types, then drives the shell in headless Chromium against the mock host. The
-first run needs the browser of Playwright: `npx playwright install chromium`.
+Both checks start the Julia host of `examples/live.jl` on a temporary folder. `npm test` checks
+the types, then drives the shell in headless Chromium: `test/index.html` loads the shell with
+`test/rust-side.ts` in place of the Rust side, which Tauri provides only inside the application.
+The first run needs the browser of Playwright: `npx playwright install chromium`. `cargo test`
+checks the router on the socket of the host, with a second host that owns a prefix.
 
 ## Add a renderer
 
@@ -111,11 +121,11 @@ A renderer draws one kind of view into an element, and reaches the workspace onl
 
 ```ts
 import { renderer } from './renderer'
+import { whole } from './runtime'
 
 export default renderer('text', (el, rt, view) => {
   rt.subscribe(view.inputs.text, async () => {
-    const batch = await rt.scan(view.inputs.text)
-    el.textContent = String(batch.table.getChildAt(0)?.get(0))
+    el.textContent = String(whole(await rt.scan(view.inputs.text)))
   })
 })
 ```
