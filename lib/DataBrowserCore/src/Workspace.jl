@@ -73,7 +73,7 @@ import DataBrowserAPI:
     select!,
     selection,
     watch_source
-import DataBrowserAPI: AbstractView, ViewInput, ViewOutput, LiveSelection, FixedItems, Link, Computed, kind, portable
+import DataBrowserAPI: AbstractView, ViewInput, ViewOutput, LiveSelection, FixedItems, Link, Computed, kind
 
 
 """

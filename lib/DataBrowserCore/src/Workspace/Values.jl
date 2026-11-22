@@ -4,7 +4,7 @@
 # screen alone. The *kind* of a value says what its parts are:
 #
 # ```text
-#     portable(value) is                  kind          a request names         the reply holds
+#     StructUtils.lower(value) is         kind          a request names         the reply holds
 #     a Tables.jl table                   :table        rows, columns           table, total, columns
 #     any other AbstractArray             :array        ranges                  values, ranges, size
 #     an AbstractString                   :text         range                   text, range, total
@@ -14,9 +14,9 @@
 #     anything else                       :structure    fields                  fields, total
 # ```
 #
-# `portable` of DataBrowserAPI gives the value that is read in place of a value, and is the
-# function that the author of a type extends. The methods of `kindof` and of `part` below then take
-# the kind and the part from the type of that value.
+# `StructUtils.lower` gives the value that is read in place of a value, as it gives the value that
+# a store saves, and is the function that the author of a type extends. The methods of `kindof` and
+# of `part` below then take the kind and the part from the type of that value.
 #
 # Each field of a structure, each column of a table and each element of an array is again a value,
 # which a *path* reaches: `scan(value; path=["points", "x"], ranges=[1:100])` reads the first 100
@@ -32,14 +32,19 @@ const REPRESENTATIONS = ("text/plain", "text/html", "image/svg+xml", "image/png"
 # The values that have no parts.
 const Scalar = Union{Number,Symbol,AbstractChar,Nothing,Missing}
 
-# The kind of a value that `portable` gave.
+# The value that is read in place of a value. An item reads as a structure with the fields `data`
+# and `metadata`.
+lowered(value) = StructUtils.lower(value)
+lowered(item::AbstractDataItem) = (; data=data(item), metadata=metadata(item))
+
+# The kind of a value that `lowered` gave.
 kindof(::AbstractString) = :text
 kindof(::AbstractVector{UInt8}) = :bytes
 kindof(x::AbstractArray) = Tables.istable(x) ? :table : :array
 kindof(::Scalar) = :scalar
 kindof(x) = Tables.istable(x) ? :table : :structure
 
-# The value that the name `name` reaches in a value that `portable` gave: a column of a table, an
+# The value that the name `name` reaches in a value that `lowered` gave: a column of a table, an
 # element of an array by its number, the value under a key of a dictionary, or a field.
 field(x, name::AbstractString) = field(x, Val(kindof(x)), name)
 field(x, ::Val{:table}, name) = Tables.getcolumn(Tables.columns(x), Symbol(name))
@@ -56,9 +61,22 @@ field(x, _, name) = error("A value of the type $(typeof(x)) has no part '$name'"
 Read a part of `value`, which is any Julia value. The reply says what kind of value it holds in
 `kind`, and `asked` names the part in the terms of that kind. Every range counts from 1, and a
 request without a range asks for the whole value. The kind comes from the type of
-`portable(value)`; see `DataBrowserAPI.portable`, which a type's author extends.
+`StructUtils.lower(value)`, which is `value` itself unless the author of its type defines a method,
+as for a metadata value that a store saves. For example, a spectrum that holds two vectors reads as
+a table of two columns:
 
-| `kind` | `portable(value)` is | The request names | The reply holds |
+```julia
+struct Spectrum
+    wavelength::Vector{Float64}
+    counts::Vector{Float64}
+end
+StructUtils.lower(spectrum::Spectrum) = (; spectrum.wavelength, spectrum.counts)
+```
+
+An item reads as a structure with the fields `data` and `metadata`. The representations of a value
+come from the value itself.
+
+| `kind` | `StructUtils.lower(value)` is | The request names | The reply holds |
 |:---|:---|:---|:---|
 | `:table` | a Tables.jl table | `rows`, a range, and `columns`, a list of names | `table`, a named tuple with one vector for each column asked for; `total`, the number of rows of the table; `columns`, the names of all its columns |
 | `:array` | any other `AbstractArray` | `ranges`, a range for each dimension, where `nothing` or a missing entry is the whole dimension | `values`, the array of the elements in the ranges; `ranges`, the ranges read; `size`, the size of the array |
@@ -104,10 +122,10 @@ exceptions:
 """
 function scan(value; path=(), mime=nothing, asked...)
     for name in path
-        value = field(portable(value), name)
+        value = field(lowered(value), name)
     end
     common = (; type=string(typeof(value)), representations=[x for x in REPRESENTATIONS if showable(x, value)])
-    mime === nothing && return merge(part(portable(value), Val(kindof(portable(value))); asked...), common)
+    mime === nothing && return merge(part(lowered(value), Val(kindof(lowered(value))); asked...), common)
     mime in common.representations || error("A value of the type $(typeof(value)) has no representation '$mime'")
     bytes = sprint(io -> show(io, MIME(mime), value); context=(:limit => true, :displaysize => (60, 160)))
     return merge((; kind=:representation, mime, bytes=Vector{UInt8}(bytes)), common)
@@ -149,7 +167,7 @@ function part(x, ::Val{:structure}; fields=nothing, _...)
     listed = map(Iterators.take(Iterators.drop(names, first(range) - 1), length(range))) do name
         ## A field that was never given a value reads as `missing`.
         value = x isa Union{AbstractDict,Tuple} ? x[name] : isdefined(x, name) ? getfield(x, name) : missing
-        value = portable(value)
+        value = lowered(value)
         short = value isa Scalar || value isa AbstractString && ncodeunits(value) <= 200
         (; name=string(name), kind=kindof(value), summary=summary(value), value=short ? value : nothing)
     end
