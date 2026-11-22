@@ -39,13 +39,13 @@ DataBrowserAPI.id(file::ValueFile) = file.name
 DataBrowserAPI.label(file::ValueFile) = file.name
 DataBrowserAPI.fingerprint(::ValueFile) = 1
 
-struct Sample <: AbstractDataItem
+struct Holder <: AbstractDataItem
     name::String
 end
-DataBrowserAPI.id(sample::Sample) = sample.name
-DataBrowserAPI.data(sample::Sample) = VALUES[sample.name]
-DataBrowserAPI.metadata(sample::Sample) = Dict(:type => string(typeof(VALUES[sample.name])))
-DataBrowserAPI.read(::ValuesProject, ::ValuesSource, file::ValueFile) = Sample(file.name)
+DataBrowserAPI.id(sample::Holder) = sample.name
+DataBrowserAPI.data(sample::Holder) = VALUES[sample.name]
+DataBrowserAPI.metadata(sample::Holder) = Dict(:type => string(typeof(VALUES[sample.name])))
+DataBrowserAPI.read(::ValuesProject, ::ValuesSource, file::ValueFile) = Holder(file.name)
 
 # The result of `process` for the cube: its data is twice the data that was read.
 struct Doubled <: AbstractDataItem
@@ -53,7 +53,7 @@ struct Doubled <: AbstractDataItem
 end
 DataBrowserAPI.id(doubled::Doubled) = doubled.name
 DataBrowserAPI.data(doubled::Doubled) = 2 .* VALUES[doubled.name]
-DataBrowserAPI.process(::ValuesProject, sample::Sample) = sample.name == "cube" ? Doubled(sample.name) : sample
+DataBrowserAPI.process(::ValuesProject, sample::Holder) = sample.name == "cube" ? Doubled(sample.name) : sample
 
 @testset "values: a scan reads a part of a value of any type" begin
     frame = W.scan(VALUES["frame"]; rows=11:13, columns=["current"])

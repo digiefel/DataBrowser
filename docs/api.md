@@ -189,6 +189,8 @@ DataBrowserCore.scan
 DataBrowserCore.write!
 DataBrowserCore.TableView
 DataBrowserCore.TreeView
+DataBrowserCore.ValueView
+DataBrowserAPI.portable
 DataBrowserCore.AllItems
 ```
 

@@ -87,16 +87,19 @@ DataBrowser.kind(::Type{NoteView}) = :note
 A client shows a `NoteView` once it has a renderer for the kind `note`;
 [the runtime interface](runtime-interface.md#Writing-a-renderer) describes how to write one.
 
-DataBrowser provides three view types:
+DataBrowser provides four view types:
 
 | View type | Kind | Input | Output | State |
 | --- | --- | --- | --- | --- |
 | `TableView` | `:table` | `rows` | `selection` | `scrollTop`, `widths`, `order`, `hidden`, `sortBy`, `descending` |
 | `TreeView` | `:tree` | `items` | `selection` | `expanded`, `scrollTop` |
 | `PlotView` | `:plot` | `items` | | `plot`, `url` |
+| `ValueView` | `:value` | `items` | | `image`, `expanded` |
 
-A `TreeView` shows items as a tree in which each group holds its members. A `PlotView` shows a
-plot that `register_plot!` added for the type of its items.
+A `TableView` shows one row for each item of its input, with the metadata of the item in the
+columns. A `TreeView` shows items as a tree in which each group holds its members. A `PlotView`
+shows a plot that `register_plot!` added for the type of its items. A `ValueView` shows the data
+of each item, which is a value of any type: a table, an array, a text, a struct, or a function.
 
 ## Adding a view to a workspace
 
@@ -202,10 +205,11 @@ Three functions read and write the values at these addresses. A client uses the 
 through the [runtime interface](runtime-interface.md), so a script can do everything that a
 client does.
 
-`scan(workspace, address; rows, columns)` reads a part of a value as a table. It returns the rows
-asked for as `table`, a named tuple with one vector for each column; the number of rows of the
-whole value as `total`; and the revision that the table shows as `revision`. Without `rows` or
-`columns`, the table holds every row or every column.
+`scan(workspace, address; asked...)` reads a part of the value at an address. The value is any
+Julia value, and the reply names its *kind* in `kind`, which says what a part is. The items of an
+input have the kind `:items`: the reply holds the rows asked for as `table`, a named tuple with
+one vector for each column, and the number of items of the input as `total`. Every reply also
+holds the revision that the part shows as `revision`.
 
 ```julia
 found = scan(workspace, "view/table/input/rows"; rows=1:30, columns=["id", "label"])
@@ -215,18 +219,37 @@ found.total          # the number of items of the input
 
 What `scan` returns depends on the address:
 
-| Address | Rows | Columns |
+| Address | `kind` | The reply holds |
 | --- | --- | --- |
-| an input | one for each item | `id`, `label`, `groups`, `tags`, and one for each metadata key of the workspace |
-| the input of a `TreeView` | one for each *line*, an item at one place of the tree | `id`, `label`, `depth`, `group`, `expanded`, `count`, `readiness` |
-| an output or a state | one | `value`; `missing` for an output that was never written |
-| `views` | one for each view, in the order in which they were added | `id`, `kind`, and `inputs`, `outputs` and `state`, each a dictionary from the name of a field to its address |
-| `layout` | one | `value`, as JSON text; `missing` before the first write |
+| an input | `:items` | `table`, with one row for each item and the columns `id`, `label`, `groups`, `tags`, and one for each metadata key of the workspace |
+| the input of a `TreeView` | `:items` | `table`, with one row for each *line*, an item at one place of the tree, and the columns `id`, `label`, `depth`, `group`, `expanded`, `count`, `readiness` |
+| an input, with `path=[id, "data"]` | the kind of the data | a part of the data of the item with that id |
+| an output or a state | the kind of what was written | that value; `missing` for an output that was never written |
+| `views` | `:views` | `table`, with one row for each view, in the order in which they were added, and the columns `id`, `kind`, and `inputs`, `outputs` and `state`, each a dictionary from the name of a field to its address |
+| `layout` | `:text` | `text`, the layout as JSON text; `missing` before the first write |
+
+The data of an item is a value of any type, and a scan reads a part of it in the terms of its
+kind: rows and columns of a table, a range for each dimension of an array, a range of bytes of a
+text, or a range of the fields of a struct. The names that follow `"data"` in `path` lead to a
+field, a column or an element:
+
+```julia
+at = "view/value/input/items"
+scan(workspace, at; path=["map 3", "data"], ranges=[1:30, 1:8]).values         # a 30×8 matrix
+scan(workspace, at; path=["map 3", "data"], ranges=[1:10:4000, 1:10:3000])     # every tenth element
+scan(workspace, at; path=["run 12", "data", "points"], rows=1:100)             # a field that is a table
+scan(workspace, at; path=["fit 2", "data"], mime="text/plain").bytes           # what the REPL prints
+```
+
+The docstring of `scan` in [the API reference](api.md) describes each kind. A type reads as the
+kind of another value when its author defines `DataBrowserAPI.portable` for it.
 
 `scan` never waits for an item. An item that is not computed yet shows the label and metadata of
 its latest version that has a result, and an id that the workspace does not have shows empty
-cells. Also, `scan` takes the time of the rows that it returns, whatever the number of items.
-A table with a state `sortBy` is the exception: each scan of its input sorts every row.
+cells. Likewise, while the data of an item is computed or read from its store, the reply holds
+`missing` with `working=true`, and the input gets a new revision when the data is there. Also,
+`scan` takes the time of the part that it returns, whatever the number of items and the size of
+the data. A table with a state `sortBy` is the exception: each scan of its input sorts every row.
 
 `subscribe(f, workspace, address)` calls `f(revision)` once at the start, and again each time the
 value at the address has a new revision. `f` gets the latest revision only: while a call of `f`

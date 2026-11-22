@@ -58,9 +58,9 @@ JSON.
                                                          now, and again at each new revision
     {"op":"unsubscribe","address":A}                  ─▶
     {"op":"scan","request":R,"address":A,
-     "rows":[first,last],"columns":[...]}             ─▶
+     "path":[...],"rows":[first,last],...}            ─▶
                                                       ◀─ {"op":"scan","request":R,"address":A,"kind":K,
-                                                          "revision":N,"total":M,"table":<binary>}
+                                                          "revision":N,"working":B,...}
     {"op":"write","address":A,"value":V}              ─▶
                                                       ◀─ {"op":"error","request":R,"message":"..."}
                                                          in place of a reply, when a message fails
@@ -71,7 +71,7 @@ JSON.
 | `hello` | nothing | `hello`, with the operations that the host has |
 | `subscribe` | follows the value at `address` for this client | `revision`, at once and at each new revision |
 | `unsubscribe` | stops following the value at `address` | none |
-| `scan` | reads the rows `rows` and the columns `columns` of the value at `address` | `scan`, with the rows in a binary field |
+| `scan` | reads a part of the value at `address` | `scan`, with the kind of the value and the part |
 | `write` | gives the output, the state or the layout at `address` the value `value` | none |
 
 ### Subscribing
@@ -87,26 +87,83 @@ ends its subscriptions.
 
 ### Scanning
 
-A scan asks for a part of the value at an address, as a table:
+A scan asks for a part of the value at an address. The value is any Julia value: the items of an
+input, the [`data`](api.md) of one of these items, the result of a computation, or what a view
+wrote. The reply names the *kind* of the value in `kind`, and the kind says what a part is:
 
-- `request` is a number chosen by the client. The reply holds the same number, so a client
-  matches each reply to its scan.
-- `rows` is `[first, last]`: the rows from `first`, counted from 0, up to the row before `last`.
-  Without `rows`, the reply holds every row.
-- `columns` is a list of column names. Without `columns`, the reply holds every column.
+| `kind` | The value is | The request names | The reply holds |
+| --- | --- | --- | --- |
+| `table` | a Tables.jl table, such as a `DataFrame` | `rows`, a range, and `columns`, a list of names | `table`; `total`, the number of rows of the table; `columns`, the names of all its columns |
+| `array` | any other array | `ranges`, a range for each dimension, where null is the whole dimension | `values` and `shape`; `ranges`, the ranges read; `size`, the size of the array |
+| `text` | a string | `range`, a range of bytes | `text`, the characters that start in the range; `range`, the bytes that they take; `total`, the number of bytes |
+| `bytes` | a vector of bytes | `range` | `bytes`; `range`; `total` |
+| `scalar` | a number, a symbol, a character, `nothing` or `missing` | nothing | `value` |
+| `structure` | anything else, such as a struct or a dictionary | `fields`, a range | `fields`, a list with the `name`, the `kind`, the `summary` and, for a scalar or a short text, the `value` of each field; `total`, the number of fields |
+| `items` | the items of an input | `rows` and `columns` | `table`, with one row for each item; `total` |
+| `views` | the views of the workspace | `rows` and `columns` | `table`, with one row for each view; `total` |
+| `representation` | any value, in a request with `mime` | `mime`, a MIME type | `mime`; `bytes`, what `show` writes for that MIME type |
 
-The reply holds `revision`, the revision that the rows show, `total`, the number of rows of the
-whole value, and `table`, a MessagePack binary field with the rows as one Arrow IPC stream.
+The request is an open map. Beside `op` and `address`, it holds:
 
-Each address gives a table of its own shape:
+- `request`, a number chosen by the client. The reply holds the same number, so a client matches
+  each reply to its scan.
+- The fields that name the part, from the table above. A range is `[first, last]`: the entries
+  from `first`, counted from 0, up to the entry before `last`. A range `[first, last, step]` takes
+  one entry in every `step`, which reads an array at a reduced resolution. Without a range, the
+  reply holds the whole value.
+- `path`, a list of names that leads from the value at the address to the value to read. A name
+  is a field of a structure, a key of a dictionary, a column of a table, or the number of an
+  element of an array, counted from 1.
 
-| Address | Rows | Columns |
+The reply holds `revision`, the revision that the part shows, and `working`, which is true when a
+later value is on its way. The reply of a value also holds `type`, the name of its Julia type,
+and `representations`, the MIME types that the value can be shown as, among `text/plain`,
+`text/html`, `image/svg+xml` and `image/png`. Every value has `text/plain`, so a client can show
+a value of any type, such as a function, as the text that the REPL prints.
+
+Three fields are MessagePack binary fields:
+
+- `table` holds the rows as one Arrow IPC stream. The host writes each column with the Arrow type
+  of its cells. Numbers, strings, and lists of them keep their type, and a cell of another type,
+  such as a dictionary, becomes its JSON text. Also, a column whose cells have several types,
+  such as numbers and strings, holds the JSON text of each cell, and the host marks its Arrow
+  field with the metadata key `json`.
+- `values` holds the elements of the part of an array as an Arrow IPC stream with one column,
+  `values`, in which the first dimension runs fastest. `shape` is the size of that part.
+- `bytes` holds the bytes as they are.
+
+A scan takes the time of the part that it returns, whatever the size of the value. The docstring
+of `scan` in [the API reference](api.md) lists the exceptions.
+
+#### The data of an item
+
+The data of an item is reached through an input that holds the item, with a `path` that starts
+with the id of the item and the name `data`. The names that follow lead into the data:
+
+```text
+    {"op":"scan","request":7,"address":"view/value/input/items",
+     "path":["map 3","data"],"ranges":[[0,30],[0,8]]}                ─▶
+                                                      ◀─ {"op":"scan","request":7,"kind":"array","type":"Matrix{Float64}",
+                                                          "size":[4000,3000],"ranges":[[0,30],[0,8]],"shape":[30,8],
+                                                          "values":<binary>,"revision":12,"working":false,...}
+```
+
+The data is that of the latest version of the item, which is the result of `read` or of the last
+`process` method. The name `metadata` in place of `data` reads the metadata of the item. The host
+never waits for the data: while the item is computed, or read from its store, the reply holds
+`missing` as a scalar with `working` true, and the input gets a new revision when the data is
+there.
+
+#### The values at each address
+
+| Address | `kind` | The value |
 | --- | --- | --- |
-| `views` | one for each view | `id`; `kind`; and `inputs`, `outputs` and `state`, each the JSON text of an object from the name of a field to its address |
-| `layout` | one | `value`: the layout as JSON text, or null before the first write |
-| an input, such as `view/table/input/rows` | one for each item | `id`, `label`, `groups`, `tags`, and one for each metadata key of the workspace |
-| the input of a tree view | one for each line of the tree | `id`, `label`, `depth`, `group`, `expanded`, `count`, `readiness` |
-| an output or a state | one | `value`: null for an output that was never written |
+| `views` | `views` | one row for each view, with the columns `id`; `kind`; and `inputs`, `outputs` and `state`, each the JSON text of an object from the name of a field to its address |
+| `layout` | `text` | the layout as JSON text; a scalar null before the first write |
+| an input, such as `view/table/input/rows` | `items` | one row for each item, with the columns `id`, `label`, `groups`, `tags`, and one for each metadata key of the workspace |
+| the input of a tree view | `items` | one row for each line of the tree, with the columns `id`, `label`, `depth`, `group`, `expanded`, `count`, `readiness` |
+| an input with a `path` | the kind of the value that the path reaches | an item, its data or its metadata |
+| an output or a state | the kind of what was written | a scalar null for an output that was never written |
 
 For example, the row of a tree view with the id `tree` in a scan of `views` holds:
 
@@ -117,11 +174,6 @@ For example, the row of a tree view with the id `tree` in a scan of `views` hold
     outputs   {"selection":"view/tree/output/selection"}
     state     {"expanded":"view/tree/state/expanded","scrollTop":"view/tree/state/scrollTop"}
 ```
-
-The host writes each column with the Arrow type of its cells. Numbers, strings, and lists of
-them keep their type, and a cell of another type, such as a dictionary, becomes its JSON text.
-Also, a column whose cells have several types, such as numbers and strings, holds the JSON text
-of each cell, and the host marks its Arrow field with the metadata key `json`.
 
 ### Writing
 
@@ -160,7 +212,7 @@ type Renderer = (el: HTMLElement, rt: Runtime, view: View) => void
 | Function | What it does |
 | --- | --- |
 | `rt.subscribe(address, f)` | calls `f(revision)` with the current revision of `address`, and again at each new revision. `f` gets the latest revision only, and the runtime client waits for a call of `f` to end before the next call. `rt.subscribe` returns a function that ends the calls. |
-| `rt.scan(address, { rows, columns })` | sends a scan and returns a promise of `{ table, revision, totalRows }`, where `table` is an Arrow table. A scan that fails rejects the promise. |
+| `rt.scan(address, part)` | sends a scan and returns a promise of the reply. `part` holds the fields of the request that name the part, such as `{ rows, columns }` or `{ path, ranges }`. In the reply, `kind` says which fields it has; `table` is an Arrow table, `values` an array and `bytes` a `Uint8Array`. A scan that fails rejects the promise. |
 | `rt.write(address, value)` | sends a write, and returns at once. |
 
 `renderer(kind, draw)` adds a renderer to the client. The renderer below draws a view of the
@@ -168,14 +220,17 @@ kind `note` that has a state `text`:
 
 ```ts
 import { renderer } from './renderer'
+import { whole } from './runtime'
 
 export default renderer('note', (el, rt, view) => {
   rt.subscribe(view.state.text, async () => {
-    const batch = await rt.scan(view.state.text)
-    el.textContent = String(batch.table.getChildAt(0)?.get(0))
+    el.textContent = String(whole(await rt.scan(view.state.text)))
   })
 })
 ```
+
+`whole(reply)`, from `./runtime`, gives the value of a reply that holds a small value, such as a
+state: a number, a text, a list, or an object with the fields of a structure.
 
 The file of a renderer goes in `DataBrowserLive/src`, and `src/main.ts` imports it, as it
 imports `./table`. From then on, the client draws every view of that kind with it. A view whose
@@ -215,7 +270,7 @@ const batch = await rt.scan(view.inputs.rows, {
 
 The renderer learns the names of all the columns from a scan of no rows, `{ rows: [0, 0] }`,
 at each new revision of the input. A field of `batch.table` with the metadata key `json` tells
-the renderer to read its cells as JSON. `batch.totalRows` gives the height of the whole table,
+the renderer to read its cells as JSON. `batch.total` gives the height of the whole table,
 which the scroll bar needs, although the element holds only the scanned rows. The renderer calls
 `draw` after each new revision of `view.inputs.rows`, after a scroll, and after a change of the
 size of the element.
@@ -227,19 +282,37 @@ view can write it too:
 
 ```ts
 rt.subscribe(view.outputs.selection, async () => {
-  selected = [...((await rt.scan(view.outputs.selection)).table.getChildAt(0)?.get(0) ?? [])].map(String)
+  selected = (whole(await rt.scan(view.outputs.selection)) ?? []).map(String)
   draw()
 })
 ```
 
-The scan of an output or a state returns a table of one row with the column `value`, so
-`table.getChildAt(0)?.get(0)` is the value. The renderer follows each state in the same way. For
+The renderer follows each state in the same way. For
 example, when a person moves a column, the renderer writes the new order with
 `rt.write(view.state.order, order)`: the workspace keeps it, and every window of the view shows
 it. The host sorts the rows, so the renderer only writes the states `sortBy` and `descending`
 and scans the rows on screen again.
 
 When a window closes, the client ends the subscriptions that its renderer made through `rt`.
+
+### The value renderer
+
+`DataBrowserLive/src/value.ts` draws the kind `value`, which a `ValueView` declares in Julia. It
+shows the data of each item of the input `items`, whatever its type, and asks only for the part
+on screen. It first scans `{ path: [id, 'data'], rows: [0, 0], ranges: [[0, 0]], range: [0, 0], fields: [0, 0] }`,
+a part with no entries, to learn the kind of the data. It then draws by kind:
+
+| Kind | What the renderer shows | What it scans |
+| --- | --- | --- |
+| `table` | the rows and columns, drawn as the table renderer draws them | the rows and the columns on screen |
+| `array` | a grid of the first two dimensions, or an image when the state `image` is true | the elements on screen; for an image, one element for each pixel of the window, with a step |
+| `text` | the text | the first bytes |
+| `bytes` | the bytes in hexadecimal | the first bytes |
+| `structure` | one line for each field, which opens to show the value of the field | the fields, and the value under each open field with a longer `path` |
+| any other value | its best representation: `image/png` or `image/svg+xml` as an image, `text/html` in a sandboxed frame, or `text/plain` | that representation |
+
+The state `expanded` holds the paths of the open fields, so every window of the view shows the
+same fields.
 
 ### Connections that close
 
