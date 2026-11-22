@@ -80,6 +80,18 @@ try {
   await wrote('view/t2/state/hidden', ['id', 'temperature'])
   await page.waitForFunction(() => document.querySelectorAll('db-window[data-id="w-t2"] .row[data-row="0"] > div').length === 5)
 
+  // A click on a header sorts the rows in the host, a second click reverses the order, and a third removes the sort.
+  const header = () => page.locator('db-window[data-id="w-t2"] .header > div', { hasText: 'sample' })
+  const second = text => page.locator('db-window[data-id="w-t2"] .row[data-row="1"] > div', { hasText: text }).first().waitFor()
+  await header().click({ position: { x: 20, y: 12 } })
+  await second('S1')
+  assert.equal(await header().getAttribute('aria-sort'), 'ascending')
+  await header().click({ position: { x: 20, y: 12 } })
+  await second('S7')
+  await header().click({ position: { x: 20, y: 12 } })
+  await second('S2')
+  await wrote('view/t2/state/sortBy', '')
+
   // Scrolling shows later rows, and the position goes to the view's state.
   await t1.locator('.table').evaluate(el => (el.scrollTop = 50_000 * 24))
   await t1.locator('.row[data-row="50000"]').waitFor()

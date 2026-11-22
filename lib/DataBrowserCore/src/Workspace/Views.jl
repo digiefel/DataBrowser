@@ -44,7 +44,7 @@
 
 """
     TableView(; rows=LiveSelection(), selection=ViewOutput(), scrollTop=0.0,
-        widths=Dict(), order=[], hidden=["id"])
+        widths=Dict(), order=[], hidden=["id"], sortBy="", descending=false)
 
 A view of kind `:table`: a table with one row for each item of its input `rows`. Its output
 `selection` holds the ids of the items that a person selects in the table. With
@@ -59,6 +59,11 @@ and a script can write them too:
 - `order` holds the names of the columns in the order in which the table shows them. The columns
   that `order` leaves out follow, in the order of the input.
 - `hidden` holds the names of the columns that the table does not show.
+- `sortBy` names the column that the table is sorted by, and `descending` says whether the
+  largest cell comes first. [`scan`](@ref) of `rows` gives the rows in that order, so a client asks
+  for the rows on screen alone. Numbers come before text, rows with equal cells keep the order of
+  the input, and rows with a missing cell come last. With `sortBy=""`, the rows have the order
+  of the input.
 
 ```julia
 visualize!(workspace, TableView(; hidden=["id", "groups"]); id="table")
@@ -72,11 +77,34 @@ struct TableView <: AbstractView
     widths::Dict{String,Float64}
     order::Vector{String}
     hidden::Vector{String}
+    sortBy::String
+    descending::Bool
 end
 TableView(; rows::ViewInput=LiveSelection(), selection::ViewOutput=ViewOutput(), scrollTop::Real=0.0,
-    widths::AbstractDict=Dict{String,Float64}(), order::Vector{String}=String[], hidden::Vector{String}=["id"]) =
-    TableView(rows, selection, scrollTop, widths, order, hidden)
+    widths::AbstractDict=Dict{String,Float64}(), order::Vector{String}=String[], hidden::Vector{String}=["id"],
+    sortBy::AbstractString="", descending::Bool=false) =
+    TableView(rows, selection, scrollTop, widths, order, hidden, sortBy, descending)
 DataBrowserAPI.kind(::Type{TableView}) = :table
+
+# What a table sorts a cell by: numbers come before text, and any other value counts as its text.
+rank(cell::Real) = (1, cell, "")
+rank(cell) = (2, 0, cell isa AbstractString ? cell : string(cell))
+
+# The ids `ids` in the order in which the table view that the workspace holds under `id` shows
+# them, as its state `sortBy` and `descending` says. A column that the input does not have leaves
+# the order of `ids`.
+# TODO(scale): each scan of a sorted table reads every cell of every row of the input and sorts the
+# rows. Read the column `sortBy` alone, and keep the order until the input or the state changes.
+function sorted(workspace::Workspace, version::Version, ids::Vector{String}, id::AbstractString)::Vector{String}
+    views = workspace.views
+    by, descending = @lock views.lock (views.values["view/$id/state/sortBy"], views.values["view/$id/state/descending"])
+    isempty(by) && return ids
+    found = Selection(workspace, version, (@atomic workspace.shared), Int32[number(version, x) for x in ids]; every=true)
+    cells = get(merge(Tables.columns(found), (; id=ids)), Symbol(by), nothing)
+    cells === nothing && return ids
+    present = findall(!ismissing, cells)
+    return ids[[present[sortperm([rank(cells[n]) for n in present]; rev=descending)]; findall(ismissing, cells)]]
+end
 
 # The part of a view that a field of the type `T` belongs to, as addresses name it.
 role(::Type{<:ViewInput}) = "input"
@@ -315,7 +343,8 @@ each column, which is a Tables.jl table.
 - `layout` gives one row and one column `value`, which holds the value written last as JSON text,
   or `missing` before the first write.
 
-`scan` takes the time of the rows that it returns, whatever the number of items.
+`scan` takes the time of the rows that it returns, whatever the number of items. A sorted table
+is the exception: see [`TableView`](@ref).
 """
 function scan(workspace::Workspace, address::AbstractString; rows=nothing, columns=nothing)
     views = workspace.views
@@ -341,8 +370,9 @@ function scan(workspace::Workspace, address::AbstractString; rows=nothing, colum
             total, table = lines(workspace, view, split(address, '/')[2], rows)
         elseif getfield(view, name) isa ViewInput
             ids = items(workspace, getfield(view, name))
-            total, ids = length(ids), part(ids)
             version = @atomic workspace.items.version
+            view isa TableView && (ids = sorted(workspace, version, ids, split(address, '/')[2]))
+            total, ids = length(ids), part(ids)
             found = Selection(workspace, version, (@atomic workspace.shared), Int32[number(version, x) for x in ids]; every=true)
             ## An id that the workspace does not have keeps its row, with the default cells.
             table = merge(Tables.columns(found), (; id=ids))

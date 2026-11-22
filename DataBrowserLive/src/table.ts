@@ -1,5 +1,6 @@
 // The declaration is in Julia: kind :table, input rows, output selection, and the state scrollTop,
-// widths, order and hidden. This client draws every view of kind :table with this renderer.
+// widths, order, hidden, sortBy and descending. This client draws every view of kind :table with
+// this renderer. The host sorts the rows, so the table asks for the rows on screen alone.
 
 import { DataType, type Field } from 'apache-arrow'
 import './table.css'
@@ -77,11 +78,14 @@ export default renderer('table', (el, rt, view) => {
   let written = 0 // the scroll position last written to the view's state
   let selected = '' // the id of the selected row. TODO: follow view.outputs.selection, which other views and the host can also write
   // The state of the view, as the workspace holds it: the width of each resized column in pixels,
-  // the names of the columns in the order to show them, and the names of the hidden columns.
+  // the names of the columns in the order to show them, the names of the hidden columns, the name
+  // of the column that the host sorts the rows by, and whether the largest cell comes first.
   let widths: Record<string, number> = {}
   let order: string[] = []
   let hidden: string[] = []
-  let waiting = 4 // the number of values of the state that the host has not given yet
+  let sortBy = ''
+  let descending = false
+  let waiting = 6 // the number of values of the state that the host has not given yet
   let fields: Field[] = [] // the columns of the input
   let drawing = false
   let again = false
@@ -125,6 +129,7 @@ export default renderer('table', (el, rt, view) => {
             const name = place(cell(column.name), column)
             name.dataset.column = column.name
             name.classList.toggle('number', DataType.isInt(column.field.type) || DataType.isFloat(column.field.type))
+            if (column.name === sortBy) name.ariaSort = descending ? 'descending' : 'ascending'
             name.append(Object.assign(document.createElement('i'), { className: 'grip' }))
             return name
           }),
@@ -168,7 +173,8 @@ export default renderer('table', (el, rt, view) => {
   }
 
   // Dragging the grip of a column changes its width, and dragging its name moves the column to
-  // where the marker shows. The workspace gets the new width or order once, at the end.
+  // where the marker shows. The workspace gets the new width or order once, at the end. A click on
+  // a name sorts by its column, a second click reverses the order, and a third removes the sort.
   let drag: { name: string; x: number; width: number; grip: boolean; before?: string } | undefined
   header.onpointerdown = event => {
     const target = event.target as HTMLElement
@@ -196,11 +202,16 @@ export default renderer('table', (el, rt, view) => {
   header.onpointerup = () => {
     if (!drag) return
     const { name, grip, before } = drag
-    const moved = !marker.hidden && before !== name
     drag = undefined
+    if (grip) return rt.write(view.state.widths, widths)
+    if (marker.hidden) {
+      const [by, down] = sortBy !== name ? [name, false] : descending ? ['', false] : [name, true]
+      if (down !== descending) rt.write(view.state.descending, (descending = down))
+      if (by !== sortBy) rt.write(view.state.sortBy, (sortBy = by))
+      return draw()
+    }
     marker.hidden = true
-    if (grip) rt.write(view.state.widths, widths)
-    if (!moved) return
+    if (before === name) return
     order = columns().map(column => column.name).filter(other => other !== name)
     order.splice(before ? order.indexOf(before) : order.length, 0, name)
     rt.write(view.state.order, order)
@@ -217,8 +228,8 @@ export default renderer('table', (el, rt, view) => {
   )
   new ResizeObserver(draw).observe(el)
 
-  // Take each value of the state from the host, and draw once they are all here. The widths, the
-  // order and the hidden columns can also change in the host or in another window.
+  // Take each value of the state from the host, and draw once they are all here. Each of them can
+  // also change in the host or in another window.
   const follow = (address: string, set: (value: any) => void) => {
     let first = true
     rt.subscribe(address, async () => {
@@ -231,6 +242,8 @@ export default renderer('table', (el, rt, view) => {
   follow(view.state.widths, value => (widths = JSON.parse(value)))
   follow(view.state.order, value => (order = [...value]))
   follow(view.state.hidden, value => (hidden = [...value]))
+  follow(view.state.sortBy, value => (sortBy = value))
+  follow(view.state.descending, value => (descending = value))
   // The table starts from the scroll position kept in the state, and writes its own from then on.
   // TODO: two windows of one view should each keep their own scroll position.
   rt.scan(view.state.scrollTop).then(batch => {

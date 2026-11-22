@@ -66,6 +66,20 @@
   box-shadow: inset -1px -1px var(--line);
 }
 
+/* An arrow marks the column that the rows are sorted by. */
+.table .header > [aria-sort] {
+  color: var(--text);
+}
+
+.table .header > [aria-sort]::after {
+  content: ' ↑';
+  color: var(--accent);
+}
+
+.table .header > [aria-sort='descending']::after {
+  content: ' ↓';
+}
+
 /* The grip of a column lies over its right border. */
 .table .grip {
   position: absolute;

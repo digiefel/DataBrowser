@@ -14,7 +14,7 @@ export const SCROLL_TOP = 'view/t1/state/scrollTop'
 const TOTAL = 100_000
 
 // The state of a table view, with the value that each one starts with.
-const STATE = { scrollTop: 0, widths: {}, order: [], hidden: ['id'] }
+const STATE = { scrollTop: 0, widths: {}, order: [], hidden: ['id'], sortBy: '', descending: false }
 const table = id => ({
   id,
   kind: 'table',
@@ -55,8 +55,11 @@ export async function startHost(port = 0) {
       return [tableFromArrays(table), TOTAL]
     }
     if (address === 'view/t2/input/rows') {
-      const rows = []
-      for (let row = Math.max(0, first); row < Math.min(400, last); row++) rows.push(row)
+      // The rows in the order of the state: by `sample`, the only column that this host sorts by.
+      const down = values.get('view/t2/state/descending') ? -1 : 1
+      const sorted = Array.from({ length: 400 }, (_, row) => row)
+      if (values.get('view/t2/state/sortBy') === 'sample') sorted.sort((a, b) => down * ((a % 7) - (b % 7)) || a - b)
+      const rows = sorted.slice(Math.max(0, first), Math.min(400, last))
       // A cell of each kind: a path, a list, a number, a missing value, and the JSON text of a
       // column whose cells have several types.
       const table = tableFromArrays({

@@ -78,6 +78,12 @@ Base.set_active_project(joinpath(mktempdir(), "Project.toml"))
         @test W.revision(workspace, "view/one/input/rows") == before
         @test W.scan(workspace, "view/two/input/rows"; columns=[:measured]).table.measured == [true]
 
+        # A sorted table gives its rows in the order of the column.
+        W.visualize!(workspace, W.TableView(; rows=FixedItems(["w2", "w1"]), sortBy="lot"); id="sorted")
+        @test W.scan(workspace, "view/sorted/input/rows"; rows=1:1).table.id == ["w1"]
+        W.write!(workspace, "view/sorted/state/descending", true)
+        @test W.scan(workspace, "view/sorted/input/rows").table.id == ["w2", "w1"]
+
         # A write to an output that is the selection of the workspace selects in the workspace.
         W.visualize!(workspace, W.TableView(; selection=ViewOutput(LiveSelection())); id="selecting")
         W.write!(workspace, "view/selecting/output/selection", ["w1"])
