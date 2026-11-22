@@ -328,16 +328,16 @@ query_items(workspace::Workspace)::Vector{String} = sort!(items(workspace))
 
 """
 Block until the workspace has no running scan, no cache loading and no queued or running work, and
-the latest version of the table `items` shows it, or until `timeout` seconds pass. Cache writes
-still flushing do not delay it: reads overlay the write buffer, and closing the workspace drains it.
+the latest version of the table `items` shows it, and return the workspace. When `timeout` seconds
+pass while work remains, throw an error. Cache writes still flushing do not delay it: reads overlay
+the write buffer, and closing the workspace drains it.
 """
 function wait_workspace_idle!(workspace::Workspace; timeout::Real=60)::Workspace
-    ## TODO: Surface timeout through the public API instead of returning an unfinished workspace.
     deadline = time() + Float64(timeout)
     items = workspace.items
     ## The call waits, without the catalog lock, for a pass of `keep!` that ends after it and finds
     ## no work left.
-    @lock items.lock begin
+    idle = @lock items.lock begin
         timer = Timer(_ -> @lock(items.lock, notify(items.published)), max(deadline - time(), 0))
         try
             asked = items.passes
@@ -345,10 +345,13 @@ function wait_workspace_idle!(workspace::Workspace; timeout::Real=60)::Workspace
             while items.idle <= asked && !items.closed && time() < deadline
                 wait(items.published)
             end
+            items.idle > asked || items.closed
         finally
             close(timer)
         end
     end
+    completed, total, running = work_counts(workspace)
+    idle || error("The workspace still works after the timeout of $timeout seconds: $completed of $total jobs done, $running running")
     return workspace
 end
 

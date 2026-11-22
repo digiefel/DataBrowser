@@ -48,7 +48,7 @@ status(workspace)                      # documented fields: counts, errors, scan
                                        # today `workspace_status(workspace)`
 isopen(workspace)                      # today the field `workspace.closed`
 close(workspace)                       # today `close_workspace!(workspace)`
-wait_workspace_idle!(workspace)        # throws on timeout; today returns quietly
+wait_workspace_idle!(workspace)        # throws on timeout
 generation(workspace)                  # public, with a docstring; today internal
 ```
 

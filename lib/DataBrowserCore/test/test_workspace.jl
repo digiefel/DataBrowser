@@ -144,8 +144,7 @@ end
         Threads.atomic_add!(ws.generation, 1)
         reader = Threads.@spawn (W.workspace_status(ws), W.work_counts(ws), W.revision(ws, value),
             W.cache_info(ws, value), W.last_execution(ws, value), W.readiness(ws, "1"),
-            W.computation(ws, "1"), inputs(value), W.id(value), W.calls(ws, ["1"]),
-            W.wait_workspace_idle!(ws; timeout=0.2))
+            W.computation(ws, "1"), inputs(value), W.id(value), W.calls(ws, ["1"]))
         @test timedwait(() -> istaskdone(reader), 1.0) === :ok
         @test fetch(reader)[4].cached
         writer = Threads.@spawn begin
@@ -535,6 +534,20 @@ end
         notify(project.gate)
         settled(ws)
         @test sort(items_of(ws)) == ["folder/a/1", "folder/b/1"]
+    finally
+        notify(project.gate)
+        W.close_workspace!(ws)
+    end
+end
+
+@testset "waiting for an idle workspace throws when its timeout passes while work remains" begin
+    project = GatedProject(Base.Event())
+    ws = W.open_workspace(project, GatedSource(); cache=false)
+    try
+        @test_throws ErrorException W.wait_workspace_idle!(ws; timeout=0.1)
+        notify(project.gate)
+        @test W.wait_workspace_idle!(ws) === ws
+        @test !W.workspace_status(ws).busy
     finally
         notify(project.gate)
         W.close_workspace!(ws)
