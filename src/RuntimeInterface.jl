@@ -79,8 +79,21 @@ function batch(table::NamedTuple)::Binary
     columns = map((column, json) -> json ? Union{Missing,String}[cell === missing ? missing : JSON.json(cell) for cell in column] : column, cells, mixed)
     ## Arrow takes no empty dictionary of metadata.
     marked = Dict(name => ["json" => "true"] for (name, json) in pairs(mixed) if json)
-    stream = IOBuffer()
-    Arrow.write(stream, columns; colmetadata=isempty(marked) ? nothing : marked)
+    ## The messages of the stream, as `Arrow.write` writes them: the schema, the values of each
+    ## dictionary-encoded column, the rows, and the end. `Arrow.write` gives each message to a
+    ## second task, and waking the thread of that task takes longer than writing a small table.
+    ## TODO: these functions are internal to Arrow.jl; ask Arrow.jl for a writer on the calling task.
+    stream, encodings, blocks = IOBuffer(), Dict{Int64,Any}(), (Arrow.Block[], Arrow.Block[])
+    rows = Arrow.toarrowtable(columns, encodings, false, nothing, true, false, false, Arrow.DEFAULT_MAX_DEPTH, nothing,
+        Arrow._normalizecolmeta(isempty(marked) ? nothing : marked))
+    schema = Ref(Arrow.Tables.schema(rows))
+    write(stream, Arrow.makeschemamsg(schema[], rows), blocks, schema, 8)
+    for (id, encoding) in sort!(collect(encodings); by=first, rev=true)
+        values = encoding.value.data
+        write(stream, Arrow.makedictionarybatchmsg(Arrow.Tables.Schema((:col,), (eltype(values),)), (col=values,), id, false, 8), blocks, schema, 8)
+    end
+    write(stream, Arrow.makerecordbatchmsg(schema[], rows, 8), blocks, schema, 8)
+    write(stream, Arrow.Message(UInt8[], nothing, 0, true, false, Arrow.Meta.Schema), blocks, schema, 8)
     return Binary(take!(stream))
 end
 
@@ -150,7 +163,12 @@ function serve(workspace)
                 ## the reply to the read of a table of 8 MB is sent in about half the time.
                 ccall(:uv_send_buffer_size, Cint, (Ptr{Cvoid}, Ref{Cint}), client.handle, 1 << 20)
                 push!(filter!(isopen, clients), client)
-                errormonitor(Threads.@spawn answer(workspace, client))
+                ## The interactive thread is the one that reads and writes the sockets. A task
+                ## of another thread wakes that thread for each message, which takes 0.05 to
+                ## 0.1 ms: ten times the round trip of a small message.
+                ## TODO: a read that takes long, such as a sorted table of a million rows,
+                ## holds the interactive thread; give such a read to another thread.
+                errormonitor(Threads.@spawn :interactive answer(workspace, client))
             end
         catch error
             ## `close` on the server ends `accept` with an error.
