@@ -461,6 +461,7 @@ function membership!(workspace::Workspace, x::String, group::String, holds::Bool
     holds ? (changed && push!(groups, group)) : filter!(!=(group), groups)
     isempty(groups) && delete!(workspace.groups, x)
     changed && write!(workspace, x)
+    changed && recount!(workspace, group, holds)
     for row in copy(get(workspace.versions, x, Row[]))
         holds ? member!(workspace, x, row, group) : row!(workspace, "member process:$x@$(row.index) in $group", nothing)
     end

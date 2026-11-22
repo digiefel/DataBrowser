@@ -237,7 +237,9 @@ function scan(workspace::Workspace, address::AbstractString; rows=nothing, colum
             state=[addresses(x, view, "state") for (x, view) in declared])
     else
         view, name = @lock views.lock located(views, address)
-        if getfield(view, name) isa ViewInput
+        if view isa TreeView && getfield(view, name) isa ViewInput
+            total, table = lines(workspace, view, split(address, '/')[2], rows)
+        elseif getfield(view, name) isa ViewInput
             ids = items(workspace, getfield(view, name))
             total, ids = length(ids), part(ids)
             version = @atomic workspace.items.version
@@ -271,6 +273,7 @@ function write!(workspace::Workspace, address::AbstractString, value)::Nothing
         T <: ViewInput && error("'$address' is an input, which takes its value from $(getfield(view, name))")
         views.values[address] = T === ViewOutput ? value : convert(T, value)
         views.revisions[address] = get(views.revisions, address, 0) + 1
+        written!(workspace, view, name, value)
     end
     notify(views.event)
     return nothing

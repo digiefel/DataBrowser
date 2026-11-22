@@ -633,6 +633,7 @@ include("Workspace/Operations.jl")
 include("Workspace/Status.jl")
 include("Workspace/Calls.jl")
 include("Workspace/Views.jl")
+include("Workspace/Tree.jl")
 include("Workspace/MemoryDiagnostics.jl")
 
 function open_workspace(
