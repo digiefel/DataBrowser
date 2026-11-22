@@ -147,7 +147,7 @@ function serve(workspace)
             while true
                 client = Sockets.accept(server)
                 ## The operating system gives a socket a buffer of 8 KiB on macOS. With 1 MiB,
-                ## the scan of a table of 8 MB takes 10 ms in place of 18 ms.
+                ## the reply to the scan of a table of 8 MB is sent in about half the time.
                 ccall(:uv_send_buffer_size, Cint, (Ptr{Cvoid}, Ref{Cint}), client.handle, 1 << 20)
                 push!(filter!(isopen, clients), client)
                 errormonitor(Threads.@spawn answer(workspace, client))
