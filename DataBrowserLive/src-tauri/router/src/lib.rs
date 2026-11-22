@@ -17,6 +17,13 @@
 //! subscribes again to every address of that host and sends again each scan that has no reply.
 // TODO: a named pipe on Windows; this crate builds on Unix only.
 // TODO: a write made while its host is away is lost.
+// TODO: read a stored array in place. Today no store has a file that maps as it is: a
+// `MemoryStore` keeps values in Julia memory, and a `DuckDBStore` keeps tables as compressed
+// DuckDB blocks and other data as bytes of Julia's Serialization, all inside `values.duckdb`,
+// which one process opens at a time. It takes a store that writes each array to an uncompressed
+// Arrow IPC file, chosen with `storage(project, T)`, and a scan reply that names the file, the
+// offset and the length in place of the bytes; the router then maps that range.
+// TODO: the op `request` of the terminal server, which starts and stops a terminal.
 
 use rmpv::{Value, ValueRef};
 use std::collections::HashMap;

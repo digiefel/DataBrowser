@@ -43,6 +43,11 @@ prefix `""`, so it owns every address that no other host owns.
 The crate `DataBrowserLive/src-tauri/router` is the Rust side without a window: `Router` has the
 same three operations for Rust code.
 
+A value travels as bytes in the reply to a scan, also a large array.
+TODO: the Rust side reads a stored array in place, from a file that the host and the client both
+map. No store has such a file today: a `DuckDBStore` keeps values inside `values.duckdb`, as
+compressed columns and as bytes of Julia's Serialization, and a `MemoryStore` has no file.
+
 ## Messages
 
 A message is one *frame*: a length of 4 bytes, little-endian, followed by one MessagePack map of
