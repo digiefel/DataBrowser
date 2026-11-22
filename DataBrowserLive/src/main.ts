@@ -21,6 +21,12 @@ declare global {
 }
 
 // The host's address: `?host=` in a browser, the Tauri process's DATABROWSER_HOST, or the default.
+// Whether two JSON values are equal, whatever the order of their keys.
+const same = (a: any, b: any): boolean =>
+  a === b ||
+  (!!a && !!b && typeof a === 'object' && typeof b === 'object' &&
+    Object.keys(a).length === Object.keys(b).length && Object.keys(a).every(key => same(a[key], b[key])))
+
 const rt = connect(
   new URLSearchParams(location.search).get('host') ?? window.DATABROWSER_HOST ?? 'ws://127.0.0.1:8710/runtime',
 )
@@ -92,6 +98,9 @@ class DBTiling extends HTMLElement {
   focused = ''
   zoomed = ''
   loaded = { views: false, layout: false }
+  // The number of layouts written by this client, and the text of the last one.
+  written = 0
+  echo: unknown = undefined
   screen = document.createElement('div')
   status = document.createElement('footer')
 
@@ -114,7 +123,13 @@ class DBTiling extends HTMLElement {
     // Read the layout at start, and follow it: another client of the workspace may change it.
     // A workspace without a layout fails the scan.
     const read = async () => {
+      const written = this.written
       const text = await rt.scan('layout').then(batch => batch.table.getChildAt(0)?.get(0), () => null)
+      // A layout written here during the scan is newer than the answer; its own revision follows.
+      if (written !== this.written) return
+      // The answer to this client's own write changes nothing; applying it would replace the tree under a drag.
+      // TODO: a layout from another client that arrives during a drag still replaces the tree.
+      if (text && same(JSON.parse(text), this.echo)) return
       this.layout = text ? JSON.parse(text) : undefined
       this.loaded.layout = true
       this.render()
@@ -127,7 +142,7 @@ class DBTiling extends HTMLElement {
       const leaf = this.root && leaves(this.root).find(leaf => leaf.id === this.focused)
       if (!this.root || !leaf) return
       this.layout = f(this.root, leaf)
-      rt.write('layout', this.layout)
+      this.store()
       this.render()
     }
     const focus = (id: string | undefined) => {
@@ -257,7 +272,10 @@ class DBTiling extends HTMLElement {
         swap(target.dataset.id)
       }
       // The border moved on screen during the drag; the workspace gets the layout once, at the end.
-      if (border) rt.write('layout', (this.layout = this.root))
+      if (border) {
+        this.layout = this.root
+        this.store()
+      }
       for (const window of this.windows.values()) window.classList.remove('target')
       border = undefined
       carried = ''
@@ -265,6 +283,13 @@ class DBTiling extends HTMLElement {
   }
 
   // Put every window and border of the layout in its place, and close the windows that left the layout.
+  // Store the layout in the workspace.
+  store() {
+    this.written++
+    this.echo = JSON.parse(JSON.stringify(this.layout))
+    rt.write('layout', this.layout)
+  }
+
   render() {
     if (!this.loaded.views || !this.loaded.layout) return
     this.root = this.layout ?? tile([...this.views.keys()])
