@@ -117,8 +117,8 @@ export default renderer('table', (el, rt, view) => {
       while (again) {
         again = false
         const first = Math.floor(top / ROW_HEIGHT)
-        // The columns on screen, and the ones within the width of a column of it. Every row also
-        // carries its id.
+        // The columns on screen, and the ones less than WIDTH pixels to the left or right of it, which a
+        // short scroll shows. Every row also carries its id.
         const all = columns()
         const placed = all.filter(column => column.left + column.width > el.scrollLeft - WIDTH && column.left < el.scrollLeft + el.clientWidth + WIDTH)
         const batch = await rt.scan(view.inputs.rows, {
