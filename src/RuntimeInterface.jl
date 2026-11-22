@@ -1,72 +1,112 @@
 # The *runtime interface* is the protocol between a client, which shows the views of a workspace,
-# and the Julia process that holds the workspace. `serve` offers it over a WebSocket, at
-# `ws://HOST:PORT/runtime`. Each text frame is a JSON object with a field `op`:
+# and the Julia process that holds the workspace. `serve` offers it on a Unix domain socket, and
+# writes the path of the socket to the file `databrowser.socket` in the folder of the workspace.
+# Each frame is a 4-byte little-endian length followed by one MessagePack map with a field `op`:
 #
 # ```text
 #     client                                               host
-#     {"op":"hello"}                                    ─▶
-#                                                       ◀─ {"op":"hello","capabilities":["subscribe","scan","write"]}
-#     {"op":"subscribe","address":A}                    ─▶
-#                                                       ◀─ {"op":"revision","address":A,"revision":N}
+#     {op: "hello"}                                     ─▶
+#                                                       ◀─ {op: "hello", capabilities: ["subscribe", "scan", "write"]}
+#     {op: "subscribe", address: A}                     ─▶
+#                                                       ◀─ {op: "revision", address: A, revision: N}
 #                                                          now, and again at each new revision
-#     {"op":"unsubscribe","address":A}                  ─▶
-#     {"op":"scan","request":R,"address":A,
-#      "rows":[first,last],"columns":[...]}             ─▶
-#                                                       ◀─ {"op":"scan","request":R,"address":A,
-#                                                           "revision":N,"totalRows":M,"working":B}
-#                                                       ◀─ one binary frame: the rows as an Arrow IPC stream
-#     {"op":"write","address":A,"value":V}              ─▶
+#     {op: "unsubscribe", address: A}                   ─▶
+#     {op: "scan", request: R, address: A,
+#      path: [...], rows: [first, last], ...}           ─▶
+#                                                       ◀─ {op: "scan", request: R, address: A, revision: N,
+#                                                           working: B, kind: K, ...}
+#     {op: "write", address: A, value: V}               ─▶
 # ```
 #
 # An *address* names a value of the workspace, such as `views` or `view/table1/input/rows`, and a
 # *revision* is a number that increases each time the value changes: see `subscribe`, `scan` and
 # `write!` of DataBrowserCore, which answer these messages. The address `layout` holds one value
-# for the client to keep which windows it shows, and where: a write gives it any JSON value, and a
-# scan returns one row whose column `value` holds that value as JSON text.
+# for the client to keep which windows it shows, and where: a write gives it any value that JSON
+# can hold, and a scan returns that value as JSON text.
 #
-# In a scan, `rows` counts from 0 and leaves `last` out, and both `rows` and `columns` are optional.
-# `working` is `true` when the address is an input that is the result of a computation, and a
-# later result is being computed: the batch then holds the last result, and a new revision follows
-# when the later one is ready. When the computation failed, the scan gets the reply `error`.
-# In the batch, a column whose cells have several types, such as numbers and strings, holds the
-# JSON text of each cell, and its Arrow field has the metadata `json`.
-# A request that fails gets the reply `{"op":"error","request":R,"message":"..."}`, where `request`
-# is `null` for a message other than a scan.
+# A scan reads a part of a value of any type. The request is an open map: beside `op`, `request`
+# and `address`, its fields are the keyword arguments of `scan` of DataBrowserCore, which name the
+# part: `path`, `rows`, `columns`, `ranges`, `range`, `fields` and `mime`. The reply is an open map
+# too: beside `revision` and `working`, it holds `kind`, the kind of the value, and the fields that
+# `scan` returns for that kind. Three things differ from Julia:
+#
+# - A range is `[first, last]`, where `first` counts from 0 and `last` is left out, or
+#   `[first, last, step]`. So `rows: [0, 30]` asks for the first 30 rows.
+# - `table` is a MessagePack binary field that holds the rows as an Arrow IPC stream. A column
+#   whose cells have several types, such as numbers and strings, holds the JSON text of each cell,
+#   and its Arrow field has the metadata `json`.
+# - `values`, the elements of an array, is an Arrow IPC stream with one column `values`, which
+#   holds the elements with the first dimension running fastest, and `shape` gives the size of
+#   that part of the array. `bytes` is a binary field.
+#
+# `working` is `true` when a later value is on its way: the result of a computation that runs, or
+# the data of an item that is computed or loaded. The reply then holds the last value, or `missing`
+# as a scalar, and a new revision follows. When the computation failed, the scan gets the reply `error`.
+# A request that fails gets the reply `{op: "error", request: R, message: "..."}`, where `request`
+# is nil for a message other than a scan.
 
 import Arrow
-import HTTP
 import JSON
+import MsgPack
+import Sockets
 
 # A cell as an Arrow column can hold it: numbers, strings and lists of them stay, and any other
 # value, such as a dictionary, becomes its JSON text.
-# TODO: the normalization layer of the stores will give each value a portable type.
-portable(cell::Union{Missing,Real,AbstractString}) = cell
-portable(cell::Symbol) = String(cell)
+# TODO: the stores will give each value a type that Arrow holds.
+held(cell::Union{Missing,Real,AbstractString}) = cell
+held(cell::Symbol) = String(cell)
 # An empty list has no entry to take its type from.
-portable(cell::AbstractVector) = isempty(cell) ? String[] : map(portable, cell)
-portable(cell) = JSON.json(cell)
+held(cell::AbstractVector) = isempty(cell) ? String[] : map(held, cell)
+held(cell) = JSON.json(cell)
 
-# A column as Arrow can write it, and whether its cells are JSON text. A column whose cells have
-# several types, such as numbers and strings, becomes the JSON text of each cell, and the batch
-# marks it with the metadata `json` so that a client reads each cell as JSON.
-function portable_column(column::AbstractVector)
-    cells = map(portable, column)
-    isconcretetype(nonmissingtype(eltype(cells))) && return cells, false
-    return Union{Missing,String}[cell === missing ? missing : JSON.json(cell) for cell in cells], true
+# The name of the file, in the folder of the workspace, that holds the path of the socket.
+const SOCKET_FILENAME = "databrowser.socket"
+
+# Bytes that MessagePack writes as one binary field. A `Vector{UInt8}` would become a list of numbers.
+struct Binary
+    bytes::Vector{UInt8}
+end
+MsgPack.msgpack_type(::Type{Binary}) = MsgPack.BinaryType()
+MsgPack.to_msgpack(::MsgPack.BinaryType, binary::Binary) = binary.bytes
+
+# The columns of `table`, a named tuple of vectors, as the bytes of an Arrow IPC stream. A column
+# whose cells have several types, such as numbers and strings, becomes the JSON text of each cell,
+# and the stream marks it with the metadata `json` so that a client reads each cell as JSON.
+function batch(table::NamedTuple)::Binary
+    cells = map(column -> map(held, column), table)
+    mixed = map(column -> !isconcretetype(nonmissingtype(eltype(column))), cells)
+    columns = map((column, json) -> json ? Union{Missing,String}[cell === missing ? missing : JSON.json(cell) for cell in column] : column, cells, mixed)
+    ## Arrow takes no empty dictionary of metadata.
+    marked = Dict(name => ["json" => "true"] for (name, json) in pairs(mixed) if json)
+    stream = IOBuffer()
+    Arrow.write(stream, columns; colmetadata=isempty(marked) ? nothing : marked)
+    return Binary(take!(stream))
 end
 
-# A page served from this machine, or the Tauri client.
-# TODO: a page of another origin cannot connect, and any local program can; add a token.
-local_origin(_, origin)::Bool = origin === nothing ||
-    occursin(r"^(https?|tauri)://(localhost|127\.0\.0\.1|tauri\.localhost)(:\d+)?$", origin)
+# The range that a scan request gives as `[first, last]` or `[first, last, step]`, where `first`
+# counts from 0 and `last` is left out; `nothing` asks for everything.
+span(x) = x === nothing ? nothing : length(x) == 3 ? (Int(x[1])+1:Int(x[3]):Int(x[2])) : (Int(x[1])+1:Int(x[2]))
+
+# A field of a scan reply as MessagePack holds it: a range as a request gives it, a symbol as its
+# text, bytes as a binary field, and a number that MessagePack has no type for as its text.
+wire(x::Union{Bool,Base.BitInteger64,Base.IEEEFloat}) = x
+wire(x::Union{AbstractString,Nothing}) = x
+wire(::Missing) = nothing
+wire(x::Union{Symbol,AbstractChar}) = string(x)
+wire(x::Number) = string(x)
+wire(x::AbstractUnitRange) = [first(x) - 1, last(x)]
+wire(x::OrdinalRange) = [first(x) - 1, last(x), step(x)]
+wire(x::Vector{UInt8}) = Binary(x)
+wire(x::Union{Tuple,AbstractVector}) = Any[wire(entry) for entry in x]
+wire(x::NamedTuple) = Dict{String,Any}(String(name) => wire(value) for (name, value) in pairs(x))
 
 """
-    serve(workspace; host="127.0.0.1", port=8710) -> HTTP.WebSockets.Server
+    serve(workspace) -> Sockets.PipeServer
 
-Offer the runtime interface of `workspace` at `ws://HOST:PORT/runtime`, and return the server at
+Offer the runtime interface of `workspace` on a Unix domain socket, and return the server at
 once. A client that connects there, such as the DataBrowserLive application, lists the views of
-the workspace, follows their values and writes to them. `close` on the returned server ends every
-connection. `serve` opens no window.
+the workspace, follows their values and writes to them. `close` on the returned server ends
+every connection. `serve` opens no window.
 
 ```julia
 workspace = open_workspace(project, "data")
@@ -76,30 +116,70 @@ server = serve(workspace)
 close(server)
 ```
 
-The server accepts pages served from this machine and the Tauri client.
+The operating system limits the path of a socket to about 100 bytes, so the socket is the file
+`host.sock` in a new temporary folder, which only the user of this process can open. `serve`
+writes the path of the socket to the text file `databrowser.socket` in the folder of the
+workspace, next to `databrowser.toml`: a client reads that file to find the host of a workspace.
+`close` removes both files. `serve` throws when another process serves the workspace.
 
 After `using WGLMakie, Bonito`, `serve` also calls `serve_plots` of DataBrowserPlots, which draws
 each `PlotView` of the workspace in a web page. `close` on the returned server also ends these pages.
 """
-function serve(workspace; host::AbstractString="127.0.0.1", port::Integer=8710)
-    plots = applicable(DataBrowserPlots.serve_plots, workspace) ? DataBrowserPlots.serve_plots(workspace; host) : nothing
-    server = HTTP.WebSockets.listen!(host, port; check_origin=local_origin) do socket
-        socket.handshake_request.target == "/runtime" && answer(workspace, socket)
+function serve(workspace)
+    ## TODO: a named pipe on Windows.
+    found = joinpath(workspace.folder, SOCKET_FILENAME)
+    served = try
+        close(Sockets.connect(read(found, String)))
+        true
+    catch
+        ## No file, or the file of a host that ended without `close`.
+        false
     end
-    ## The server of the plot pages closes with the returned server.
-    plots === nothing || errormonitor(Threads.@spawn (wait(server); close(plots)))
+    served && error("Another process serves the workspace: see '$found'")
+    path = joinpath(mktempdir(; prefix="databrowser_"), "host.sock")
+    server = Sockets.listen(path)
+    write(found, path)
+    plots = applicable(DataBrowserPlots.serve_plots, workspace) ? DataBrowserPlots.serve_plots(workspace) : nothing
+    errormonitor(Threads.@spawn begin
+        clients = Sockets.PipeEndpoint[]
+        try
+            while true
+                client = Sockets.accept(server)
+                push!(filter!(isopen, clients), client)
+                errormonitor(Threads.@spawn answer(workspace, client))
+            end
+        catch error
+            ## `close` on the server ends `accept` with an error.
+            isopen(server) && rethrow()
+        finally
+            foreach(close, clients)
+            rm(found; force=true)
+            plots === nothing || close(plots)
+        end
+    end)
     return server
 end
 
 # Answer the messages of one client until it disconnects.
 function answer(workspace, socket)::Nothing
     subscriptions = Dict{String,Any}()
-    ## One frame at a time: the two frames of a scan reply stay together.
     sending = ReentrantLock()
-    send(message) = @lock sending HTTP.WebSockets.send(socket, JSON.json(message))
+    ## One frame: the length of the map, then the map. A client that left takes no frame.
+    function send(message)
+        frame = IOBuffer()
+        write(frame, htol(UInt32(0)))
+        MsgPack.pack(frame, message)
+        bytes = take!(frame)
+        bytes[1:4] .= reinterpret(UInt8, [htol(UInt32(length(bytes) - 4))])
+        try
+            @lock sending write(socket, bytes)
+        catch error
+            error isa Base.IOError || rethrow()
+        end
+    end
     try
-        for frame in socket
-            message = JSON.parse(frame)
+        while !eof(socket)
+            message = MsgPack.unpack(read(socket, ltoh(read(socket, UInt32))))
             op, address = get(message, "op", nothing), get(message, "address", "")
             try
                 if op == "hello"
@@ -109,28 +189,19 @@ function answer(workspace, socket)::Nothing
                     ## revision again.
                     haskey(subscriptions, address) && close(pop!(subscriptions, address))
                     subscriptions[address] = subscribe(workspace, address) do revision
-                        try
-                            send((; op="revision", address, revision))
-                        catch error
-                            ## The client left.
-                            error isa HTTP.WebSockets.WebSocketError || rethrow()
-                        end
+                        send((; op="revision", address, revision))
                     end
                 elseif op == "unsubscribe"
                     haskey(subscriptions, address) && close(pop!(subscriptions, address))
                 elseif op == "scan"
-                    rows = get(message, "rows", nothing)
-                    found = scan(workspace, address; columns=get(message, "columns", nothing),
-                        rows=rows === nothing ? nothing : Int(rows[1])+1:Int(rows[2]))
-                    batch = IOBuffer()
-                    columns = map(portable_column, found.table)
-                    ## Arrow takes no empty dictionary of metadata.
-                    marked = Dict(name => ["json" => "true"] for (name, (_, json)) in pairs(columns) if json)
-                    Arrow.write(batch, map(first, columns); colmetadata=isempty(marked) ? nothing : marked)
-                    @lock sending begin
-                        send((; op="scan", request=message["request"], address, found.revision, totalRows=found.total, found.working))
-                        HTTP.WebSockets.send(socket, take!(batch))
-                    end
+                    ## The fields that name the part are the keyword arguments of `scan`.
+                    asked = (Symbol(name) => name in ("rows", "range", "fields") ? span(value) : name == "ranges" ? map(span, value) : value
+                        for (name, value) in message if !(name in ("op", "request", "address")))
+                    found = scan(workspace, address; asked...)
+                    reply = wire(Base.structdiff(found, (; table=0, values=0)))
+                    haskey(found, :table) && (reply["table"] = batch(found.table))
+                    haskey(found, :values) && merge!(reply, Dict("values" => batch((; values=vec(found.values))), "shape" => collect(size(found.values))))
+                    send(merge!(reply, Dict("op" => "scan", "request" => message["request"], "address" => address)))
                 elseif op == "write"
                     write!(workspace, address, message["value"])
                 else
@@ -142,6 +213,7 @@ function answer(workspace, socket)::Nothing
         end
     finally
         foreach(close, values(subscriptions))
+        close(socket)
     end
     return nothing
 end

@@ -1,6 +1,6 @@
 # Serve a small workspace to a client such as DataBrowserLive:
 #
-#     julia --project=examples --threads=auto examples/live.jl
+#     julia --project=examples --threads=auto examples/live.jl [FOLDER]
 #
 # The workspace reads the CSV files of `test/fixtures/TASE`, selects them, and holds two views
 # of the selected items: a table and a plot. Ctrl-C stops the script; with `julia -i`, the
@@ -11,9 +11,11 @@ using DataFrames: DataFrame
 # With these two packages loaded, `serve` draws each plot view in a web page.
 using WGLMakie, Bonito
 
-# The workspace keeps its views in `databrowser.toml`, in the folder of the active Julia environment.
-# This example keeps them in a temporary folder, so each run starts without views.
-Base.set_active_project(joinpath(mktempdir(), "Project.toml"))
+# The workspace keeps its views in `databrowser.toml`, in the folder of the active Julia environment,
+# and `serve` writes the path of its socket there. This example uses the folder given as its first argument, or
+# a temporary folder, where each run starts without views.
+folder = isempty(ARGS) ? mktempdir() : ARGS[1]
+Base.set_active_project(joinpath(folder, "Project.toml"))
 
 project = define_project("Live")
 # The results of this project go to a temporary folder, away from the Julia environment.
@@ -42,8 +44,8 @@ visualize!(workspace, TreeView(); id="tree")
 visualize!(workspace, TableView(); id="table")
 visualize!(workspace, PlotView(); id="plot")
 
-# The port of the runtime interface: 8710, or the one in the environment variable `DATABROWSER_PORT`.
-port = parse(Int, get(ENV, "DATABROWSER_PORT", "8710"))
-server = serve(workspace; port)
-println("Runtime interface at ws://127.0.0.1:$port/runtime")
-isinteractive() || wait(server)
+server = serve(workspace)
+println("Runtime interface of ", folder)
+while !isinteractive() && isopen(server)
+    sleep(1)
+end

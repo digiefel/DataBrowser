@@ -285,8 +285,9 @@ its field.
 
 ## Showing the views in a client
 
-`serve(workspace)` offers the workspace to clients at `ws://127.0.0.1:8710/runtime`, and returns
-the server at once. `close` on the server ends every connection.
+`serve(workspace)` offers the workspace to clients on a Unix domain socket, and returns the
+server at once. It writes the path of the socket to the file `databrowser.socket` in the folder
+of the workspace, where a client finds it. `close` on the server ends every connection.
 
 ```julia
 server = serve(workspace)
@@ -301,19 +302,20 @@ server = serve(workspace)
 ```
 
 DataBrowserLive, the desktop client, is in the folder `DataBrowserLive` of the repository. It
-connects to `ws://127.0.0.1:8710/runtime` unless the environment variable `DATABROWSER_HOST`
-gives another address:
+connects to the host of the workspace in the folder that the environment variable
+`DATABROWSER_WORKSPACE` names, or in the current folder:
 
 ```bash
 cd DataBrowserLive
 npm install
-npm run tauri dev
+DATABROWSER_WORKSPACE=FOLDER npm run tauri dev
 ```
 
 ```text
-    julia examples/live.jl                               npm run tauri dev
-    ┌──────────────────────────┐   ws://127.0.0.1:8710   ┌──────────────────────────────┐
-    │ the workspace            │◀──────  /runtime ──────▶│ DataBrowserLive              │
+    julia examples/live.jl FOLDER                        npm run tauri dev
+    ┌──────────────────────────┐    the socket named     ┌──────────────────────────────┐
+    │ the workspace            │◀─ in FOLDER/        ───▶│ DataBrowserLive              │
+    │                          │   databrowser.socket    │                              │
     │   tree, table, plot      │                         │ ┌─────────┬────────────────┐ │
     │ serve(workspace)         │                         │ │ tree    │ table          │ │
     └──────────────────────────┘                         │ │         ├────────────────┤ │

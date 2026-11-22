@@ -11,20 +11,43 @@ the protocol through three functions and never builds a message itself.
 
 ## Connecting
 
-`serve(workspace; host="127.0.0.1", port=8710)` offers the runtime interface over a WebSocket at
-`ws://HOST:PORT/runtime`. Every value has an *address*, a string such as `views` or
-`view/table/input/rows`, and a *revision*, a number that increases each time the value changes;
+`serve(workspace)` offers the runtime interface on a Unix domain socket. The operating system
+limits the path of a socket to about 100 bytes, so the socket is the file `host.sock` in a new
+temporary folder, and `serve` writes its path to the text file `databrowser.socket` in the folder
+of the workspace, next to `databrowser.toml`. A client reads that file to find the host of a
+workspace, and any program of the same user can connect. `close` on the server removes both files.
+
+```text
+    the folder of the workspace           a temporary folder
+    ┌──────────────────────────────┐      ┌───────────────────────┐
+    │ databrowser.toml             │      │ host.sock             │◀── a client connects here
+    │ databrowser.socket ──────────┼─────▶│                       │
+    └──────────────────────────────┘      └───────────────────────┘
+```
+
+Every value has an *address*, a string such as `views` or `view/table/input/rows`, and a
+*revision*, a number that increases each time the value changes;
 [Addresses and revisions](views.md#Addresses-and-revisions) lists them.
 
-The server accepts a connection from a program that sends no `Origin` header, such as a script,
-and from a web page whose origin is on the same machine: the scheme `http`, `https` or `tauri`,
-the host `localhost`, `127.0.0.1` or `tauri.localhost`, and any port. The server refuses a web
-page of any other origin.
+DataBrowserLive, the desktop client, has two sides. Its Rust side connects to the socket, and its
+web page, which draws the views, reaches the Rust side through the commands of Tauri. The Rust
+side holds a list of *hosts*, each with the prefix of the addresses that it owns, and sends each
+message to the host with the longest prefix that the address starts with. The Julia host has the
+prefix `""`, so it owns every address that no other host owns.
+
+```text
+    web page ── subscribe, scan, write ──▶ Rust side ──┬── socket ──▶ the Julia host, prefix ""
+    (renderers)   commands of Tauri        (router)    └── socket ──▶ another host, with its prefix
+```
+
+The crate `DataBrowserLive/src-tauri/router` is the Rust side without a window: `Router` has the
+same three operations for Rust code.
 
 ## Messages
 
-A message is a text frame that holds one JSON object, and its field `op` names the operation.
-The reply to a scan is followed by one binary frame.
+A message is one *frame*: a length of 4 bytes, little-endian, followed by one MessagePack map of
+that many bytes. The field `op` of the map names the operation. The diagram writes each map as
+JSON.
 
 ```text
     client                                               host
@@ -36,9 +59,8 @@ The reply to a scan is followed by one binary frame.
     {"op":"unsubscribe","address":A}                  ─▶
     {"op":"scan","request":R,"address":A,
      "rows":[first,last],"columns":[...]}             ─▶
-                                                      ◀─ {"op":"scan","request":R,"address":A,
-                                                          "revision":N,"totalRows":M}
-                                                      ◀─ one binary frame: the rows as an Arrow IPC stream
+                                                      ◀─ {"op":"scan","request":R,"address":A,"kind":K,
+                                                          "revision":N,"total":M,"table":<binary>}
     {"op":"write","address":A,"value":V}              ─▶
                                                       ◀─ {"op":"error","request":R,"message":"..."}
                                                          in place of a reply, when a message fails
@@ -49,7 +71,7 @@ The reply to a scan is followed by one binary frame.
 | `hello` | nothing | `hello`, with the operations that the host has |
 | `subscribe` | follows the value at `address` for this client | `revision`, at once and at each new revision |
 | `unsubscribe` | stops following the value at `address` | none |
-| `scan` | reads the rows `rows` and the columns `columns` of the value at `address` | `scan`, then one binary frame |
+| `scan` | reads the rows `rows` and the columns `columns` of the value at `address` | `scan`, with the rows in a binary field |
 | `write` | gives the output, the state or the layout at `address` the value `value` | none |
 
 ### Subscribing
@@ -73,9 +95,8 @@ A scan asks for a part of the value at an address, as a table:
   Without `rows`, the reply holds every row.
 - `columns` is a list of column names. Without `columns`, the reply holds every column.
 
-The reply is two frames, which the host sends one after the other with no other frame between
-them. The text frame holds `revision`, the revision that the rows show, and `totalRows`, the
-number of rows of the whole value. The binary frame holds the rows as one Arrow IPC stream.
+The reply holds `revision`, the revision that the rows show, `total`, the number of rows of the
+whole value, and `table`, a MessagePack binary field with the rows as one Arrow IPC stream.
 
 Each address gives a table of its own shape:
 
@@ -222,6 +243,6 @@ When a window closes, the client ends the subscriptions that its renderer made t
 
 ### Connections that close
 
-The runtime client connects again half a second after a connection closes. On the new
-connection it subscribes again to every address, calls every subscriber again, and sends again
-each scan that has no reply yet. A write made while the connection is closed is lost.
+The Rust side of the client tries to connect again every 200 ms after a connection closes. On the
+new connection it subscribes again to every address, so every subscriber is called again, and it
+sends again each scan that has no reply yet. A write made while the connection is closed is lost.

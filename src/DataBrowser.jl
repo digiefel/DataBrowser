@@ -1,7 +1,8 @@
 """
 DataBrowser and all its parts. `using DataBrowser` loads DataBrowserAPI, DataBrowserRecipes,
 DataBrowserSources, DataBrowserCore and DataBrowserPlots, and exports the names that each of them
-exports. It also exports [`serve`](@ref), which offers a workspace to clients over a WebSocket.
+exports. It also exports [`serve`](@ref), which offers a workspace to clients on a
+Unix domain socket.
 """
 module DataBrowser
 

@@ -527,7 +527,7 @@ Views are declared in Julia and drawn by the renderers of each client. [Views](v
   sessions.
 - [x] The first kinds of view: the table (`TableView`), the tree (`TreeView`) and the plot
   (`PlotView`).
-- [x] `serve(workspace)` offers the runtime interface over a WebSocket.
+- [x] `serve(workspace)` offers the runtime interface on a Unix domain socket.
 - [x] `DataBrowserLive`, the desktop client: a shell with tiling windows, a layout kept in the
   workspace, commands, key bindings and a command palette, and renderers for the table, the tree
   and the plot.

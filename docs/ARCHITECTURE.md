@@ -52,7 +52,7 @@ flowchart TB
         api["<b>DataBrowserAPI</b><br/>project, source, item, group,<br/>store and view interfaces"]
     end
 
-    live <==>|"subscribe, scan, write<br/>over a WebSocket"| db
+    live <==>|"subscribe, scan, write<br/>on a Unix socket"| db
     db --> recipes
     db --> plots
     db --> engine
@@ -458,16 +458,16 @@ it holds other items, or when one of its items gets a new result, label, tags or
 work of this task follows the number of items that changed, and a scan takes the time of the rows
 that it returns.
 
-`serve(workspace)` of `DataBrowser` offers the same three operations to other programs over a
-WebSocket. This protocol is the *runtime interface*, and it is all that a client uses of the
+`serve(workspace)` of `DataBrowser` offers the same three operations to other programs on a
+Unix domain socket. This protocol is the *runtime interface*, and it is all that a client uses of the
 workspace:
 
 ```text
     project script                the workspace                 serve                  DataBrowserLive
     ──────────────                ─────────────                 ─────                  ───────────────
     visualize!(workspace, view) ▶ the views, with the value ◀─▶ the runtime      ◀───▶ the shell: windows, layout,
-    subscribe, scan, write!   ◀─▶ and the revision of each      interface, over        commands, key bindings
-                                  input, output and state       a WebSocket            the renderers: table,
+    subscribe, scan, write!   ◀─▶ and the revision of each      interface, on          commands, key bindings
+                                  input, output and state       a Unix socket          the renderers: table,
                                        │                                               tree, plot
                                        ▼
                                   databrowser.toml

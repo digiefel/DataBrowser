@@ -299,7 +299,7 @@ Grafico            (+ NonlinearSolve) : the grammar of `@plot` and the least-squ
 DataBrowserCLI     → API, Core : a command-line frontend over the same commands (may come later)
 DataBrowser        → the packages above : umbrella / install target; re-exports the API
                    and the recipes dialect, and offers a workspace to clients with `serve`,
-                   the runtime interface over a WebSocket
+                   the runtime interface on a Unix domain socket
 DataBrowserLive    the Tauri desktop client: a window manager, commands and key bindings, and
                    renderers that draw the views declared in Julia
 ```

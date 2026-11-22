@@ -194,7 +194,7 @@ DataBrowserCore.AllItems
 
 ### Runtime interface
 
-`serve` offers `subscribe`, `scan` and `write!` to clients over a WebSocket.
+`serve` offers `subscribe`, `scan` and `write!` to clients on a Unix domain socket.
 [The runtime interface](runtime-interface.md) describes the messages.
 
 ```@docs
