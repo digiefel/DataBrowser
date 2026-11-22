@@ -38,14 +38,27 @@ try {
   await t1.locator('.row[data-row="0"]').waitFor()
   assert.match(await t1.locator('.row[data-row="0"]').innerText(), /item 0/)
 
-  // An empty list and a missing value show as empty cells, a list shows its elements, a number
-  // has few digits, and a column of several types shows each cell by its type. The id has no column.
-  const cells = row => page.locator(`db-window[data-id="w-t2"] .row[data-row="${row}"] > div`).allTextContents()
-  await page.locator('db-window[data-id="w-t2"] .row[data-row="1"]').waitFor()
-  assert.deepEqual(await cells(0), ['S1', '/data/cryostat/2026/cooldown-0/run/measurement-0.csv', 'good, checked', '4', '12', '0'])
-  assert.deepEqual(await cells(1), ['S2', '/data/cryostat/2026/cooldown-1/run/measurement-1.csv', '', '6', '', 'text'])
-  assert.equal((await cells(2))[4], '13.7632')
-  assert.equal(await page.locator('db-window[data-id="w-t2"] .row[data-row="2"] > div').nth(4).getAttribute('title'), String(12 + 8 * Math.sin(2 / 9)))
+  // An empty list and a missing value show as empty cells, a list shows its elements, and a number
+  // has few digits, with every digit in its tooltip. The id has no column.
+  const t2 = page.locator('db-window[data-id="w-t2"]')
+  const cells = row => t2.locator(`.row[data-row="${row}"] > div`).allTextContents()
+  await t2.locator('.row[data-row="2"]').waitFor()
+  assert.deepEqual((await cells(0)).slice(0, 5), ['S1', '/data/cryostat/2026/cooldown-0/run/measurement-0.csv', 'good, checked', '4', '12'])
+  assert.deepEqual((await cells(1)).slice(0, 5), ['S2', '/data/cryostat/2026/cooldown-1/run/measurement-1.csv', '', '6', ''])
+  assert.equal(await t2.locator('.row[data-row="2"] > div', { hasText: '13.7632' }).getAttribute('title'), String(12 + 8 * Math.sin(2 / 9)))
+
+  // A wide table asks the host for the columns on screen alone, and scrolls sideways under a
+  // header that stays at the top. A column of several types shows each cell by its type.
+  const asked = name => host.received.some(m => m.op === 'scan' && m.address === 'view/t2/input/rows' && m.columns?.includes(name))
+  assert(!asked('mixed'))
+  await t2.locator('.table').evaluate(el => el.scrollTo(10_000, 240))
+  await t2.locator('.header > div', { hasText: 'mixed' }).waitFor()
+  await t2.locator('.row[data-row="11"]').waitFor()
+  assert(asked('mixed'))
+  assert.deepEqual([(await cells(10)).at(-1), (await cells(11)).at(-1)], ['1.25', 'text'])
+  assert.equal(await t2.locator('.table').evaluate(el => el.querySelector('.header').getBoundingClientRect().top - el.getBoundingClientRect().top), 0)
+  await t2.locator('.table').evaluate(el => el.scrollTo(0, 0))
+  await t2.locator('.row[data-row="0"]').waitFor()
 
   // Dragging the right border of a header changes the width of its column, and dragging a header
   // moves its column; the picker of columns hides one. Each change goes to the state of the view.
@@ -78,7 +91,7 @@ try {
   await page.keyboard.type('temp')
   await page.keyboard.press('Enter')
   await wrote('view/t2/state/hidden', ['id', 'temperature'])
-  await page.waitForFunction(() => document.querySelectorAll('db-window[data-id="w-t2"] .row[data-row="0"] > div').length === 5)
+  await page.waitForFunction(() => ![...document.querySelectorAll('db-window[data-id="w-t2"] .header > div')].some(div => div.textContent === 'temperature'))
 
   // A click on a header sorts the rows in the host, a second click reverses the order, and a third removes the sort.
   const header = () => page.locator('db-window[data-id="w-t2"] .header > div', { hasText: 'sample' })

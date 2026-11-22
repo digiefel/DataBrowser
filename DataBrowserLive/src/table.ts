@@ -1,10 +1,10 @@
 // The declaration is in Julia: kind :table, input rows, output selection, and the state scrollTop,
 // widths, order, hidden, sortBy and descending. This client draws every view of kind :table with
-// this renderer. The host sorts the rows, so the table asks for the rows on screen alone.
+// this renderer. The host sorts the rows, so the table asks for the rows and the columns on screen alone.
 // A click selects a row, with Cmd or Ctrl it adds or removes one, and with Shift it selects every
 // row from the last one clicked; the Up and Down keys move the selection.
 
-import { DataType, type Field } from 'apache-arrow'
+import { DataType } from 'apache-arrow'
 import './table.css'
 import { commands, keyOf, keys } from './commands'
 import { pick } from './picker'
@@ -91,49 +91,55 @@ export default renderer('table', (el, rt, view) => {
   let sortBy = ''
   let descending = false
   let waiting = 6 // the number of values of the state that the host has not given yet
-  let fields: Field[] = [] // the columns of the input
+  let names: string[] = [] // the name of every column of the input, once the host has given them
   let drawing = false
   let again = false
 
   // The columns that the table shows, each with its place: first the ones that the state `order`
   // names, then the others as the input gives them.
   const columns = () => {
-    const names = fields.map(field => field.name)
     let left = 0
     return [...order.filter(name => names.includes(name)), ...names.filter(name => !order.includes(name))]
       .filter(name => !hidden.includes(name))
       .map(name => {
         const width = widths[name] ?? WIDTH
         left += width
-        return { name, left: left - width, width, field: fields.find(field => field.name === name)! }
+        return { name, left: left - width, width }
       })
   }
 
-  // Scan the visible rows and show them. A request made during a scan runs once, after it.
+  // Scan the visible rows of the visible columns and show them. A request made during a scan runs once, after it.
   const draw = async () => {
     again = true
-    if (drawing || waiting) return
+    if (drawing || waiting || !names.length) return
     drawing = true
     try {
       while (again) {
         again = false
         const first = Math.floor(top / ROW_HEIGHT)
-        const batch = await rt.scan(view.inputs.rows, { rows: [first, first + Math.ceil(el.clientHeight / ROW_HEIGHT) + 1] })
-        fields = batch.table.schema.fields
-        const placed = columns()
+        // The columns on screen, and the ones within the width of a column of it. Every row also
+        // carries its id.
+        const all = columns()
+        const placed = all.filter(column => column.left + column.width > el.scrollLeft - WIDTH && column.left < el.scrollLeft + el.clientWidth + WIDTH)
+        const batch = await rt.scan(view.inputs.rows, {
+          rows: [first, first + Math.ceil(el.clientHeight / ROW_HEIGHT) + 1],
+          columns: [...new Set(['id', ...placed.map(column => column.name)])],
+        })
+        const fields = new Map(batch.table.schema.fields.map(field => [field.name, field]))
         const place = (div: HTMLElement, column: (typeof placed)[0]) => {
           div.style.left = `${column.left}px`
           div.style.width = `${column.width}px`
           return div
         }
-        const width = placed.reduce((sum, column) => sum + column.width, BUTTON)
+        const width = all.reduce((sum, column) => sum + column.width, BUTTON)
         header.style.width = rows.style.width = spacer.style.width = `${width}px`
         // Each name has a grip at its right border, which changes the width of the column.
         header.replaceChildren(
           ...placed.map(column => {
             const name = place(cell(column.name), column)
             name.dataset.column = column.name
-            name.classList.toggle('number', DataType.isInt(column.field.type) || DataType.isFloat(column.field.type))
+            const type = fields.get(column.name)!.type
+            name.classList.toggle('number', DataType.isInt(type) || DataType.isFloat(type))
             if (column.name === sortBy) name.ariaSort = descending ? 'descending' : 'ascending'
             name.append(Object.assign(document.createElement('i'), { className: 'grip' }))
             return name
@@ -155,7 +161,7 @@ export default renderer('table', (el, rt, view) => {
             row.classList.toggle('cursor', first + i === cursor)
             row.dataset.row = String(first + i)
             row.dataset.id = String(values.id)
-            row.append(...placed.map(column => place(cell(values[column.name], column.field.metadata.has('json')), column)))
+            row.append(...placed.map(column => place(cell(values[column.name], fields.get(column.name)!.metadata.has('json')), column)))
             return row
           }),
         )
@@ -252,7 +258,7 @@ export default renderer('table', (el, rt, view) => {
 
   // The picker lists every column, with a mark at the ones that the table shows, and hides or shows the picked one.
   pickers.set(el, () =>
-    pick('Column', fields.map(({ name }) => ({ label: name, hint: hidden.includes(name) ? '' : '✓', value: name })), name => {
+    pick('Column', names.map(name => ({ label: name, hint: hidden.includes(name) ? '' : '✓', value: name })), name => {
       hidden = hidden.includes(name) ? hidden.filter(other => other !== name) : [...hidden, name]
       rt.write(view.state.hidden, hidden)
       draw()
@@ -286,6 +292,10 @@ export default renderer('table', (el, rt, view) => {
   rt.scan(view.state.scrollTop).then(batch => {
     top = written = Number(batch.table.getChildAt(0)?.get(0) ?? 0)
     waiting--
-    rt.subscribe(view.inputs.rows, draw)
+    // A scan of no rows gives the columns of the input, which can change with each revision.
+    rt.subscribe(view.inputs.rows, async () => {
+      names = (await rt.scan(view.inputs.rows, { rows: [0, 0] })).table.schema.fields.map(field => field.name)
+      await draw()
+    })
   })
 })

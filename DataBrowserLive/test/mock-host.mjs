@@ -49,8 +49,10 @@ export async function startHost(port = 0) {
     publish(address)
   }
 
-  // The table at an address, with the number of rows of the whole table.
+  // The table at an address, with the number of rows of the whole table. A scan of no rows still
+  // gives the columns, which Arrow can only type from a cell: it is cut from a scan of one row.
   const scan = (address, [first, last] = [0, Infinity]) => {
+    if (last <= first) return [scan(address, [0, 1])[0].slice(0, 0), scan(address, [0, 1])[1]]
     if (address === 'views') {
       const json = field => views.map(view => JSON.stringify(view[field]))
       const table = { id: views.map(view => view.id), kind: views.map(view => view.kind), inputs: json('inputs'), outputs: json('outputs'), state: json('state') }

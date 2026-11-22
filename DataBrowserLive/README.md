@@ -58,12 +58,20 @@ type, and runs the chosen command with Enter. Alt is the Option key on a Mac.
 | `Alt+H` `J` `K` `L` | `window.focus-left`, `-down`, `-up`, `-right` | Move the focus to the window on that side |
 | `Alt+Shift+H` `J` `K` `L` | `window.swap-left`, `-down`, `-up`, `-right` | Swap the focused window with the window on that side |
 | `Ctrl+Alt+H` `J` `K` `L` | `window.resize-left`, `-down`, `-up`, `-right` | Move the nearest border of the focused window |
+| `Alt+C` | `table.columns` | Pick a column of the table in the focused window, to hide it or show it again |
 
 The arrow keys work in place of `H`, `J`, `K` and `L`.
 
 With the mouse: click a window to focus it, use the buttons of its title bar to split, zoom or
 close it, click the view's id to open another view, drag a border to resize, and drag a title bar
 onto another window to swap the two. The status bar opens the list of views and the command palette.
+
+In a table: click a row to select it, click with Cmd or Ctrl to add a row to the selection or
+remove it, click with Shift to select every row from the last one clicked, and press Up or Down to
+move the selection. Click a header to sort the rows by its column, again to reverse the order, and
+a third time to remove the sort. Drag a header to move its column, and drag the right border of a
+header to change the width of its column. The workspace keeps the widths, the order, the hidden
+columns and the sort, as the state of the view.
 
 The key bindings are the table `keys` in `src/commands.ts`, from a key to the name of a command,
 and the commands are the table `commands`.

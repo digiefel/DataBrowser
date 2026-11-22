@@ -49,6 +49,15 @@ try {
   await rows.nth(1).waitFor()
   const two = await picture()
 
+  // A click on a header sorts the rows in the host, and a second click reverses them.
+  const label = page.locator('.table .header > div', { hasText: /^label$/ })
+  const first = () => page.locator('.rows .row[data-row="0"]').getAttribute('data-id')
+  await label.click({ position: { x: 20, y: 12 } })
+  await page.locator('.table .header > [aria-sort="ascending"]').waitFor()
+  const ascending = await first()
+  await label.click({ position: { x: 20, y: 12 } })
+  await page.waitForFunction(id => document.querySelector('.rows .row[data-row="0"]')?.dataset.id !== id, ascending)
+
   // A selection made in Julia reaches the table and the plot without a request from the client.
   julia.stdin.write('select!(workspace, selection(workspace).id[1:1])\n')
   await page.waitForFunction(() => document.querySelectorAll('.rows .row').length === 1)
