@@ -6,6 +6,7 @@
 
 import './style.css'
 import './table'
+import './tree'
 import './plot'
 import { connect, type Runtime } from './runtime'
 import { renderers, type View } from './renderer'

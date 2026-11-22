@@ -1,0 +1,185 @@
+// The declaration is in Julia: kind :tree, input items, output selection, state expanded and scrollTop.
+// This client draws every view of kind :tree with this renderer. The host gives the tree as lines,
+// one for each item at one place of the tree, so the renderer holds only the lines on screen.
+
+import './tree.css'
+import { renderer } from './renderer'
+import type { Batch } from './runtime'
+
+const LINE_HEIGHT = 22
+const INDENT = 14
+const TRIANGLE = '<svg viewBox="0 0 8 8" width="8" height="8"><path d="M2 1l4 3-4 3z" fill="currentColor"/></svg>'
+
+type Line = { id: string; label: string; depth: number; group: boolean; expanded: boolean; count: number; readiness: string }
+
+// The list of ids that a state or an output holds; an output that was never written holds none.
+const ids = (batch: Batch): string[] => [...(batch.table.getChildAt(0)?.get(0) ?? [])].map(String)
+
+export default renderer('tree', (el, rt, view) => {
+  // The spacer has the height of the whole tree, and holds only the visible lines.
+  // TODO: a tree of several million lines is taller than a browser allows an element to be.
+  const spacer = document.createElement('div')
+  const lines = document.createElement('div')
+  spacer.className = 'tree-spacer'
+  lines.className = 'tree-lines'
+  spacer.append(lines)
+  el.classList.add('tree')
+  el.append(spacer)
+
+  let top = 0 // the scroll position to draw
+  let written = 0 // the scroll position last written to the view's state
+  let expanded: string[] = [] // the ids of the expanded groups, as the view's state holds them
+  let selected: string[] = [] // the ids of the selected items, as the view's output holds them
+  let cursor = -1 // the number of the line that the keyboard moves from
+  let anchor = -1 // the number of the line where a range selection starts
+  let total = 0 // the number of lines of the whole tree
+  let first = 0 // the number of the first line in `shown`
+  let shown: Line[] = []
+  let typed = '' // the letters typed to jump to a label
+  let typing = 0
+  let drawing = false
+  let again = false
+
+  // Scan the visible lines and show them. A request made during a scan runs once, after it.
+  const draw = async () => {
+    again = true
+    if (drawing) return
+    drawing = true
+    try {
+      while (again) {
+        again = false
+        first = Math.floor(top / LINE_HEIGHT)
+        const batch = await rt.scan(view.inputs.items, { rows: [first, first + Math.ceil(el.clientHeight / LINE_HEIGHT) + 1] })
+        total = batch.totalRows
+        shown = batch.table.toArray().map(row => ({
+          id: String(row.id),
+          label: String(row.label),
+          depth: Number(row.depth),
+          group: Boolean(row.group),
+          expanded: Boolean(row.expanded),
+          count: Number(row.count),
+          readiness: String(row.readiness),
+        }))
+        const chosen = new Set(selected)
+        spacer.style.height = `${total * LINE_HEIGHT}px`
+        lines.style.top = `${first * LINE_HEIGHT}px`
+        // TODO: reuse the line elements.
+        lines.replaceChildren(
+          ...shown.map((line, i) => {
+            const div = document.createElement('div')
+            div.className = 'tree-line'
+            div.classList.toggle('group', line.group)
+            div.classList.toggle('expanded', line.expanded)
+            div.classList.toggle('selected', chosen.has(line.id))
+            div.classList.toggle('cursor', first + i === cursor)
+            div.dataset.line = String(first + i)
+            div.dataset.id = line.id
+            div.style.paddingLeft = `${4 + line.depth * INDENT}px`
+            div.innerHTML = `<span class="tree-twisty">${line.group ? TRIANGLE : ''}</span><span class="tree-label"></span><span class="tree-count"></span><span class="tree-mark ${line.readiness}" title="${line.readiness}"></span>`
+            div.children[1].textContent = line.label
+            if (line.group) div.children[2].textContent = String(line.count)
+            return div
+          }),
+        )
+        // The element can scroll only now that the spacer has its height.
+        if (el.scrollTop !== top) el.scrollTop = top
+        if (top !== written) rt.write(view.state.scrollTop, (written = top))
+      }
+    } finally {
+      drawing = false
+    }
+  }
+
+  // Expand the group `id`, or collapse it when it is expanded. The host scans the lines after the write.
+  const toggle = (id: string) => {
+    expanded = expanded.includes(id) ? expanded.filter(x => x !== id) : [...expanded, id]
+    rt.write(view.state.expanded, expanded)
+    draw()
+  }
+
+  // Select the item of `line`: alone, added to or removed from the selection, or with every line from the anchor.
+  const select = async (line: number, how: 'one' | 'toggle' | 'range' = 'one') => {
+    if (line < 0 || line >= total) return
+    const from = how === 'range' && anchor >= 0 ? anchor : line
+    // The cursor moves at once, so that the next key starts from it.
+    cursor = line
+    if (how !== 'range') anchor = line
+    const batch = await rt.scan(view.inputs.items, { rows: [Math.min(from, line), Math.max(from, line) + 1], columns: ['id'] })
+    const found = [...new Set(batch.table.toArray().map(row => String(row.id)))]
+    if (how !== 'toggle') selected = found
+    else selected = selected.includes(found[0]) ? selected.filter(x => x !== found[0]) : [...selected, found[0]]
+    rt.write(view.outputs.selection, selected)
+    // Keep the line of the cursor on screen.
+    top = Math.max(Math.min(top, line * LINE_HEIGHT), (line + 1) * LINE_HEIGHT - el.clientHeight)
+    draw()
+  }
+
+  // Select the next line whose label starts with the typed letters, from the cursor on and around the end.
+  // TODO(scale): the search scans the labels of the tree page by page; search in the host instead.
+  const jump = async (letter: string) => {
+    clearTimeout(typing)
+    typing = window.setTimeout(() => (typed = ''), 700)
+    const start = Math.max(cursor, 0) + (typed ? 0 : 1)
+    typed += letter.toLowerCase()
+    for (let scanned = 0; scanned < total; ) {
+      const at = (start + scanned) % total
+      const end = Math.min(at + 1000, total)
+      const batch = await rt.scan(view.inputs.items, { rows: [at, end], columns: ['label'] })
+      const found = batch.table.toArray().findIndex(row => String(row.label).toLowerCase().startsWith(typed))
+      if (found >= 0) return select(at + found)
+      scanned += end - at
+    }
+  }
+
+  el.onscroll = () => {
+    top = el.scrollTop
+    draw()
+  }
+  lines.onclick = event => {
+    const target = event.target as HTMLElement
+    const line = target.closest<HTMLElement>('.tree-line')
+    if (!line) return
+    if (target.closest('.tree-twisty') && line.classList.contains('group')) return toggle(line.dataset.id!)
+    select(Number(line.dataset.line), event.shiftKey ? 'range' : event.metaKey || event.ctrlKey ? 'toggle' : 'one')
+  }
+  // The window has the keyboard focus, so the keys arrive there.
+  const parent = el.parentElement
+  const keys = (event: KeyboardEvent) => {
+    if (!el.isConnected) return parent?.removeEventListener('keydown', keys)
+    if (event.altKey || event.metaKey || event.ctrlKey) return
+    const line = shown[cursor - first]
+    if (event.key === 'ArrowDown' || event.key === 'ArrowUp') {
+      select(Math.min(Math.max(cursor + (event.key === 'ArrowDown' ? 1 : -1), 0), total - 1), event.shiftKey ? 'range' : 'one')
+    } else if (event.key === 'ArrowRight' && line) {
+      // Expand a collapsed group, and move into an expanded one.
+      line.group && !line.expanded ? toggle(line.id) : select(cursor + 1)
+    } else if (event.key === 'ArrowLeft' && line) {
+      // Collapse an expanded group, and move from any other line to the group above it.
+      let above = cursor - first - 1
+      while (above >= 0 && shown[above].depth >= line.depth) above--
+      if (line.expanded) toggle(line.id)
+      else if (above >= 0) select(first + above)
+    } else if (event.key.length === 1 && (event.key !== ' ' || typed)) {
+      jump(event.key)
+    } else return
+    event.preventDefault()
+  }
+  parent?.addEventListener('keydown', keys)
+  new ResizeObserver(draw).observe(el)
+
+  // The expanded groups and the selection can also change in the host or in another window.
+  rt.subscribe(view.state.expanded, async () => {
+    expanded = ids(await rt.scan(view.state.expanded))
+    draw()
+  })
+  rt.subscribe(view.outputs.selection, async () => {
+    selected = ids(await rt.scan(view.outputs.selection))
+    draw()
+  })
+  // Start from the scroll position kept in the view's state, when the host has one.
+  // TODO: two windows of one view should each keep their own scroll position.
+  rt.scan(view.state.scrollTop)
+    .then(batch => (top = written = Number(batch.table.getChildAt(0)?.get(0) ?? 0)))
+    .catch(() => {})
+    .finally(() => rt.subscribe(view.inputs.items, draw))
+})
