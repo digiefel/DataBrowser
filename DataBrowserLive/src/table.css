@@ -1,0 +1,62 @@
+/* The table: every row is 24px high, as ROW_HEIGHT in table.ts. */
+.table .spacer {
+  position: relative;
+}
+
+.table .rows {
+  position: absolute;
+  left: 0;
+  right: 0;
+}
+
+.table .row {
+  display: grid;
+  font-variant-numeric: tabular-nums;
+  grid-template-columns: repeat(var(--columns, 1), minmax(8rem, 1fr));
+  height: 24px;
+  line-height: 24px;
+}
+
+.table .row > div {
+  padding: 0 8px;
+  overflow: hidden;
+  white-space: nowrap;
+  text-overflow: ellipsis;
+}
+
+.table .row > .number {
+  text-align: right;
+}
+
+/* A path is cut in the middle: its folders give way, and its last part stays. */
+.table .row > .path {
+  display: flex;
+}
+
+.table .path > span {
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+
+.table .path > :first-child {
+  flex-shrink: 1000;
+}
+
+.table .header {
+  position: sticky;
+  top: 0;
+  z-index: 1;
+  background: var(--background);
+  box-shadow: inset 0 -1px var(--line);
+  color: var(--dim);
+  font-weight: 500;
+}
+
+.table .rows .row:hover {
+  background: var(--hover);
+}
+
+.table .rows .row.selected {
+  background: var(--selected);
+}

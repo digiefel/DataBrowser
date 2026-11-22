@@ -38,6 +38,15 @@ try {
   await t1.locator('.row[data-row="0"]').waitFor()
   assert.match(await t1.locator('.row[data-row="0"]').innerText(), /item 0/)
 
+  // An empty list and a missing value show as empty cells, a list shows its elements, a number
+  // has few digits, and a column of several types shows each cell by its type. The id has no column.
+  const cells = row => page.locator(`db-window[data-id="w-t2"] .row[data-row="${row}"] > div`).allTextContents()
+  await page.locator('db-window[data-id="w-t2"] .row[data-row="1"]').waitFor()
+  assert.deepEqual(await cells(0), ['S1', '/data/cryostat/2026/cooldown-0/run/measurement-0.csv', 'good, checked', '4', '12', '0'])
+  assert.deepEqual(await cells(1), ['S2', '/data/cryostat/2026/cooldown-1/run/measurement-1.csv', '', '6', '', 'text'])
+  assert.equal((await cells(2))[4], '13.7632')
+  assert.equal(await page.locator('db-window[data-id="w-t2"] .row[data-row="2"] > div').nth(4).getAttribute('title'), String(12 + 8 * Math.sin(2 / 9)))
+
   // Scrolling shows later rows, and the position goes to the view's state.
   await t1.locator('.table').evaluate(el => (el.scrollTop = 50_000 * 24))
   await t1.locator('.row[data-row="50000"]').waitFor()

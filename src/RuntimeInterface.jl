@@ -25,6 +25,8 @@
 # scan returns one row whose column `value` holds that value as JSON text.
 #
 # In a scan, `rows` counts from 0 and leaves `last` out, and both `rows` and `columns` are optional.
+# In the batch, a column whose cells have several types, such as numbers and strings, holds the
+# JSON text of each cell, and its Arrow field has the metadata `json`.
 # A request that fails gets the reply `{"op":"error","request":R,"message":"..."}`, where `request`
 # is `null` for a message other than a scan.
 
@@ -41,11 +43,13 @@ portable(cell::Symbol) = String(cell)
 portable(cell::AbstractVector) = isempty(cell) ? String[] : map(portable, cell)
 portable(cell) = JSON.json(cell)
 
-# A column as Arrow can write it. A column whose cells have several types becomes text.
+# A column as Arrow can write it, and whether its cells are JSON text. A column whose cells have
+# several types, such as numbers and strings, becomes the JSON text of each cell, and the batch
+# marks it with the metadata `json` so that a client reads each cell as JSON.
 function portable_column(column::AbstractVector)
     cells = map(portable, column)
-    isconcretetype(nonmissingtype(eltype(cells))) && return cells
-    return Union{Missing,String}[cell isa Union{Missing,AbstractString} ? cell : JSON.json(cell) for cell in cells]
+    isconcretetype(nonmissingtype(eltype(cells))) && return cells, false
+    return Union{Missing,String}[cell === missing ? missing : JSON.json(cell) for cell in cells], true
 end
 
 # A page served from this machine, or the Tauri client.
@@ -114,7 +118,9 @@ function answer(workspace, socket)::Nothing
                     found = scan(workspace, address; columns=get(message, "columns", nothing),
                         rows=rows === nothing ? nothing : Int(rows[1])+1:Int(rows[2]))
                     batch = IOBuffer()
-                    Arrow.write(batch, map(portable_column, found.table))
+                    columns = map(portable_column, found.table)
+                    Arrow.write(batch, map(first, columns);
+                        colmetadata=Dict(name => ["json" => "true"] for (name, (_, json)) in pairs(columns) if json))
                     @lock sending begin
                         send((; op="scan", request=message["request"], address, found.revision, totalRows=found.total))
                         HTTP.WebSockets.send(socket, take!(batch))

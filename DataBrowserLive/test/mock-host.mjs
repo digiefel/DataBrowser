@@ -4,7 +4,7 @@
 // `node test/mock-host.mjs` starts it at the client's default address.
 
 import { WebSocketServer } from 'ws'
-import { tableFromArrays, tableToIPC } from 'apache-arrow'
+import { Field, List, Utf8, tableFromArrays, tableToIPC, vectorFromArray } from 'apache-arrow'
 import { once } from 'node:events'
 import { pathToFileURL } from 'node:url'
 
@@ -52,13 +52,19 @@ export async function startHost(port = 0) {
     if (address === 'view/t2/input/rows') {
       const rows = []
       for (let row = Math.max(0, first); row < Math.min(400, last); row++) rows.push(row)
-      const table = {
+      // A cell of each kind: a path, a list, a number, a missing value, and the JSON text of a
+      // column whose cells have several types.
+      const table = tableFromArrays({
         id: rows.map(row => `m-${row}`),
         sample: rows.map(row => `S${1 + (row % 7)}`),
+        file: rows.map(row => `/data/cryostat/2026/cooldown-${row}/run/measurement-${row}.csv`),
+        tags: vectorFromArray(rows.map(row => (row % 2 ? [] : ['good', 'checked'])), new List(new Field('item', new Utf8()))),
         temperature: Float64Array.from(rows, row => 4 + 2 * row),
-        resistance: Float64Array.from(rows, row => Math.round(1e3 * (12 + 8 * Math.sin(row / 9))) / 1e3),
-      }
-      return [tableFromArrays(table), 400]
+        resistance: rows.map(row => (row % 3 === 1 ? null : 12 + 8 * Math.sin(row / 9))),
+        mixed: rows.map(row => JSON.stringify(row % 2 ? 'text' : row / 8)),
+      })
+      table.schema.fields.at(-1).metadata.set('json', 'true')
+      return [table, 400]
     }
     // The layout is one row with the value as JSON text; a workspace with no layout has no table there.
     if (address === 'layout' && values.has(address)) return [tableFromArrays({ value: [JSON.stringify(values.get(address))] }), 1]
