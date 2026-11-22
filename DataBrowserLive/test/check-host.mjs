@@ -101,6 +101,14 @@ try {
   await picture(0)
 
   if (errors.length) throw new Error(errors.join('\n'))
+
+  // Closing the host in Julia also ends the pages of the plots.
+  const url = await page.locator('.plot iframe').first().getAttribute('src')
+  julia.stdin.write('close(server)\n')
+  for (let tries = 0; await fetch(url).then(() => true, () => false); tries++) {
+    assert(tries < 50, 'the page of the plot is still served')
+    await page.waitForTimeout(100)
+  }
   console.log('ok')
 } finally {
   await browser.close()

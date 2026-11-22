@@ -31,11 +31,19 @@ Draw each [`PlotView`](@ref) of `workspace` with WGLMakie, in a web page of its 
 server of those pages at once. `serve_plots` has a method only after `using WGLMakie, Bonito`, and
 `serve` of DataBrowser then calls it. Port 0 takes any free port.
 
-A view added later with `visualize!` gets its page too. The address of each page goes to the state
-`url` of its view. The page shows the figure of the registered plot for the items of the view, and
-replaces the figure when the items or the state `plot` change. While the items are still
-processing, the page shows "Loading"; when no registered plot fits the items, "No plot"; and when
-the plot fails, the message of the error. `close` on the returned server ends the pages.
+A view added later with `visualize!` gets its page too, and a view that the workspace no longer has
+as a plot view loses its page. The address of each page goes to the state `url` of its view. Each
+window that shows the page gets a figure of its own.
+
+The page shows the figure of the registered plot for the items of the view, and replaces the
+figure when the items or the state `plot` change. The figure has the colours of a light or a dark
+window, as the system of the client asks, and its series have the same colours in both. While the
+items are still processing, the page shows "Loading"; when no registered plot fits the items,
+"No plot"; and when the plot fails, the message of the error.
+
+A key pressed in the page with Alt goes to the window around the page as a message
+`{keydown: {code, key, altKey, ctrlKey, shiftKey, metaKey}}`, so that a client runs its key
+bindings. `close` on the returned server ends the pages.
 
 TODO: draw with a renderer that gets the figure through the runtime interface, in place of pages
 on a second server.

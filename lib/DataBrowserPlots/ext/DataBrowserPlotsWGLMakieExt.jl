@@ -51,6 +51,9 @@ end
 
 function DataBrowserPlots.serve_plots(workspace; host::AbstractString="127.0.0.1", port::Integer=0)
     server = Bonito.Server(String(host), Int(port))
+    ## The open pages, each with the id of its view.
+    pages = Dict{Bonito.Session,String}()
+    pages_lock = ReentrantLock()
 
     # The content of one open page of the view `id`. Each page builds a figure of its own, so two
     # windows of one view each show the plot.
@@ -99,24 +102,37 @@ function DataBrowserPlots.serve_plots(workspace; host::AbstractString="127.0.0.1
         ## The latest world, so that the plot can be a function defined after the page opened.
         Bonito.on(_ -> Threads.@spawn(Base.invokelatest(draw)), dark)
         subscriptions = [subscribe(draw, workspace, inputs["items"]), subscribe(draw, workspace, state["plot"])]
-        ## Bonito closes the session of a page about 30 seconds after its window closed.
-        Bonito.on(_ -> foreach(close, subscriptions), session.on_close)
+        @lock pages_lock pages[session] = id
+        ## Bonito closes the session of a page about 30 seconds after its window closed, and at
+        ## once when the server closes.
+        Bonito.on(session.on_close) do _
+            foreach(close, subscriptions)
+            @lock pages_lock delete!(pages, session)
+        end
         Bonito.evaljs(session, script(dark))
         return DOM.div(DOM.style(STYLE), DOM.div(shown; class="page"))
     end
 
     served = Set{String}()
-    ## TODO: end the page of a view that the workspace no longer has, and the subscription below
-    ## when the server closes.
-    subscribe(workspace, "views") do _
+    following = subscribe(workspace, "views") do _
         views = scan(workspace, "views").table
-        for (id, kind, inputs, state) in zip(views.id, views.kind, views.inputs, views.state)
-            (kind == "plot" && !(id in served)) || continue
+        plots = [id for (id, kind) in zip(views.id, views.kind) if kind == "plot"]
+        ## A view that the workspace no longer has as a plot view loses its address and its open
+        ## pages. A plot view that replaces another keeps both.
+        for id in setdiff(served, plots)
+            delete!(served, id)
+            Bonito.delete_route!(server, "/$id")
+            foreach(close, [session for (session, shown) in @lock(pages_lock, collect(pages)) if shown == id])
+        end
+        for (id, inputs, state) in zip(views.id, views.inputs, views.state)
+            (id in plots && !(id in served)) || continue
             push!(served, id)
             Bonito.route!(server, "/$id" => App(session -> page(session, id, inputs, state)))
             write!(workspace, state["url"], Bonito.online_url(server, "/$id"))
         end
     end
+    ## `close` on the server closes the open pages, and here ends the subscription to the views.
+    errormonitor(Threads.@spawn (wait(server); close(following)))
     return server
 end
 
