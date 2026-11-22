@@ -92,6 +92,25 @@ try {
   await second('S2')
   await wrote('view/t2/state/sortBy', '')
 
+  // A click selects a row, Cmd or Ctrl adds one, Shift selects a range, and the Down key moves the
+  // selection. A selection written elsewhere shows in the table.
+  const row = number => page.locator(`db-window[data-id="w-t2"] .row[data-row="${number}"]`)
+  const selection = ids =>
+    page.waitForFunction(
+      ids => [...document.querySelectorAll('db-window[data-id="w-t2"] .row.selected')].map(row => row.dataset.id).join() === ids,
+      ids,
+    )
+  await row(2).click()
+  await row(4).click({ modifiers: ['ControlOrMeta'] })
+  await wrote('view/t2/output/selection', ['m-2', 'm-4'])
+  await selection('m-2,m-4')
+  await row(6).click({ modifiers: ['Shift'] })
+  await wrote('view/t2/output/selection', ['m-4', 'm-5', 'm-6'])
+  await page.keyboard.press('ArrowDown')
+  await wrote('view/t2/output/selection', ['m-7'])
+  host.write('view/t2/output/selection', ['m-1', 'm-3'])
+  await selection('m-1,m-3')
+
   // Scrolling shows later rows, and the position goes to the view's state.
   await t1.locator('.table').evaluate(el => (el.scrollTop = 50_000 * 24))
   await t1.locator('.row[data-row="50000"]').waitFor()

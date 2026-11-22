@@ -24,7 +24,10 @@ const table = id => ({
 })
 const views = [table('t1'), table('t2'), { id: 'm1', kind: 'map', inputs: {}, outputs: {}, state: {} }]
 
-/** Start a host on `port`. `received` lists every message from clients; `publish` makes a new revision of an address. */
+/**
+ * Start a host on `port`. `received` lists every message from clients, `publish` makes a new
+ * revision of an address, and `write` gives an address a value, as a write from a client does.
+ */
 export async function startHost(port = 0) {
   const server = new WebSocketServer({ port, path: '/runtime' })
   await once(server, 'listening')
@@ -39,6 +42,11 @@ export async function startHost(port = 0) {
     for (const [socket, addresses] of subscriptions) {
       if (addresses.has(address)) socket.send(JSON.stringify({ op: 'revision', address, revision: revision(address) }))
     }
+  }
+
+  const write = (address, value) => {
+    values.set(address, value)
+    publish(address)
   }
 
   // The table at an address, with the number of rows of the whole table.
@@ -76,11 +84,12 @@ export async function startHost(port = 0) {
     }
     // The layout is one row with the value as JSON text; a workspace with no layout has no table there.
     if (address === 'layout' && values.has(address)) return [tableFromArrays({ value: [JSON.stringify(values.get(address))] }), 1]
-    // A state is one row with its value: a list of strings as a list, and a dictionary as JSON text.
-    const state = address.match(/^view\/\w+\/state\/(\w+)$/)
-    if (!state) throw new Error(`no table at ${address}`)
-    const value = values.get(address) ?? STATE[state[1]]
-    if (Array.isArray(value)) return [tableFromArrays({ value: vectorFromArray([value], new List(new Field('item', new Utf8()))) }), 1]
+    // A state or an output is one row with its value: a list of strings as a list, and a dictionary
+    // as JSON text. An output that was never written holds a missing value.
+    const [, role, name] = address.match(/^view\/\w+\/(state|output)\/(\w+)$/) ?? []
+    if (!role) throw new Error(`no table at ${address}`)
+    const value = values.get(address) ?? (role === 'state' ? STATE[name] : null)
+    if (Array.isArray(value) || value === null) return [tableFromArrays({ value: vectorFromArray([value], new List(new Field('item', new Utf8()))) }), 1]
     return [tableFromArrays({ value: [typeof value === 'object' ? JSON.stringify(value) : value] }), 1]
   }
 
@@ -97,10 +106,7 @@ export async function startHost(port = 0) {
         socket.send(JSON.stringify({ op: 'revision', address, revision: revision(address) }))
       }
       if (op === 'unsubscribe') subscriptions.get(socket).delete(address)
-      if (op === 'write') {
-        values.set(address, message.value)
-        publish(address)
-      }
+      if (op === 'write') write(address, message.value)
       if (op === 'scan') {
         try {
           const [table, totalRows] = scan(address, message.rows)
@@ -118,7 +124,7 @@ export async function startHost(port = 0) {
     for (const socket of server.clients) socket.terminate()
     return new Promise(resolve => server.close(resolve))
   }
-  return { port: server.address().port, received, publish, close }
+  return { port: server.address().port, received, publish, write, close }
 }
 
 if (import.meta.url === pathToFileURL(process.argv[1]).href) {

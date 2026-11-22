@@ -127,3 +127,8 @@
 .table .rows .row.selected {
   background: var(--selected);
 }
+
+/* The row that the keyboard moves from. */
+.table .rows .row.cursor {
+  box-shadow: inset 2px 0 var(--accent);
+}

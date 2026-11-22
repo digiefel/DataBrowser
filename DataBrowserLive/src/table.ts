@@ -1,6 +1,8 @@
 // The declaration is in Julia: kind :table, input rows, output selection, and the state scrollTop,
 // widths, order, hidden, sortBy and descending. This client draws every view of kind :table with
 // this renderer. The host sorts the rows, so the table asks for the rows on screen alone.
+// A click selects a row, with Cmd or Ctrl it adds or removes one, and with Shift it selects every
+// row from the last one clicked; the Up and Down keys move the selection.
 
 import { DataType, type Field } from 'apache-arrow'
 import './table.css'
@@ -76,7 +78,10 @@ export default renderer('table', (el, rt, view) => {
 
   let top = 0 // the scroll position to draw
   let written = 0 // the scroll position last written to the view's state
-  let selected = '' // the id of the selected row. TODO: follow view.outputs.selection, which other views and the host can also write
+  let selected: string[] = [] // the ids of the selected rows, as the view's output holds them
+  let cursor = -1 // the number of the row that the keyboard moves from
+  let anchor = -1 // the number of the row where a range selection starts
+  let total = 0 // the number of rows of the whole table
   // The state of the view, as the workspace holds it: the width of each resized column in pixels,
   // the names of the columns in the order to show them, the names of the hidden columns, the name
   // of the column that the host sorts the rows by, and whether the largest cell comes first.
@@ -137,13 +142,17 @@ export default renderer('table', (el, rt, view) => {
           button,
         )
         button.title = [commands.get('table.columns')?.title, keyOf('table.columns')].filter(Boolean).join(' · ')
-        spacer.style.height = `${batch.totalRows * ROW_HEIGHT}px`
+        total = batch.totalRows
+        const chosen = new Set(selected)
+        spacer.style.height = `${total * ROW_HEIGHT}px`
         rows.style.top = `${first * ROW_HEIGHT}px`
         // TODO: reuse the row elements.
         rows.replaceChildren(
           ...batch.table.toArray().map((values, i) => {
             const row = document.createElement('div')
-            row.className = values.id === selected ? 'row selected' : 'row'
+            row.className = 'row'
+            row.classList.toggle('selected', chosen.has(String(values.id)))
+            row.classList.toggle('cursor', first + i === cursor)
             row.dataset.row = String(first + i)
             row.dataset.id = String(values.id)
             row.append(...placed.map(column => place(cell(values[column.name], column.field.metadata.has('json')), column)))
@@ -163,14 +172,37 @@ export default renderer('table', (el, rt, view) => {
     top = el.scrollTop
     draw()
   }
-  // The selection holds ids, which keep their meaning when the rows change.
-  rows.onclick = event => {
-    const row = (event.target as HTMLElement).closest<HTMLElement>('.row')
-    if (!row) return
-    selected = row.dataset.id!
-    rt.write(view.outputs.selection, [selected])
+  // Select the row number `row`: alone, added to or removed from the selection, or with every row
+  // from the anchor. The selection holds ids, which keep their meaning when the rows change.
+  // TODO(scale): a range asks the host for the id of each of its rows.
+  const select = async (row: number, how: 'one' | 'toggle' | 'range' = 'one') => {
+    if (row < 0 || row >= total) return
+    const from = how === 'range' && anchor >= 0 ? anchor : row
+    // The cursor moves at once, so that the next key starts from it.
+    cursor = row
+    if (how !== 'range') anchor = row
+    const batch = await rt.scan(view.inputs.rows, { rows: [Math.min(from, row), Math.max(from, row) + 1], columns: ['id'] })
+    const found = batch.table.toArray().map(values => String(values.id))
+    if (how !== 'toggle') selected = found
+    else selected = selected.includes(found[0]) ? selected.filter(id => id !== found[0]) : [...selected, found[0]]
+    rt.write(view.outputs.selection, selected)
+    // Keep the row of the cursor on screen, under the header.
+    top = Math.max(Math.min(top, row * ROW_HEIGHT), (row + 2) * ROW_HEIGHT - el.clientHeight)
     draw()
   }
+  rows.onclick = event => {
+    const row = (event.target as HTMLElement).closest<HTMLElement>('.row')
+    if (row) select(Number(row.dataset.row), event.shiftKey ? 'range' : event.metaKey || event.ctrlKey ? 'toggle' : 'one')
+  }
+  // The window has the keyboard focus, so the keys arrive there.
+  const parent = el.parentElement
+  const pressed = (event: KeyboardEvent) => {
+    if (!el.isConnected) return parent?.removeEventListener('keydown', pressed)
+    if (event.altKey || event.metaKey || event.ctrlKey || (event.key !== 'ArrowDown' && event.key !== 'ArrowUp')) return
+    select(Math.min(Math.max(cursor + (event.key === 'ArrowDown' ? 1 : -1), 0), total - 1), event.shiftKey ? 'range' : 'one')
+    event.preventDefault()
+  }
+  parent?.addEventListener('keydown', pressed)
 
   // Dragging the grip of a column changes its width, and dragging its name moves the column to
   // where the marker shows. The workspace gets the new width or order once, at the end. A click on
@@ -244,6 +276,11 @@ export default renderer('table', (el, rt, view) => {
   follow(view.state.hidden, value => (hidden = [...value]))
   follow(view.state.sortBy, value => (sortBy = value))
   follow(view.state.descending, value => (descending = value))
+  // The selection can also change in the host, or in another view that writes this output.
+  rt.subscribe(view.outputs.selection, async () => {
+    selected = [...((await rt.scan(view.outputs.selection)).table.getChildAt(0)?.get(0) ?? [])].map(String)
+    draw()
+  })
   // The table starts from the scroll position kept in the state, and writes its own from then on.
   // TODO: two windows of one view should each keep their own scroll position.
   rt.scan(view.state.scrollTop).then(batch => {
