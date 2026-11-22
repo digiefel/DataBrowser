@@ -1,6 +1,6 @@
 using Test
 import DataBrowserAPI, JSON
-using DataBrowserAPI: AbstractProject, AbstractDataSource, AbstractDataSourceItem, AbstractDataItem, FixedItems, Link, LiveSelection, ViewOutput
+using DataBrowserAPI: AbstractProject, AbstractDataSource, AbstractDataSourceItem, AbstractDataItem, Computed, FixedItems, Link, LiveSelection, ViewOutput
 import DataBrowserCore.Workspace as W
 
 struct WafersProject <: AbstractProject end
@@ -88,6 +88,46 @@ Base.set_active_project(joinpath(mktempdir(), "Project.toml"))
         W.visualize!(workspace, W.TableView(; selection=ViewOutput(LiveSelection())); id="selecting")
         W.write!(workspace, "view/selecting/output/selection", ["w1"])
         @test W.scan(workspace, rows).table.id == ["w1"]
+    finally
+        W.close_workspace!(workspace)
+        rm(joinpath(dirname(Base.active_project()), "views.json"))
+    end
+end
+
+# The function of a `Computed` input, in a file that Revise tracks, so that a test can change it.
+const LOTS = joinpath(mktempdir(), "lots.jl")
+write(LOTS, "lots(wafers, picked) = (; lot=[lot for (id, lot) in zip(wafers.id, wafers.lot) if id in picked])\n")
+W.Revise.includet(@__MODULE__, LOTS)
+
+@testset "views: an input that is the result of a computation" begin
+    workspace = W.open_workspace(WafersProject(), WafersSource(); cache=false)
+    try
+        W.wait_workspace_idle!(workspace; timeout=20)
+        W.visualize!(workspace, W.TableView(); id="table")
+        W.visualize!(workspace, W.TableView(; rows=Computed(lots, FixedItems(["w1", "w2"]), Link("table", :selection))); id="lots")
+        W.write!(workspace, "view/table/output/selection", ["w1"])
+        # Each time the subscriber wakes, it keeps the result that is ready.
+        results = Channel{Any}(Inf)
+        W.subscribe(workspace, "view/lots/input/rows") do _
+            scanned = W.scan(workspace, "view/lots/input/rows")
+            scanned.working || put!(results, scanned.table)
+        end
+        @test take!(results) == (; lot=["Lw1"])
+
+        # After several writes, the results end with the result of the last write.
+        foreach(picked -> W.write!(workspace, "view/table/output/selection", picked), (["w2"], ["w1"], ["w1", "w2"]))
+        @test timedwait(() -> W.scan(workspace, "view/lots/input/rows").table == (; lot=["Lw1", "Lw2"]), 20) === :ok
+        W.wait_workspace_idle!(workspace; timeout=20)
+        sleep(0.5)
+        last = nothing
+        while isready(results)
+            last = take!(results)
+        end
+        @test last == (; lot=["Lw1", "Lw2"])
+
+        # A change of the code of the function computes the input again.
+        write(LOTS, "lots(wafers, picked) = (; lot=[\"lot \" * lot for (id, lot) in zip(wafers.id, wafers.lot) if id in picked])\n")
+        @test timedwait(() -> isready(results) && take!(results) == (; lot=["lot Lw1", "lot Lw2"]), 20) === :ok
     finally
         W.close_workspace!(workspace)
         rm(joinpath(dirname(Base.active_project()), "views.json"))

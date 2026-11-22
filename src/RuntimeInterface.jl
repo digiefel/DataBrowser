@@ -13,7 +13,7 @@
 #     {"op":"scan","request":R,"address":A,
 #      "rows":[first,last],"columns":[...]}             ─▶
 #                                                       ◀─ {"op":"scan","request":R,"address":A,
-#                                                           "revision":N,"totalRows":M}
+#                                                           "revision":N,"totalRows":M,"working":B}
 #                                                       ◀─ one binary frame: the rows as an Arrow IPC stream
 #     {"op":"write","address":A,"value":V}              ─▶
 # ```
@@ -25,6 +25,9 @@
 # scan returns one row whose column `value` holds that value as JSON text.
 #
 # In a scan, `rows` counts from 0 and leaves `last` out, and both `rows` and `columns` are optional.
+# `working` is `true` when the address is an input that is the result of a computation, and a
+# later result is being computed: the batch then holds the last result, and a new revision follows
+# when the later one is ready. When the computation failed, the scan gets the reply `error`.
 # In the batch, a column whose cells have several types, such as numbers and strings, holds the
 # JSON text of each cell, and its Arrow field has the metadata `json`.
 # A request that fails gets the reply `{"op":"error","request":R,"message":"..."}`, where `request`
@@ -123,7 +126,7 @@ function answer(workspace, socket)::Nothing
                     marked = Dict(name => ["json" => "true"] for (name, (_, json)) in pairs(columns) if json)
                     Arrow.write(batch, map(first, columns); colmetadata=isempty(marked) ? nothing : marked)
                     @lock sending begin
-                        send((; op="scan", request=message["request"], address, found.revision, totalRows=found.total))
+                        send((; op="scan", request=message["request"], address, found.revision, totalRows=found.total, found.working))
                         HTTP.WebSockets.send(socket, take!(batch))
                     end
                 elseif op == "write"

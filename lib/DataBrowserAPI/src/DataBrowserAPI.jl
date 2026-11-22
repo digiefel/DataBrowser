@@ -61,6 +61,7 @@ export AbstractProject,
     LiveSelection,
     FixedItems,
     Link,
+    Computed,
     ViewOutput
 
 end

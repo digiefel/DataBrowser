@@ -3,8 +3,8 @@ Supertype for views. A *view* is a declaration of something that a client can sh
 table: a struct whose fields give its inputs, its outputs and its state.
 
 - A field of type [`ViewInput`](@ref) is an *input*. The field holds where the value of the input
-  comes from: [`LiveSelection`](@ref), [`FixedItems`](@ref) or a [`Link`](@ref) to an output of
-  another view.
+  comes from: [`LiveSelection`](@ref), [`FixedItems`](@ref), a [`Link`](@ref) to an output of
+  another view, or [`Computed`](@ref), the result of a function of these.
 - A field of type [`ViewOutput`](@ref) is an *output*, a value that the view writes, such as the
   items that a person selects in it. `ViewOutput(LiveSelection())` makes these items the selection
   of the workspace too.
@@ -39,7 +39,8 @@ kind(view::AbstractView)::Symbol = kind(typeof(view))
 
 """
 Supertype for where the value of an input of a view comes from: [`LiveSelection`](@ref),
-[`FixedItems`](@ref) or [`Link`](@ref). The value of an input is a list of items.
+[`FixedItems`](@ref), [`Link`](@ref) or [`Computed`](@ref). The value of an input is a list of
+items, or for a `Computed`, the result of its function.
 """
 abstract type ViewInput end
 
@@ -70,6 +71,37 @@ struct Link <: ViewInput
     view::String
     output::Symbol
 end
+
+"""
+    Computed(f, args...; settings...)
+    Computed(computation)
+
+The result of `Computation(f, args...; settings...)`, which the workspace computes again each time
+one of the arguments changes. An argument can be another input, and `f` then receives the value of
+that input:
+
+- for a [`Link`](@ref), the value written to the output, or `missing` before the first write;
+- for a [`LiveSelection`](@ref), a [`FixedItems`](@ref) or any other input, its items as a
+  `Selection`.
+
+An argument can also be a `Computation`, and any other value, which `f` receives as it is. For
+example, a table of the points inside the rectangle that a person draws in the plot `plot`:
+
+```julia
+TableView(; rows=Computed(points_in, LiveSelection(), Link("plot", :brush)))
+```
+
+When `f` returns a table, the input has its rows and columns. When `f` returns a `Selection` or a
+vector of ids, the input has these items, as a `FixedItems` has. Any other result gives one row
+with the column `value`.
+
+Give `f` a name: the workspace finds a named function again in the next session.
+"""
+struct Computed <: ViewInput
+    computation::Computation
+    Computed(computation::Computation) = new(computation)
+end
+Computed(f, args...; settings...) = Computed(Computation(f, args...; settings...))
 
 """
     ViewOutput()

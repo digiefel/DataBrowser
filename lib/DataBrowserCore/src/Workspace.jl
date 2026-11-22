@@ -73,7 +73,7 @@ import DataBrowserAPI:
     select!,
     selection,
     watch_source
-import DataBrowserAPI: AbstractView, ViewInput, ViewOutput, LiveSelection, FixedItems, Link, kind
+import DataBrowserAPI: AbstractView, ViewInput, ViewOutput, LiveSelection, FixedItems, Link, Computed, kind
 
 
 """
@@ -421,6 +421,8 @@ mutable struct Views
     const values::Dict{String,Any}
     const revisions::Dict{String,Int}
     const subscriptions::Dict{String,Vector{Subscription}}
+    ## For each `Computed` input, its last result that is ready; see `tell!`.
+    const computed::Dict{Computed,Any}
     const lost::Vector{Any}
     unsaved::Bool
     ## Notified when the revision of an address may have changed, and when the workspace stops: it

@@ -9,6 +9,9 @@ import Arrow, HTTP, JSON
 using CSV
 using DataFrames: DataFrame
 
+# The function of an input that is the result of a computation.
+picked_count(picked) = (; count=[length(picked)])
+
 @testset "the runtime interface over a WebSocket" begin
     # The workspace keeps `views.json` and `values.duckdb`, in the folder of the active environment: a
     # temporary one for this check.
@@ -27,6 +30,7 @@ using DataFrames: DataFrame
         ids = query_items(workspace)
         visualize!(workspace, TableView(); id="table")
         visualize!(workspace, TableView(; rows=Link("table", :selection)); id="linked")
+        visualize!(workspace, TableView(; rows=Computed(picked_count, Link("table", :selection))); id="counted")
         HTTP.WebSockets.open("ws://" * HTTP.WebSockets.server_addr(server) * "/runtime") do socket
             say(message) = HTTP.WebSockets.send(socket, JSON.json(message))
             hear() = JSON.parse(HTTP.WebSockets.receive(socket))
@@ -38,7 +42,7 @@ using DataFrames: DataFrame
             say((; op="hello"))
             @test hear()["capabilities"] == ["subscribe", "scan", "write"]
             _, views = scanned("views")
-            @test views.kind == ["table", "table"]
+            @test views.kind == ["table", "table", "table"]
             rows = JSON.parse(views.inputs[1])["rows"]
 
             # A new selection gives the input a new revision, and a scan gives its rows.
@@ -65,6 +69,18 @@ using DataFrames: DataFrame
             say((; op="write", address="layout", value=(; split="row", windows=["table", "linked"])))
             @test hear()["revision"] > first
             @test JSON.parse(only(scanned("layout")[2].value)) == Dict("split" => "row", "windows" => ["table", "linked"])
+
+            # An input that is the result of a computation: a scan tells whether a result is
+            # being computed, and gives the last result that is ready.
+            say((; op="subscribe", address="view/counted/input/rows"))
+            @test timedwait(() -> !scan(workspace, "view/counted/input/rows").working, 20) === :ok
+            say((; op="scan", request=2, address="view/counted/input/rows"))
+            header = hear()
+            while header["op"] == "revision"
+                header = hear()
+            end
+            @test !header["working"]
+            @test Arrow.Table(HTTP.WebSockets.receive(socket)).count == [1]
         end
     finally
         close(server)

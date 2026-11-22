@@ -27,6 +27,9 @@
 # `views.json`, so that a workspace that closes and opens again has the same views with the same
 # values; see [Keeping the views in a file](#Keeping-the-views-in-a-file).
 #
+# An input can also be the result of a function of other values, a `Computed`; see
+# [An input that is the result of a computation](#An-input-that-is-the-result-of-a-computation).
+#
 # One task of the workspace, `tell!`, gives each input its revisions and calls the functions given
 # to `subscribe`. An input gets a new revision when it holds other ids, or when one of its items
 # gets a new result, label, tags or metadata, so a change of an item wakes only the subscribers of
@@ -165,14 +168,20 @@ end
     items(workspace, input::ViewInput) -> Vector{String}
 
 The ids of the items that `input` gives: the selection of the workspace, the ids of a `FixedItems`,
-or the ids written to the output that a `Link` names.
+the ids written to the output that a `Link` names, or the ids in the last result of a `Computed`.
+An output that holds another value than ids, and a result that is a table, give no items.
 """
 items(workspace::Workspace, ::LiveSelection)::Vector{String} = (@atomic workspace.shared).selection
 items(::Workspace, input::FixedItems)::Vector{String} = input.ids
 function items(workspace::Workspace, input::Link)::Vector{String}
     views = workspace.views
     value = @lock views.lock get(views.values, "view/$(input.view)/output/$(input.output)", nothing)
-    return value === nothing ? String[] : convert(Vector{String}, value)
+    return value isa AbstractVector && all(x -> x isa AbstractString, value) ? convert(Vector{String}, value) : String[]
+end
+function items(workspace::Workspace, input::Computed)::Vector{String}
+    views = workspace.views
+    found = @lock views.lock get(views.computed, input, nothing)
+    return found === nothing ? String[] : something(found.ids, String[])
 end
 
 """
@@ -184,7 +193,8 @@ The revision of the value at `address`: a number that increases each time the va
 - `layout`, an output or a state counts its writes.
 - An input counts its changes: other ids, as after `select!` for a `LiveSelection` or after a write
   to the output that a `Link` names, and a new result, label, tags or metadata of one of its
-  items. The task [`tell!`](@ref) counts them, shortly after each change.
+  items. A `Computed` input also counts each time its computation starts, and each time its
+  result is ready. The task [`tell!`](@ref) counts them, shortly after each change.
 """
 function revision(workspace::Workspace, address::AbstractString)::Int
     views = workspace.views
@@ -237,15 +247,20 @@ opens. The task sleeps until `views.event` wakes it, and then
    changed;
 2. gives a new revision to each input that holds one of these items, and to each input whose ids
    come from another list than before: another selection for a `LiveSelection`, a write to the
-   output that a `Link` names, or another order for the `AllItems` of a tree;
-3. reads the revision of each subscribed address, and calls each function that did not get that
+   output that a `Link` names, another order for the `AllItems` of a tree, or another result
+   for a `Computed`;
+3. for each `Computed` input, makes the computations that take a changed input stale, asks the
+   workers for the result when a function subscribes to the address of the input, and takes the
+   result when it is ready (see
+   [An input that is the result of a computation](#An-input-that-is-the-result-of-a-computation));
+4. reads the revision of each subscribed address, and calls each function that did not get that
    revision yet, unless a call of the function still runs. Each call runs in its own task, which
    wakes this task when it ends, so that a slow function delays no other and gets the latest
    revision next.
 
 The task keeps the ids of each input as a set, so one pass takes the time of the number of items
-that changed, for each input, and of the number of subscriptions, whatever the number of items in
-the workspace. An input that gets other ids also takes the time of their number, once.
+that changed, for each input, and of the number of subscriptions and of `Computed` inputs,
+whatever the number of items in the workspace. An input that gets other ids also takes the time of their number, once.
 
 An input type that a project defines gets other ids when its method of `items` returns another
 vector than before, so the method returns the same vector while the ids are the same.
@@ -277,24 +292,103 @@ function tell!(views::Views, workspace::Workspace)::Nothing
         end
         tagged = shared.tags
         ## Each input, by its address, with the value that its ids are read from: another value
-        ## there means other ids.
-        declared = @lock views.lock [("view/$x/input/$name", input,
-                input isa Link ? get(views.revisions, "view/$(input.view)/output/$(input.output)", 0) :
-                input isa AllItems ? shared.order : items(workspace, input))
-            for (x, view) in views.views for name in fieldnames(typeof(view))
-            for input in (getfield(view, name),) if input isa ViewInput]
+        ## there means other ids. `taken` holds, in the same way, the inputs among the arguments
+        ## of the `Computed` inputs, and `subscribed` the `Computed` inputs that a function
+        ## subscribes to.
+        origin(input) = input isa Link ? get(views.revisions, "view/$(input.view)/output/$(input.output)", 0) :
+            input isa Computed ? get(views.computed, input, nothing) :
+            input isa AllItems ? shared.order : items(workspace, input)
+        declared, taken, subscribed = @lock views.lock begin
+            declared = [("view/$x/input/$name", input, origin(input))
+                for (x, view) in views.views for name in fieldnames(typeof(view))
+                for input in (getfield(view, name),) if input isa ViewInput]
+            taken = Dict{ViewInput,Any}(x => origin(x) for (_, input, _) in declared if input isa Computed for x in view_inputs(input))
+            subscribed = unique!(Computed[input for (address, input, _) in declared if input isa Computed &&
+                any(subscription -> !(@atomic subscription.closed), get(views.subscriptions, address, ()))])
+            declared, taken, subscribed
+        end
+        every = merge(taken, Dict{ViewInput,Any}(input => from for (_, input, from) in declared))
         moved = Set{ViewInput}()
-        for (input, from) in Dict{ViewInput,Any}(input => from for (_, input, from) in declared)
+        for (input, from) in every
             before = get(followed, input, nothing)
             if before === nothing || before.from !== from
                 followed[input] = (; from, ids=input isa AllItems ? nothing :
-                    Set{String}(input isa Link ? items(workspace, input) : from))
+                    Set{String}(input isa Union{Link,Computed} ? items(workspace, input) : from))
                 before === nothing || push!(moved, input)
             elseif before.ids === nothing ? !isempty(changed) : any(in(before.ids), changed)
                 push!(moved, input)
             end
         end
-        filter!(found -> any(input -> input === found.first, (input for (_, input, _) in declared)), followed)
+        filter!(found -> haskey(every, found.first), followed)
+        ## A computation that takes an input that changed is stale, and so are the computations
+        ## that read it. A `Computed` input that a function subscribes to is asked from the workers
+        ## when one of its inputs changed, and when its row has no result and nothing asks for it,
+        ## as after a change of its code.
+        catalog = workspace.catalog
+        stale = filter(in(moved), collect(keys(taken)))
+        asked = filter(subscribed) do input
+            found = row(workspace, version, input.computation)
+            found == Catalogs.NOWHERE || version.rows.readiness[found] == UNPROCESSED || any(in(moved), view_inputs(input))
+        end
+        isempty(stale) && isempty(asked) || @lock catalog.lock begin
+            workspace.closed && return nothing
+            for input in stale
+                found = findfirst(isequal(Computation(identity, input)), catalog)
+                found === nothing || Catalogs.invalidate!(catalog, found)
+            end
+            for input in asked
+                try
+                    found = add!(catalog, bound(workspace, input.computation))
+                    found in workspace.evaluated || (hold!(catalog, found); push!(workspace.evaluated, found))
+                    restore!(workspace, found)
+                    request!(catalog, found, VIEWED_ITEM)
+                catch error
+                    @error "The computation of an input could not be added to the workspace" input exception = (error, catch_backtrace())
+                end
+            end
+            publish!(workspace)
+        end
+        ## The last result of each subscribed `Computed` input follows its row: `working` while
+        ## the row has no result, the failure of a failed row, and the result of a current row,
+        ## which a task reads from its store. A result is kept only when the row was not asked for
+        ## a later one in the meantime.
+        again = false
+        @lock views.lock begin
+            filter!(found -> haskey(every, found.first), views.computed)
+            for input in subscribed
+                found = row(workspace, version, input.computation)
+                at = revision(version, found)
+                readiness = found == Catalogs.NOWHERE ? UNPROCESSED : version.rows.readiness[found]
+                had = get(views.computed, input, (; value=nothing, ids=String[], failure="", working=true, asked=UInt(0)))
+                next = if !(readiness in (CURRENT, FAILED))
+                    merge(had, (; working=true, asked=UInt(0)))
+                elseif had.asked == at
+                    had
+                elseif readiness == FAILED
+                    merge(had, (; failure=version.rows.failure[found], working=false, asked=at))
+                else
+                    Threads.@spawn begin
+                        result = try
+                            kept_value = only(kept(workspace, version, [found]))
+                            value = kept_value === nothing ? computed!(workspace, found) : something(kept_value)
+                            ids = value isa Selection ? collect(String, value.id) :
+                                value isa AbstractVector && all(x -> x isa AbstractString, value) ? collect(String, value) : nothing
+                            (; value, ids, failure="", working=false, asked=at)
+                        catch error
+                            merge(had, (; failure=sprint(showerror, error), working=false, asked=at))
+                        end
+                        @lock views.lock haskey(views.computed, input) && views.computed[input].asked == at &&
+                            (views.computed[input] = result)
+                        notify(views.event)
+                    end
+                    merge(had, (; asked=at))
+                end
+                haskey(views.computed, input) && views.computed[input] === next && continue
+                views.computed[input], again = next, true
+            end
+        end
+        ## The next pass gives these inputs their new revisions.
+        again && notify(views.event)
         @lock views.lock begin
             for (address, input, _) in declared
                 input in moved && (views.revisions[address] = get(views.revisions, address, 0) + 1)
@@ -323,8 +417,78 @@ function tell!(views::Views, workspace::Workspace)::Nothing
     end
 end
 
+# ## An input that is the result of a computation
+#
+# An input declared with `Computed(f, args...)` holds the result of the computation
+# `Computation(f, args...)`, which is a row of the catalog as any other ([`Evaluate.jl`](Evaluate.md)):
+# the workers run it, its store keeps its result, and it runs again when the code of `f` changes.
+# An input among the arguments, such as a `Link`, is a row too, `identity(input)`, whose result is
+# the value of that input. The row of `f` reads it as it reads any other row:
+#
+# ```text
+#     TableView(; rows=Computed(points_in, LiveSelection(), Link("plot", :brush)))
+#
+#     identity(LiveSelection()) ──────┐
+#                                     ├─▶ points_in(...) ──▶ view/table1/input/rows
+#     identity(Link("plot", :brush)) ─┘
+# ```
+#
+# When the output `brush` is written, `tell!` makes the row `identity(Link("plot", :brush))` stale,
+# and with it the row of `points_in`. While a function subscribes to `view/table1/input/rows`,
+# `tell!` asks the workers for the result ahead of background work. The input gets a new revision
+# when the computation starts, so that `scan` returns the last result with `working=true`, and a
+# second one when the result is ready. A result that an earlier write asked for never reaches the
+# input: a job that has not started takes the latest values, and the catalog drops the result of a
+# job that started before the last write ([`Catalogs.jl`](../Catalogs.md)).
+#
+# TODO: while an output is written more often than `f` takes to run, each result is dropped, and
+# the input gets a result only after the last write.
+# TODO: an input among the arguments is found at the top level of the arguments and in tuples, and
+# is left as it is inside a vector.
+
+# The inputs among the arguments of a computation, and of the computations among them.
+view_inputs(x::Computed) = view_inputs(x.computation)
+view_inputs(x::ViewInput) = ViewInput[x]
+view_inputs(x::Computation) = view_inputs(x.args)
+view_inputs(x::Tuple) = reduce(vcat, map(view_inputs, x); init=ViewInput[])
+view_inputs(_) = ViewInput[]
+
+# Among the arguments of a computation, a `Computed` stands for its computation, and any other
+# input for the row that gives its value.
+bound_argument(workspace::Workspace, x::Computed, latest) = bound(workspace, x.computation, latest)
+bound_argument(::Workspace, x::ViewInput, _) = Computation(identity, x)
+
+# The value of an input, as `identity(input)` receives it: the value written to the output that a
+# `Link` names, or `missing` before the first write, and the items of any other input that the
+# workspace has, as a `Selection`.
+function resolved(workspace::Workspace, input::Link)
+    views = workspace.views
+    return @lock views.lock get(views.values, "view/$(input.view)/output/$(input.output)", missing)
+end
+function resolved(workspace::Workspace, input::ViewInput)
+    version = @atomic workspace.items.version
+    numbers = filter!(!iszero, Int32[number(version, x) for x in items(workspace, input)])
+    return Selection(workspace, version, (@atomic workspace.shared), numbers)
+end
+
+# The revision of an input among the arguments of `identity(input)`: the number of writes of the
+# output that a `Link` names, which `views.json` keeps, and for any other input, its ids with the
+# revision of the latest version of each. The caller holds the catalog lock.
+function argument_revision(workspace::Workspace, input::Link)::UInt64
+    views, address = workspace.views, "view/$(input.view)/output/$(input.output)"
+    return hash(address, hash(@lock views.lock get(views.revisions, address, 0)))
+end
+function argument_revision(workspace::Workspace, input::ViewInput)::UInt64
+    seed = hash(:items)
+    for x in items(workspace, input)
+        versions = get(workspace.versions, x, nothing)
+        seed = hash(versions === nothing ? UInt64(0) : Catalogs.revision(workspace.catalog, versions[end]), hash(x, seed))
+    end
+    return seed
+end
+
 """
-    scan(workspace, address; rows, columns) -> (; table, total, revision)
+    scan(workspace, address; rows, columns) -> (; table, total, revision, working)
 
 Read a part of the value at `address` as a table: `table` holds the rows `rows`, a range such as
 `1:30`, and the columns `columns`, a list of names; `total` is the number of rows of the whole
@@ -336,6 +500,13 @@ each column, which is a Tables.jl table.
   `label`, `groups`, `tags` and one column for each metadata key of the workspace. `scan` never
   waits for an item: an item that is not computed yet shows the label and metadata of its latest
   version that has a result, and an id that the workspace does not have shows empty cells.
+- A `Computed` input gives its last result that is ready, at once, and `working` tells whether a
+  later result is being computed; `working` is `false` at every other address. A result that is
+  a table, which is anything that Tables.jl accepts, gives its rows and columns. A result that is a
+  `Selection` or a vector of ids gives these items, as any other input does. Any other result
+  gives one row and one column `value`. Before the first result, the input has no rows. When the
+  computation failed, `scan` throws its error. The workspace computes the input only while a
+  function subscribes to its address.
 - An output or a state gives one row and one column `value`, which holds its value, or `missing`
   for an output that was never written.
 - `views` gives one row for each view, in the order in which they were added: its `id`, its `kind`,
@@ -350,7 +521,7 @@ function scan(workspace::Workspace, address::AbstractString; rows=nothing, colum
     views = workspace.views
     ## The revision is read before the value: when the value changes in between, its subscribers get
     ## a later revision and scan again.
-    at = revision(workspace, address)
+    at, working = revision(workspace, address), false
     part(values) = rows === nothing ? values : values[intersect(rows, eachindex(values))]
     if address == "views"
         declared = @lock views.lock [x => views.views[x] for x in views.order]
@@ -366,7 +537,15 @@ function scan(workspace::Workspace, address::AbstractString; rows=nothing, colum
         total, table = 1, (; value=part([value === missing ? missing : JSON.json(value)]))
     else
         view, name = @lock views.lock located(views, address)
-        if view isa TreeView && getfield(view, name) isa ViewInput
+        computed = getfield(view, name) isa Computed ?
+            (@lock views.lock get(views.computed, getfield(view, name), nothing)) : nothing
+        working = getfield(view, name) isa Computed && (computed === nothing || computed.working)
+        computed === nothing || isempty(computed.failure) || error(computed.failure)
+        if computed !== nothing && computed.ids === nothing
+            ## A table gives its rows and columns, and any other value one row.
+            whole = Tables.istable(computed.value) ? Tables.columntable(computed.value) : (; value=[computed.value])
+            total, table = isempty(whole) ? 0 : length(first(whole)), map(part, whole)
+        elseif view isa TreeView && getfield(view, name) isa ViewInput
             total, table = lines(workspace, view, split(address, '/')[2], rows)
         elseif getfield(view, name) isa ViewInput
             ids = items(workspace, getfield(view, name))
@@ -382,7 +561,7 @@ function scan(workspace::Workspace, address::AbstractString; rows=nothing, colum
         end
     end
     columns === nothing || (table = NamedTuple{Tuple(Symbol.(columns))}(table))
-    return (; table, total, revision=at)
+    return (; table, total, revision=at, working)
 end
 
 """
@@ -462,15 +641,31 @@ stored(x::Union{AbstractView,ViewInput}) = Dict(
     "type" => join((fullname(parentmodule(typeof(x)))..., nameof(typeof(x))), '.'),
     "fields" => Dict(String(name) => stored(getfield(x, name)) for name in fieldnames(typeof(x))))
 stored(output::ViewOutput) = output.to === nothing ? nothing : stored(output.to)
+# A computation keeps the name of its function, such as "Main.points_in", so its function has a
+# name.
+stored(x::Computation) = Dict("function" => join((fullname(parentmodule(x.f))..., nameof(x.f)), '.'),
+    "arguments" => Any[stored(argument) for argument in x.args],
+    "settings" => Dict(String(name) => stored(setting) for (name, setting) in pairs(x.settings)))
 stored(x) = x
 
-# The view, the input or the field value of type `T` that `stored` wrote as `kept`. The type that
-# `kept` names is searched in the loaded modules, and a name that they do not define throws.
+# The type or the function with the name `name`, such as "DataBrowserAPI.Link", searched in the
+# loaded modules. A name that they do not define throws.
 # TODO: a view type with parameters is not found.
+function named(name::AbstractString)
+    path, loaded = Symbol.(split(name, '.')), Base.loaded_modules_array()
+    return foldl(getglobal, path[2:end]; init=loaded[findfirst(m -> nameof(m) == path[1], loaded)])
+end
+# The view, the input or the field value of type `T` that `stored` wrote as `kept`.
 function rebuilt(T::Type{<:Union{AbstractView,ViewInput}}, kept)
-    path, loaded = Symbol.(split(kept["type"], '.')), Base.loaded_modules_array()
-    found = foldl(getglobal, path[2:end]; init=loaded[findfirst(m -> nameof(m) == path[1], loaded)])
+    found = named(kept["type"])
     return found((rebuilt(F, kept["fields"][String(name)]) for (name, F) in zip(fieldnames(found), fieldtypes(found)))...)::T
+end
+# TODO: an argument that is a tuple comes back as a vector.
+function rebuilt(::Type{Computation}, kept)
+    argument(x) = !(x isa AbstractDict) ? x : haskey(x, "function") ? rebuilt(Computation, x) :
+        haskey(x, "type") ? rebuilt(ViewInput, x) : x
+    return Computation(named(kept["function"]), map(argument, kept["arguments"])...;
+        (Symbol(name) => setting for (name, setting) in kept["settings"])...)
 end
 rebuilt(::Type{ViewOutput}, kept) = ViewOutput(kept === nothing ? nothing : rebuilt(LiveSelection, kept))
 rebuilt(T::Type, kept) = StructUtils.make(T, kept)
@@ -480,7 +675,7 @@ rebuilt(T::Type, kept) = StructUtils.make(T, kept)
 # warning, and stays in the file until a view with its id replaces it.
 function Views(project::AbstractProject, folder::String)
     views = Views(ReentrantLock(), Dict{String,AbstractView}(), String[], Dict{String,Any}(), Dict{String,Int}(),
-        Dict{String,Vector{Subscription}}(), Any[], false, Base.Event(true), Base.Event(true), false)
+        Dict{String,Vector{Subscription}}(), Dict{Computed,Any}(), Any[], false, Base.Event(true), Base.Event(true), false)
     path = joinpath(folder, VIEWS_FILENAME)
     kept = isfile(path) ? get(JSON.parsefile(path), project_name(project), nothing) : nothing
     kept === nothing && return views
