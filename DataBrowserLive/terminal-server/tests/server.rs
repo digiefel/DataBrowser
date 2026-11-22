@@ -1,0 +1,238 @@
+//! Tests that start the real server on a temporary folder and talk to it over its socket.
+
+use std::io::{Read, Write};
+use std::os::unix::net::UnixStream;
+use std::path::{Path, PathBuf};
+use std::process::{Child, Command};
+use std::thread::sleep;
+use std::time::{Duration, Instant};
+
+use rmpv::Value;
+
+/// Start the server on `folder` and wait until its socket answers.
+fn serve(folder: &Path) -> Child {
+    let server = Command::new(env!("CARGO_BIN_EXE_terminal-server"))
+        .arg("--folder")
+        .arg(folder)
+        .spawn()
+        .unwrap();
+    while UnixStream::connect(folder.join("terminal.sock")).is_err() {
+        sleep(Duration::from_millis(10));
+    }
+    server
+}
+
+/// End the server and delete its folder.
+fn finish(mut server: Child, folder: &Path) {
+    server.kill().unwrap();
+    server.wait().unwrap();
+    std::fs::remove_dir_all(folder).unwrap();
+}
+
+/// A new empty folder for the test `name`.
+fn folder(name: &str) -> PathBuf {
+    let folder = std::env::temp_dir().join(format!("ts-{}-{name}", std::process::id()));
+    let _ = std::fs::remove_dir_all(&folder);
+    folder
+}
+
+/// A MessagePack map with text keys.
+fn map<const N: usize>(fields: [(&str, Value); N]) -> Value {
+    Value::Map(fields.into_iter().map(|(key, value)| (key.into(), value)).collect())
+}
+
+/// The value of the field `key` of a MessagePack map.
+fn field<'a>(message: &'a Value, key: &str) -> &'a Value {
+    let fields = message.as_map().unwrap();
+    &fields.iter().find(|(name, _)| name.as_str() == Some(key)).expect(key).1
+}
+
+/// One connection to the server.
+struct Client {
+    socket: UnixStream,
+    /// The frames read while waiting for a frame with another op.
+    waiting: Vec<Value>,
+}
+
+impl Client {
+    fn connect(folder: &Path) -> Client {
+        let socket = UnixStream::connect(folder.join("terminal.sock")).unwrap();
+        Client { socket, waiting: Vec::new() }
+    }
+
+    /// Send one frame.
+    fn send<const N: usize>(&mut self, fields: [(&str, Value); N]) {
+        let mut frame = Vec::new();
+        rmpv::encode::write_value(&mut frame, &map(fields)).unwrap();
+        self.socket.write_all(&(frame.len() as u32).to_le_bytes()).unwrap();
+        self.socket.write_all(&frame).unwrap();
+    }
+
+    /// Give the oldest frame with the op `op`, reading frames until one arrives.
+    fn receive(&mut self, op: &str) -> Value {
+        let is = |message: &Value| field(message, "op").as_str() == Some(op);
+        loop {
+            if let Some(index) = self.waiting.iter().position(is) {
+                return self.waiting.remove(index);
+            }
+            let mut length = [0; 4];
+            self.socket.read_exact(&mut length).unwrap();
+            let mut frame = vec![0; u32::from_le_bytes(length) as usize];
+            self.socket.read_exact(&mut frame).unwrap();
+            let message = rmpv::decode::read_value(&mut &frame[..]).unwrap();
+            assert!(field(&message, "op").as_str() != Some("error"), "{message}");
+            self.waiting.push(message);
+        }
+    }
+
+    /// Start the terminal `id` with a command and a limit for its output.
+    fn start(&mut self, id: &str, command: &str, args: &[&str], limit: u64) {
+        let args = Value::Array(args.iter().map(|&argument| argument.into()).collect());
+        let arguments = map([
+            ("id", id.into()),
+            ("command", command.into()),
+            ("args", args),
+            ("limit", limit.into()),
+        ]);
+        self.send([
+            ("op", "request".into()),
+            ("request", 1.into()),
+            ("name", "terminal.start".into()),
+            ("arguments", arguments),
+        ]);
+        self.receive("reply");
+    }
+
+    /// Type `text` into the terminal `id`.
+    fn write(&mut self, id: &str, text: &str) {
+        let address = format!("terminal/{id}/input");
+        let value = Value::Binary(text.as_bytes().to_vec());
+        self.send([("op", "write".into()), ("address", address.into()), ("value", value)]);
+    }
+
+    /// Scan the positions `from..to` of the output of the terminal `id`.
+    /// The result is the revision, the first position kept and the bytes.
+    fn scan(&mut self, id: &str, from: u64, to: u64) -> (u64, u64, Vec<u8>) {
+        let address = format!("terminal/{id}/output");
+        self.send([
+            ("op", "scan".into()),
+            ("request", 2.into()),
+            ("address", address.into()),
+            ("bytes", Value::Array(vec![from.into(), to.into()])),
+        ]);
+        let reply = self.receive("scan");
+        let number = |key| field(&reply, key).as_u64().unwrap();
+        (number("revision"), number("start"), field(&reply, "bytes").as_slice().unwrap().to_vec())
+    }
+
+    /// Wait until the output of the terminal `id` from the position `from` contains `text`.
+    /// The result is the output read and the position after it.
+    fn wait_for(&mut self, id: &str, from: u64, text: &str) -> (Vec<u8>, u64) {
+        let address = format!("terminal/{id}/output");
+        self.send([("op", "subscribe".into()), ("address", address.as_str().into())]);
+        let mut output = Vec::new();
+        while !String::from_utf8_lossy(&output).contains(text) {
+            let revision = field(&self.receive("revision"), "revision").as_u64().unwrap();
+            let position = from + output.len() as u64;
+            output.extend(self.scan(id, position, revision).2);
+        }
+        self.send([("op", "unsubscribe".into()), ("address", address.into())]);
+        let end = from + output.len() as u64;
+        (output, end)
+    }
+
+    /// Wait until the process of the terminal `id` has exited.
+    fn wait_for_exit(&mut self, id: &str) {
+        let address = format!("terminal/{id}/status");
+        self.send([("op", "subscribe".into()), ("address", address.as_str().into())]);
+        loop {
+            self.receive("revision");
+            self.send([
+                ("op", "scan".into()),
+                ("request", 3.into()),
+                ("address", address.as_str().into()),
+            ]);
+            let reply = self.receive("scan");
+            if field(field(&reply, "value"), "state").as_str() == Some("exited") {
+                return;
+            }
+        }
+    }
+}
+
+#[test]
+fn two_clients_read_the_output_by_position() {
+    let folder = folder("echo");
+    let server = serve(&folder);
+    let mut first = Client::connect(&folder);
+    first.start("a", "sh", &[], 0);
+    first.write("a", "echo hel''lo\n");
+    let (output, end) = first.wait_for("a", 0, "hello");
+
+    let mut second = Client::connect(&folder);
+    assert_eq!(second.scan("a", 0, end).2, output);
+    finish(server, &folder);
+}
+
+#[test]
+fn output_beyond_the_limit_drops_the_oldest_blocks() {
+    let folder = folder("limit");
+    let server = serve(&folder);
+    let mut client = Client::connect(&folder);
+    let limit = 8 << 20;
+    // `cat` writes large pieces; `head` alone writes to a terminal line by line, which is slow.
+    client.start("a", "sh", &["-c", "yes | head -c 30000000 | cat"], limit);
+    client.wait_for_exit("a");
+
+    let (revision, start, bytes) = client.scan("a", 0, 100);
+    assert!(start > 0 && revision - start <= limit && bytes.is_empty());
+    assert_eq!(client.scan("a", start - 2, start + 4).2.len(), 4);
+    finish(server, &folder);
+}
+
+#[test]
+fn a_restarted_server_keeps_the_output_and_starts_a_new_process() {
+    let folder = folder("restart");
+    let mut server = serve(&folder);
+    let mut client = Client::connect(&folder);
+    client.start("a", "sh", &[], 0);
+    client.write("a", "echo o''ne\n");
+    let (old, end) = client.wait_for("a", 0, "one");
+    server.kill().unwrap();
+    server.wait().unwrap();
+
+    let server = serve(&folder);
+    let mut client = Client::connect(&folder);
+    assert_eq!(client.scan("a", 0, end).2, old);
+    client.write("a", "echo t''wo\n");
+    client.wait_for("a", end, "two");
+    finish(server, &folder);
+}
+
+/// Run with `cargo test --release -- --ignored --nocapture`. It prints the two measurements.
+#[test]
+#[ignore]
+fn large_output_stays_on_disk() {
+    let folder = folder("large");
+    let server = serve(&folder);
+    let mut client = Client::connect(&folder);
+    let size: u64 = 200 << 20;
+    client.start("a", "sh", &["-c", &format!("yes | head -c {size} | cat")], 0);
+    client.wait_for_exit("a");
+
+    // The resident memory of the server, as `ps` gives it in KiB.
+    let ps = Command::new("ps").args(["-o", "rss=", "-p", &server.id().to_string()]).output().unwrap();
+    let memory: u64 = String::from_utf8_lossy(&ps.stdout).trim().parse().unwrap();
+    println!("resident memory of the server: {:.1} MiB", memory as f64 / 1024.0);
+    assert!(memory < 64 << 10);
+
+    // A terminal turns each line end into two bytes, so the output is larger than `size`.
+    let revision = client.scan("a", 0, 0).0;
+    assert!(revision >= size);
+    let clock = Instant::now();
+    let middle = client.scan("a", revision / 2, revision / 2 + (64 << 10)).2;
+    println!("read of 64 KiB in the middle: {:?}", clock.elapsed());
+    assert_eq!(middle.len(), 64 << 10);
+    assert_eq!(client.scan("a", revision - 3, revision).2, b"y\r\n");
+    finish(server, &folder);
+}
