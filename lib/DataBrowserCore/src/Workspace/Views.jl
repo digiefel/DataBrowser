@@ -130,7 +130,7 @@ end
 
 Add `view` to `workspace` under `id`, and return the id. The id names the view in the addresses of
 its values, such as `view/<id>/input/rows`, and cannot hold a `/`. Without `id`, the view gets its
-kind and a number, such as `table1`.
+kind and a number, such as `table1`, which is an id that no view of the workspace has.
 
 The workspace holds the view from then on, whether or not a client shows it, and also after it
 closes and opens again. When the workspace already has a view with the id `id`, `view` replaces it,
@@ -140,11 +140,12 @@ last session. Adding a view gives the address `views` a new revision.
 
 TODO: nothing removes a view yet.
 """
-function visualize!(workspace::Workspace, view::AbstractView;
-    id::AbstractString=string(kind(view), length(workspace.views.order) + 1))::String
+function visualize!(workspace::Workspace, view::AbstractView; id::Union{Nothing,AbstractString}=nothing)::String
     views = workspace.views
-    occursin('/', id) && error("The id of a view cannot hold a '/': '$id'")
+    id === nothing || !occursin('/', id) || error("The id of a view cannot hold a '/': '$id'")
     @lock views.lock begin
+        taken = union(keys(views.views), (kept["id"] for kept in views.lost))
+        id === nothing && (id = first(x for x in ("$(kind(view))$n" for n in Iterators.countfrom(length(views.order) + 1)) if !(x in taken)))
         haskey(views.views, id) || push!(views.order, id)
         views.views[id] = view
         filter!(kept -> kept["id"] != id, views.lost)

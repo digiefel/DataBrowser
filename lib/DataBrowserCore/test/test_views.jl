@@ -88,6 +88,10 @@ Base.set_active_project(joinpath(mktempdir(), "Project.toml"))
         W.visualize!(workspace, W.TableView(; selection=ViewOutput(LiveSelection())); id="selecting")
         W.write!(workspace, "view/selecting/output/selection", ["w1"])
         @test W.scan(workspace, rows).table.id == ["w1"]
+
+        # A view without an id gets an id that no view has.
+        W.visualize!(workspace, W.TableView(); id="table7")
+        @test W.visualize!(workspace, W.TableView()) == "table8"
     finally
         W.close_workspace!(workspace)
         rm(joinpath(dirname(Base.active_project()), "views.json"))
