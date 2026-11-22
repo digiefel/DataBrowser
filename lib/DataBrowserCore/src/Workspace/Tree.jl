@@ -69,7 +69,7 @@ struct TreeView <: AbstractView
     scrollTop::Float64
 end
 TreeView(; items::ViewInput=AllItems(), expanded::Vector{String}=String[], scrollTop::Real=0.0) =
-    TreeView(items, ViewOutput(), expanded, scrollTop)
+    TreeView(items, ViewOutput(LiveSelection()), expanded, scrollTop)
 DataBrowserAPI.kind(::Type{TreeView}) = :tree
 
 # A list of ids that the tree shows at one level, such as the members of a group, with the position
@@ -194,20 +194,4 @@ function lines(workspace::Workspace, view::TreeView, id::AbstractString, rows)
         total
     end
     return total, table
-end
-
-"""
-    written!(workspace, view, name, value)
-
-Internal. What follows a write of `value` to the output or the state `name` of `view`, besides its
-new revision. A write to the output `selection` of a [`TreeView`](@ref) selects in the workspace
-the items that the workspace has among `value`.
-
-TODO: declare on the view that an output is the selection of the workspace, in place of this
-function, once a view can.
-"""
-written!(::Workspace, ::AbstractView, ::Symbol, value)::Nothing = nothing
-function written!(workspace::Workspace, ::TreeView, name::Symbol, value)::Nothing
-    name === :selection && select!(workspace, filter(x -> haskey(workspace, x), convert(Vector{String}, value)))
-    return nothing
 end

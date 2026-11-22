@@ -6,7 +6,8 @@ table: a struct whose fields give its inputs, its outputs and its state.
   comes from: [`LiveSelection`](@ref), [`FixedItems`](@ref) or a [`Link`](@ref) to an output of
   another view.
 - A field of type [`ViewOutput`](@ref) is an *output*, a value that the view writes, such as the
-  items that a person selects in it.
+  items that a person selects in it. `ViewOutput(LiveSelection())` makes these items the selection
+  of the workspace too.
 - Every other field is *state*, a value that the workspace keeps for the view, such as how far a
   table is scrolled. The field holds the first value of the state.
 
@@ -72,7 +73,17 @@ end
 
 """
     ViewOutput()
+    ViewOutput(LiveSelection())
 
 Marks a field of a view as an output. An output has no value until the view first writes it.
+
+With `LiveSelection()`, the output is also the selection of the workspace: a write of ids to it
+selects these items in the workspace, as `select!` does, and so every input that is a
+[`LiveSelection`](@ref) follows. For example, a table declared with
+`TableView(; selection=ViewOutput(LiveSelection()))` selects in the workspace the items that a
+person selects in it.
 """
-struct ViewOutput end
+struct ViewOutput
+    to::Union{Nothing,LiveSelection}
+end
+ViewOutput() = ViewOutput(nothing)

@@ -1,6 +1,6 @@
 using Test
 import DataBrowserAPI, JSON
-using DataBrowserAPI: AbstractProject, AbstractDataSource, AbstractDataSourceItem, AbstractDataItem, FixedItems, Link
+using DataBrowserAPI: AbstractProject, AbstractDataSource, AbstractDataSourceItem, AbstractDataItem, FixedItems, Link, LiveSelection, ViewOutput
 import DataBrowserCore.Workspace as W
 
 struct WafersProject <: AbstractProject end
@@ -77,6 +77,11 @@ Base.set_active_project(joinpath(mktempdir(), "Project.toml"))
         @test take!(two) > first
         @test W.revision(workspace, "view/one/input/rows") == before
         @test W.scan(workspace, "view/two/input/rows"; columns=[:measured]).table.measured == [true]
+
+        # A write to an output that is the selection of the workspace selects in the workspace.
+        W.visualize!(workspace, W.TableView(; selection=ViewOutput(LiveSelection())); id="selecting")
+        W.write!(workspace, "view/selecting/output/selection", ["w1"])
+        @test W.scan(workspace, rows).table.id == ["w1"]
     finally
         W.close_workspace!(workspace)
         rm(joinpath(dirname(Base.active_project()), "views.json"))

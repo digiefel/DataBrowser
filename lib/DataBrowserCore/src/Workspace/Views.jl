@@ -43,18 +43,20 @@
 # ```
 
 """
-    TableView(; rows=LiveSelection(), scrollTop=0.0)
+    TableView(; rows=LiveSelection(), selection=ViewOutput(), scrollTop=0.0)
 
 A view of kind `:table`: a table with one row for each item of its input `rows`. Its output
 `selection` holds the ids of the items that a person selects in the table, and its state
-`scrollTop` holds how far the table is scrolled, in pixels.
+`scrollTop` holds how far the table is scrolled, in pixels. With
+`selection=ViewOutput(LiveSelection())`, the table also selects these items in the workspace.
 """
 struct TableView <: AbstractView
     rows::ViewInput
     selection::ViewOutput
     scrollTop::Float64
 end
-TableView(; rows::ViewInput=LiveSelection(), scrollTop::Real=0.0) = TableView(rows, ViewOutput(), scrollTop)
+TableView(; rows::ViewInput=LiveSelection(), selection::ViewOutput=ViewOutput(), scrollTop::Real=0.0) =
+    TableView(rows, selection, scrollTop)
 DataBrowserAPI.kind(::Type{TableView}) = :table
 
 # The part of a view that a field of the type `T` belongs to, as addresses name it.
@@ -340,7 +342,9 @@ end
 Make `value` the value of the output or the state at `address`, with a new revision. `write!`
 returns at once: the subscribers of the address, and of each input with a `Link` to it, are called
 afterwards, and the value reaches the file `views.json` within about a second. A state takes
-`value` converted to the type of its field.
+`value` converted to the type of its field. A write to an output declared with
+`ViewOutput(LiveSelection())` also selects in the workspace the items that the workspace has
+among `value`, as `select!` does.
 
     write!(workspace, "layout", value)
 
@@ -363,7 +367,10 @@ function write!(workspace::Workspace, address::AbstractString, value)::Nothing
             T = fieldtype(typeof(view), name)
             T <: ViewInput && error("'$address' is an input, which takes its value from $(getfield(view, name))")
             views.values[address] = T === ViewOutput ? value : convert(T, value)
-            written!(workspace, view, name, value)
+            ## An output that is the selection of the workspace selects the ids that the
+            ## workspace has.
+            T === ViewOutput && getfield(view, name).to isa LiveSelection &&
+                select!(workspace, filter(x -> haskey(workspace, x), convert(Vector{String}, value)))
         end
         views.revisions[address] = get(views.revisions, address, 0) + 1
         views.unsaved = true
@@ -400,11 +407,12 @@ end
 const VIEWS_FILENAME = "views.json"
 
 # A view or an input as `views.json` keeps it: the name of its type, such as
-# "DataBrowserAPI.Link", and the values of its fields. An output field keeps nothing.
+# "DataBrowserAPI.Link", and the values of its fields. An output field keeps the `LiveSelection`
+# that it is declared with, or nothing.
 stored(x::Union{AbstractView,ViewInput}) = Dict(
     "type" => join((fullname(parentmodule(typeof(x)))..., nameof(typeof(x))), '.'),
     "fields" => Dict(String(name) => stored(getfield(x, name)) for name in fieldnames(typeof(x))))
-stored(::ViewOutput) = nothing
+stored(output::ViewOutput) = output.to === nothing ? nothing : stored(output.to)
 stored(x) = x
 
 # The view, the input or the field value of type `T` that `stored` wrote as `kept`. The type that
@@ -415,7 +423,7 @@ function rebuilt(T::Type{<:Union{AbstractView,ViewInput}}, kept)
     found = foldl(getglobal, path[2:end]; init=loaded[findfirst(m -> nameof(m) == path[1], loaded)])
     return found((rebuilt(F, kept["fields"][String(name)]) for (name, F) in zip(fieldnames(found), fieldtypes(found)))...)::T
 end
-rebuilt(::Type{ViewOutput}, _) = ViewOutput()
+rebuilt(::Type{ViewOutput}, kept) = ViewOutput(kept === nothing ? nothing : rebuilt(LiveSelection, kept))
 rebuilt(T::Type, kept) = StructUtils.make(T, kept)
 
 # The views of `project` in the `views.json` of `folder`, with their values and revisions. A view
