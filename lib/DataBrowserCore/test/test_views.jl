@@ -94,6 +94,7 @@ end
         W.visualize!(workspace, W.TableView(; rows=Link("other", :selection)); id="table")
         W.write!(workspace, "view/table/output/selection", ["w1"])
         W.write!(workspace, "view/table/state/scrollTop", 120)
+        W.write!(workspace, "view/table/state/widths", Dict("lot" => 200))
         # The layout has a revision for each write.
         told = Channel{Int}(Inf)
         W.subscribe(revision -> put!(told, revision), workspace, "layout")
@@ -111,6 +112,8 @@ end
         @test views.inputs[1]["rows"] == "view/table/input/rows"
         @test W.scan(workspace, "view/table/output/selection").table.value == [["w1"]]
         @test W.scan(workspace, "view/table/state/scrollTop").table.value == [120.0]
+        @test W.scan(workspace, "view/table/state/widths").table.value == [Dict("lot" => 200.0)]
+        @test W.scan(workspace, "view/table/state/hidden").table.value == [["id"]]
         @test JSON.parse(only(W.scan(workspace, "layout").table.value)) == Dict("split" => "row", "windows" => ["table", "plot"])
         # A view declared again under its id keeps the values.
         W.visualize!(workspace, W.TableView(); id="table")

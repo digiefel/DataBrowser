@@ -1,6 +1,6 @@
 // A mock host: speaks the runtime interface's protocol with a table view of 100 000 rows, a
 // smaller table view, and one view of a kind that the client has no renderer for. It keeps the
-// value written to `layout`, as the workspace does.
+// values written to `layout` and to the state of the views, as the workspace does.
 // `node test/mock-host.mjs` starts it at the client's default address.
 
 import { WebSocketServer } from 'ws'
@@ -13,11 +13,16 @@ export const SELECTION = 'view/t1/output/selection'
 export const SCROLL_TOP = 'view/t1/state/scrollTop'
 const TOTAL = 100_000
 
-const views = [
-  { id: 't1', kind: 'table', inputs: { rows: ROWS }, outputs: { selection: SELECTION }, state: { scrollTop: SCROLL_TOP } },
-  { id: 't2', kind: 'table', inputs: { rows: 'view/t2/input/rows' }, outputs: { selection: 'view/t2/output/selection' }, state: { scrollTop: 'view/t2/state/scrollTop' } },
-  { id: 'm1', kind: 'map', inputs: {}, outputs: {}, state: {} },
-]
+// The state of a table view, with the value that each one starts with.
+const STATE = { scrollTop: 0, widths: {}, order: [], hidden: ['id'] }
+const table = id => ({
+  id,
+  kind: 'table',
+  inputs: { rows: `view/${id}/input/rows` },
+  outputs: { selection: `view/${id}/output/selection` },
+  state: Object.fromEntries(Object.keys(STATE).map(name => [name, `view/${id}/state/${name}`])),
+})
+const views = [table('t1'), table('t2'), { id: 'm1', kind: 'map', inputs: {}, outputs: {}, state: {} }]
 
 /** Start a host on `port`. `received` lists every message from clients; `publish` makes a new revision of an address. */
 export async function startHost(port = 0) {
@@ -68,8 +73,12 @@ export async function startHost(port = 0) {
     }
     // The layout is one row with the value as JSON text; a workspace with no layout has no table there.
     if (address === 'layout' && values.has(address)) return [tableFromArrays({ value: [JSON.stringify(values.get(address))] }), 1]
-    if (typeof values.get(address) === 'number') return [tableFromArrays({ value: Float64Array.of(values.get(address)) }), 1]
-    throw new Error(`no table at ${address}`)
+    // A state is one row with its value: a list of strings as a list, and a dictionary as JSON text.
+    const state = address.match(/^view\/\w+\/state\/(\w+)$/)
+    if (!state) throw new Error(`no table at ${address}`)
+    const value = values.get(address) ?? STATE[state[1]]
+    if (Array.isArray(value)) return [tableFromArrays({ value: vectorFromArray([value], new List(new Field('item', new Utf8()))) }), 1]
+    return [tableFromArrays({ value: [typeof value === 'object' ? JSON.stringify(value) : value] }), 1]
   }
 
   server.on('connection', socket => {

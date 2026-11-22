@@ -47,6 +47,39 @@ try {
   assert.equal((await cells(2))[4], '13.7632')
   assert.equal(await page.locator('db-window[data-id="w-t2"] .row[data-row="2"] > div').nth(4).getAttribute('title'), String(12 + 8 * Math.sin(2 / 9)))
 
+  // Dragging the right border of a header changes the width of its column, and dragging a header
+  // moves its column; the picker of columns hides one. Each change goes to the state of the view.
+  const names = expected =>
+    page.waitForFunction(
+      expected => [...document.querySelectorAll('db-window[data-id="w-t2"] .header > div')].map(div => div.textContent).join().startsWith(expected),
+      expected,
+    )
+  // A redraw replaces the headers, so the place of one is read in one step.
+  const name = text =>
+    page.evaluate(text => {
+      const box = [...document.querySelectorAll('db-window[data-id="w-t2"] .header > div')].find(div => div.textContent === text)?.getBoundingClientRect()
+      return box && { x: box.x, width: box.width }
+    }, text)
+  const drag = async (from, to) => {
+    await page.mouse.move(from, 36)
+    await page.mouse.down()
+    await page.mouse.move(to, 36, { steps: 3 })
+    await page.mouse.up()
+  }
+  const sample = await name('sample')
+  await drag(sample.x + sample.width - 2, sample.x + sample.width + 58)
+  await wrote('view/t2/state/widths', { sample: 200 })
+  await page.waitForFunction(() => document.querySelector('db-window[data-id="w-t2"] .header > div').offsetWidth === 200)
+  const tags = await name('tags')
+  await drag(tags.x + 20, sample.x + 20)
+  await wrote('view/t2/state/order', ['tags', 'sample', 'file', 'temperature', 'resistance', 'mixed'])
+  await names('tags,sample,file')
+  await page.keyboard.press('Alt+KeyC')
+  await page.keyboard.type('temp')
+  await page.keyboard.press('Enter')
+  await wrote('view/t2/state/hidden', ['id', 'temperature'])
+  await page.waitForFunction(() => document.querySelectorAll('db-window[data-id="w-t2"] .row[data-row="0"] > div').length === 5)
+
   // Scrolling shows later rows, and the position goes to the view's state.
   await t1.locator('.table').evaluate(el => (el.scrollTop = 50_000 * 24))
   await t1.locator('.row[data-row="50000"]').waitFor()

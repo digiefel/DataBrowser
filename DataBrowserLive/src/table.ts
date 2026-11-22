@@ -1,11 +1,16 @@
-// The declaration is in Julia: kind :table, input rows, output selection, state scrollTop.
-// This client draws every view of kind :table with this renderer.
+// The declaration is in Julia: kind :table, input rows, output selection, and the state scrollTop,
+// widths, order and hidden. This client draws every view of kind :table with this renderer.
 
-import { DataType } from 'apache-arrow'
+import { DataType, type Field } from 'apache-arrow'
 import './table.css'
+import { commands, keyOf, keys } from './commands'
+import { pick } from './picker'
 import { renderer } from './renderer'
 
 const ROW_HEIGHT = 24
+const WIDTH = 140 // the width of a column that nobody resized
+const MIN_WIDTH = 40
+const BUTTON = 24 // the room that the header keeps for its button, after the last column
 
 // A number with at most 6 significant digits.
 const digits = (x: number): string => {
@@ -41,15 +46,29 @@ const cell = (value: unknown, json = false) => {
   return div
 }
 
+// The command `table.columns` opens the picker of columns of the table in the focused window.
+const pickers = new WeakMap<Element, () => void>()
+commands.set('table.columns', {
+  title: 'Show or hide columns',
+  run: () => pickers.get(document.querySelector('db-window.focused .table') as Element)?.(),
+})
+keys.set('Alt+C', 'table.columns')
+
 export default renderer('table', (el, rt, view) => {
   // The header stays on top; the spacer has the height of the whole table, and holds only the visible rows.
   // TODO: a table of several million rows is taller than a browser allows an element to be.
   const header = document.createElement('div')
   const spacer = document.createElement('div')
   const rows = document.createElement('div')
+  const marker = document.createElement('i')
+  const button = document.createElement('button')
   header.className = 'header row'
   spacer.className = 'spacer'
   rows.className = 'rows'
+  marker.className = 'marker'
+  marker.hidden = true
+  button.dataset.command = 'table.columns'
+  button.innerHTML = '<svg viewBox="0 0 12 12" width="12" height="12" fill="none" stroke="currentColor"><path d="M2.5 2v8M6 2v8M9.5 2v8"/></svg>'
   spacer.append(rows)
   el.classList.add('table')
   el.append(header, spacer)
@@ -57,30 +76,62 @@ export default renderer('table', (el, rt, view) => {
   let top = 0 // the scroll position to draw
   let written = 0 // the scroll position last written to the view's state
   let selected = '' // the id of the selected row. TODO: follow view.outputs.selection, which other views and the host can also write
+  // The state of the view, as the workspace holds it: the width of each resized column in pixels,
+  // the names of the columns in the order to show them, and the names of the hidden columns.
+  let widths: Record<string, number> = {}
+  let order: string[] = []
+  let hidden: string[] = []
+  let waiting = 4 // the number of values of the state that the host has not given yet
+  let fields: Field[] = [] // the columns of the input
   let drawing = false
   let again = false
+
+  // The columns that the table shows, each with its place: first the ones that the state `order`
+  // names, then the others as the input gives them.
+  const columns = () => {
+    const names = fields.map(field => field.name)
+    let left = 0
+    return [...order.filter(name => names.includes(name)), ...names.filter(name => !order.includes(name))]
+      .filter(name => !hidden.includes(name))
+      .map(name => {
+        const width = widths[name] ?? WIDTH
+        left += width
+        return { name, left: left - width, width, field: fields.find(field => field.name === name)! }
+      })
+  }
 
   // Scan the visible rows and show them. A request made during a scan runs once, after it.
   const draw = async () => {
     again = true
-    if (drawing) return
+    if (drawing || waiting) return
     drawing = true
     try {
       while (again) {
         again = false
         const first = Math.floor(top / ROW_HEIGHT)
         const batch = await rt.scan(view.inputs.rows, { rows: [first, first + Math.ceil(el.clientHeight / ROW_HEIGHT) + 1] })
-        // Every row carries its id, which the table shows in no column.
-        // TODO: let the user show the column `id`.
-        const fields = batch.table.schema.fields.filter(field => field.name !== 'id')
-        el.style.setProperty('--columns', String(fields.length))
+        fields = batch.table.schema.fields
+        const placed = columns()
+        const place = (div: HTMLElement, column: (typeof placed)[0]) => {
+          div.style.left = `${column.left}px`
+          div.style.width = `${column.width}px`
+          return div
+        }
+        const width = placed.reduce((sum, column) => sum + column.width, BUTTON)
+        header.style.width = rows.style.width = spacer.style.width = `${width}px`
+        // Each name has a grip at its right border, which changes the width of the column.
         header.replaceChildren(
-          ...fields.map(field => {
-            const name = cell(field.name)
-            name.classList.toggle('number', DataType.isInt(field.type) || DataType.isFloat(field.type))
+          ...placed.map(column => {
+            const name = place(cell(column.name), column)
+            name.dataset.column = column.name
+            name.classList.toggle('number', DataType.isInt(column.field.type) || DataType.isFloat(column.field.type))
+            name.append(Object.assign(document.createElement('i'), { className: 'grip' }))
             return name
           }),
+          marker,
+          button,
         )
+        button.title = [commands.get('table.columns')?.title, keyOf('table.columns')].filter(Boolean).join(' · ')
         spacer.style.height = `${batch.totalRows * ROW_HEIGHT}px`
         rows.style.top = `${first * ROW_HEIGHT}px`
         // TODO: reuse the row elements.
@@ -90,7 +141,7 @@ export default renderer('table', (el, rt, view) => {
             row.className = values.id === selected ? 'row selected' : 'row'
             row.dataset.row = String(first + i)
             row.dataset.id = String(values.id)
-            row.append(...fields.map(field => cell(values[field.name], field.metadata.has('json'))))
+            row.append(...placed.map(column => place(cell(values[column.name], column.field.metadata.has('json')), column)))
             return row
           }),
         )
@@ -115,12 +166,76 @@ export default renderer('table', (el, rt, view) => {
     rt.write(view.outputs.selection, [selected])
     draw()
   }
+
+  // Dragging the grip of a column changes its width, and dragging its name moves the column to
+  // where the marker shows. The workspace gets the new width or order once, at the end.
+  let drag: { name: string; x: number; width: number; grip: boolean; before?: string } | undefined
+  header.onpointerdown = event => {
+    const target = event.target as HTMLElement
+    const name = target.closest<HTMLElement>('[data-column]')?.dataset.column
+    if (!name || event.button !== 0) return
+    drag = { name, x: event.clientX, width: widths[name] ?? WIDTH, grip: target.className === 'grip', before: name }
+    header.setPointerCapture(event.pointerId)
+  }
+  header.onpointermove = event => {
+    if (!drag) return
+    if (drag.grip) {
+      widths = { ...widths, [drag.name]: Math.max(MIN_WIDTH, Math.round(drag.width + event.clientX - drag.x)) }
+      draw()
+    } else if (!marker.hidden || Math.abs(event.clientX - drag.x) > 4) {
+      // The column goes before the first column whose middle is right of the pointer, or last.
+      const placed = columns()
+      const x = event.clientX - header.getBoundingClientRect().left
+      const next = placed.find(column => x < column.left + column.width / 2)
+      const last = placed[placed.length - 1]
+      drag.before = next?.name
+      marker.style.left = `${next ? next.left : last.left + last.width}px`
+      marker.hidden = false
+    }
+  }
+  header.onpointerup = () => {
+    if (!drag) return
+    const { name, grip, before } = drag
+    const moved = !marker.hidden && before !== name
+    drag = undefined
+    marker.hidden = true
+    if (grip) rt.write(view.state.widths, widths)
+    if (!moved) return
+    order = columns().map(column => column.name).filter(other => other !== name)
+    order.splice(before ? order.indexOf(before) : order.length, 0, name)
+    rt.write(view.state.order, order)
+    draw()
+  }
+
+  // The picker lists every column, with a mark at the ones that the table shows, and hides or shows the picked one.
+  pickers.set(el, () =>
+    pick('Column', fields.map(({ name }) => ({ label: name, hint: hidden.includes(name) ? '' : '✓', value: name })), name => {
+      hidden = hidden.includes(name) ? hidden.filter(other => other !== name) : [...hidden, name]
+      rt.write(view.state.hidden, hidden)
+      draw()
+    }),
+  )
   new ResizeObserver(draw).observe(el)
 
-  // Start from the scroll position kept in the view's state, when the host has one.
+  // Take each value of the state from the host, and draw once they are all here. The widths, the
+  // order and the hidden columns can also change in the host or in another window.
+  const follow = (address: string, set: (value: any) => void) => {
+    let first = true
+    rt.subscribe(address, async () => {
+      set((await rt.scan(address)).table.getChildAt(0)?.get(0))
+      if (first) waiting--
+      first = false
+      draw()
+    })
+  }
+  follow(view.state.widths, value => (widths = JSON.parse(value)))
+  follow(view.state.order, value => (order = [...value]))
+  follow(view.state.hidden, value => (hidden = [...value]))
+  // The table starts from the scroll position kept in the state, and writes its own from then on.
   // TODO: two windows of one view should each keep their own scroll position.
-  rt.scan(view.state.scrollTop)
-    .then(batch => (top = written = Number(batch.table.getChildAt(0)?.get(0) ?? 0)))
-    .catch(() => {})
-    .finally(() => rt.subscribe(view.inputs.rows, draw))
+  rt.scan(view.state.scrollTop).then(batch => {
+    top = written = Number(batch.table.getChildAt(0)?.get(0) ?? 0)
+    waiting--
+    rt.subscribe(view.inputs.rows, draw)
+  })
 })

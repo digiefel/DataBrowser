@@ -43,20 +43,39 @@
 # ```
 
 """
-    TableView(; rows=LiveSelection(), selection=ViewOutput(), scrollTop=0.0)
+    TableView(; rows=LiveSelection(), selection=ViewOutput(), scrollTop=0.0,
+        widths=Dict(), order=[], hidden=["id"])
 
 A view of kind `:table`: a table with one row for each item of its input `rows`. Its output
-`selection` holds the ids of the items that a person selects in the table, and its state
-`scrollTop` holds how far the table is scrolled, in pixels. With
+`selection` holds the ids of the items that a person selects in the table. With
 `selection=ViewOutput(LiveSelection())`, the table also selects these items in the workspace.
+
+The other fields are the state of the table. A client writes them as a person changes the table,
+and a script can write them too:
+
+- `scrollTop` is how far the table is scrolled, in pixels.
+- `widths` gives the width of a column in pixels, by the name of the column. A column without
+  an entry has the width that the client chooses.
+- `order` holds the names of the columns in the order in which the table shows them. The columns
+  that `order` leaves out follow, in the order of the input.
+- `hidden` holds the names of the columns that the table does not show.
+
+```julia
+visualize!(workspace, TableView(; hidden=["id", "groups"]); id="table")
+write!(workspace, "view/table/state/order", ["label", "device"])
+```
 """
 struct TableView <: AbstractView
     rows::ViewInput
     selection::ViewOutput
     scrollTop::Float64
+    widths::Dict{String,Float64}
+    order::Vector{String}
+    hidden::Vector{String}
 end
-TableView(; rows::ViewInput=LiveSelection(), selection::ViewOutput=ViewOutput(), scrollTop::Real=0.0) =
-    TableView(rows, selection, scrollTop)
+TableView(; rows::ViewInput=LiveSelection(), selection::ViewOutput=ViewOutput(), scrollTop::Real=0.0,
+    widths::AbstractDict=Dict{String,Float64}(), order::Vector{String}=String[], hidden::Vector{String}=["id"]) =
+    TableView(rows, selection, scrollTop, widths, order, hidden)
 DataBrowserAPI.kind(::Type{TableView}) = :table
 
 # The part of a view that a field of the type `T` belongs to, as addresses name it.
