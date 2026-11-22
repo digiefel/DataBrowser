@@ -15,44 +15,50 @@ load them, and how to display them. The DataBrowser packages scan the source, ma
 and run background jobs. A workspace stays open while source items arrive or change, so its results
 follow them without a reload.
 
+A project also declares *views*, such as a tree of its items, a table and a plot. A *client*, a
+program that shows views, connects to the workspace and draws them: `DataBrowserLive` is the
+desktop client.
+
 ## Package map
 
 A solid arrow from A to B means A depends on B to build, and an arrow to a box points to every
 package inside it. A dotted arrow from A to B means A calls functions whose methods B defines,
-without depending on B. The labels name functions and types that A uses from B, and `@timed_dbg`
-marks code timed by `DataBrowserProfiling`. 🦆 marks DuckDB.
+without depending on B. A thick arrow joins two programs that exchange messages. The labels name
+functions and types that A uses from B, and `@timed_dbg` marks code timed by
+`DataBrowserProfiling`. 🦆 marks DuckDB.
 
 ```mermaid
 flowchart TB
-    db["<b>DataBrowser</b><br/>install target<br/>re-exports the public API"]
+    live["<b>DataBrowserLive</b><br/>desktop client, in TypeScript and Tauri<br/>windows, commands, renderers"]
+    db["<b>DataBrowser</b><br/>install target<br/>re-exports the public API<br/>serve: the runtime interface"]
     prof["<b>DataBrowserProfiling</b><br/>internal tooling"]
-    fitting["<b>DataBrowserFitting</b><br/>least-squares solver of fit<br/>loads on the first fit"]
+    grafico["<b>Grafico</b><br/>the grammar of @plot<br/>least-squares solver of fit"]
 
     subgraph projects["Project code"]
         recipes["<b>DataBrowserRecipes</b><br/>user-friendly register_*! API"]
         userpkg["⋯<br/>any user-authored<br/>project package"]
     end
 
-    plots["<b>DataBrowserPlots</b><br/>plot declarations and registration"]
+    plots["<b>DataBrowserPlots</b><br/>plot declarations and registration<br/>PlotView"]
 
     subgraph engine["Engine"]
-        core["<b>DataBrowserCore</b><br/>workspace, job scheduling, coordination"]
+        core["<b>DataBrowserCore</b><br/>workspace, job scheduling, coordination,<br/>views and their values"]
         src["<b>DataBrowserSources</b><br/>DirectorySource, ..."]
         cache["<b>DataBrowserCache</b> 🦆<br/>Caching and persistence"]
         ann["<b>DataBrowserAnnotations</b><br/>tags, notes"]
     end
 
     subgraph contracts["Contracts"]
-        api["<b>DataBrowserAPI</b><br/>project, source, item, group,<br/>and store interfaces"]
+        api["<b>DataBrowserAPI</b><br/>project, source, item, group,<br/>store and view interfaces"]
     end
 
+    live <==>|"subscribe, scan, write<br/>over a WebSocket"| db
     db --> recipes
     db --> plots
     db --> engine
-    db --> fitting
     db --> contracts
     plots -->|"Selection<br/>Computation<br/>evaluate"| core
-    plots --> fitting
+    plots --> grafico
     plots --> api
     core --> src
     core --> cache
@@ -84,9 +90,10 @@ flowchart TB
     classDef ghostC fill:#f2f2f2,stroke:#9aa0a6,stroke-dasharray:5 4,color:#5f6368
 
     class userpkg ghostC
+    class live ghostC
     class db umbrellaC
     class plots plotsC
-    class fitting plotsC
+    class grafico plotsC
     class core coreC
     class recipes recipesC
     class src srcC
@@ -106,8 +113,8 @@ results, and reruns them when the source or the code changes. You open a workspa
 or the REPL:
 
 ```text
-                                               scripts
-                                         │ ask for items and their results
+                              scripts, and clients through the runtime interface
+                                         │ ask for items, their results and the views
                                          ▼
     the source ── source items ──▶ the workspace, with its catalog ─ reads, writes ─▶ the cache
                                          │       ▲                                    and the stores
@@ -433,10 +440,57 @@ vector), which the producing row's store already holds.
 
 ### Views
 
-A *view* shows a part of the workspace, such as a plot of the selected items. A view is declared in
-Julia with its kind, its inputs, its outputs and its persisted state. A *renderer* draws one kind of
-view, and each *client*, a program that shows views, uses the renderers it has. The Tauri client
-`DataBrowserLive` replaces the CImGui client. The [embeddable visualization plan](plans/DataBrowser%20embeddable%20visualization%20plan.md) describes views, renderers and clients.
+A *view* is a declaration of something that a client can show, such as a table of the selected
+items. It is a struct, a subtype of `AbstractView`, whose fields are its *inputs*, the lists of
+items that it shows; its *outputs*, the values that it writes, such as the ids of the items that a
+person selects in it; and its *state*, such as how far a table is scrolled.
+`visualize!(workspace, view; id)` adds a view to the workspace, which holds it whether or not a
+client shows it. The [Views](views.md) page explains how to declare and use views.
+
+Each input, output and state is a value with an *address*, a string such as
+`view/table/input/rows`, and a *revision*, a number that increases each time the value changes.
+Three functions read and write these values: `subscribe` calls a function at each new revision of
+an address, `scan` reads a part of a value as a table, such as the rows that fit on a screen, and
+`write!` gives an output or a state a new value. An input takes its items from the selection of
+the workspace (`LiveSelection`), from a list of ids (`FixedItems`), from every item (`AllItems`),
+or from an output of another view (`Link`). A background task gives an input a new revision when
+it holds other items, or when one of its items gets a new result, label, tags or metadata. The
+work of this task follows the number of items that changed, and a scan takes the time of the rows
+that it returns.
+
+`serve(workspace)` of `DataBrowser` offers the same three operations to other programs over a
+WebSocket. This protocol is the *runtime interface*, and it is all that a client uses of the
+workspace:
+
+```text
+    project script                the workspace                 serve                  DataBrowserLive
+    ──────────────                ─────────────                 ─────                  ───────────────
+    visualize!(workspace, view) ▶ the views, with the value ◀─▶ the runtime      ◀───▶ the shell: windows, layout,
+    subscribe, scan, write!   ◀─▶ and the revision of each      interface, over        commands, key bindings
+                                  input, output and state       a WebSocket            the renderers: table,
+                                       │                                               tree, plot
+                                       ▼
+                                  databrowser.toml
+```
+
+`DataBrowserLive` is the desktop client, written in TypeScript and run by Tauri. Its *shell* is
+the fixed part of the client: *windows*, each a part of the screen that shows one view, a tiling
+*layout* that divides the screen among them, commands and key bindings. A *renderer* draws one
+kind of view, and the client has renderers for the table, the tree and the plot. The client keeps
+its layout in the workspace, at the address `layout`. The host draws each `PlotView` with WGLMakie
+in a web page, and the plot renderer shows that page.
+
+The workspace keeps the views, the values written to them and the layout in `databrowser.toml`,
+next to `tags.txt`, so a workspace that opens again has the same views with the same values.
+
+| Page | What it explains |
+| --- | --- |
+| [Views](views.md) | declaring views, their inputs, links, addresses, and `subscribe`, `scan` and `write!` |
+| [The runtime interface](runtime-interface.md) | the messages between a client and the host, and how to write a renderer |
+| [`view_contract.jl`](code/lib/DataBrowserAPI/src/view_contract.md) | the types that declare a view |
+| [`Views.jl`](code/lib/DataBrowserCore/src/Workspace/Views.md) | how the workspace keeps views, gives revisions and calls subscribers |
+| [`Tree.jl`](code/lib/DataBrowserCore/src/Workspace/Tree.md) | the lines of a tree view |
+| [`RuntimeInterface.jl`](code/src/RuntimeInterface.md) | `serve` and the messages that it answers |
 
 <!-- TODO: move the sections below into the code that they describe (Items.jl, Calls.jl). -->
 
