@@ -11,7 +11,7 @@ using DataFrames: DataFrame
 # With these two packages loaded, `serve` draws each plot view in a web page.
 using WGLMakie, Bonito
 
-# The workspace keeps its views in `views.json`, in the folder of the active Julia environment.
+# The workspace keeps its views in `databrowser.toml`, in the folder of the active Julia environment.
 # This example keeps them in a temporary folder, so each run starts without views.
 Base.set_active_project(joinpath(mktempdir(), "Project.toml"))
 

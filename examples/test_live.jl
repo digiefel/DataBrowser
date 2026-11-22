@@ -13,7 +13,7 @@ using DataFrames: DataFrame
 picked_count(picked) = (; count=[length(picked)])
 
 @testset "the runtime interface over a WebSocket" begin
-    # The workspace keeps `views.json` and `values.duckdb`, in the folder of the active environment: a
+    # The workspace keeps `databrowser.toml` and `values.duckdb`, in the folder of the active environment: a
     # temporary one for this check.
     environment = Base.active_project()
     Base.set_active_project(joinpath(mktempdir(), "Project.toml"))

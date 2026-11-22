@@ -5,7 +5,7 @@ using Dates: now
 import Revise
 import InteractiveUtils
 import StructArrays, Tables
-import JSON, StructUtils
+import JSON, StructUtils, TOML
 using PrettyTables: @text__no_horizontal_lines, @text__no_vertical_lines, TextTableFormat, pretty_table
 using StructArrays: LazyRow, LazyRows, StructArray
 using DataBrowserAPI: @timed_dbg
@@ -406,7 +406,7 @@ end
 
 """
 The views of a workspace, by their ids and in the order in which `visualize!` added them, with the
-values written to their outputs and states. The file `views.json` keeps them between sessions. See
+values written to their outputs and states. The file `databrowser.toml` keeps them between sessions. See
 [`Views.jl`](Workspace/Views.md).
 """
 mutable struct Views
@@ -414,7 +414,7 @@ mutable struct Views
     ## Under `lock`: the views; the value last written at each address of an output or a state; the
     ## revision of each address, which counts the writes of an output or a state, the changes of an
     ## input and, under "views", the views added; the
-    ## subscriptions of each address; the views of `views.json` whose type is not defined, as the
+    ## subscriptions of each address; the views of `databrowser.toml` whose type is not defined, as the
     ## file keeps them; and whether a view or a value changed since the file was last written.
     const views::Dict{String,AbstractView}
     const order::Vector{String}
@@ -423,7 +423,7 @@ mutable struct Views
     const subscriptions::Dict{String,Vector{Subscription}}
     ## For each `Computed` input, its last result that is ready; see `tell!`.
     const computed::Dict{Computed,Any}
-    const lost::Vector{Any}
+    const lost::Vector{Pair{String,Any}}
     unsaved::Bool
     ## Notified when the revision of an address may have changed, and when the workspace stops: it
     ## wakes `tell!`.
@@ -443,7 +443,7 @@ mutable struct Workspace
     project::AbstractProject
     source::AbstractDataSource
     ## The folder of the Julia environment that was active when the workspace opened; it holds
-    ## `tags.txt`, `views.json` and the browser's `databrowser.toml`.
+    ## `tags.txt` and `databrowser.toml`, the settings of the workspace.
     folder::String
     catalog::Catalog
     ## The row that reads each source item, by its id, and the rows of the calls of `process`, by

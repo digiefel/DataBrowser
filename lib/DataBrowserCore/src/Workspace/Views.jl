@@ -24,7 +24,7 @@
 # that output also gives the input a new revision.
 #
 # The workspace keeps the views, the values written to them and their revisions in the file
-# `views.json`, so that a workspace that closes and opens again has the same views with the same
+# `databrowser.toml`, so that a workspace that closes and opens again has the same views with the same
 # values; see [Keeping the views in a file](#Keeping-the-views-in-a-file).
 #
 # An input can also be the result of a function of other values, a `Computed`; see
@@ -144,11 +144,11 @@ function visualize!(workspace::Workspace, view::AbstractView; id::Union{Nothing,
     views = workspace.views
     id === nothing || !occursin('/', id) || error("The id of a view cannot hold a '/': '$id'")
     @lock views.lock begin
-        taken = union(keys(views.views), (kept["id"] for kept in views.lost))
+        taken = union(keys(views.views), first.(views.lost))
         id === nothing && (id = first(x for x in ("$(kind(view))$n" for n in Iterators.countfrom(length(views.order) + 1)) if !(x in taken)))
         haskey(views.views, id) || push!(views.order, id)
         views.views[id] = view
-        filter!(kept -> kept["id"] != id, views.lost)
+        filter!(kept -> kept.first != id, views.lost)
         ## Each state starts with the value of its field, unless it has a value of its type already.
         for (name, T) in zip(fieldnames(typeof(view)), fieldtypes(typeof(view)))
             address = "view/$id/$(role(T))/$name"
@@ -473,7 +473,7 @@ function resolved(workspace::Workspace, input::ViewInput)
 end
 
 # The revision of an input among the arguments of `identity(input)`: the number of writes of the
-# output that a `Link` names, which `views.json` keeps, and for any other input, its ids with the
+# output that a `Link` names, which `databrowser.toml` keeps, and for any other input, its ids with the
 # revision of the latest version of each. The caller holds the catalog lock.
 function argument_revision(workspace::Workspace, input::Link)::UInt64
     views, address = workspace.views, "view/$(input.view)/output/$(input.output)"
@@ -570,7 +570,7 @@ end
 
 Make `value` the value of the output or the state at `address`, with a new revision. `write!`
 returns at once: the subscribers of the address, and of each input with a `Link` to it, are called
-afterwards, and the value reaches the file `views.json` within about a second. A state takes
+afterwards, and the value reaches the file `databrowser.toml` within about a second. A state takes
 `value` converted to the type of its field. A write to an output declared with
 `ViewOutput(LiveSelection())` also selects in the workspace the items that the workspace has
 among `value`, as `select!` does.
@@ -611,18 +611,40 @@ end
 
 # ## Keeping the views in a file
 #
-# The views live in `views.json` in the folder of the workspace, next to `tags.txt`. Under the name
-# of each project, the file keeps the views in their order, each as its id, the name of its type
-# and the values of its fields, then the value written last at each address, and the revision of
-# each address:
+# The views live in `databrowser.toml`, the file of the settings of the workspace, in the folder of
+# the workspace, next to `tags.txt`. The file has one table for each project, by its name. That
+# table keeps the ids of the views in their order, the layout, and one table for each view: the
+# view as it was declared, with the name of its type and of the type of each input, then the value
+# written last to each output and each state, and the revision of each address. A value that was
+# never written has no key. For a project named `wafers`:
 #
-# ```json
-# {"wafers": {
-#     "views": [{"id": "table1", "type": "DataBrowserCore.Workspace.TableView",
-#                "fields": {"rows": {"type": "DataBrowserAPI.LiveSelection", "fields": {}},
-#                           "selection": null, "scrollTop": 0.0}}],
-#     "values": {"view/table1/state/scrollTop": 240.0, "view/table1/output/selection": ["w1"]},
-#     "revisions": {"views": 1, "view/table1/state/scrollTop": 2, "view/table1/output/selection": 1}}}
+# ```toml
+# [wafers]
+# order = ["table1"]
+#
+# [wafers.layout]
+# split = "row"
+# windows = ["table1"]
+#
+# [wafers.revisions]
+# layout = 1
+# views = 1
+#
+# [wafers.views.table1.view]
+# type = "DataBrowserCore.Workspace.TableView"
+# scrollTop = 0.0
+# rows = {type = "DataBrowserAPI.LiveSelection"}
+# selection = {type = "DataBrowserAPI.ViewOutput"}
+#
+# [wafers.views.table1.output]
+# selection = ["w1"]
+#
+# [wafers.views.table1.state]
+# scrollTop = 240.0
+#
+# [wafers.views.table1.revisions]
+# output = {selection = 1}
+# state = {scrollTop = 2}
 # ```
 #
 # A workspace reads the file when it opens. `visualize!` and `write!` only mark the views as
@@ -630,24 +652,32 @@ end
 # second, such as a scroll position, costs one write of the file each second. A workspace also
 # writes the file when it closes.
 #
-# TODO: a value comes back from the file as JSON gives it: a state as the type of its field, and an
-# output as lists, dictionaries, strings and numbers. Give each output a type.
+# TODO: a value comes back from the file as TOML gives it: a state as the type of its field, and an
+# output as lists, tables, strings and numbers. Give each output a type.
+# TODO: TOML has no null: a list that holds `nothing`, as a layout can, is not written.
 
-const VIEWS_FILENAME = "views.json"
+const SETTINGS_FILENAME = "databrowser.toml"
 
-# A view or an input as `views.json` keeps it: the name of its type, such as
-# "DataBrowserAPI.Link", and the values of its fields. An output field keeps the `LiveSelection`
-# that it is declared with, or nothing.
-stored(x::Union{AbstractView,ViewInput}) = Dict(
-    "type" => join((fullname(parentmodule(typeof(x)))..., nameof(typeof(x))), '.'),
-    "fields" => Dict(String(name) => stored(getfield(x, name)) for name in fieldnames(typeof(x))))
-stored(output::ViewOutput) = output.to === nothing ? nothing : stored(output.to)
-# A computation keeps the name of its function, such as "Main.points_in", so its function has a
-# name.
-stored(x::Computation) = Dict("function" => join((fullname(parentmodule(x.f))..., nameof(x.f)), '.'),
-    "arguments" => Any[stored(argument) for argument in x.args],
-    "settings" => Dict(String(name) => stored(setting) for (name, setting) in pairs(x.settings)))
-stored(x) = x
+# A value as `databrowser.toml` keeps it, made from what `StructUtils.lower` gives: numbers and
+# strings as they are, a symbol as its text, a function as its name, a list element by element,
+# and a dictionary as a table. Any other value is a table of its fields with the name of its type
+# under `type`, such as "DataBrowserAPI.Link", so that `rebuilt` finds the type of an input. A
+# field or a key that holds `nothing` is left out.
+function stored(value)
+    name(x) = join((fullname(parentmodule(x))..., nameof(x)), '.')
+    ## The type of a computation holds the type of its function, which has no fields: the file
+    ## keeps the name of the function, so the function of a `Computed` has a name.
+    value isa Computed && return stored((; type=name(Computed), var"function"=value.computation.f,
+        arguments=collect(Any, value.computation.args), settings=value.computation.settings))
+    lowered = StructUtils.lower(value)
+    lowered isa Symbol && return String(lowered)
+    lowered isa Union{Nothing,Missing,Real,AbstractString} && return lowered
+    lowered isa Function && return name(lowered)
+    lowered isa Union{AbstractVector,Tuple} && return Any[stored(x) for x in lowered]
+    fields = lowered isa Union{AbstractDict,NamedTuple} ? pairs(lowered) :
+        merge(StructUtils.make(Dict{String,Any}, lowered), Dict("type" => name(typeof(lowered))))
+    return Dict{String,Any}(String(key) => stored(field) for (key, field) in fields if field !== nothing && field !== missing)
+end
 
 # The type or the function with the name `name`, such as "DataBrowserAPI.Link", searched in the
 # loaded modules. A name that they do not define throws.
@@ -656,67 +686,89 @@ function named(name::AbstractString)
     path, loaded = Symbol.(split(name, '.')), Base.loaded_modules_array()
     return foldl(getglobal, path[2:end]; init=loaded[findfirst(m -> nameof(m) == path[1], loaded)])
 end
-# The view, the input or the field value of type `T` that `stored` wrote as `kept`.
-function rebuilt(T::Type{<:Union{AbstractView,ViewInput}}, kept)
-    found = named(kept["type"])
-    return found((rebuilt(F, kept["fields"][String(name)]) for (name, F) in zip(fieldnames(found), fieldtypes(found)))...)::T
-end
-# TODO: an argument that is a tuple comes back as a vector.
-function rebuilt(::Type{Computation}, kept)
-    argument(x) = !(x isa AbstractDict) ? x : haskey(x, "function") ? rebuilt(Computation, x) :
-        haskey(x, "type") ? rebuilt(ViewInput, x) : x
-    return Computation(named(kept["function"]), map(argument, kept["arguments"])...;
-        (Symbol(name) => setting for (name, setting) in kept["settings"])...)
-end
-rebuilt(::Type{ViewOutput}, kept) = ViewOutput(kept === nothing ? nothing : rebuilt(LiveSelection, kept))
-rebuilt(T::Type, kept) = StructUtils.make(T, kept)
 
-# The views of `project` in the `views.json` of `folder`, with their values and revisions. A view
-# that cannot be rebuilt, such as one whose type is not defined any more, is left out with a
-# warning, and stays in the file until a view with its id replaces it.
+# The value that `stored` wrote as `kept`: `StructUtils.make` builds each table that has a `type`
+# from its fields, which are rebuilt first.
+# TODO: an argument of a computation that is a tuple comes back as a vector.
+function rebuilt(kept)
+    kept isa AbstractVector && return map(rebuilt, kept)
+    kept isa AbstractDict || return kept
+    fields = Dict{String,Any}(key => rebuilt(field) for (key, field) in kept if key != "type")
+    haskey(kept, "type") || return fields
+    T = named(kept["type"])
+    T === Computed && return Computed(named(fields["function"]), fields["arguments"]...;
+        (Symbol(key) => setting for (key, setting) in fields["settings"])...)
+    return StructUtils.make(T, fields)
+end
+
+# The views of `project` in the `databrowser.toml` of `folder`, with their values and revisions. A
+# view that cannot be rebuilt, such as one whose type is not defined any more, is left out with a
+# warning, and stays in the file as it is until a view with its id replaces it.
 function Views(project::AbstractProject, folder::String)
     views = Views(ReentrantLock(), Dict{String,AbstractView}(), String[], Dict{String,Any}(), Dict{String,Int}(),
-        Dict{String,Vector{Subscription}}(), Dict{Computed,Any}(), Any[], false, Base.Event(true), Base.Event(true), false)
-    path = joinpath(folder, VIEWS_FILENAME)
-    kept = isfile(path) ? get(JSON.parsefile(path), project_name(project), nothing) : nothing
+        Dict{String,Vector{Subscription}}(), Dict{Computed,Any}(), Pair{String,Any}[], false, Base.Event(true), Base.Event(true), false)
+    path = joinpath(folder, SETTINGS_FILENAME)
+    kept = isfile(path) ? get(TOML.parsefile(path), project_name(project), nothing) : nothing
     kept === nothing && return views
-    merge!(views.values, kept["values"])
-    merge!(views.revisions, kept["revisions"])
-    for entry in kept["views"]
+    haskey(kept, "layout") && (views.values["layout"] = kept["layout"])
+    merge!(views.revisions, get(kept, "revisions", Dict{String,Int}()))
+    for x in get(kept, "order", String[])
+        entry = kept["views"][x]
         try
-            x, view = entry["id"], rebuilt(AbstractView, entry)
-            ## Each state takes the type of its field again.
-            for (name, T) in zip(fieldnames(typeof(view)), fieldtypes(typeof(view)))
-                role(T) == "state" || continue
-                address = "view/$x/state/$name"
-                views.values[address] = haskey(views.values, address) ? StructUtils.make(T, views.values[address]) : getfield(view, name)
+            view = rebuilt(entry["view"])::AbstractView
+            ## Each state takes the type of its field again, and the value of its field when it
+            ## was never written.
+            states = Dict("view/$x/state/$name" => haskey(get(entry, "state", Dict()), String(name)) ?
+                    StructUtils.make(T, entry["state"][String(name)]) : getfield(view, name)
+                for (name, T) in zip(fieldnames(typeof(view)), fieldtypes(typeof(view))) if role(T) == "state")
+            merge!(views.values, states, Dict("view/$x/output/$name" => value for (name, value) in get(entry, "output", Dict())))
+            for (part, revisions) in get(entry, "revisions", Dict()), (name, revision) in revisions
+                views.revisions["view/$x/$part/$name"] = revision
             end
             views.views[x] = view
             push!(views.order, x)
         catch error
-            @warn "The view '$(entry["id"])' of $path is left out: its type $(entry["type"]) could not be rebuilt" exception = error
-            push!(views.lost, entry)
+            @warn "The view '$x' of $path is left out: it could not be rebuilt" exception = error
+            push!(views.lost, x => entry)
         end
     end
     return views
 end
 
-# Write the views of `workspace`, their values and their revisions to `views.json`, when one of
-# them changed since the last write. The views of the other projects in the file stay.
+# Write the views of `workspace`, their values and their revisions to `databrowser.toml`, when one
+# of them changed since the last write. The tables of the other projects in the file stay.
 function save(views::Views, workspace::Workspace)::Nothing
     kept = @lock views.lock begin
         views.unsaved || return nothing
         views.unsaved = false
-        Dict("views" => Any[[merge(stored(views.views[x]), Dict("id" => x)) for x in views.order]; views.lost],
-            "values" => copy(views.values), "revisions" => copy(views.revisions))
+        entries = Dict{String,Any}(views.lost)
+        for x in views.order
+            entries[x] = Dict{String,Any}("view" => stored(views.views[x]), "revisions" => Dict{String,Any}())
+        end
+        ## The value and the revision at each address of a view go to the table of the view.
+        for (address, value) in views.values
+            parts, saved = split(address, '/'), stored(value)
+            length(parts) == 4 && haskey(views.views, parts[2]) && saved !== nothing && saved !== missing &&
+                (get!(Dict{String,Any}, entries[parts[2]], parts[3])[parts[4]] = saved)
+        end
+        for (address, revision) in views.revisions
+            parts = split(address, '/')
+            length(parts) == 4 && haskey(views.views, parts[2]) &&
+                (get!(Dict{String,Any}, entries[parts[2]]["revisions"], parts[3])[parts[4]] = revision)
+        end
+        kept = Dict{String,Any}("order" => [views.order; first.(views.lost)], "views" => entries,
+            "revisions" => Dict{String,Any}(address => views.revisions[address] for address in ("views", "layout") if haskey(views.revisions, address)))
+        layout = stored(get(views.values, "layout", nothing))
+        layout === nothing || (kept["layout"] = layout)
+        kept
     end
-    path = joinpath(workspace.folder, VIEWS_FILENAME)
+    path = joinpath(workspace.folder, SETTINGS_FILENAME)
     try
-        projects = isfile(path) ? JSON.parsefile(path) : Dict{String,Any}()
+        projects = isfile(path) ? TOML.parsefile(path) : Dict{String,Any}()
         projects[project_name(workspace.project)] = kept
         ## The text goes to a second file first, so that a write that stops halfway leaves the
         ## earlier file whole.
-        write(path * ".tmp", JSON.json(projects; pretty=true))
+        open(io -> TOML.print(io, projects; sorted=true), path * ".tmp", "w")
         mv(path * ".tmp", path; force=true)
     catch error
         @error "The views could not be written to $path" exception = (error, catch_backtrace())
@@ -727,7 +779,7 @@ end
 """
     save!(views, workspace)
 
-Internal. The task that writes the views of `workspace` to `views.json`, until the workspace
+Internal. The task that writes the views of `workspace` to `databrowser.toml`, until the workspace
 stops. The workspace starts this task when it opens. The task sleeps until `views.changed` wakes
 it, waits one second for the changes that follow, and writes the file once for all of them. A
 workspace that stops writes the file itself.

@@ -56,6 +56,6 @@ API.read(::TreeProject, ::TreeSource, file::TreeFile) = file.name == "run" ? Run
         @test W.selection(workspace).id == ["b", "c"]
     finally
         W.close_workspace!(workspace)
-        rm(joinpath(dirname(Base.active_project()), "views.json"); force=true)
+        rm(joinpath(dirname(Base.active_project()), "databrowser.toml"); force=true)
     end
 end

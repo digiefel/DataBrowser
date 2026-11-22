@@ -32,7 +32,7 @@ DataBrowserAPI.data(wafer::MeasuredWafer) = wafer.name
 DataBrowserAPI.metadata(wafer::MeasuredWafer) = Dict(:lot => "L" * wafer.name, :measured => true)
 DataBrowserAPI.process(::WafersProject, wafer::Wafer) = MeasuredWafer(wafer.name)
 
-# The workspace keeps its views in `views.json`, in the folder of the active environment: a
+# The workspace keeps its views in `databrowser.toml`, in the folder of the active environment: a
 # temporary one for these tests.
 const ENVIRONMENT = Base.active_project()
 Base.set_active_project(joinpath(mktempdir(), "Project.toml"))
@@ -94,7 +94,7 @@ Base.set_active_project(joinpath(mktempdir(), "Project.toml"))
         @test W.visualize!(workspace, W.TableView()) == "table8"
     finally
         W.close_workspace!(workspace)
-        rm(joinpath(dirname(Base.active_project()), "views.json"))
+        rm(joinpath(dirname(Base.active_project()), "databrowser.toml"))
     end
 end
 
@@ -134,7 +134,7 @@ W.Revise.includet(@__MODULE__, LOTS)
         @test timedwait(() -> isready(results) && take!(results) == (; lot=["lot Lw1", "lot Lw2"]), 20) === :ok
     finally
         W.close_workspace!(workspace)
-        rm(joinpath(dirname(Base.active_project()), "views.json"))
+        rm(joinpath(dirname(Base.active_project()), "databrowser.toml"))
     end
 end
 
@@ -144,6 +144,7 @@ end
         W.visualize!(workspace, W.TableView(; rows=Link("other", :selection)); id="table")
         W.write!(workspace, "view/table/output/selection", ["w1"])
         W.write!(workspace, "view/table/state/scrollTop", 120)
+        W.visualize!(workspace, W.TableView(; rows=Computed(lots, FixedItems(["w1"]), Link("table", :selection))); id="lots")
         W.write!(workspace, "view/table/state/widths", Dict("lot" => 200))
         # The layout has a revision for each write.
         told = Channel{Int}(Inf)
@@ -158,7 +159,7 @@ end
     workspace = W.open_workspace(WafersProject(), WafersSource(); cache=false)
     try
         views = W.scan(workspace, "views").table
-        @test views.id == ["table"]
+        @test views.id == ["table", "lots"]
         @test views.inputs[1]["rows"] == "view/table/input/rows"
         @test W.scan(workspace, "view/table/output/selection").table.value == [["w1"]]
         @test W.scan(workspace, "view/table/state/scrollTop").table.value == [120.0]
