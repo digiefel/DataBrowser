@@ -1,0 +1,290 @@
+// The declaration is in Julia: kind :terminal, state command, args, folder, env, limit and scrollBack.
+// The process of a terminal runs in the terminal server, which owns the addresses that start
+// with `terminal/` followed by the id of the view:
+//
+//     terminal/<id>/status ──▶ start the process from the state of the view when the server does not hold it
+//     terminal/<id>/output ──▶ the emulator (ghostty.ts) ──▶ the canvas, one cell at a time
+//     terminal/<id>/size   ◀── the rows and columns that fit the window
+//     terminal/<id>/input  ◀── keys and pasted text
+//
+// The emulator holds the end of the output only. The renderer reads the last bytes when the
+// window opens, then the new bytes as they arrive, and older bytes when the user scrolls back
+// to the first line that the emulator holds.
+// TODO: select text with the mouse and copy it; send the mouse to a process that asks for it.
+// TODO: text typed through an input method, such as an accent typed with two keys.
+// TODO: with several windows on one terminal, the size is the one of the window written last.
+// TODO: the emulator answers the questions of the process, such as the place of the cursor, only
+// in the window with the keyboard focus. The terminal server should answer them.
+// TODO: follow a change of the appearance of the system from light to dark.
+
+import './terminal.css'
+import { keyName, keys } from './commands'
+import { BOLD, Emulator, FAINT, INVERSE, INVISIBLE, ITALIC, load, STRIKETHROUGH, UNDERLINE } from './ghostty'
+import { renderer } from './renderer'
+import { whole } from './runtime'
+
+// The bytes of the output that a window reads when it opens, and the bytes that one scan asks for.
+const TAIL = 1 << 20
+const CHUNK = 1 << 19
+// Scrolling back loads older output until the emulator holds this many bytes of it.
+// TODO: show output older than this, with a second emulator over the older bytes.
+const HISTORY = 16 << 20
+
+// The first 16 colors on a light background. On a dark background they are those of Ghostty.
+const LIGHT = [0x24292e, 0xd73a49, 0x22863a, 0xb08800, 0x0366d6, 0x6f42c1, 0x1b7c83, 0x6a737d, 0x959da5, 0xcb2431, 0x28a745, 0xdbab09, 0x2188ff, 0x8a63d2, 0x3192aa, 0x2f363d]
+
+const hex = (color: number) => `#${color.toString(16).padStart(6, '0')}`
+
+export default renderer('terminal', async (el, rt, view) => {
+  const address = `terminal/${view.id}`
+  const canvas = document.createElement('canvas')
+  const input = document.createElement('textarea')
+  const status = document.createElement('div')
+  status.className = 'status'
+  el.classList.add('terminal')
+  el.append(canvas, input, status)
+  const context = canvas.getContext('2d', { alpha: false })!
+  await load()
+  if (!el.isConnected) return
+
+  // The font and the colors come from the style sheet. A cell is a whole number of pixels of the screen wide.
+  const style = getComputedStyle(el)
+  const font = `${style.fontSize} ${style.fontFamily}`
+  const css = (name: string) => {
+    canvas.style.color = `var(${name})`
+    const [red, green, blue] = getComputedStyle(canvas).color.match(/[\d.]+/g)!.map(Number)
+    return (red << 16) | (green << 8) | blue
+  }
+  const [foreground, background, accent] = [css('--text'), css('--background'), css('--accent')]
+  const dark = matchMedia('(prefers-color-scheme: dark)').matches
+  const scale = devicePixelRatio
+  context.font = font
+  const metrics = context.measureText('M')
+  const cellWidth = Math.round(metrics.width * scale) / scale
+  const ascent = Math.round(metrics.fontBoundingBoxAscent)
+  const cellHeight = ascent + Math.round(metrics.fontBoundingBoxDescent)
+  // The rows and columns that fit the window.
+  const fit = () => ({ rows: Math.max(1, Math.floor(el.clientHeight / cellHeight)), columns: Math.max(2, Math.floor(el.clientWidth / cellWidth)) })
+
+  // The emulator holds the output from the position `first` to the position `position`, where
+  // a position is the number of bytes printed before a byte. `kept` is the first position
+  // that the server still keeps. `live` is false while the emulator reads output again.
+  let emulator: Emulator
+  let first = 0
+  let position = -1
+  let kept = 0
+  let live = false
+  let size = fit()
+  let state = ''
+  // Start the emulator again, empty, to read the output from the position `from`.
+  const restart = (from: number) => {
+    emulator?.free()
+    emulator = new Emulator(size.columns, size.rows, text => live && document.activeElement === input && rt.write(`${address}/input`, text))
+    emulator.colors(foreground, background, dark ? undefined : LIGHT)
+    first = position = from
+    live = false
+    all = true
+  }
+
+  // Draw the rows that changed, at most once for each frame of the screen.
+  let all = true
+  let waiting = false
+  const draw = () => {
+    if (waiting) return
+    waiting = true
+    requestAnimationFrame(() => {
+      waiting = false
+      if (!el.isConnected || !emulator) return
+      const [width, height] = [el.clientWidth, el.clientHeight]
+      if (canvas.width !== Math.round(width * scale) || canvas.height !== Math.round(height * scale)) {
+        Object.assign(canvas, { width: Math.round(width * scale), height: Math.round(height * scale) })
+        Object.assign(canvas.style, { width: `${width}px`, height: `${height}px` })
+        all = true
+      }
+      context.setTransform(scale, 0, 0, scale, 0, 0)
+      context.textBaseline = 'alphabetic'
+      const fill = (color: number, x: number, y: number, w: number, h: number) => {
+        context.fillStyle = hex(color)
+        context.fillRect(x, y, w, h)
+      }
+      if (all) fill(background, 0, 0, width, height)
+      const cursor = emulator.draw(
+        all,
+        y => fill(background, 0, y * cellHeight, width, cellHeight),
+        (x, y, text, fg, bg, style) => {
+          // A cell without a color has the color of the terminal, and an inverse cell swaps its two colors.
+          if (fg < 0) fg = foreground
+          if (bg < 0) bg = background
+          if (style & INVERSE) [fg, bg] = [bg, fg]
+          const [left, top] = [x * cellWidth, y * cellHeight]
+          if (bg !== background) fill(bg, left, top, cellWidth, cellHeight)
+          if (!text || style & INVISIBLE) return
+          context.font = `${style & ITALIC ? 'italic ' : ''}${style & BOLD ? 'bold ' : ''}${font}`
+          context.globalAlpha = style & FAINT ? 0.5 : 1
+          context.fillStyle = hex(fg)
+          context.fillText(text, left, top + ascent)
+          if (style & UNDERLINE) context.fillRect(left, top + ascent + 1, cellWidth, 1)
+          if (style & STRIKETHROUGH) context.fillRect(left, top + Math.round(cellHeight / 2), cellWidth, 1)
+          context.globalAlpha = 1
+        },
+      )
+      all = false
+      // The cursor is a block while the terminal has the keyboard focus, and a frame otherwise.
+      if (!cursor || state !== 'running') return
+      const [left, top] = [cursor.x * cellWidth, cursor.y * cellHeight]
+      context.globalAlpha = 0.6
+      if (document.activeElement !== input) {
+        context.strokeStyle = hex(accent)
+        context.strokeRect(left + 0.5, top + 0.5, cellWidth - 1, cellHeight - 1)
+      } else fill(accent, left, top, cursor.bar ? 2 : cellWidth, cellHeight)
+      context.globalAlpha = 1
+    })
+  }
+
+  // The reads of the output run one after the other.
+  let reading: Promise<unknown> = Promise.resolve()
+  const queue = (f: () => Promise<unknown>) => (reading = reading.then(f).catch(error => console.error(error)))
+  // Read the output from `position` to its end.
+  const read = async () => {
+    for (;;) {
+      // The scan fails while the server does not hold the terminal.
+      const reply = await rt.scan(`${address}/output`, { range: [Math.max(position, 0), position < 0 ? 0 : position + CHUNK] }).catch(() => undefined)
+      if (reply?.kind !== 'bytes' || !el.isConnected) return
+      kept = reply.start ?? 0
+      let bytes = reply.bytes
+      if (position < 0) {
+        // The first read starts at the last bytes of the output, and scrolls back as far as the state `scrollBack` says.
+        restart(Math.max(kept, reply.total - TAIL))
+        queue(async () => emulator.scroll(-Number(whole(await rt.scan(view.state.scrollBack)))))
+        continue
+      }
+      // A read that starts inside the output starts after the end of a line.
+      if (position === first && first > kept) bytes = bytes.subarray(bytes.indexOf(10) + 1)
+      emulator.write(bytes)
+      position = reply.range[1]
+      draw()
+      if (position >= reply.total) return (live = true)
+      if (!reply.bytes.length) return
+    }
+  }
+  // Read older output: start again from a position as far before `first` as the emulator holds
+  // output, and scroll back to the same line.
+  const older = async () => {
+    if (first <= kept || position - first >= HISTORY) return
+    const { back } = emulator.scrolled()
+    restart(Math.max(kept, first - Math.max(TAIL, position - first)))
+    await read()
+    emulator.scroll('bottom')
+    emulator.scroll(-back)
+    draw()
+  }
+  rt.subscribe(`${address}/output`, () => queue(read))
+
+  // The emulator has the size of the terminal, which is the size that the last window wrote.
+  // A window gives the terminal the size that fits it when it opens, when it changes its size, and when it takes the keyboard focus.
+  let known = false
+  const resize = () => {
+    const { rows, columns } = fit()
+    if (state === 'running' && known && (rows !== size.rows || columns !== size.columns)) rt.write(`${address}/size`, { rows, columns })
+    draw()
+  }
+  rt.subscribe(`${address}/size`, async () => {
+    const reply = await rt.scan(`${address}/size`).catch(() => undefined)
+    if (!reply) return
+    const { rows, columns } = whole(reply)
+    await queue(async () => {
+      size = { rows: Number(rows), columns: Number(columns) }
+      emulator?.resize(size.columns, size.rows)
+      all = true
+    })
+    if (!known) {
+      known = true
+      resize()
+    }
+    draw()
+  })
+
+  // Start the process from the state of the view. The server leaves a terminal that runs as it is.
+  const start = async () => {
+    const value = async (name: string, path?: string[]) => whole(await rt.scan(view.state[name], path ? { path } : {}))
+    const env = await value('env')
+    // A long value of a variable is read on its own.
+    for (const name in env) env[name] ??= await value('env', [name])
+    const [command, args, folder, limit] = await Promise.all(['command', 'args', 'folder', 'limit'].map(name => value(name)))
+    await rt.request(address, 'terminal.start', { command, args, folder, env, limit: Number(limit), ...fit() }).catch(error => (status.textContent = error.message))
+  }
+  // The server holds no terminal after it starts, so the terminal starts again, and prints after its old output.
+  rt.subscribe(`${address}/status`, async () => {
+    const { state: now, code, signal } = whole(await rt.scan(`${address}/status`))
+    state = now
+    status.textContent = state === 'exited' ? (signal ?? `Exited ${code}`) : ''
+    if (state === 'absent') await start()
+    if (state === 'running') resize()
+    draw()
+  })
+
+  // The window closed, or changed its size.
+  const observer = new ResizeObserver(() => {
+    if (el.isConnected) return resize()
+    observer.disconnect()
+    emulator?.free()
+  })
+  observer.observe(el)
+
+  // The keys go to the process, except the keys of the commands of the shell and the keys of
+  // the system, such as the one that pastes. Enter starts a process that exited again.
+  const send = (text: string) => {
+    if (!text) return
+    if (emulator.scrolled().back) {
+      emulator.scroll('bottom')
+      rt.write(view.state.scrollBack, 0)
+    }
+    rt.write(`${address}/input`, text)
+    draw()
+  }
+  input.addEventListener('keydown', event => {
+    if (keys.has(keyName(event)) || event.metaKey) return
+    event.preventDefault()
+    if (state === 'running') send(emulator.key(event))
+    else if (event.key === 'Enter') start()
+  })
+  input.addEventListener('paste', event => {
+    event.preventDefault()
+    if (state === 'running') send(emulator.paste(event.clipboardData?.getData('text') ?? ''))
+  })
+  // The window has the keyboard focus, and passes it to the terminal.
+  const parent = el.parentElement
+  const focus = () => (el.isConnected ? input.focus({ preventScroll: true }) : parent?.removeEventListener('focus', focus))
+  parent?.addEventListener('focus', focus)
+  el.addEventListener('pointerdown', event => {
+    event.preventDefault()
+    focus()
+  })
+  input.addEventListener('focus', () => {
+    resize()
+    all = true
+  })
+  input.addEventListener('blur', () => {
+    all = true
+    draw()
+  })
+  if (document.activeElement === parent) focus()
+
+  // The wheel scrolls through the lines that the emulator holds. At the first of them, older output is read.
+  let turned = 0
+  let stored = 0
+  el.addEventListener('wheel', event => {
+    event.preventDefault()
+    turned += event.deltaY / cellHeight
+    const lines = Math.trunc(turned)
+    if (!lines || !emulator) return
+    turned -= lines
+    emulator.scroll(lines)
+    draw()
+    const { back, top } = emulator.scrolled()
+    if (top && lines < 0) queue(older)
+    // The workspace gets the state `scrollBack` once the wheel rests.
+    clearTimeout(stored)
+    stored = window.setTimeout(() => rt.write(view.state.scrollBack, back), 300)
+  }, { passive: false })
+})

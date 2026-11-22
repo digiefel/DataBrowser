@@ -1,0 +1,40 @@
+/* The terminal: a canvas of cells. The font and the colors of a cell without colors come from style.css. */
+.terminal {
+  position: relative;
+  overflow: hidden;
+  font: 12px var(--mono);
+  cursor: text;
+}
+
+.terminal canvas {
+  display: block;
+}
+
+/* The keys and pasted text arrive in a text area that is not seen. */
+.terminal textarea {
+  position: absolute;
+  left: 0;
+  top: 0;
+  width: 1px;
+  height: 1px;
+  padding: 0;
+  border: 0;
+  opacity: 0;
+  resize: none;
+}
+
+/* What happened to a process that exited. */
+.terminal .status {
+  position: absolute;
+  right: 8px;
+  bottom: 6px;
+  padding: 1px 6px;
+  border-radius: 4px;
+  color: var(--dim);
+  background: var(--bar);
+  font: 11px system-ui, sans-serif;
+}
+
+.terminal .status:empty {
+  display: none;
+}

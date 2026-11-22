@@ -8,6 +8,7 @@ import './table'
 import './tree'
 import './plot'
 import './value'
+import './terminal'
 import { connect, whole, type Runtime } from './runtime'
 import { renderers, type View } from './renderer'
 import { commands, keyOf, run } from './commands'
@@ -191,6 +192,24 @@ class DBTiling extends HTMLElement {
           }),
         )
       },
+    })
+
+    // Show a terminal in a new window below the focused one: a terminal view with no window, or else the first terminal view.
+    // TODO: the runtime interface has no way for a client to add a view, so this command adds no
+    // terminal to the workspace. A script adds one with `visualize!(workspace, TerminalView())`.
+    commands.set('terminal.new', {
+      title: 'New terminal',
+      run: () =>
+        change((root, leaf) => {
+          const shown = new Set(leaves(root).map(leaf => leaf.view))
+          const terminals = [...this.views.values()].filter(view => view.kind === 'terminal')
+          const view = terminals.find(view => !shown.has(view.id)) ?? terminals[0]
+          if (!view) return root
+          const second = { id: crypto.randomUUID().slice(0, 8), view: view.id }
+          this.focused = second.id
+          this.zoomed = ''
+          return replace(root, leaf, { split: 'down', ratio: 0.5, first: leaf, second })
+        }),
     })
 
     // The focused window and the window `id` exchange their places; the focus stays with the window that moved.

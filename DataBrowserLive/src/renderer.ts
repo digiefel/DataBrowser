@@ -15,7 +15,7 @@ export type View = {
 }
 
 /** Draws one view into `el`, and reaches the workspace only through `rt`. */
-export type Renderer = (el: HTMLElement, rt: Runtime, view: View) => void
+export type Renderer = (el: HTMLElement, rt: Runtime, view: View) => unknown
 
 /** The renderer of each kind of view. */
 export const renderers = new Map<string, Renderer>()

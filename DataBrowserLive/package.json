@@ -7,6 +7,7 @@
     "dev": "vite",
     "build": "tsc --noEmit && vite build",
     "tauri": "tauri",
+    "postinstall": "node fetch-ghostty-vt.mjs",
     "test": "tsc --noEmit && node test/check-host.mjs"
   },
   "dependencies": {
