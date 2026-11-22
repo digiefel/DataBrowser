@@ -1,6 +1,6 @@
 // Stands in for the Rust side of the client in a browser, where Tauri is absent: it answers the
-// four commands of `src-tauri/src/main.rs` with `window.rustSide`, a function that
-// check-host.mjs gives the page and that reaches the socket of the host from Node.
+// five commands of `src-tauri/src/main.rs` with `window.rustSide`, a function that
+// rust-side.mjs gives the page and that reaches the sockets of the hosts from Node.
 
 import { mockIPC } from '@tauri-apps/api/mocks'
 import type { Channel } from '@tauri-apps/api/core'
@@ -24,6 +24,6 @@ mockIPC(async (command, args: any) => {
     return id
   }
   const reply = await window.rustSide(command, args)
-  // The bytes of a scan reply cross from Node as base64 text.
-  return command === 'scan' ? Uint8Array.from(atob(reply), character => character.charCodeAt(0)).buffer : reply
+  // The bytes of a reply cross from Node as base64 text.
+  return command === 'scan' || command === 'request' ? Uint8Array.from(atob(reply), character => character.charCodeAt(0)).buffer : reply
 })

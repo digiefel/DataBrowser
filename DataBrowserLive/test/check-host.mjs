@@ -2,19 +2,17 @@
 // its plot view in headless Chromium, and changes the selection and the code of the plot in Julia. Run with `npm test`.
 //
 // The page is `test/index.html`, where `rust-side.ts` takes the place of the Rust side of the
-// client. This file does the work of the Rust side: it connects to the socket of the host and
-// answers the four commands that the runtime client calls.
+// client, and `rust-side.mjs` does its work.
 
 import { chromium } from 'playwright'
 import { createServer } from 'vite'
-import { decode, encode } from '@msgpack/msgpack'
 import { spawn } from 'node:child_process'
-import { mkdtempSync, readFileSync } from 'node:fs'
-import net from 'node:net'
+import { mkdtempSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { strict as assert } from 'node:assert'
 import { fileURLToPath } from 'node:url'
+import { rustSide } from './rust-side.mjs'
 
 const root = fileURLToPath(new URL('../..', import.meta.url))
 // The folder of the workspace, where the host writes the path of its socket.
@@ -25,6 +23,7 @@ const julia = spawn('julia', ['--project=examples', '--threads=auto', '-i', 'exa
 })
 const vite = await createServer({ root: fileURLToPath(new URL('..', import.meta.url)), logLevel: 'error', server: { port: 0, strictPort: false } })
 const browser = await chromium.launch({ headless: true })
+let rust
 try {
   // The host prints the folder once it serves.
   await new Promise(resolve => julia.stdout.on('data', text => String(text).includes('Runtime interface') && resolve()))
@@ -33,51 +32,7 @@ try {
   const errors = []
   page.on('pageerror', error => errors.push(String(error)))
 
-  // Each frame of the socket is a 4-byte little-endian length followed by one MessagePack map.
-  const socket = net.createConnection(readFileSync(join(folder, 'databrowser.socket'), 'utf8'))
-  const send = message => {
-    const map = encode(message)
-    const length = Buffer.alloc(4)
-    length.writeUInt32LE(map.length)
-    socket.write(Buffer.concat([length, map]))
-  }
-  // The address of each subscription, by its number, and the scans without a reply, by their request number.
-  const subscriptions = new Map()
-  const scans = new Map()
-  let requests = 0
-  let received = Buffer.alloc(0)
-  socket.on('data', bytes => {
-    received = Buffer.concat([received, bytes])
-    while (received.length >= 4 && received.length >= 4 + received.readUInt32LE(0)) {
-      const map = received.subarray(4, 4 + received.readUInt32LE(0))
-      received = received.subarray(4 + map.length)
-      const message = decode(map)
-      if (message.op === 'revision') {
-        for (const [id, address] of subscriptions) {
-          if (address === message.address) page.evaluate(([id, revision]) => window.revision(id, revision), [id, message.revision]).catch(() => {})
-        }
-      } else if (message.op === 'error') scans.get(message.request)?.reject(new Error(message.message))
-      // The page gets the reply to a scan as the host sent it.
-      else scans.get(message.request)?.resolve(map.toString('base64'))
-    }
-  })
-  await page.exposeFunction('rustSide', (command, { id, address, part, value }) => {
-    // The host sends the revision again at each `subscribe`, so a later subscriber of an address gets it too.
-    if (command === 'subscribe') {
-      subscriptions.set(id, address)
-      send({ op: 'subscribe', address })
-    }
-    if (command === 'unsubscribe') {
-      const address = subscriptions.get(id)
-      subscriptions.delete(id)
-      if (![...subscriptions.values()].includes(address)) send({ op: 'unsubscribe', address })
-    }
-    if (command === 'write') send({ op: 'write', address, value })
-    if (command !== 'scan') return null
-    const request = ++requests
-    send({ op: 'scan', request, address, ...part })
-    return new Promise((resolve, reject) => scans.set(request, { resolve, reject }))
-  })
+  rust = await rustSide(page, [{ prefix: '', file: join(folder, 'databrowser.socket') }])
   await page.goto(`${vite.resolvedUrls.local[0]}test/index.html`)
 
   // What a screenshot of a plot shows: the number of its colours, the colour of its background,
@@ -174,6 +129,7 @@ try {
   }
   console.log('ok')
 } finally {
+  rust?.close()
   await browser.close()
   await vite.close()
   julia.kill('SIGKILL')
