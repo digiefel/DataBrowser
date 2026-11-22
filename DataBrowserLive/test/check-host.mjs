@@ -146,7 +146,24 @@ try {
   // New code of the plot, defined in Julia, reaches the plot without a request from the client.
   const lines = await picture()
   julia.stdin.write(`register_plot!(project, :iv; label="I–V", setup=selection -> Figure(), draw=(selection, figure) -> scatter!(Axis(figure[1, 1]), only(selection).data.Current_A, only(selection).data.VoltageHigh_V))\n`)
-  await changed(lines)
+  const points = await changed(lines)
+
+  // The window names the plot that it draws. A second plot registered for the items joins the
+  // picker of plots, and the plot picked there is the one drawn.
+  const named = label => page.waitForFunction(label => document.querySelector('.plot > button')?.textContent === label, label)
+  await named('I–V')
+  julia.stdin.write(`register_plot!(project, :iv; label="Swapped", setup=selection -> Figure(), draw=(selection, figure) -> lines!(Axis(figure[1, 1]), only(selection).data.VoltageHigh_V, only(selection).data.Current_A))\n`)
+  for (let tries = 0; ; tries++) {
+    assert(tries < 100, 'the picker does not list the second plot')
+    await page.locator('.plot > button').click()
+    if ((await page.locator('db-picker li').count()) === 2) break
+    await page.keyboard.press('Escape')
+    await page.waitForTimeout(100)
+  }
+  await page.keyboard.type('swa')
+  await page.keyboard.press('Enter')
+  await named('Swapped')
+  await changed(points)
 
   // A key pressed in the page of the plot runs its command of the client: Alt+V splits the
   // window, and the new window shows the same plot view in a page of its own.

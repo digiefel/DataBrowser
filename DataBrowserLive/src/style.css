@@ -245,9 +245,27 @@ db-picker b {
   font-weight: 600;
 }
 
-/* The plot: the page that draws it fills the window. */
+/* The plot: the label of the plot, which opens the picker of plots, above the page that draws it. */
 .plot {
   display: flex;
+  flex-direction: column;
+}
+
+.plot > button {
+  align-self: flex-start;
+  margin: 2px 4px 0;
+  padding: 1px 6px;
+  border-radius: 4px;
+  color: var(--dim);
+}
+
+.plot > button::after {
+  content: ' ▾';
+}
+
+.plot > button:hover {
+  color: var(--text);
+  background: var(--hover);
 }
 
 .plot iframe {

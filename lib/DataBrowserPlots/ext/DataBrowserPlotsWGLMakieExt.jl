@@ -95,6 +95,8 @@ function DataBrowserPlots.serve_plots(workspace; host::AbstractString="127.0.0.1
             selection = select(workspace, ids)
             kinds = unique(label(typeof(item)) for item in items(selection))
             plot, labels, code = fitting(kinds, chosen)
+            ## A client offers these labels as the values of the state `plot`.
+            labels == scan(workspace, state["plots"]).values || write!(workspace, state["plots"], labels)
             if plot === nothing
                 shown[] = "No plot"
             else
