@@ -7,7 +7,8 @@ import './style.css'
 import './table'
 import './tree'
 import './plot'
-import { connect, type Runtime } from './runtime'
+import './value'
+import { connect, whole, type Runtime } from './runtime'
 import { renderers, type View } from './renderer'
 import { commands, keyOf, run } from './commands'
 import { pick } from './picker'
@@ -101,9 +102,9 @@ class DBTiling extends HTMLElement {
 
     // Follow the views of the workspace.
     rt.subscribe('views', async () => {
-      const { table } = await rt.scan('views')
+      const reply = await rt.scan('views')
       this.views.clear()
-      for (const row of table.toArray()) {
+      for (const row of reply.kind === 'views' ? reply.table.toArray() : []) {
         this.views.set(row.id, { id: row.id, kind: row.kind, inputs: JSON.parse(row.inputs), outputs: JSON.parse(row.outputs), state: JSON.parse(row.state) })
       }
       this.loaded.views = true
@@ -114,7 +115,7 @@ class DBTiling extends HTMLElement {
     // A workspace without a layout fails the scan.
     const read = async () => {
       const written = this.written
-      const text = await rt.scan('layout').then(batch => batch.table.getChildAt(0)?.get(0), () => null)
+      const text = await rt.scan('layout').then(whole, () => null)
       // A layout written here during the scan is newer than the answer; its own revision follows.
       if (written !== this.written) return
       // The answer to this client's own write changes nothing; applying it would replace the tree under a drag.
