@@ -7,7 +7,8 @@ data and keeps the results. Code that uses the API is either a provider or a cli
 
 - A *provider* is called by DataBrowser. A project is a provider: the runtime calls it to read and
   process data.
-- A *client* calls DataBrowser. A script that asks the runtime for processed data is a client.
+- A *client* calls DataBrowser. A script that asks the runtime for processed data is a client, and
+  so is a program that shows the views of a workspace, such as DataBrowserLive.
 
 The API is divided into surfaces: groups of functions and types that are used together. Each
 surface is a provider surface or a client surface.
@@ -16,14 +17,17 @@ surface is a provider surface or a client surface.
 |:----------------------------------|:---------|:--------------------------------------------------------------------------|:-------------------|
 | [Type API](#Type-API)             | provider | Types and methods that describe a project: its items, processing and storage | DataBrowserAPI |
 | [Sources](#Sources)               | provider | Types and methods that find source items and report their changes        | DataBrowserAPI, DataBrowserSources |
+| [View types](#View-types)         | provider | Types that declare a view: its inputs, its outputs and its state         | DataBrowserAPI |
 | [Workspace](#Workspace)           | client   | Functions that open a project on a source, select items and return their data | DataBrowserCore |
+| [Views](#Views)                   | client   | Functions that add views to a workspace, and read and write their values | DataBrowserCore |
+| [Runtime interface](#Runtime-interface) | client | The function that offers a workspace to clients in other programs    | DataBrowser |
 
 Two packages are built on these surfaces and add functions of their own:
 
 | Package                           | Built on    | Contents                                                                    |
 |:----------------------------------|:------------|:----------------------------------------------------------------------------|
 | [DataBrowserRecipes](#Recipes)    | Type API    | Functions that describe a project with plain functions of data and metadata, without defining types |
-| [DataBrowserPlots](#Plots)        | Workspace   | Functions that define plots in Grafico syntax, drawn with Makie            |
+| [DataBrowserPlots](#Plots)        | Workspace, Views | Functions that define plots in Grafico syntax, drawn with Makie, and the view that shows them |
 
 `using DataBrowser` loads every package of this page and exports the names that each of them exports.
 
@@ -106,6 +110,21 @@ DataBrowserSources.SourceFile
 DataBrowserSources.SourceDirectory
 ```
 
+### View types
+
+A view is a struct whose fields give its inputs, its outputs and its state. [Views](views.md)
+explains how to declare a view and where its inputs come from.
+
+```@docs
+DataBrowserAPI.AbstractView
+DataBrowserAPI.kind
+DataBrowserAPI.ViewInput
+DataBrowserAPI.LiveSelection
+DataBrowserAPI.FixedItems
+DataBrowserAPI.Link
+DataBrowserAPI.ViewOutput
+```
+
 ## Client surfaces
 
 ### Workspace
@@ -158,6 +177,30 @@ DataBrowserCore.tag!
 DataBrowserCore.untag!
 ```
 
+### Views
+
+`visualize!` adds a view to a workspace. `subscribe`, `scan` and `write!` then read and write the
+values of its inputs, outputs and state by their addresses, as [Views](views.md) explains.
+
+```@docs
+DataBrowserCore.visualize!
+DataBrowserCore.subscribe
+DataBrowserCore.scan
+DataBrowserCore.write!
+DataBrowserCore.TableView
+DataBrowserCore.TreeView
+DataBrowserCore.AllItems
+```
+
+### Runtime interface
+
+`serve` offers `subscribe`, `scan` and `write!` to clients over a WebSocket.
+[The runtime interface](runtime-interface.md) describes the messages.
+
+```@docs
+DataBrowser.serve
+```
+
 ## Built on the surfaces
 
 ### Recipes
@@ -179,4 +222,6 @@ DataBrowserPlots.figure
 DataBrowserPlots.@plot
 DataBrowserPlots.@invisible
 DataBrowserPlots.register_plot!
+DataBrowserPlots.PlotView
+DataBrowserPlots.serve_plots
 ```

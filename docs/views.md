@@ -1,0 +1,334 @@
+# Views
+
+A *view* is a declaration of something that a client can show, such as a table of the selected
+items, a tree of every item, or a plot. You declare a view in Julia and add it to a workspace. The
+workspace then holds the view, with its values, whether or not anything shows it. A *client* is a
+program that shows views, such as the desktop application DataBrowserLive, and a *renderer* is the
+part of a client that draws one kind of view.
+
+```text
+    your script                     the workspace                        a client
+    ───────────                     ─────────────                        ────────
+    visualize!(workspace, view) ──▶ the views, with the value     ◀──▶  one renderer for each
+    subscribe, scan, write!    ◀──▶ and the revision of each of         kind of view: table,
+                                    their inputs, outputs and           tree, plot
+                                    states
+                                         │
+                                         ▼
+                                    databrowser.toml
+```
+
+The examples of this page continue the script `examples/live.jl` of the repository, which opens a
+workspace on a folder of CSV files and selects them:
+
+```julia
+using DataBrowser
+using CSV
+using DataFrames: DataFrame
+
+project = define_project("Live")
+register_item!(project, :iv;
+    detect=file -> endswith(file.filename, ".csv"),
+    read=file -> DataFrame(CSV.File(file.filepath)),
+    label=(data, metadata) -> metadata[:filename],
+)
+
+workspace = open_workspace(project, "test/fixtures/TASE"; cache=false)
+wait_workspace_idle!(workspace)
+files = filter(endswith(".csv"), query_items(workspace))    # the ids of the items read from the files
+select!(workspace, files)
+```
+
+## Declaring a view
+
+A view is a struct whose supertype is `AbstractView`. Each field of the struct is one of three
+things, and the type of the field says which:
+
+- A field of type `ViewInput` is an *input*: a list of items that the view shows. The field holds
+  where these items come from, for example the selection of the workspace.
+- A field of type `ViewOutput` is an *output*: a value that the view writes, such as the ids of the
+  items that a person selects in it.
+- A field of any other type is *state*: a value that the workspace keeps for the view, such as how
+  far a table is scrolled. The field holds the first value of the state.
+
+`TableView`, the table that DataBrowser provides, has one input, one output and six states:
+
+```julia
+struct TableView <: AbstractView
+    rows::ViewInput                 # input: the items, one row for each
+    selection::ViewOutput           # output: the ids of the items selected in the table
+    scrollTop::Float64              # state: how far the table is scrolled, in pixels
+    widths::Dict{String,Float64}    # state: the width of each resized column, in pixels
+    order::Vector{String}           # state: the names of the columns, in the order to show them
+    hidden::Vector{String}          # state: the names of the columns that the table does not show
+    sortBy::String                  # state: the name of the column that the table is sorted by
+    descending::Bool                # state: whether the largest cell comes first
+end
+DataBrowserAPI.kind(::Type{TableView}) = :table
+```
+
+A client writes the states as a person scrolls the table, sorts it, or resizes, moves or hides a
+column.
+
+The method of `kind` gives the *kind* of the view, a name such as `:table`. A client draws each
+view of a kind that it has a renderer for, so two view types of the same kind share a renderer.
+Every view type defines this method.
+
+You declare a view type of your own in the same way. The view below has an input and a state:
+
+```julia
+struct NoteView <: AbstractView
+    items::ViewInput
+    text::String
+end
+DataBrowser.kind(::Type{NoteView}) = :note
+```
+
+A client shows a `NoteView` once it has a renderer for the kind `note`;
+[the runtime interface](runtime-interface.md#Writing-a-renderer) describes how to write one.
+
+DataBrowser provides three view types:
+
+| View type | Kind | Input | Output | State |
+| --- | --- | --- | --- | --- |
+| `TableView` | `:table` | `rows` | `selection` | `scrollTop`, `widths`, `order`, `hidden`, `sortBy`, `descending` |
+| `TreeView` | `:tree` | `items` | `selection` | `expanded`, `scrollTop` |
+| `PlotView` | `:plot` | `items` | | `plot`, `url` |
+
+A `TreeView` shows items as a tree in which each group holds its members. A `PlotView` shows a
+plot that `register_plot!` added for the type of its items.
+
+## Adding a view to a workspace
+
+`visualize!(workspace, view; id)` adds a view to a workspace under an id, and returns the id:
+
+```julia
+visualize!(workspace, TreeView(); id="tree")
+visualize!(workspace, TableView(); id="table")
+visualize!(workspace, PlotView(); id="plot")
+```
+
+The id names the view from then on, and it cannot hold a `/`. Without `id`, the view gets its kind
+and a number, such as `table1`.
+
+When the workspace already has a view with the same id, the new view replaces it, and each output
+and state keeps the value that it had under the same name. A script that runs at each start
+therefore gives each of its views an id: the views then keep the values of the last session.
+
+## Where the items of an input come from
+
+The value of an input is a list of items. The field of the input holds one of four values, which
+says where the list comes from:
+
+| Value of the field | The items of the input |
+| --- | --- |
+| `LiveSelection()` | the items selected in the workspace; the input follows the selection as it changes |
+| `FixedItems(ids)` | the items with the ids `ids`, whatever the workspace selects |
+| `AllItems()` | every item of the workspace |
+| `Link(view, output)` | the items whose ids were written to the output `output` of the view with the id `view` |
+
+`TableView()` and `PlotView()` take `LiveSelection()` unless you give another value, and
+`TreeView()` takes `AllItems()`. In a tree, `AllItems()` puts the items that are in no group at
+the first level, so every other item shows under its groups.
+
+```julia
+visualize!(workspace, TableView(; rows=FixedItems(files[1:1])); id="reference")
+```
+
+A *link* makes an input of one view take the value of an output of another view. The two tables
+below are linked: the table `picked` shows the items that a person selects in the table `all`.
+
+```julia
+visualize!(workspace, TableView(; rows=AllItems()); id="all")
+visualize!(workspace, TableView(; rows=Link("all", :selection)); id="picked")
+```
+
+```text
+    view "all"                                   view "picked"
+    ┌───────────────────────┐                    ┌───────────────────────┐
+    │ input  rows           │◀── AllItems()      │ input  rows           │◀─┐
+    │ output selection      │──┐                 │ output selection      │  │
+    │ state  scrollTop      │  │                 │ state  scrollTop      │  │
+    └───────────────────────┘  │                 └───────────────────────┘  │
+                               └────── Link("all", :selection) ─────────────┘
+```
+
+The link is the only connection between the two views. While the output was never written, the
+linked input has no items.
+
+## Outputs that select in the workspace
+
+An output declared with `ViewOutput()` only keeps the value written to it. An output declared with
+`ViewOutput(LiveSelection())` is also the selection of the workspace: when a view writes ids to
+it, the workspace selects these items, as `select!` does, and every input that is a
+`LiveSelection` follows.
+
+```julia
+visualize!(workspace, TableView(; rows=AllItems(), selection=ViewOutput(LiveSelection())); id="chooser")
+```
+
+The output `selection` of a `TreeView` is always declared this way. In `examples/live.jl`, a
+person therefore selects items in the tree, and the table and the plot show them:
+
+```text
+    "tree"  output selection ──▶ the selection of the workspace ──▶ "table"  input rows
+     TreeView()                   select!, selection                 "plot"   input items
+```
+
+## Addresses and revisions
+
+Each input, output and state of a view is a value with an *address*, a string that names it, and
+a *revision*, a number that increases each time the value changes. The address is made of the id
+of the view, the part of the view and the name of the field. Besides, the workspace has two
+addresses of its own: `views` is the list of the views, and `layout` holds one value in which a
+client keeps which windows it shows, and where.
+
+For the view `table` of the example:
+
+| Address | Value | Gets a new revision when |
+| --- | --- | --- |
+| `views` | one row for each view | `visualize!` adds or replaces a view |
+| `layout` | the value that a client wrote last | a client writes it |
+| `view/table/input/rows` | the items of the input, one row for each | the input has other items, or one of its items gets a new result, label, tags or metadata |
+| `view/table/output/selection` | the value that the view wrote last | the view writes it |
+| `view/table/state/scrollTop` | the value that the view wrote last, `0.0` at first | the view writes it |
+
+A link passes revisions on: a write to `view/all/output/selection` also gives
+`view/picked/input/rows` a new revision.
+
+## Reading and writing from Julia
+
+Three functions read and write the values at these addresses. A client uses the same three
+through the [runtime interface](runtime-interface.md), so a script can do everything that a
+client does.
+
+`scan(workspace, address; rows, columns)` reads a part of a value as a table. It returns the rows
+asked for as `table`, a named tuple with one vector for each column; the number of rows of the
+whole value as `total`; and the revision that the table shows as `revision`. Without `rows` or
+`columns`, the table holds every row or every column.
+
+```julia
+found = scan(workspace, "view/table/input/rows"; rows=1:30, columns=["id", "label"])
+found.table.label    # the labels of the first 30 items, at most
+found.total          # the number of items of the input
+```
+
+What `scan` returns depends on the address:
+
+| Address | Rows | Columns |
+| --- | --- | --- |
+| an input | one for each item | `id`, `label`, `groups`, `tags`, and one for each metadata key of the workspace |
+| the input of a `TreeView` | one for each *line*, an item at one place of the tree | `id`, `label`, `depth`, `group`, `expanded`, `count`, `readiness` |
+| an output or a state | one | `value`; `missing` for an output that was never written |
+| `views` | one for each view, in the order in which they were added | `id`, `kind`, and `inputs`, `outputs` and `state`, each a dictionary from the name of a field to its address |
+| `layout` | one | `value`, as JSON text; `missing` before the first write |
+
+`scan` never waits for an item. An item that is not computed yet shows the label and metadata of
+its latest version that has a result, and an id that the workspace does not have shows empty
+cells. Also, `scan` takes the time of the rows that it returns, whatever the number of items.
+A table with a state `sortBy` is the exception: each scan of its input sorts every row.
+
+`subscribe(f, workspace, address)` calls `f(revision)` once at the start, and again each time the
+value at the address has a new revision. `f` gets the latest revision only: while a call of `f`
+runs, the value may change several times, and one call follows with the latest revision. `close`
+on the returned subscription ends the calls.
+
+```julia
+subscription = subscribe(workspace, "view/table/input/rows") do revision
+    found = scan(workspace, "view/table/input/rows"; rows=1:30)
+    println(found.total, " selected items at revision ", revision)
+end
+select!(workspace, files[1:1])    # prints again, shortly after
+close(subscription)
+```
+
+`write!(workspace, address, value)` gives an output, a state or `layout` a new value, with a new
+revision. `write!` returns at once, and the subscribers of the address are called afterwards. A
+state takes the value converted to the type of its field. An input takes its value from what its
+field holds, so `write!` to an input throws.
+
+```julia
+write!(workspace, "view/table/state/hidden", ["id", "groups", "tags"])    # hide three columns
+
+write!(workspace, "view/all/output/selection", files)
+scan(workspace, "view/picked/input/rows").table.id == files    # through the link
+```
+
+A client expands a group of a tree by writing the state `expanded`, which holds the ids of the
+expanded groups. The first line of the tree of the example is the group of the folder:
+
+```julia
+lines = scan(workspace, "view/tree/input/items").table
+write!(workspace, "view/tree/state/expanded", [lines.id[1]])
+scan(workspace, "view/tree/input/items").total    # 3: the group and its two members
+```
+
+## What the workspace keeps between sessions
+
+The workspace keeps the views in `databrowser.toml`, the settings file of the workspace. The
+file is in the folder of the Julia environment that is active when the workspace opens, next to
+`tags.txt`. For each project, the file holds:
+
+- the views in the order in which they were added, each with its id, its type and the values of
+  its fields;
+- the value written last to each output, to each state and to `layout`;
+- the revision of each address.
+
+A workspace reads the file when it opens, so it has the same views with the same values as when
+it closed. After a `visualize!` or a `write!`, the workspace writes the file within about a
+second, and it writes the file again when it closes.
+
+A workspace rebuilds each view from the name of its type, so the type has to be defined before
+the workspace opens. A view whose type is not defined is left out with a warning, and it stays in
+the file until a view with its id replaces it. A state comes back from the file with the type of
+its field.
+
+## Showing the views in a client
+
+`serve(workspace)` offers the workspace to clients at `ws://127.0.0.1:8710/runtime`, and returns
+the server at once. `close` on the server ends every connection.
+
+```julia
+server = serve(workspace)
+```
+
+To have plot views drawn, load WGLMakie and Bonito before the call of `serve`: `serve` then also
+draws each `PlotView` in a web page, and the client shows that page.
+
+```julia
+using WGLMakie, Bonito
+server = serve(workspace)
+```
+
+DataBrowserLive, the desktop client, is in the folder `DataBrowserLive` of the repository. It
+connects to `ws://127.0.0.1:8710/runtime` unless the environment variable `DATABROWSER_HOST`
+gives another address:
+
+```bash
+cd DataBrowserLive
+npm install
+npm run tauri dev
+```
+
+```text
+    julia examples/live.jl                               npm run tauri dev
+    ┌──────────────────────────┐   ws://127.0.0.1:8710   ┌──────────────────────────────┐
+    │ the workspace            │◀──────  /runtime ──────▶│ DataBrowserLive              │
+    │   tree, table, plot      │                         │ ┌─────────┬────────────────┐ │
+    │ serve(workspace)         │                         │ │ tree    │ table          │ │
+    └──────────────────────────┘                         │ │         ├────────────────┤ │
+                                                         │ │         │ plot           │ │
+                                                         │ └─────────┴────────────────┘ │
+                                                         └──────────────────────────────┘
+```
+
+The client shows each view in a *window*, a part of the screen with a title bar, and one view can
+show in several windows. Closing a window leaves the view and its values in the workspace. The
+client keeps the arrangement of its windows at the address `layout`, so the arrangement is the
+same after a restart. `DataBrowserLive/README.md` lists the commands and the keys of the client.
+
+The whole example runs with:
+
+```bash
+julia --project=examples --threads=auto examples/live.jl
+```
