@@ -5,70 +5,108 @@ module DataBrowserPlotsWGLMakieExt
 
 import Bonito, WGLMakie
 import DataBrowserPlots
-using Bonito: App, DOM, Observable
+using Bonito: App, DOM, Observable, @js_str
 using DataBrowserAPI: items, label
 using DataBrowserCore: scan, select, subscribe, write!
 using DataBrowserPlots: registered_plots
+using WGLMakie: Makie
 
-# The style of a page: its content fills the window, and a text sits in the middle. Under a dark
-# appearance of the system, the page shows the light figure with its lightness turned around.
-# TODO: build the figure with the light or dark theme of the client, in place of the filter.
+# The style of a page: its content fills the window, and a text sits in the middle. The colours are
+# the ones of a window of DataBrowserLive, under a light or a dark appearance of the system.
 const STYLE = """
+:root { color-scheme: light dark; }
 .page { position: fixed; inset: 0; display: grid; grid-template: minmax(0, 1fr) / minmax(0, 1fr);
-    place-items: center; background: white; color: black; font: 12px system-ui, sans-serif; }
-@media (prefers-color-scheme: dark) { .page { filter: invert(0.92) hue-rotate(180deg); } }
+    place-items: center; background: light-dark(#ffffff, #15161a); color: light-dark(#6a7180, #868c99);
+    font: 12px system-ui, sans-serif; }
 """
+
+# What a page does by itself: it tells the host `dark`, whether the system has a dark appearance,
+# at the start and at each change.
+script(dark) = js"""
+const scheme = matchMedia('(prefers-color-scheme: dark)')
+const tell = () => $(dark).notify(scheme.matches)
+scheme.addEventListener('change', tell)
+tell()
+"""
+
+# The Makie theme of a figure under a light or a dark appearance: the background, the text, the
+# axes and the grid take the colours of a window of DataBrowserLive. The colours that the series
+# take in turn are the same under both.
+# TODO: a plot that sets a colour of its own, such as a black line, keeps it under both.
+function theme(dark::Bool)
+    background, text, dim, line = dark ? ("#15161a", "#dcdfe5", "#868c99", "#2b2e36") : ("#ffffff", "#1b1e24", "#6a7180", "#d9dce2")
+    return Makie.Theme(; backgroundcolor=background, textcolor=text, linecolor=text, markercolor=text,
+        Axis=(; backgroundcolor=background, xgridcolor=line, ygridcolor=line,
+            leftspinecolor=dim, rightspinecolor=dim, bottomspinecolor=dim, topspinecolor=dim,
+            xtickcolor=dim, ytickcolor=dim, xminortickcolor=dim, yminortickcolor=dim),
+        Legend=(; backgroundcolor=background, framecolor=line))
+end
 
 function DataBrowserPlots.serve_plots(workspace; host::AbstractString="127.0.0.1", port::Integer=0)
     server = Bonito.Server(String(host), Int(port))
+
+    # The content of one open page of the view `id`. Each page builds a figure of its own, so two
+    # windows of one view each show the plot.
+    function page(session, id, inputs, state)
+        ## What the page shows: the figure, or a text while there is none. Bonito replaces the
+        ## content of the page when the observable changes.
+        shown, dark = Observable{Any}("Loading"), Observable(false)
+        ## The ids, the plot label and the appearance of the figure that the page shows.
+        drawn = nothing
+        drawing = ReentrantLock()
+        ## Runs off the main task: in a task of the workspace at each new revision of the items or
+        ## of the state `plot`, and when the page tells its appearance. Two calls never draw at
+        ## the same time, and each call reads the latest values.
+        ## TODO(scale): the items get a new revision at each change of any of them, and the figure
+        ## is then built again.
+        ## TODO: build the figure again when the code of the plot changes.
+        draw(_=nothing) = @lock drawing try
+            ## A page draws from the moment it is connected, when it tells its appearance, until
+            ## its window closes.
+            isopen(session) || return
+            ids = scan(workspace, inputs["items"]; columns=[:id]).table.id
+            chosen = only(scan(workspace, state["plot"]).table.value)
+            (ids, chosen, dark[]) == drawn || (shown[] = "Loading")
+            ## Waits for the items that are still processing.
+            selection = select(workspace, ids)
+            kinds = unique(label(typeof(item)) for item in items(selection))
+            plots = length(kinds) == 1 ? registered_plots(workspace.project, only(kinds)) : []
+            at = findfirst(plot -> isempty(chosen) || plot.label == chosen, plots)
+            if at === nothing
+                shown[] = "No plot"
+            else
+                figure = Makie.with_theme(theme(dark[])) do
+                    figure = plots[at].setup(selection)
+                    plots[at].draw(selection, figure)
+                    return figure
+                end
+                ## The figure takes the size of the element around it, which fills the page.
+                shown[] = DOM.div(WGLMakie.WithConfig(figure; resize_to=:parent); style="width:100%;height:100%")
+            end
+            drawn = (ids, chosen, dark[])
+        catch error
+            @error "Failed to draw the plot view '$id'" exception = (error, catch_backtrace())
+            drawn = nothing
+            shown[] = sprint(showerror, error)
+        end
+        ## The latest world, so that the plot can be a function defined after the page opened.
+        Bonito.on(_ -> Threads.@spawn(Base.invokelatest(draw)), dark)
+        subscriptions = [subscribe(draw, workspace, inputs["items"]), subscribe(draw, workspace, state["plot"])]
+        ## Bonito closes the session of a page about 30 seconds after its window closed.
+        Bonito.on(_ -> foreach(close, subscriptions), session.on_close)
+        Bonito.evaljs(session, script(dark))
+        return DOM.div(DOM.style(STYLE), DOM.div(shown; class="page"))
+    end
+
     served = Set{String}()
-    ## TODO: end the page of a view that the workspace no longer has, and the subscriptions below
+    ## TODO: end the page of a view that the workspace no longer has, and the subscription below
     ## when the server closes.
     subscribe(workspace, "views") do _
         views = scan(workspace, "views").table
         for (id, kind, inputs, state) in zip(views.id, views.kind, views.inputs, views.state)
             (kind == "plot" && !(id in served)) || continue
             push!(served, id)
-            ## What the page shows: the figure, or a text while there is none. Bonito replaces the
-            ## content of an open page when the observable changes.
-            ## TODO: two open pages of one view share one Makie figure, which WGLMakie draws in the
-            ## page opened last only.
-            shown = Observable{Any}("Loading")
-            Bonito.route!(server, "/$id" => App(() -> DOM.div(DOM.style(STYLE), DOM.div(shown; class="page"))))
-            ## The ids and the plot label of the figure that the page shows.
-            drawn = nothing
-            drawing = ReentrantLock()
-            ## Runs in a task of the workspace, off the main task, at each new revision of the
-            ## items or of the state `plot`. Two revisions never draw at the same time, and each
-            ## call reads the latest values.
-            ## TODO(scale): the items get a new revision at each change of any item of the
-            ## workspace, and the figure is then built again.
-            ## TODO: build the figure again when the code of the plot changes.
-            draw(_) = @lock drawing try
-                ids = scan(workspace, inputs["items"]; columns=[:id]).table.id
-                chosen = only(scan(workspace, state["plot"]).table.value)
-                (ids, chosen) == drawn || (shown[] = "Loading")
-                ## Waits for the items that are still processing.
-                selection = select(workspace, ids)
-                kinds = unique(label(typeof(item)) for item in items(selection))
-                plots = length(kinds) == 1 ? registered_plots(workspace.project, only(kinds)) : []
-                at = findfirst(plot -> isempty(chosen) || plot.label == chosen, plots)
-                if at === nothing
-                    shown[] = "No plot"
-                else
-                    figure = plots[at].setup(selection)
-                    plots[at].draw(selection, figure)
-                    ## The figure takes the size of the element around it, which fills the page.
-                    shown[] = DOM.div(WGLMakie.WithConfig(figure; resize_to=:parent); style="width:100%;height:100%")
-                end
-                drawn = (ids, chosen)
-            catch error
-                @error "Failed to draw the plot view '$id'" exception = (error, catch_backtrace())
-                drawn = nothing
-                shown[] = sprint(showerror, error)
-            end
-            subscribe(draw, workspace, inputs["items"])
-            subscribe(draw, workspace, state["plot"])
+            Bonito.route!(server, "/$id" => App(session -> page(session, id, inputs, state)))
             write!(workspace, state["url"], Bonito.online_url(server, "/$id"))
         end
     end

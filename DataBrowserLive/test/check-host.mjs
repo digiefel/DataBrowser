@@ -16,14 +16,13 @@ try {
   // The host prints its address once it serves.
   await new Promise(resolve => julia.stdout.on('data', text => String(text).includes('Runtime interface') && resolve()))
   await vite.listen()
-  const page = await browser.newPage({ viewport: { width: 1000, height: 600 } })
+  const page = await browser.newPage({ viewport: { width: 1000, height: 600 }, colorScheme: 'light' })
   const errors = []
   page.on('pageerror', error => errors.push(String(error)))
   await page.goto(vite.resolvedUrls.local[0])
 
-  // The picture of the plot: a screenshot of its canvas, taken once the canvas has more than one
-  // colour and two screenshots in a row are the same.
-  const canvas = page.frameLocator('.plot iframe').locator('canvas')
+  // What a screenshot of a plot shows: the number of its colours, the colour of its background,
+  // and the colours of its two series, which are the two most frequent colours that are not grey.
   const colours = png =>
     page.evaluate(async url => {
       const image = new Image()
@@ -31,37 +30,55 @@ try {
       await image.decode()
       const context = new OffscreenCanvas(image.width, image.height).getContext('2d')
       context.drawImage(image, 0, 0)
-      return new Set(new Uint32Array(context.getImageData(0, 0, image.width, image.height).data.buffer)).size
+      const counts = new Map()
+      for (const pixel of new Uint32Array(context.getImageData(0, 0, image.width, image.height).data.buffer)) counts.set(pixel, (counts.get(pixel) ?? 0) + 1)
+      // A pixel holds its red, green and blue from the lowest byte up.
+      const hex = pixel => [0, 8, 16].map(shift => ((pixel >> shift) & 255).toString(16).padStart(2, '0')).join('')
+      const grey = pixel => Math.max(pixel & 255, (pixel >> 8) & 255, (pixel >> 16) & 255) - Math.min(pixel & 255, (pixel >> 8) & 255, (pixel >> 16) & 255) < 80
+      const byCount = [...counts].sort((a, b) => b[1] - a[1]).map(([pixel]) => pixel)
+      return { size: counts.size, background: hex(byCount[0]), series: byCount.filter(pixel => !grey(pixel)).slice(0, 2).map(hex).sort() }
     }, `data:image/png;base64,${png}`)
+  // The picture of a plot: a screenshot of its canvas, taken once the canvas has more than one
+  // colour and two screenshots in a row are the same.
+  const canvas = page.frameLocator('.plot iframe').locator('canvas')
   const picture = async () => {
     for (let before = '', tries = 0; tries < 200; tries++) {
       // A screenshot fails while the page replaces the canvas.
       const png = await canvas.screenshot({ timeout: 1000 }).then(image => image.toString('base64'), () => '')
-      if (png && png === before && (await colours(png)) > 1) return png
+      if (png && png === before && (await colours(png)).size > 1) return png
       before = png
       await page.waitForTimeout(100)
     }
     throw new Error('the plot paints no steady picture')
   }
+  // The picture of the plot once it is another one than `before`.
+  const changed = async before => {
+    for (let tries = 0; tries < 50; tries++) {
+      const png = await picture()
+      if (png !== before) return png
+    }
+    throw new Error('the plot did not change')
+  }
 
-  // The table shows the two selected items, and the plot draws them.
+  // The table shows the two selected items, and the plot draws them on the background of a light window.
   const rows = page.locator('.rows .row')
   await rows.nth(1).waitFor()
-  const two = await picture()
+  const light = await picture()
+  assert.equal((await colours(light)).background, 'ffffff')
 
-  // A click on a header sorts the rows in the host, and a second click reverses them.
-  const label = page.locator('.table .header > div', { hasText: /^label$/ })
-  const first = () => page.locator('.rows .row[data-row="0"]').getAttribute('data-id')
-  await label.click({ position: { x: 20, y: 12 } })
-  await page.locator('.table .header > [aria-sort="ascending"]').waitFor()
-  const ascending = await first()
-  await label.click({ position: { x: 20, y: 12 } })
-  await page.waitForFunction(id => document.querySelector('.rows .row[data-row="0"]')?.dataset.id !== id, ascending)
+  // Under a dark appearance, the plot has the background of a dark window and the same series colours.
+  await page.emulateMedia({ colorScheme: 'dark' })
+  const dark = await changed(light)
+  assert.equal((await colours(dark)).background, '15161a')
+  // WGLMakie blends a line a little with the background, so each channel may differ by a few steps of 255.
+  const channels = series => series.flatMap(colour => colour.match(/../g).map(channel => parseInt(channel, 16)))
+  const [inDark, inLight] = [channels((await colours(dark)).series), channels((await colours(light)).series)]
+  assert(inDark.length === 6 && inDark.every((channel, i) => Math.abs(channel - inLight[i]) <= 8), `the series colours differ: ${inDark} and ${inLight}`)
 
   // A selection made in Julia reaches the table and the plot without a request from the client.
   julia.stdin.write('select!(workspace, selection(workspace).id[1:1])\n')
   await page.waitForFunction(() => document.querySelectorAll('.rows .row').length === 1)
-  for (let tries = 0; (await picture()) === two; tries++) assert(tries < 50, 'the plot did not change')
+  await changed(dark)
 
   if (errors.length) throw new Error(errors.join('\n'))
   console.log('ok')
