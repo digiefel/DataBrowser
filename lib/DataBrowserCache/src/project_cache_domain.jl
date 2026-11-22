@@ -1,4 +1,4 @@
-const PROJECT_CACHE_SCHEMA_VERSION = 49
+const PROJECT_CACHE_SCHEMA_VERSION = 50
 
 """
 The limit, in MiB, of the memory in which DuckDB keeps the pages it read from a cache file or from

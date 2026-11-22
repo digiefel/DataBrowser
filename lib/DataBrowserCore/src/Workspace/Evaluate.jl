@@ -460,8 +460,12 @@ resolved(::Workspace, x::Selection) = x
 
 # ## Names and revisions
 #
-# The computation of each row has an id, which is its function with the id of each argument, as
-# `fit(a/1)`. Before a row runs, the workspace computes its revision, a hash of the name of its
+# The computation of each row has an id, which is its function with the id of each argument. An
+# argument that is the result of another row has the key of that row as its id: `fit(a/1 of @7)` is
+# the fit of the value `a/1` that the row with the key 7 gives. So the length of an id follows the
+# arguments of its own computation, whatever the number of rows that the computation reads through
+# them. A row has the same key in the next session while the cache has its record, so the id of a
+# row that reads it stays the same too. Before a row runs, the workspace computes its revision, a hash of the name of its
 # function, the code revision of the function, the revisions of the results of its inputs, and its
 # other arguments and settings: the same revision means the same result, even in another session. A
 # source item contributes its id and its fingerprint, such as the modification time of a file; a
@@ -1146,9 +1150,12 @@ id(value::Computation) = string(function_name(value.f), "(",
     join(map(argument_id, value.args), ", "),
     isempty(value.settings) ? "" : "; " * join(("$name = $(repr(setting))" for (name, setting) in pairs(value.settings)), ", "),
     ")")
-# TODO: the id of a computation repeats the ids of its inputs.
-argument_id(x::Input) = id(x.computation)
-# A value is named with the call that gives it, so that each version of an id has its own name.
+# The result of a row is named with the key of the row, which is the same in each session (see
+# "Names and revisions"). With the id of the computation of the row in its place, each id would
+# hold the ids of all the rows before it: each member call of a group would hold the id of every
+# member of the group.
+argument_id(x::Input) = "@$(x.row.index)"
+# A value is named with the row that gives it, so that each version of an id has its own name.
 argument_id(x::Part) = "$(x.id) of $(argument_id(x.of))"
 argument_id(x::AbstractDataItem) = id(x)
 argument_id(x::AbstractProject) = project_name(x)

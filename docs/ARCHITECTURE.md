@@ -220,8 +220,10 @@ would fail if row 7 returned a `ProcessedItem`). The
 The *cache* is a DuckDB file kept per project at `databrowser/<project_name>/cache.duckdb` in the
 first Julia depot. It stores the id of its source, so opening the project on another source fails
 until the cache is rebuilt. It assigns each row a numeric *key*, indexed by the row's
-*computation id*: its function name and argument ids, such as `process(myproject, a)` for a
-project named `myproject`. Because the same computation receives the same key in the next session,
+*computation id*: its function name and argument ids, such as `read(myproject, folder, a)` for a
+project named `myproject`. An argument that is the result of another row has the key of that row as
+its id, as in `process(myproject, a of @1)`, so an id stays short whatever the number of rows that
+its computation reads. Because the same computation receives the same key in the next session,
 the catalog places each row at the index of its key. A `process` call can return several items, so
 the cache assigns each output item its own key from the same counter. Under these keys, the cache
 keeps what the next session needs: its `output_metadata` table stores each item's metadata under its
