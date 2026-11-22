@@ -1,9 +1,10 @@
 # Client API
 
-Clients interact with a workspace through public Julia functions and, from other languages, through
-a message protocol. [Architecture](../ARCHITECTURE.md) covers how clients read and write today, and
-the [vision](../vision.md) sets out the split into DBCore, the Julia host, and clients; the public
-API changes, extra browser reads, and protocol questions below remain open.
+Clients interact with a workspace through public Julia functions and, from other programs, through
+the [runtime interface](../runtime-interface.md). [Architecture](../ARCHITECTURE.md) and
+[Views](../views.md) cover how clients read and write today, and the [vision](../vision.md) sets
+out the split into DBCore, the Julia host, and clients; the public API changes and the protocol
+questions below remain open.
 
 ## Proposed changes to public functions
 
@@ -68,7 +69,6 @@ selection set before a scan finishes keeps items that arrive later. Today it thr
 | `close_workspace!` | `close` and `isopen` |
 | `workspace_status(workspace)` | `status(workspace)` |
 | `generation(workspace)`, internal | `generation(workspace)`, public |
-| internal browser-read fields (catalog, selection, tags, cache, scan, locks) | the public functions above and fields of `status(workspace)` |
 
 With these changes, a script can tag the items of one device and read back its update at once:
 
@@ -81,30 +81,17 @@ tag!(workspace, d2.id, "check")
 @assert sort(items(workspace, Tag("check"))) == sort(d2.id)
 ```
 
-## What the browser and other clients need
+## What clients still need
 
-The browser draws every frame, so each read must answer at once and cost only as much as the items
-on screen, even with a million items in the workspace. Beyond the public functions, clients need:
+A client follows the values of views with `subscribe`, and reads the part that it shows with
+`scan`, so a read costs only as much as the rows on screen. Beyond these, clients need:
 
-- **The current label, readiness, and groups of given items at once**, while requesting them ahead
-  of background work: labels for window titles, readiness for visible tree items, and parent groups
-  for selected items. By contrast, `select(workspace, ids)` waits when data is accessed.
-- **A change number per item**, so a window prepares again only when its own items change.
-- **Change events**, so clients learn about a new generation without polling. As proposed in
-  [runtime and clients](runtime-and-clients.md), a client declares which ids it displays; DBCore
-  prioritizes work for those ids and sends changes only for them.
-- **The members of a group in order**, without scanning every item whenever the user expands a
-  group.
+- **Priority for what is on screen.** A client declares which items it shows, and DBCore runs
+  their work ahead of background work, as proposed in [runtime and clients](runtime-and-clients.md).
+  Today only `select(workspace, ids)` and `evaluate` give work a higher priority.
 - **Conditions and orders as data**, for clients in other languages that cannot send a Julia
   function.
 - **Status details**: counts of queued jobs and pending cache writes, plus memory usage.
-
-Today the browser reads these through internal functions: `label`, `readiness`, `valuetype`,
-`groups`, `source_item_id`, and `metadata` on `(workspace, id)`, as well as `processed` and
-`revision(workspace, ids)`. They remain internal until the protocol of
-[runtime and clients](runtime-and-clients.md) exposes public equivalents, likely keyed by integers
-as stores do. A client in another language sends those calls as messages, and DBCore tags each
-reply with the generation it reflects.
 
 ## Open questions
 

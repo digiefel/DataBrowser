@@ -3,9 +3,11 @@
 [Architecture](../ARCHITECTURE.md) describes today's workspace, where `DataBrowserCore` runs the
 work of both DBCore and the Julia host in one process, and the [vision](../vision.md) (§8 and §14)
 defines the target pieces, their roles, and the kinds of clients. The messages between DBCore and a
-host, the path from a saved edit to redrawing, and process boundaries remain open. The
-[embeddable visualization plan](DataBrowser%20embeddable%20visualization%20plan.md) describes views
-and what a client receives to draw them.
+host, the path from a saved edit to redrawing, and process boundaries remain open.
+[Views](../views.md) and [the runtime interface](../runtime-interface.md) describe the views and
+the protocol between a client and the host that are built, and the
+[embeddable visualization plan](DataBrowser%20embeddable%20visualization%20plan.md) describes
+their direction.
 
 ## The provider protocol
 
@@ -161,11 +163,11 @@ description](https://viralinstruction.com/posts/cancellation/); Julia's source h
 
 ## Proposals
 
-- **One protocol for all clients:** commands, change events, opaque ids, and representations of
-  values; Julia clients expose the same commands as direct function calls.
+- **Commands in the runtime interface.** The protocol has `subscribe`, `scan` and `write` today;
+  commands that run in the host would join them, and Julia clients would call the same commands
+  as functions.
 - **Client-declared visible ids.** A client reports which ids it currently displays, letting DBCore
-  prioritize those calls and filter change events down to what is on screen (form owned by
-  [the client API](client-api.md)).
+  prioritize those calls (form owned by [the client API](client-api.md)).
 - **WebAssembly components as plugins** for sources, stores, and transforms: language-neutral,
   sandboxed, and loadable by the runtime or clients; Julia's WebAssembly runtime support has not
   been tested yet.
@@ -192,7 +194,8 @@ description](https://viralinstruction.com/posts/cancellation/); Julia's source h
   `Base.@cancel_check` proposed for Julia 1.14) could stop compute-bound calls; either mechanism
   affects user-authored project methods.
 - **Fallback for unsupported views.** When a client lacks a renderer for a view, should it
-  show a host-rendered image, a generic table or text view, or nothing?
+  show a host-rendered image, or a generic table or text view? Today DataBrowserLive shows the
+  name of the kind.
 - **Python providers.** Should Python sources, `process` methods, and views run in a dedicated
   Python host or inside the Julia host via PythonCall? Building a separate language host requires
   implementing the full left column of [what a host does](#what-a-host-does).

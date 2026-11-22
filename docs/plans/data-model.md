@@ -6,7 +6,7 @@ members of a selected group, and whether group levels become metadata, remain op
 
 ## Levels of groups as metadata
 
-The browser tree shows groups such as the folders of a `DirectorySource` or the hierarchy levels of
+The tree view shows groups such as the folders of a `DirectorySource` or the hierarchy levels of
 a `DataBrowserRecipes` project. Today a selection lists those groups only by id in its `groups`
 column; under one proposal, their levels appear as metadata too — one `folder` value holding the
 relative path (such as `"72b/L/bigTLM"`) plus the level names defined by a recipe (such as `wafer`

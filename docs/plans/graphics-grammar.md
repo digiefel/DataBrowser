@@ -217,7 +217,7 @@ drawn at 10⁻¹⁰; a column mapped as the half-length of `Errorbars` is a widt
    from the `fit` and `aggregate` lines alone.
 2. Integrate declared computations with Core revisions, invalidation and retained results.
    Standalone use remains possible; workspace integration must not create a private fit cache.
-   Built in part: in the browser, each group of a `fit` or an `aggregate` is a `Computation` of the
+   Built in part: each group of a `fit` or an `aggregate` is a `Computation` of the
    workspace, named by the code of its line and its items, which the workspace computes again when
    one of the items changes. A group whose points the plot no longer has stays in the workspace
    until it closes.
@@ -240,7 +240,7 @@ AlgebraOfGraphics extension and declaration implementation support the shared-he
 named `fit` and `aggregate` results. See the
 [package docstring](../../lib/DataBrowserPlots/src/DataBrowserPlots.jl),
 [declaration implementation](../../lib/DataBrowserPlots/src/declaration.jl) and
-[roadmap](../roadmap.md#0110--core-visualizers).
+[roadmap](../roadmap.md#0110--views-and-the-desktop-client).
 
 The scratch prototype `work/gui-editing/fit-capture-probe.jl`, which left the repository in commit
 `99e6737` (`git show 00f1e65:work/gui-editing/fit-capture-probe.jl` prints it), explored named dependencies,

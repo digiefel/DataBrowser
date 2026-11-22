@@ -8,7 +8,7 @@ in batches remains open.
 ## Goal
 
 - Opening a workspace takes constant time regardless of item count, doing no work per item, so the
-  browser displays the previous session's tree, selection, and windows at once.
+  client displays the previous session's tree, selection, and windows at once.
 - Once a row is in memory, querying it costs no more than today: reading a Julia vector with no
   DuckDB query and no extra lock (plus checking whether that row has finished loading while the
   background load runs).
@@ -74,7 +74,7 @@ On startup, opening follows this sequence:
 ```text
     open the file                                    nothing per item
     load the rows that the last session showed:      a few queries
-      the tree, the selection, the windows             → the browser shows them
+      the tree, the selection, the windows             → the client shows them
     then, in the background:
       load the numbers of every row in one scan      13 ms for 3 columns of 400,000 rows
       compare the code revision of each function     one comparison per function
