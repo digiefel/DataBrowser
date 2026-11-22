@@ -73,7 +73,8 @@ MsgPack.to_msgpack(::MsgPack.BinaryType, binary::Binary) = binary.bytes
 # whose cells have several types, such as numbers and strings, becomes the JSON text of each cell,
 # and the stream marks it with the metadata `json` so that a client reads each cell as JSON.
 function batch(table::NamedTuple)::Binary
-    cells = map(column -> map(held, column), table)
+    ## A column of numbers or of strings is written as it is, with no copy.
+    cells = map(column -> eltype(column) <: Union{Missing,Real,AbstractString} ? column : map(held, column), table)
     mixed = map(column -> !isconcretetype(nonmissingtype(eltype(column))), cells)
     columns = map((column, json) -> json ? Union{Missing,String}[cell === missing ? missing : JSON.json(cell) for cell in column] : column, cells, mixed)
     ## Arrow takes no empty dictionary of metadata.
