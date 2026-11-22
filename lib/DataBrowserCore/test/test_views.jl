@@ -168,7 +168,7 @@ end
         W.subscribe(revision -> put!(told, revision), workspace, "layout")
         first = take!(told)
         @test W.scan(workspace, "layout").table.value[1] === missing
-        W.write!(workspace, "layout", Dict("split" => "row", "windows" => ["table", "plot"]))
+        W.write!(workspace, "layout", Dict("split" => "row", "windows" => ["table", nothing]))
         @test take!(told) > first
     finally
         W.close_workspace!(workspace)
@@ -182,7 +182,7 @@ end
         @test W.scan(workspace, "view/table/state/scrollTop").table.value == [120.0]
         @test W.scan(workspace, "view/table/state/widths").table.value == [Dict("lot" => 200.0)]
         @test W.scan(workspace, "view/table/state/hidden").table.value == [["id"]]
-        @test JSON.parse(only(W.scan(workspace, "layout").table.value)) == Dict("split" => "row", "windows" => ["table", "plot"])
+        @test JSON.parse(only(W.scan(workspace, "layout").table.value)) == Dict("split" => "row", "windows" => ["table", nothing])
         # A view declared again under its id keeps the values.
         W.visualize!(workspace, W.TableView(); id="table")
         @test W.scan(workspace, "view/table/state/scrollTop").table.value == [120.0]

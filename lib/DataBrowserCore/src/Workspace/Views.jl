@@ -626,7 +626,7 @@ end
 #
 # The views live in `databrowser.toml`, the file of the settings of the workspace, in the folder of
 # the workspace, next to `tags.txt`. The file has one table for each project, by its name. That
-# table keeps the ids of the views in their order, the layout, and one table for each view: the
+# table keeps the ids of the views in their order, the layout as JSON text, and one table for each view: the
 # view as it was declared, with the name of its type and of the type of each input, then the value
 # written last to each output and each state, and the revision of each address. A value that was
 # never written has no key. For a project named `wafers`:
@@ -635,9 +635,7 @@ end
 # [wafers]
 # order = ["table1"]
 #
-# [wafers.layout]
-# split = "row"
-# windows = ["table1"]
+# layout = '{"split":"row","windows":["table1"]}'
 #
 # [wafers.revisions]
 # layout = 1
@@ -667,7 +665,7 @@ end
 #
 # TODO: a value comes back from the file as TOML gives it: a state as the type of its field, and an
 # output as lists, tables, strings and numbers. Give each output a type.
-# TODO: TOML has no null: a list that holds `nothing`, as a layout can, is not written.
+# TODO: TOML has no null: an output keeps a list without the `nothing` that it held.
 
 const SETTINGS_FILENAME = "databrowser.toml"
 
@@ -675,7 +673,7 @@ const SETTINGS_FILENAME = "databrowser.toml"
 # strings as they are, a symbol as its text, a function as its name, a list element by element,
 # and a dictionary as a table. Any other value is a table of its fields with the name of its type
 # under `type`, such as "DataBrowserAPI.Link", so that `rebuilt` finds the type of an input. A
-# field or a key that holds `nothing` is left out.
+# field, a key or an element that holds `nothing` is left out.
 function stored(value)
     name(x) = join((fullname(parentmodule(x))..., nameof(x)), '.')
     ## The type of a computation holds the type of its function, which has no fields: the file
@@ -686,10 +684,10 @@ function stored(value)
     lowered isa Symbol && return String(lowered)
     lowered isa Union{Nothing,Missing,Real,AbstractString} && return lowered
     lowered isa Function && return name(lowered)
-    lowered isa Union{AbstractVector,Tuple} && return Any[stored(x) for x in lowered]
+    lowered isa Union{AbstractVector,Tuple} && return Any[stored(x) for x in lowered if x !== nothing && x !== missing]
     fields = lowered isa Union{AbstractDict,NamedTuple} ? pairs(lowered) :
         merge(StructUtils.make(Dict{String,Any}, lowered), Dict("type" => name(typeof(lowered))))
-    return Dict{String,Any}(String(key) => stored(field) for (key, field) in fields if field !== nothing && field !== missing)
+    return Dict{String,Any}(string(key) => stored(field) for (key, field) in fields if field !== nothing && field !== missing)
 end
 
 # The type or the function with the name `name`, such as "DataBrowserAPI.Link", searched in the
@@ -723,7 +721,7 @@ function Views(project::AbstractProject, folder::String)
     path = joinpath(folder, SETTINGS_FILENAME)
     kept = isfile(path) ? get(TOML.parsefile(path), project_name(project), nothing) : nothing
     kept === nothing && return views
-    haskey(kept, "layout") && (views.values["layout"] = kept["layout"])
+    haskey(kept, "layout") && (views.values["layout"] = JSON.parse(kept["layout"]))
     merge!(views.revisions, get(kept, "revisions", Dict{String,Int}()))
     for x in get(kept, "order", String[])
         entry = kept["views"][x]
@@ -771,8 +769,7 @@ function save(views::Views, workspace::Workspace)::Nothing
         end
         kept = Dict{String,Any}("order" => [views.order; first.(views.lost)], "views" => entries,
             "revisions" => Dict{String,Any}(address => views.revisions[address] for address in ("views", "layout") if haskey(views.revisions, address)))
-        layout = stored(get(views.values, "layout", nothing))
-        layout === nothing || (kept["layout"] = layout)
+        haskey(views.values, "layout") && (kept["layout"] = JSON.json(views.values["layout"]))
         kept
     end
     path = joinpath(workspace.folder, SETTINGS_FILENAME)
