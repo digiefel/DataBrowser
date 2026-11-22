@@ -16,6 +16,7 @@ data of its own. The design is in
 | `src/runtime.ts` | The runtime client: `subscribe`, `scan` and `write` over a WebSocket |
 | `src/renderer.ts` | The renderers of this client, one for each kind of view |
 | `src/table.ts` | The renderer of the kind `table` |
+| `src/plot.ts` | The renderer of the kind `plot` |
 | `src-tauri/` | The Tauri application: one OS window that loads the shell |
 | `test/` | A mock host and a browser test |
 

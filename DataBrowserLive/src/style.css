@@ -288,3 +288,13 @@ db-picker b {
 .table .rows .row.selected {
   background: var(--selected);
 }
+
+/* The plot: the page that draws it fills the window. */
+.plot {
+  display: flex;
+}
+
+.plot iframe {
+  flex: 1;
+  border: 0;
+}
