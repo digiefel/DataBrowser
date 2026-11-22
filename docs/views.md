@@ -241,9 +241,7 @@ scan(workspace, at; path=["run 12", "data", "points"], rows=1:100)             #
 scan(workspace, at; path=["fit 2", "data"], mime="text/plain").bytes           # what the REPL prints
 ```
 
-The docstring of `scan` in [the API reference](api.md) describes each kind. A type reads as the
-kind of another value when its author defines `StructUtils.lower` for it, the function that also
-gives the form in which a store saves a metadata value.
+The docstring of `scan` in [the API reference](api.md) describes each kind.
 
 `scan` never waits for an item. An item that is not computed yet shows the label and metadata of
 its latest version that has a result, and an id that the workspace does not have shows empty

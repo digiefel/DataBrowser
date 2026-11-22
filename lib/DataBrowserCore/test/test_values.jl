@@ -13,7 +13,6 @@ struct Spectrum
     wavelength::Vector{Float64}
     counts::Vector{Float64}
 end
-W.StructUtils.lower(spectrum::Spectrum) = (; spectrum.wavelength, spectrum.counts)
 
 # The data of the items of the workspace, by the id of each item.
 const VALUES = Dict{String,Any}(
@@ -86,8 +85,8 @@ DataBrowserAPI.process(::ValuesProject, sample::Holder) = sample.name == "cube" 
     @test startswith(String(W.scan(VALUES["model"]; mime="text/plain").bytes), "sin (generic function")
     @test "text/html" in frame.representations
 
-    # A method of `StructUtils.lower` makes a spectrum read as a table.
-    @test W.scan(Spectrum([400.0, 500.0], [3.0, 7.0]); rows=2:2).table == (wavelength=[500.0], counts=[7.0])
+    # A struct reads through its fields.
+    @test W.scan(Spectrum([400.0, 500.0], [3.0, 7.0]); path=["counts"], ranges=[2:2]).values == [7.0]
 
     # A part takes the time of what it returns: these values do not fit in memory whole.
     huge = reshape(1:10^12, 10^6, 10^6)
