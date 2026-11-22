@@ -38,7 +38,7 @@ try {
     { prefix: '', file: join(folder, 'databrowser.socket') },
     { prefix: 'terminal/', file: join(terminals, 'terminal.socket') },
   ])
-  while ((await rust.scan('view/terminal/state/command')).text !== 'sh') await page.waitForTimeout(100)
+  while ((await rust.read('view/terminal/state/command')).text !== 'sh') await page.waitForTimeout(100)
   await page.goto(`${vite.resolvedUrls.local[0]}test/index.html`)
 
   // What the process printed since the position `from`, once it holds `text`.
@@ -46,7 +46,7 @@ try {
     for (let tries = 0; tries < 300; tries++) {
       const all = []
       for (let at = from; ; ) {
-        const reply = await rust.scan('terminal/terminal/output', { range: [at, at + (1 << 22)] }).catch(() => ({ bytes: [], range: [at, at] }))
+        const reply = await rust.read('terminal/terminal/output', { range: [at, at + (1 << 22)] }).catch(() => ({ bytes: [], range: [at, at] }))
         if (!reply.bytes.length) break
         all.push(Buffer.from(reply.bytes))
         at = reply.range[1]
@@ -57,7 +57,7 @@ try {
     }
     throw new Error(`the terminal never printed ${text}`)
   }
-  const total = async () => (await rust.scan('terminal/terminal/output', { range: [0, 0] })).total
+  const total = async () => (await rust.read('terminal/terminal/output', { range: [0, 0] })).total
   // The picture of the terminal, once two pictures in a row are the same.
   const canvas = page.locator('.terminal canvas')
   const picture = async name => {
@@ -90,13 +90,13 @@ try {
   assert.notEqual(await picture('1-echo'), empty)
 
   // A window of another size gives the terminal its rows and columns.
-  const before = (await rust.scan('terminal/terminal/size')).fields
+  const before = (await rust.read('terminal/terminal/size')).fields
   await page.setViewportSize({ width: 1100, height: 700 })
-  for (let tries = 0; (await rust.scan('terminal/terminal/size')).fields[1].value >= before[1].value; tries++) {
+  for (let tries = 0; (await rust.read('terminal/terminal/size')).fields[1].value >= before[1].value; tries++) {
     assert(tries < 100, 'the terminal keeps its size')
     await page.waitForTimeout(100)
   }
-  await run('stty size', `${(await rust.scan('terminal/terminal/size')).fields.map(field => field.value).join(' ')}`)
+  await run('stty size', `${(await rust.read('terminal/terminal/size')).fields.map(field => field.value).join(' ')}`)
   await picture('2-resized')
   await page.setViewportSize({ width: 1400, height: 900 })
 

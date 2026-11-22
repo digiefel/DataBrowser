@@ -66,7 +66,7 @@ class DBWindow extends HTMLElement {
       this.stops.push(stop)
       return stop
     }
-    draw(body, { subscribe, scan: rt.scan, write: rt.write, request: rt.request }, view)
+    draw(body, { subscribe, read: rt.read, write: rt.write, request: rt.request }, view)
   }
 
   // Closing a window leaves the view and its state alone.
@@ -103,7 +103,7 @@ class DBTiling extends HTMLElement {
 
     // Follow the views of the workspace.
     rt.subscribe('views', async () => {
-      const reply = await rt.scan('views')
+      const reply = await rt.read('views')
       this.views.clear()
       for (const row of reply.kind === 'views' ? reply.table.toArray() : []) {
         this.views.set(row.id, { id: row.id, kind: row.kind, inputs: JSON.parse(row.inputs), outputs: JSON.parse(row.outputs), state: JSON.parse(row.state) })
@@ -113,11 +113,11 @@ class DBTiling extends HTMLElement {
     })
 
     // Read the layout at start, and follow it: another client of the workspace may change it.
-    // A workspace without a layout fails the scan.
+    // A workspace without a layout fails the read.
     const read = async () => {
       const written = this.written
-      const text = await rt.scan('layout').then(whole, () => null)
-      // A layout written here during the scan is newer than the answer; its own revision follows.
+      const text = await rt.read('layout').then(whole, () => null)
+      // A layout written here during the read is newer than the answer; its own revision follows.
       if (written !== this.written) return
       // The answer to this client's own write changes nothing; applying it would replace the tree under a drag.
       // TODO: a layout from another client that arrives during a drag still replaces the tree.

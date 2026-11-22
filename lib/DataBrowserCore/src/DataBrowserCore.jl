@@ -37,7 +37,6 @@ using .Workspace:
     AllItems,
     visualize!,
     subscribe,
-    scan,
     write!
 
 export Computation,
@@ -69,7 +68,6 @@ export Computation,
     AllItems,
     visualize!,
     subscribe,
-    scan,
     write!
 
 end

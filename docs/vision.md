@@ -288,7 +288,7 @@ DataBrowserRecipes → API, Sources, Cache : the callback dialect (define_projec
 DataBrowserCache   → API : persistence (DuckDB where it fits); keyed by project
 DataBrowserCore    → API, Annotations, Sources, Cache : the workspace and its commands
                    (open_workspace, select, select!, tag!, sort!, …), the catalog, the views with
-                   their values (visualize!, subscribe, scan, write!),
+                   their values (visualize!, subscribe, read, write!),
                    background work, project save/load, provenance, REPL, and the runtime that
                    drives a project's callbacks through read → process; base support
                    for common data shapes such as tables, vectors, arrays, and image-like data; shapes

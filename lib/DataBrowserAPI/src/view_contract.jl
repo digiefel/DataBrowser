@@ -93,7 +93,7 @@ TableView(; rows=Computed(points_in, LiveSelection(), Link("plot", :brush)))
 
 When `f` returns a `Selection` or a vector of ids, the input has these items, as a `FixedItems`
 has. Any other result is the value of the input as it is: a table, an array, a text or any other
-Julia value, which a client reads by its kind (see `scan` of DataBrowserCore).
+Julia value, which a client reads by its kind (see `read` of DataBrowserCore).
 
 Give `f` a name: the workspace finds a named function again in the next session.
 """

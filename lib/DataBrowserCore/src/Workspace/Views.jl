@@ -23,7 +23,7 @@
 # [The data of an item](#The-data-of-an-item).
 #
 # A client reads and writes these values with three functions. `subscribe` calls a function each
-# time the value at an address has a new revision, `scan` reads a part of the value, such as the
+# time the value at an address has a new revision, `read` gives a part of the value, such as the
 # items that fit on the screen, and `write!` gives an output or a state a new value. A
 # `Link` makes an input of one view take the value of an output of another view, so a `write!` to
 # that output also gives the input a new revision.
@@ -73,7 +73,7 @@ and a script can write them too:
   that `order` leaves out follow, in the order of the input.
 - `hidden` holds the names of the columns that the table does not show.
 - `sortBy` names the column that the table is sorted by, and `descending` says whether the
-  largest cell comes first. [`scan`](@ref) of `rows` gives the rows in that order, so a client asks
+  largest cell comes first. [`read`](@ref read(::Workspace, ::AbstractString)) of `rows` gives the rows in that order, so a client asks
   for the rows on screen alone. Numbers come before text, rows with equal cells keep the order of
   the input, and rows with a missing cell come last. With `sortBy=""`, the rows have the order
   of the input.
@@ -104,10 +104,10 @@ DataBrowserAPI.kind(::Type{TableView}) = :table
 
 A view of kind `:value`: it shows the data of each item of its input `items`, which is what
 `data(item)` returns, whatever its type. A client draws the data by its kind (see
-[`scan(value; asked...)`](@ref)): a table as a table, an array as a grid of numbers, a text as
+[`read`](@ref read(::Workspace, ::AbstractString))): a table as a table, an array as a grid of numbers, a text as
 text, a structure as a list of its fields, and any other value through a representation, such as
 an image or the text that the REPL shows. The client asks for the part that it shows, with
-`scan(workspace, "view/<id>/input/items"; path=[id, "data"], asked...)`.
+`read(workspace, "view/<id>/input/items"; path=[id, "data"], asked...)`.
 
 The other fields are the state of the view:
 
@@ -137,7 +137,7 @@ rank(cell) = (2, 0, cell isa AbstractString ? cell : string(cell))
 # The ids `ids` in the order in which the table view that the workspace holds under `id` shows
 # them, as its state `sortBy` and `descending` says. A column that the input does not have leaves
 # the order of `ids`.
-# TODO(scale): each scan of a sorted table reads every cell of every row of the input and sorts the
+# TODO(scale): each read of a sorted table goes through every cell of every row of the input and sorts the
 # rows. Read the column `sortBy` alone, and keep the order until the input or the state changes.
 function sorted(workspace::Workspace, version::Version, ids::Vector{String}, id::AbstractString)::Vector{String}
     views = workspace.views
@@ -255,11 +255,11 @@ time the value has a new revision. `close` on the returned subscription ends the
 
 `f` gets the latest revision only. While a call of `f` runs, the workspace calls it no second time:
 when the call returns, and the value changed in the meantime, one call follows with the latest
-revision, however many times the value changed. `f` reads the value with [`scan`](@ref).
+revision, however many times the value changed. `f` reads the value with [`read`](@ref read(::Workspace, ::AbstractString)).
 
 ```julia
 subscription = subscribe(workspace, "view/table1/input/rows") do revision
-    found = scan(workspace, "view/table1/input/rows"; rows=1:30)
+    found = read(workspace, "view/table1/input/rows"; rows=1:30)
     # draw found.table
 end
 close(subscription)
@@ -491,7 +491,7 @@ end
 # When the output `brush` is written, `tell!` makes the row `identity(Link("plot", :brush))` stale,
 # and with it the row of `points_in`. While a function subscribes to `view/table1/input/rows`,
 # `tell!` asks the workers for the result ahead of background work. The input gets a new revision
-# when the computation starts, so that `scan` returns the last result with `working=true`, and a
+# when the computation starts, so that `read` returns the last result with `working=true`, and a
 # second one when the result is ready. A job that has not started takes the latest values. A job
 # that runs when the output is written again ends and gives its result: `tell!` makes the row
 # stale only afterwards, so the input shows the latest result that is ready, with `working=true`,
@@ -544,38 +544,38 @@ end
 
 # ## The data of an item
 #
-# An input of items holds the items, and `scan` of the input gives them with their metadata. The
+# An input of items holds the items, and `read` of the input gives them with their metadata. The
 # data of each item, which is what `data(item)` returns and can be of any type, is read through
 # the same input, with a path that starts with the id of the item:
 #
 # ```text
-#     scan(workspace, "view/value1/input/items")                               the items
-#     scan(workspace, "view/value1/input/items"; path=["map 3"])               the item: data, metadata
-#     scan(workspace, "view/value1/input/items"; path=["map 3", "data"],       the first 30 rows of
+#     read(workspace, "view/value1/input/items")                               the items
+#     read(workspace, "view/value1/input/items"; path=["map 3"])               the item: data, metadata
+#     read(workspace, "view/value1/input/items"; path=["map 3", "data"],       the first 30 rows of
 #         ranges=[1:30])                                                         its data, a matrix
 # ```
 #
-# The item is the latest version of the value with that id: the result of `read`, or of the last
-# `process` method that gave a value with its id. A scan does not wait for it:
+# The item is the latest version of the value with that id: the result of the project's `read`, or of the last
+# `process` method that gave a value with its id. A read does not wait for it:
 #
 # ```text
-#     scan ── the item is not computed ──▶ asks for it ahead of background work ──▶ working=true
+#     read ── the item is not computed ──▶ asks for it ahead of background work ──▶ working=true
 #          ── the item is not loaded ────▶ a task reads it from its store ────────▶ working=true
 #          ── the item is loaded ────────▶ the part asked for
 #
-#     a new result, or the end of the task ──▶ a new revision of the input ──▶ the subscriber scans again
+#     a new result, or the end of the task ──▶ a new revision of the input ──▶ the subscriber reads again
 # ```
 
 """
     loaded(workspace, address, id) -> Union{Nothing,Some}
 
-Internal. The latest version of the item `id` as `Some(item)`, for a scan of its data at
+Internal. The latest version of the item `id` as `Some(item)`, for a read of its data at
 `address`, or `nothing` while the item is computed or read from its store. The call never waits:
 it asks for the item ahead of background work, as `processed` does, a task then reads it with
 `materialize_items`, and `address` gets a new revision when the item is there, so that its
-subscribers scan again. An item that failed throws its error.
+subscribers read again. An item that failed throws its error.
 
-The workspace keeps the 16 items that the scans loaded last, so the scans that follow take the
+The workspace keeps the 16 items that the reads loaded last, so the reads that follow take the
 time of the part that they read.
 
 TODO: bound the kept items by their size in bytes.
@@ -615,12 +615,11 @@ function loaded(workspace::Workspace, address::AbstractString, id::AbstractStrin
 end
 
 """
-    scan(workspace, address; path=[], asked...) -> NamedTuple
+    read(workspace, address; path=[], asked...) -> NamedTuple
 
-Read a part of the value at `address`. The value is any Julia value, and the reply says what kind
-of value it holds in `kind`; [`scan(value; asked...)`](@ref) describes the kinds, the part that a
-request names for each kind, `path`, and `mime` for a representation. Every reply also holds
-`revision`, the revision that the part shows, or an earlier one, and `working`, which tells
+Read a part of the value at `address`. The value is any Julia value. The reply says what kind of
+value it holds in `kind`, and `asked` names the part in the terms of that kind. Every reply also
+holds `revision`, the revision that the part shows, or an earlier one, and `working`, which tells
 whether a later value is on its way.
 
 | Address | Value | `kind` |
@@ -632,50 +631,87 @@ whether a later value is on its way.
 | `views` | the views of the workspace | `:views` |
 | `layout` | what was written last, as JSON text, or `missing` before the first write | `:text` |
 
+**The kinds of value.** The kind comes from the type of the value. Every range counts from 1, and
+a request without a range asks for the whole value.
+
+| `kind` | The value is | The request names | The reply holds |
+|:---|:---|:---|:---|
+| `:table` | a Tables.jl table | `rows`, a range, and `columns`, a list of names | `table`, a named tuple with one vector for each column asked for; `total`, the number of rows of the table; `columns`, the names of all its columns |
+| `:array` | any other `AbstractArray` | `ranges`, a range for each dimension, where `nothing` or a missing entry is the whole dimension | `values`, the array of the elements in the ranges; `ranges`, the ranges read; `size`, the size of the array |
+| `:text` | an `AbstractString` | `range`, a range of bytes | `text`, the characters that start in the range; `range`, the bytes that they take; `total`, the number of bytes of the text |
+| `:bytes` | an `AbstractVector{UInt8}` | `range` | `bytes`; `range`, the range read; `total`, the number of bytes |
+| `:scalar` | a number, a symbol, a character, `nothing` or `missing` | nothing | `value` |
+| `:structure` | anything else | `fields`, a range | `fields`, one entry for each field in the range; `total`, the number of fields |
+
+A range with a step reads an array at a reduced resolution: `ranges=[1:10:4000, 1:10:3000]` reads
+every tenth row and column, which is what a client asks for when its window has fewer pixels than
+the array has elements.
+
+The fields of a structure are the fields of a struct, the entries of a dictionary by the text of
+their keys, or the elements of a tuple by their numbers. Each entry of `fields` holds the `name`
+of the field, its `kind`, its `summary`, such as `"201×11 Matrix{Float64}"`, and its `value` when
+the field is a scalar or a text of at most 200 bytes.
+
+`path` is a list of names that leads from the value at `address` to the value to read: the name of a field of a
+structure, of a column of a table, or the number of an element of an array.
+
+**Representations.** `read(workspace, address; path=[], mime)` gives a reply of the kind
+`:representation`, which holds `mime` and `bytes`: the bytes that `show` writes for the value and
+the MIME type `mime`. Every reply holds `type`, the name of the type of the value, and `representations`, the MIME types
+that the value supports among `text/plain`, `text/html`, `image/svg+xml` and `image/png`. Every
+value supports `text/plain`, so a value of a type that has no method of its own, such as a
+function, still shows as text and through its fields.
+
 **The items of an input.** A reply of the kind `:items` holds `table`, with one row for each item
 in the range `rows` and one column for each name in `columns`, and `total`, the number of items of
 the input. The columns are those of a [`Selection`](@ref): `id`, `label`, `groups`, `tags` and one
 for each metadata key of the workspace. This table is one way to show the items; the items
-themselves are reached by their ids. `scan` never waits for an item: an item that is not computed
+themselves are reached by their ids. `read` never waits for an item: an item that is not computed
 yet shows the label and metadata of its latest version that has a result, and an id that the
 workspace does not have shows empty cells. The input of a [`TreeView`](@ref) gives the lines of
 the tree in the same form.
 
-**The data of an item.** With `path=[id, "data"]`, `scan` reads the [`data`](@ref) of the latest
-version of the item with the id `id`, which is the result of `read` or of the last `process`
-method. The data is a value of any type, and the names that follow in `path`, and `asked`, read a
-part of it:
+**The data of an item.** With `path=[id, "data"]`, `read` gives the [`data`](@ref) of the latest
+version of the item with the id `id`, which is the result of the project's `read` or of the last
+`process` method. The data is a value of any type, and the names that follow in `path`, and
+`asked`, read a part of it:
 
 ```julia
-scan(workspace, "view/value1/input/items"; path=["map 3", "data"], ranges=[1:30, 1:8])
-scan(workspace, "view/value1/input/items"; path=["map 3", "metadata"])
+read(workspace, "view/value1/input/items"; path=["map 3", "data"], ranges=[1:30, 1:8])
+read(workspace, "view/value1/input/items"; path=["map 3", "metadata"])
 ```
 
-`scan` never waits for the data. While the item is computed, or read from its store, the reply
+`read` never waits for the data. While the item is computed, or read from its store, the reply
 holds `missing` as a scalar with `working=true`, and the input gets a new revision when the data
 is there. An item that failed throws its error. The workspace computes the item ahead of
-background work, and keeps the items that the scans loaded last; see [`loaded`](@ref).
+background work, and keeps the items that the reads loaded last; see [`loaded`](@ref).
 
 **The result of a computation.** A `Computed` input gives its last result that is ready, at once,
 and `working` tells whether a later result is being computed. A result that is a `Selection` or a
 vector of ids gives these items, as any other input does, and any other result is read as the
 value that it is. Before the first result, the input has no items. When the computation failed,
-`scan` throws its error. The workspace computes the input only while a function subscribes to its
+`read` throws its error. The workspace computes the input only while a function subscribes to its
 address.
 
 **The views.** A reply of the kind `:views` holds `table`, with one row for each view in the order
 in which they were added: its `id`, its `kind`, and `inputs`, `outputs` and `state`, each a
 dictionary from the name of a field to its address; and `total`, the number of views.
 
-`scan` takes the time of the part that it returns, whatever the number of items and the size of
-the value, with the exceptions that [`scan(value; asked...)`](@ref) lists. Also, a sorted table
-sorts every row at each scan (see [`TableView`](@ref)), and the first scan of the data of an item
-reads the whole item from its store.
+`read` takes the time of the part that it returns, whatever the number of items and the size of
+the value, with these exceptions:
+
+- a table whose type keeps its rows one by one, such as a vector of named tuples, is turned into
+  columns whole at each read;
+- a dictionary is walked from its first entry to the last entry of `fields`;
+- `text/plain` shows an array or a dictionary cut to one screen, as the REPL does, and any other
+  representation takes the time of the whole value;
+- a sorted table sorts every row at each read (see [`TableView`](@ref));
+- the first read of the data of an item reads the whole item from its store.
 """
-function scan(workspace::Workspace, address::AbstractString; path=(), rows=nothing, columns=nothing, asked...)
+function read(workspace::Workspace, address::AbstractString; path=(), rows=nothing, columns=nothing, asked...)
     views = workspace.views
     ## The revision is read before the value: when the value changes in between, its subscribers get
-    ## a later revision and scan again.
+    ## a later revision and read again.
     at, working = revision(workspace, address), false
     listed(values) = values[within(rows, length(values))]
     if address == "views"
@@ -690,7 +726,7 @@ function scan(workspace::Workspace, address::AbstractString; path=(), rows=nothi
         found = (; kind=:views, table, total)
     elseif address == "layout"
         value = @lock views.lock get(views.values, address, missing)
-        found = scan(value === missing ? missing : JSON.json(value); asked...)
+        found = part(value === missing ? missing : JSON.json(value); asked...)
     else
         view, name = @lock views.lock located(views, address)
         input = getfield(view, name)
@@ -699,13 +735,13 @@ function scan(workspace::Workspace, address::AbstractString; path=(), rows=nothi
         computed === nothing || isempty(computed.failure) || error(computed.failure)
         if !(input isa ViewInput)
             value = @lock views.lock get(views.values, address, missing)
-            found = scan(value; path, rows, columns, asked...)
+            found = part(value; path, rows, columns, asked...)
         elseif computed !== nothing && computed.ids === nothing
-            found = scan(computed.value; path, rows, columns, asked...)
+            found = part(computed.value; path, rows, columns, asked...)
         elseif !isempty(path)
             item = loaded(workspace, address, first(path))
             working |= item === nothing
-            found = item === nothing ? scan(missing) : scan(something(item); path=path[2:end], rows, columns, asked...)
+            found = item === nothing ? part(missing) : part(something(item); path=path[2:end], rows, columns, asked...)
         elseif view isa TreeView
             total, table = lines(workspace, view, split(address, '/')[2], rows)
             found = (; kind=:items, table, total)
@@ -739,7 +775,7 @@ among `value`, as `select!` does.
 Make `value` the value at the address `layout`, where a client keeps which windows it shows, and
 where. `value` is any value that JSON can hold: dictionaries, vectors, strings and numbers. The
 workspace keeps it as it is, gives it revisions and subscribers as it does for an output, and
-[`scan`](@ref) returns it as JSON text.
+[`read`](@ref read(::Workspace, ::AbstractString)) returns it as JSON text.
 
 ```julia
 write!(workspace, "layout", Dict("split" => "row", "windows" => ["table1", "plot1"]))

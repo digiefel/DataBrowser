@@ -3,7 +3,7 @@
 // router sends each address to the host that owns it:
 //
 //     webview ── subscribe, unsubscribe, ──▶ Router ──┬── Unix socket ──▶ Julia host
-//                scan, write, request                 └── Unix socket ──▶ terminal server
+//                read, write, request                 └── Unix socket ──▶ terminal server
 //
 // TODO: several OS windows, a native wgpu surface for the plot view.
 // TODO: a page that reloads leaves its subscriptions in the router.
@@ -30,12 +30,12 @@ async fn unsubscribe(router: State<'_, Router>, id: u64) -> Result<(), String> {
     Ok(())
 }
 
-/// The reply of the host to a scan of `part` of the value at `address`: the bytes of its
+/// The reply of the host to a read of `part` of the value at `address`: the bytes of its
 /// MessagePack map, which reach the webview as they are, in an `ArrayBuffer`.
 #[tauri::command]
-async fn scan(router: State<'_, Router>, address: String, part: rmpv::Value) -> Result<Response, String> {
+async fn read(router: State<'_, Router>, address: String, part: rmpv::Value) -> Result<Response, String> {
     let (sender, mut receiver) = tauri::async_runtime::channel(1);
-    router.scan(&address, &part, move |reply| {
+    router.read(&address, &part, move |reply| {
         let _ = sender.try_send(reply);
     });
     receiver.recv().await.ok_or("The client closed")?.map(Response::new)
@@ -86,7 +86,7 @@ fn main() {
 
     tauri::Builder::default()
         .manage(Router::new(hosts))
-        .invoke_handler(tauri::generate_handler![subscribe, unsubscribe, scan, write, request])
+        .invoke_handler(tauri::generate_handler![subscribe, unsubscribe, read, write, request])
         .setup(|app| {
             tauri::WebviewWindowBuilder::new(app, "main", tauri::WebviewUrl::default())
                 .title("DataBrowser")

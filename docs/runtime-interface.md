@@ -3,7 +3,7 @@
 The *runtime interface* is the protocol between a client, a program that shows the
 [views](views.md) of a workspace, and the *host*, the Julia process that holds the workspace. A
 client uses it to list the views, to follow their values and to write to them. The protocol has
-the three operations that Julia code has: `subscribe`, `scan` and `write`. A fourth operation,
+the three operations that Julia code has: `subscribe`, `read` and `write`. A fourth operation,
 `request`, asks a host to do something, such as starting the process of a terminal.
 
 The first part of this page describes the messages. The second part shows how to write a
@@ -39,7 +39,7 @@ The Julia host has the prefix `""`, so it owns every address that no other host 
 the prefix `terminal/`; [Terminals](#Terminals) describes its addresses.
 
 ```text
-    web page ── subscribe, scan, write, ──▶ Rust side ──┬── socket ──▶ the Julia host, prefix ""
+    web page ── subscribe, read, write, ──▶ Rust side ──┬── socket ──▶ the Julia host, prefix ""
     (renderers)   request                   (router)    └── socket ──▶ the terminal server, prefix "terminal/"
                   commands of Tauri
 ```
@@ -52,7 +52,7 @@ with `terminal/`, and again whenever the server does not answer. The server keep
 folder `databrowser.terminals` of the folder of the workspace, and writes the path of its socket
 to the file `terminal.socket` there, as the Julia host does in `databrowser.socket`.
 
-A value travels as bytes in the reply to a scan, also a large array.
+A value travels as bytes in the reply to a read, also a large array.
 TODO: the Rust side reads a stored array in place, from a file that the host and the client both
 map. No store has such a file today: a `DuckDBStore` keeps values inside `values.duckdb`, as
 compressed columns and as bytes of Julia's Serialization, and a `MemoryStore` has no file.
@@ -66,14 +66,14 @@ JSON.
 ```text
     client                                               host
     {"op":"hello"}                                    ─▶
-                                                      ◀─ {"op":"hello","capabilities":["subscribe","scan","write"]}
+                                                      ◀─ {"op":"hello","capabilities":["subscribe","read","write"]}
     {"op":"subscribe","address":A}                    ─▶
                                                       ◀─ {"op":"revision","address":A,"revision":N}
                                                          now, and again at each new revision
     {"op":"unsubscribe","address":A}                  ─▶
-    {"op":"scan","request":R,"address":A,
+    {"op":"read","request":R,"address":A,
      "path":[...],"rows":[first,last],...}            ─▶
-                                                      ◀─ {"op":"scan","request":R,"address":A,"kind":K,
+                                                      ◀─ {"op":"read","request":R,"address":A,"kind":K,
                                                           "revision":N,"working":B,...}
     {"op":"write","address":A,"value":V}              ─▶
     {"op":"request","request":R,"address":A,
@@ -88,11 +88,11 @@ JSON.
 | `hello` | nothing | `hello`, with the operations that the host has |
 | `subscribe` | follows the value at `address` for this client | `revision`, at once and at each new revision |
 | `unsubscribe` | stops following the value at `address` | none |
-| `scan` | reads a part of the value at `address` | `scan`, with the kind of the value and the part |
+| `read` | reads a part of the value at `address` | `read`, with the kind of the value and the part |
 | `write` | gives the output, the state or the layout at `address` the value `value` | none |
 | `request` | does what `name` names to what `address` names, with `arguments` | `reply`, with the result |
 
-The reply to `hello` lists the operations of the host. The Julia host has `subscribe`, `scan` and
+The reply to `hello` lists the operations of the host. The Julia host has `subscribe`, `read` and
 `write`, and the terminal server also has `request`.
 
 ### Subscribing
@@ -100,15 +100,15 @@ The reply to `hello` lists the operations of the host. The Julia host has `subsc
 After a `subscribe`, the host sends a `revision` message with the current revision of the value,
 and another one each time the value has a new revision. A `revision` message holds the latest
 revision: when the value changes several times before the host sends the message, the client gets
-one message. The client then reads the value with a scan.
+one message. The client then asks for the value with a read.
 
 A client has one subscription for each address. A second `subscribe` to the same address replaces
 the first, and the host sends the current revision again. When a client disconnects, the host
 ends its subscriptions.
 
-### Scanning
+### Reading
 
-A scan asks for a part of the value at an address. The value is any Julia value: the items of an
+A read asks for a part of the value at an address. The value is any Julia value: the items of an
 input, the [`data`](api.md) of one of these items, the result of a computation, or what a view
 wrote. The reply names the *kind* of the value in `kind`, and the kind says what a part is:
 
@@ -127,7 +127,7 @@ wrote. The reply names the *kind* of the value in `kind`, and the kind says what
 The request is an open map. Beside `op` and `address`, it holds:
 
 - `request`, a number chosen by the client. The reply holds the same number, so a client matches
-  each reply to its scan.
+  each reply to its read.
 - The fields that name the part, from the table above. A range is `[first, last]`: the entries
   from `first`, counted from 0, up to the entry before `last`. A range `[first, last, step]` takes
   one entry in every `step`, which reads an array at a reduced resolution. Without a range, the
@@ -153,8 +153,8 @@ Three fields are MessagePack binary fields:
   `values`, in which the first dimension runs fastest. `shape` is the size of that part.
 - `bytes` holds the bytes as they are.
 
-A scan takes the time of the part that it returns, whatever the size of the value. The docstring
-of `scan` in [the API reference](api.md) lists the exceptions.
+A read takes the time of the part that it returns, whatever the size of the value. The docstring
+of `read` in [the API reference](api.md) lists the exceptions.
 
 #### The data of an item
 
@@ -162,9 +162,9 @@ The data of an item is reached through an input that holds the item, with a `pat
 with the id of the item and the name `data`. The names that follow lead into the data:
 
 ```text
-    {"op":"scan","request":7,"address":"view/value/input/items",
+    {"op":"read","request":7,"address":"view/value/input/items",
      "path":["map 3","data"],"ranges":[[0,30],[0,8]]}                ─▶
-                                                      ◀─ {"op":"scan","request":7,"kind":"array","type":"Matrix{Float64}",
+                                                      ◀─ {"op":"read","request":7,"kind":"array","type":"Matrix{Float64}",
                                                           "size":[4000,3000],"ranges":[[0,30],[0,8]],"shape":[30,8],
                                                           "values":<binary>,"revision":12,"working":false,...}
 ```
@@ -186,7 +186,7 @@ there.
 | an input with a `path` | the kind of the value that the path reaches | an item, its data or its metadata |
 | an output or a state | the kind of what was written | a scalar null for an output that was never written |
 
-For example, the row of a tree view with the id `tree` in a scan of `views` holds:
+For example, the row of a tree view with the id `tree` in a read of `views` holds:
 
 ```text
     id        tree
@@ -204,7 +204,7 @@ value. A state takes it converted to the type of its field in Julia, such as a n
 `scrollTop`. A write to an input fails, because an input takes its value from its declaration.
 
 The address `layout` holds one value for the client, in which it keeps which windows it shows,
-and where. The host keeps this value as the client wrote it and returns it in a scan as JSON
+and where. The host keeps this value as the client wrote it and returns it in a read as JSON
 text. DataBrowserLive writes a tree of splits there, which `DataBrowserLive/README.md` describes.
 
 ### Requesting
@@ -225,7 +225,7 @@ The terminal server has the requests that [Terminals](#Terminals) lists. The Jul
 ### Errors
 
 When a message fails, the host sends `{"op":"error","request":R,"message":"..."}` in place of a
-reply. `request` is the request number of a scan or of a request, and `null` for every other message. A
+reply. `request` is the request number of a read or of a request, and `null` for every other message. A
 message fails when its address names no value, when the host does not have its `op`, or when the
 operation itself throws. The connection stays open after an error.
 
@@ -234,7 +234,7 @@ operation itself throws. The connection stays open after an error.
 The terminal server owns the addresses that start with `terminal/`. A terminal with the id `x`
 has four of them:
 
-| Address | A scan gives | A write | Gets a new revision when |
+| Address | A read gives | A write | Gets a new revision when |
 | --- | --- | --- | --- |
 | `terminal/x/output` | the bytes that the process printed, as the kind `bytes` | | the process prints; the revision is the number of bytes printed so far |
 | `terminal/x/input` | | sends bytes to the process, as if typed | |
@@ -242,7 +242,7 @@ has four of them:
 | `terminal/x/status` | a structure with the field `state`, and `code` or `signal` after an exit | | the process starts or exits |
 
 Every byte of an output has a *position*, the number of bytes printed before it, and positions
-only increase. A scan of an output names the positions to read in `range`, and one reply holds at
+only increase. A read of an output names the positions to read in `range`, and one reply holds at
 most 4 MiB. In the reply, `range` holds the positions of the bytes that it carries, `total` is
 the position after the last byte printed, and `start` is the first position that the server
 still keeps: beyond the limit of the terminal, the server drops the oldest bytes. A client
@@ -286,7 +286,7 @@ type Renderer = (el: HTMLElement, rt: Runtime, view: View) => void
 | Function | What it does |
 | --- | --- |
 | `rt.subscribe(address, f)` | calls `f(revision)` with the current revision of `address`, and again at each new revision. `f` gets the latest revision only, and the runtime client waits for a call of `f` to end before the next call. `rt.subscribe` returns a function that ends the calls. |
-| `rt.scan(address, part)` | sends a scan and returns a promise of the reply. `part` holds the fields of the request that name the part, such as `{ rows, columns }` or `{ path, ranges }`. In the reply, `kind` says which fields it has; `table` is an Arrow table, `values` an array and `bytes` a `Uint8Array`. A scan that fails rejects the promise. |
+| `rt.read(address, part)` | sends a read and returns a promise of the reply. `part` holds the fields of the request that name the part, such as `{ rows, columns }` or `{ path, ranges }`. In the reply, `kind` says which fields it has; `table` is an Arrow table, `values` an array and `bytes` a `Uint8Array`. A read that fails rejects the promise. |
 | `rt.write(address, value)` | sends a write, and returns at once. |
 | `rt.request(address, name, arguments)` | sends a request and returns a promise of its result. A request that fails rejects the promise. |
 
@@ -299,7 +299,7 @@ import { whole } from './runtime'
 
 export default renderer('note', (el, rt, view) => {
   rt.subscribe(view.state.text, async () => {
-    el.textContent = String(whole(await rt.scan(view.state.text)))
+    el.textContent = String(whole(await rt.read(view.state.text)))
   })
 })
 ```
@@ -320,33 +320,33 @@ It uses each part of the view in one place:
 
 ```text
     view.inputs.rows ──────── rt.subscribe ────────▶ draw, at each new revision
-                              rt.scan, the rows on screen
-    view.state.scrollTop ──── rt.scan, once ───────▶ where to start
+                              rt.read, the rows on screen
+    view.state.scrollTop ──── rt.read, once ───────▶ where to start
     each other state ──────── rt.subscribe, ───────▶ which columns to show, where, how wide,
-                              rt.scan                and sorted by which one
+                              rt.read                and sorted by which one
     view.outputs.selection ── rt.subscribe, ───────▶ which rows to mark as selected
-                              rt.scan
+                              rt.read
     a scroll, a sorted, ───── rt.write ────────────▶ the states
       resized, moved or
       hidden column
     a click on a row ──────── rt.write ────────────▶ view.outputs.selection
 ```
 
-Its function `draw` scans the rows that fit in the element, starting from the scroll position,
+Its function `draw` reads the rows that fit in the element, starting from the scroll position,
 and only the columns on screen:
 
 ```ts
 const first = Math.floor(top / ROW_HEIGHT)
-const batch = await rt.scan(view.inputs.rows, {
+const batch = await rt.read(view.inputs.rows, {
   rows: [first, first + Math.ceil(el.clientHeight / ROW_HEIGHT) + 1],
   columns: [...new Set(['id', ...placed.map(column => column.name)])],
 })
 ```
 
-The renderer learns the names of all the columns from a scan of no rows, `{ rows: [0, 0] }`,
+The renderer learns the names of all the columns from a read of no rows, `{ rows: [0, 0] }`,
 at each new revision of the input. A field of `batch.table` with the metadata key `json` tells
 the renderer to read its cells as JSON. `batch.total` gives the height of the whole table,
-which the scroll bar needs, although the element holds only the scanned rows. The renderer calls
+which the scroll bar needs, although the element holds only the read rows. The renderer calls
 `draw` after each new revision of `view.inputs.rows`, after a scroll, and after a change of the
 size of the element.
 
@@ -357,7 +357,7 @@ view can write it too:
 
 ```ts
 rt.subscribe(view.outputs.selection, async () => {
-  selected = (whole(await rt.scan(view.outputs.selection)) ?? []).map(String)
+  selected = (whole(await rt.read(view.outputs.selection)) ?? []).map(String)
   draw()
 })
 ```
@@ -366,7 +366,7 @@ The renderer follows each state in the same way. For
 example, when a person moves a column, the renderer writes the new order with
 `rt.write(view.state.order, order)`: the workspace keeps it, and every window of the view shows
 it. The host sorts the rows, so the renderer only writes the states `sortBy` and `descending`
-and scans the rows on screen again.
+and reads the rows on screen again.
 
 When a window closes, the client ends the subscriptions that its renderer made through `rt`.
 
@@ -374,10 +374,10 @@ When a window closes, the client ends the subscriptions that its renderer made t
 
 `DataBrowserLive/src/value.ts` draws the kind `value`, which a `ValueView` declares in Julia. It
 shows the data of each item of the input `items`, whatever its type, and asks only for the part
-on screen. It first scans `{ path: [id, 'data'], rows: [0, 0], ranges: [[0, 0]], range: [0, 0], fields: [0, 0] }`,
+on screen. It first reads `{ path: [id, 'data'], rows: [0, 0], ranges: [[0, 0]], range: [0, 0], fields: [0, 0] }`,
 a part with no entries, to learn the kind of the data. It then draws by kind:
 
-| Kind | What the renderer shows | What it scans |
+| Kind | What the renderer shows | What it reads |
 | --- | --- | --- |
 | `table` | the rows and columns, drawn as the table renderer draws them | the rows and the columns on screen |
 | `array` | a grid of the first two dimensions, or an image when the state `image` is true | the elements on screen; for an image, one element for each pixel of the window, with a step |
@@ -393,4 +393,4 @@ same fields.
 
 The Rust side of the client tries to connect again every 200 ms after a connection closes. On the
 new connection it subscribes again to every address, so every subscriber is called again, and it
-sends again each scan and each request that has no reply yet. A write made while the connection is closed is lost.
+sends again each read and each request that has no reply yet. A write made while the connection is closed is lost.

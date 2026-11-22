@@ -13,7 +13,7 @@ data of its own. The design is in
 | `src/layout.ts` | The layout as a value: a tree of splits |
 | `src/commands.ts` | Commands, key bindings and the command palette |
 | `src/picker.ts` | The picker: a list that filters as the user types |
-| `src/runtime.ts` | The runtime client: `subscribe`, `scan` and `write`, through the commands of the Rust side |
+| `src/runtime.ts` | The runtime client: `subscribe`, `read` and `write`, through the commands of the Rust side |
 | `src/renderer.ts` | The renderers of this client, one for each kind of view |
 | `src/table.ts` | The renderer of the kind `table` |
 | `src/plot.ts` | The renderer of the kind `plot` |
@@ -131,7 +131,7 @@ import { whole } from './runtime'
 
 export default renderer('text', (el, rt, view) => {
   rt.subscribe(view.inputs.text, async () => {
-    el.textContent = String(whole(await rt.scan(view.inputs.text)))
+    el.textContent = String(whole(await rt.read(view.inputs.text)))
   })
 })
 ```

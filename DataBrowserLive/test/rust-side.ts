@@ -25,5 +25,5 @@ mockIPC(async (command, args: any) => {
   }
   const reply = await window.rustSide(command, args)
   // The bytes of a reply cross from Node as base64 text.
-  return command === 'scan' || command === 'request' ? Uint8Array.from(atob(reply), character => character.charCodeAt(0)).buffer : reply
+  return command === 'read' || command === 'request' ? Uint8Array.from(atob(reply), character => character.charCodeAt(0)).buffer : reply
 })

@@ -38,11 +38,11 @@ fn julia(folder: &Path) -> Julia {
     Julia(host)
 }
 
-/// The reply to a scan, as a MessagePack map.
-fn scan(router: &Router, address: &str, part: Value) -> Result<Value, String> {
+/// The reply to a read, as a MessagePack map.
+fn read(router: &Router, address: &str, part: Value) -> Result<Value, String> {
     let (sender, receiver) = mpsc::channel();
-    router.scan(address, &part, move |reply| sender.send(reply).unwrap());
-    let bytes = receiver.recv_timeout(WAIT).expect("the host answers a scan")?;
+    router.read(address, &part, move |reply| sender.send(reply).unwrap());
+    let bytes = receiver.recv_timeout(WAIT).expect("the host answers a read")?;
     Ok(rmpv::decode::read_value(&mut &bytes[..]).unwrap())
 }
 
@@ -57,7 +57,7 @@ fn reaches_the_julia_host() {
     std::fs::create_dir_all(&folder).unwrap();
     let host = julia(&folder);
 
-    // A host that answers each scan with its name.
+    // A host that answers each read with its name.
     let other = UnixListener::bind(folder.join("other.sock")).unwrap();
     std::thread::spawn(move || {
         let (mut stream, _) = other.accept().unwrap();
@@ -67,8 +67,8 @@ fn reaches_the_julia_host() {
             let mut bytes = vec![0; u32::from_le_bytes(length) as usize];
             stream.read_exact(&mut bytes).unwrap();
             let message = rmpv::decode::read_value(&mut &bytes[..]).unwrap();
-            if field(&message, "op").as_str() != Some("scan") { continue }
-            let reply = Value::Map(vec![("op".into(), "scan".into()), ("request".into(), field(&message, "request").clone()), ("host".into(), "other".into())]);
+            if field(&message, "op").as_str() != Some("read") { continue }
+            let reply = Value::Map(vec![("op".into(), "read".into()), ("request".into(), field(&message, "request").clone()), ("host".into(), "other".into())]);
             let mut bytes = Vec::new();
             rmpv::encode::write_value(&mut bytes, &reply).unwrap();
             stream.write_all(&(bytes.len() as u32).to_le_bytes()).unwrap();
@@ -82,19 +82,19 @@ fn reaches_the_julia_host() {
     ]);
 
     // Each address reaches the host that owns it.
-    let views = scan(&router, "views", Value::Nil).unwrap();
+    let views = read(&router, "views", Value::Nil).unwrap();
     assert_eq!(field(&views, "total").as_u64(), Some(4));
     // The table is binary, and starts as an Arrow IPC stream does.
     assert_eq!(&field(&views, "table").as_slice().unwrap()[..4], [0xff; 4]);
-    assert_eq!(field(&scan(&router, "other/value", Value::Nil).unwrap(), "host").as_str(), Some("other"));
+    assert_eq!(field(&read(&router, "other/value", Value::Nil).unwrap(), "host").as_str(), Some("other"));
 
     // A part of a table: one row and one column.
     let part = Value::Map(vec![("rows".into(), Value::Array(vec![0.into(), 1.into()])), ("columns".into(), Value::Array(vec!["id".into()]))]);
-    let rows = scan(&router, "view/table/input/rows", part).unwrap();
+    let rows = read(&router, "view/table/input/rows", part).unwrap();
     assert!(field(&rows, "total").as_u64() >= Some(1));
 
-    // A scan that fails gives the message of the host.
-    assert!(scan(&router, "view/missing/input/rows", Value::Nil).is_err());
+    // A read that fails gives the message of the host.
+    assert!(read(&router, "view/missing/input/rows", Value::Nil).is_err());
 
     // A subscriber gets the revision at once, and a later one after a write. A second subscriber
     // of the same address starts from the revision that the router knows.
@@ -110,11 +110,11 @@ fn reaches_the_julia_host() {
     assert_eq!(known.recv_timeout(WAIT).unwrap(), after);
     router.unsubscribe(second);
 
-    // When the host starts again, the router connects again: the subscriber is called, and a scan
+    // When the host starts again, the router connects again: the subscriber is called, and a read
     // made while the host was away gets its reply.
     drop(host);
     let (sender, reply) = mpsc::channel();
-    router.scan(address, &Value::Nil, move |reply| sender.send(reply).unwrap());
+    router.read(address, &Value::Nil, move |reply| sender.send(reply).unwrap());
     let _host = julia(&folder);
     revisions.recv_timeout(WAIT).unwrap();
     reply.recv_timeout(WAIT).unwrap().unwrap();

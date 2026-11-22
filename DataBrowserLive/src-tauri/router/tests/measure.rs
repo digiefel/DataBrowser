@@ -1,5 +1,5 @@
 //! Measures the router against the Julia host of `measure_host.jl`: the time from a `write!` in
-//! Julia to the call of a subscriber, the round trip of a scan of 50 rows, and the scan of a
+//! Julia to the call of a subscriber, the round trip of a read of 50 rows, and the read of a
 //! table of 100 000 rows and 10 columns. It prints the numbers and checks nothing:
 //!
 //!     cargo test --release -p databrowser-router --test measure -- --ignored --nocapture
@@ -12,10 +12,10 @@ use std::process::{Command, Stdio};
 use std::sync::{mpsc, Arc, Mutex};
 use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 
-/// The bytes of the reply to a scan.
-fn scan(router: &Router, address: &str, part: &Value) -> Vec<u8> {
+/// The bytes of the reply to a read.
+fn read(router: &Router, address: &str, part: &Value) -> Vec<u8> {
     let (sender, receiver) = mpsc::channel();
-    router.scan(address, part, move |reply| sender.send(reply).unwrap());
+    router.read(address, part, move |reply| sender.send(reply).unwrap());
     receiver.recv_timeout(Duration::from_secs(120)).unwrap().unwrap()
 }
 
@@ -48,7 +48,7 @@ fn measure() {
     let subscription = router.subscribe(wide, |_| ()).unwrap();
     let rows = |first: u64, last: u64| Value::Map(vec![("rows".into(), Value::Array(vec![first.into(), last.into()]))]);
     loop {
-        let reply = rmpv::decode::read_value(&mut &scan(&router, wide, &rows(0, 1))[..]).unwrap();
+        let reply = rmpv::decode::read_value(&mut &read(&router, wide, &rows(0, 1))[..]).unwrap();
         let field = |name: &str| reply.as_map().unwrap().iter().find(|(key, _)| key.as_str() == Some(name)).map(|(_, value)| value.clone());
         if field("total").and_then(|total| total.as_u64()) == Some(100_000) && field("working") == Some(false.into()) { break }
         std::thread::sleep(Duration::from_millis(200));
@@ -76,20 +76,20 @@ fn measure() {
 
         let small: Vec<f64> = (0..1000).map(|_| {
             let start = Instant::now();
-            scan(&router, wide, &rows(0, 50));
+            read(&router, wide, &rows(0, 50));
             start.elapsed().as_secs_f64() * 1e3
         }).collect();
         let mut bytes = 0;
         let large: Vec<f64> = (0..20).map(|_| {
             let start = Instant::now();
-            bytes = scan(&router, wide, &Value::Nil).len();
+            bytes = read(&router, wide, &Value::Nil).len();
             start.elapsed().as_secs_f64() * 1e3
         }).collect();
         if round == "measured" {
             println!("write! to subscriber: median {:.3} ms, {} of 300 revisions seen", median(delays.clone()), delays.len());
-            println!("scan of 50 rows: median {:.3} ms", median(small));
+            println!("read of 50 rows: median {:.3} ms", median(small));
             let time = median(large);
-            println!("scan of 100000 x 10: median {:.2} ms, {} bytes, {:.0} MB/s", time, bytes, bytes as f64 / 1e6 / (time / 1e3));
+            println!("read of 100000 x 10: median {:.2} ms, {} bytes, {:.0} MB/s", time, bytes, bytes as f64 / 1e6 / (time / 1e3));
         }
     }
     router.unsubscribe(subscription);

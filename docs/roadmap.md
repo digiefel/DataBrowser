@@ -523,7 +523,7 @@ Views are declared in Julia and drawn by the renderers of each client. [Views](v
   `visualize!`. An input takes its items from the selection (`LiveSelection`), from fixed ids
   (`FixedItems`), from every item (`AllItems`), or from an output of another view (`Link`).
 - [x] Give each input, output and state an address and revisions, and read and write them with
-  `subscribe`, `scan` and `write!`. The workspace keeps the views and their values between
+  `subscribe`, `read` and `write!`. The workspace keeps the views and their values between
   sessions.
 - [x] The first kinds of view: the table (`TableView`), the tree (`TreeView`) and the plot
   (`PlotView`).

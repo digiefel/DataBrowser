@@ -7,7 +7,7 @@ import Bonito, WGLMakie
 import DataBrowserPlots
 using Bonito: App, DOM, Observable, @js_str
 using DataBrowserAPI: items, label
-using DataBrowserCore: scan, select, subscribe, write!
+using DataBrowserCore: select, subscribe, write!
 using DataBrowserCore.CodeRevisions: code_revision
 using DataBrowserCore.Workspace: CODE_CHANGED
 using DataBrowserPlots: registered_plots
@@ -69,15 +69,15 @@ function DataBrowserPlots.serve_plots(workspace; host::AbstractString="127.0.0.1
         draw(_=nothing) = @lock drawing try
             ## A page draws from the moment it is connected until its window closes.
             isopen(session) || return
-            ids = scan(workspace, inputs["items"]; columns=[:id]).table.id
-            chosen = scan(workspace, state["plot"]).text
+            ids = read(workspace, inputs["items"]; columns=[:id]).table.id
+            chosen = read(workspace, state["plot"]).text
             (ids, chosen) == drawn || (shown[] = "Loading")
             ## Waits for the items that are still processing.
             selection = select(workspace, ids)
             kinds = unique(label(typeof(item)) for item in items(selection))
             plot, labels, code = fitting(kinds, chosen)
             ## A client offers these labels as the values of the state `plot`.
-            labels == scan(workspace, state["plots"]).values || write!(workspace, state["plots"], labels)
+            labels == read(workspace, state["plots"]).values || write!(workspace, state["plots"], labels)
             if plot === nothing
                 shown[] = "No plot"
             else
@@ -113,7 +113,7 @@ function DataBrowserPlots.serve_plots(workspace; host::AbstractString="127.0.0.1
 
     served = Set{String}()
     following = subscribe(workspace, "views") do _
-        views = scan(workspace, "views").table
+        views = read(workspace, "views").table
         plots = [id for (id, kind) in zip(views.id, views.kind) if kind == "plot"]
         ## A view that the workspace no longer has as a plot view loses its address and its open
         ## pages. A plot view that replaces another keeps both.

@@ -84,7 +84,7 @@ tag!(workspace, d2.id, "check")
 ## What clients still need
 
 A client follows the values of views with `subscribe`, and reads the part that it shows with
-`scan`, so a read costs only as much as the rows on screen. Beyond these, clients need:
+`read`, so a read costs only as much as the rows on screen. Beyond these, clients need:
 
 - **Priority for what is on screen.** A client declares which items it shows, and DBCore runs
   their work ahead of background work, as proposed in [runtime and clients](runtime-and-clients.md).

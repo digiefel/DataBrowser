@@ -23,7 +23,7 @@ import { BOLD, Emulator, FAINT, INVERSE, INVISIBLE, ITALIC, load, STRIKETHROUGH,
 import { renderer } from './renderer'
 import { whole } from './runtime'
 
-// The bytes of the output that a window reads when it opens, and the bytes that one scan asks for.
+// The bytes of the output that a window reads when it opens, and the bytes that one read asks for.
 const TAIL = 1 << 20
 const CHUNK = 1 << 19
 // Scrolling back loads older output until the emulator holds this many bytes of it.
@@ -147,15 +147,15 @@ export default renderer('terminal', async (el, rt, view) => {
   // Read the output from `position` to its end.
   const read = async () => {
     for (;;) {
-      // The scan fails while the server does not hold the terminal.
-      const reply = await rt.scan(`${address}/output`, { range: [Math.max(position, 0), position < 0 ? 0 : position + CHUNK] }).catch(() => undefined)
+      // The read fails while the server does not hold the terminal.
+      const reply = await rt.read(`${address}/output`, { range: [Math.max(position, 0), position < 0 ? 0 : position + CHUNK] }).catch(() => undefined)
       if (reply?.kind !== 'bytes' || !el.isConnected) return
       kept = reply.start ?? 0
       let bytes = reply.bytes
       if (position < 0) {
         // The first read starts at the last bytes of the output, and scrolls back as far as the state `scrollBack` says.
         restart(Math.max(kept, reply.total - TAIL))
-        queue(async () => emulator.scroll(-Number(whole(await rt.scan(view.state.scrollBack)))))
+        queue(async () => emulator.scroll(-Number(whole(await rt.read(view.state.scrollBack)))))
         continue
       }
       // A read that starts inside the output starts after the end of a line.
@@ -189,7 +189,7 @@ export default renderer('terminal', async (el, rt, view) => {
     draw()
   }
   rt.subscribe(`${address}/size`, async () => {
-    const reply = await rt.scan(`${address}/size`).catch(() => undefined)
+    const reply = await rt.read(`${address}/size`).catch(() => undefined)
     if (!reply) return
     const { rows, columns } = whole(reply)
     await queue(async () => {
@@ -206,7 +206,7 @@ export default renderer('terminal', async (el, rt, view) => {
 
   // Start the process from the state of the view. The server leaves a terminal that runs as it is.
   const start = async () => {
-    const value = async (name: string, path?: string[]) => whole(await rt.scan(view.state[name], path ? { path } : {}))
+    const value = async (name: string, path?: string[]) => whole(await rt.read(view.state[name], path ? { path } : {}))
     const env = await value('env')
     // A long value of a variable is read on its own.
     for (const name in env) env[name] ??= await value('env', [name])
@@ -215,7 +215,7 @@ export default renderer('terminal', async (el, rt, view) => {
   }
   // The server holds no terminal after it starts, so the terminal starts again, and prints after its old output.
   rt.subscribe(`${address}/status`, async () => {
-    const { state: now, code, signal } = whole(await rt.scan(`${address}/status`))
+    const { state: now, code, signal } = whole(await rt.read(`${address}/status`))
     state = now
     status.textContent = state === 'exited' ? (signal ?? `Exited ${code}`) : ''
     if (state === 'absent') await start()

@@ -1,5 +1,5 @@
 # Any Julia value is a valid value of a workspace: the `data` of an item, the result of a
-# computation, or what a view writes. `scan(value; asked...)` reads a part of a value, so that a
+# computation, or what a view writes. `part(value; asked...)` gives a part of a value, so that a
 # client that shows a table of a million rows, or an array of a gigabyte, asks for what is on its
 # screen alone. The *kind* of a value says what its parts are:
 #
@@ -17,19 +17,19 @@
 # The methods of `kindof` and of `part` below take the kind and the part from the type of the value.
 #
 # Each field of a structure, each column of a table and each element of an array is again a value,
-# which a *path* reaches: `scan(value; path=["points", "x"], ranges=[1:100])` reads the first 100
+# which a *path* reaches: `part(value; path=["points", "x"], ranges=[1:100])` gives the first 100
 # elements of the column `x` of the field `points`.
 #
 # Every value also has *representations*: what `show` writes for the MIME types that the value
 # supports. A function or a figure has no parts worth reading, and a client shows it through
 # `text/plain` or `image/png`.
 
-# The MIME types of the representations that `scan` offers, the richest last.
+# The MIME types of the representations that a read offers, the richest last.
 const REPRESENTATIONS = ("text/plain", "text/html", "image/svg+xml", "image/png")
 
-# The name of each type that a scan has read, as `string` prints it. Julia searches every loaded
+# The name of the type of each value that was read, as `string` prints it. Julia searches every loaded
 # module for an alias each time it prints a type with parameters, which takes 0.2 ms for
-# `Matrix{Float64}` and 2.7 ms for a named tuple of ten vectors, so a scan prints each type once.
+# `Matrix{Float64}` and 2.7 ms for a named tuple of ten vectors, so a read prints each type once.
 # The names stay for the life of the process, as the types do.
 const TYPE_NAMES = Base.Lockable(IdDict{Type,String}())
 
@@ -58,61 +58,13 @@ field(x, ::Val{:structure}, name) = getfield(x, Symbol(name))
 field(x, _, name) = error("A value of the type $(typeof(x)) has no part '$name'")
 
 """
-    scan(value; path=[], asked...) -> NamedTuple
+    part(value; path=[], mime=nothing, asked...) -> NamedTuple
 
-Read a part of `value`, which is any Julia value. The reply says what kind of value it holds in
-`kind`, and `asked` names the part in the terms of that kind. Every range counts from 1, and a
-request without a range asks for the whole value. The kind comes from the type of
-type of the value.
-
-Through an input of items, the path `[id, "data"]` reaches the data of the item `id`, and
-`[id, "metadata"]` its metadata.
-
-| `kind` | The value is | The request names | The reply holds |
-|:---|:---|:---|:---|
-| `:table` | a Tables.jl table | `rows`, a range, and `columns`, a list of names | `table`, a named tuple with one vector for each column asked for; `total`, the number of rows of the table; `columns`, the names of all its columns |
-| `:array` | any other `AbstractArray` | `ranges`, a range for each dimension, where `nothing` or a missing entry is the whole dimension | `values`, the array of the elements in the ranges; `ranges`, the ranges read; `size`, the size of the array |
-| `:text` | an `AbstractString` | `range`, a range of bytes | `text`, the characters that start in the range; `range`, the bytes that they take; `total`, the number of bytes of the text |
-| `:bytes` | an `AbstractVector{UInt8}` | `range` | `bytes`; `range`, the range read; `total`, the number of bytes |
-| `:scalar` | a number, a symbol, a character, `nothing` or `missing` | nothing | `value` |
-| `:structure` | anything else | `fields`, a range | `fields`, one entry for each field in the range; `total`, the number of fields |
-
-A range with a step reads an array at a reduced resolution: `ranges=[1:10:4000, 1:10:3000]` reads
-every tenth row and column, which is what a client asks for when its window has fewer pixels than
-the array has elements.
-
-The fields of a structure are the fields of a struct, the entries of a dictionary by the text of
-their keys, or the elements of a tuple by their numbers. Each entry of `fields` holds the `name`
-of the field, its `kind`, its `summary`, such as `"201×11 Matrix{Float64}"`, and its `value` when
-the field is a scalar or a text of at most 200 bytes.
-
-`path` is a list of names that leads from `value` to the value to read: the name of a field of a
-structure, of a column of a table, or the number of an element of an array.
-
-    scan(value; path=[], mime) -> (; kind=:representation, mime, bytes, type, representations)
-
-Read a *representation* of the value: the bytes that `show` writes for the MIME type `mime`.
-Every reply holds `type`, the name of the type of the value, and `representations`, the MIME types
-that the value supports among `text/plain`, `text/html`, `image/svg+xml` and `image/png`. Every
-value supports `text/plain`, so a value of a type that has no method of its own, such as a
-function, still shows as text and through its fields.
-
-```julia
-scan(rand(4000, 3000); ranges=[1:30, 1:8]).values     # a 30×8 matrix
-scan((; name="D2", points=rand(100, 2)); path=["points"], ranges=[1:10]).size    # (100, 2)
-scan(sin).kind, scan(sin; mime="text/plain").bytes    # :structure, the text that the REPL shows
-```
-
-A scan takes the time of the part that it returns, whatever the size of the value, with these
-exceptions:
-
-- a table whose type keeps its rows one by one, such as a vector of named tuples, is turned into
-  columns whole at each scan;
-- a dictionary is walked from its first entry to the last entry of `fields`;
-- `text/plain` shows an array or a dictionary cut to one screen, as the REPL does, and any other
-  representation takes the time of the whole value.
+Internal. The part of `value` that `asked` names, as [`read`](@ref read(::Workspace, ::AbstractString)) returns it for the value
+at an address: `path` leads from `value` to the value to read, and `mime` asks for a
+representation in place of a part.
 """
-function scan(value; path=(), mime=nothing, asked...)
+function part(value; path=(), mime=nothing, asked...)
     for name in path
         value = field(value, name)
     end
@@ -127,7 +79,7 @@ end
 # The part `range` of the `total` entries of a value, where `nothing` is all of them.
 within(range, total::Integer) = range === nothing ? (1:total) : intersect(range, 1:total)
 
-# The part of a value of each kind that a request asks for, as `scan` returns it.
+# The part of a value of each kind that a request asks for, as a read returns it.
 function part(x, ::Val{:table}; rows=nothing, columns=nothing, _...)
     whole = Tables.columns(x)
     names = collect(Symbol, Tables.columnnames(whole))

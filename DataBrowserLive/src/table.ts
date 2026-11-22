@@ -144,7 +144,7 @@ export default renderer('table', (el, rt, view) => {
       })
   }
 
-  // Scan the visible rows of the visible columns and show them. A request made during a scan runs once, after it.
+  // Read the visible rows of the visible columns and show them. A request made during a read runs once, after it.
   const draw = async () => {
     again = true
     if (drawing || waiting || !names.length) return
@@ -157,7 +157,7 @@ export default renderer('table', (el, rt, view) => {
         // short scroll shows. Every row also carries its id.
         const all = columns()
         const placed = all.filter(column => column.left + column.width > el.scrollLeft - WIDTH && column.left < el.scrollLeft + el.clientWidth + WIDTH)
-        const batch = await rt.scan(view.inputs.rows, {
+        const batch = await rt.read(view.inputs.rows, {
           rows: [first, first + Math.ceil(el.clientHeight / ROW_HEIGHT) + 1],
           columns: [...new Set(['id', ...placed.map(column => column.name)])],
         })
@@ -209,7 +209,7 @@ export default renderer('table', (el, rt, view) => {
     // The cursor moves at once, so that the next key starts from it.
     cursor = row
     if (how !== 'range') anchor = row
-    const batch = await rt.scan(view.inputs.rows, { rows: [Math.min(from, row), Math.max(from, row) + 1], columns: ['id'] })
+    const batch = await rt.read(view.inputs.rows, { rows: [Math.min(from, row), Math.max(from, row) + 1], columns: ['id'] })
     const found = 'table' in batch ? batch.table.toArray().map(values => String(values.id)) : []
     if (how !== 'toggle') selected = found
     else selected = selected.includes(found[0]) ? selected.filter(id => id !== found[0]) : [...selected, found[0]]
@@ -293,7 +293,7 @@ export default renderer('table', (el, rt, view) => {
   const follow = (address: string, set: (value: any) => void) => {
     let first = true
     rt.subscribe(address, async () => {
-      set(whole(await rt.scan(address)))
+      set(whole(await rt.read(address)))
       if (first) waiting--
       first = false
       draw()
@@ -306,17 +306,17 @@ export default renderer('table', (el, rt, view) => {
   follow(view.state.descending, value => (descending = value))
   // The selection can also change in the host, or in another view that writes this output.
   rt.subscribe(view.outputs.selection, async () => {
-    selected = ((whole(await rt.scan(view.outputs.selection)) as unknown[] | null) ?? []).map(String)
+    selected = ((whole(await rt.read(view.outputs.selection)) as unknown[] | null) ?? []).map(String)
     draw()
   })
   // The table starts from the scroll position kept in the state, and writes its own from then on.
   // TODO: two windows of one view should each keep their own scroll position.
-  rt.scan(view.state.scrollTop).then(batch => {
+  rt.read(view.state.scrollTop).then(batch => {
     top = written = Number(whole(batch) ?? 0)
     waiting--
-    // A scan of no rows gives the columns of the input, which can change with each revision.
+    // A read of no rows gives the columns of the input, which can change with each revision.
     rt.subscribe(view.inputs.rows, async () => {
-      const batch = await rt.scan(view.inputs.rows, { rows: [0, 0] })
+      const batch = await rt.read(view.inputs.rows, { rows: [0, 0] })
       names = 'table' in batch ? batch.table.schema.fields.map(field => field.name) : []
       await draw()
     })

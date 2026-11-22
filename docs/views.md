@@ -10,7 +10,7 @@ part of a client that draws one kind of view.
     your script                     the workspace                        a client
     ───────────                     ─────────────                        ────────
     visualize!(workspace, view) ──▶ the views, with the value     ◀──▶  one renderer for each
-    subscribe, scan, write!    ◀──▶ and the revision of each of         kind of view: table,
+    subscribe, read, write!    ◀──▶ and the revision of each of         kind of view: table,
                                     their inputs, outputs and           tree, plot, terminal
                                     states
                                          │
@@ -207,19 +207,19 @@ Three functions read and write the values at these addresses. A client uses the 
 through the [runtime interface](runtime-interface.md), so a script can do everything that a
 client does.
 
-`scan(workspace, address; asked...)` reads a part of the value at an address. The value is any
+`read(workspace, address; asked...)` reads a part of the value at an address. The value is any
 Julia value, and the reply names its *kind* in `kind`, which says what a part is. The items of an
 input have the kind `:items`: the reply holds the rows asked for as `table`, a named tuple with
 one vector for each column, and the number of items of the input as `total`. Every reply also
 holds the revision that the part shows as `revision`.
 
 ```julia
-found = scan(workspace, "view/table/input/rows"; rows=1:30, columns=["id", "label"])
+found = read(workspace, "view/table/input/rows"; rows=1:30, columns=["id", "label"])
 found.table.label    # the labels of the first 30 items, at most
 found.total          # the number of items of the input
 ```
 
-What `scan` returns depends on the address:
+What `read` returns depends on the address:
 
 | Address | `kind` | The reply holds |
 | --- | --- | --- |
@@ -230,27 +230,27 @@ What `scan` returns depends on the address:
 | `views` | `:views` | `table`, with one row for each view, in the order in which they were added, and the columns `id`, `kind`, and `inputs`, `outputs` and `state`, each a dictionary from the name of a field to its address |
 | `layout` | `:text` | `text`, the layout as JSON text; `missing` before the first write |
 
-The data of an item is a value of any type, and a scan reads a part of it in the terms of its
+The data of an item is a value of any type, and a read gives a part of it in the terms of its
 kind: rows and columns of a table, a range for each dimension of an array, a range of bytes of a
 text, or a range of the fields of a struct. The names that follow `"data"` in `path` lead to a
 field, a column or an element:
 
 ```julia
 at = "view/value/input/items"
-scan(workspace, at; path=["map 3", "data"], ranges=[1:30, 1:8]).values         # a 30×8 matrix
-scan(workspace, at; path=["map 3", "data"], ranges=[1:10:4000, 1:10:3000])     # every tenth element
-scan(workspace, at; path=["run 12", "data", "points"], rows=1:100)             # a field that is a table
-scan(workspace, at; path=["fit 2", "data"], mime="text/plain").bytes           # what the REPL prints
+read(workspace, at; path=["map 3", "data"], ranges=[1:30, 1:8]).values         # a 30×8 matrix
+read(workspace, at; path=["map 3", "data"], ranges=[1:10:4000, 1:10:3000])     # every tenth element
+read(workspace, at; path=["run 12", "data", "points"], rows=1:100)             # a field that is a table
+read(workspace, at; path=["fit 2", "data"], mime="text/plain").bytes           # what the REPL prints
 ```
 
-The docstring of `scan` in [the API reference](api.md) describes each kind.
+The docstring of `read` in [the API reference](api.md) describes each kind.
 
-`scan` never waits for an item. An item that is not computed yet shows the label and metadata of
+`read` never waits for an item. An item that is not computed yet shows the label and metadata of
 its latest version that has a result, and an id that the workspace does not have shows empty
 cells. Likewise, while the data of an item is computed or read from its store, the reply holds
 `missing` with `working=true`, and the input gets a new revision when the data is there. Also,
-`scan` takes the time of the part that it returns, whatever the number of items and the size of
-the data. A table with a state `sortBy` is the exception: each scan of its input sorts every row.
+`read` takes the time of the part that it returns, whatever the number of items and the size of
+the data. A table with a state `sortBy` is the exception: each read of its input sorts every row.
 
 `subscribe(f, workspace, address)` calls `f(revision)` once at the start, and again each time the
 value at the address has a new revision. `f` gets the latest revision only: while a call of `f`
@@ -259,7 +259,7 @@ on the returned subscription ends the calls.
 
 ```julia
 subscription = subscribe(workspace, "view/table/input/rows") do revision
-    found = scan(workspace, "view/table/input/rows"; rows=1:30)
+    found = read(workspace, "view/table/input/rows"; rows=1:30)
     println(found.total, " selected items at revision ", revision)
 end
 select!(workspace, files[1:1])    # prints again, shortly after
@@ -275,16 +275,16 @@ field holds, so `write!` to an input throws.
 write!(workspace, "view/table/state/hidden", ["id", "groups", "tags"])    # hide three columns
 
 write!(workspace, "view/all/output/selection", files)
-scan(workspace, "view/picked/input/rows").table.id == files    # through the link
+read(workspace, "view/picked/input/rows").table.id == files    # through the link
 ```
 
 A client expands a group of a tree by writing the state `expanded`, which holds the ids of the
 expanded groups. The first line of the tree of the example is the group of the folder:
 
 ```julia
-lines = scan(workspace, "view/tree/input/items").table
+lines = read(workspace, "view/tree/input/items").table
 write!(workspace, "view/tree/state/expanded", [lines.id[1]])
-scan(workspace, "view/tree/input/items").total    # 3: the group and its two members
+read(workspace, "view/tree/input/items").total    # 3: the group and its two members
 ```
 
 ## Terminals
@@ -338,7 +338,7 @@ terminal runs by writing its state, and the change takes effect when the process
 write!(workspace, "view/repl/state/args", ["--project", "--threads=4"])
 ```
 
-TODO: `scan` and `write!` of Julia do not reach the addresses of the terminal server, so a script
+TODO: `read` and `write!` of Julia do not reach the addresses of the terminal server, so a script
 cannot read the output of a terminal or type into it.
 
 ## What the workspace keeps between sessions

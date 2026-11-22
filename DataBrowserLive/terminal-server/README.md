@@ -54,7 +54,7 @@ the last block file and keeps none of it in memory. A read of a range of positio
 that range from disk.
 
 Each terminal has a `limit`, the most output bytes to keep. When the output is larger, the server
-deletes the oldest block files. Positions keep counting, and each scan reports `start`, the first
+deletes the oldest block files. Positions keep counting, and each read reports `start`, the first
 position still kept. The default limit is 1 GiB, and a limit of 0 keeps everything.
 
 ## What survives
@@ -81,11 +81,11 @@ bytes, little-endian, followed by one MessagePack map with a field `op`.
 
 | Client sends | Server replies |
 | --- | --- |
-| `{"op":"hello"}` | `{"op":"hello","capabilities":["subscribe","scan","write","request"]}` |
+| `{"op":"hello"}` | `{"op":"hello","capabilities":["subscribe","read","write","request"]}` |
 | `{"op":"subscribe","address":A}` | `{"op":"revision","address":A,"revision":N}` at once, and again after each change |
 | `{"op":"unsubscribe","address":A}` | nothing |
-| `{"op":"scan","request":R,"address":A,"range":[from,to]}` on an output | `{"op":"scan","request":R,"address":A,"kind":"bytes","revision":N,"bytes":<binary>,"range":[from,to],"total":N,"start":S}` |
-| `{"op":"scan","request":R,"address":A}` on a size or a status | `{"op":"scan","request":R,"address":A,"kind":"structure","revision":N,"fields":[...],"total":N}` |
+| `{"op":"read","request":R,"address":A,"range":[from,to]}` on an output | `{"op":"read","request":R,"address":A,"kind":"bytes","revision":N,"bytes":<binary>,"range":[from,to],"total":N,"start":S}` |
+| `{"op":"read","request":R,"address":A}` on a size or a status | `{"op":"read","request":R,"address":A,"kind":"structure","revision":N,"fields":[...],"total":N}` |
 | `{"op":"write","address":A,"value":V}` | nothing |
 | `{"op":"request","request":R,"address":A,"name":NAME,"arguments":{...}}` | `{"op":"reply","request":R,"result":...}` |
 
@@ -93,20 +93,20 @@ A message that fails gets `{"op":"error","message":"..."}`, with the `request` o
 it has one, and with its `address` if it has one. While a client is slow to read, the revisions
 of one address collapse into the newest.
 
-A scan reply has the form that the Julia host gives a value of the same kind (see
+A read reply has the form that the Julia host gives a value of the same kind (see
 `docs/runtime-interface.md`): an output is `bytes`, and a size or a status is a `structure`,
 whose `fields` hold the `name`, the `kind`, the `summary` and the `value` of each field.
 
 A terminal with the id `x` has four addresses:
 
-| Address | Scan | Write | Revision |
+| Address | Read | Write | Revision |
 | --- | --- | --- | --- |
 | `terminal/x/output` | the kept bytes of the positions `from` up to, but without, `to` | | the position after the last byte |
 | `terminal/x/input` | | bytes, sent to the process as if typed | |
 | `terminal/x/size` | the fields `rows` and `columns` | `{"rows","columns"}` resizes the PTY | the count of resizes |
 | `terminal/x/status` | the field `state`, and `code` or `signal` after an exit | | goes up at each start and each exit |
 
-One scan of an output returns at most 4 MiB. In the reply, `range` holds the positions of the
+One read of an output returns at most 4 MiB. In the reply, `range` holds the positions of the
 bytes returned, which start at `from`, or at `start`, the first position still kept, when `from`
 is already dropped; `total` is the position after the last byte of the output. A reader that
 wants more asks again from the end of `range`.

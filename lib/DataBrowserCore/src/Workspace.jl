@@ -423,7 +423,7 @@ mutable struct Views
     const subscriptions::Dict{String,Vector{Subscription}}
     ## For each `Computed` input, its last result that is ready; see `tell!`.
     const computed::Dict{Computed,Any}
-    ## The items that the scans of their data loaded last, the latest first; see `loaded`.
+    ## The items that the reads of their data loaded last, the latest first; see `loaded`.
     const loaded::Vector{Any}
     const lost::Vector{Pair{String,Any}}
     unsaved::Bool

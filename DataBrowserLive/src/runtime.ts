@@ -2,10 +2,10 @@
 // Rust side of the client (`src-tauri/src/main.rs`), which sends each address to the host that
 // owns it and connects again to a host that restarts:
 //
-//     renderers ── rt.subscribe, rt.scan, ──▶ invoke('subscribe' | 'unsubscribe' | 'scan' | 'write' | 'request')
+//     renderers ── rt.subscribe, rt.read, ──▶ invoke('subscribe' | 'unsubscribe' | 'read' | 'write' | 'request')
 //                  rt.write, rt.request
 //
-// The reply to a scan or to a request arrives as the bytes of the MessagePack map that the host sent.
+// The reply to a read or to a request arrives as the bytes of the MessagePack map that the host sent.
 
 import { Channel, invoke } from '@tauri-apps/api/core'
 import { decode as unpack } from '@msgpack/msgpack'
@@ -15,7 +15,7 @@ import { tableFromIPC, type Table } from 'apache-arrow'
 export type Span = [number, number] | [number, number, number]
 
 /**
- * The part of a value to scan, in the terms of its kind; a part left out is the whole. `path`
+ * The part of a value to read, in the terms of its kind; a part left out is the whole. `path`
  * leads from the value at the address to the value to read, such as `[id, 'data']` for the data
  * of an item of an input. `mime` asks for a representation of the value in place of a part.
  */
@@ -37,7 +37,7 @@ export type Part = {
 export type Field = { name: string; kind: string; summary: string; value: unknown }
 
 /**
- * The reply to a scan. `kind` says what kind of value the reply holds, and so which fields it has.
+ * The reply to a read. `kind` says what kind of value the reply holds, and so which fields it has.
  * `working` tells that a later value is on its way, and a new revision then follows. A value
  * also has `type`, the name of its Julia type, and `representations`, the MIME types that it
  * can be shown as.
@@ -54,7 +54,7 @@ export type Reply = { revision: number; working: boolean; type?: string; represe
   | { kind: 'representation'; mime: string; bytes: Uint8Array }
 )
 
-/** The reply to a scan, from the fields of the message of the host, where a binary field holds bytes. */
+/** The reply to a read, from the fields of the message of the host, where a binary field holds bytes. */
 export function decode(message: Record<string, any>): Reply {
   if (message.table) message.table = tableFromIPC(message.table)
   if (message.values) {
@@ -85,7 +85,7 @@ export interface Runtime {
    */
   subscribe(address: string, f: (revision: number) => unknown): () => void
   /** Ask for a part of the value at `address`. */
-  scan(address: string, part?: Part): Promise<Reply>
+  read(address: string, part?: Part): Promise<Reply>
   /** Make a new revision of `address` with `value`. Nothing waits for the host. */
   write(address: string, value: unknown): void
   /** Ask the host that owns `address` to do what `name` names, such as `terminal.start`, and give its result. */
@@ -122,9 +122,9 @@ export function connect(): Runtime {
         id.then(id => invoke('unsubscribe', { id }))
       }
     },
-    async scan(address, part = {}) {
-      // A scan that fails rejects with the message of the host.
-      const bytes = await invoke<ArrayBuffer>('scan', { address, part }).catch(message => Promise.reject(new Error(message)))
+    async read(address, part = {}) {
+      // A read that fails rejects with the message of the host.
+      const bytes = await invoke<ArrayBuffer>('read', { address, part }).catch(message => Promise.reject(new Error(message)))
       return decode(unpack(new Uint8Array(bytes)) as Record<string, any>)
     },
     // TODO: a write made while the host is away is lost.

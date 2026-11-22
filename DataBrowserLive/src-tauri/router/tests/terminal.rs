@@ -14,11 +14,11 @@ fn field<'a>(map: &'a Value, name: &str) -> &'a Value {
     &fields.iter().find(|(key, _)| key.as_str() == Some(name)).unwrap_or_else(|| panic!("the reply has '{name}'")).1
 }
 
-/// The reply to a scan, as a MessagePack map.
-fn scan(router: &Router, address: &str, part: Value) -> Value {
+/// The reply to a read, as a MessagePack map.
+fn read(router: &Router, address: &str, part: Value) -> Value {
     let (sender, receiver) = mpsc::channel();
-    router.scan(address, &part, move |reply| sender.send(reply).unwrap());
-    let bytes = receiver.recv_timeout(WAIT).expect("the server answers a scan").unwrap();
+    router.read(address, &part, move |reply| sender.send(reply).unwrap());
+    let bytes = receiver.recv_timeout(WAIT).expect("the server answers a read").unwrap();
     rmpv::decode::read_value(&mut &bytes[..]).unwrap()
 }
 
@@ -32,7 +32,7 @@ fn request(router: &Router, address: &str, name: &str, arguments: Value) -> Valu
 
 /// The state of the terminal `a`.
 fn state(router: &Router) -> String {
-    let status = scan(router, "terminal/a/status", Value::Nil);
+    let status = read(router, "terminal/a/status", Value::Nil);
     field(&field(&status, "fields").as_array().unwrap()[0], "value").as_str().unwrap().to_string()
 }
 
@@ -41,7 +41,7 @@ fn output(router: &Router, from: u64, text: &str) -> (Vec<u8>, u64) {
     let mut bytes = Vec::new();
     for _ in 0..200 {
         let part = Value::Map(vec![("range".into(), Value::Array(vec![(from + bytes.len() as u64).into(), u64::MAX.into()]))]);
-        bytes.extend(field(&scan(router, "terminal/a/output", part), "bytes").as_slice().unwrap());
+        bytes.extend(field(&read(router, "terminal/a/output", part), "bytes").as_slice().unwrap());
         if String::from_utf8_lossy(&bytes).contains(text) {
             let end = from + bytes.len() as u64;
             return (bytes, end);

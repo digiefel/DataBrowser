@@ -1,6 +1,6 @@
 // The declaration is in Julia: kind :value, input items, and the state image and expanded. This
 // client draws every view of kind :value with this renderer. The view shows the data of each item
-// of its input, which is a Julia value of any type, by the kind that a scan gives it:
+// of its input, which is a Julia value of any type, by the kind that a read gives it:
 //
 //     kind        drawn as
 //     table       a table, of the rows and the columns on screen
@@ -35,7 +35,7 @@ export default renderer('value', (el, rt, view) => {
   // The items on screen, each with its section and the function that draws its data again.
   let shown: { id: string; section: HTMLElement; redraw: () => Promise<void> }[] = []
 
-  const scan = (path: string[], part: Part = {}) => rt.scan(view.inputs.items, { path, ...part })
+  const read = (path: string[], part: Part = {}) => rt.read(view.inputs.items, { path, ...part })
   const element = (tag: string, className: string, text = '') => Object.assign(document.createElement(tag), { className, textContent: text })
 
   // Draw the rows and the columns on screen of a table of `total` rows, where `names(from, to)`
@@ -96,7 +96,7 @@ export default renderer('value', (el, rt, view) => {
     const [height, width, depth = 1] = size
     const colors = size.length === 3 && (depth === 3 || depth === 4)
     const step = Math.max(1, Math.ceil(height / PIXELS), Math.ceil(width / PIXELS))
-    const reply = await scan(path, { ranges: [[0, height, step], [0, width, step], [0, colors ? depth : 1]] })
+    const reply = await read(path, { ranges: [[0, height, step], [0, width, step], [0, colors ? depth : 1]] })
     if (reply.kind !== 'array') return
     const [h, w] = reply.shape
     const values = Array.from(reply.values, Number)
@@ -122,7 +122,7 @@ export default renderer('value', (el, rt, view) => {
   }
 
   // Draw the value at `path` in `body`, by its kind, and return the function that draws it again
-  // after a new revision. `probe` is the reply to a scan of no part of the value.
+  // after a new revision. `probe` is the reply to a read of no part of the value.
   const draw = (body: HTMLElement, path: string[], probe: Reply): (() => Promise<unknown>) => {
     body.className = `value-body ${probe.kind}`
     body.onscroll = null
@@ -133,9 +133,9 @@ export default renderer('value', (el, rt, view) => {
     if (probe.kind === 'table') {
       const columns = probe.columns ?? []
       return grid(body, probe.total, columns.length, (from, to) => columns.slice(from, to), async (rows, [from, to]) => {
-        const reply = await scan(path, { rows, columns: columns.slice(from, to) })
-        const read = reply.kind === 'table' ? columns.slice(from, to).map(name => reply.table.getChild(name)) : []
-        return (row, column) => read[column]?.get(row)
+        const reply = await read(path, { rows, columns: columns.slice(from, to) })
+        const found = reply.kind === 'table' ? columns.slice(from, to).map(name => reply.table.getChild(name)) : []
+        return (row, column) => found[column]?.get(row)
       }, false)
     }
     if (probe.kind === 'array') {
@@ -145,11 +145,11 @@ export default renderer('value', (el, rt, view) => {
       // TODO: choose the element of the other dimensions.
       const rest = size.slice(2).map(() => [0, 1] as [number, number])
       return grid(body, size[0] ?? 0, size[1] ?? 1, (from, to) => Array.from({ length: to - from }, (_, n) => String(from + n + 1)), async (rows, columns) => {
-        const reply = await scan(path, { ranges: [rows, ...(size.length > 1 ? [columns] : []), ...rest] })
+        const reply = await read(path, { ranges: [rows, ...(size.length > 1 ? [columns] : []), ...rest] })
         if (reply.kind !== 'array') return () => undefined
         const height = reply.shape[0]
-        const read = reply.json ? (value: unknown) => JSON.parse(String(value)) : (value: unknown) => value
-        return (row, column) => read(reply.values[row + column * height])
+        const element = reply.json ? (value: unknown) => JSON.parse(String(value)) : (value: unknown) => value
+        return (row, column) => element(reply.values[row + column * height])
       }, true)
     }
     if (probe.kind === 'text') {
@@ -161,7 +161,7 @@ export default renderer('value', (el, rt, view) => {
       const more = async () => {
         if (reading || end >= probe.total || body.scrollTop + 2 * body.clientHeight < body.scrollHeight) return
         reading = true
-        const reply = await scan(path, { range: [end, end + TEXT] })
+        const reply = await read(path, { range: [end, end + TEXT] })
         if (reply.kind === 'text') {
           text.append(reply.text)
           end = reply.range[1] > end ? reply.range[1] : probe.total
@@ -175,7 +175,7 @@ export default renderer('value', (el, rt, view) => {
     if (probe.kind === 'bytes') {
       // TODO: the bytes after the first BYTES.
       return async () => {
-        const reply = await scan(path, { range: [0, BYTES] })
+        const reply = await read(path, { range: [0, BYTES] })
         if (reply.kind !== 'bytes') return
         const lines = []
         for (let at = 0; at < reply.bytes.length; at += 16)
@@ -195,7 +195,7 @@ export default renderer('value', (el, rt, view) => {
     const mime = ['image/png', 'image/svg+xml', 'text/html'].find(type => types.includes(type)) ?? (probe.total === 0 ? 'text/plain' : undefined)
     if (mime) {
       return async () => {
-        const reply = await scan(path, { mime })
+        const reply = await read(path, { mime })
         if (reply.kind !== 'representation') return
         if (mime.startsWith('image/')) {
           const picture = document.createElement('img')
@@ -218,7 +218,7 @@ export default renderer('value', (el, rt, view) => {
     body.replaceChildren(list)
     const open = new Map<string, () => Promise<unknown>>()
     return async () => {
-      const reply = await scan(path, { fields: [0, FIELDS] })
+      const reply = await read(path, { fields: [0, FIELDS] })
       if (reply.kind !== 'structure') return
       const names = reply.fields.map(field => field.name).join('\n')
       if (list.dataset.names === names) return Promise.all([...open.values()].map(redraw => redraw()))
@@ -260,14 +260,14 @@ export default renderer('value', (el, rt, view) => {
     }
   }
 
-  // Draw the value at `path` in `body`, and return what a scan of no part of it says. The value is
+  // Draw the value at `path` in `body`, and return what a read of no part of it says. The value is
   // drawn anew only when its kind, type or size changed: a table that scrolls keeps its place
   // when another row arrives.
   const drawn = new WeakMap<HTMLElement, { signature: string; redraw: () => Promise<unknown> }>()
   const follow = async (body: HTMLElement, path: string[]): Promise<Reply | undefined> => {
     let probe: Reply
     try {
-      probe = await scan(path, NOTHING)
+      probe = await read(path, NOTHING)
     } catch (error) {
       drawn.delete(body)
       body.className = 'value-body failed'
@@ -283,7 +283,7 @@ export default renderer('value', (el, rt, view) => {
 
   // One section for each item: its label and the type of its data, then the data.
   const list = async () => {
-    const reply = await rt.scan(view.inputs.items, { rows: [0, ITEMS], columns: ['id', 'label'] })
+    const reply = await rt.read(view.inputs.items, { rows: [0, ITEMS], columns: ['id', 'label'] })
     // The result of a computation that is no list of items is one value, which shows alone.
     const rows = reply.kind === 'items' ? reply.table.toArray().map(row => ({ id: String(row.id), label: String(row.label), path: [String(row.id), 'data'] })) : [{ id: '', label: '', path: [] }]
     if (rows.map(row => row.id).join('\n') !== shown.map(item => item.id).join('\n')) {
@@ -315,10 +315,10 @@ export default renderer('value', (el, rt, view) => {
 
   // The state can also change in the host or in another window.
   rt.subscribe(view.state.image, async () => {
-    image = Boolean(whole(await rt.scan(view.state.image)))
+    image = Boolean(whole(await rt.read(view.state.image)))
     await Promise.all(shown.map(item => item.redraw()))
   })
-  rt.scan(view.state.expanded).then(reply => {
+  rt.read(view.state.expanded).then(reply => {
     expanded = (whole(reply) as string[] | null) ?? []
     rt.subscribe(view.inputs.items, list)
   })

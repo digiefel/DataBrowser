@@ -6,29 +6,29 @@
 # ```text
 #     client                                               host
 #     {op: "hello"}                                     ─▶
-#                                                       ◀─ {op: "hello", capabilities: ["subscribe", "scan", "write"]}
+#                                                       ◀─ {op: "hello", capabilities: ["subscribe", "read", "write"]}
 #     {op: "subscribe", address: A}                     ─▶
 #                                                       ◀─ {op: "revision", address: A, revision: N}
 #                                                          now, and again at each new revision
 #     {op: "unsubscribe", address: A}                   ─▶
-#     {op: "scan", request: R, address: A,
+#     {op: "read", request: R, address: A,
 #      path: [...], rows: [first, last], ...}           ─▶
-#                                                       ◀─ {op: "scan", request: R, address: A, revision: N,
+#                                                       ◀─ {op: "read", request: R, address: A, revision: N,
 #                                                           working: B, kind: K, ...}
 #     {op: "write", address: A, value: V}               ─▶
 # ```
 #
 # An *address* names a value of the workspace, such as `views` or `view/table1/input/rows`, and a
-# *revision* is a number that increases each time the value changes: see `subscribe`, `scan` and
+# *revision* is a number that increases each time the value changes: see `subscribe`, `read` and
 # `write!` of DataBrowserCore, which answer these messages. The address `layout` holds one value
 # for the client to keep which windows it shows, and where: a write gives it any value that JSON
-# can hold, and a scan returns that value as JSON text.
+# can hold, and a read returns that value as JSON text.
 #
-# A scan reads a part of a value of any type. The request is an open map: beside `op`, `request`
-# and `address`, its fields are the keyword arguments of `scan` of DataBrowserCore, which name the
+# A read gives a part of a value of any type. The request is an open map: beside `op`, `request`
+# and `address`, its fields are the keyword arguments of `read` of DataBrowserCore, which name the
 # part: `path`, `rows`, `columns`, `ranges`, `range`, `fields` and `mime`. The reply is an open map
 # too: beside `revision` and `working`, it holds `kind`, the kind of the value, and the fields that
-# `scan` returns for that kind. Three things differ from Julia:
+# `read` returns for that kind. Three things differ from Julia:
 #
 # - A range is `[first, last]`, where `first` counts from 0 and `last` is left out, or
 #   `[first, last, step]`. So `rows: [0, 30]` asks for the first 30 rows.
@@ -41,9 +41,9 @@
 #
 # `working` is `true` when a later value is on its way: the result of a computation that runs, or
 # the data of an item that is computed or loaded. The reply then holds the last value, or `missing`
-# as a scalar, and a new revision follows. When the computation failed, the scan gets the reply `error`.
+# as a scalar, and a new revision follows. When the computation failed, the read gets the reply `error`.
 # A request that fails gets the reply `{op: "error", request: R, message: "..."}`, where `request`
-# is nil for a message other than a scan.
+# is nil for a message other than a read.
 
 import Arrow
 import JSON
@@ -84,11 +84,11 @@ function batch(table::NamedTuple)::Binary
     return Binary(take!(stream))
 end
 
-# The range that a scan request gives as `[first, last]` or `[first, last, step]`, where `first`
+# The range that a read request gives as `[first, last]` or `[first, last, step]`, where `first`
 # counts from 0 and `last` is left out; `nothing` asks for everything.
 span(x) = x === nothing ? nothing : length(x) == 3 ? (Int(x[1])+1:Int(x[3]):Int(x[2])) : (Int(x[1])+1:Int(x[2]))
 
-# A field of a scan reply as MessagePack holds it: a range as a request gives it, a symbol as its
+# A field of a read reply as MessagePack holds it: a range as a request gives it, a symbol as its
 # text, bytes as a binary field, and a number that MessagePack has no type for as its text.
 wire(x::Union{Bool,Base.BitInteger64,Base.IEEEFloat}) = x
 wire(x::Union{AbstractString,Nothing}) = x
@@ -147,7 +147,7 @@ function serve(workspace)
             while true
                 client = Sockets.accept(server)
                 ## The operating system gives a socket a buffer of 8 KiB on macOS. With 1 MiB,
-                ## the reply to the scan of a table of 8 MB is sent in about half the time.
+                ## the reply to the read of a table of 8 MB is sent in about half the time.
                 ccall(:uv_send_buffer_size, Cint, (Ptr{Cvoid}, Ref{Cint}), client.handle, 1 << 20)
                 push!(filter!(isopen, clients), client)
                 errormonitor(Threads.@spawn answer(workspace, client))
@@ -187,7 +187,7 @@ function answer(workspace, socket)::Nothing
             op, address = get(message, "op", nothing), get(message, "address", "")
             try
                 if op == "hello"
-                    send((; op="hello", capabilities=["subscribe", "scan", "write"]))
+                    send((; op="hello", capabilities=["subscribe", "read", "write"]))
                 elseif op == "subscribe"
                     ## A second subscription to an address replaces the first, and sends the
                     ## revision again.
@@ -197,15 +197,15 @@ function answer(workspace, socket)::Nothing
                     end
                 elseif op == "unsubscribe"
                     haskey(subscriptions, address) && close(pop!(subscriptions, address))
-                elseif op == "scan"
-                    ## The fields that name the part are the keyword arguments of `scan`.
+                elseif op == "read"
+                    ## The fields that name the part are the keyword arguments of `read`.
                     asked = (Symbol(name) => name in ("rows", "range", "fields") ? span(value) : name == "ranges" ? map(span, value) : value
                         for (name, value) in message if !(name in ("op", "request", "address")))
-                    found = scan(workspace, address; asked...)
+                    found = read(workspace, address; asked...)
                     reply = wire(Base.structdiff(found, (; table=0, values=0)))
                     haskey(found, :table) && (reply["table"] = batch(found.table))
                     haskey(found, :values) && merge!(reply, Dict("values" => batch((; values=vec(found.values))), "shape" => collect(size(found.values))))
-                    send(merge!(reply, Dict("op" => "scan", "request" => message["request"], "address" => address)))
+                    send(merge!(reply, Dict("op" => "read", "request" => message["request"], "address" => address)))
                 elseif op == "write"
                     write!(workspace, address, message["value"])
                 else

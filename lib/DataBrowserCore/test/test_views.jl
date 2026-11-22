@@ -37,24 +37,24 @@ DataBrowserAPI.process(::WafersProject, wafer::Wafer) = MeasuredWafer(wafer.name
 const ENVIRONMENT = Base.active_project()
 Base.set_active_project(joinpath(mktempdir(), "Project.toml"))
 
-@testset "views: subscribe, scan and write" begin
+@testset "views: subscribe, read and write" begin
     workspace = W.open_workspace(WafersProject(), WafersSource(); cache=false)
     try
         W.wait_workspace_idle!(workspace; timeout=20)
         table = W.visualize!(workspace, W.TableView(); id="table")
         linked = W.visualize!(workspace, W.TableView(; rows=Link("table", :selection)); id="linked")
-        @test W.scan(workspace, "views").table.id == ["table", "linked"]
+        @test read(workspace, "views").table.id == ["table", "linked"]
 
         # A subscriber of the input gets a new revision when the selection changes.
-        rows = W.scan(workspace, "views").table.inputs[1]["rows"]
+        rows = read(workspace, "views").table.inputs[1]["rows"]
         revisions = Channel{Int}(Inf)
         W.subscribe(revision -> put!(revisions, revision), workspace, rows)
         first = take!(revisions)
         W.select!(workspace, ["w2", "w1"])
         @test take!(revisions) > first
-        scanned = W.scan(workspace, rows; rows=1:1, columns=[:id, :lot])
-        @test scanned.table == (id=["w2"], lot=["Lw2"])
-        @test scanned.total == 2
+        found = read(workspace, rows; rows=1:1, columns=[:id, :lot])
+        @test found.table == (id=["w2"], lot=["Lw2"])
+        @test found.total == 2
 
         # Writing an output wakes the subscriber of the input linked to it.
         woken = Channel{Int}(Inf)
@@ -62,8 +62,8 @@ Base.set_active_project(joinpath(mktempdir(), "Project.toml"))
         first = take!(woken)
         W.write!(workspace, "view/$table/output/selection", ["w1"])
         @test take!(woken) > first
-        @test W.scan(workspace, "view/$linked/input/rows").table.id == ["w1"]
-        @test W.scan(workspace, "view/$table/state/scrollTop").value == 0.0
+        @test read(workspace, "view/$linked/input/rows").table.id == ["w1"]
+        @test read(workspace, "view/$table/state/scrollTop").value == 0.0
 
         # A new result of `w2` gives a new revision to the input that holds `w2`, and none to the
         # input that holds `w1` alone.
@@ -76,18 +76,18 @@ Base.set_active_project(joinpath(mktempdir(), "Project.toml"))
         W.select(workspace, ["w2"])
         @test take!(two) > first
         @test W.revision(workspace, "view/one/input/rows") == before
-        @test W.scan(workspace, "view/two/input/rows"; columns=[:measured]).table.measured == [true]
+        @test read(workspace, "view/two/input/rows"; columns=[:measured]).table.measured == [true]
 
         # A sorted table gives its rows in the order of the column.
         W.visualize!(workspace, W.TableView(; rows=FixedItems(["w2", "w1"]), sortBy="lot"); id="sorted")
-        @test W.scan(workspace, "view/sorted/input/rows"; rows=1:1).table.id == ["w1"]
+        @test read(workspace, "view/sorted/input/rows"; rows=1:1).table.id == ["w1"]
         W.write!(workspace, "view/sorted/state/descending", true)
-        @test W.scan(workspace, "view/sorted/input/rows").table.id == ["w2", "w1"]
+        @test read(workspace, "view/sorted/input/rows").table.id == ["w2", "w1"]
 
         # A write to an output that is the selection of the workspace selects in the workspace.
         W.visualize!(workspace, W.TableView(; selection=ViewOutput(LiveSelection())); id="selecting")
         W.write!(workspace, "view/selecting/output/selection", ["w1"])
-        @test W.scan(workspace, rows).table.id == ["w1"]
+        @test read(workspace, rows).table.id == ["w1"]
 
         # A view without an id gets an id that no view has.
         W.visualize!(workspace, W.TableView(); id="table7")
@@ -115,14 +115,14 @@ slow_count(picked) = (sleep(0.3); (; count=[length(picked)]))
         # Each time the subscriber wakes, it keeps the result that is ready.
         results = Channel{Any}(Inf)
         W.subscribe(workspace, "view/lots/input/rows") do _
-            scanned = W.scan(workspace, "view/lots/input/rows")
-            scanned.working || put!(results, scanned.table)
+            found = read(workspace, "view/lots/input/rows")
+            found.working || put!(results, found.table)
         end
         @test take!(results) == (; lot=["Lw1"])
 
         # After several writes, the results end with the result of the last write.
         foreach(picked -> W.write!(workspace, "view/table/output/selection", picked), (["w2"], ["w1"], ["w1", "w2"]))
-        @test timedwait(() -> W.scan(workspace, "view/lots/input/rows").table == (; lot=["Lw1", "Lw2"]), 20) === :ok
+        @test timedwait(() -> read(workspace, "view/lots/input/rows").table == (; lot=["Lw1", "Lw2"]), 20) === :ok
         W.wait_workspace_idle!(workspace; timeout=20)
         sleep(0.5)
         last = nothing
@@ -135,8 +135,8 @@ slow_count(picked) = (sleep(0.3); (; count=[length(picked)]))
         W.visualize!(workspace, W.TableView(; rows=Computed(slow_count, Link("table", :selection))); id="slow")
         counts = Channel{Any}(Inf)
         W.subscribe(workspace, "view/slow/input/rows") do _
-            scanned = W.scan(workspace, "view/slow/input/rows")
-            haskey(scanned.table, :count) && put!(counts, scanned.table.count)
+            found = read(workspace, "view/slow/input/rows")
+            haskey(found.table, :count) && put!(counts, found.table.count)
         end
         take!(counts)
         for n in 1:40
@@ -144,7 +144,7 @@ slow_count(picked) = (sleep(0.3); (; count=[length(picked)]))
             sleep(0.05)
         end
         @test isready(counts)
-        @test timedwait(() -> W.scan(workspace, "view/slow/input/rows").table == (; count=[40]), 20) === :ok
+        @test timedwait(() -> read(workspace, "view/slow/input/rows").table == (; count=[40]), 20) === :ok
 
         # A change of the code of the function computes the input again.
         write(LOTS, "lots(wafers, picked) = (; lot=[\"lot \" * lot for (id, lot) in zip(wafers.id, wafers.lot) if id in picked])\n")
@@ -167,7 +167,7 @@ end
         told = Channel{Int}(Inf)
         W.subscribe(revision -> put!(told, revision), workspace, "layout")
         first = take!(told)
-        @test W.scan(workspace, "layout").value === missing
+        @test read(workspace, "layout").value === missing
         W.write!(workspace, "layout", Dict("split" => "row", "windows" => ["table", nothing]))
         @test take!(told) > first
     finally
@@ -175,17 +175,17 @@ end
     end
     workspace = W.open_workspace(WafersProject(), WafersSource(); cache=false)
     try
-        views = W.scan(workspace, "views").table
+        views = read(workspace, "views").table
         @test views.id == ["table", "lots"]
         @test views.inputs[1]["rows"] == "view/table/input/rows"
-        @test W.scan(workspace, "view/table/output/selection").values == ["w1"]
-        @test W.scan(workspace, "view/table/state/scrollTop").value == 120.0
-        @test only(W.scan(workspace, "view/table/state/widths").fields) == (name="lot", kind=:scalar, summary="Float64", value=200.0)
-        @test W.scan(workspace, "view/table/state/hidden").values == ["id"]
-        @test JSON.parse(W.scan(workspace, "layout").text) == Dict("split" => "row", "windows" => ["table", nothing])
+        @test read(workspace, "view/table/output/selection").values == ["w1"]
+        @test read(workspace, "view/table/state/scrollTop").value == 120.0
+        @test only(read(workspace, "view/table/state/widths").fields) == (name="lot", kind=:scalar, summary="Float64", value=200.0)
+        @test read(workspace, "view/table/state/hidden").values == ["id"]
+        @test JSON.parse(read(workspace, "layout").text) == Dict("split" => "row", "windows" => ["table", nothing])
         # A view declared again under its id keeps the values.
         W.visualize!(workspace, W.TableView(); id="table")
-        @test W.scan(workspace, "view/table/state/scrollTop").value == 120.0
+        @test read(workspace, "view/table/state/scrollTop").value == 120.0
     finally
         W.close_workspace!(workspace)
         Base.set_active_project(ENVIRONMENT)

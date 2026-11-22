@@ -3,7 +3,7 @@
 //! A *host* is a process that holds values, such as the Julia process of a workspace. Each value
 //! has an *address*, a string such as `views` or `view/table/input/rows`, and a host owns the
 //! addresses that start with its prefix. A [`Router`] connects to every host and sends each
-//! `subscribe`, `scan`, `write` and `request` to the host that owns its address:
+//! `subscribe`, `read`, `write` and `request` to the host that owns its address:
 //!
 //! ```text
 //!     webview ── Tauri commands ──▶ Router ──┬── Unix socket ──▶ the Julia host, prefix ""
@@ -14,7 +14,7 @@
 //! field `op` names the operation. `docs/runtime-interface.md` lists the maps.
 //!
 //! A router connects again, every 200 ms, to a host that is away. On the new connection it
-//! subscribes again to every address of that host and sends again each scan and each request
+//! subscribes again to every address of that host and sends again each read and each request
 //! that has no reply.
 //!
 //! A host can have a function that starts its process, as the terminal server has. The router
@@ -26,7 +26,7 @@
 // `MemoryStore` keeps values in Julia memory, and a `DuckDBStore` keeps tables as compressed
 // DuckDB blocks and other data as bytes of Julia's Serialization, all inside `values.duckdb`,
 // which one process opens at a time. It takes a store that writes each array to an uncompressed
-// Arrow IPC file, chosen with `storage(project, T)`, and a scan reply that names the file, the
+// Arrow IPC file, chosen with `storage(project, T)`, and a read reply that names the file, the
 // offset and the length in place of the bytes; the router then maps that range.
 
 use rmpv::{Value, ValueRef};
@@ -52,7 +52,7 @@ pub struct Host {
     pub start: Option<Box<dyn Fn() + Send + Sync>>,
 }
 
-/// The reply to a scan or to a request: the bytes of the MessagePack map that the host sent, or
+/// The reply to a read or to a request: the bytes of the MessagePack map that the host sent, or
 /// the message of its error.
 pub type Reply = Result<Vec<u8>, String>;
 
@@ -74,14 +74,14 @@ struct State {
     wanted: Vec<bool>,
     /// Whether the router was dropped.
     closed: bool,
-    /// The number given to the last subscriber, scan or request.
+    /// The number given to the last subscriber, read or request.
     count: u64,
     /// For each address with a subscriber, the last revision that its host sent.
     revisions: HashMap<String, Option<u64>>,
     /// The subscribers, by their number, with their address.
     subscribers: HashMap<u64, (String, Subscriber)>,
-    /// The scans and the requests with no reply yet, by their request number: the host, the frame and the caller.
-    scans: HashMap<u64, (usize, Vec<u8>, Box<dyn FnOnce(Reply) + Send>)>,
+    /// The reads and the requests with no reply yet, by their request number: the host, the frame and the caller.
+    reads: HashMap<u64, (usize, Vec<u8>, Box<dyn FnOnce(Reply) + Send>)>,
 }
 
 /// One frame: the length of the map, then the map.
@@ -114,10 +114,10 @@ impl Shared {
             .ok_or_else(|| format!("No host owns the address '{address}'"))
     }
 
-    /// Give a frame from a host to the subscribers of its address, or to the scan or the request
+    /// Give a frame from a host to the subscribers of its address, or to the read or the request
     /// that it answers.
     fn receive(&self, bytes: Vec<u8>) {
-        // The frame is read in place: a binary field, such as the table of a scan, is not copied.
+        // The frame is read in place: a binary field, such as the table of a read, is not copied.
         let (op, request, address, revision, message) = {
             let Ok(ValueRef::Map(fields)) = rmpv::decode::read_value_ref(&mut &bytes[..]) else { return };
             let string = |value: &ValueRef| match value {
@@ -137,7 +137,7 @@ impl Shared {
             // The subscribers run without the lock, so that they can call the router.
             drop(state);
             subscribers.iter().for_each(|f| f(revision.unwrap_or_default()));
-        } else if let Some((_, _, reply)) = request.and_then(|request| state.scans.remove(&request)) {
+        } else if let Some((_, _, reply)) = request.and_then(|request| state.reads.remove(&request)) {
             drop(state);
             reply(if op == "error" { Err(message) } else { Ok(bytes) });
         }
@@ -167,7 +167,7 @@ fn serve(shared: Weak<Shared>, host: usize) {
         };
         failed = 0;
         {
-            // What the host needs to know again: the subscribed addresses, and the scans and the requests without a reply.
+            // What the host needs to know again: the subscribed addresses, and the reads and the requests without a reply.
             let mut state = router.state.lock().unwrap();
             if state.closed { return }
             state.streams[host] = stream.try_clone().ok();
@@ -176,7 +176,7 @@ fn serve(shared: Weak<Shared>, host: usize) {
             for address in addresses {
                 state.send(host, &frame(vec![("op", "subscribe".into()), ("address", address.into())]));
             }
-            let frames: Vec<Vec<u8>> = state.scans.values().filter(|scan| scan.0 == host).map(|scan| scan.1.clone()).collect();
+            let frames: Vec<Vec<u8>> = state.reads.values().filter(|read| read.0 == host).map(|read| read.1.clone()).collect();
             frames.iter().for_each(|frame| state.send(host, frame));
         }
         drop(router);
@@ -242,8 +242,8 @@ impl Router {
     /// Ask for a part of the value at `address`, and call `reply` with the answer of the host.
     /// `part` is a map with the fields of the request that say which part, such as `rows` and
     /// `columns` for a table, or nil for the whole value; the router sends the fields as they are.
-    pub fn scan(&self, address: &str, part: &Value, reply: impl FnOnce(Reply) + Send + 'static) {
-        let mut fields = vec![("op", "scan".into())];
+    pub fn read(&self, address: &str, part: &Value, reply: impl FnOnce(Reply) + Send + 'static) {
+        let mut fields = vec![("op", "read".into())];
         fields.extend(part.as_map().into_iter().flatten().filter_map(|(name, value)| Some((name.as_str()?, value.clone()))));
         self.ask(address, fields, reply)
     }
@@ -268,7 +268,7 @@ impl Router {
         fields.extend([("request", request.into()), ("address", address.into())]);
         let bytes = frame(fields);
         state.send(host, &bytes);
-        state.scans.insert(request, (host, bytes, Box::new(reply)));
+        state.reads.insert(request, (host, bytes, Box::new(reply)));
     }
 
     /// Give the value at `address` the value `value`, with a new revision. Nothing waits for the host.

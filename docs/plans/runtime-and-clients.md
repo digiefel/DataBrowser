@@ -163,7 +163,7 @@ description](https://viralinstruction.com/posts/cancellation/); Julia's source h
 
 ## Proposals
 
-- **Commands in the runtime interface.** The protocol has `subscribe`, `scan` and `write` today;
+- **Commands in the runtime interface.** The protocol has `subscribe`, `read` and `write` today;
   commands that run in the host would join them, and Julia clients would call the same commands
   as functions.
 - **Client-declared visible ids.** A client reports which ids it currently displays, letting DBCore

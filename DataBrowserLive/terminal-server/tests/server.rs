@@ -110,17 +110,17 @@ impl Client {
         self.send([("op", "write".into()), ("address", address.into()), ("value", value)]);
     }
 
-    /// Scan the positions `from..to` of the output of the terminal `id`.
+    /// Read the positions `from..to` of the output of the terminal `id`.
     /// The result is the revision, the first position kept and the bytes.
-    fn scan(&mut self, id: &str, from: u64, to: u64) -> (u64, u64, Vec<u8>) {
+    fn read(&mut self, id: &str, from: u64, to: u64) -> (u64, u64, Vec<u8>) {
         let address = format!("terminal/{id}/output");
         self.send([
-            ("op", "scan".into()),
+            ("op", "read".into()),
             ("request", 2.into()),
             ("address", address.into()),
             ("range", Value::Array(vec![from.into(), to.into()])),
         ]);
-        let reply = self.receive("scan");
+        let reply = self.receive("read");
         let number = |key| field(&reply, key).as_u64().unwrap();
         (number("revision"), number("start"), field(&reply, "bytes").as_slice().unwrap().to_vec())
     }
@@ -134,7 +134,7 @@ impl Client {
         while !String::from_utf8_lossy(&output).contains(text) {
             let revision = field(&self.receive("revision"), "revision").as_u64().unwrap();
             let position = from + output.len() as u64;
-            output.extend(self.scan(id, position, revision).2);
+            output.extend(self.read(id, position, revision).2);
         }
         self.send([("op", "unsubscribe".into()), ("address", address.into())]);
         let end = from + output.len() as u64;
@@ -144,8 +144,8 @@ impl Client {
     /// The status of the terminal `id`: the value of each field, by its name.
     fn status(&mut self, id: &str) -> Vec<(String, Value)> {
         let address = format!("terminal/{id}/status");
-        self.send([("op", "scan".into()), ("request", 3.into()), ("address", address.into())]);
-        let reply = self.receive("scan");
+        self.send([("op", "read".into()), ("request", 3.into()), ("address", address.into())]);
+        let reply = self.receive("read");
         let fields = field(&reply, "fields").as_array().unwrap().iter();
         fields.map(|entry| (field(entry, "name").as_str().unwrap().to_string(), field(entry, "value").clone())).collect()
     }
@@ -174,7 +174,7 @@ fn two_clients_read_the_output_by_position() {
     let (output, end) = first.wait_for("a", 0, "hello");
 
     let mut second = Client::connect(&folder);
-    assert_eq!(second.scan("a", 0, end).2, output);
+    assert_eq!(second.read("a", 0, end).2, output);
     finish(server, &folder);
 }
 
@@ -188,9 +188,9 @@ fn output_beyond_the_limit_drops_the_oldest_blocks() {
     client.start("a", "sh", &["-c", "yes | head -c 30000000 | cat"], limit);
     client.wait_for_exit("a");
 
-    let (revision, start, bytes) = client.scan("a", 0, 100);
+    let (revision, start, bytes) = client.read("a", 0, 100);
     assert!(start > 0 && revision - start <= limit && bytes.is_empty());
-    assert_eq!(client.scan("a", start - 2, start + 4).2.len(), 4);
+    assert_eq!(client.read("a", start - 2, start + 4).2.len(), 4);
     finish(server, &folder);
 }
 
@@ -210,7 +210,7 @@ fn a_restarted_server_keeps_the_output_and_starts_a_new_process() {
     let mut client = Client::connect(&folder);
     assert_eq!(client.status("a")[0].1.as_str(), Some("absent"));
     client.start("a", "sh", &[], 0);
-    assert_eq!(client.scan("a", 0, end).2, old);
+    assert_eq!(client.read("a", 0, end).2, old);
     client.write("a", "echo t''wo\n");
     client.wait_for("a", end, "two");
     finish(server, &folder);
@@ -261,12 +261,12 @@ fn large_output_stays_on_disk() {
     assert!(memory < 64 << 10);
 
     // A terminal turns each line end into two bytes, so the output is larger than `size`.
-    let revision = client.scan("a", 0, 0).0;
+    let revision = client.read("a", 0, 0).0;
     assert!(revision >= size);
     let clock = Instant::now();
-    let middle = client.scan("a", revision / 2, revision / 2 + (64 << 10)).2;
+    let middle = client.read("a", revision / 2, revision / 2 + (64 << 10)).2;
     println!("read of 64 KiB in the middle: {:?}", clock.elapsed());
     assert_eq!(middle.len(), 64 << 10);
-    assert_eq!(client.scan("a", revision - 3, revision).2, b"y\r\n");
+    assert_eq!(client.read("a", revision - 3, revision).2, b"y\r\n");
     finish(server, &folder);
 }

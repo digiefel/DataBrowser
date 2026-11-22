@@ -125,7 +125,7 @@ fn answer(server: &Arc<Server>, client: &Client, message: &Value) -> Result<Opti
     let request = message_field(message, "request").cloned().unwrap_or(Value::Nil);
     match text("op").ok_or("the message has no op")? {
         "hello" => {
-            let capabilities = ["subscribe", "scan", "write", "request"].map(Value::from);
+            let capabilities = ["subscribe", "read", "write", "request"].map(Value::from);
             Ok(Some(map([("op", "hello".into()), ("capabilities", capabilities.to_vec().into())])))
         }
         // The second thread sends the current revision at once.
@@ -144,11 +144,11 @@ fn answer(server: &Arc<Server>, client: &Client, message: &Value) -> Result<Opti
             news.changed.remove(address);
             Ok(None)
         }
-        "scan" => {
+        "read" => {
             let address = text("address").ok_or("no address")?;
             let (terminal, part) = find(server, address)?;
             let mut reply = vec![
-                ("op", "scan".into()),
+                ("op", "read".into()),
                 ("request", request),
                 ("address", address.into()),
             ];
@@ -178,7 +178,7 @@ fn answer(server: &Arc<Server>, client: &Client, message: &Value) -> Result<Opti
                     reply.push(("revision", record.as_ref().map_or(0, |record| record.status_revision()).into()));
                     reply.extend(structure(status(record.as_deref())));
                 }
-                _ => return Err(format!("{address} cannot be scanned")),
+                _ => return Err(format!("{address} cannot be read")),
             }
             Ok(Some(map(reply)))
         }
@@ -325,7 +325,7 @@ fn status(record: Option<&Record>) -> Vec<(&'static str, Value)> {
     }
 }
 
-/// The fields of a scan reply whose value is a structure with the fields `fields`, as the Julia
+/// The fields of a read reply whose value is a structure with the fields `fields`, as the Julia
 /// host writes a structure: each field with its name, its kind, a summary and its value.
 fn structure(fields: Vec<(&'static str, Value)>) -> Vec<(&'static str, Value)> {
     let total = fields.len();

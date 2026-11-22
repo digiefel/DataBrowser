@@ -8,11 +8,11 @@ import net from 'node:net'
 
 /**
  * Serve `page`. A host is `{ prefix, file }`: the prefix of the addresses that it owns, and the
- * file where it writes the path of its socket. The result has `scan` and `request`, with which
+ * file where it writes the path of its socket. The result has `read` and `request`, with which
  * a check reaches a host itself, and `close`.
  */
 export async function rustSide(page, hosts) {
-  // The address of each subscription, by its number, and the scans and requests without a reply, by their request number.
+  // The address of each subscription, by its number, and the reads and requests without a reply, by their request number.
   const subscriptions = new Map()
   const pending = new Map()
   let requests = 0
@@ -41,7 +41,7 @@ export async function rustSide(page, hosts) {
     else waiting?.resolve(map)
   }
   // Connect to a host, and again whenever it goes away. A new connection subscribes again to
-  // every address, and sends again each scan and request without a reply.
+  // every address, and sends again each read and request without a reply.
   const connect = host => {
     if (closed) return
     let socket
@@ -72,7 +72,7 @@ export async function rustSide(page, hosts) {
   }
   hosts.forEach(connect)
 
-  // The reply to a scan or to a request, as the bytes that the host sent.
+  // The reply to a read or to a request, as the bytes that the host sent.
   const ask = message => {
     message.request = ++requests
     send(owner(message.address), message)
@@ -90,13 +90,13 @@ export async function rustSide(page, hosts) {
       if (![...subscriptions.values()].includes(address)) send(owner(address), { op: 'unsubscribe', address })
     }
     if (command === 'write') send(owner(address), { op: 'write', address, value })
-    // The page gets the reply to a scan or to a request as base64 text.
-    if (command === 'scan') return (await ask({ op: 'scan', address, ...part })).toString('base64')
+    // The page gets the reply to a read or to a request as base64 text.
+    if (command === 'read') return (await ask({ op: 'read', address, ...part })).toString('base64')
     if (command === 'request') return (await ask({ op: 'request', address, name, arguments: args })).toString('base64')
     return null
   })
   return {
-    scan: async (address, part = {}) => decode(await ask({ op: 'scan', address, ...part })),
+    read: async (address, part = {}) => decode(await ask({ op: 'read', address, ...part })),
     request: async (address, name, args = {}) => decode(await ask({ op: 'request', address, name, arguments: args })).result,
     close() {
       closed = true

@@ -40,7 +40,7 @@ export default renderer('tree', (el, rt, view) => {
   let drawing = false
   let again = false
 
-  // Scan the visible lines and show them. A request made during a scan runs once, after it.
+  // Read the visible lines and show them. A request made during a read runs once, after it.
   const draw = async () => {
     again = true
     if (drawing) return
@@ -49,7 +49,7 @@ export default renderer('tree', (el, rt, view) => {
       while (again) {
         again = false
         first = Math.floor(top / LINE_HEIGHT)
-        const batch = await rt.scan(view.inputs.items, { rows: [first, first + Math.ceil(el.clientHeight / LINE_HEIGHT) + 1] })
+        const batch = await rt.read(view.inputs.items, { rows: [first, first + Math.ceil(el.clientHeight / LINE_HEIGHT) + 1] })
         if (batch.kind !== 'items') continue
         total = batch.total
         shown = batch.table.toArray().map(row => ({
@@ -91,7 +91,7 @@ export default renderer('tree', (el, rt, view) => {
     }
   }
 
-  // Expand the group `id`, or collapse it when it is expanded. The host scans the lines after the write.
+  // Expand the group `id`, or collapse it when it is expanded. The host reads the lines after the write.
   const toggle = (id: string) => {
     expanded = expanded.includes(id) ? expanded.filter(x => x !== id) : [...expanded, id]
     rt.write(view.state.expanded, expanded)
@@ -105,7 +105,7 @@ export default renderer('tree', (el, rt, view) => {
     // The cursor moves at once, so that the next key starts from it.
     cursor = line
     if (how !== 'range') anchor = line
-    const batch = await rt.scan(view.inputs.items, { rows: [Math.min(from, line), Math.max(from, line) + 1], columns: ['id'] })
+    const batch = await rt.read(view.inputs.items, { rows: [Math.min(from, line), Math.max(from, line) + 1], columns: ['id'] })
     const found = batch.kind === 'items' ? [...new Set(batch.table.toArray().map(row => String(row.id)))] : []
     if (how !== 'toggle') selected = found
     else selected = selected.includes(found[0]) ? selected.filter(x => x !== found[0]) : [...selected, found[0]]
@@ -116,19 +116,19 @@ export default renderer('tree', (el, rt, view) => {
   }
 
   // Select the next line whose label starts with the typed letters, from the cursor on and around the end.
-  // TODO(scale): the search scans the labels of the tree page by page; search in the host instead.
+  // TODO(scale): the search reads the labels of the tree page by page; search in the host instead.
   const jump = async (letter: string) => {
     clearTimeout(typing)
     typing = window.setTimeout(() => (typed = ''), 700)
     const start = Math.max(cursor, 0) + (typed ? 0 : 1)
     typed += letter.toLowerCase()
-    for (let scanned = 0; scanned < total; ) {
-      const at = (start + scanned) % total
+    for (let searched = 0; searched < total; ) {
+      const at = (start + searched) % total
       const end = Math.min(at + 1000, total)
-      const batch = await rt.scan(view.inputs.items, { rows: [at, end], columns: ['label'] })
+      const batch = await rt.read(view.inputs.items, { rows: [at, end], columns: ['label'] })
       const found = batch.kind !== 'items' ? -1 : batch.table.toArray().findIndex(row => String(row.label).toLowerCase().startsWith(typed))
       if (found >= 0) return select(at + found)
-      scanned += end - at
+      searched += end - at
     }
   }
 
@@ -170,16 +170,16 @@ export default renderer('tree', (el, rt, view) => {
 
   // The expanded groups and the selection can also change in the host or in another window.
   rt.subscribe(view.state.expanded, async () => {
-    expanded = ids(await rt.scan(view.state.expanded))
+    expanded = ids(await rt.read(view.state.expanded))
     draw()
   })
   rt.subscribe(view.outputs.selection, async () => {
-    selected = ids(await rt.scan(view.outputs.selection))
+    selected = ids(await rt.read(view.outputs.selection))
     draw()
   })
   // Start from the scroll position kept in the view's state, when the host has one.
   // TODO: two windows of one view should each keep their own scroll position.
-  rt.scan(view.state.scrollTop)
+  rt.read(view.state.scrollTop)
     .then(batch => (top = written = Number(whole(batch) ?? 0)))
     .catch(() => {})
     .finally(() => rt.subscribe(view.inputs.items, draw))

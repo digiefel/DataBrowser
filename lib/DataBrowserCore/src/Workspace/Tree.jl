@@ -1,5 +1,5 @@
 # The *tree view* shows items as a tree in which a group is the parent of its members. A client
-# draws the tree line by line: `scan` of the input of a `TreeView` gives one row for each *line*,
+# draws the tree line by line: `read` of the input of a `TreeView` gives one row for each *line*,
 # an item at one place of the tree. An item that is a member of two groups has a line under each
 # of them. For a folder `run` with two files, beside a third file, all in the folder `data`:
 #
@@ -15,8 +15,8 @@
 # ```
 #
 # The state `expanded` of the view holds the ids of the expanded groups: a client expands or
-# collapses a group by writing this state, and then scans the lines again. The workspace keeps, for
-# each expanded group, the list of its members with the position of each one. A scan finds the
+# collapses a group by writing this state, and then reads the lines again. The workspace keeps, for
+# each expanded group, the list of its members with the position of each one. A read finds the
 # lines that it returns from these positions and from the number of lines under each expanded
 # group, so it reads only the items of the lines that it returns.
 
@@ -27,7 +27,7 @@ Every item of the workspace. As the input of a [`TreeView`](@ref), it gives the 
 that are in no group at its first level, in the order that `sort!(workspace; by)` sets.
 """
 struct AllItems <: ViewInput end
-## TODO(scale): a view other than the tree, such as a table, lists every item at each scan.
+## TODO(scale): a view other than the tree, such as a table, lists every item at each read.
 items(workspace::Workspace, ::AllItems)::Vector{String} = items(workspace)
 
 """
@@ -45,7 +45,7 @@ a member of itself, directly or through other groups, shows collapsed inside its
 - The output `selection` holds the ids of the items that a person selects in the tree. A write to
   it also selects these items in the workspace, as `select!` does.
 
-`scan` of the input gives one row for each *line* of the tree, an item at one place of it, from the
+`read` of the input gives one row for each *line* of the tree, an item at one place of it, from the
 top down. Its columns are `id`; `label`; `depth`, which is 0 at the first level; `group`, whether
 the item is a group; `expanded`; `count`, the number of members of a group; and `readiness`, one of
 `"CURRENT"`, `"WORKING"`, `"UNPROCESSED"` and `"FAILED"`. `total` is the number of lines, which
@@ -54,12 +54,12 @@ counts the members of the expanded groups only.
 ```julia
 visualize!(workspace, TreeView(); id="tree")
 write!(workspace, "view/tree/state/expanded", ["run"])
-scan(workspace, "view/tree/input/items"; rows=1:40)
+read(workspace, "view/tree/input/items"; rows=1:40)
 ```
 
-A scan takes the time of the lines that it returns and of the number of expanded groups, whatever
-the number of items and of members. The scan that follows the expanding of a group also lists the
-members of that group once, which takes the time of their number, and so does the scan that
+A read takes the time of the lines that it returns and of the number of expanded groups, whatever
+the number of items and of members. The read that follows the expanding of a group also lists the
+members of that group once, which takes the time of their number, and so does the read that
 follows a change of the members of an expanded group. Collapsing a group lists nothing.
 """
 struct TreeView <: AbstractView
@@ -81,7 +81,7 @@ struct Listed
     position::Dict{String,Int}
 end
 
-# What the tree views of one workspace keep between scans: the list of the first level of each
+# What the tree views of one workspace keep between reads: the list of the first level of each
 # view and of the members of each group that a view expanded, and the number of members of each
 # group.
 # TODO: release the list of a group that no view expands any more.
@@ -99,7 +99,7 @@ const NO_IDS = String[]
     recount!(workspace, group, holds)
 
 Internal. Count one member more in `group`, or with `holds = false` one less, and forget the list
-of its members, so that the next scan of a tree lists them again. `membership!` calls it, under the
+of its members, so that the next read of a tree lists them again. `membership!` calls it, under the
 catalog lock, each time a value joins or leaves a group.
 """
 function recount!(workspace::Workspace, group::String, holds::Bool)::Nothing
@@ -107,7 +107,7 @@ function recount!(workspace::Workspace, group::String, holds::Bool)::Nothing
         trees = get!(Trees, TREES[], workspace)
         trees.counts[group] = get(trees.counts, group, 0) + (holds ? 1 : -1)
         ## TODO(scale): while the members of an expanded group change, as when the workspace first
-        ## reads its source, each scan lists all of them again.
+        ## reads its source, each read lists all of them again.
         delete!(trees.lists, (:group, group))
     end
     return nothing
@@ -120,18 +120,18 @@ in_no_group(item)::Bool = isempty(item.groups)
     lines(workspace, view::TreeView, id, rows) -> (total, table)
 
 Internal. The lines `rows` of the tree view `view`, which the workspace holds under `id`, as the
-`table` that [`scan`](@ref) returns, and the number of all its lines. See [`TreeView`](@ref) for
+`table` that [`read`](@ref read(::Workspace, ::AbstractString)) returns, and the number of all its lines. See [`TreeView`](@ref) for
 the columns and for the time that it takes.
 """
 function lines(workspace::Workspace, view::TreeView, id::AbstractString, rows)
     version, views = (@atomic workspace.items.version), workspace.views
     expanded = @lock views.lock convert(Vector{String}, views.values["view/$id/state/expanded"])
-    ## TODO(scale): the workspace runs `in_no_group` on every item at the first scan, and again when
-    ## no scan asked for 10 seconds; afterwards only on the items that change.
-    ## TODO(scale): a `Link` gives a new vector at each scan, so its first level is listed each time.
+    ## TODO(scale): the workspace runs `in_no_group` on every item at the first read, and again when
+    ## no read asked for 10 seconds; afterwards only on the items that change.
+    ## TODO(scale): a `Link` gives a new vector at each read, so its first level is listed each time.
     given = view.items isa AllItems ? select(workspace, in_no_group).id : items(workspace, view.items)
     table = (id=String[], label=String[], depth=Int[], group=Bool[], expanded=Bool[], count=Int[], readiness=String[])
-    ## The catalog lock keeps the members of the groups as they are while the scan reads them.
+    ## The catalog lock keeps the members of the groups as they are while a read goes through them.
     total = @lock workspace.catalog.lock @lock TREES begin
         trees = get!(Trees, TREES[], workspace)
         function listed(resolve, key, from)

@@ -32,7 +32,7 @@ API.read(::TreeProject, ::TreeSource, file::TreeFile) = file.name == "run" ? Run
     try
         W.wait_workspace_idle!(workspace; timeout=20)
         W.visualize!(workspace, W.TreeView(); id="tree")
-        lines(; rows=nothing) = W.scan(workspace, "view/tree/input/items"; rows)
+        lines(; rows=nothing) = read(workspace, "view/tree/input/items"; rows)
 
         # Only the group of the source is in no group.
         @test lines().table == (id=["samples"], label=["samples"], depth=[0], group=[true], expanded=[false], count=[4],

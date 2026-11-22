@@ -179,13 +179,13 @@ DataBrowserCore.untag!
 
 ### Views
 
-`visualize!` adds a view to a workspace. `subscribe`, `scan` and `write!` then read and write the
+`visualize!` adds a view to a workspace. `subscribe`, `read` and `write!` then read and write the
 values of its inputs, outputs and state by their addresses, as [Views](views.md) explains.
 
 ```@docs
 DataBrowserCore.visualize!
 DataBrowserCore.subscribe
-DataBrowserCore.scan
+Base.read(::DataBrowserCore.Workspace.Workspace, ::AbstractString)
 DataBrowserCore.write!
 DataBrowserCore.TableView
 DataBrowserCore.TreeView
@@ -196,7 +196,7 @@ DataBrowserCore.AllItems
 
 ### Runtime interface
 
-`serve` offers `subscribe`, `scan` and `write!` to clients on a Unix domain socket.
+`serve` offers `subscribe`, `read` and `write!` to clients on a Unix domain socket.
 [The runtime interface](runtime-interface.md) describes the messages.
 
 ```@docs

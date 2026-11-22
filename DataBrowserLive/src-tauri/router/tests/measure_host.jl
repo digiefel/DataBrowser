@@ -19,7 +19,7 @@ server = serve(workspace)
 println("ready")
 for line in eachline(stdin)
     times = Float64[]
-    before = scan(workspace, "view/table/state/scrollTop").revision
+    before = read(workspace, "view/table/state/scrollTop").revision
     for i in 1:parse(Int, line)
         push!(times, time())
         write!(workspace, "view/table/state/scrollTop", Float64(i))

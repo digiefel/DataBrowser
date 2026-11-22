@@ -52,7 +52,7 @@ flowchart TB
         api["<b>DataBrowserAPI</b><br/>project, source, item, group,<br/>store and view interfaces"]
     end
 
-    live <==>|"subscribe, scan, write<br/>on a Unix socket"| db
+    live <==>|"subscribe, read, write<br/>on a Unix socket"| db
     db --> recipes
     db --> plots
     db --> engine
@@ -450,12 +450,12 @@ client shows it. The [Views](views.md) page explains how to declare and use view
 Each input, output and state is a value with an *address*, a string such as
 `view/table/input/rows`, and a *revision*, a number that increases each time the value changes.
 Three functions read and write these values: `subscribe` calls a function at each new revision of
-an address, `scan` reads a part of a value as a table, such as the rows that fit on a screen, and
+an address, `read` gives a part of a value as a table, such as the rows that fit on a screen, and
 `write!` gives an output or a state a new value. An input takes its items from the selection of
 the workspace (`LiveSelection`), from a list of ids (`FixedItems`), from every item (`AllItems`),
 or from an output of another view (`Link`). A background task gives an input a new revision when
 it holds other items, or when one of its items gets a new result, label, tags or metadata. The
-work of this task follows the number of items that changed, and a scan takes the time of the rows
+work of this task follows the number of items that changed, and a read takes the time of the rows
 that it returns.
 
 `serve(workspace)` of `DataBrowser` offers the same three operations to other programs on a
@@ -466,7 +466,7 @@ workspace:
     project script                the workspace                 serve                  DataBrowserLive
     ──────────────                ─────────────                 ─────                  ───────────────
     visualize!(workspace, view) ▶ the views, with the value ◀─▶ the runtime      ◀───▶ the shell: windows, layout,
-    subscribe, scan, write!   ◀─▶ and the revision of each      interface, on          commands, key bindings
+    subscribe, read, write!   ◀─▶ and the revision of each      interface, on          commands, key bindings
                                   input, output and state       a Unix socket          the renderers: table,
                                        │                                               tree, plot
                                        ▼
@@ -485,7 +485,7 @@ next to `tags.txt`, so a workspace that opens again has the same views with the 
 
 | Page | What it explains |
 | --- | --- |
-| [Views](views.md) | declaring views, their inputs, links, addresses, and `subscribe`, `scan` and `write!` |
+| [Views](views.md) | declaring views, their inputs, links, addresses, and `subscribe`, `read` and `write!` |
 | [The runtime interface](runtime-interface.md) | the messages between a client and the host, and how to write a renderer |
 | [`view_contract.jl`](code/lib/DataBrowserAPI/src/view_contract.md) | the types that declare a view |
 | [`Views.jl`](code/lib/DataBrowserCore/src/Workspace/Views.md) | how the workspace keeps views, gives revisions and calls subscribers |

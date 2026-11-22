@@ -31,11 +31,11 @@ export default renderer('plot', (el, rt, view) => {
   let plot = ''
   const label = () => (chosen.textContent = (plot ? plots.find(value => value === plot) : plots[0]) ?? 'No plot')
   rt.subscribe(view.state.plots, async () => {
-    plots = [...(whole(await rt.scan(view.state.plots)) ?? [])].map(String)
+    plots = [...(whole(await rt.read(view.state.plots)) ?? [])].map(String)
     label()
   })
   rt.subscribe(view.state.plot, async () => {
-    plot = String(whole(await rt.scan(view.state.plot)) ?? '')
+    plot = String(whole(await rt.read(view.state.plot)) ?? '')
     label()
   })
   choosers.set(el, () =>
@@ -45,7 +45,7 @@ export default renderer('plot', (el, rt, view) => {
   // The state is empty until the host serves the page.
   let shown = ''
   rt.subscribe(view.state.url, async () => {
-    const url = String(whole(await rt.scan(view.state.url)) ?? '')
+    const url = String(whole(await rt.read(view.state.url)) ?? '')
     if (url !== shown) frame.src = shown = url
   })
 })
