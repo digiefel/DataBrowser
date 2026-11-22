@@ -159,7 +159,7 @@ try {
   // window, and the new window shows the same plot view in a page of its own.
   await canvas(0).click()
   await page.keyboard.press('Alt+V')
-  await page.locator('db-window').nth(3).waitFor()
+  await page.locator('db-window').nth(4).waitFor()
   await picture(1)
   await picture(0)
 

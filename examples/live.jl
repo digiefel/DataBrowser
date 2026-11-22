@@ -3,8 +3,8 @@
 #     julia --project=examples --threads=auto examples/live.jl [FOLDER]
 #
 # The workspace reads the CSV files of `test/fixtures/TASE`, selects them, and holds two views
-# of the selected items: a table and a plot. Ctrl-C stops the script; with `julia -i`, the
-# REPL stays open on `workspace` instead.
+# of the selected items, a table and a plot, beside a tree of every item and a terminal. Ctrl-C
+# stops the script; with `julia -i`, the REPL stays open on `workspace` instead.
 using DataBrowser
 using CSV
 using DataFrames: DataFrame
@@ -43,6 +43,10 @@ select!(workspace, filter(endswith(".csv"), query_items(workspace)))
 visualize!(workspace, TreeView(); id="tree")
 visualize!(workspace, TableView(); id="table")
 visualize!(workspace, PlotView(); id="plot")
+# A terminal that runs the shell of the user in the folder of the workspace.
+# TODO: the runtime interface has no way for a client to add a view, so the command `terminal.new`
+# of DataBrowserLive only shows a terminal view that a script added, as this one.
+visualize!(workspace, TerminalView(); id="terminal")
 
 server = serve(workspace)
 println("Runtime interface of ", folder)

@@ -83,7 +83,7 @@ fn reaches_the_julia_host() {
 
     // Each address reaches the host that owns it.
     let views = scan(&router, "views", Value::Nil).unwrap();
-    assert_eq!(field(&views, "total").as_u64(), Some(3));
+    assert_eq!(field(&views, "total").as_u64(), Some(4));
     // The table is binary, and starts as an Arrow IPC stream does.
     assert_eq!(&field(&views, "table").as_slice().unwrap()[..4], [0xff; 4]);
     assert_eq!(field(&scan(&router, "other/value", Value::Nil).unwrap(), "host").as_str(), Some("other"));
