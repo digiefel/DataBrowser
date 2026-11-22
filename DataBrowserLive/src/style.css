@@ -1,59 +1,248 @@
 /* Colors follow the system's light or dark appearance. */
 :root {
   color-scheme: light dark;
-  --background: light-dark(#ffffff, #1c1c1e);
-  --bar: light-dark(#f0f0f2, #2a2a2d);
-  --line: light-dark(#d4d4d8, #3a3a3e);
-  --text: light-dark(#1c1c1e, #e6e6e8);
-  --accent: light-dark(#2563eb, #60a5fa);
-  --selected: light-dark(#dbeafe, #1e3a5f);
-  font: 13px/1.4 system-ui, sans-serif;
+  --background: light-dark(#ffffff, #15161a);
+  --bar: light-dark(#f3f4f6, #1c1e23);
+  --line: light-dark(#d9dce2, #2b2e36);
+  --text: light-dark(#1b1e24, #dcdfe5);
+  --dim: light-dark(#6a7180, #868c99);
+  --hover: light-dark(#e6e8ed, #282b33);
+  --accent: light-dark(#2563eb, #6aa5ff);
+  --selected: light-dark(#dce8ff, #1d3252);
+  --mono: ui-monospace, 'SF Mono', Menlo, Consolas, monospace;
+  font: 12px/1.4 system-ui, sans-serif;
 }
 
 body {
   margin: 0;
   color: var(--text);
-  background: var(--line);
+  background: var(--background);
+  overflow: hidden;
 }
 
-/* The tiling layout: the first window fills the first column, the others stack in the second. */
+[hidden] {
+  display: none !important;
+}
+
+button {
+  all: unset;
+  cursor: default;
+}
+
+kbd {
+  font: 11px var(--mono);
+  color: var(--dim);
+}
+
+/* The tiling layout: the screen of windows above the status bar. The lines between windows are the screen's background. */
 db-tiling {
-  display: grid;
-  grid-auto-flow: column;
-  grid-auto-columns: minmax(0, 1fr);
-  grid-template-rows: repeat(var(--stack, 1), minmax(0, 1fr));
-  gap: 1px;
+  display: flex;
+  flex-direction: column;
   height: 100vh;
 }
 
+db-tiling > .screen {
+  position: relative;
+  flex: 1;
+  min-height: 0;
+  background: var(--line);
+}
+
 db-window {
+  position: absolute;
   display: flex;
   flex-direction: column;
-  min-height: 0;
   background: var(--background);
   outline: none;
 }
 
-db-window:first-child {
-  grid-row: 1 / -1;
+/* The window with the keyboard focus has an accent frame; a window that a dragged window would swap with is tinted. */
+db-window.focused::after,
+db-window.target::after {
+  content: '';
+  position: absolute;
+  inset: 0;
+  border: 1px solid var(--accent);
+  pointer-events: none;
 }
 
-/* The title bar; the window with the keyboard focus has an accent line. */
+db-window.target::after {
+  border: 0;
+  background: var(--accent);
+  opacity: 0.15;
+}
+
+/* The title bar: the view's id and kind, then the buttons of the window. */
 db-window > header {
-  padding: 2px 8px;
+  display: flex;
+  align-items: center;
+  flex: none;
+  height: 24px;
+  padding: 0 4px 0 8px;
+  gap: 6px;
   background: var(--bar);
-  border-top: 2px solid transparent;
+  border-bottom: 1px solid var(--line);
+  color: var(--dim);
   user-select: none;
+  white-space: nowrap;
+  overflow: hidden;
 }
 
-db-window:focus-within > header {
-  border-top-color: var(--accent);
+db-window > header .view {
+  font-weight: 600;
+}
+
+db-window.focused > header .view {
+  color: var(--text);
+}
+
+db-window > header .kind {
+  flex: 1;
+}
+
+db-window > header button:not(.view) {
+  display: grid;
+  place-items: center;
+  width: 20px;
+  height: 20px;
+  margin-left: -4px;
+  border-radius: 4px;
+  opacity: 0;
+}
+
+db-window.focused > header button,
+db-window > header:hover button {
+  opacity: 1;
+}
+
+db-window > header button:hover,
+footer button:hover {
+  color: var(--text);
+  background: var(--hover);
+}
+
+db-window > header button[aria-pressed='true'] {
+  color: var(--accent);
 }
 
 db-window > div {
   flex: 1;
   min-height: 0;
   overflow: auto;
+}
+
+/* A view that this client cannot draw shows the name of its kind. */
+db-window > .empty {
+  display: grid;
+  place-items: center;
+  color: var(--dim);
+}
+
+/* A border is grabbed over the line between two windows. */
+.border {
+  position: absolute;
+  z-index: 2;
+  cursor: row-resize;
+  user-select: none;
+}
+
+.border.right {
+  cursor: col-resize;
+}
+
+.border:hover {
+  background: color-mix(in srgb, var(--accent) 35%, transparent);
+}
+
+/* The status bar. */
+footer {
+  display: flex;
+  justify-content: space-between;
+  flex: none;
+  height: 22px;
+  padding: 0 4px;
+  background: var(--bar);
+  border-top: 1px solid var(--line);
+  color: var(--dim);
+  font-size: 11px;
+  user-select: none;
+}
+
+footer button {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  padding: 0 6px;
+}
+
+/* The picker: a text field over a list, above the windows. */
+db-picker {
+  position: fixed;
+  inset: 0;
+  z-index: 10;
+  display: flex;
+  justify-content: center;
+  align-items: flex-start;
+  padding-top: 14vh;
+  background: light-dark(rgb(0 0 0 / 0.12), rgb(0 0 0 / 0.4));
+}
+
+db-picker > div {
+  width: min(560px, 90vw);
+  background: var(--bar);
+  border: 1px solid var(--line);
+  border-radius: 8px;
+  box-shadow: 0 16px 48px rgb(0 0 0 / 0.35);
+  overflow: hidden;
+}
+
+db-picker input {
+  box-sizing: border-box;
+  width: 100%;
+  padding: 10px 12px;
+  border: 0;
+  border-bottom: 1px solid var(--line);
+  outline: none;
+  background: none;
+  color: var(--text);
+  font: 13px system-ui, sans-serif;
+}
+
+db-picker ul {
+  max-height: 50vh;
+  margin: 0;
+  padding: 4px;
+  overflow: auto;
+  list-style: none;
+}
+
+db-picker li {
+  display: flex;
+  align-items: baseline;
+  gap: 10px;
+  padding: 0 8px;
+  line-height: 26px;
+  border-radius: 4px;
+}
+
+db-picker li.current,
+db-picker li:hover {
+  background: var(--hover);
+}
+
+db-picker li.current {
+  background: var(--selected);
+}
+
+db-picker .detail {
+  flex: 1;
+  color: var(--dim);
+  font: 11px var(--mono);
+}
+
+db-picker b {
+  color: var(--accent);
+  font-weight: 600;
 }
 
 /* The table: every row is 24px high, as ROW_HEIGHT in table.ts. */
@@ -69,6 +258,7 @@ db-window > div {
 
 .table .row {
   display: grid;
+  font-variant-numeric: tabular-nums;
   grid-template-columns: repeat(var(--columns, 1), minmax(8rem, 1fr));
   height: 24px;
   line-height: 24px;
@@ -85,11 +275,16 @@ db-window > div {
   position: sticky;
   top: 0;
   z-index: 1;
-  background: var(--bar);
-  font-weight: 600;
+  background: var(--background);
+  box-shadow: inset 0 -1px var(--line);
+  color: var(--dim);
+  font-weight: 500;
 }
 
-.table .rows .row:hover,
-.table .row.selected {
+.table .rows .row:hover {
+  background: var(--hover);
+}
+
+.table .rows .row.selected {
   background: var(--selected);
 }

@@ -1,11 +1,16 @@
-// The shell: a tiling layout that shows each view of the workspace in a window.
-// TODO: commands, a command palette, and key bindings declared in the project.
-// TODO: layouts and windows stored in the workspace; splitting, resizing, closing and detaching windows.
+// The shell: a tiling window system. Windows divide the screen and each shows one view of the
+// workspace. The layout, a tree of splits, is stored in the workspace at the address `layout`.
+// TODO: detach a window into an OS window, and show a layout inside a window.
+// TODO: the zoomed window and the focused window are kept by each client and lost at a restart.
+// TODO: keys pressed inside a page shown by a view, such as a plot, do not reach the shell.
 
 import './style.css'
 import './table'
 import { connect, type Runtime } from './runtime'
 import { renderers, type View } from './renderer'
+import { commands, keyOf, run } from './commands'
+import { pick } from './picker'
+import { ancestors, leaves, neighbor, place, replace, tile, type Direction, type Layout, type Leaf, type Rect, type Split } from './layout'
 
 declare global {
   interface Window {
@@ -18,20 +23,41 @@ const rt = connect(
   new URLSearchParams(location.search).get('host') ?? window.DATABROWSER_HOST ?? 'ws://127.0.0.1:8710/runtime',
 )
 
-/** A window: one view on screen, under a thin title bar. */
+// The drawing of each button: 12 by 12, in the color of the text.
+const icon = (path: string) => `<svg viewBox="0 0 12 12" width="12" height="12" fill="none" stroke="currentColor">${path}</svg>`
+const buttons = Object.entries({
+  'window.split-right': icon('<rect x="1.5" y="2.5" width="9" height="7" rx="1"/><path d="M6 2.5v7"/>'),
+  'window.split-down': icon('<rect x="1.5" y="2.5" width="9" height="7" rx="1"/><path d="M1.5 6h9"/>'),
+  'window.zoom': icon('<path d="M7 1.5h3.5V5M5 10.5H1.5V7M10.5 1.5 7 5M1.5 10.5 5 7"/>'),
+  'window.close': icon('<path d="M3 3l6 6M9 3l-6 6"/>'),
+})
+
+/** A window: one view on screen, under a thin title bar with the view's id and kind. */
 class DBWindow extends HTMLElement {
   stops: (() => void)[] = []
+  declared = ''
 
-  show(view: View, rt: Runtime) {
+  // Draw the view `id`. A window keeps what it shows until the declaration of its view changes.
+  show(id: string, view: View | undefined) {
+    const declared = JSON.stringify(view ?? id)
+    if (declared === this.declared) return
+    this.declared = declared
+    for (const stop of this.stops.splice(0)) stop()
+
     const title = document.createElement('header')
     const body = document.createElement('div')
-    title.textContent = view.id
+    title.innerHTML =
+      `<button class="view" data-command="window.open-view"></button><span class="kind"></span>` +
+      buttons.map(([name, drawing]) => `<button data-command="${name}">${drawing}</button>`).join('')
+    title.querySelector('.view')!.textContent = id
+    title.querySelector('.kind')!.textContent = view?.kind ?? 'Missing'
     this.tabIndex = 0
-    this.append(title, body)
+    this.replaceChildren(title, body)
     // A kind without a renderer shows its name.
-    const draw = renderers.get(view.kind)
+    const draw = view && renderers.get(view.kind)
     if (!draw) {
-      body.textContent = view.kind
+      body.className = 'empty'
+      body.textContent = view?.kind ?? ''
       return
     }
     // The renderer's subscriptions end when the window closes.
@@ -50,51 +76,257 @@ class DBWindow extends HTMLElement {
   }
 }
 
-/** The tiling layout: the first window takes the left half, the others share the right half. */
+/** The tiling layout: it divides the screen among windows, as the tree of splits at the address `layout` says. */
 class DBTiling extends HTMLElement {
-  connectedCallback() {
-    const windows = new Map<string, { declared: string; window: DBWindow }>()
+  views = new Map<string, View>()
+  // The layout stored in the workspace. Until the workspace has one, every view gets a window.
+  layout: Layout | undefined
+  // The layout on screen, and the place of each of its windows and splits.
+  root: Layout | undefined
+  rects = new Map<string, Rect>()
+  borders: { split: Split; rect: Rect }[] = []
+  windows = new Map<string, DBWindow>()
+  // The ids of the window with the keyboard focus and of the window zoomed to the whole screen.
+  focused = ''
+  zoomed = ''
+  loaded = { views: false, layout: false }
+  screen = document.createElement('div')
+  status = document.createElement('footer')
 
-    // Keep one window for each view, and make a new window when a view's declaration changes.
+  connectedCallback() {
+    this.screen.className = 'screen'
+    this.append(this.screen, this.status)
+    new ResizeObserver(() => this.render()).observe(this.screen)
+
+    // Follow the views of the workspace.
     rt.subscribe('views', async () => {
       const { table } = await rt.scan('views')
-      const ids = new Set<string>()
+      this.views.clear()
       for (const row of table.toArray()) {
-        const view: View = {
-          id: row.id,
-          kind: row.kind,
-          inputs: JSON.parse(row.inputs),
-          outputs: JSON.parse(row.outputs),
-          state: JSON.parse(row.state),
-        }
-        const declared = JSON.stringify(view)
-        ids.add(view.id)
-        if (windows.get(view.id)?.declared === declared) continue
-        // TODO: keep the place of a window whose view changed.
-        windows.get(view.id)?.window.close()
-        const window = document.createElement('db-window') as DBWindow
-        this.append(window)
-        window.show(view, rt)
-        windows.set(view.id, { declared, window })
+        this.views.set(row.id, { id: row.id, kind: row.kind, inputs: JSON.parse(row.inputs), outputs: JSON.parse(row.outputs), state: JSON.parse(row.state) })
       }
-      for (const [id, { window }] of windows) {
-        if (ids.has(id)) continue
-        window.close()
-        windows.delete(id)
-      }
-      this.style.setProperty('--stack', String(Math.max(1, windows.size - 1)))
-      if (!this.matches(':focus-within')) (this.firstElementChild as HTMLElement | null)?.focus()
+      this.loaded.views = true
+      this.render()
     })
 
-    // Alt with an arrow key moves the keyboard focus to the next or the previous window.
-    document.addEventListener('keydown', event => {
-      if (!event.altKey || !event.key.startsWith('Arrow')) return
-      const all = [...this.children] as HTMLElement[]
-      const step = event.key === 'ArrowDown' || event.key === 'ArrowRight' ? 1 : -1
-      const focused = all.findIndex(window => window.matches(':focus-within'))
-      all[(focused + step + all.length) % all.length]?.focus()
-      event.preventDefault()
+    // Read the layout at start, and follow it: another client of the workspace may change it.
+    // A workspace without a layout fails the scan.
+    const read = async () => {
+      const text = await rt.scan('layout').then(batch => batch.table.getChildAt(0)?.get(0), () => null)
+      this.layout = text ? JSON.parse(text) : undefined
+      this.loaded.layout = true
+      this.render()
+    }
+    read()
+    rt.subscribe('layout', read)
+
+    // Change the layout around the focused window, show it, and store it in the workspace.
+    const change = (f: (root: Layout, leaf: Leaf) => Layout) => {
+      const leaf = this.root && leaves(this.root).find(leaf => leaf.id === this.focused)
+      if (!this.root || !leaf) return
+      this.layout = f(this.root, leaf)
+      rt.write('layout', this.layout)
+      this.render()
+    }
+    const focus = (id: string | undefined) => {
+      if (!id || id === this.focused) return
+      this.focused = id
+      this.zoomed = ''
+      this.render()
+    }
+
+    // The new window shows the same view, as a split does in Vim, and takes the focus.
+    const split = (direction: Split['split']) => () =>
+      change((root, leaf) => {
+        const second = { id: crypto.randomUUID().slice(0, 8), view: leaf.view }
+        this.focused = second.id
+        this.zoomed = ''
+        return replace(root, leaf, { split: direction, ratio: 0.5, first: leaf, second })
+      })
+    commands.set('window.split-right', { title: 'Split right', run: split('right') })
+    commands.set('window.split-down', { title: 'Split down', run: split('down') })
+
+    // The other side of the split takes the place of the closed window. The last window stays.
+    commands.set('window.close', {
+      title: 'Close window',
+      run: () =>
+        change((root, leaf) => {
+          const parent = ancestors(root, leaf.id)![0]
+          if (!parent) return root
+          const other = parent.first === leaf ? parent.second : parent.first
+          this.focused = leaves(other)[0].id
+          this.zoomed = ''
+          return replace(root, parent, other)
+        }),
     })
+
+    commands.set('window.zoom', {
+      title: 'Zoom window',
+      run: () => {
+        this.zoomed = this.zoomed ? '' : this.focused
+        this.render()
+      },
+    })
+
+    // Open a view in the focused window. Views with no window come first.
+    commands.set('window.open-view', {
+      title: 'Open view',
+      run: () => {
+        const windows = (id: string) => (this.root ? leaves(this.root).filter(leaf => leaf.view === id).length : 0)
+        const choices = [...this.views.values()]
+          .sort((a, b) => windows(a.id) - windows(b.id))
+          .map(view => ({ label: view.id, detail: view.kind, hint: windows(view.id) ? '' : 'No window', value: view.id }))
+        pick('View', choices, id =>
+          change((root, leaf) => {
+            leaf.view = id
+            return root
+          }),
+        )
+      },
+    })
+
+    // The focused window and the window `id` exchange their places; the focus stays with the window that moved.
+    const swap = (id: string | undefined) =>
+      change((root, leaf) => {
+        const other = leaves(root).find(other => other.id === id)
+        if (other) [leaf.id, leaf.view, other.id, other.view] = [other.id, other.view, leaf.id, leaf.view]
+        return root
+      })
+
+    for (const direction of ['left', 'down', 'up', 'right'] as Direction[]) {
+      commands.set(`window.focus-${direction}`, { title: `Focus ${direction}`, run: () => focus(neighbor(this.rects, this.focused, direction)) })
+
+      commands.set(`window.swap-${direction}`, { title: `Swap ${direction}`, run: () => swap(neighbor(this.rects, this.focused, direction)) })
+
+      // Move the nearest border that separates the focused window from a window beside it, or below it.
+      commands.set(`window.resize-${direction}`, {
+        title: `Move border ${direction}`,
+        run: () =>
+          change((root, leaf) => {
+            const sideways = direction === 'left' || direction === 'right'
+            const border = ancestors(root, leaf.id)!.find(split => (split.split === 'right') === sideways)
+            const step = direction === 'right' || direction === 'down' ? 0.05 : -0.05
+            if (border) border.ratio = Math.min(0.9, Math.max(0.1, border.ratio + step))
+            return root
+          }),
+      })
+    }
+
+    // A window takes the focus when the keyboard focus enters it, also when it enters a page shown by its view.
+    const entered = () => focus(document.activeElement?.closest<HTMLElement>('db-window')?.dataset.id)
+    this.addEventListener('focusin', entered)
+    window.addEventListener('blur', entered)
+
+    // A button runs its command on the window it belongs to.
+    this.addEventListener('click', event => {
+      const button = (event.target as HTMLElement).closest<HTMLElement>('[data-command]')
+      if (!button) return
+      const window = button.closest<HTMLElement>('db-window') ?? this.windows.get(this.focused)
+      window?.focus()
+      run(button.dataset.command!)
+    })
+
+    // Dragging a border resizes its split; dragging a title bar onto another window swaps the two windows.
+    let border: { split: Split; rect: Rect } | undefined
+    let carried = ''
+    const under = (event: PointerEvent) => document.elementFromPoint(event.clientX, event.clientY)?.closest<HTMLElement>('db-window')
+    this.addEventListener('pointerdown', event => {
+      const target = event.target as HTMLElement
+      if (target.closest('button')) return
+      border = this.borders[Number(target.closest<HTMLElement>('.border')?.dataset.index)]
+      carried = target.closest('header')?.closest<HTMLElement>('db-window')?.dataset.id ?? ''
+      if (border || carried) this.setPointerCapture(event.pointerId)
+    })
+    this.addEventListener('pointermove', event => {
+      if (border) {
+        const box = this.screen.getBoundingClientRect()
+        const { split, rect } = border
+        const at = split.split === 'right' ? (event.clientX - box.left) / box.width : (event.clientY - box.top) / box.height
+        const [start, size] = split.split === 'right' ? [rect.x, rect.w] : [rect.y, rect.h]
+        split.ratio = Math.min(0.9, Math.max(0.1, (at - start) / size))
+        this.render()
+      }
+      if (carried) for (const window of this.windows.values()) window.classList.toggle('target', window === under(event) && window.dataset.id !== carried)
+    })
+    this.addEventListener('pointerup', event => {
+      const target = carried && under(event)
+      if (target && target.dataset.id !== carried) {
+        this.focused = carried
+        swap(target.dataset.id)
+      }
+      // The border moved on screen during the drag; the workspace gets the layout once, at the end.
+      if (border) rt.write('layout', (this.layout = this.root))
+      for (const window of this.windows.values()) window.classList.remove('target')
+      border = undefined
+      carried = ''
+    })
+  }
+
+  // Put every window and border of the layout in its place, and close the windows that left the layout.
+  render() {
+    if (!this.loaded.views || !this.loaded.layout) return
+    this.root = this.layout ?? tile([...this.views.keys()])
+    this.rects.clear()
+    this.borders = []
+    const all = this.root ? leaves(this.root) : []
+    if (this.root) place(this.root, { x: 0, y: 0, w: 1, h: 1 }, this.rects, this.borders)
+    if (!this.rects.has(this.focused)) this.focused = all[0]?.id ?? ''
+    if (!this.rects.has(this.zoomed)) this.zoomed = ''
+
+    // Each edge is rounded to a whole pixel, and windows leave one pixel between them for the line.
+    const width = this.screen.clientWidth
+    const height = this.screen.clientHeight
+    const box = (el: HTMLElement, left: number, top: number, right: number, bottom: number) =>
+      Object.assign(el.style, { left: `${left}px`, top: `${top}px`, width: `${right - left}px`, height: `${bottom - top}px` })
+    for (const leaf of all) {
+      let window = this.windows.get(leaf.id)
+      if (!window) {
+        window = document.createElement('db-window') as DBWindow
+        window.dataset.id = leaf.id
+        this.windows.set(leaf.id, window)
+        this.screen.append(window)
+      }
+      window.show(leaf.view, this.views.get(leaf.view))
+      const { x, y, w, h } = this.zoomed === leaf.id ? { x: 0, y: 0, w: 1, h: 1 } : this.rects.get(leaf.id)!
+      box(window, Math.round(x * width), Math.round(y * height), Math.round((x + w) * width) - (x + w < 1 ? 1 : 0), Math.round((y + h) * height) - (y + h < 1 ? 1 : 0))
+      window.hidden = this.zoomed !== '' && this.zoomed !== leaf.id
+      window.classList.toggle('focused', leaf.id === this.focused)
+      window.querySelector('[data-command="window.zoom"]')!.ariaPressed = String(this.zoomed === leaf.id)
+    }
+    for (const [id, window] of this.windows) {
+      if (this.rects.has(id)) continue
+      window.close()
+      this.windows.delete(id)
+    }
+
+    // A border is a strip over the line between the two sides of a split, wide enough to grab.
+    for (const old of this.screen.querySelectorAll('.border')) old.remove()
+    this.borders.forEach(({ split, rect: { x, y, w, h } }, index) => {
+      const border = document.createElement('div')
+      border.className = `border ${split.split}`
+      border.dataset.index = String(index)
+      border.hidden = this.zoomed !== ''
+      if (split.split === 'right') box(border, Math.round((x + w * split.ratio) * width) - 4, Math.round(y * height), Math.round((x + w * split.ratio) * width) + 3, Math.round((y + h) * height))
+      else box(border, Math.round(x * width), Math.round((y + h * split.ratio) * height) - 4, Math.round((x + w) * width), Math.round((y + h * split.ratio) * height) + 3)
+      this.screen.append(border)
+    })
+
+    // The status bar counts the views and the ones with no window, and opens the two pickers.
+    const shown = new Set(all.map(leaf => leaf.view))
+    const hiddenViews = [...this.views.keys()].filter(id => !shown.has(id)).length
+    this.status.innerHTML =
+      `<button data-command="window.open-view">${this.views.size} views${hiddenViews ? ` · ${hiddenViews} with no window` : ''}</button>` +
+      `<button data-command="palette.open">Commands</button>`
+    // Each button names its command and its key.
+    for (const button of this.querySelectorAll<HTMLElement>('[data-command]')) {
+      const name = button.dataset.command!
+      button.title = [commands.get(name)?.title, keyOf(name)].filter(Boolean).join(' · ')
+    }
+    this.status.lastElementChild!.append(Object.assign(document.createElement('kbd'), { textContent: keyOf('palette.open') ?? '' }))
+
+    // The focused window holds the keyboard focus, unless the picker has it.
+    const window = this.windows.get(this.focused)
+    if (window && !window.contains(document.activeElement) && !document.querySelector('db-picker')) window.focus()
   }
 }
 

@@ -1,5 +1,6 @@
-// A mock host: speaks the runtime interface's protocol with one table view of 100 000 rows
-// and one view of a kind that the client has no renderer for.
+// A mock host: speaks the runtime interface's protocol with a table view of 100 000 rows, a
+// smaller table view, and one view of a kind that the client has no renderer for. It keeps the
+// value written to `layout`, as the workspace does.
 // `node test/mock-host.mjs` starts it at the client's default address.
 
 import { WebSocketServer } from 'ws'
@@ -14,7 +15,8 @@ const TOTAL = 100_000
 
 const views = [
   { id: 't1', kind: 'table', inputs: { rows: ROWS }, outputs: { selection: SELECTION }, state: { scrollTop: SCROLL_TOP } },
-  { id: 'p1', kind: 'plot', inputs: {}, outputs: {}, state: {} },
+  { id: 't2', kind: 'table', inputs: { rows: 'view/t2/input/rows' }, outputs: { selection: 'view/t2/output/selection' }, state: { scrollTop: 'view/t2/state/scrollTop' } },
+  { id: 'm1', kind: 'map', inputs: {}, outputs: {}, state: {} },
 ]
 
 /** Start a host on `port`. `received` lists every message from clients; `publish` makes a new revision of an address. */
@@ -47,6 +49,19 @@ export async function startHost(port = 0) {
       const table = { id: rows.map(row => `item-${row}`), row: Int32Array.from(rows), name: rows.map(row => `item ${row}`), revision: Int32Array.from(rows, () => revision(ROWS)) }
       return [tableFromArrays(table), TOTAL]
     }
+    if (address === 'view/t2/input/rows') {
+      const rows = []
+      for (let row = Math.max(0, first); row < Math.min(400, last); row++) rows.push(row)
+      const table = {
+        id: rows.map(row => `m-${row}`),
+        sample: rows.map(row => `S${1 + (row % 7)}`),
+        temperature: Float64Array.from(rows, row => 4 + 2 * row),
+        resistance: Float64Array.from(rows, row => Math.round(1e3 * (12 + 8 * Math.sin(row / 9))) / 1e3),
+      }
+      return [tableFromArrays(table), 400]
+    }
+    // The layout is one row with the value as JSON text; a workspace with no layout has no table there.
+    if (address === 'layout' && values.has(address)) return [tableFromArrays({ value: [JSON.stringify(values.get(address))] }), 1]
     if (typeof values.get(address) === 'number') return [tableFromArrays({ value: Float64Array.of(values.get(address)) }), 1]
     throw new Error(`no table at ${address}`)
   }

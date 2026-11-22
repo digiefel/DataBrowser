@@ -25,19 +25,23 @@ try {
   }
   await page.goto(`${vite.resolvedUrls.local[0]}?host=ws://127.0.0.1:${host.port}/runtime`)
 
-  // A window appears for each view; the kind without a renderer shows its name.
-  await page.locator('db-window').nth(1).waitFor()
-  assert.equal(await page.locator('db-window').count(), 2)
-  assert.equal(await page.locator('db-window').nth(1).locator('div').innerText(), 'plot')
+  // Without a layout in the workspace, a window appears for each view; the kind without a renderer shows its name.
+  const windows = page.locator('db-window:visible')
+  const t1 = page.locator('db-window[data-id="w-t1"]')
+  const focused = () => page.locator('db-window.focused').getAttribute('data-id')
+  const width = async () => (await t1.boundingBox()).width
+  await windows.nth(2).waitFor()
+  assert.equal(await windows.count(), 3)
+  assert.equal(await windows.nth(2).locator('div').innerText(), 'map')
 
   // Rows paint, from the first one.
-  await page.locator('.row[data-row="0"]').waitFor()
-  assert.match(await page.locator('.row[data-row="0"]').innerText(), /item 0/)
+  await t1.locator('.row[data-row="0"]').waitFor()
+  assert.match(await t1.locator('.row[data-row="0"]').innerText(), /item 0/)
 
   // Scrolling shows later rows, and the position goes to the view's state.
-  await page.locator('.table').evaluate(el => (el.scrollTop = 50_000 * 24))
-  await page.locator('.row[data-row="50000"]').waitFor()
-  assert.match(await page.locator('.row[data-row="50000"]').innerText(), /item 50000/)
+  await t1.locator('.table').evaluate(el => (el.scrollTop = 50_000 * 24))
+  await t1.locator('.row[data-row="50000"]').waitFor()
+  assert.match(await t1.locator('.row[data-row="50000"]').innerText(), /item 50000/)
   await wrote(SCROLL_TOP, 50_000 * 24)
 
   // Only visible rows were scanned.
@@ -46,20 +50,57 @@ try {
   assert(scans.every(m => m.rows[1] - m.rows[0] < 50))
 
   // A click writes the selection.
-  await page.locator('.row[data-row="50003"]').click()
+  await t1.locator('.row[data-row="50003"]').click()
   await wrote(SELECTION, ['item-50003'])
 
   // A new revision from the host redraws.
   host.publish(ROWS)
-  await page.locator('.row[data-row="50000"]', { hasText: /item 50000\s*2$/ }).waitFor()
+  await t1.locator('.row[data-row="50000"]', { hasText: /item 50000\s*2$/ }).waitFor()
 
-  // Alt with an arrow key moves the keyboard focus to the other window.
-  await page.keyboard.press('Alt+ArrowDown')
-  assert(await page.locator('db-window').nth(1).evaluate(el => el === document.activeElement))
+  // Alt with an arrow key moves the focus to the window on that side.
+  await page.keyboard.press('Alt+ArrowRight')
+  assert.equal(await focused(), 'w-t2')
+  assert(await page.locator('db-window[data-id="w-t2"]').evaluate(el => el === document.activeElement))
 
-  // A client that starts again opens at the scroll position kept in the view's state.
+  // A split adds a window of the same view and focuses it; closing it leaves the other windows.
+  await page.keyboard.press('Alt+KeyV')
+  assert.equal(await windows.count(), 4)
+  assert.equal(await page.locator('db-window.focused .view').innerText(), 't2')
+  await page.keyboard.press('Alt+KeyQ')
+  assert.equal(await windows.count(), 3)
+  assert.equal(await focused(), 'w-t2')
+
+  // The picker of views opens another view in the focused window, which leaves t2 with no window.
+  await page.keyboard.press('Alt+KeyO')
+  await page.keyboard.type('m1')
+  await page.keyboard.press('Enter')
+  assert.equal(await page.locator('db-window.focused .view').innerText(), 'm1')
+  assert.match(await page.locator('footer').innerText(), /1 with no window/)
+
+  // The border between the two halves moves with the keyboard and with the mouse.
+  const before = await width()
+  await page.keyboard.press('Control+Alt+ArrowLeft')
+  assert.equal(await width(), before - 50)
+  await page.mouse.move(await width(), 300)
+  await page.mouse.down()
+  await page.mouse.move(300, 300, { steps: 3 })
+  await page.mouse.up()
+  assert.equal(await width(), 299)
+
+  // The command palette filters as the user types, and runs a command with Enter.
+  await page.keyboard.press('Alt+KeyP')
+  await page.keyboard.type('zoom')
+  await page.keyboard.press('Enter')
+  assert.equal(await windows.count(), 1)
+
+  // The layout went to the workspace: a client that starts again shows the same arrangement,
+  // and the table opens at the scroll position kept in the view's state.
+  await wrote('layout', await page.evaluate(() => document.querySelector('db-tiling').layout))
   await page.reload()
-  await page.locator('.row[data-row="50000"]').waitFor()
+  await t1.locator('.row[data-row="50000"]').waitFor()
+  assert.equal(await width(), 299)
+  assert.equal(await page.locator('db-window.focused .view').innerText(), 't1')
+  assert.equal(await page.locator('db-window .view', { hasText: 'm1' }).count(), 2)
 
   // When the host restarts, the client connects again and redraws: the new host is at revision 1.
   const port = host.port
