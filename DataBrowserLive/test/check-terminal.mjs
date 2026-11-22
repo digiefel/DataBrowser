@@ -84,24 +84,28 @@ try {
   await canvas.click()
   await printed('$ ')
   const empty = await picture()
+  // A window of another size gives the terminal its rows and columns: first the zoomed window, then a smaller page.
+  const size = async () => (await rust.read('terminal/terminal/size')).fields.map(field => field.value).join(' ')
+  const resized = async from => {
+    for (let tries = 0; (await size()) === from; tries++) {
+      assert(tries < 300, 'the terminal keeps its size')
+      await page.waitForTimeout(100)
+    }
+    return size()
+  }
+  const small = await size()
   await page.keyboard.press('Alt+Z')
   await page.waitForFunction(() => document.querySelectorAll('db-window:not([hidden])').length === 1)
+  const zoomed = await resized(small)
   await run("echo hel''lo", 'hello')
   assert.notEqual(await picture('1-echo'), empty)
-
-  // A window of another size gives the terminal its rows and columns.
-  const before = (await rust.read('terminal/terminal/size')).fields
   await page.setViewportSize({ width: 1100, height: 700 })
-  for (let tries = 0; (await rust.read('terminal/terminal/size')).fields[1].value >= before[1].value; tries++) {
-    assert(tries < 100, 'the terminal keeps its size')
-    await page.waitForTimeout(100)
-  }
-  await run('stty size', `${(await rust.read('terminal/terminal/size')).fields.map(field => field.value).join(' ')}`)
+  await run('stty size', await resized(zoomed))
   await picture('2-resized')
   await page.setViewportSize({ width: 1400, height: 900 })
 
   if (pictures) {
-    await run('clear; CLICOLOR_FORCE=1 ls -lG', 'vision')
+    await run('clear; CLICOLOR_FORCE=1 ls -lG', 'Project.toml')
     await picture('3-ls')
     await run('clear; git log --oneline --graph --color -n 45 | cat', '$ ', await total())
     await picture('4-git-log')
@@ -143,6 +147,8 @@ try {
   await run("echo after the flo''od", 'after the flood', await total())
   await picture()
   const worst = await page.evaluate(() => window.worst)
+  // The memory after the flood is measured once the page has freed what it no longer uses.
+  await (await page.context().newCDPSession(page)).send('HeapProfiler.collectGarbage')
   console.log(`50 MB of output: printed in ${produced} ms, drawn to the end ${drawn} ms after the start; longest pause of the page ${Math.round(worst)} ms; memory of the page ${Math.round(idle)} MB before, ${Math.round(peak)} MB at most during, ${Math.round(Math.max(...memory()))} MB after`)
   assert(worst < 500, `the page paused for ${worst} ms`)
 
@@ -159,6 +165,7 @@ try {
   await rust.request('terminal/', 'server.stop')
   await new Promise(resolve => server.on('exit', resolve))
   server = serve()
+  while ((await rust.read('terminal/terminal/status')).fields.find(field => field.name === 'state').value !== 'running') await page.waitForTimeout(100)
   const next = (await run("echo pid $$ o''f the new shell", 'of the new shell', old)).match(/pid (\d+) of the new shell/)[1]
   assert.notEqual(next, shell)
   assert((await printed('again', old - 200)).includes(`pid ${shell} again`))

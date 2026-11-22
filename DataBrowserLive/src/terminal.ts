@@ -29,6 +29,8 @@ const CHUNK = 1 << 19
 // Scrolling back loads older output until the emulator holds this many bytes of it.
 // TODO: show output older than this, with a second emulator over the older bytes.
 const HISTORY = 16 << 20
+// The space around the cells, in pixels.
+const MARGIN = 6
 
 // The first 16 colors on a light background. On a dark background they are those of Ghostty.
 const LIGHT = [0x24292e, 0xd73a49, 0x22863a, 0xb08800, 0x0366d6, 0x6f42c1, 0x1b7c83, 0x6a737d, 0x959da5, 0xcb2431, 0x28a745, 0xdbab09, 0x2188ff, 0x8a63d2, 0x3192aa, 0x2f363d]
@@ -64,7 +66,7 @@ export default renderer('terminal', async (el, rt, view) => {
   const ascent = Math.round(metrics.fontBoundingBoxAscent)
   const cellHeight = ascent + Math.round(metrics.fontBoundingBoxDescent)
   // The rows and columns that fit the window.
-  const fit = () => ({ rows: Math.max(1, Math.floor(el.clientHeight / cellHeight)), columns: Math.max(2, Math.floor(el.clientWidth / cellWidth)) })
+  const fit = () => ({ rows: Math.max(1, Math.floor((el.clientHeight - 2 * MARGIN) / cellHeight)), columns: Math.max(2, Math.floor((el.clientWidth - 2 * MARGIN) / cellWidth)) })
 
   // The emulator holds the output from the position `first` to the position `position`, where
   // a position is the number of bytes printed before a byte. `kept` is the first position
@@ -110,13 +112,13 @@ export default renderer('terminal', async (el, rt, view) => {
       if (all) fill(background, 0, 0, width, height)
       const cursor = emulator.draw(
         all,
-        y => fill(background, 0, y * cellHeight, width, cellHeight),
+        y => fill(background, 0, MARGIN + y * cellHeight, width, cellHeight),
         (x, y, text, fg, bg, style) => {
           // A cell without a color has the color of the terminal, and an inverse cell swaps its two colors.
           if (fg < 0) fg = foreground
           if (bg < 0) bg = background
           if (style & INVERSE) [fg, bg] = [bg, fg]
-          const [left, top] = [x * cellWidth, y * cellHeight]
+          const [left, top] = [MARGIN + x * cellWidth, MARGIN + y * cellHeight]
           if (bg !== background) fill(bg, left, top, cellWidth, cellHeight)
           if (!text || style & INVISIBLE) return
           context.font = `${style & ITALIC ? 'italic ' : ''}${style & BOLD ? 'bold ' : ''}${font}`
@@ -131,7 +133,7 @@ export default renderer('terminal', async (el, rt, view) => {
       all = false
       // The cursor is a block while the terminal has the keyboard focus, and a frame otherwise.
       if (!cursor || state !== 'running') return
-      const [left, top] = [cursor.x * cellWidth, cursor.y * cellHeight]
+      const [left, top] = [MARGIN + cursor.x * cellWidth, MARGIN + cursor.y * cellHeight]
       context.globalAlpha = 0.6
       if (document.activeElement !== input) {
         context.strokeStyle = hex(accent)
@@ -156,6 +158,11 @@ export default renderer('terminal', async (el, rt, view) => {
         // The first read starts at the last bytes of the output, and scrolls back as far as the state `scrollBack` says.
         restart(Math.max(kept, reply.total - TAIL))
         queue(async () => emulator.scroll(-Number(whole(await rt.read(view.state.scrollBack)))))
+        continue
+      }
+      // A terminal that printed much more than the window read skips to the last bytes. Scrolling back reads the rest.
+      if (live && reply.total - position > 2 * TAIL) {
+        restart(reply.total - TAIL)
         continue
       }
       // A read that starts inside the output starts after the end of a line.
@@ -188,7 +195,7 @@ export default renderer('terminal', async (el, rt, view) => {
     if (state === 'running' && known && (rows !== size.rows || columns !== size.columns)) rt.write(`${address}/size`, { rows, columns })
     draw()
   }
-  rt.subscribe(`${address}/size`, async () => {
+  const sized = async () => {
     const reply = await rt.read(`${address}/size`).catch(() => undefined)
     if (!reply) return
     const { rows, columns } = whole(reply)
@@ -202,7 +209,8 @@ export default renderer('terminal', async (el, rt, view) => {
       resize()
     }
     draw()
-  })
+  }
+  rt.subscribe(`${address}/size`, sized)
 
   // Start the process from the state of the view. The server leaves a terminal that runs as it is.
   const start = async () => {
@@ -219,6 +227,8 @@ export default renderer('terminal', async (el, rt, view) => {
     state = now
     status.textContent = state === 'exited' ? (signal ?? `Exited ${code}`) : ''
     if (state === 'absent') await start()
+    // A terminal that starts has a size, and tells no subscriber of it.
+    if (state === 'running') await sized()
     if (state === 'running') resize()
     draw()
   })

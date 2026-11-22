@@ -18,6 +18,9 @@ data of its own. The design is in
 | `src/table.ts` | The renderer of the kind `table` |
 | `src/plot.ts` | The renderer of the kind `plot` |
 | `src/value.ts` | The renderer of the kind `value`: the data of items, whatever its type |
+| `src/terminal.ts` | The renderer of the kind `terminal`: it starts the process, draws what the process prints, and sends it the keys |
+| `src/ghostty.ts` | The terminal emulator: the program that turns the bytes printed by a process into a screen of cells with colors. It is libghostty-vt, the emulator of the terminal Ghostty, compiled to WebAssembly |
+| `fetch-ghostty-vt.mjs` | Downloads `src/ghostty-vt.wasm`, the release 1.0.1 of libghostty-vt, at `npm install`, and checks its SHA-256 |
 | `src-tauri/` | The Tauri application: one OS window that loads the shell, and the Rust side, which offers the runtime interface to the shell as commands |
 | `src-tauri/router/` | The crate `databrowser-router`: it sends each address to the host that owns it, on that host's socket |
 | `terminal-server/` | The terminal server: the program that runs the processes of the terminals and keeps their output, which the Rust side starts when a terminal needs it |
@@ -61,6 +64,7 @@ type, and runs the chosen command with Enter. Alt is the Option key on a Mac.
 | `Alt+H` `J` `K` `L` | `window.focus-left`, `-down`, `-up`, `-right` | Move the focus to the window on that side |
 | `Alt+Shift+H` `J` `K` `L` | `window.swap-left`, `-down`, `-up`, `-right` | Swap the focused window with the window on that side |
 | `Ctrl+Alt+H` `J` `K` `L` | `window.resize-left`, `-down`, `-up`, `-right` | Move the nearest border of the focused window |
+| `Alt+T` | `terminal.new` | Show a terminal in a new window below the focused one |
 | `Alt+C` | `table.columns` | Pick a column of the table in the focused window, to hide it or show it again |
 
 The arrow keys work in place of `H`, `J`, `K` and `L`.
@@ -108,16 +112,27 @@ The Rust side starts the terminal server when the first terminal needs it. The s
 output of the terminals in the folder `databrowser.terminals` of the workspace, and keeps their
 processes running while the client restarts; `terminal-server/README.md` describes it.
 
+A window that shows a terminal reads the last 1 MiB of its output, then the bytes that the process
+prints, and older output when the user scrolls back, up to 16 MiB. In a terminal, the keys of the
+table above run their commands, and every other key goes to the process.
+
+TODO: `terminal.new` shows a terminal view that the workspace already has, because a client has
+no way to add a view yet. `examples/live.jl` adds one.
+
 ## Test
 
 ```bash
 npm test                                          # the shell and the renderers
+node test/check-terminal.mjs pictures             # the terminal alone, with pictures in the folder `pictures`
 (cd src-tauri && cargo test -p databrowser-router)    # the Rust side
 ```
 
 Both checks start the Julia host of `examples/live.jl` on a temporary folder. `npm test` checks
 the types, then drives the shell in headless Chromium: `test/index.html` loads the shell with
 `test/rust-side.ts` in place of the Rust side, which Tauri provides only inside the application.
+`test/check-host.mjs` checks the shell, the tree, the table, the plot and the value, and
+`test/check-terminal.mjs` checks the terminal against the terminal server: typing, a new size,
+50 MB of output, a page that loads again, and a terminal server that starts again.
 The first run needs the browser of Playwright: `npx playwright install chromium`. `cargo test`
 checks the router on the socket of the host, with a second host that owns a prefix.
 
