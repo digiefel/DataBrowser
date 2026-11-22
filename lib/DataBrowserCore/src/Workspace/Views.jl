@@ -56,7 +56,7 @@
 
 A view of kind `:table`. Its rows are the items of its input `rows` with their metadata: one row
 for each item, and one column for its id, its label, its groups, its tags and each metadata key of
-the workspace. Its output
+the workspace. The table shows no data of an item; a [`ValueView`](@ref) shows that. Its output
 `selection` holds the ids of the items that a person selects in the table. With
 `selection=ViewOutput(LiveSelection())`, the table also selects these items in the workspace.
 
@@ -98,6 +98,37 @@ TableView(; rows::ViewInput=LiveSelection(), selection::ViewOutput=ViewOutput(),
     sortBy::AbstractString="", descending::Bool=false) =
     TableView(rows, selection, scrollTop, widths, order, hidden, sortBy, descending)
 DataBrowserAPI.kind(::Type{TableView}) = :table
+
+"""
+    ValueView(; items=LiveSelection(), image=false, expanded=String[])
+
+A view of kind `:value`: it shows the data of each item of its input `items`, which is what
+`data(item)` returns, whatever its type. A client draws the data by its kind (see
+[`scan(value; asked...)`](@ref)): a table as a table, an array as a grid of numbers, a text as
+text, a structure as a list of its fields, and any other value through a representation, such as
+an image or the text that the REPL shows. The client asks for the part that it shows, with
+`scan(workspace, "view/<id>/input/items"; path=[id, "data"], asked...)`.
+
+The other fields are the state of the view:
+
+- `image` says whether an array of two or three dimensions shows as an image, in place of a grid
+  of numbers.
+- `expanded` holds the fields of structures that show their own value under their name. Each
+  entry is the id of an item and the names that lead to the field, joined by `/`, such as
+  `"map 3/data/points"`.
+
+```julia
+visualize!(workspace, ValueView(); id="value")
+write!(workspace, "view/value/state/image", true)
+```
+"""
+struct ValueView <: AbstractView
+    items::ViewInput
+    image::Bool
+    expanded::Vector{String}
+end
+ValueView(; items::ViewInput=LiveSelection(), image::Bool=false, expanded::Vector{String}=String[]) = ValueView(items, image, expanded)
+DataBrowserAPI.kind(::Type{ValueView}) = :value
 
 # What a table sorts a cell by: numbers come before text, and any other value counts as its text.
 rank(cell::Real) = (1, cell, "")
