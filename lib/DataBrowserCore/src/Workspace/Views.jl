@@ -21,6 +21,10 @@
 # `Link` makes an input of one view take the value of an output of another view, so a `write!` to
 # that output also gives the input a new revision.
 #
+# The workspace keeps the views, the values written to them and their revisions in the file
+# `views.json`, so that a workspace that closes and opens again has the same views with the same
+# values; see [Keeping the views in a file](#Keeping-the-views-in-a-file).
+#
 # One task of the workspace, `tell!`, calls the functions given to `subscribe`. It sleeps until a
 # value may have changed: `select!`, `tag!` and `sort!` wake it when they publish the shared state,
 # the publishing task `keep!` ([`Items.jl`](Items.md)) wakes it when it publishes a version of the
@@ -71,24 +75,33 @@ Add `view` to `workspace` under `id`, and return the id. The id names the view i
 its values, such as `view/<id>/input/rows`, and cannot hold a `/`. Without `id`, the view gets its
 kind and a number, such as `table1`.
 
-The workspace holds the view from then on, whether or not a client shows it. Adding a view gives
-the address `views` a new revision.
+The workspace holds the view from then on, whether or not a client shows it, and also after it
+closes and opens again. When the workspace already has a view with the id `id`, `view` replaces it,
+and each output and state of `view` keeps the value that the earlier view had under the same name.
+So a script that runs at each start gives each of its views an id, and finds the values of the
+last session. Adding a view gives the address `views` a new revision.
+
+TODO: nothing removes a view yet.
 """
 function visualize!(workspace::Workspace, view::AbstractView;
     id::AbstractString=string(kind(view), length(workspace.views.order) + 1))::String
     views = workspace.views
     occursin('/', id) && error("The id of a view cannot hold a '/': '$id'")
     @lock views.lock begin
-        haskey(views.views, id) && error("The workspace already has a view with the id '$id'")
+        haskey(views.views, id) || push!(views.order, id)
         views.views[id] = view
-        push!(views.order, id)
-        ## Each state starts with the value of its field.
-        for name in fieldnames(typeof(view))
-            role(fieldtype(typeof(view), name)) == "state" && (views.values["view/$id/state/$name"] = getfield(view, name))
+        filter!(kept -> kept["id"] != id, views.lost)
+        ## Each state starts with the value of its field, unless it has a value of its type already.
+        for (name, T) in zip(fieldnames(typeof(view)), fieldtypes(typeof(view)))
+            address = "view/$id/state/$name"
+            role(T) == "state" && !(haskey(views.values, address) && views.values[address] isa T) &&
+                (views.values[address] = getfield(view, name))
         end
         views.revisions["views"] = get(views.revisions, "views", 0) + 1
+        views.unsaved = true
     end
     notify(views.event)
+    notify(views.changed)
     return id
 end
 
@@ -260,10 +273,8 @@ end
 
 Make `value` the value of the output or the state at `address`, with a new revision. `write!`
 returns at once: the subscribers of the address, and of each input with a `Link` to it, are called
-afterwards. A state takes `value` converted to the type of its field.
-
-TODO: the views and their values live in memory only; keep them in the workspace file, so that a
-workspace restarts as it was.
+afterwards, and the value reaches the file `views.json` within about a second. A state takes
+`value` converted to the type of its field.
 """
 function write!(workspace::Workspace, address::AbstractString, value)::Nothing
     views = workspace.views
@@ -273,8 +284,125 @@ function write!(workspace::Workspace, address::AbstractString, value)::Nothing
         T <: ViewInput && error("'$address' is an input, which takes its value from $(getfield(view, name))")
         views.values[address] = T === ViewOutput ? value : convert(T, value)
         views.revisions[address] = get(views.revisions, address, 0) + 1
+        views.unsaved = true
         written!(workspace, view, name, value)
     end
     notify(views.event)
+    notify(views.changed)
     return nothing
+end
+
+# ## Keeping the views in a file
+#
+# The views live in `views.json` in the folder of the workspace, next to `tags.txt`. Under the name
+# of each project, the file keeps the views in their order, each as its id, the name of its type
+# and the values of its fields, then the value written last at each address, and the revision of
+# each address:
+#
+# ```json
+# {"wafers": {
+#     "views": [{"id": "table1", "type": "DataBrowserCore.Workspace.TableView",
+#                "fields": {"rows": {"type": "DataBrowserAPI.LiveSelection", "fields": {}},
+#                           "selection": null, "scrollTop": 0.0}}],
+#     "values": {"view/table1/state/scrollTop": 240.0, "view/table1/output/selection": ["w1"]},
+#     "revisions": {"views": 1, "view/table1/state/scrollTop": 2, "view/table1/output/selection": 1}}}
+# ```
+#
+# A workspace reads the file when it opens. `visualize!` and `write!` only mark the views as
+# changed, and the task `save!` writes the file afterwards, so a value that changes 60 times a
+# second, such as a scroll position, costs one write of the file each second. A workspace also
+# writes the file when it closes.
+#
+# TODO: a value comes back from the file as JSON gives it: a state as the type of its field, and an
+# output as lists, dictionaries, strings and numbers. Give each output a type.
+
+const VIEWS_FILENAME = "views.json"
+
+# A view or an input as `views.json` keeps it: the name of its type, such as
+# "DataBrowserAPI.Link", and the values of its fields. An output field keeps nothing.
+stored(x::Union{AbstractView,ViewInput}) = Dict(
+    "type" => join((fullname(parentmodule(typeof(x)))..., nameof(typeof(x))), '.'),
+    "fields" => Dict(String(name) => stored(getfield(x, name)) for name in fieldnames(typeof(x))))
+stored(::ViewOutput) = nothing
+stored(x) = x
+
+# The view, the input or the field value of type `T` that `stored` wrote as `kept`. The type that
+# `kept` names is searched in the loaded modules, and a name that they do not define throws.
+# TODO: a view type with parameters is not found.
+function rebuilt(T::Type{<:Union{AbstractView,ViewInput}}, kept)
+    path, loaded = Symbol.(split(kept["type"], '.')), Base.loaded_modules_array()
+    found = foldl(getglobal, path[2:end]; init=loaded[findfirst(m -> nameof(m) == path[1], loaded)])
+    return found((rebuilt(F, kept["fields"][String(name)]) for (name, F) in zip(fieldnames(found), fieldtypes(found)))...)::T
+end
+rebuilt(::Type{ViewOutput}, _) = ViewOutput()
+rebuilt(T::Type, kept) = StructUtils.make(T, kept)
+
+# The views of `project` in the `views.json` of `folder`, with their values and revisions. A view
+# that cannot be rebuilt, such as one whose type is not defined any more, is left out with a
+# warning, and stays in the file until a view with its id replaces it.
+function Views(project::AbstractProject, folder::String)
+    views = Views(ReentrantLock(), Dict{String,AbstractView}(), String[], Dict{String,Any}(), Dict{String,Int}(),
+        Dict{String,Vector{Subscription}}(), Any[], false, Base.Event(true), Base.Event(true), false)
+    path = joinpath(folder, VIEWS_FILENAME)
+    kept = isfile(path) ? get(JSON.parsefile(path), project_name(project), nothing) : nothing
+    kept === nothing && return views
+    merge!(views.values, kept["values"])
+    merge!(views.revisions, kept["revisions"])
+    for entry in kept["views"]
+        try
+            x, view = entry["id"], rebuilt(AbstractView, entry)
+            ## Each state takes the type of its field again.
+            for (name, T) in zip(fieldnames(typeof(view)), fieldtypes(typeof(view)))
+                role(T) == "state" || continue
+                address = "view/$x/state/$name"
+                views.values[address] = haskey(views.values, address) ? StructUtils.make(T, views.values[address]) : getfield(view, name)
+            end
+            views.views[x] = view
+            push!(views.order, x)
+        catch error
+            @warn "The view '$(entry["id"])' of $path is left out: its type $(entry["type"]) could not be rebuilt" exception = error
+            push!(views.lost, entry)
+        end
+    end
+    return views
+end
+
+# Write the views of `workspace`, their values and their revisions to `views.json`, when one of
+# them changed since the last write. The views of the other projects in the file stay.
+function save(views::Views, workspace::Workspace)::Nothing
+    kept = @lock views.lock begin
+        views.unsaved || return nothing
+        views.unsaved = false
+        Dict("views" => Any[[merge(stored(views.views[x]), Dict("id" => x)) for x in views.order]; views.lost],
+            "values" => copy(views.values), "revisions" => copy(views.revisions))
+    end
+    path = joinpath(workspace.folder, VIEWS_FILENAME)
+    try
+        projects = isfile(path) ? JSON.parsefile(path) : Dict{String,Any}()
+        projects[project_name(workspace.project)] = kept
+        ## The text goes to a second file first, so that a write that stops halfway leaves the
+        ## earlier file whole.
+        write(path * ".tmp", JSON.json(projects; pretty=true))
+        mv(path * ".tmp", path; force=true)
+    catch error
+        @error "The views could not be written to $path" exception = (error, catch_backtrace())
+    end
+    return nothing
+end
+
+"""
+    save!(views, workspace)
+
+Internal. The task that writes the views of `workspace` to `views.json`, until the workspace
+stops. The workspace starts this task when it opens. The task sleeps until `views.changed` wakes
+it, waits one second for the changes that follow, and writes the file once for all of them. A
+workspace that stops writes the file itself.
+"""
+function save!(views::Views, workspace::Workspace)::Nothing
+    while true
+        wait(views.changed)
+        timedwait(() -> (@atomic views.closed), 1; pollint=0.05)
+        (@atomic views.closed) && return nothing
+        save(views, workspace)
+    end
 end

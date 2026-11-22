@@ -5,6 +5,7 @@ using Dates: now
 import Revise
 import InteractiveUtils
 import StructArrays, Tables
+import JSON, StructUtils
 using PrettyTables: @text__no_horizontal_lines, @text__no_vertical_lines, TextTableFormat, pretty_table
 using StructArrays: LazyRow, LazyRows, StructArray
 using DataBrowserAPI: @timed_dbg
@@ -403,25 +404,29 @@ end
 
 """
 The views of a workspace, by their ids and in the order in which `visualize!` added them, with the
-values written to their outputs and states. See [`Views.jl`](Workspace/Views.md).
+values written to their outputs and states. The file `views.json` keeps them between sessions. See
+[`Views.jl`](Workspace/Views.md).
 """
 mutable struct Views
     const lock::ReentrantLock
     ## Under `lock`: the views; the value last written at each address of an output or a state; the
-    ## number of writes at each address, and under "views" the number of views added; and the
-    ## subscriptions of each address.
+    ## number of writes at each address, and under "views" the number of views added; the
+    ## subscriptions of each address; the views of `views.json` whose type is not defined, as the
+    ## file keeps them; and whether a view or a value changed since the file was last written.
     const views::Dict{String,AbstractView}
     const order::Vector{String}
     const values::Dict{String,Any}
     const revisions::Dict{String,Int}
     const subscriptions::Dict{String,Vector{Subscription}}
+    const lost::Vector{Any}
+    unsaved::Bool
     ## Notified when the revision of an address may have changed, and when the workspace stops: it
     ## wakes `tell!`.
     const event::Base.Event
+    ## Notified when a view or a value changed, and when the workspace stops: it wakes `save!`.
+    const changed::Base.Event
     @atomic closed::Bool
 end
-Views() = Views(ReentrantLock(), Dict{String,AbstractView}(), String[], Dict{String,Any}(), Dict{String,Int}(),
-    Dict{String,Vector{Subscription}}(), Base.Event(true), false)
 
 """
 One open project/source pair and all package-managed state belonging to it.
@@ -433,7 +438,7 @@ mutable struct Workspace
     project::AbstractProject
     source::AbstractDataSource
     ## The folder of the Julia environment that was active when the workspace opened; it holds
-    ## `tags.txt` and the browser's `databrowser.toml`.
+    ## `tags.txt`, `views.json` and the browser's `databrowser.toml`.
     folder::String
     catalog::Catalog
     ## The row that reads each source item, by its id, and the rows of the calls of `process`, by
@@ -592,7 +597,7 @@ function Workspace(
             (by=labels, order=Base.Order.ord(labels, Base.identity, false))
         end, generation=0),
         ReentrantLock(),
-        Views(),
+        Views(project, folder),
         WorkspaceCache(identity, cache_db, disk_error, :load),
         WorkspaceScan(),
         :idle, "", "",

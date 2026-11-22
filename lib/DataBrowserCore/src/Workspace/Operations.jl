@@ -109,13 +109,15 @@ function close_workspace!(workspace::Workspace)::Nothing
     end
 end
 
-# Start the tasks that keep the table `items` and the answers of `select` and that call the
-# subscribers of the views, the workers, the scan, and the watchers of the source and of the code.
+# Start the tasks that keep the table `items` and the answers of `select`, that call the
+# subscribers of the views and that write the views to their file, the workers, the scan, and the
+# watchers of the source and of the code.
 function start!(workspace::Workspace; rebuild::Bool)::Nothing
     track_task!(workspace, Threads.@spawn keep!(workspace.items, workspace))
     track_task!(workspace, Threads.@spawn answer!(workspace.items, workspace))
     @atomic workspace.views.closed = false
     track_task!(workspace, Threads.@spawn tell!(workspace.views, workspace))
+    track_task!(workspace, Threads.@spawn save!(workspace.views, workspace))
     start_workers!(workspace)
     scan_source!(workspace; rebuild)
     watch_source(workspace.source, event -> publish_source_event!(workspace, event);
@@ -124,8 +126,8 @@ function start!(workspace::Workspace; rebuild::Bool)::Nothing
     return nothing
 end
 
-# Stop all work, and close the stores, the cache and the source. Kept results stay in their stores
-# for the next opening.
+# Stop all work, write the views to their file, and close the stores, the cache and the source.
+# Kept results stay in their stores for the next opening.
 # TODO: values of items removed while the workspace was closed stay in the stores.
 function stop!(workspace::Workspace)::Nothing
     cancel(workspace.cancel_source)
@@ -133,8 +135,10 @@ function stop!(workspace::Workspace)::Nothing
     close(workspace.items)
     @atomic workspace.views.closed = true
     notify(workspace.views.event)
+    notify(workspace.views.changed)
     foreach(task -> istaskdone(task) || wait(task), lock(copy, workspace.background_tasks))
     lock(empty!, workspace.background_tasks)
+    save(workspace.views, workspace)
     stop_workers!(workspace)
     try
         stores = @lock workspace.stores_lock unique(values(workspace.stores))

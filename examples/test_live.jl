@@ -58,5 +58,7 @@ using DataFrames: DataFrame
     finally
         close(server)
         close_workspace!(workspace)
+        # The workspace keeps its views in this file, in the folder of the active environment.
+        rm(joinpath(dirname(Base.active_project()), "views.json"); force=true)
     end
 end

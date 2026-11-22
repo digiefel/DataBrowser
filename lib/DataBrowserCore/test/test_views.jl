@@ -24,6 +24,9 @@ DataBrowserAPI.data(wafer::Wafer) = wafer.name
 DataBrowserAPI.metadata(wafer::Wafer) = Dict(:lot => "L" * wafer.name)
 DataBrowserAPI.read(::WafersProject, ::WafersSource, file::WaferFile) = Wafer(file.name)
 
+# The workspace keeps its views in this file, in the folder of the active environment.
+const VIEWS_FILE = joinpath(dirname(Base.active_project()), "views.json")
+
 @testset "views: subscribe, scan and write" begin
     workspace = W.open_workspace(WafersProject(), WafersSource(); cache=false)
     try
@@ -53,5 +56,31 @@ DataBrowserAPI.read(::WafersProject, ::WafersSource, file::WaferFile) = Wafer(fi
         @test W.scan(workspace, "view/$table/state/scrollTop").table == (; value=[0.0])
     finally
         W.close_workspace!(workspace)
+        rm(VIEWS_FILE; force=true)
+    end
+end
+
+@testset "views: a workspace that opens again has its views and their values" begin
+    workspace = W.open_workspace(WafersProject(), WafersSource(); cache=false)
+    try
+        W.visualize!(workspace, W.TableView(; rows=Link("other", :selection)); id="table")
+        W.write!(workspace, "view/table/output/selection", ["w1"])
+        W.write!(workspace, "view/table/state/scrollTop", 120)
+    finally
+        W.close_workspace!(workspace)
+    end
+    workspace = W.open_workspace(WafersProject(), WafersSource(); cache=false)
+    try
+        views = W.scan(workspace, "views").table
+        @test views.id == ["table"]
+        @test views.inputs[1]["rows"] == "view/table/input/rows"
+        @test W.scan(workspace, "view/table/output/selection").table.value == [["w1"]]
+        @test W.scan(workspace, "view/table/state/scrollTop").table.value == [120.0]
+        # A view declared again under its id keeps the values.
+        W.visualize!(workspace, W.TableView(); id="table")
+        @test W.scan(workspace, "view/table/state/scrollTop").table.value == [120.0]
+    finally
+        W.close_workspace!(workspace)
+        rm(VIEWS_FILE; force=true)
     end
 end
