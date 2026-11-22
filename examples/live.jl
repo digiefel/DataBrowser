@@ -36,6 +36,9 @@ register_plot!(project, :iv; label="I–V",
 workspace = open_workspace(project, joinpath(@__DIR__, "..", "test", "fixtures", "TASE"); cache=false)
 wait_workspace_idle!(workspace)
 select!(workspace, filter(endswith(".csv"), query_items(workspace)))
+# The tree shows every item under its groups. A selection made in it is the selection of the
+# workspace, which the table and the plot show.
+visualize!(workspace, TreeView(); id="tree")
 visualize!(workspace, TableView(); id="table")
 visualize!(workspace, PlotView(); id="plot")
 
