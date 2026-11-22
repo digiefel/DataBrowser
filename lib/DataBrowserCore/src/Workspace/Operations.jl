@@ -378,6 +378,19 @@ end
 const CODE_LOADS = Threads.Atomic{Int}(0)
 
 """
+    CODE_CHANGED
+
+A condition that each workspace notifies when a method was defined since it last looked, after it
+loaded the saved edits of code and checked its own code (see [`watch_code`](@ref)). A task that
+follows code outside the computations of a workspace, such as the plot of a plot view, waits for it:
+
+```julia
+@lock CODE_CHANGED wait(CODE_CHANGED)
+```
+"""
+const CODE_CHANGED = Threads.Condition()
+
+"""
 Load the edits of code that the user saves, and check the project's code for changes, until the
 workspace stops: see [`check_code!`](@ref). The task looks for saved files 50 times a second. It
 checks the code at once after a load, and twice a second otherwise, for code that changes without
@@ -386,26 +399,31 @@ a save, such as a method defined in the REPL.
 function watch_code(workspace::Workspace)::Task
     token = get_token(workspace.cancel_source)
     return Threads.@spawn try
-        loads, checked = -1, -Inf
+        loads, checked, world = -1, -Inf, Base.get_world_counter()
         while true
             try
                 ## Revise's file watchers add each saved file to this queue. The task reads the
                 ## queue because `Revise.revision_event` wakes only one of the tasks that wait for
                 ## it, and other tools wait for it too.
                 if !isempty(Revise.revision_queue)
-                    world = Base.get_world_counter()
+                    before = Base.get_world_counter()
                     ## Load the edits even when the REPL is idle. Revise serializes concurrent
                     ## callers, including other workspaces and the REPL. A file saved in several
                     ## steps is loaded at each step, so a call that needs a method of the missing
                     ## part fails until the last step.
                     Base.invokelatest(Revise.revise)
                     ## A load that defines nothing keeps the world counter.
-                    world == Base.get_world_counter() || Threads.atomic_add!(CODE_LOADS, 1)
+                    before == Base.get_world_counter() || Threads.atomic_add!(CODE_LOADS, 1)
                 end
                 if CODE_LOADS[] != loads || time() - checked >= 0.5
                     loads, checked = CODE_LOADS[], time()
                     ## The latest world, so the check sees methods defined after the workspace opened.
                     Base.invokelatest(check_code!, workspace)
+                    ## A method was defined since the last look.
+                    if world != Base.get_world_counter()
+                        world = Base.get_world_counter()
+                        @lock CODE_CHANGED notify(CODE_CHANGED)
+                    end
                 end
             catch error
                 @error "Could not check the project code for changes" exception=(error, catch_backtrace()) maxlog=1

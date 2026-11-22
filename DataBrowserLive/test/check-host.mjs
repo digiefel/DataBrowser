@@ -1,5 +1,5 @@
 // Checks the client against the Julia host: starts `examples/live.jl`, shows its table view and
-// its plot view in headless Chromium, and changes the selection in Julia. Run with `npm test`.
+// its plot view in headless Chromium, and changes the selection and the code of the plot in Julia. Run with `npm test`.
 //
 // The page is `test/index.html`, where `rust-side.ts` takes the place of the Rust side of the
 // client. This file does the work of the Rust side: it connects to the socket of the host and
@@ -95,7 +95,11 @@ try {
       const hex = pixel => [0, 8, 16].map(shift => ((pixel >> shift) & 255).toString(16).padStart(2, '0')).join('')
       const grey = pixel => Math.max(pixel & 255, (pixel >> 8) & 255, (pixel >> 16) & 255) - Math.min(pixel & 255, (pixel >> 8) & 255, (pixel >> 16) & 255) < 80
       const byCount = [...counts].sort((a, b) => b[1] - a[1]).map(([pixel]) => pixel)
-      return { size: counts.size, background: hex(byCount[0]), series: byCount.filter(pixel => !grey(pixel)).slice(0, 2).map(hex).sort() }
+      // The second series is the most frequent colour far from the first: a line also has pixels a step or two from its colour.
+      const far = (a, b) => [0, 8, 16].some(shift => Math.abs(((a >> shift) & 255) - ((b >> shift) & 255)) > 40)
+      const coloured = byCount.filter(pixel => !grey(pixel))
+      const series = [coloured[0], coloured.find(pixel => far(pixel, coloured[0]))].filter(pixel => pixel !== undefined)
+      return { size: counts.size, background: hex(byCount[0]), series: series.map(hex).sort() }
     }, `data:image/png;base64,${png}`)
   // The picture of a plot: a screenshot of its canvas, taken once the canvas has more than one
   // colour and two screenshots in a row are the same.
@@ -138,6 +142,11 @@ try {
   julia.stdin.write('select!(workspace, selection(workspace).id[1:1])\n')
   await page.waitForFunction(() => document.querySelectorAll('.rows .row').length === 1)
   await changed(dark)
+
+  // New code of the plot, defined in Julia, reaches the plot without a request from the client.
+  const lines = await picture()
+  julia.stdin.write(`register_plot!(project, :iv; label="I–V", setup=selection -> Figure(), draw=(selection, figure) -> scatter!(Axis(figure[1, 1]), only(selection).data.Current_A, only(selection).data.VoltageHigh_V))\n`)
+  await changed(lines)
 
   // A key pressed in the page of the plot runs its command of the client: Alt+V splits the
   // window, and the new window shows the same plot view in a page of its own.
