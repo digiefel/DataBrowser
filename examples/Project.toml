@@ -1,0 +1,9 @@
+[deps]
+Bonito = "824d6782-a2ef-11e9-3a09-e5662e0c26f8"
+CSV = "336ed68f-0bac-5ca0-87d4-7b16caf5d00b"
+DataBrowser = "a11ddd67-7e33-4db9-a4a8-4453f6eb9e68"
+DataFrames = "a93c6f00-e57d-5684-b7b6-d8193f3e46c0"
+WGLMakie = "276b4fcb-3e11-5398-bf8b-a0c2d153d008"
+
+[sources]
+DataBrowser = {path = ".."}
