@@ -274,6 +274,8 @@ function tell!(views::Views, workspace::Workspace)::Nothing
     ## Owned by this task: for each input, the value that its ids were read from and the ids as a
     ## set, or `nothing` for every item; and the tags that it last read.
     followed, tagged = Dict{ViewInput,Any}(), nothing
+    ## Owned by this task: the inputs that changed while a computation that takes them ran.
+    waiting = Set{ViewInput}()
     while true
         wait(views.event)
         (@atomic views.closed) && return nothing
@@ -322,20 +324,29 @@ function tell!(views::Views, workspace::Workspace)::Nothing
         end
         filter!(found -> haskey(every, found.first), followed)
         ## A computation that takes an input that changed is stale, and so are the computations
-        ## that read it. A `Computed` input that a function subscribes to is asked from the workers
-        ## when one of its inputs changed, and when its row has no result and nothing asks for it,
-        ## as after a change of its code.
+        ## that read it. While one of them runs, the input waits, so that the run ends and gives
+        ## its result, and the next run takes the latest value. A `Computed` input that a function
+        ## subscribes to is asked from the workers when one of its inputs changed, and when its
+        ## row has no result and nothing asks for it, as after a change of its code.
         catalog = workspace.catalog
-        stale = filter(in(moved), collect(keys(taken)))
+        union!(intersect!(waiting, keys(taken)), filter(in(moved), keys(taken)))
         asked = filter(subscribed) do input
             found = row(workspace, version, input.computation)
-            found == Catalogs.NOWHERE || version.rows.readiness[found] == UNPROCESSED || any(in(moved), view_inputs(input))
+            found == Catalogs.NOWHERE || version.rows.readiness[found] == UNPROCESSED
         end
-        isempty(stale) && isempty(asked) || @lock catalog.lock begin
+        isempty(waiting) && isempty(asked) || @lock catalog.lock begin
             workspace.closed && return nothing
-            for input in stale
+            for input in collect(waiting)
                 found = findfirst(isequal(Computation(identity, input)), catalog)
+                ## The rows that read the value of the input, and the rows that read these.
+                reading = found === nothing ? Row[] : copy(Catalogs.readers(catalog, found))
+                for reader in reading
+                    append!(reading, Catalogs.readers(catalog, reader))
+                end
+                any(reader -> Catalogs.running(catalog, reader), reading) && continue
                 found === nothing || Catalogs.invalidate!(catalog, found)
+                delete!(waiting, input)
+                union!(asked, filter(taking -> input in view_inputs(taking), subscribed))
             end
             for input in asked
                 try
@@ -351,8 +362,8 @@ function tell!(views::Views, workspace::Workspace)::Nothing
         end
         ## The last result of each subscribed `Computed` input follows its row: `working` while
         ## the row has no result, the failure of a failed row, and the result of a current row,
-        ## which a task reads from its store. A result is kept only when the row was not asked for
-        ## a later one in the meantime.
+        ## which a task reads from its store. A result is kept unless the task of a later result
+        ## started in the meantime.
         again = false
         @lock views.lock begin
             filter!(found -> haskey(every, found.first), views.computed)
@@ -362,21 +373,23 @@ function tell!(views::Views, workspace::Workspace)::Nothing
                 readiness = found == Catalogs.NOWHERE ? UNPROCESSED : version.rows.readiness[found]
                 had = get(views.computed, input, (; value=nothing, ids=String[], failure="", working=true, asked=UInt(0)))
                 next = if !(readiness in (CURRENT, FAILED))
-                    merge(had, (; working=true, asked=UInt(0)))
+                    merge(had, (; working=true))
                 elseif had.asked == at
                     had
                 elseif readiness == FAILED
                     merge(had, (; failure=version.rows.failure[found], working=false, asked=at))
                 else
+                    ## A later result is on its way when an input of the computation changed.
+                    later = any(in(waiting), view_inputs(input)) || revision((@atomic workspace.items.version), found) != at
                     Threads.@spawn begin
                         result = try
                             kept_value = only(kept(workspace, version, [found]))
                             value = kept_value === nothing ? computed!(workspace, found) : something(kept_value)
                             ids = value isa Selection ? collect(String, value.id) :
                                 value isa AbstractVector && all(x -> x isa AbstractString, value) ? collect(String, value) : nothing
-                            (; value, ids, failure="", working=false, asked=at)
+                            (; value, ids, failure="", working=later, asked=at)
                         catch error
-                            merge(had, (; failure=sprint(showerror, error), working=false, asked=at))
+                            merge(had, (; failure=sprint(showerror, error), working=later, asked=at))
                         end
                         @lock views.lock haskey(views.computed, input) && views.computed[input].asked == at &&
                             (views.computed[input] = result)
@@ -438,12 +451,12 @@ end
 # and with it the row of `points_in`. While a function subscribes to `view/table1/input/rows`,
 # `tell!` asks the workers for the result ahead of background work. The input gets a new revision
 # when the computation starts, so that `scan` returns the last result with `working=true`, and a
-# second one when the result is ready. A result that an earlier write asked for never reaches the
-# input: a job that has not started takes the latest values, and the catalog drops the result of a
-# job that started before the last write ([`Catalogs.jl`](../Catalogs.md)).
+# second one when the result is ready. A job that has not started takes the latest values. A job
+# that runs when the output is written again ends and gives its result: `tell!` makes the row
+# stale only afterwards, so the input shows the latest result that is ready, with `working=true`,
+# while the output is written more often than `f` takes to run. The results reach the input in
+# the order of the writes.
 #
-# TODO: while an output is written more often than `f` takes to run, each result is dropped, and
-# the input gets a result only after the last write.
 # TODO: an input among the arguments is found at the top level of the arguments and in tuples, and
 # is left as it is inside a vector.
 

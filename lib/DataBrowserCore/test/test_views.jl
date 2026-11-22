@@ -103,6 +103,8 @@ const LOTS = joinpath(mktempdir(), "lots.jl")
 write(LOTS, "lots(wafers, picked) = (; lot=[lot for (id, lot) in zip(wafers.id, wafers.lot) if id in picked])\n")
 W.Revise.includet(@__MODULE__, LOTS)
 
+slow_count(picked) = (sleep(0.3); (; count=[length(picked)]))
+
 @testset "views: an input that is the result of a computation" begin
     workspace = W.open_workspace(WafersProject(), WafersSource(); cache=false)
     try
@@ -129,9 +131,24 @@ W.Revise.includet(@__MODULE__, LOTS)
         end
         @test last == (; lot=["Lw1", "Lw2"])
 
+        # While the output is written more often than the function takes to run, results arrive.
+        W.visualize!(workspace, W.TableView(; rows=Computed(slow_count, Link("table", :selection))); id="slow")
+        counts = Channel{Any}(Inf)
+        W.subscribe(workspace, "view/slow/input/rows") do _
+            scanned = W.scan(workspace, "view/slow/input/rows")
+            haskey(scanned.table, :count) && put!(counts, scanned.table.count)
+        end
+        take!(counts)
+        for n in 1:40
+            W.write!(workspace, "view/table/output/selection", fill("w1", n))
+            sleep(0.05)
+        end
+        @test isready(counts)
+        @test timedwait(() -> W.scan(workspace, "view/slow/input/rows").table == (; count=[40]), 20) === :ok
+
         # A change of the code of the function computes the input again.
         write(LOTS, "lots(wafers, picked) = (; lot=[\"lot \" * lot for (id, lot) in zip(wafers.id, wafers.lot) if id in picked])\n")
-        @test timedwait(() -> isready(results) && take!(results) == (; lot=["lot Lw1", "lot Lw2"]), 20) === :ok
+        @test timedwait(() -> isready(results) && take!(results) == (; lot=["lot Lw1"]), 20) === :ok
     finally
         W.close_workspace!(workspace)
         rm(joinpath(dirname(Base.active_project()), "databrowser.toml"))
