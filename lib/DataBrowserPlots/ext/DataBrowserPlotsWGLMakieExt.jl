@@ -20,13 +20,20 @@ const STYLE = """
     font: 12px system-ui, sans-serif; }
 """
 
-# What a page does by itself: it tells the host `dark`, whether the system has a dark appearance,
-# at the start and at each change.
+# What a page does by itself. It tells the host `dark`, whether the system has a dark appearance,
+# at the start and at each change. It also sends each key pressed with Alt to the window around
+# it, where a client such as DataBrowserLive has its key bindings.
 script(dark) = js"""
 const scheme = matchMedia('(prefers-color-scheme: dark)')
 const tell = () => $(dark).notify(scheme.matches)
 scheme.addEventListener('change', tell)
 tell()
+addEventListener('keydown', event => {
+    if (!event.altKey || parent === window) return
+    event.preventDefault()
+    const { code, key, altKey, ctrlKey, shiftKey, metaKey } = event
+    parent.postMessage({ keydown: { code, key, altKey, ctrlKey, shiftKey, metaKey } }, '*')
+}, true)
 """
 
 # The Makie theme of a figure under a light or a dark appearance: the background, the text, the

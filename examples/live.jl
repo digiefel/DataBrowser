@@ -42,6 +42,8 @@ visualize!(workspace, TreeView(); id="tree")
 visualize!(workspace, TableView(); id="table")
 visualize!(workspace, PlotView(); id="plot")
 
-server = serve(workspace)
-println("Runtime interface at ws://127.0.0.1:8710/runtime")
+# The port of the runtime interface: 8710, or the one in the environment variable `DATABROWSER_PORT`.
+port = parse(Int, get(ENV, "DATABROWSER_PORT", "8710"))
+server = serve(workspace; port)
+println("Runtime interface at ws://127.0.0.1:$port/runtime")
 isinteractive() || wait(server)

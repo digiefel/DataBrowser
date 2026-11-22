@@ -5,11 +5,23 @@
 import { chromium } from 'playwright'
 import { createServer } from 'vite'
 import { spawn } from 'node:child_process'
+import net from 'node:net'
 import { strict as assert } from 'node:assert'
 import { fileURLToPath } from 'node:url'
 
 const root = fileURLToPath(new URL('../..', import.meta.url))
-const julia = spawn('julia', ['--project=examples', '--threads=auto', '-i', 'examples/live.jl'], { cwd: root, stdio: ['pipe', 'pipe', 'inherit'] })
+// A free port, so that the check never reaches another host that runs on this machine.
+const port = await new Promise(resolve => {
+  const probe = net.createServer().listen(0, () => {
+    const { port } = probe.address()
+    probe.close(() => resolve(port))
+  })
+})
+const julia = spawn('julia', ['--project=examples', '--threads=auto', '-i', 'examples/live.jl'], {
+  cwd: root,
+  stdio: ['pipe', 'pipe', 'inherit'],
+  env: { ...process.env, DATABROWSER_PORT: String(port) },
+})
 const vite = await createServer({ root: fileURLToPath(new URL('..', import.meta.url)), logLevel: 'error', server: { port: 0, strictPort: false } })
 const browser = await chromium.launch({ headless: true })
 try {
@@ -19,7 +31,7 @@ try {
   const page = await browser.newPage({ viewport: { width: 1000, height: 600 }, colorScheme: 'light' })
   const errors = []
   page.on('pageerror', error => errors.push(String(error)))
-  await page.goto(vite.resolvedUrls.local[0])
+  await page.goto(`${vite.resolvedUrls.local[0]}?host=ws://127.0.0.1:${port}/runtime`)
 
   // What a screenshot of a plot shows: the number of its colours, the colour of its background,
   // and the colours of its two series, which are the two most frequent colours that are not grey.
@@ -40,11 +52,11 @@ try {
     }, `data:image/png;base64,${png}`)
   // The picture of a plot: a screenshot of its canvas, taken once the canvas has more than one
   // colour and two screenshots in a row are the same.
-  const canvas = page.frameLocator('.plot iframe').locator('canvas')
-  const picture = async () => {
+  const canvas = window => page.frameLocator('.plot iframe').nth(window).locator('canvas')
+  const picture = async (window = 0) => {
     for (let before = '', tries = 0; tries < 200; tries++) {
       // A screenshot fails while the page replaces the canvas.
-      const png = await canvas.screenshot({ timeout: 1000 }).then(image => image.toString('base64'), () => '')
+      const png = await canvas(window).screenshot({ timeout: 1000 }).then(image => image.toString('base64'), () => '')
       if (png && png === before && (await colours(png)).size > 1) return png
       before = png
       await page.waitForTimeout(100)
@@ -79,6 +91,14 @@ try {
   julia.stdin.write('select!(workspace, selection(workspace).id[1:1])\n')
   await page.waitForFunction(() => document.querySelectorAll('.rows .row').length === 1)
   await changed(dark)
+
+  // A key pressed in the page of the plot runs its command of the client: Alt+V splits the
+  // window, and the new window shows the same plot view in a page of its own.
+  await canvas(0).click()
+  await page.keyboard.press('Alt+V')
+  await page.locator('db-window').nth(3).waitFor()
+  await picture(1)
+  await picture(0)
 
   if (errors.length) throw new Error(errors.join('\n'))
   console.log('ok')

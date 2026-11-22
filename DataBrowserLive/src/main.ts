@@ -2,7 +2,6 @@
 // workspace. The layout, a tree of splits, is stored in the workspace at the address `layout`.
 // TODO: detach a window into an OS window, and show a layout inside a window.
 // TODO: the zoomed window and the focused window are kept by each client and lost at a restart.
-// TODO: keys pressed inside a page shown by a view, such as a plot, do not reach the shell.
 
 import './style.css'
 import './table'
@@ -233,6 +232,11 @@ class DBTiling extends HTMLElement {
     const entered = () => focus(document.activeElement?.closest<HTMLElement>('db-window')?.dataset.id)
     this.addEventListener('focusin', entered)
     window.addEventListener('blur', entered)
+
+    // A page shown by a view, such as a plot, sends the keys pressed in it with Alt; they run the same commands.
+    window.addEventListener('message', event => {
+      if (event.data?.keydown) document.dispatchEvent(new KeyboardEvent('keydown', { ...event.data.keydown, cancelable: true }))
+    })
 
     // A button runs its command on the window it belongs to.
     this.addEventListener('click', event => {
