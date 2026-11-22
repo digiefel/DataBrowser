@@ -9,6 +9,10 @@ using DataBrowser
 using CSV
 using DataFrames: DataFrame
 
+# The workspace keeps its views in `views.json`, in the folder of the active Julia environment.
+# This example keeps them in a temporary folder, so each run starts without views.
+Base.set_active_project(joinpath(mktempdir(), "Project.toml"))
+
 project = define_project("Live")
 register_item!(project, :iv;
     detect=file -> endswith(file.filename, ".csv"),

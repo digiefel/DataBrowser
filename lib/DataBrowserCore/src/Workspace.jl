@@ -346,11 +346,13 @@ mutable struct Items
     const published::Threads.Condition
     ## Under `lock`: the ids asked for by readers, until a version follows their request; the
     ## answer for each function given to `select`, with the generation that it shows and the time
-    ## when it was last asked for; and the items whose cells shown by `select` changed in the
-    ## versions that `answer!` did not answer from yet.
+    ## when it was last asked for; the items whose cells shown by `select` changed in the
+    ## versions that `answer!` did not answer from yet; and the same items for `tell!`, the task
+    ## that gives the inputs of the views their revisions.
     const requested::Set{String}
     const answers::Dict{Any,@NamedTuple{selection::Any, generation::Int, asked::Float64}}
     pending::Set{Int32}
+    untold::Set{Int32}
     ## Notified when answers are asked for, after a publish that changes them, and at each write of
     ## the shared state: it wakes `answer!`.
     const asking::Base.Event
@@ -367,7 +369,7 @@ function Items(catalog::Catalog)
         Version(index, map(column -> Cells(column, 0), columns), map(column -> Cells(column, 0), rows), Dict{Symbol,Cells}(),
             Base.PersistentDict{Row,Pair{String,String}}(), WorkspaceCounts(), 0, catalog),
         Union{AbstractVector{<:AbstractString},Base.RefValue{Any}}[], lock, Threads.Condition(lock), Set{String}(),
-        Dict{Any,@NamedTuple{selection::Any, generation::Int, asked::Float64}}(), Set{Int32}(), Base.Event(true), 0, 0, false)
+        Dict{Any,@NamedTuple{selection::Any, generation::Int, asked::Float64}}(), Set{Int32}(), Set{Int32}(), Base.Event(true), 0, 0, false)
 end
 
 """
@@ -410,7 +412,8 @@ values written to their outputs and states. The file `views.json` keeps them bet
 mutable struct Views
     const lock::ReentrantLock
     ## Under `lock`: the views; the value last written at each address of an output or a state; the
-    ## number of writes at each address, and under "views" the number of views added; the
+    ## revision of each address, which counts the writes of an output or a state, the changes of an
+    ## input and, under "views", the views added; the
     ## subscriptions of each address; the views of `views.json` whose type is not defined, as the
     ## file keeps them; and whether a view or a value changed since the file was last written.
     const views::Dict{String,AbstractView}

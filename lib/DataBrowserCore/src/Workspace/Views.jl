@@ -27,8 +27,10 @@
 # `views.json`, so that a workspace that closes and opens again has the same views with the same
 # values; see [Keeping the views in a file](#Keeping-the-views-in-a-file).
 #
-# One task of the workspace, `tell!`, calls the functions given to `subscribe`. It sleeps until a
-# value may have changed: `select!`, `tag!` and `sort!` wake it when they publish the shared state,
+# One task of the workspace, `tell!`, gives each input its revisions and calls the functions given
+# to `subscribe`. An input gets a new revision when it holds other ids, or when one of its items
+# gets a new result, label, tags or metadata, so a change of an item wakes only the subscribers of
+# the inputs that hold it. The task sleeps until a value may have changed: `select!`, `tag!` and `sort!` wake it when they publish the shared state,
 # the publishing task `keep!` ([`Items.jl`](Items.md)) wakes it when it publishes a version of the
 # table `items`, which also follows a change of the project's code, and `write!` and `visualize!`
 # wake it too.
@@ -36,6 +38,7 @@
 # ```text
 #     select!, tag!, sort! ──┐
 #     keep! publishes ───────┼─ wake ─▶ tell! ── the revision of each subscribed address ──▶ f(revision)
+#       the items that changed
 #     write!, visualize! ────┘
 # ```
 
@@ -95,7 +98,9 @@ function visualize!(workspace::Workspace, view::AbstractView;
         filter!(kept -> kept["id"] != id, views.lost)
         ## Each state starts with the value of its field, unless it has a value of its type already.
         for (name, T) in zip(fieldnames(typeof(view)), fieldtypes(typeof(view)))
-            address = "view/$id/state/$name"
+            address = "view/$id/$(role(T))/$name"
+            ## An input counts as changed, for the subscribers of a view that `view` replaces.
+            role(T) == "input" && (views.revisions[address] = get(views.revisions, address, 0) + 1)
             role(T) == "state" && !(haskey(views.values, address) && views.values[address] isa T) &&
                 (views.values[address] = getfield(view, name))
         end
@@ -128,20 +133,16 @@ The revision of the value at `address`: a number that increases each time the va
 
 - `views` counts the views added.
 - `layout`, an output or a state counts its writes.
-- An input follows the generation of the table `items` and of the shared state, and for a `Link`
-  also the writes of the output that it names.
+- An input counts its changes: other ids, as after `select!` for a `LiveSelection` or after a write
+  to the output that a `Link` names, and a new result, label, tags or metadata of one of its
+  items. The task [`tell!`](@ref) counts them, shortly after each change.
 """
 function revision(workspace::Workspace, address::AbstractString)::Int
     views = workspace.views
     @lock views.lock begin
-        address in ("views", "layout") && return get(views.revisions, address, 0)
-        view, name = located(views, address)
-        input = getfield(view, name)
-        input isa ViewInput || return get(views.revisions, address, 0)
-        ## TODO(scale): an input gets a new revision at each version of the table `items`, also when
-        ## no item of the input changed.
-        written = input isa Link ? get(views.revisions, "view/$(input.view)/output/$(input.output)", 0) : 0
-        return written + max((@atomic workspace.items.version).generation, (@atomic workspace.shared).generation)
+        ## An address without a value throws here.
+        address in ("views", "layout") || located(views, address)
+        return get(views.revisions, address, 0)
     end
 end
 
@@ -178,23 +179,81 @@ Base.close(subscription::Subscription)::Nothing = (@atomic subscription.closed =
 """
     tell!(views, workspace)
 
-Internal. The task that calls the functions given to [`subscribe`](@ref), until the workspace
-stops. The workspace starts this task when it opens. The task sleeps until `views.event` wakes it,
-then reads the revision of each subscribed address, and calls each function that did not get that
-revision yet, unless a call of the function still runs. Each call runs in its own task, which wakes
-this task when it ends, so that a slow function delays no other and gets the latest revision next.
+Internal. The task that gives the inputs of the views their revisions and calls the functions
+given to [`subscribe`](@ref), until the workspace stops. The workspace starts this task when it
+opens. The task sleeps until `views.event` wakes it, and then
 
-One pass takes the time of the number of subscriptions, whatever the number of items.
+1. takes the items that changed since it last woke: the items that `keep!` gave it, which were
+   added or removed, or got a new result, label, groups or metadata, and the items whose tags
+   changed;
+2. gives a new revision to each input that holds one of these items, and to each input whose ids
+   come from another list than before: another selection for a `LiveSelection`, a write to the
+   output that a `Link` names, or another order for the `AllItems` of a tree;
+3. reads the revision of each subscribed address, and calls each function that did not get that
+   revision yet, unless a call of the function still runs. Each call runs in its own task, which
+   wakes this task when it ends, so that a slow function delays no other and gets the latest
+   revision next.
+
+The task keeps the ids of each input as a set, so one pass takes the time of the number of items
+that changed, for each input, and of the number of subscriptions, whatever the number of items in
+the workspace. An input that gets other ids also takes the time of their number, once.
+
+An input type that a project defines gets other ids when its method of `items` returns another
+vector than before, so the method returns the same vector while the ids are the same.
+
+TODO(scale): a change of the tags takes the time of the number of items that have a tag.
+TODO: the column `readiness` of a tree changes without a new revision while an item waits, runs or
+fails; give `tell!` the items whose readiness changed.
 """
 function tell!(views::Views, workspace::Workspace)::Nothing
+    ## Owned by this task: for each input, the value that its ids were read from and the ids as a
+    ## set, or `nothing` for every item; and the tags that it last read.
+    followed, tagged = Dict{ViewInput,Any}(), nothing
     while true
         wait(views.event)
         (@atomic views.closed) && return nothing
+        ## The ids of the items that changed, together with a version of the table that shows the
+        ## changes.
+        table = workspace.items
+        version, numbers = @lock table.lock begin
+            numbers, table.untold = table.untold, Set{Int32}()
+            (@atomic table.version), numbers
+        end
+        shared = @atomic workspace.shared
+        changed = String[version.columns.id[n] for n in numbers]
+        if tagged !== nothing && shared.tags !== tagged
+            before, after, defined = tagged.assignments, shared.tags.assignments, isequal(tagged.catalog, shared.tags.catalog)
+            append!(changed, x for x in union(keys(before), keys(after))
+                if !(defined && isequal(get(before, x, nothing), get(after, x, nothing))))
+        end
+        tagged = shared.tags
+        ## Each input, by its address, with the value that its ids are read from: another value
+        ## there means other ids.
+        declared = @lock views.lock [("view/$x/input/$name", input,
+                input isa Link ? get(views.revisions, "view/$(input.view)/output/$(input.output)", 0) :
+                input isa AllItems ? shared.order : items(workspace, input))
+            for (x, view) in views.views for name in fieldnames(typeof(view))
+            for input in (getfield(view, name),) if input isa ViewInput]
+        moved = Set{ViewInput}()
+        for (input, from) in Dict{ViewInput,Any}(input => from for (_, input, from) in declared)
+            before = get(followed, input, nothing)
+            if before === nothing || before.from !== from
+                followed[input] = (; from, ids=input isa AllItems ? nothing :
+                    Set{String}(input isa Link ? items(workspace, input) : from))
+                before === nothing || push!(moved, input)
+            elseif before.ids === nothing ? !isempty(changed) : any(in(before.ids), changed)
+                push!(moved, input)
+            end
+        end
+        filter!(found -> any(input -> input === found.first, (input for (_, input, _) in declared)), followed)
         @lock views.lock begin
+            for (address, input, _) in declared
+                input in moved && (views.revisions[address] = get(views.revisions, address, 0) + 1)
+            end
             for (address, subscriptions) in views.subscriptions
                 filter!(subscription -> !(@atomic subscription.closed), subscriptions)
                 isempty(subscriptions) && continue
-                latest = revision(workspace, address)
+                latest = get(views.revisions, address, 0)
                 for subscription in subscriptions
                     (subscription.running || subscription.sent >= latest) && continue
                     subscription.sent, subscription.running = latest, true

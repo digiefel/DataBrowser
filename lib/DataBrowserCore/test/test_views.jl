@@ -1,6 +1,6 @@
 using Test
 import DataBrowserAPI, JSON
-using DataBrowserAPI: AbstractProject, AbstractDataSource, AbstractDataSourceItem, AbstractDataItem, Link
+using DataBrowserAPI: AbstractProject, AbstractDataSource, AbstractDataSourceItem, AbstractDataItem, FixedItems, Link
 import DataBrowserCore.Workspace as W
 
 struct WafersProject <: AbstractProject end
@@ -24,8 +24,18 @@ DataBrowserAPI.data(wafer::Wafer) = wafer.name
 DataBrowserAPI.metadata(wafer::Wafer) = Dict(:lot => "L" * wafer.name)
 DataBrowserAPI.read(::WafersProject, ::WafersSource, file::WaferFile) = Wafer(file.name)
 
-# The workspace keeps its views in this file, in the folder of the active environment.
-const VIEWS_FILE = joinpath(dirname(Base.active_project()), "views.json")
+struct MeasuredWafer <: AbstractDataItem
+    name::String
+end
+DataBrowserAPI.id(wafer::MeasuredWafer) = wafer.name
+DataBrowserAPI.data(wafer::MeasuredWafer) = wafer.name
+DataBrowserAPI.metadata(wafer::MeasuredWafer) = Dict(:lot => "L" * wafer.name, :measured => true)
+DataBrowserAPI.process(::WafersProject, wafer::Wafer) = MeasuredWafer(wafer.name)
+
+# The workspace keeps its views in `views.json`, in the folder of the active environment: a
+# temporary one for these tests.
+const ENVIRONMENT = Base.active_project()
+Base.set_active_project(joinpath(mktempdir(), "Project.toml"))
 
 @testset "views: subscribe, scan and write" begin
     workspace = W.open_workspace(WafersProject(), WafersSource(); cache=false)
@@ -54,9 +64,22 @@ const VIEWS_FILE = joinpath(dirname(Base.active_project()), "views.json")
         @test take!(woken) > first
         @test W.scan(workspace, "view/$linked/input/rows").table.id == ["w1"]
         @test W.scan(workspace, "view/$table/state/scrollTop").table == (; value=[0.0])
+
+        # A new result of `w2` gives a new revision to the input that holds `w2`, and none to the
+        # input that holds `w1` alone.
+        W.visualize!(workspace, W.TableView(; rows=FixedItems(["w1"])); id="one")
+        W.visualize!(workspace, W.TableView(; rows=FixedItems(["w2"])); id="two")
+        one, two = Channel{Int}(Inf), Channel{Int}(Inf)
+        W.subscribe(revision -> put!(one, revision), workspace, "view/one/input/rows")
+        W.subscribe(revision -> put!(two, revision), workspace, "view/two/input/rows")
+        first, before = take!(two), take!(one)
+        W.select(workspace, ["w2"])
+        @test take!(two) > first
+        @test W.revision(workspace, "view/one/input/rows") == before
+        @test W.scan(workspace, "view/two/input/rows"; columns=[:measured]).table.measured == [true]
     finally
         W.close_workspace!(workspace)
-        rm(VIEWS_FILE; force=true)
+        rm(joinpath(dirname(Base.active_project()), "views.json"))
     end
 end
 
@@ -89,6 +112,6 @@ end
         @test W.scan(workspace, "view/table/state/scrollTop").table.value == [120.0]
     finally
         W.close_workspace!(workspace)
-        rm(VIEWS_FILE; force=true)
+        Base.set_active_project(ENVIRONMENT)
     end
 end

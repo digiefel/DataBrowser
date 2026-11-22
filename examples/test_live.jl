@@ -10,6 +10,10 @@ using CSV
 using DataFrames: DataFrame
 
 @testset "the runtime interface over a WebSocket" begin
+    # The workspace keeps `views.json` and `values.duckdb`, in the folder of the active environment: a
+    # temporary one for this check.
+    environment = Base.active_project()
+    Base.set_active_project(joinpath(mktempdir(), "Project.toml"))
     project = define_project("RuntimeInterface")
     register_item!(project, :iv;
         detect=file -> endswith(file.filename, ".csv"),
@@ -65,7 +69,6 @@ using DataFrames: DataFrame
     finally
         close(server)
         close_workspace!(workspace)
-        # The workspace keeps its views in this file, in the folder of the active environment.
-        rm(joinpath(dirname(Base.active_project()), "views.json"); force=true)
+        Base.set_active_project(environment)
     end
 end

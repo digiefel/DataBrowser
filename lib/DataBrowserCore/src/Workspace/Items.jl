@@ -177,8 +177,10 @@ function keep!(items::Items, workspace::Workspace)::Nothing
                                 Dict{Symbol,Cells}(name => Cells(column, BLOCK * length(column.blocks)) for (name, column) in items.metadata),
                                 workspace.errors, counts, Threads.atomic_add!(workspace.generation, 1) + 1, catalog)
                             isempty(items.answers) || (union!(items.pending, items.shown); notify(items.asking))
+                            union!(items.untold, items.shown)
                         end
-                        ## The subscribers of the views follow each version; see `tell!`.
+                        ## `tell!` gives a new revision to each input of a view that holds one of
+                        ## these items.
                         notify(workspace.views.event)
                         empty!(items.shown)
                         items.draft, items.changed = items.draft + 1, false
