@@ -27,6 +27,12 @@
 # The MIME types of the representations that `scan` offers, the richest last.
 const REPRESENTATIONS = ("text/plain", "text/html", "image/svg+xml", "image/png")
 
+# The name of each type that a scan has read, as `string` prints it. Julia searches every loaded
+# module for an alias each time it prints a type with parameters, which takes 0.2 ms for
+# `Matrix{Float64}` and 2.7 ms for a named tuple of ten vectors, so a scan prints each type once.
+# The names stay for the life of the process, as the types do.
+const TYPE_NAMES = Base.Lockable(IdDict{Type,String}())
+
 # The values that have no parts.
 const Scalar = Union{Number,Symbol,AbstractChar,Nothing,Missing}
 
@@ -110,7 +116,8 @@ function scan(value; path=(), mime=nothing, asked...)
     for name in path
         value = field(value, name)
     end
-    common = (; type=string(typeof(value)), representations=[x for x in REPRESENTATIONS if showable(x, value)])
+    type = @lock TYPE_NAMES get!(() -> string(typeof(value)), TYPE_NAMES[], typeof(value))
+    common = (; type, representations=[x for x in REPRESENTATIONS if showable(x, value)])
     mime === nothing && return merge(part(value, Val(kindof(value)); asked...), common)
     mime in common.representations || error("A value of the type $(typeof(value)) has no representation '$mime'")
     bytes = sprint(io -> show(io, MIME(mime), value); context=(:limit => true, :displaysize => (60, 160)))
