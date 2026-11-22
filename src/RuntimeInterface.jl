@@ -119,8 +119,9 @@ function answer(workspace, socket)::Nothing
                         rows=rows === nothing ? nothing : Int(rows[1])+1:Int(rows[2]))
                     batch = IOBuffer()
                     columns = map(portable_column, found.table)
-                    Arrow.write(batch, map(first, columns);
-                        colmetadata=Dict(name => ["json" => "true"] for (name, (_, json)) in pairs(columns) if json))
+                    ## Arrow takes no empty dictionary of metadata.
+                    marked = Dict(name => ["json" => "true"] for (name, (_, json)) in pairs(columns) if json)
+                    Arrow.write(batch, map(first, columns); colmetadata=isempty(marked) ? nothing : marked)
                     @lock sending begin
                         send((; op="scan", request=message["request"], address, found.revision, totalRows=found.total))
                         HTTP.WebSockets.send(socket, take!(batch))
