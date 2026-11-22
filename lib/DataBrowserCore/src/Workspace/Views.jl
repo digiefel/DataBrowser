@@ -649,8 +649,9 @@ the array has elements.
 
 The fields of a structure are the fields of a struct, the entries of a dictionary by the text of
 their keys, or the elements of a tuple by their numbers. Each entry of `fields` holds the `name`
-of the field, its `kind`, its `summary`, such as `"201×11 Matrix{Float64}"`, and its `value` when
-the field is a scalar or a text of at most 200 bytes.
+of the field, its `kind`, its `summary` and its `value` when the field is a scalar or a text of
+at most 200 bytes. The `summary` is the name of the type of the field, after its size for an
+array, such as `"201×11 Matrix{Float64}"`.
 
 `path` is a list of names that leads from the value at `address` to the value to read: the name of a field of a
 structure, of a column of a table, or the number of an element of an array.

@@ -32,6 +32,7 @@ const REPRESENTATIONS = ("text/plain", "text/html", "image/svg+xml", "image/png"
 # `Matrix{Float64}` and 2.7 ms for a named tuple of ten vectors, so a read prints each type once.
 # The names stay for the life of the process, as the types do.
 const TYPE_NAMES = Base.Lockable(IdDict{Type,String}())
+printed(T::Type)::String = @lock TYPE_NAMES get!(() -> string(T), TYPE_NAMES[], T)
 
 # The values that have no parts.
 const Scalar = Union{Number,Symbol,AbstractChar,Nothing,Missing}
@@ -68,8 +69,7 @@ function part(value; path=(), mime=nothing, asked...)
     for name in path
         value = field(value, name)
     end
-    type = @lock TYPE_NAMES get!(() -> string(typeof(value)), TYPE_NAMES[], typeof(value))
-    common = (; type, representations=[x for x in REPRESENTATIONS if showable(x, value)])
+    common = (; type=printed(typeof(value)), representations=[x for x in REPRESENTATIONS if showable(x, value)])
     mime === nothing && return merge(part(value, Val(kindof(value)); asked...), common)
     mime in common.representations || error("A value of the type $(typeof(value)) has no representation '$mime'")
     bytes = sprint(io -> show(io, MIME(mime), value); context=(:limit => true, :displaysize => (60, 160)))
@@ -114,7 +114,9 @@ function part(x, ::Val{:structure}; fields=nothing, _...)
         ## A field that was never given a value reads as `missing`.
         value = x isa Union{AbstractDict,Tuple} ? x[name] : isdefined(x, name) ? getfield(x, name) : missing
         short = value isa Scalar || value isa AbstractString && ncodeunits(value) <= 200
-        (; name=string(name), kind=kindof(value), summary=summary(value), value=short ? value : nothing)
+        ## `Base.summary` prints the type at each call, which takes 0.2 ms for each field.
+        described = value isa AbstractArray ? string(Base.dims2string(size(value)), " ", printed(typeof(value))) : printed(typeof(value))
+        (; name=string(name), kind=kindof(value), summary=described, value=short ? value : nothing)
     end
     return (; kind=:structure, fields=collect(NamedTuple, listed), total=length(names))
 end
