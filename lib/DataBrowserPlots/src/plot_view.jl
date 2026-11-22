@@ -41,9 +41,8 @@ window that shows the page gets a figure of its own.
 The page shows the figure of the registered plot for the items of the view, and replaces the
 figure when the items or the state `plot` change, and when the code of the plot changes: an edit
 that Revise loads, a method defined in the REPL, or another `register_plot!`. The labels of the
-plots registered for the items go to the state `plots`. The figure has the colours of a light or a
-dark window, as the system of the client asks, and its series have the same colours in both. While
-the items are still processing, the page shows "Loading"; when no registered plot fits the items,
+plots registered for the items go to the state `plots`. The figure looks as the code of the plot
+and the Makie theme in use give it. While the items are still processing, the page shows "Loading"; when no registered plot fits the items,
 "No plot"; and when the plot fails, the message of the error.
 
 A key pressed in the page with Alt goes to the window around the page as a message

@@ -123,25 +123,15 @@ try {
     throw new Error('the plot did not change')
   }
 
-  // The table shows the two selected items, and the plot draws them on the background of a light window.
+  // The table shows the two selected items, and the plot draws them.
   const rows = page.locator('.rows .row')
   await rows.nth(1).waitFor()
-  const light = await picture()
-  assert.equal((await colours(light)).background, 'ffffff')
-
-  // Under a dark appearance, the plot has the background of a dark window and the same series colours.
-  await page.emulateMedia({ colorScheme: 'dark' })
-  const dark = await changed(light)
-  assert.equal((await colours(dark)).background, '15161a')
-  // WGLMakie blends a line a little with the background, so each channel may differ by a few steps of 255.
-  const channels = series => series.flatMap(colour => colour.match(/../g).map(channel => parseInt(channel, 16)))
-  const [inDark, inLight] = [channels((await colours(dark)).series), channels((await colours(light)).series)]
-  assert(inDark.length === 6 && inDark.every((channel, i) => Math.abs(channel - inLight[i]) <= 8), `the series colours differ: ${inDark} and ${inLight}`)
+  const first = await picture()
 
   // A selection made in Julia reaches the table and the plot without a request from the client.
   julia.stdin.write('select!(workspace, selection(workspace).id[1:1])\n')
   await page.waitForFunction(() => document.querySelectorAll('.rows .row').length === 1)
-  await changed(dark)
+  await changed(first)
 
   // New code of the plot, defined in Julia, reaches the plot without a request from the client.
   const lines = await picture()

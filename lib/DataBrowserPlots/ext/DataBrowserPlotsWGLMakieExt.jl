@@ -11,25 +11,20 @@ using DataBrowserCore: scan, select, subscribe, write!
 using DataBrowserCore.CodeRevisions: code_revision
 using DataBrowserCore.Workspace: CODE_CHANGED
 using DataBrowserPlots: registered_plots
-using WGLMakie: Makie
 
-# The style of a page: its content fills the window, and a text sits in the middle. The colours are
-# the ones of a window of DataBrowserLive, under a light or a dark appearance of the system.
+# The style of a page: its content fills the window, and a text sits in the middle.
+# TODO: the look of a figure belongs to Grafico: its defaults, the project and each user set it.
+# The page draws a figure as the code of its plot and the Makie theme in use give it.
 const STYLE = """
-:root { color-scheme: light dark; }
 .page { position: fixed; inset: 0; display: grid; grid-template: minmax(0, 1fr) / minmax(0, 1fr);
-    place-items: center; background: light-dark(#ffffff, #15161a); color: light-dark(#6a7180, #868c99);
-    font: 12px system-ui, sans-serif; }
+    place-items: center; background: #ffffff; color: #6a7180; font: 12px system-ui, sans-serif; }
 """
 
-# What a page does by itself. It tells the host `dark`, whether the system has a dark appearance,
-# at the start and at each change. It also sends each key pressed with Alt to the window around
-# it, where a client such as DataBrowserLive has its key bindings.
-script(dark) = js"""
-const scheme = matchMedia('(prefers-color-scheme: dark)')
-const tell = () => $(dark).notify(scheme.matches)
-scheme.addEventListener('change', tell)
-tell()
+# What a page does by itself. It tells the host that it is connected, through `connected`. It also
+# sends each key pressed with Alt to the window around it, where a client such as DataBrowserLive
+# has its key bindings.
+script(connected) = js"""
+$(connected).notify(true)
 addEventListener('keydown', event => {
     if (!event.altKey || parent === window) return
     event.preventDefault()
@@ -37,19 +32,6 @@ addEventListener('keydown', event => {
     parent.postMessage({ keydown: { code, key, altKey, ctrlKey, shiftKey, metaKey } }, '*')
 }, true)
 """
-
-# The Makie theme of a figure under a light or a dark appearance: the background, the text, the
-# axes and the grid take the colours of a window of DataBrowserLive. The colours that the series
-# take in turn are the same under both.
-# TODO: a plot that sets a colour of its own, such as a black line, keeps it under both.
-function theme(dark::Bool)
-    background, text, dim, line = dark ? ("#15161a", "#dcdfe5", "#868c99", "#2b2e36") : ("#ffffff", "#1b1e24", "#6a7180", "#d9dce2")
-    return Makie.Theme(; backgroundcolor=background, textcolor=text, linecolor=text, markercolor=text,
-        Axis=(; backgroundcolor=background, xgridcolor=line, ygridcolor=line,
-            leftspinecolor=dim, rightspinecolor=dim, bottomspinecolor=dim, topspinecolor=dim,
-            xtickcolor=dim, ytickcolor=dim, xminortickcolor=dim, yminortickcolor=dim),
-        Legend=(; backgroundcolor=background, framecolor=line))
-end
 
 function DataBrowserPlots.serve_plots(workspace; host::AbstractString="127.0.0.1", port::Integer=0)
     server = Bonito.Server(String(host), Int(port))
@@ -63,8 +45,8 @@ function DataBrowserPlots.serve_plots(workspace; host::AbstractString="127.0.0.1
     function page(session, id, inputs, state)
         ## What the page shows: the figure, or a text while there is none. Bonito replaces the
         ## content of the page when the observable changes.
-        shown, dark = Observable{Any}("Loading"), Observable(false)
-        ## The ids, the plot label and the appearance of the figure that the page shows; then the
+        shown, connected = Observable{Any}("Loading"), Observable(false)
+        ## The ids and the plot label of the figure that the page shows; then the
         ## kinds of its items, the plot label and what `fitting` gave for them, or nothing after a
         ## failure.
         drawn, built = nothing, nothing
@@ -80,17 +62,16 @@ function DataBrowserPlots.serve_plots(workspace; host::AbstractString="127.0.0.1
             return plots[at], labels, code_revision(Any[plots[at].setup, plots[at].draw]).hash
         end
         ## Runs off the main task: in a task of the workspace at each new revision of the items or
-        ## of the state `plot`, and when the page tells its appearance. Two calls never draw at
+        ## of the state `plot`, and when the page connects. Two calls never draw at
         ## the same time, and each call reads the latest values.
         ## TODO(scale): the items get a new revision at each change of any of them, and the figure
         ## is then built again.
         draw(_=nothing) = @lock drawing try
-            ## A page draws from the moment it is connected, when it tells its appearance, until
-            ## its window closes.
+            ## A page draws from the moment it is connected until its window closes.
             isopen(session) || return
             ids = scan(workspace, inputs["items"]; columns=[:id]).table.id
             chosen = scan(workspace, state["plot"]).text
-            (ids, chosen, dark[]) == drawn || (shown[] = "Loading")
+            (ids, chosen) == drawn || (shown[] = "Loading")
             ## Waits for the items that are still processing.
             selection = select(workspace, ids)
             kinds = unique(label(typeof(item)) for item in items(selection))
@@ -100,22 +81,19 @@ function DataBrowserPlots.serve_plots(workspace; host::AbstractString="127.0.0.1
             if plot === nothing
                 shown[] = "No plot"
             else
-                figure = Makie.with_theme(theme(dark[])) do
-                    figure = plot.setup(selection)
-                    plot.draw(selection, figure)
-                    return figure
-                end
+                figure = plot.setup(selection)
+                plot.draw(selection, figure)
                 ## The figure takes the size of the element around it, which fills the page.
                 shown[] = DOM.div(WGLMakie.WithConfig(figure; resize_to=:parent); style="width:100%;height:100%")
             end
-            drawn, built = (ids, chosen, dark[]), (kinds, chosen, labels, code)
+            drawn, built = (ids, chosen), (kinds, chosen, labels, code)
         catch error
             @error "Failed to draw the plot view '$id'" exception = (error, catch_backtrace())
             drawn, built = nothing, nothing
             shown[] = sprint(showerror, error)
         end
         ## The latest world, so that the plot can be a function defined after the page opened.
-        Bonito.on(_ -> Threads.@spawn(Base.invokelatest(draw)), dark)
+        Bonito.on(_ -> Threads.@spawn(Base.invokelatest(draw)), connected)
         subscriptions = [subscribe(draw, workspace, inputs["items"]), subscribe(draw, workspace, state["plot"])]
         ## After a method definition: draw when the code of the plot changed, when `register_plot!`
         ## added or removed a plot for the items, and after a failure, which new code may end.
@@ -129,7 +107,7 @@ function DataBrowserPlots.serve_plots(workspace; host::AbstractString="127.0.0.1
             foreach(close, subscriptions)
             @lock pages_lock delete!(pages, session)
         end
-        Bonito.evaljs(session, script(dark))
+        Bonito.evaljs(session, script(connected))
         return DOM.div(DOM.style(STYLE), DOM.div(shown; class="page"))
     end
 
