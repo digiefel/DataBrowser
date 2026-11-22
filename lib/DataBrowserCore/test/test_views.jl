@@ -1,5 +1,5 @@
 using Test
-import DataBrowserAPI
+import DataBrowserAPI, JSON
 using DataBrowserAPI: AbstractProject, AbstractDataSource, AbstractDataSourceItem, AbstractDataItem, Link
 import DataBrowserCore.Workspace as W
 
@@ -66,6 +66,13 @@ end
         W.visualize!(workspace, W.TableView(; rows=Link("other", :selection)); id="table")
         W.write!(workspace, "view/table/output/selection", ["w1"])
         W.write!(workspace, "view/table/state/scrollTop", 120)
+        # The layout has a revision for each write.
+        told = Channel{Int}(Inf)
+        W.subscribe(revision -> put!(told, revision), workspace, "layout")
+        first = take!(told)
+        @test W.scan(workspace, "layout").table.value[1] === missing
+        W.write!(workspace, "layout", Dict("split" => "row", "windows" => ["table", "plot"]))
+        @test take!(told) > first
     finally
         W.close_workspace!(workspace)
     end
@@ -76,6 +83,7 @@ end
         @test views.inputs[1]["rows"] == "view/table/input/rows"
         @test W.scan(workspace, "view/table/output/selection").table.value == [["w1"]]
         @test W.scan(workspace, "view/table/state/scrollTop").table.value == [120.0]
+        @test JSON.parse(only(W.scan(workspace, "layout").table.value)) == Dict("split" => "row", "windows" => ["table", "plot"])
         # A view declared again under its id keeps the values.
         W.visualize!(workspace, W.TableView(); id="table")
         @test W.scan(workspace, "view/table/state/scrollTop").table.value == [120.0]

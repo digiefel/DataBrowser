@@ -5,11 +5,13 @@
 #
 # Each input, output and state of a view is a value with an *address*, a string that names it, and a
 # *revision*, a number that increases each time the value changes. The list of the views has the
-# address `views`. For a `TableView` added under the id `table1`:
+# address `views`, and the address `layout` holds one value that a client writes to keep which
+# windows it shows, and where. For a `TableView` added under the id `table1`:
 #
 # ```text
 #     address                         value                                   new revision
 #     views                           one row for each view                   visualize!
+#     layout                          what a client wrote last                write!
 #     view/table1/input/rows          the selected items, one row for each    select!, tags, new results
 #     view/table1/output/selection    what the view wrote last                write!
 #     view/table1/state/scrollTop     what the view wrote last                write!
@@ -125,14 +127,14 @@ end
 The revision of the value at `address`: a number that increases each time the value changes.
 
 - `views` counts the views added.
-- An output or a state counts its writes.
+- `layout`, an output or a state counts its writes.
 - An input follows the generation of the table `items` and of the shared state, and for a `Link`
   also the writes of the output that it names.
 """
 function revision(workspace::Workspace, address::AbstractString)::Int
     views = workspace.views
     @lock views.lock begin
-        address == "views" && return get(views.revisions, "views", 0)
+        address in ("views", "layout") && return get(views.revisions, address, 0)
         view, name = located(views, address)
         input = getfield(view, name)
         input isa ViewInput || return get(views.revisions, address, 0)
@@ -230,6 +232,8 @@ each column, which is a Tables.jl table.
   for an output that was never written.
 - `views` gives one row for each view, in the order in which they were added: its `id`, its `kind`,
   and `inputs`, `outputs` and `state`, each a dictionary from the name of a field to its address.
+- `layout` gives one row and one column `value`, which holds the value written last as JSON text,
+  or `missing` before the first write.
 
 `scan` takes the time of the rows that it returns, whatever the number of items.
 """
@@ -248,6 +252,9 @@ function scan(workspace::Workspace, address::AbstractString; rows=nothing, colum
             inputs=[addresses(x, view, "input") for (x, view) in declared],
             outputs=[addresses(x, view, "output") for (x, view) in declared],
             state=[addresses(x, view, "state") for (x, view) in declared])
+    elseif address == "layout"
+        value = @lock views.lock get(views.values, address, missing)
+        total, table = 1, (; value=part([value === missing ? missing : JSON.json(value)]))
     else
         view, name = @lock views.lock located(views, address)
         if view isa TreeView && getfield(view, name) isa ViewInput
@@ -275,17 +282,32 @@ Make `value` the value of the output or the state at `address`, with a new revis
 returns at once: the subscribers of the address, and of each input with a `Link` to it, are called
 afterwards, and the value reaches the file `views.json` within about a second. A state takes
 `value` converted to the type of its field.
+
+    write!(workspace, "layout", value)
+
+Make `value` the value at the address `layout`, where a client keeps which windows it shows, and
+where. `value` is any value that JSON can hold: dictionaries, vectors, strings and numbers. The
+workspace keeps it as it is, gives it revisions and subscribers as it does for an output, and
+[`scan`](@ref) returns it as JSON text.
+
+```julia
+write!(workspace, "layout", Dict("split" => "row", "windows" => ["table1", "plot1"]))
+```
 """
 function write!(workspace::Workspace, address::AbstractString, value)::Nothing
     views = workspace.views
     @lock views.lock begin
-        view, name = located(views, address)
-        T = fieldtype(typeof(view), name)
-        T <: ViewInput && error("'$address' is an input, which takes its value from $(getfield(view, name))")
-        views.values[address] = T === ViewOutput ? value : convert(T, value)
+        if address == "layout"
+            views.values[address] = value
+        else
+            view, name = located(views, address)
+            T = fieldtype(typeof(view), name)
+            T <: ViewInput && error("'$address' is an input, which takes its value from $(getfield(view, name))")
+            views.values[address] = T === ViewOutput ? value : convert(T, value)
+            written!(workspace, view, name, value)
+        end
         views.revisions[address] = get(views.revisions, address, 0) + 1
         views.unsaved = true
-        written!(workspace, view, name, value)
     end
     notify(views.event)
     notify(views.changed)

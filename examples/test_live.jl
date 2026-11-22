@@ -54,6 +54,13 @@ using DataFrames: DataFrame
             @test hear()["revision"] > first
             @test scanned("view/linked/input/rows")[2].id == ids[1:1]
             @test scanned("view/table/state/scrollTop")[2].value == [0.0]
+
+            # The layout is any JSON value: a write keeps it, and a scan returns its JSON text.
+            say((; op="subscribe", address="layout"))
+            first = hear()["revision"]
+            say((; op="write", address="layout", value=(; split="row", windows=["table", "linked"])))
+            @test hear()["revision"] > first
+            @test JSON.parse(only(scanned("layout")[2].value)) == Dict("split" => "row", "windows" => ["table", "linked"])
         end
     finally
         close(server)

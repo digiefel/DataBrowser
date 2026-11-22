@@ -20,10 +20,13 @@
 #
 # An *address* names a value of the workspace, such as `views` or `view/table1/input/rows`, and a
 # *revision* is a number that increases each time the value changes: see `subscribe`, `scan` and
-# `write!` of DataBrowserCore, which answer these messages. In a scan, `rows` counts from 0 and
-# leaves `last` out, and both `rows` and `columns` are optional. A request that fails gets the reply
-# `{"op":"error","request":R,"message":"..."}`, where `request` is `null` for a message other than
-# a scan.
+# `write!` of DataBrowserCore, which answer these messages. The address `layout` holds one value
+# for the client to keep which windows it shows, and where: a write gives it any JSON value, and a
+# scan returns one row whose column `value` holds that value as JSON text.
+#
+# In a scan, `rows` counts from 0 and leaves `last` out, and both `rows` and `columns` are optional.
+# A request that fails gets the reply `{"op":"error","request":R,"message":"..."}`, where `request`
+# is `null` for a message other than a scan.
 
 import Arrow
 import HTTP
