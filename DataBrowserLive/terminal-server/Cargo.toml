@@ -2,6 +2,7 @@
 name = "terminal-server"
 version = "0.1.0"
 edition = "2021"
+workspace = "../src-tauri"
 description = "Keeps terminal processes alive and their output on disk while clients restart"
 
 [dependencies]

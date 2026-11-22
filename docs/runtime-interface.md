@@ -3,11 +3,12 @@
 The *runtime interface* is the protocol between a client, a program that shows the
 [views](views.md) of a workspace, and the *host*, the Julia process that holds the workspace. A
 client uses it to list the views, to follow their values and to write to them. The protocol has
-the three operations that Julia code has: `subscribe`, `scan` and `write`.
+the three operations that Julia code has: `subscribe`, `scan` and `write`. A fourth operation,
+`request`, asks a host to do something, such as starting the process of a terminal.
 
 The first part of this page describes the messages. The second part shows how to write a
 *renderer*, the part of the client DataBrowserLive that draws one kind of view; a renderer uses
-the protocol through three functions and never builds a message itself.
+the protocol through four functions and never builds a message itself.
 
 ## Connecting
 
@@ -32,16 +33,24 @@ Every value has an *address*, a string such as `views` or `view/table/input/rows
 DataBrowserLive, the desktop client, has two sides. Its Rust side connects to the socket, and its
 web page, which draws the views, reaches the Rust side through the commands of Tauri. The Rust
 side holds a list of *hosts*, each with the prefix of the addresses that it owns, and sends each
-message to the host with the longest prefix that the address starts with. The Julia host has the
-prefix `""`, so it owns every address that no other host owns.
+message to the host with the longest prefix that the address starts with. The list has two hosts.
+The Julia host has the prefix `""`, so it owns every address that no other host owns. The
+*terminal server*, a program that runs the processes of the terminals and keeps their output, has
+the prefix `terminal/`; [Terminals](#Terminals) describes its addresses.
 
 ```text
-    web page ── subscribe, scan, write ──▶ Rust side ──┬── socket ──▶ the Julia host, prefix ""
-    (renderers)   commands of Tauri        (router)    └── socket ──▶ another host, with its prefix
+    web page ── subscribe, scan, write, ──▶ Rust side ──┬── socket ──▶ the Julia host, prefix ""
+    (renderers)   request                   (router)    └── socket ──▶ the terminal server, prefix "terminal/"
+                  commands of Tauri
 ```
 
 The crate `DataBrowserLive/src-tauri/router` is the Rust side without a window: `Router` has the
-same three operations for Rust code.
+same four operations for Rust code.
+
+The Rust side starts the terminal server itself, at the first message for an address that starts
+with `terminal/`, and again whenever the server does not answer. The server keeps its files in the
+folder `databrowser.terminals` of the folder of the workspace, and writes the path of its socket
+to the file `terminal.socket` there, as the Julia host does in `databrowser.socket`.
 
 A value travels as bytes in the reply to a scan, also a large array.
 TODO: the Rust side reads a stored array in place, from a file that the host and the client both
@@ -67,6 +76,9 @@ JSON.
                                                       ◀─ {"op":"scan","request":R,"address":A,"kind":K,
                                                           "revision":N,"working":B,...}
     {"op":"write","address":A,"value":V}              ─▶
+    {"op":"request","request":R,"address":A,
+     "name":NAME,"arguments":{...}}                   ─▶
+                                                      ◀─ {"op":"reply","request":R,"result":...}
                                                       ◀─ {"op":"error","request":R,"message":"..."}
                                                          in place of a reply, when a message fails
 ```
@@ -78,6 +90,10 @@ JSON.
 | `unsubscribe` | stops following the value at `address` | none |
 | `scan` | reads a part of the value at `address` | `scan`, with the kind of the value and the part |
 | `write` | gives the output, the state or the layout at `address` the value `value` | none |
+| `request` | does what `name` names to what `address` names, with `arguments` | `reply`, with the result |
+
+The reply to `hello` lists the operations of the host. The Julia host has `subscribe`, `scan` and
+`write`, and the terminal server also has `request`.
 
 ### Subscribing
 
@@ -191,12 +207,65 @@ The address `layout` holds one value for the client, in which it keeps which win
 and where. The host keeps this value as the client wrote it and returns it in a scan as JSON
 text. DataBrowserLive writes a tree of splits there, which `DataBrowserLive/README.md` describes.
 
+### Requesting
+
+A `request` asks a host to do something that is no write of a value. `address` names what the
+request is about, and so which host receives it; `name` names what to do, such as
+`terminal.start`; and `arguments` is a map. The host answers with a `reply` that holds the same
+`request` number and the `result`, or with an error.
+
+```text
+    {"op":"request","request":4,"address":"terminal/shell",
+     "name":"terminal.start","arguments":{"command":"sh"}}    ─▶
+                                                      ◀─ {"op":"reply","request":4,"result":{...}}
+```
+
+The terminal server has the requests that [Terminals](#Terminals) lists. The Julia host has none.
+
 ### Errors
 
 When a message fails, the host sends `{"op":"error","request":R,"message":"..."}` in place of a
-reply. `request` is the request number of a scan, and `null` for every other message. A message
-fails when its address names no value, when its `op` is none of the five, or when the operation
-itself throws. The connection stays open after an error.
+reply. `request` is the request number of a scan or of a request, and `null` for every other message. A
+message fails when its address names no value, when the host does not have its `op`, or when the
+operation itself throws. The connection stays open after an error.
+
+### Terminals
+
+The terminal server owns the addresses that start with `terminal/`. A terminal with the id `x`
+has four of them:
+
+| Address | A scan gives | A write | Gets a new revision when |
+| --- | --- | --- | --- |
+| `terminal/x/output` | the bytes that the process printed, as the kind `bytes` | | the process prints; the revision is the number of bytes printed so far |
+| `terminal/x/input` | | sends bytes to the process, as if typed | |
+| `terminal/x/size` | a structure with the fields `rows` and `columns` | `{"rows":R,"columns":C}` gives the terminal that size | the size changes |
+| `terminal/x/status` | a structure with the field `state`, and `code` or `signal` after an exit | | the process starts or exits |
+
+Every byte of an output has a *position*, the number of bytes printed before it, and positions
+only increase. A scan of an output names the positions to read in `range`, and one reply holds at
+most 4 MiB. In the reply, `range` holds the positions of the bytes that it carries, `total` is
+the position after the last byte printed, and `start` is the first position that the server
+still keeps: beyond the limit of the terminal, the server drops the oldest bytes. A client
+therefore follows a terminal by reading, at each new revision, the bytes from the last position
+that it read.
+
+The `state` of a status is `running`, `exited`, or `absent` when the server does not hold the
+terminal. An exit holds the exit code of the process in `code`, or the name of the signal that
+ended it in `signal`.
+
+The requests of the terminal server:
+
+| Request | At the address | What the server does |
+| --- | --- | --- |
+| `terminal.start` | `terminal/x` | starts the process of the terminal `x`, from the arguments `command`, `args`, `folder`, `env`, `rows`, `columns` and `limit`; a terminal that runs stays as it is |
+| `terminal.stop` | `terminal/x` | stops the process, and deletes the output |
+| `terminal.list` | `terminal/` | gives the terminals that it holds |
+| `server.stop` | `terminal/` | stops every process and ends; the output stays |
+
+The server keeps the output of each terminal in files, and keeps nothing else: after it starts
+again, every terminal is `absent` until a client sends `terminal.start` for it, and the new
+process prints after the last position of the old output.
+`DataBrowserLive/terminal-server/README.md` describes the server and its files.
 
 ## Writing a renderer
 
@@ -212,13 +281,14 @@ type Renderer = (el: HTMLElement, rt: Runtime, view: View) => void
   the name of each field of the view to its address. For a `TableView`, `view.inputs.rows` is the
   address of its input `rows`.
 - `rt` is the *runtime client*, the object through which the renderer reaches the workspace. It
-  has the three operations of the protocol:
+  has the four operations of the protocol:
 
 | Function | What it does |
 | --- | --- |
 | `rt.subscribe(address, f)` | calls `f(revision)` with the current revision of `address`, and again at each new revision. `f` gets the latest revision only, and the runtime client waits for a call of `f` to end before the next call. `rt.subscribe` returns a function that ends the calls. |
 | `rt.scan(address, part)` | sends a scan and returns a promise of the reply. `part` holds the fields of the request that name the part, such as `{ rows, columns }` or `{ path, ranges }`. In the reply, `kind` says which fields it has; `table` is an Arrow table, `values` an array and `bytes` a `Uint8Array`. A scan that fails rejects the promise. |
 | `rt.write(address, value)` | sends a write, and returns at once. |
+| `rt.request(address, name, arguments)` | sends a request and returns a promise of its result. A request that fails rejects the promise. |
 
 `renderer(kind, draw)` adds a renderer to the client. The renderer below draws a view of the
 kind `note` that has a state `text`:
@@ -323,4 +393,4 @@ same fields.
 
 The Rust side of the client tries to connect again every 200 ms after a connection closes. On the
 new connection it subscribes again to every address, so every subscriber is called again, and it
-sends again each scan that has no reply yet. A write made while the connection is closed is lost.
+sends again each scan and each request that has no reply yet. A write made while the connection is closed is lost.

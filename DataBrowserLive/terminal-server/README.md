@@ -18,9 +18,13 @@ A *PTY* is the operating system's channel between a terminal process and the pro
 ## Run it
 
 ```bash
-cargo build --release
-target/release/terminal-server --folder <path> [--idle-seconds <number>]
+cd ../src-tauri && cargo build -p terminal-server
+target/debug/terminal-server --folder <path> [--idle-seconds <number>]
 ```
+
+The server is a package of the Cargo workspace of the client, in `../src-tauri`, so both build
+into the same folder. The client starts the server itself: it runs the file `terminal-server`
+beside its own program, on the folder `databrowser.terminals` of the workspace.
 
 - `--folder` is where the server keeps the output of its terminals. A second server started on
   the same folder ends at once, so a client can start the server each time it needs it.
@@ -28,7 +32,7 @@ target/release/terminal-server --folder <path> [--idle-seconds <number>]
   The default is 60.
 
 The server ends when it has been idle for that time, or when a client sends the request
-`server.stop`.
+`server.stop`. A client that stays connected keeps the server running.
 
 ## Files
 
@@ -128,13 +132,14 @@ A request names its terminal by the address `terminal/<id>`. The id is any text 
   output.
 - `terminal.list` at `terminal/` gives every terminal that the server holds, with its settings
   and its status.
-- `server.stop` at `terminal/` stops every process and ends the server. The output of each
-  terminal stays in the folder.
+- `server.stop` at `terminal/` stops every process and ends the server, after its reply. The
+  output of each terminal stays in the folder.
 
 ## Test it
 
 ```bash
-cargo test
+cd ../src-tauri
+cargo test -p terminal-server
 # The test with 200 MB of output, which prints the memory of the server and the time of a read:
-cargo test --release -- --ignored --nocapture
+cargo test -p terminal-server --release -- --ignored --nocapture
 ```

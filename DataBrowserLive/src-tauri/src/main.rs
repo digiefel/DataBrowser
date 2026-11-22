@@ -1,10 +1,11 @@
 // The Tauri client: one OS window that loads the shell, and the Rust side of the runtime
-// interface. The webview reaches the workspace only through the four commands below, and the
+// interface. The webview reaches the workspace only through the five commands below, and the
 // router sends each address to the host that owns it:
 //
-//     webview ── subscribe, unsubscribe, scan, write ──▶ Router ── Unix socket ──▶ Julia host
+//     webview ── subscribe, unsubscribe, ──▶ Router ──┬── Unix socket ──▶ Julia host
+//                scan, write, request                 └── Unix socket ──▶ terminal server
 //
-// TODO: several OS windows, libghostty for terminals, a native wgpu surface for the plot view.
+// TODO: several OS windows, a native wgpu surface for the plot view.
 // TODO: a page that reloads leaves its subscriptions in the router.
 
 #![cfg_attr(not(debug_assertions), windows_subsystem = "windows")]
@@ -45,19 +46,47 @@ async fn write(router: State<'_, Router>, address: String, value: rmpv::Value) -
     router.write(&address, value)
 }
 
+/// The reply of the host that owns `address` to the request `name` with `arguments`: the bytes of
+/// its MessagePack map, whose field `result` holds the result.
+#[tauri::command]
+async fn request(router: State<'_, Router>, address: String, name: String, arguments: rmpv::Value) -> Result<Response, String> {
+    let (sender, mut receiver) = tauri::async_runtime::channel(1);
+    router.request(&address, &name, arguments, move |reply| {
+        let _ = sender.try_send(reply);
+    });
+    receiver.recv().await.ok_or("The client closed")?.map(Response::new)
+}
+
 fn main() {
     // The folder of the workspace, which holds `databrowser.toml` and `databrowser.socket`, the
     // file with the path of the socket of the Julia host.
     let folder = std::path::PathBuf::from(std::env::var("DATABROWSER_WORKSPACE").unwrap_or_else(|_| ".".into()));
+    // The terminal server keeps the output of the terminals of the workspace in a folder beside
+    // `databrowser.toml`, and writes the path of its socket there. A terminal without a folder of
+    // its own starts in the folder of the workspace. The program is the file `terminal-server`
+    // beside this one.
+    // TODO: bundle the terminal server with the application.
+    let terminals = folder.join("databrowser.terminals");
+    let start_terminals = {
+        let (workspace, terminals) = (folder.clone(), terminals.clone());
+        move || {
+            let program = std::env::current_exe().expect("the client has a path").with_file_name("terminal-server");
+            match std::process::Command::new(&program).arg("--folder").arg(&terminals).current_dir(&workspace).spawn() {
+                // The server leaves the session of the client, and this thread takes its exit.
+                Ok(mut server) => drop(std::thread::spawn(move || server.wait())),
+                Err(error) => eprintln!("{} does not start: {error}", program.display()),
+            }
+        }
+    };
     // The hosts, each with the prefix of the addresses that it owns.
-    // TODO: the terminal server (`../terminal-server`), with the prefix "terminal/". The client
-    // starts it with `--folder` and a short `--socket`, and the router needs its op `request`,
-    // which starts a terminal.
-    let hosts = vec![Host { prefix: "".into(), socket: folder.join("databrowser.socket") }];
+    let hosts = vec![
+        Host { prefix: "".into(), socket: folder.join("databrowser.socket"), start: None },
+        Host { prefix: "terminal/".into(), socket: terminals.join("terminal.socket"), start: Some(Box::new(start_terminals)) },
+    ];
 
     tauri::Builder::default()
         .manage(Router::new(hosts))
-        .invoke_handler(tauri::generate_handler![subscribe, unsubscribe, scan, write])
+        .invoke_handler(tauri::generate_handler![subscribe, unsubscribe, scan, write, request])
         .setup(|app| {
             tauri::WebviewWindowBuilder::new(app, "main", tauri::WebviewUrl::default())
                 .title("DataBrowser")

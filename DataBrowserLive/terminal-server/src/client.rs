@@ -97,6 +97,10 @@ pub fn serve(server: Arc<Server>, mut socket: UnixStream) {
         if client.send(reply).is_err() {
             break;
         }
+        // The server ends after the reply, so that the client does not ask again.
+        if message_field(&message, "name").and_then(Value::as_str) == Some("server.stop") {
+            server.stop();
+        }
     }
 
     // The client is gone: stop its second thread and forget it.
@@ -215,7 +219,7 @@ fn answer(server: &Arc<Server>, client: &Client, message: &Value) -> Result<Opti
                     let describe = |terminal: &Arc<Terminal>| describe(&terminal.record.lock().unwrap());
                     Value::Array(terminals.values().map(describe).collect())
                 }
-                "server.stop" => server.stop(),
+                "server.stop" => Value::Nil,
                 name => return Err(format!("unknown request {name}")),
             };
             Ok(Some(map([("op", "reply".into()), ("request", request), ("result", result)])))

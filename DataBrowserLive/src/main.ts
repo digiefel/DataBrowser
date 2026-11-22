@@ -65,7 +65,7 @@ class DBWindow extends HTMLElement {
       this.stops.push(stop)
       return stop
     }
-    draw(body, { subscribe, scan: rt.scan, write: rt.write }, view)
+    draw(body, { subscribe, scan: rt.scan, write: rt.write, request: rt.request }, view)
   }
 
   // Closing a window leaves the view and its state alone.

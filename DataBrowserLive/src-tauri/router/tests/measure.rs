@@ -41,7 +41,7 @@ fn measure() {
     let mut input = julia.stdin.take().unwrap();
     let mut lines = BufReader::new(julia.stdout.take().unwrap()).lines();
     assert!(lines.any(|line| line.unwrap() == "ready"));
-    let router = Router::new(vec![Host { prefix: "".into(), socket: folder.join("databrowser.socket") }]);
+    let router = Router::new(vec![Host { prefix: "".into(), socket: folder.join("databrowser.socket"), start: None }]);
 
     // The workspace computes the wide table while an address subscribes to it.
     let wide = "view/wide/input/rows";

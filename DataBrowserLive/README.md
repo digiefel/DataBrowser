@@ -20,6 +20,7 @@ data of its own. The design is in
 | `src/value.ts` | The renderer of the kind `value`: the data of items, whatever its type |
 | `src-tauri/` | The Tauri application: one OS window that loads the shell, and the Rust side, which offers the runtime interface to the shell as commands |
 | `src-tauri/router/` | The crate `databrowser-router`: it sends each address to the host that owns it, on that host's socket |
+| `terminal-server/` | The terminal server: the program that runs the processes of the terminals and keeps their output, which the Rust side starts when a terminal needs it |
 | `test/` | A check of the shell and the renderers against the Julia host |
 
 ## Windows
@@ -98,9 +99,14 @@ DATABROWSER_WORKSPACE=/tmp/live npm run tauri dev
 The web page of the client reaches the workspace only through its Rust side:
 
 ```text
-    web page ── commands of Tauri ──▶ Rust side ── Unix socket ──▶ Julia host
-    (shell, renderers)                (src-tauri/router)
+    web page ── commands of Tauri ──▶ Rust side ──┬── Unix socket ──▶ Julia host
+    (shell, renderers)                (src-tauri/ └── Unix socket ──▶ terminal server
+                                       router)
 ```
+
+The Rust side starts the terminal server when the first terminal needs it. The server keeps the
+output of the terminals in the folder `databrowser.terminals` of the workspace, and keeps their
+processes running while the client restarts; `terminal-server/README.md` describes it.
 
 ## Test
 

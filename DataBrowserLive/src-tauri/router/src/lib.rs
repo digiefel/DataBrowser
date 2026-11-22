@@ -3,18 +3,23 @@
 //! A *host* is a process that holds values, such as the Julia process of a workspace. Each value
 //! has an *address*, a string such as `views` or `view/table/input/rows`, and a host owns the
 //! addresses that start with its prefix. A [`Router`] connects to every host and sends each
-//! `subscribe`, `scan` and `write` to the host that owns its address:
+//! `subscribe`, `scan`, `write` and `request` to the host that owns its address:
 //!
 //! ```text
 //!     webview ── Tauri commands ──▶ Router ──┬── Unix socket ──▶ the Julia host, prefix ""
-//!     native renderers ───────────▶          └── Unix socket ──▶ another host, such as "terminal/"
+//!     native renderers ───────────▶          └── Unix socket ──▶ the terminal server, prefix "terminal/"
 //! ```
 //!
 //! On a socket, each frame is a 4-byte little-endian length followed by one MessagePack map, whose
 //! field `op` names the operation. `docs/runtime-interface.md` lists the maps.
 //!
 //! A router connects again, every 200 ms, to a host that is away. On the new connection it
-//! subscribes again to every address of that host and sends again each scan that has no reply.
+//! subscribes again to every address of that host and sends again each scan and each request
+//! that has no reply.
+//!
+//! A host can have a function that starts its process, as the terminal server has. The router
+//! leaves such a host alone until the first message for one of its addresses, and then starts it
+//! whenever it is away.
 // TODO: a named pipe on Windows; this crate builds on Unix only.
 // TODO: a write made while its host is away is lost.
 // TODO: read a stored array in place. Today no store has a file that maps as it is: a
@@ -23,7 +28,6 @@
 // which one process opens at a time. It takes a store that writes each array to an uncompressed
 // Arrow IPC file, chosen with `storage(project, T)`, and a scan reply that names the file, the
 // offset and the length in place of the bytes; the router then maps that range.
-// TODO: the op `request` of the terminal server, which starts and stops a terminal.
 
 use rmpv::{Value, ValueRef};
 use std::collections::HashMap;
@@ -38,13 +42,18 @@ use std::time::Duration;
 /// The prefix `""` owns every address that no longer prefix owns. `socket` is the path of the
 /// socket, or of a text file that holds the path of the socket, as the Julia host writes in
 /// `databrowser.socket`: the router reads that file before each connection.
+///
+/// With `start`, the router connects to the host only once a message is sent to one of its
+/// addresses, and calls `start` when the host does not answer, and again every 2 seconds while it
+/// stays away. `start` starts the process of the host and returns at once.
 pub struct Host {
     pub prefix: String,
     pub socket: PathBuf,
+    pub start: Option<Box<dyn Fn() + Send + Sync>>,
 }
 
-/// The reply to a scan: the bytes of the MessagePack map that the host sent, or the message of
-/// its error.
+/// The reply to a scan or to a request: the bytes of the MessagePack map that the host sent, or
+/// the message of its error.
 pub type Reply = Result<Vec<u8>, String>;
 
 type Subscriber = Arc<dyn Fn(u64) + Send + Sync>;
@@ -61,15 +70,17 @@ struct Shared {
 struct State {
     /// The connection to each host, or `None` while the host is away.
     streams: Vec<Option<UnixStream>>,
+    /// Whether a message was sent to each host.
+    wanted: Vec<bool>,
     /// Whether the router was dropped.
     closed: bool,
-    /// The number given to the last subscriber or scan.
+    /// The number given to the last subscriber, scan or request.
     count: u64,
     /// For each address with a subscriber, the last revision that its host sent.
     revisions: HashMap<String, Option<u64>>,
     /// The subscribers, by their number, with their address.
     subscribers: HashMap<u64, (String, Subscriber)>,
-    /// The scans with no reply yet, by their request number: the host, the frame and the caller.
+    /// The scans and the requests with no reply yet, by their request number: the host, the frame and the caller.
     scans: HashMap<u64, (usize, Vec<u8>, Box<dyn FnOnce(Reply) + Send>)>,
 }
 
@@ -86,6 +97,7 @@ fn frame(fields: Vec<(&str, Value)>) -> Vec<u8> {
 impl State {
     /// Send a frame to a host. A frame for a host that is away is dropped.
     fn send(&mut self, host: usize, frame: &[u8]) {
+        self.wanted[host] = true;
         if let Some(stream) = &mut self.streams[host] {
             // After a failed write the read of the same socket fails, and `serve` connects again.
             let _ = stream.write_all(frame);
@@ -102,7 +114,8 @@ impl Shared {
             .ok_or_else(|| format!("No host owns the address '{address}'"))
     }
 
-    /// Give a frame from a host to the subscribers of its address or to the scan that it answers.
+    /// Give a frame from a host to the subscribers of its address, or to the scan or the request
+    /// that it answers.
     fn receive(&self, bytes: Vec<u8>) {
         // The frame is read in place: a binary field, such as the table of a scan, is not copied.
         let (op, request, address, revision, message) = {
@@ -134,16 +147,27 @@ impl Shared {
 /// Connect to a host, give its frames to the router, and connect again when the connection ends.
 /// The thread ends when the router is dropped.
 fn serve(shared: Weak<Shared>, host: usize) {
+    // The number of connections in a row that failed.
+    let mut failed = 0;
     loop {
         let Some(router) = shared.upgrade() else { return };
-        let socket = &router.hosts[host].socket;
-        let Ok(mut stream) = UnixStream::connect(std::fs::read_to_string(socket).map_or(socket.clone(), PathBuf::from)) else {
+        let Host { socket, start, .. } = &router.hosts[host];
+        // A host that the router starts waits for its first message.
+        let wanted = start.is_none() || router.state.lock().unwrap().wanted[host];
+        let stream = wanted.then(|| UnixStream::connect(std::fs::read_to_string(socket).map_or(socket.clone(), PathBuf::from)).ok()).flatten();
+        let Some(mut stream) = stream else {
+            // The process gets 2 seconds to listen before the next start.
+            if let Some(start) = start.as_ref().filter(|_| wanted && failed % 10 == 0) {
+                start();
+            }
+            failed += wanted as usize;
             drop(router);
             std::thread::sleep(Duration::from_millis(200));
             continue;
         };
+        failed = 0;
         {
-            // What the host needs to know again: the subscribed addresses and the scans without a reply.
+            // What the host needs to know again: the subscribed addresses, and the scans and the requests without a reply.
             let mut state = router.state.lock().unwrap();
             if state.closed { return }
             state.streams[host] = stream.try_clone().ok();
@@ -172,7 +196,7 @@ fn serve(shared: Weak<Shared>, host: usize) {
 impl Router {
     /// Connect to `hosts`, now and again whenever a connection ends.
     pub fn new(hosts: Vec<Host>) -> Router {
-        let state = State { streams: hosts.iter().map(|_| None).collect(), ..State::default() };
+        let state = State { streams: hosts.iter().map(|_| None).collect(), wanted: vec![false; hosts.len()], ..State::default() };
         let shared = Arc::new(Shared { hosts, state: Mutex::new(state) });
         for host in 0..shared.hosts.len() {
             let shared = Arc::downgrade(&shared);
@@ -219,6 +243,21 @@ impl Router {
     /// `part` is a map with the fields of the request that say which part, such as `rows` and
     /// `columns` for a table, or nil for the whole value; the router sends the fields as they are.
     pub fn scan(&self, address: &str, part: &Value, reply: impl FnOnce(Reply) + Send + 'static) {
+        let mut fields = vec![("op", "scan".into())];
+        fields.extend(part.as_map().into_iter().flatten().filter_map(|(name, value)| Some((name.as_str()?, value.clone()))));
+        self.ask(address, fields, reply)
+    }
+
+    /// Ask the host that owns `address` to do what `name` names, such as `terminal.start` at
+    /// `terminal/<id>`, with the map `arguments`, and call `reply` with the answer of the host: a
+    /// map whose field `result` holds the result.
+    pub fn request(&self, address: &str, name: &str, arguments: Value, reply: impl FnOnce(Reply) + Send + 'static) {
+        self.ask(address, vec![("op", "request".into()), ("name", name.into()), ("arguments", arguments)], reply)
+    }
+
+    /// Send `fields` to the host that owns `address`, with the address and a request number, and
+    /// keep the frame until the host answers that number.
+    fn ask(&self, address: &str, mut fields: Vec<(&str, Value)>, reply: impl FnOnce(Reply) + Send + 'static) {
         let host = match self.0.owner(address) {
             Ok(host) => host,
             Err(message) => return reply(Err(message)),
@@ -226,8 +265,7 @@ impl Router {
         let mut state = self.0.state.lock().unwrap();
         state.count += 1;
         let request = state.count;
-        let mut fields = vec![("op", "scan".into()), ("request", request.into()), ("address", address.into())];
-        fields.extend(part.as_map().into_iter().flatten().filter_map(|(name, value)| Some((name.as_str()?, value.clone()))));
+        fields.extend([("request", request.into()), ("address", address.into())]);
         let bytes = frame(fields);
         state.send(host, &bytes);
         state.scans.insert(request, (host, bytes, Box::new(reply)));

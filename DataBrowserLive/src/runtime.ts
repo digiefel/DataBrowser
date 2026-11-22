@@ -1,10 +1,11 @@
-// The runtime client: the runtime interface as renderers use it. Under it are four commands of the
+// The runtime client: the runtime interface as renderers use it. Under it are five commands of the
 // Rust side of the client (`src-tauri/src/main.rs`), which sends each address to the host that
 // owns it and connects again to a host that restarts:
 //
-//     renderers ── rt.subscribe, rt.scan, rt.write ──▶ invoke('subscribe' | 'unsubscribe' | 'scan' | 'write')
+//     renderers ── rt.subscribe, rt.scan, ──▶ invoke('subscribe' | 'unsubscribe' | 'scan' | 'write' | 'request')
+//                  rt.write, rt.request
 //
-// The reply to a scan arrives as the bytes of the MessagePack map that the host sent.
+// The reply to a scan or to a request arrives as the bytes of the MessagePack map that the host sent.
 
 import { Channel, invoke } from '@tauri-apps/api/core'
 import { decode as unpack } from '@msgpack/msgpack'
@@ -46,7 +47,8 @@ export type Reply = { revision: number; working: boolean; type?: string; represe
   /** The elements in `values`, the first dimension running fastest; `shape` is the size of the part, and `size` of the whole array. With `json`, each element is JSON text. */
   | { kind: 'array'; values: ArrayLike<unknown>; json: boolean; shape: number[]; size: number[]; ranges: number[][] }
   | { kind: 'text'; text: string; range: [number, number]; total: number }
-  | { kind: 'bytes'; bytes: Uint8Array; range: [number, number]; total: number }
+  /** `start` is the first byte that an output of a terminal still keeps. */
+  | { kind: 'bytes'; bytes: Uint8Array; range: [number, number]; total: number; start?: number }
   | { kind: 'scalar'; value: unknown }
   | { kind: 'structure'; fields: Field[]; total: number }
   | { kind: 'representation'; mime: string; bytes: Uint8Array }
@@ -86,6 +88,8 @@ export interface Runtime {
   scan(address: string, part?: Part): Promise<Reply>
   /** Make a new revision of `address` with `value`. Nothing waits for the host. */
   write(address: string, value: unknown): void
+  /** Ask the host that owns `address` to do what `name` names, such as `terminal.start`, and give its result. */
+  request(address: string, name: string, args?: Record<string, unknown>): Promise<any>
 }
 
 /** The runtime interface of the workspace that the Rust side of the client reaches. */
@@ -127,6 +131,11 @@ export function connect(): Runtime {
     // TODO: keep the capabilities of the `hello` reply, so that a view can disable what the host lacks.
     write(address, value) {
       invoke('write', { address, value })
+    },
+    async request(address, name, args = {}) {
+      // A request that fails rejects with the message of the host.
+      const bytes = await invoke<ArrayBuffer>('request', { address, name, arguments: args }).catch(message => Promise.reject(new Error(message)))
+      return (unpack(new Uint8Array(bytes)) as { result: unknown }).result
     },
   }
 }

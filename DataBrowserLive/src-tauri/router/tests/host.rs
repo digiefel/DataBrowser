@@ -77,8 +77,8 @@ fn reaches_the_julia_host() {
     });
 
     let router = Router::new(vec![
-        Host { prefix: "".into(), socket: folder.join("databrowser.socket") },
-        Host { prefix: "other/".into(), socket: folder.join("other.sock") },
+        Host { prefix: "".into(), socket: folder.join("databrowser.socket"), start: None },
+        Host { prefix: "other/".into(), socket: folder.join("other.sock"), start: None },
     ]);
 
     // Each address reaches the host that owns it.
