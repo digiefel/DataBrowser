@@ -10,16 +10,21 @@
 #
 # ```text
 #     address                         value                                   new revision
-#     views                           one row for each view                   visualize!
+#     views                           the views                               visualize!
 #     layout                          what a client wrote last                write!
-#     view/table1/input/rows          the selected items, one row for each    select!, tags, new results
+#     view/table1/input/rows          the selected items                      select!, tags, new results
 #     view/table1/output/selection    what the view wrote last                write!
 #     view/table1/state/scrollTop     what the view wrote last                write!
 # ```
 #
+# A value is any Julia value: a list of items, a number, a text, a table, an array or a struct.
+# [`Values.jl`](Values.md) describes the kinds of values and the part of each that a client can ask
+# for. The data of an item is reached through an input that holds the item: see
+# [The data of an item](#The-data-of-an-item).
+#
 # A client reads and writes these values with three functions. `subscribe` calls a function each
 # time the value at an address has a new revision, `scan` reads a part of the value, such as the
-# rows of a table that fit on the screen, and `write!` gives an output or a state a new value. A
+# items that fit on the screen, and `write!` gives an output or a state a new value. A
 # `Link` makes an input of one view take the value of an output of another view, so a `write!` to
 # that output also gives the input a new revision.
 #
@@ -49,9 +54,14 @@
     TableView(; rows=LiveSelection(), selection=ViewOutput(), scrollTop=0.0,
         widths=Dict(), order=[], hidden=["id"], sortBy="", descending=false)
 
-A view of kind `:table`: a table with one row for each item of its input `rows`. Its output
+A view of kind `:table`. Its rows are the items of its input `rows` with their metadata: one row
+for each item, and one column for its id, its label, its groups, its tags and each metadata key of
+the workspace. Its output
 `selection` holds the ids of the items that a person selects in the table. With
 `selection=ViewOutput(LiveSelection())`, the table also selects these items in the workspace.
+
+When `rows` is a `Computed` whose result is a table, the view shows the rows and the columns of
+that table.
 
 The other fields are the state of the table. A client writes them as a person changes the table,
 and a script can write them too:
@@ -170,7 +180,7 @@ end
 
 The ids of the items that `input` gives: the selection of the workspace, the ids of a `FixedItems`,
 the ids written to the output that a `Link` names, or the ids in the last result of a `Computed`.
-An output that holds another value than ids, and a result that is a table, give no items.
+An output that holds another value than ids, and a result that is no list of items, give no items.
 """
 items(workspace::Workspace, ::LiveSelection)::Vector{String} = (@atomic workspace.shared).selection
 items(::Workspace, input::FixedItems)::Vector{String} = input.ids
@@ -218,8 +228,8 @@ revision, however many times the value changed. `f` reads the value with [`scan`
 
 ```julia
 subscription = subscribe(workspace, "view/table1/input/rows") do revision
-    rows = scan(workspace, "view/table1/input/rows"; rows=1:30)
-    # draw rows.table
+    found = scan(workspace, "view/table1/input/rows"; rows=1:30)
+    # draw found.table
 end
 close(subscription)
 ```
@@ -501,81 +511,186 @@ function argument_revision(workspace::Workspace, input::ViewInput)::UInt64
     return seed
 end
 
+# ## The data of an item
+#
+# An input of items holds the items, and `scan` of the input gives them with their metadata. The
+# data of each item, which is what `data(item)` returns and can be of any type, is read through
+# the same input, with a path that starts with the id of the item:
+#
+# ```text
+#     scan(workspace, "view/value1/input/items")                               the items
+#     scan(workspace, "view/value1/input/items"; path=["map 3"])               the item: data, metadata
+#     scan(workspace, "view/value1/input/items"; path=["map 3", "data"],       the first 30 rows of
+#         ranges=[1:30])                                                         its data, a matrix
+# ```
+#
+# The item is the latest version of the value with that id: the result of `read`, or of the last
+# `process` method that gave a value with its id. A scan does not wait for it:
+#
+# ```text
+#     scan ── the item is not computed ──▶ asks for it ahead of background work ──▶ working=true
+#          ── the item is not loaded ────▶ a task reads it from its store ────────▶ working=true
+#          ── the item is loaded ────────▶ the part asked for
+#
+#     a new result, or the end of the task ──▶ a new revision of the input ──▶ the subscriber scans again
+# ```
+
 """
-    scan(workspace, address; rows, columns) -> (; table, total, revision, working)
+    loaded(workspace, address, id) -> Union{Nothing,Some}
 
-Read a part of the value at `address` as a table: `table` holds the rows `rows`, a range such as
-`1:30`, and the columns `columns`, a list of names; `total` is the number of rows of the whole
-value; and `revision` is the revision that the table shows, or an earlier one. Without `rows` or
-`columns`, `table` holds every row or every column. `table` is a named tuple with one vector for
-each column, which is a Tables.jl table.
+Internal. The latest version of the item `id` as `Some(item)`, for a scan of its data at
+`address`, or `nothing` while the item is computed or read from its store. The call never waits:
+it asks for the item ahead of background work, as `processed` does, a task then reads it with
+`materialize_items`, and `address` gets a new revision when the item is there, so that its
+subscribers scan again. An item that failed throws its error.
 
-- An input gives one row for each of its items, with the columns of a [`Selection`](@ref): `id`,
-  `label`, `groups`, `tags` and one column for each metadata key of the workspace. `scan` never
-  waits for an item: an item that is not computed yet shows the label and metadata of its latest
-  version that has a result, and an id that the workspace does not have shows empty cells.
-- A `Computed` input gives its last result that is ready, at once, and `working` tells whether a
-  later result is being computed; `working` is `false` at every other address. A result that is
-  a table, which is anything that Tables.jl accepts, gives its rows and columns. A result that is a
-  `Selection` or a vector of ids gives these items, as any other input does. Any other result
-  gives one row and one column `value`. Before the first result, the input has no rows. When the
-  computation failed, `scan` throws its error. The workspace computes the input only while a
-  function subscribes to its address.
-- An output or a state gives one row and one column `value`, which holds its value, or `missing`
-  for an output that was never written.
-- `views` gives one row for each view, in the order in which they were added: its `id`, its `kind`,
-  and `inputs`, `outputs` and `state`, each a dictionary from the name of a field to its address.
-- `layout` gives one row and one column `value`, which holds the value written last as JSON text,
-  or `missing` before the first write.
+The workspace keeps the 16 items that the scans loaded last, so the scans that follow take the
+time of the part that they read.
 
-`scan` takes the time of the rows that it returns, whatever the number of items. A sorted table
-is the exception: see [`TableView`](@ref).
+TODO: bound the kept items by their size in bytes.
 """
-function scan(workspace::Workspace, address::AbstractString; rows=nothing, columns=nothing)
+function loaded(workspace::Workspace, address::AbstractString, id::AbstractString)
+    views = workspace.views
+    haskey(workspace, id) || error("The workspace has no item with the id '$id'")
+    processed(workspace, [id]) || return nothing
+    at = revision(workspace, [id])
+    @lock views.lock begin
+        found = findfirst(kept -> kept.id == id && kept.at == at, views.loaded)
+        if found === nothing
+            ## An earlier version of the item leaves, and so does the item loaded longest ago.
+            filter!(kept -> kept.id != id, views.loaded)
+            length(views.loaded) >= 16 && pop!(views.loaded)
+            kept = (; id=String(id), at, result=Ref{Any}(nothing), waiting=Set([String(address)]))
+            pushfirst!(views.loaded, kept)
+            Threads.@spawn begin
+                result = try
+                    Some(only(materialize_items(workspace, [kept.id])))
+                catch error
+                    ErrorException(sprint(showerror, error))
+                end
+                @lock views.lock begin
+                    kept.result[] = result
+                    foreach(x -> views.revisions[x] = get(views.revisions, x, 0) + 1, kept.waiting)
+                end
+                notify(views.event)
+            end
+            return nothing
+        end
+        kept = views.loaded[found]
+        kept.result[] === nothing && push!(kept.waiting, address)
+        kept.result[] isa Exception && throw(kept.result[])
+        return kept.result[]
+    end
+end
+
+"""
+    scan(workspace, address; path=[], asked...) -> NamedTuple
+
+Read a part of the value at `address`. The value is any Julia value, and the reply says what kind
+of value it holds in `kind`; [`scan(value; asked...)`](@ref) describes the kinds, the part that a
+request names for each kind, `path`, and `mime` for a representation. Every reply also holds
+`revision`, the revision that the part shows, or an earlier one, and `working`, which tells
+whether a later value is on its way.
+
+| Address | Value | `kind` |
+|:---|:---|:---|
+| an input of items | the items, each with its metadata | `:items` |
+| an input of items, with a `path` that starts with the id of an item | that item, then its `data` or its `metadata` | the kind of that value |
+| an input that is a `Computed` whose result is no list of items | the last result that is ready | the kind of the result |
+| an output or a state | what was written last, or `missing` for an output that was never written | the kind of that value |
+| `views` | the views of the workspace | `:views` |
+| `layout` | what was written last, as JSON text, or `missing` before the first write | `:text` |
+
+**The items of an input.** A reply of the kind `:items` holds `table`, with one row for each item
+in the range `rows` and one column for each name in `columns`, and `total`, the number of items of
+the input. The columns are those of a [`Selection`](@ref): `id`, `label`, `groups`, `tags` and one
+for each metadata key of the workspace. This table is one way to show the items; the items
+themselves are reached by their ids. `scan` never waits for an item: an item that is not computed
+yet shows the label and metadata of its latest version that has a result, and an id that the
+workspace does not have shows empty cells. The input of a [`TreeView`](@ref) gives the lines of
+the tree in the same form.
+
+**The data of an item.** With `path=[id, "data"]`, `scan` reads the [`data`](@ref) of the latest
+version of the item with the id `id`, which is the result of `read` or of the last `process`
+method. The data is a value of any type, and the names that follow in `path`, and `asked`, read a
+part of it:
+
+```julia
+scan(workspace, "view/value1/input/items"; path=["map 3", "data"], ranges=[1:30, 1:8])
+scan(workspace, "view/value1/input/items"; path=["map 3", "metadata"])
+```
+
+`scan` never waits for the data. While the item is computed, or read from its store, the reply
+holds `missing` as a scalar with `working=true`, and the input gets a new revision when the data
+is there. An item that failed throws its error. The workspace computes the item ahead of
+background work, and keeps the items that the scans loaded last; see [`loaded`](@ref).
+
+**The result of a computation.** A `Computed` input gives its last result that is ready, at once,
+and `working` tells whether a later result is being computed. A result that is a `Selection` or a
+vector of ids gives these items, as any other input does, and any other result is read as the
+value that it is. Before the first result, the input has no items. When the computation failed,
+`scan` throws its error. The workspace computes the input only while a function subscribes to its
+address.
+
+**The views.** A reply of the kind `:views` holds `table`, with one row for each view in the order
+in which they were added: its `id`, its `kind`, and `inputs`, `outputs` and `state`, each a
+dictionary from the name of a field to its address; and `total`, the number of views.
+
+`scan` takes the time of the part that it returns, whatever the number of items and the size of
+the value, with the exceptions that [`scan(value; asked...)`](@ref) lists. Also, a sorted table
+sorts every row at each scan (see [`TableView`](@ref)), and the first scan of the data of an item
+reads the whole item from its store.
+"""
+function scan(workspace::Workspace, address::AbstractString; path=(), rows=nothing, columns=nothing, asked...)
     views = workspace.views
     ## The revision is read before the value: when the value changes in between, its subscribers get
     ## a later revision and scan again.
     at, working = revision(workspace, address), false
-    part(values) = rows === nothing ? values : values[intersect(rows, eachindex(values))]
+    listed(values) = values[within(rows, length(values))]
     if address == "views"
         declared = @lock views.lock [x => views.views[x] for x in views.order]
-        total, declared = length(declared), part(declared)
+        total, declared = length(declared), listed(declared)
         addresses(x, view, asked) = Dict(String(name) => "view/$x/$asked/$name"
             for (name, T) in zip(fieldnames(typeof(view)), fieldtypes(typeof(view))) if role(T) == asked)
         table = (id=String[x for (x, _) in declared], kind=String[String(kind(view)) for (_, view) in declared],
             inputs=[addresses(x, view, "input") for (x, view) in declared],
             outputs=[addresses(x, view, "output") for (x, view) in declared],
             state=[addresses(x, view, "state") for (x, view) in declared])
+        found = (; kind=:views, table, total)
     elseif address == "layout"
         value = @lock views.lock get(views.values, address, missing)
-        total, table = 1, (; value=part([value === missing ? missing : JSON.json(value)]))
+        found = scan(value === missing ? missing : JSON.json(value); asked...)
     else
         view, name = @lock views.lock located(views, address)
-        computed = getfield(view, name) isa Computed ?
-            (@lock views.lock get(views.computed, getfield(view, name), nothing)) : nothing
-        working = getfield(view, name) isa Computed && (computed === nothing || computed.working)
+        input = getfield(view, name)
+        computed = input isa Computed ? (@lock views.lock get(views.computed, input, nothing)) : nothing
+        working = input isa Computed && (computed === nothing || computed.working)
         computed === nothing || isempty(computed.failure) || error(computed.failure)
-        if computed !== nothing && computed.ids === nothing
-            ## A table gives its rows and columns, and any other value one row.
-            whole = Tables.istable(computed.value) ? Tables.columntable(computed.value) : (; value=[computed.value])
-            total, table = isempty(whole) ? 0 : length(first(whole)), map(part, whole)
-        elseif view isa TreeView && getfield(view, name) isa ViewInput
+        if !(input isa ViewInput)
+            value = @lock views.lock get(views.values, address, missing)
+            found = scan(value; path, rows, columns, asked...)
+        elseif computed !== nothing && computed.ids === nothing
+            found = scan(computed.value; path, rows, columns, asked...)
+        elseif !isempty(path)
+            item = loaded(workspace, address, first(path))
+            working |= item === nothing
+            found = item === nothing ? scan(missing) : scan(something(item); path=path[2:end], rows, columns, asked...)
+        elseif view isa TreeView
             total, table = lines(workspace, view, split(address, '/')[2], rows)
-        elseif getfield(view, name) isa ViewInput
-            ids = items(workspace, getfield(view, name))
+            found = (; kind=:items, table, total)
+        else
+            ids = items(workspace, input)
             version = @atomic workspace.items.version
             view isa TableView && (ids = sorted(workspace, version, ids, split(address, '/')[2]))
-            total, ids = length(ids), part(ids)
-            found = Selection(workspace, version, (@atomic workspace.shared), Int32[number(version, x) for x in ids]; every=true)
+            total, ids = length(ids), listed(ids)
+            selected = Selection(workspace, version, (@atomic workspace.shared), Int32[number(version, x) for x in ids]; every=true)
             ## An id that the workspace does not have keeps its row, with the default cells.
-            table = merge(Tables.columns(found), (; id=ids))
-        else
-            value = @lock views.lock get(views.values, address, missing)
-            total, table = 1, (; value=part([value]))
+            found = (; kind=:items, table=merge(Tables.columns(selected), (; id=ids)), total)
         end
     end
-    columns === nothing || (table = NamedTuple{Tuple(Symbol.(columns))}(table))
-    return (; table, total, revision=at, working)
+    found.kind in (:items, :views) && columns !== nothing &&
+        (found = merge(found, (; table=NamedTuple{Tuple(Symbol.(columns))}(found.table))))
+    return merge(found, (; revision=at, working))
 end
 
 """
@@ -717,7 +832,7 @@ end
 # warning, and stays in the file as it is until a view with its id replaces it.
 function Views(project::AbstractProject, folder::String)
     views = Views(ReentrantLock(), Dict{String,AbstractView}(), String[], Dict{String,Any}(), Dict{String,Int}(),
-        Dict{String,Vector{Subscription}}(), Dict{Computed,Any}(), Pair{String,Any}[], false, Base.Event(true), Base.Event(true), false)
+        Dict{String,Vector{Subscription}}(), Dict{Computed,Any}(), Any[], Pair{String,Any}[], false, Base.Event(true), Base.Event(true), false)
     path = joinpath(folder, SETTINGS_FILENAME)
     kept = isfile(path) ? get(TOML.parsefile(path), project_name(project), nothing) : nothing
     kept === nothing && return views

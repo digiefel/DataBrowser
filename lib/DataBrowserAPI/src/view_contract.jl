@@ -40,7 +40,7 @@ kind(view::AbstractView)::Symbol = kind(typeof(view))
 """
 Supertype for where the value of an input of a view comes from: [`LiveSelection`](@ref),
 [`FixedItems`](@ref), [`Link`](@ref) or [`Computed`](@ref). The value of an input is a list of
-items, or for a `Computed`, the result of its function.
+items, or for a `Computed`, the result of its function, which is any Julia value.
 """
 abstract type ViewInput end
 
@@ -91,9 +91,9 @@ example, a table of the points inside the rectangle that a person draws in the p
 TableView(; rows=Computed(points_in, LiveSelection(), Link("plot", :brush)))
 ```
 
-When `f` returns a table, the input has its rows and columns. When `f` returns a `Selection` or a
-vector of ids, the input has these items, as a `FixedItems` has. Any other result gives one row
-with the column `value`.
+When `f` returns a `Selection` or a vector of ids, the input has these items, as a `FixedItems`
+has. Any other result is the value of the input as it is: a table, an array, a text or any other
+Julia value, which a client reads by its kind (see [`portable`](@ref)).
 
 Give `f` a name: the workspace finds a named function again in the next session.
 """

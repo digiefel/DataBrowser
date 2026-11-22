@@ -63,7 +63,7 @@ Base.set_active_project(joinpath(mktempdir(), "Project.toml"))
         W.write!(workspace, "view/$table/output/selection", ["w1"])
         @test take!(woken) > first
         @test W.scan(workspace, "view/$linked/input/rows").table.id == ["w1"]
-        @test W.scan(workspace, "view/$table/state/scrollTop").table == (; value=[0.0])
+        @test W.scan(workspace, "view/$table/state/scrollTop").value == 0.0
 
         # A new result of `w2` gives a new revision to the input that holds `w2`, and none to the
         # input that holds `w1` alone.
@@ -167,7 +167,7 @@ end
         told = Channel{Int}(Inf)
         W.subscribe(revision -> put!(told, revision), workspace, "layout")
         first = take!(told)
-        @test W.scan(workspace, "layout").table.value[1] === missing
+        @test W.scan(workspace, "layout").value === missing
         W.write!(workspace, "layout", Dict("split" => "row", "windows" => ["table", nothing]))
         @test take!(told) > first
     finally
@@ -178,14 +178,14 @@ end
         views = W.scan(workspace, "views").table
         @test views.id == ["table", "lots"]
         @test views.inputs[1]["rows"] == "view/table/input/rows"
-        @test W.scan(workspace, "view/table/output/selection").table.value == [["w1"]]
-        @test W.scan(workspace, "view/table/state/scrollTop").table.value == [120.0]
-        @test W.scan(workspace, "view/table/state/widths").table.value == [Dict("lot" => 200.0)]
-        @test W.scan(workspace, "view/table/state/hidden").table.value == [["id"]]
-        @test JSON.parse(only(W.scan(workspace, "layout").table.value)) == Dict("split" => "row", "windows" => ["table", nothing])
+        @test W.scan(workspace, "view/table/output/selection").values == ["w1"]
+        @test W.scan(workspace, "view/table/state/scrollTop").value == 120.0
+        @test only(W.scan(workspace, "view/table/state/widths").fields) == (name="lot", kind=:scalar, summary="Float64", value=200.0)
+        @test W.scan(workspace, "view/table/state/hidden").values == ["id"]
+        @test JSON.parse(W.scan(workspace, "layout").text) == Dict("split" => "row", "windows" => ["table", nothing])
         # A view declared again under its id keeps the values.
         W.visualize!(workspace, W.TableView(); id="table")
-        @test W.scan(workspace, "view/table/state/scrollTop").table.value == [120.0]
+        @test W.scan(workspace, "view/table/state/scrollTop").value == 120.0
     finally
         W.close_workspace!(workspace)
         Base.set_active_project(ENVIRONMENT)
