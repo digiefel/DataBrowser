@@ -38,8 +38,8 @@ const cell = (value: unknown, json = false) => {
   const text = shown(value)
   div.title = shown(value, String)
   if (typeof value === 'number' || typeof value === 'bigint') div.className = 'number'
-  // A path is cut in the middle, so that its last part stays in sight.
-  const slash = typeof value === 'string' ? value.lastIndexOf('/', value.length - 2) : -1
+  // A path, alone or in a list, is cut in the middle, so that its last part stays in sight.
+  const slash = typeof value === 'string' || typeof value === 'object' ? text.lastIndexOf('/', text.length - 2) : -1
   if (slash > 0) {
     div.className = 'path'
     div.append(document.createElement('span'), document.createElement('span'))

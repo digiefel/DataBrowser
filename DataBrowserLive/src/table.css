@@ -38,13 +38,15 @@
 }
 
 .table .path > span {
-  min-width: 0;
+  flex: none;
+  max-width: 100%;
   overflow: hidden;
   text-overflow: ellipsis;
 }
 
 .table .path > :first-child {
-  flex-shrink: 1000;
+  flex: 0 1 auto;
+  min-width: 0;
 }
 
 /* The header stays at the top while the rows scroll under it, and its button stays at the right. */
@@ -71,13 +73,13 @@
   color: var(--text);
 }
 
-.table .header > [aria-sort]::after {
-  content: ' ↑';
+.table .header > [aria-sort]::before {
+  content: '↑ ';
   color: var(--accent);
 }
 
-.table .header > [aria-sort='descending']::after {
-  content: ' ↓';
+.table .header > [aria-sort='descending']::before {
+  content: '↓ ';
 }
 
 /* The grip of a column lies over its right border. */
