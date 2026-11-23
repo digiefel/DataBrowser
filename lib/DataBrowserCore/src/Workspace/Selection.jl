@@ -102,14 +102,13 @@ To put the entries of several items together in one table, use [`unnest`](@ref).
 """
 struct ItemData <: AbstractVector{Any}
     workspace::Workspace
-    ## The id of each item, or, in a `Selection` of the results that a window computed, the
-    ## `Computation` of each result: the function call that gives it, which `evaluate` runs.
-    items::Vector
+    ## The id of each item.
+    items::Vector{String}
     ## The names of the path inside the data of each item, outermost first; empty for the data
     ## itself.
     path::Vector{Symbol}
 end
-ItemData(workspace, items::Vector) = ItemData(workspace, items, Symbol[])
+ItemData(workspace, items::Vector{String}) = ItemData(workspace, items, Symbol[])
 
 # A property of an `ItemData` follows a path into the data, so the methods below read its own
 # fields with `getfield`.
@@ -118,28 +117,18 @@ Base.getproperty(data::ItemData, name::Symbol) =
 Base.size(data::ItemData) = size(getfield(data, :items))
 function Base.getindex(data::ItemData, index::Int)
     items = getfield(data, :items)[index:index]
-    return follow(getfield(data, :workspace), only(materialized(getfield(data, :workspace), items)), getfield(data, :path))
+    return follow(only(materialize_items(getfield(data, :workspace), items)), getfield(data, :path))
 end
 # Going through every entry, as `map` and `collect` do, asks for all the items together.
 function Base.iterate(data::ItemData, (items, index)=(nothing, 1))
-    items === nothing && (items = materialized(getfield(data, :workspace), getfield(data, :items)))
+    items === nothing && (items = materialize_items(getfield(data, :workspace), getfield(data, :items)))
     index > length(items) && return nothing
-    return follow(getfield(data, :workspace), items[index], getfield(data, :path)), (items, index + 1)
+    return follow(items[index], getfield(data, :path)), (items, index + 1)
 end
 
-# `materialized` gives the items themselves. For ids, `materialize_items` asks the workspace for all these
-# items together, waits for those whose latest version is not computed yet, and reads them from
-# their stores. A `Computation` stays as it is, and `follow` evaluates it.
-materialized(workspace::Workspace, items::Vector{String}) = materialize_items(workspace, items)
-materialized(::Workspace, items::Vector) = items
-
-# The part at `path` inside the data of `item`. The data of a computation is its result, which
-# `evaluate` gives, or the data of that result when it is an item.
-# TODO: `follow` evaluates a computation each time code reads its entry, which reads its result from
-# its store again, one item at a time.
-function follow(workspace::Workspace, item, path::Vector{Symbol})
-    value = item isa Computation ? evaluate(workspace, item) : item
-    value isa AbstractDataItem && (value = data(value))
+# The part at `path` inside the data of `item`.
+function follow(item, path::Vector{Symbol})
+    value = data(item)
     for (depth, name) in enumerate(path)
         ## A column of a table, or a field of other data.
         if Tables.istable(value) && name in Tables.columnnames(Tables.columns(value))
@@ -339,9 +328,7 @@ end
 
 # A `Selection` from its columns: `id`, `label`, `groups` and `tags`, then the `metadata` columns,
 # as `key => values` pairs with `missing` where an item does not have the key, and `data`, the
-# `ItemData` of the items. A browser window whose input is a list of `Computation`s, function calls
-# with their inputs, makes the `Selection` of their results this way. A metadata key with the name
-# of one of the other columns is left out.
+# `ItemData` of the items. A metadata key with the name of one of the other columns is left out.
 # TODO: show such a key under another name, once the user has a case for it.
 function Selection(data::ItemData, ids, labels, groups, tags, metadata)
     metadata = filter(column -> !(column.first in (:id, :label, :groups, :tags, :data)), metadata)
@@ -388,14 +375,12 @@ selection(workspace::Workspace)::Selection =
 The items of `selection`, in the same order, each read from its store as `selection.data` does. As
 `collect(selection.data)` does, `items` waits for the items that are not computed yet, and throws
 the error of an item that failed. Each item is the object that the `read` or `process` of the
-project made, and its `data` is its entry of `selection.data`. In a `Selection` of the results that
-a window computed, `items` gives instead the `Computation` of each result unchanged: the function
-call that gives the result, which [`evaluate`](@ref) runs.
+project made, and its `data` is its entry of `selection.data`.
 """
 function items(selection::Selection)::Vector
     data = selection.data::ItemData
     ## Narrow the element type, so that methods can dispatch on the type of the items.
-    return identity.(materialized(getfield(data, :workspace), getfield(data, :items)))
+    return identity.(materialize_items(getfield(data, :workspace), getfield(data, :items)))
 end
 
 """
