@@ -5,6 +5,7 @@ authors = ["Davide Lombardo <dlombardo32@gmail.com>"]
 
 [deps]
 Arrow = "69666777-d1a9-59fb-9406-91d4454c9d45"
+Bonito = "824d6782-a2ef-11e9-3a09-e5662e0c26f8"
 CSV = "336ed68f-0bac-5ca0-87d4-7b16caf5d00b"
 DataBrowserAPI = "08de5a46-6e49-4091-bc31-d2c451d3c374"
 DataBrowserAnnotations = "f3b8c1a2-4d5e-6f70-8192-a3b4c5d6e7f8"
@@ -20,6 +21,7 @@ MsgPack = "99f44e22-a591-53d1-9472-aa23ef4bd671"
 PrecompileTools = "aea7be01-6a6a-4083-8856-8a6e6704d82a"
 Reexport = "189a3867-3050-52da-a836-e630ba90ab69"
 Sockets = "6462fe0b-24de-5631-8697-dd941f90decc"
+WGLMakie = "276b4fcb-3e11-5398-bf8b-a0c2d153d008"
 
 [sources]
 DataBrowserAPI = {path = "lib/DataBrowserAPI"}
@@ -33,9 +35,11 @@ Grafico = {path = "lib/Grafico"}
 
 [compat]
 Arrow = "2.8.1"
+Bonito = "5.3"
 JSON = "1.13.4"
 MsgPack = "1.2.1"
 PrecompileTools = "1.2.1"
 Reexport = "1.2.2"
 Sockets = "1.11.0"
+WGLMakie = "0.13"
 julia = "1.13"

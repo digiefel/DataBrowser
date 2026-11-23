@@ -136,8 +136,8 @@ writes the path of the socket to the text file `databrowser.socket` in the folde
 workspace, next to `databrowser.toml`: a client reads that file to find the host of a workspace.
 `close` removes both files. `serve` throws when another process serves the workspace.
 
-After `using WGLMakie, Bonito`, `serve` also calls `serve_plots` of DataBrowserPlots, which draws
-each `PlotView` of the workspace in a web page. `close` on the returned server also ends these pages.
+`serve` also calls `serve_plots` of DataBrowserPlots, which draws each `PlotView` of the workspace
+in a web page. `close` on the returned server also ends these pages.
 """
 function serve(workspace)
     ## TODO: a named pipe on Windows.
@@ -153,7 +153,7 @@ function serve(workspace)
     path = joinpath(mktempdir(; prefix="databrowser_"), "host.sock")
     server = Sockets.listen(path)
     write(found, path)
-    plots = applicable(DataBrowserPlots.serve_plots, workspace) ? DataBrowserPlots.serve_plots(workspace) : nothing
+    plots = DataBrowserPlots.serve_plots(workspace)
     errormonitor(Threads.@spawn begin
         clients = Sockets.PipeEndpoint[]
         try
@@ -176,7 +176,7 @@ function serve(workspace)
         finally
             foreach(close, clients)
             rm(found; force=true)
-            plots === nothing || close(plots)
+            close(plots)
         end
     end)
     return server

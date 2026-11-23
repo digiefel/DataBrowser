@@ -194,6 +194,15 @@ DataBrowserCore.TerminalView
 DataBrowserCore.AllItems
 ```
 
+### The desktop application
+
+`open_browser` shows a workspace in DataBrowserLive. A workspace with no views gets a tree, a table, a
+plot and a value view; after that, the views are the ones kept in the workspace.
+
+```@docs
+DataBrowser.open_browser
+```
+
 ### Runtime interface
 
 `serve` offers `subscribe`, `read` and `write!` to clients on a Unix domain socket.
