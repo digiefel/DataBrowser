@@ -16,7 +16,9 @@ the data is a table (a Tables.jl table whose columns DuckDB can hold), and any o
 Julia's `Serialization`. Reading an item rebuilds it with `reconstruct` from its id, data and
 metadata. The store serializes the whole value when it is not an item, such as a number, or when
 `reconstruct` gives `nothing` for it, as for a `SourceGroup`. A background task writes the values
-to the file in batches.
+to the file in batches of limited size. When a write fails, as when DuckDB runs out of memory, the
+store logs the error once and writes nothing more to the file until the workspace opens again: the
+values it lacks are then computed again.
 
 For each type of value whose data it serializes, the store warns once: another Julia version may
 fail to read that data back, and DuckDB queries cannot read it. A value that the running Julia
@@ -103,9 +105,12 @@ function open_duckdb_store(path::String, max_bytes::Integer)
     metadata_rows = WideRowStore{String}(database, "stored_item_metadata", "id")
     serialized_ids = Set{String}(String(row.id)
         for row in _execute_on_duckdb_threads(serialized, "SELECT id FROM stored_values"))
+    ## DuckDB holds the serialized values of a write in memory until the write ends: one write takes
+    ## at most a sixteenth of the memory limit of DuckDB.
     return DuckDBStore(path, ReentrantLock(), database, serialized, serialized_ids,
-        RowStore{String,@NamedTuple{id::String, value::Vector{UInt8}}}(database, "stored_values", ("id",)),
-        TabularFamilyStore(database; row_limit=CACHE_BUFFER_ROW_LIMIT),
+        RowStore{String,@NamedTuple{id::String, value::Vector{UInt8}}}(database, "stored_values", ("id",);
+            weight_limit=CACHE_MEMORY_LIMIT_MIB[] * 2^20 ÷ 16),
+        TabularFamilyStore(database; weight_limit=CACHE_BUFFER_ROW_LIMIT),
         shell_rows, read(shell_rows), metadata_rows, read(metadata_rows),
         MemoryStore{String,Any}(; capacity=Int(max_bytes)))
 end
@@ -222,6 +227,9 @@ end
 
 const READ_BATCH_IDS = 1_000
 
+# A serialized value weighs its bytes in the queue of `stored_values`.
+_weight(row::@NamedTuple{id::String, value::Vector{UInt8}})::Int = length(row.value)
+
 # The item of `shell`, rebuilt from `data` and its metadata, or `nothing` when it was deleted
 # meanwhile.
 function _rebuilt(store::DuckDBStore, shell::StoredShell, data)
@@ -307,7 +315,9 @@ function Base.close(store::DuckDBStore)
         close!(store.shell_rows)
         close!(store.metadata_rows)
         close!(store.serialized_rows)
-        _run(store.serialized, "CHECKPOINT")
+        ## After a failed write, DuckDB may refuse every statement.
+        any(rows -> istaskfailed(rows.flush_task), (store.tables, store.shell_rows, store.metadata_rows, store.serialized_rows)) ||
+            _run(store.serialized, "CHECKPOINT")
         DBInterface.close!(store.serialized)
         DBInterface.close!(store.database)
     end

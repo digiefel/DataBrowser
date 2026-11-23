@@ -342,7 +342,7 @@ different.
 output_key!(cache::CacheDB, key::Integer, id::AbstractString)::Int64 =
     @lock cache.key_lock get!(() -> key!(cache), cache.output_keys, (Int64(key), String(id)))
 
-_buffer_rows(data)::Int = Tables.istable(data) ? _payload_rows(data) : 1
+_weight(data)::Int = Tables.istable(data) ? _payload_rows(data) : 1
 
 """Create the cache tables if they do not already exist."""
 function ensure_schema!(connection)::Nothing
@@ -429,7 +429,7 @@ function cache_pending_counts(cache::CacheDB)::NamedTuple{(:items, :rows),Tuple{
     try
         return (
             items=sum(length(buffer.queued) + length(buffer.writing) for buffer in buffers),
-            rows=sum(buffer.queued_rows + buffer.writing_rows for buffer in buffers),
+            rows=sum(buffer.queued_weight + buffer.writing_weight for buffer in buffers),
         )
     finally
         foreach(buffer -> unlock(buffer.flush_condition), buffers)
