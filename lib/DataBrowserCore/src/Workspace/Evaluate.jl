@@ -303,7 +303,8 @@ function revision(workspace::Workspace, row::ComputationKey)::UInt64
     signature = Tuple{typeof(value.f),map(x -> argument_type(workspace, x), value.args)...}
     get!(() -> Type[signature], workspace.signatures, row)[1] = signature
     ## Types and symbols hash differently in another session; their names do not.
-    seed = hash(asked(workspace, function_name, value.f), hash(code!(workspace, signature, value.f).revision.hash))
+    code = code!(workspace, signature, value.f)
+    seed = hash(code.name, hash(code.revision.hash))
     for x in value.args
         seed = hash(argument_revision(workspace, row, x), seed)
     end
@@ -370,7 +371,7 @@ caller holds the catalog lock.
 function code!(workspace::Workspace, signature::Type, f)::Code
     return get!(workspace.code, signature) do
         roots = code_roots(workspace.project, signature, f)
-        code = Code(f, roots, Base.get_world_counter(), code_revision(roots))
+        code = Code(f, Base.invokelatest(function_name, f), roots, Base.get_world_counter(), code_revision(roots))
         warn_untracked(signature, code)
         code
     end
@@ -741,22 +742,25 @@ function check_code!(workspace::Workspace)::Nothing
     ## The roots and the methods that apply change only with a method definition, which changes the
     ## world counter.
     @lock(catalog.lock, all(code -> code.world == world, values(workspace.code))) && return nothing
-    known, asked = @lock catalog.lock (copy(workspace.code), copy(workspace.methods))
+    ## The types asked about, each with the types of groups asked about.
+    known, asked = @lock catalog.lock (copy(workspace.code),
+        IdDict{Type,Vector{Type}}(T => collect(Type, keys(found.groups)) for (T, found) in workspace.process_methods))
     current = IdDict{Type,Code}()
     for (signature, code) in known
         roots = code_roots(workspace.project, signature, code.f)
         code.world == world && isequal(code.roots, roots) && continue
-        current[signature] = Code(code.f, roots, world, code_revision(roots))
+        current[signature] = Code(code.f, code.name, roots, world, code_revision(roots))
         warn_untracked(signature, current[signature], code)
     end
     isempty(current) && return nothing
-    answers = IdDict{Any,Any}(question => first(question)(Base.tail(question)...) for question in keys(asked))
+    answers = IdDict{Type,ProcessMethods}(T => ProcessMethods(workspace.project, T) for T in keys(asked))
+    foreach(((T, groups),) -> foreach(G -> takes(answers[T], G), groups), asked)
     @lock catalog.lock begin
         workspace.closed && return nothing
         ## The calls of every version are made again when a method applies now that did not, or
         ## the other way around.
-        if !isequal(answers, asked)
-            workspace.methods = answers
+        if !isequal(answers, workspace.process_methods)
+            workspace.process_methods = answers
             for x in collect(keys(workspace.versions)), row in copy(get(workspace.versions, x, ComputationKey[]))
                 calls!(workspace, x, row)
             end

@@ -162,14 +162,51 @@ WorkspaceStatus() =
         WorkspaceCounts(), Pair{String,String}[])
 
 """
-The code that the rows of one signature run: the function, the roots that [`code_roots`](@ref)
-gives, the world they were read in, and their code revision.
+The code that the rows of one signature run: the function and its name, the roots that
+[`code_roots`](@ref) gives, the world they were read in, and their code revision.
 """
 struct Code
     f::Any
+    name::String
     roots::Vector
     world::UInt
     revision::CodeRevision
+end
+
+"""
+    ProcessMethods(project, T)
+
+What the methods of `process` of `project` say about the values of the type `T`: whether one takes
+a `T` alone (`alone`); the type of the member values that one takes after a `T`, as a group, or
+`nothing` (`member_type`); whether one may take a `T` and a group (`with_group`); and, for each
+type of group asked about, whether one takes a `T` and a group of that type (`groups`, see
+[`takes`](@ref)). The workspace asks once for each type, and again after a code change (see
+[`check_code!`](@ref)). It looks at the latest methods, also when the caller runs in an older world,
+as code that defines the methods of a project and opens its workspace in one function.
+"""
+struct ProcessMethods
+    project::Any
+    T::Type
+    alone::Bool
+    member_type::Union{Nothing,Type}
+    with_group::Bool
+    groups::IdDict{Type,Bool}
+end
+ProcessMethods(project, T::Type) = Base.invokelatest() do
+    P = typeof(project)
+    ProcessMethods(project, T, hasmethod(process, Tuple{P,T}), member_type(process, P, T),
+        !isempty(methods(process, Tuple{P,T,Any})), IdDict{Type,Bool}())
+end
+Base.:(==)(a::ProcessMethods, b::ProcessMethods) = a.T === b.T && a.alone == b.alone &&
+    a.member_type === b.member_type && a.with_group == b.with_group && a.groups == b.groups
+
+"""
+    takes(found::ProcessMethods, G) -> Bool
+
+Whether a method of `process` takes a value of the type of `found` and a group of type `G`.
+"""
+takes(found::ProcessMethods, G::Type)::Bool = get!(found.groups, G) do
+    Base.invokelatest(hasmethod, process, Tuple{typeof(found.project),found.T,G})
 end
 
 """
@@ -567,9 +604,8 @@ mutable struct Workspace
     ## take each value, by its id (see `input!`).
     taken::Dict{ComputationKey,Taken}
     takers::Dict{String,Vector{ComputationKey}}
-    ## What the methods of the project answered about the types of the values, until the next code
-    ## change (see `asked`).
-    methods::IdDict{Any,Any}
+    ## What the methods of `process` say about each type of value, until the next code change.
+    process_methods::IdDict{Type,ProcessMethods}
     ## The code each row ran with, as signatures: the signature of its call first, then those of the
     ## code that describes its items (see `revision`). Also, the code of each signature. When the
     ## revision of a signature's code changes, the rows of that signature are stale.
@@ -699,7 +735,7 @@ function Workspace(
         Dict{String,Vector{ComputationKey}}(), Dict{ComputationKey,Vector{String}}(),
         Dict{String,Vector{String}}(), Dict{String,Vector{String}}(), Dict{String,Vector{String}}(),
         Dict{ComputationKey,Taken}(), Dict{String,Vector{ComputationKey}}(),
-        IdDict{Any,Any}(),
+        IdDict{Type,ProcessMethods}(),
         Dict{ComputationKey,Vector{Type}}(), IdDict{Type,Code}(),
         Base.PersistentDict{ComputationKey,Pair{String,String}}(),
         Dict{ComputationKey,ReentrantLock}(), Set{ComputationKey}(),

@@ -518,9 +518,9 @@ takes the types of its arguments, and `v` has a result.
 """
 function calls!(workspace::Workspace, x::String, row::ComputationKey)::Nothing
     project, value, values = workspace.project, output(workspace, row, x), workspace.items.values
-    takes = value !== nothing && asked(workspace, hasmethod, process, Tuple{typeof(project),values.type[value]})
-    row!(workspace, (:process, x, row.index, ""), takes ? Computation(process, (project, value), (;)) : nothing)
-    T = value === nothing || values.members[value] === nothing ? nothing : asked(workspace, member_type, process, typeof(project), values.type[value])
+    found = value === nothing ? nothing : process_methods(workspace, values.type[value])
+    row!(workspace, (:process, x, row.index, ""), found !== nothing && found.alone ? Computation(process, (project, value), (;)) : nothing)
+    T = found === nothing || values.members[value] === nothing ? nothing : found.member_type
     row!(workspace, (:group, x, row.index, ""), T === nothing ? nothing : Computation(process, (project, value, MemberValues{T}(x)), (;)),
         T === nothing ? String[] : values.members[value])
     foreach(group -> member!(workspace, x, row, group), copy_of(workspace.groups, x))
@@ -539,12 +539,11 @@ function member!(workspace::Workspace, x::String, row::ComputationKey, group::St
     key = (:member, x, row.index, group)
     ## Without a row to release and without a method of `process` that may take the value and a
     ## group, there is no call: the latest version of the group is not needed.
-    haskey(workspace.rows, key) || value === nothing ||
-        !isempty(asked(workspace, methods, process, Tuple{typeof(project),values.type[value],Any})) || return nothing
-    at = value === nothing ? nothing : latest(workspace, group; T=Any, skip=get(workspace.rows, key, Catalogs.NOWHERE))
+    found = value === nothing ? nothing : process_methods(workspace, values.type[value])
+    haskey(workspace.rows, key) || found === nothing || found.with_group || return nothing
+    at = found === nothing ? nothing : latest(workspace, group; T=Any, skip=get(workspace.rows, key, Catalogs.NOWHERE))
     taken = at === nothing ? nothing : output(workspace, at, group)
-    takes = taken !== nothing && asked(workspace, hasmethod, process, Tuple{typeof(project),values.type[value],values.type[taken]})
-    row!(workspace, key, takes ? Computation(process, (project, value, taken), (;)) : nothing)
+    row!(workspace, key, taken !== nothing && takes(found, values.type[taken]) ? Computation(process, (project, value, taken), (;)) : nothing)
     return nothing
 end
 
@@ -743,11 +742,9 @@ function member_type(f, types...)::Union{Nothing,Type}
     return nothing
 end
 
-# The answer of `query(arguments...)` about the methods of the project, which `check_code!` asks
-# again after a code change. It looks at the latest methods, also when the caller runs in an older
-# world, as code that defines the methods of a project and opens its workspace in one function.
-asked(workspace::Workspace, query, arguments...) =
-    get!(() -> Base.invokelatest(query, arguments...), workspace.methods, (query, arguments...))
+# What the methods of `process` say about the values of type `T`. The caller holds the catalog lock.
+process_methods(workspace::Workspace, T::Type)::ProcessMethods =
+    get!(() -> ProcessMethods(workspace.project, T), workspace.process_methods, T)
 
 # A copy of the vector under `key`, which the caller may change while it walks the copy, or no
 # elements.

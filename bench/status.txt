@@ -1,22 +1,22 @@
 # Julia 1.13.4; 10 threads; apple-m1; Darwin/aarch64
 # precompile: 2026-11-15T17:16:44.525; inputs 7046ad9c0a5db1c9fcb364e7c23a337faa98a17950f82918e1d7ba2fe6bd6f96
 precompile_s                        90.7113
-# engine: 2026-11-23T20:50:40.039; inputs 0dc95b80c3a390ba8648a14202f8ca8068078b74caf87fdc4533bf115f53917b
-cached_materialize_ms                2.2596
-concurrent_materialize_ms            7.2948
-peak_rss_mib                      2159.2656
-read_mib_s                        1552.9784
-reopen_bytes_per_item_duckdb     17419.8416   FAILED: limit 2000.0
-reopen_bytes_per_item_memory     17426.9464   FAILED: limit 2000.0
-reopen_exponent_duckdb               0.9596
-reopen_exponent_memory               0.9250
-reopen_ms                           22.3439
-reopen_us_per_item_duckdb           55.8162   FAILED: limit 6.0
-reopen_us_per_item_memory           52.3120   FAILED: limit 6.0
-scan_bytes_per_item_duckdb       45745.8044   FAILED: limit 2000.0
-scan_bytes_per_item_memory       32638.6716   FAILED: limit 2000.0
-scan_exponent_duckdb                 0.9666
-scan_exponent_memory                 1.0498
-scan_us_per_item_duckdb            297.8084   FAILED: limit 6.0
-scan_us_per_item_memory            137.0774   FAILED: limit 6.0
-write_mib_s                         88.5628
+# engine: 2026-11-23T21:12:53.516; inputs 4d2ad09832237b84ab23e83ba400ecfafc507f5d8b0f1b1840f94cc7fefa8d30
+cached_materialize_ms                2.0976
+concurrent_materialize_ms            7.9938
+peak_rss_mib                      2193.1875
+read_mib_s                        1204.1451
+reopen_bytes_per_item_duckdb     17288.1396   FAILED: limit 2000.0
+reopen_bytes_per_item_memory     17316.9588   FAILED: limit 2000.0
+reopen_exponent_duckdb               0.9248
+reopen_exponent_memory               0.9257
+reopen_ms                           23.2826
+reopen_us_per_item_duckdb           56.1768   FAILED: limit 6.0
+reopen_us_per_item_memory           57.1678   FAILED: limit 6.0
+scan_bytes_per_item_duckdb       44237.8152   FAILED: limit 2000.0
+scan_bytes_per_item_memory       31848.3936   FAILED: limit 2000.0
+scan_exponent_duckdb                 0.9692
+scan_exponent_memory                 0.9669
+scan_us_per_item_duckdb            140.5096   FAILED: limit 6.0
+scan_us_per_item_memory             91.5868   FAILED: limit 6.0
+write_mib_s                         92.1983
