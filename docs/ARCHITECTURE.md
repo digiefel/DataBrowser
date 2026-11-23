@@ -232,7 +232,10 @@ people see them; inside, it keeps the facts of each value, such as its id, type 
 columns indexed by its `ItemKey`. Under these keys, the cache keeps what the next session needs: its
 `item_metadata` table stores each item's metadata under its `ItemKey`, and an opening workspace
 fills its `items` table from `item_metadata` so restored items display their metadata before their
-data loads.
+data loads. The catalog counts, for each `ItemKey`, the rows whose computation takes that value.
+When no row takes a value and no row returns it any more, as after its source item changed, the
+cache deletes its rows and frees its key. The key goes to another value once every call that
+started before has ended, since such a call may still read the value.
 
 A *store* holds computed values. It keeps each call's result under its *revision*, a hash
 identifying that result (see "When a row runs"), and stores each item returned by a project row

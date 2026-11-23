@@ -200,6 +200,10 @@ mutable struct CacheDB
     free_computation_keys::Vector{Int32}
     next_computation_key::Int32
     free_item_keys::Vector{Int32}
+    ## The keys of values that a record stopped returning since the last `unreturned!`, and the keys
+    ## that `free_item_key!` freed, with the epoch it was given, until `reuse_item_keys!`.
+    unreturned::Vector{Int32}
+    freed::Vector{@NamedTuple{key::Int32, epoch::Int}}
     ## The keys of computations and of values that this session gave and that no table has yet:
     ## their rows are appended without first deleting them from the file.
     unwritten_computations::Set{Int32}
@@ -330,6 +334,8 @@ function open_cache_db(
             reverse!(setdiff(Int32(1):next_computation_key - Int32(1), used)),
             next_computation_key,
             reverse!(Int32[key for key in eachindex(identities) if identities[key].call == 0]),
+            Int32[],
+            @NamedTuple{key::Int32, epoch::Int}[],
             Set{Int32}(),
             Set{Int32}(),
             ReentrantLock(),
@@ -392,7 +398,8 @@ end
     item_key!(cache, computation, id) -> Int32
 
 The key of the value with id `id` that the computation with key `computation` returns. A value keeps
-its key while the cache keeps the record of its computation; its metadata is kept under that key.
+its key while the cache keeps the record of its computation, or until [`free_item_key!`](@ref)
+frees it; its metadata is kept under that key.
 """
 function item_key!(cache::CacheDB, computation::Integer, id::AbstractString)::Int32
     @lock cache.key_lock get!(cache.item_keys, (Int32(computation), id)) do
@@ -402,6 +409,53 @@ function item_key!(cache::CacheDB, computation::Integer, id::AbstractString)::In
         cache.item_identities[key] = identity
         push!(cache.unwritten_items, key)
         key
+    end
+end
+
+"""
+    unreturned!(cache) -> Vector{Int32}
+
+The keys of the values that a record of `cache` returned and no longer returns, because the record
+was replaced or deleted since the last call.
+"""
+unreturned!(cache::CacheDB)::Vector{Int32} = @lock cache.key_lock (keys = cache.unreturned; cache.unreturned = Int32[]; keys)
+
+"""
+    free_item_key!(cache, item, epoch) -> Bool
+
+Free the key `item` of a value when no record of `cache` returns that value, and return whether it
+did: its computation no longer gets it from [`item_key!`](@ref), and the value keeps its identity
+until [`reuse_item_keys!`](@ref) gives the key to another value. The caller makes sure that no
+computation in the workspace takes the value. `epoch` is a number of the caller that rises over time.
+"""
+function free_item_key!(cache::CacheDB, item::Integer, epoch::Int)::Bool
+    @lock cache.key_lock begin
+        identity = cache.item_identities[item]
+        ## A key that was freed, or that the computation got again for the same id, stays.
+        get(cache.item_keys, (identity.call, identity.id), Int32(0)) == item || return false
+        record = get(cache.records, identity.call, nothing)
+        record === nothing || all(x -> x.key != item, record.items) || return false
+        delete!(cache.item_keys, (identity.call, identity.id))
+        delete!(cache.unwritten_items, Int32(item))
+        push!(cache.freed, (; key=Int32(item), epoch))
+        return true
+    end
+end
+
+"""
+    reuse_item_keys!(cache, oldest) -> Vector{Int32}
+
+Give [`item_key!`](@ref) again the keys that [`free_item_key!`](@ref) freed with an epoch below
+`oldest`, and return them.
+"""
+function reuse_item_keys!(cache::CacheDB, oldest::Int)::Vector{Int32}
+    @lock cache.key_lock begin
+        count = something(findfirst(x -> x.epoch >= oldest, cache.freed), length(cache.freed) + 1) - 1
+        reused = Int32[x.key for x in view(cache.freed, 1:count)]
+        deleteat!(cache.freed, 1:count)
+        foreach(key -> cache.item_identities[key] = (; call=Int32(0), id="", hash=UInt64(0)), reused)
+        append!(cache.free_item_keys, reused)
+        return reused
     end
 end
 
@@ -462,6 +516,7 @@ function Base.setindex!(cache::CacheDB, record::NamedTuple, key::Integer)::Recor
             any(other -> other.key == item.key, record.items) && continue
             delete!(cache.items, item.key)
             delete!(cache.item_metadata, item.key)
+            @lock cache.key_lock push!(cache.unreturned, item.key)
         end
     end
     for (position, item) in enumerate(record.items)
@@ -486,6 +541,7 @@ function Base.delete!(cache::CacheDB, key::Integer)::CacheDB
         delete!(cache.items, item.key)
         delete!(cache.item_metadata, item.key)
     end
+    @lock cache.key_lock append!(cache.unreturned, (item.key for item in record.items))
     delete!(cache.computations, Int32(key))
     return cache
 end

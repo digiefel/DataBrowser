@@ -496,6 +496,10 @@ mutable struct Workspace
     running::Int
     completed::Int
     @atomic work::NTuple{3,Int}
+    ## Under the catalog lock: the epoch, which rises each time `publish!` frees the keys of values,
+    ## and the number of calls that run now by the epoch of their start; see `publish!`.
+    epoch::Int
+    calls::Dict{Int,Int}
     ## The store that the project chooses for each result type, or a `MemoryStore` when `storage`
     ## throws.
     stores::IdDict{Type,Union{Nothing,AbstractStore}}
@@ -603,7 +607,7 @@ function Workspace(
         Dict{ComputationKey,Vector{Type}}(), IdDict{Type,Code}(),
         Base.PersistentDict{ComputationKey,Pair{String,String}}(),
         Dict{ComputationKey,ReentrantLock}(), Set{ComputationKey}(),
-        Task[], 0, 0, (0, 0, 0),
+        Task[], 0, 0, (0, 0, 0), 0, Dict{Int,Int}(),
         IdDict{Type,Union{Nothing,AbstractStore}}(), ReentrantLock(),
         items,
         ## The items sort by their labels until a call to `sort!`.

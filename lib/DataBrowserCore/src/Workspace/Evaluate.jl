@@ -141,7 +141,7 @@ count at once.
 """
 function work!(workspace::Workspace)::Nothing
     catalog = workspace.catalog
-    job, yielded = nothing, time()
+    job, yielded, started = nothing, time(), 0
     while true
         ## The other tasks of the default threads, such as `answer!` and the task that draws a
         ## plot, run between two jobs: with one default thread, they would wait for the last job.
@@ -149,11 +149,11 @@ function work!(workspace::Workspace)::Nothing
         time() - yielded >= 0.01 && (yield(); yielded = time())
         job = @lock catalog.lock begin
             ended = job !== nothing
-            ended && (workspace.running -= 1; workspace.completed += 1; notify(catalog.changed))
+            ended && (workspace.running -= 1; workspace.completed += 1; called!(workspace, started, -1); notify(catalog.changed))
             while true
                 waiting = queued(catalog)
                 job = take!(catalog)
-                job === nothing || catalog.closed || (workspace.running += 1)
+                job === nothing || catalog.closed || (workspace.running += 1; started = workspace.epoch; called!(workspace, started, 1))
                 ## The counts and `keep!` follow the end of a job, the start of one, and the queued
                 ## rows that `take!` drops because they can no longer start, which may be the last
                 ## work of the workspace.
@@ -258,6 +258,7 @@ function run!(workspace::Workspace, job::Job)::Nothing
     ## The ids, labels, members and metadata of the values are the project's code too: when it
     ## throws, the cache saves the failure with the types of the values, whose code describes them.
     ## Each value gets the key that the cache gives to its id among the values of the row.
+    ## TODO: when the row is removed while it runs, the new keys given here are never freed.
     db, ids, items, item_metadata = workspace.cache.db, String[], SavedItem[], Dict{Symbol,Any}[]
     try
         pipeline && append!(ids, id(x) for x in given)
@@ -864,9 +865,13 @@ function computed!(workspace::Workspace, row::ComputationKey)
     @lock one begin
         found = only(kept(workspace, [row]))
         found === nothing || return something(found)
-        value, pipeline, before, at = @lock catalog.lock (catalog[row], workspace.items.rows.depth[row] !== nothing,
-            Catalogs.changes(catalog, row), Catalogs.revision(catalog, row))
-        output = call(workspace, row, value)
+        value, pipeline, before, at, started = @lock catalog.lock (catalog[row], workspace.items.rows.depth[row] !== nothing,
+            Catalogs.changes(catalog, row), Catalogs.revision(catalog, row), (called!(workspace, workspace.epoch, 1); workspace.epoch))
+        output = try
+            call(workspace, row, value)
+        finally
+            @lock catalog.lock called!(workspace, started, -1)
+        end
         @lock catalog.lock Catalogs.changes(catalog, row) == before || return output
         keep!(workspace, value, output, pipeline ?
             UInt64[value_revision(hash(id(x)), at) for x in (output isa AbstractVector ? output : [output])] : at)
@@ -878,8 +883,9 @@ end
     publish!(workspace)
 
 Delete the results in the stores and the records in the cache of the rows that were removed, forget
-what the workspace kept in memory for the rows that lost their result, and wake the tasks that wait
-for the workspace, and the browser. The caller holds the catalog lock.
+what the workspace kept in memory for the rows that lost their result, free the keys of the values
+that nothing takes or returns any more, and wake the tasks that wait for the workspace, and the
+browser. The caller holds the catalog lock.
 """
 function publish!(workspace::Workspace)::Nothing
     catalog = workspace.catalog
@@ -893,9 +899,29 @@ function publish!(workspace::Workspace)::Nothing
         ## The cells of a removed row go back to the defaults, those of `NOWHERE`.
         foreach(column -> write!(workspace.items, column, row.index, column[Catalogs.NOWHERE]), workspace.items.rows)
     end
+    ## A value that no row takes and no record of the cache returns frees its key. The key goes to
+    ## another value once every call that started before has ended, as such a call may still read
+    ## the value: then the cells of the value go back to the defaults, those of `NO_VALUE`.
+    db, freed = workspace.cache.db, false
+    for x in [Catalogs.unused!(catalog); ItemKey.(DataBrowserCache.unreturned!(db))]
+        Catalogs.uses(catalog, x) == 0 && DataBrowserCache.free_item_key!(db, x.index, workspace.epoch) && (freed = true)
+    end
+    freed && (workspace.epoch += 1)
+    for key in DataBrowserCache.reuse_item_keys!(db, isempty(workspace.calls) ? workspace.epoch : minimum(keys(workspace.calls)))
+        store!(workspace.items, ItemKey(key), Dict{Symbol,Any}())
+        foreach(column -> write!(workspace.items, column, key, column[NO_VALUE]), workspace.items.values)
+    end
     ## Wakes the tasks that wait for the scan or for the workspace to be idle.
     notify(catalog.changed)
     changed!(workspace)
+    return nothing
+end
+
+# Count one more call that runs, or one less (`change` -1), that started in `epoch`. The caller
+# holds the catalog lock.
+function called!(workspace::Workspace, epoch::Int, change::Int)::Nothing
+    count = get(workspace.calls, epoch, 0) + change
+    count == 0 ? delete!(workspace.calls, epoch) : (workspace.calls[epoch] = count)
     return nothing
 end
 

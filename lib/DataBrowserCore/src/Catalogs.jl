@@ -162,7 +162,9 @@ the table of `a.csv` returns the items `a/1` and `a/2`, each has an `ItemKey`, a
 receives the `ItemKey` of `a/1` among its arguments. When the computation that returned the value
 becomes stale, so does each row that takes the value, and each of those rows runs again once that
 computation has run. The cache keeps the key of each value, so that the same computation gives
-its value the same key in each session.
+its value the same key in each session. When no row takes the value among its arguments (see
+[`uses`](@ref)) and no computation returns it any more, the workspace frees its key, which can then
+go to another value.
 """
 struct ItemKey
     index::Int32
@@ -243,6 +245,10 @@ mutable struct Catalog
     const queued_at::Dict{ComputationKey,Int}
     ## The rows that lost their result or were removed since the last `lost!`.
     const lost::Vector{ComputationKey}
+    ## For each `ItemKey`, the number of times that the computations of the rows take it among their
+    ## arguments; and the keys whose number fell to 0 since the last `unused!`.
+    const uses::Vector{Int32}
+    const unused::Vector{ItemKey}
     ## The rows that are new, or whose computation, state, priority, job or the state of an input
     ## changed, until the workspace reads them for the cells of its rows (see `keep!`).
     const touched::Set{ComputationKey}
@@ -255,7 +261,8 @@ end
 Catalog(key::Function, call::Function) = (lock = ReentrantLock(); Catalog(lock, Threads.Condition(lock), key, call,
     Node[], Dict{Computation,Union{ComputationKey,Vector{ComputationKey}}}(), ReentrantLock(),
     Dict{Tuple{ComputationKey,ComputationKey},@NamedTuple{input::Int32, reader::Int32, uses::Int32}}(),
-    Dict{Int,Vector{ComputationKey}}(), Dict{ComputationKey,Int}(), ComputationKey[], Set{ComputationKey}(), IdDict{Type,Vector{Int}}(), false))
+    Dict{Int,Vector{ComputationKey}}(), Dict{ComputationKey,Int}(), ComputationKey[], Int32[], ItemKey[], Set{ComputationKey}(),
+    IdDict{Type,Vector{Int}}(), false))
 
 # The node of every position that no row has: removed, and never counted.
 const EMPTY = Node(Computation(nothing), ComputationKey[], ComputationKey[], REMOVED, false, 0, 0, 0, 0, 0, 0, 0, 0, Nothing)
@@ -445,6 +452,20 @@ function argument(catalog::Catalog, values::AbstractVector{T}, add::Bool) where 
 end
 argument(_, value, _) = value
 
+# Add `change` to the uses of each `ItemKey` among the arguments `value`, looking inside tuples and
+# vectors as `input_keys` does.
+function uses!(catalog::Catalog, value::ItemKey, change::Int)::Nothing
+    length(catalog.uses) < value.index && append!(catalog.uses, zeros(Int32, value.index - length(catalog.uses)))
+    (catalog.uses[value.index] += change) == 0 && push!(catalog.unused, value)
+    return nothing
+end
+uses!(catalog::Catalog, values::Tuple, change::Int) = foreach(x -> uses!(catalog, x, change), values)
+function uses!(catalog::Catalog, values::AbstractVector{T}, change::Int) where {T}
+    isconcretetype(T) && !(T <: Union{ItemKey,Tuple,AbstractVector}) && return nothing
+    return foreach(x -> uses!(catalog, x, change), values)
+end
+uses!(_, _, _) = nothing
+
 """
     NOWHERE
 
@@ -505,6 +526,7 @@ function add!(catalog::Catalog, value::Computation)::ComputationKey
         tally!(catalog, catalog.nodes[row.index], 1)
         push!(catalog.touched, row)
         index!(catalog, value, row)
+        uses!(catalog, value.args, 1)
         foreach(input -> connect!(catalog, row, input), input_keys(catalog, value.args))
         return row
     end
@@ -525,6 +547,9 @@ function Base.replace!(catalog::Catalog, row::ComputationKey, value::Computation
         before = input_keys(catalog, current.computation.args)
         unindex!(catalog, current.computation, row)
         index!(catalog, value, row)
+        ## A value among both computations keeps its uses above 0.
+        uses!(catalog, value.args, 1)
+        uses!(catalog, current.computation.args, -1)
         tally!(catalog, current, -1)
         current.computation = value
         tally!(catalog, current, 1)
@@ -620,6 +645,7 @@ function remove_unheld!(catalog::Catalog, row::ComputationKey)::Nothing
     before = copy(current.inputs)
     foreach(input -> unlink!(catalog, row, input), before)
     unindex!(catalog, current.computation, row)
+    uses!(catalog, current.computation.args, -1)
     delete!(catalog.queued_at, row)
     tally!(catalog, current, -1)
     current.state = REMOVED
@@ -902,6 +928,23 @@ their result or be removed, and then forgets the results and errors that it keep
 
 """
 lost!(catalog::Catalog)::Vector{ComputationKey} = @lock catalog.lock (lost = copy(catalog.lost); empty!(catalog.lost); lost)
+
+"""
+    unused!(catalog) -> Vector{ItemKey}
+
+Return and clear the list of the values that no row takes among the arguments of its computation
+any more, since the last call; a value can appear more than once, and a row may take it again
+meanwhile, which [`uses`](@ref) shows. The workspace calls it after `lost!`.
+"""
+unused!(catalog::Catalog)::Vector{ItemKey} = @lock catalog.lock (unused = copy(catalog.unused); empty!(catalog.unused); unused)
+
+"""
+    uses(catalog, item) -> Int
+
+The number of times that the computations of the rows take the value with the [`ItemKey`](@ref)
+`item` among their arguments. Call it inside `@lock catalog.lock`.
+"""
+uses(catalog::Catalog, item::ItemKey)::Int = get(catalog.uses, item.index, 0)
 
 """
     queued(catalog) -> Int
