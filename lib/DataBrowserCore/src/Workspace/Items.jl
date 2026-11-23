@@ -95,7 +95,7 @@ When the task throws, it logs the error and closes the table, as `close(items)` 
 on, `select`, `evaluate` and `materialize_items` throw the error "The workspace was closed".
 """
 function keep!(items::Items, workspace::Workspace)::Nothing
-    catalog, columns, rows = workspace.catalog, items.columns, items.rows
+    catalog, columns, computations = workspace.catalog, items.columns, items.computations
     ## Each timer of the task wakes it when it ends; the first one ends at once.
     last, timer = 0.0, Timer(_ -> notify(items.event), 0)
     try
@@ -115,8 +115,9 @@ function keep!(items::Items, workspace::Workspace)::Nothing
             ## closes. Its call gets the row, or the error of adding it, at the end of this pass.
             added = Pair{Base.RefValue{Any},Any}[]
             idle = @lock catalog.lock begin
-                for x in filter(in(keys(workspace.versions)), requested)
-                    request!(catalog, workspace.versions[x][end], VIEWED_ITEM)
+                for x in requested
+                    versions = get(workspace.versions, number(workspace, x), nothing)
+                    versions === nothing || request!(catalog, versions[end], VIEWED_ITEM)
                 end
                 for reader in filter(reader -> reader isa Base.RefValue, readers)
                     found = reader[] isa Computation ? try
@@ -156,32 +157,32 @@ function keep!(items::Items, workspace::Workspace)::Nothing
                         ## When its run ends, the row of a group keeps the rows of the versions of
                         ## its members that it took.
                         ## TODO(scale): this takes the time of the number of members at each run.
-                        if write!(items, rows.readiness, row.index, readiness)
+                        if write!(items, computations.readiness, row.index, readiness)
                             readiness in (CURRENT, FAILED) && haskey(workspace.taken, row) &&
-                                write!(items, rows.members, row.index, [at for (_, at) in member_values(workspace, row)])
+                                write!(items, computations.members, row.index, [at for (_, at) in member_values(workspace, row)])
                             ## A row of the pipeline is a version of one value.
-                            number = rows.depth[row] === nothing ? Int32(0) : get(items.index, version_of(workspace, row), Int32(0))
+                            number = computations.depth[row] === nothing ? Int32(0) : version_of(workspace, row)
                             number != 0 && columns.version[number] == row && push!(ready, number)
                         end
-                        write!(items, rows.failure, row.index, readiness == FAILED ? failure(workspace, row) : "")
-                        write!(items, rows.changes, row.index, Catalogs.changes(catalog, row))
-                        write!(items, rows.stored, row.index,
+                        write!(items, computations.failure, row.index, readiness == FAILED ? failure(workspace, row) : "")
+                        write!(items, computations.changes, row.index, Catalogs.changes(catalog, row))
+                        write!(items, computations.stored, row.index,
                             readiness == CURRENT ? (Catalogs.result_type(catalog, row), Catalogs.revision(catalog, row)) : nothing)
                         value = catalog[row]
-                        rows.computation[row] === value || write!(items, rows.computation, row.index, value)
-                        write!(items, rows.signature, row.index,
+                        computations.computation[row] === value || write!(items, computations.computation, row.index, value)
+                        write!(items, computations.signature, row.index,
                             haskey(workspace.signatures, row) ? first(workspace.signatures[row]) : call_signature(workspace, row))
                     end
                     if isempty(catalog.touched) && (items.changed || workspace.errors !== (@atomic items.version).errors)
                         ## The counts change only together with cells.
-                        counts = WorkspaceCounts(length(workspace.sources),
+                        counts = WorkspaceCounts(sum(state -> count(catalog, typeof(read), state), (Catalogs.MISSING, Catalogs.STALE, Catalogs.CURRENT, Catalogs.FAILED)),
                             count(catalog, typeof(read), Catalogs.CURRENT) + count(catalog, typeof(read), Catalogs.FAILED),
                             length(workspace.versions), count(catalog, typeof(process), Catalogs.CURRENT))
                         ## `answer!` takes a version together with the items whose cells shown by
                         ## `select` changed up to it.
                         @lock items.lock begin
                             @atomic items.version = Version(items.index, items.index_lock, map(column -> Cells(column, items.count), columns),
-                                map(column -> Cells(column, BLOCK * length(column.blocks)), rows),
+                                map(column -> Cells(column, BLOCK * length(column.blocks)), computations),
                                 map(column -> Cells(column, BLOCK * length(column.blocks)), items.values),
                                 Dict{Symbol,Cells}(name => Cells(column, BLOCK * length(column.blocks)) for (name, column) in items.metadata),
                                 workspace.errors, counts, Threads.atomic_add!(workspace.generation, 1) + 1, catalog)
@@ -604,7 +605,7 @@ dictionary.
 """
 function metadata(workspace::Workspace, x::AbstractString)::Dict{Symbol,Any}
     version, found = (@atomic workspace.items.version), Dict{Symbol,Any}()
-    key = cell(version, x, :value, NO_VALUE)
+    key = cell(version, x, :value, NO_RESULT)
     for (name, cells) in version.metadata
         value = cells[key]
         value === missing || (found[name] = value isa Vector ? copy(value) : value)
@@ -635,7 +636,7 @@ How far the work on the latest version of the item `id` is, as a value of the ty
 An id that the workspace does not have is `UNPROCESSED` too, and `haskey` tells the two apart.
 """
 readiness(workspace::Workspace, x::AbstractString)::Readiness = readiness((@atomic workspace.items.version), x)
-readiness(version::Version, x::AbstractString)::Readiness = version.rows.readiness[cell(version, x, :version, Catalogs.NOWHERE)]
+readiness(version::Version, x::AbstractString)::Readiness = version.computations.readiness[cell(version, x, :version, Catalogs.NOWHERE)]
 
 """
     failure(workspace, id) -> String
@@ -646,5 +647,5 @@ version, or of a computation that it waits for. It is empty unless the readiness
 """
 function failure(workspace::Workspace, x::AbstractString)::String
     version = @atomic workspace.items.version
-    return version.rows.failure[cell(version, x, :version, Catalogs.NOWHERE)]
+    return version.computations.failure[cell(version, x, :version, Catalogs.NOWHERE)]
 end

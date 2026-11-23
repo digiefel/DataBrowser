@@ -92,8 +92,8 @@ group, the value its `process` takes, or else its computation, with the ids of t
 arguments, as in `fit("a/1")`. The caller holds the catalog lock.
 """
 function subject(workspace::Workspace, row::ComputationKey)::String
-    workspace.items.rows.depth[row] === nothing && return id(readable(workspace, row))
-    return version_of(workspace, row)
+    workspace.items.computations.depth[row] === nothing && return id(readable(workspace, row))
+    return workspace.items.columns.id[version_of(workspace, row)]
 end
 
 # A computation as people read it: the key of a row among its arguments becomes the computation of

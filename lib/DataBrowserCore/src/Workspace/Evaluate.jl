@@ -64,7 +64,7 @@ The caller holds the catalog lock.
 """
 function failed!(workspace::Workspace, job::Job, at::Union{Nothing,UInt64}, error, backtrace, reports::Vector{Any}, types=())::Nothing
     catalog, row = workspace.catalog, job.row
-    depth, f = workspace.items.rows.depth[row], catalog[row].f
+    depth, f = workspace.items.computations.depth[row], catalog[row].f
     about = depth == 0 ? "Source item: $(subject(workspace, row))" :
         depth !== nothing ? "Function: $(function_name(f))\n  Item: $(subject(workspace, row))" :
         "Computation: $(subject(workspace, row))"
@@ -125,7 +125,7 @@ mutable struct Members{T} <: AbstractVector{T}
     const workspace::Workspace
     ## The id of each member value, the row that gives it, and its type and revision in its store.
     const ids::Vector{String}
-    const rows::Vector{ComputationKey}
+    const computations::Vector{ComputationKey}
     const keys::Vector{Tuple{Type,UInt64}}
     const lock::ReentrantLock
     batch::Int
@@ -145,7 +145,7 @@ function Base.getindex(members::Members{T}, index::Int)::T where {T}
             numbers = (batch - 1) * MEMBER_BATCH + 1:min(batch * MEMBER_BATCH, length(members))
             found = kept(members.workspace, [Tuple{Type,UInt64}[members.keys[n]] for n in numbers])
             ## A value missing from its store is computed again, with the other values of its row.
-            members.values = Any[only(value) === nothing ? pick(computed!(members.workspace, members.rows[n]), members.ids[n]) :
+            members.values = Any[only(value) === nothing ? pick(computed!(members.workspace, members.computations[n]), members.ids[n]) :
                 something(only(value)) for (value, n) in zip(found, numbers)]
             members.batch = batch
         end
@@ -179,17 +179,17 @@ function prepared(workspace::Workspace, row::ComputationKey, ::MemberValues{T}) 
     ids, rows, keys = String[], ComputationKey[], Tuple{Type,UInt64}[]
     for (x, at) in member_values(workspace, row)
         found = output(workspace, at, x)
-        found === nothing && continue
+        found == NO_RESULT && continue
         ## A group process that takes a version made by a member process with the same group would
         ## make a later version of the group, then of the member, without end: the project fails.
         group, version = version_of(workspace, row), at
         while catalog[version].f === process
             value = catalog[version]
-            length(value.args) == 3 && value.args[3] isa ItemKey && values.id[value.args[3]] == group &&
-                error("the member process of \"$x\" in \"$group\" gives the version of \"$x\" that this group process takes, so each gives a later version of the other without end: change the type that one of them returns")
+            length(value.args) == 3 && value.args[3] isa ItemKey && values.number[value.args[3]] == group &&
+                error("the member process of \"$(values.id[found])\" in \"$(workspace.items.columns.id[group])\" gives the version of \"$(values.id[found])\" that this group process takes, so each gives a later version of the other without end: change the type that one of them returns")
             version = catalog.call(value.args[2])::ComputationKey
         end
-        push!(ids, x); push!(rows, at); push!(keys, (values.type[found], values.revision[found]))
+        push!(ids, values.id[found]); push!(rows, at); push!(keys, (values.type[found], values.revision[found]))
     end
     return Members{T}(workspace, ids, rows, keys, ReentrantLock(), 0, Any[])
 end
@@ -433,7 +433,7 @@ function restored!(workspace::Workspace, row::ComputationKey, record)::Nothing
     failed = !isempty(record.failure)
     failed && (workspace.errors = Base.PersistentDict(workspace.errors,
         row => subject(workspace, row) => "$(function_name(workspace.catalog[row].f)) failed: " * record.failure))
-    workspace.items.rows.depth[row] === nothing && return nothing
+    workspace.items.computations.depth[row] === nothing && return nothing
     outputs = @timed_dbg "restored.outputs" Given[let identity = item_identity(workspace.cache.db, x.key)
         (; key=ItemKey(x.key), identity.id, x.type, x.label, x.members, revision=value_revision(identity.hash, record.result_revision))
     end for x in record.items]
@@ -565,15 +565,15 @@ the type and the revision of its result, and the types and revisions under which
 """
 function facts(workspace::Workspace, row::ComputationKey)
     catalog, items = workspace.catalog, workspace.items
-    depth, outputs = items.rows.depth[row], items.rows.outputs[row]
+    depth, outputs = items.computations.depth[row], items.computations.outputs[row]
     stored = (Catalogs.result_type(catalog, row), Catalogs.revision(catalog, row))
     return (catalog[row].f, depth, outputs, stored, store_keys(items.values, depth, outputs, stored))
 end
 # The results of `rows`, which `version` shows current, from the cells of `version`: without the
 # catalog lock.
 kept(workspace::Workspace, version::Version, rows::Vector{ComputationKey})::Vector{Union{Nothing,Some}} = kept(workspace,
-    [let depth = version.rows.depth[row], outputs = version.rows.outputs[row], stored = something(version.rows.stored[row])
-        (something(version.rows.computation[row]).f, depth, outputs, stored, store_keys(version.values, depth, outputs, stored))
+    [let depth = version.computations.depth[row], outputs = version.computations.outputs[row], stored = something(version.computations.stored[row])
+        (something(version.computations.computation[row]).f, depth, outputs, stored, store_keys(version.values, depth, outputs, stored))
     end for row in rows])
 # The results of rows, each given as its function, its depth, the values that it gave, the type and
 # the revision of its result, and the types and revisions under which the stores keep it.
@@ -630,7 +630,7 @@ function computed!(workspace::Workspace, row::ComputationKey)
         found = only(kept(workspace, [row]))
         found === nothing || return something(found)
         value, arguments, pipeline, before, at, started = @lock catalog.lock (catalog[row], prepared(workspace, row, catalog[row].args),
-            workspace.items.rows.depth[row] !== nothing, Catalogs.changes(catalog, row), Catalogs.revision(catalog, row),
+            workspace.items.computations.depth[row] !== nothing, Catalogs.changes(catalog, row), Catalogs.revision(catalog, row),
             (called!(workspace, workspace.epoch, 1); workspace.epoch))
         execution = Ref{Union{Nothing,ComputationExecution}}(nothing)
         output = try
@@ -638,7 +638,7 @@ function computed!(workspace::Workspace, row::ComputationKey)
         finally
             @lock catalog.lock begin
                 called!(workspace, started, -1)
-                execution[] === nothing || row in catalog && write!(workspace.items, workspace.items.rows.execution, row.index, execution[])
+                execution[] === nothing || row in catalog && write!(workspace.items, workspace.items.computations.execution, row.index, execution[])
             end
         end
         @lock catalog.lock Catalogs.changes(catalog, row) == before || return output
@@ -659,26 +659,26 @@ browser. The caller holds the catalog lock.
 function publish!(workspace::Workspace)::Nothing
     catalog = workspace.catalog
     for row in lost!(catalog)
-        write!(workspace.items, workspace.items.rows.execution, row.index, nothing)
+        write!(workspace.items, workspace.items.computations.execution, row.index, nothing)
         haskey(workspace.errors, row) && (workspace.errors = Base.delete(workspace.errors, row))
         Catalogs.state(catalog, row) == Catalogs.REMOVED || continue
         forget!(workspace, Catalogs.result_type(catalog, row), Catalogs.revision(catalog, row))
         delete!(workspace.cache.db, row.index)
         foreach(found -> delete!(found, row), (workspace.signatures, workspace.row_locks, workspace.evaluated))
         ## The cells of a removed row go back to the defaults, those of `NOWHERE`.
-        foreach(column -> write!(workspace.items, column, row.index, column[Catalogs.NOWHERE]), workspace.items.rows)
+        foreach(column -> write!(workspace.items, column, row.index, column[Catalogs.NOWHERE]), workspace.items.computations)
     end
     ## A value that no row takes and no record of the cache returns frees its key. The key goes to
     ## another value once every call that started before has ended, as such a call may still read
-    ## the value: then the cells of the value go back to the defaults, those of `NO_VALUE`.
+    ## the value: then the cells of the value go back to the defaults, those of `NO_RESULT`.
     db, freed = workspace.cache.db, false
     for x in [Catalogs.unused!(catalog); ItemKey.(DataBrowserCache.unreturned!(db))]
         Catalogs.uses(catalog, x) == 0 && DataBrowserCache.free_item_key!(db, x.index, workspace.epoch) && (freed = true)
     end
     freed && (workspace.epoch += 1)
-    for key in DataBrowserCache.reuse_item_keys!(db, isempty(workspace.calls) ? workspace.epoch : minimum(keys(workspace.calls)))
+    for key in DataBrowserCache.reuse_item_keys!(db, isempty(workspace.started) ? workspace.epoch : minimum(keys(workspace.started)))
         store!(workspace.items, ItemKey(key), Dict{Symbol,Any}())
-        foreach(column -> write!(workspace.items, column, key, column[NO_VALUE]), workspace.items.values)
+        foreach(column -> write!(workspace.items, column, key, column[NO_RESULT]), workspace.items.values)
     end
     ## Wakes the tasks that wait for the scan or for the workspace to be idle.
     notify(catalog.changed)
@@ -689,8 +689,8 @@ end
 # Count one more call that runs, or one less (`change` -1), that started in `epoch`. The caller
 # holds the catalog lock.
 function called!(workspace::Workspace, epoch::Int, change::Int)::Nothing
-    count = get(workspace.calls, epoch, 0) + change
-    count == 0 ? delete!(workspace.calls, epoch) : (workspace.calls[epoch] = count)
+    count = get(workspace.started, epoch, 0) + change
+    count == 0 ? delete!(workspace.started, epoch) : (workspace.started[epoch] = count)
     return nothing
 end
 
@@ -834,7 +834,7 @@ row. `latest(id)` gives the row of the latest version of a value, or `Catalogs.N
 default, it reads the versions in the catalog, and the caller holds the catalog lock.
 """
 bound(workspace::Workspace, value::Computation, table=workspace.items,
-    latest=x -> last(get(workspace.versions, x, [Catalogs.NOWHERE]))) =
+    latest=x -> last(get(workspace.versions, number(workspace, x), [Catalogs.NOWHERE]))) =
     Computation(value.f, map(x -> bound_argument(workspace, x, table, latest), value.args), value.settings)
 function bound_argument(workspace::Workspace, x::Computation, table, latest)
     x.f === pick && length(x.args) == 2 && x.args[1] isa Computation && x.args[2] isa AbstractString || return bound(workspace, x, table, latest)
@@ -855,7 +855,7 @@ bound_argument(::Workspace, x, _, _) = x
 
 # The key of the value with id `x` among the values of `row` in `table`, or `nothing`.
 function value_of(table, row::ComputationKey, x::AbstractString)::Union{Nothing,ItemKey}
-    for value in something(table.rows.outputs[row], ())
+    for value in something(table.computations.outputs[row], ())
         table.values.id[value] == x && return value
     end
     return nothing
@@ -872,7 +872,7 @@ id. [`bound`](@ref) turns it back into the computation of the row.
 public(workspace::Workspace, version::Version, value::Computation)::Computation =
     Computation(value.f, map(x -> public_argument(workspace, version, x), value.args), value.settings)
 public_argument(workspace::Workspace, version::Version, x::ComputationKey) =
-    public(workspace, version, something(version.rows.computation[x]))
+    public(workspace, version, something(version.computations.computation[x]))
 public_argument(workspace::Workspace, version::Version, x::ItemKey) =
     Computation(pick, public_argument(workspace, version, workspace.catalog.call(x)::ComputationKey), version.values.id[x])
 public_argument(workspace::Workspace, version::Version, x::Tuple) = map(v -> public_argument(workspace, version, v), x)
@@ -889,7 +889,7 @@ function Catalogs.input_keys(catalog::Catalogs.Catalog, selection::Selection)::V
     workspace = getfield(data, :workspace)
     found = ComputationKey[]
     for x in getfield(data, :items)
-        row = x isa String ? last(get(workspace.versions, x, [Catalogs.NOWHERE])) :
+        row = x isa String ? last(get(workspace.versions, number(workspace, x), [Catalogs.NOWHERE])) :
             something(findfirst(isequal(bound(workspace, x)), catalog), Catalogs.NOWHERE)
         row == Catalogs.NOWHERE || push!(found, row)
     end
@@ -920,7 +920,7 @@ function evaluate(workspace::Workspace, value::Computation)
             items.closed && error("The workspace was closed")
             added[] isa Exception && throw(added[])
             version = @atomic items.version
-            added[] isa ComputationKey && version.rows.readiness[added[]] in (CURRENT, FAILED) && break
+            added[] isa ComputationKey && version.computations.readiness[added[]] in (CURRENT, FAILED) && break
             wait(items.published)
         end
         version
@@ -928,7 +928,7 @@ function evaluate(workspace::Workspace, value::Computation)
         deleteat!(items.readers, findfirst(reader -> reader === added, items.readers))
     end
     row = added[]
-    version.rows.readiness[row] == FAILED && error(version.rows.failure[row])
+    version.computations.readiness[row] == FAILED && error(version.computations.failure[row])
     ## The result from its store, as the version shows it, or else computed again.
     found = only(kept(workspace, version, [row]))
     return found === nothing ? computed!(workspace, row) : something(found)
@@ -947,7 +947,7 @@ function computation(workspace::Workspace, value::Union{AbstractString,AbstractD
     version = @atomic workspace.items.version
     row = cell(version, x, :version, Catalogs.NOWHERE)
     row == Catalogs.NOWHERE && error("The workspace has no value with the id \"$x\"")
-    return public(workspace, version, something(version.rows.computation[row]))
+    return public(workspace, version, something(version.computations.computation[row]))
 end
 
 """
@@ -976,7 +976,7 @@ row(workspace::Workspace, version::Version, value::Computation)::ComputationKey 
 function last_execution(workspace::Workspace, value::Computation)::Union{Nothing,ComputationExecution}
     version = @atomic workspace.items.version
     found = row(workspace, version, value)
-    return version.rows.readiness[found] in (CURRENT, FAILED) ? version.rows.execution[found] : nothing
+    return version.computations.readiness[found] in (CURRENT, FAILED) ? version.computations.execution[found] : nothing
 end
 
 # The method of `DataBrowserAPI.cache_info` for a workspace: whether the stores have the result of a
@@ -984,9 +984,9 @@ end
 function cache_info(workspace::Workspace, value::Computation)
     version = @atomic workspace.items.version
     found = row(workspace, version, value)
-    version.rows.readiness[found] == CURRENT || return (cached=false, bytes=nothing)
+    version.computations.readiness[found] == CURRENT || return (cached=false, bytes=nothing)
     bytes = 0
-    for (type, key) in store_keys(version.values, version.rows.depth[found], version.rows.outputs[found], something(version.rows.stored[found]))
+    for (type, key) in store_keys(version.values, version.computations.depth[found], version.computations.outputs[found], something(version.computations.stored[found]))
         place = store(workspace, type)
         (place !== nothing && haskey(place, type, key)) || return (cached=false, bytes=nothing)
         bytes += DataBrowserAPI.stored_size(place, type, key)
@@ -1124,12 +1124,12 @@ function wait_processed(workspace::Workspace, ids::AbstractVector{<:AbstractStri
                 if haskey(asked, x)
                     n == 0 && error("The workspace has no value with the id \"$x\"")
                     row = version.columns.version[n]
-                    version.rows.readiness[row] == FAILED && error(version.rows.failure[row])
-                    version.rows.readiness[row] == CURRENT && continue
+                    version.computations.readiness[row] == FAILED && error(version.computations.failure[row])
+                    version.computations.readiness[row] == CURRENT && continue
                     waiting = true
                     ## A request ends with the next publish: the call asks again when the latest
                     ## version moved to another row, or when nothing wants it.
-                    version.rows.readiness[row] == WORKING && row == asked[x] && continue
+                    version.computations.readiness[row] == WORKING && row == asked[x] && continue
                 end
                 push!(items.requested, x)
                 asked[x] = n == 0 ? Catalogs.NOWHERE : version.columns.version[n]
@@ -1158,7 +1158,7 @@ revision(version::Version, ids::AbstractVector{<:AbstractString})::UInt =
 
 # The part of a row in `revision`: it changes when the row becomes current, or stops being so.
 revision(version::Version, row::ComputationKey)::UInt = row == Catalogs.NOWHERE ? UInt(0) :
-    hash(row.index, hash(version.rows.readiness[row] == CURRENT, hash(version.rows.changes[row])))
+    hash(row.index, hash(version.computations.readiness[row] == CURRENT, hash(version.computations.changes[row])))
 
 """
     work_counts(workspace) -> (completed, total, running)

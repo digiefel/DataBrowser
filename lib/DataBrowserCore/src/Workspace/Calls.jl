@@ -53,20 +53,20 @@ function calls(workspace::Workspace, definitions::AbstractVector{<:Computation})
         given = value
         value.f === pick && (value = value.args[1])
         at = row(workspace, version, value)
-        depth = version.rows.depth[at]
+        depth = version.computations.depth[at]
         ## The source item that a read reads, or the value that a `process` takes, or the
         ## computation.
         ran_for = depth == 0 ? read_of(value) :
             depth !== nothing ? (value.args[2].args[2], label(workspace, value.args[2].args[2])) : (id(value), id(value))
         given === value || (ran_for = (given.args[2], label(workspace, given.args[2])))
         failure = last(get(version.errors, at, nothing => nothing))
-        stored = version.rows.readiness[at] == CURRENT ? version.rows.stored[at] : nothing
+        stored = version.computations.readiness[at] == CURRENT ? version.computations.stored[at] : nothing
         ## A group also reads the values of its members that it took, those that the workspace
         ## still has.
-        members = Computation[public(workspace, version, version.rows.computation[member]) for member in version.rows.members[at]
-            if version.rows.computation[member] !== nothing]
+        members = Computation[public(workspace, version, version.computations.computation[member]) for member in version.computations.members[at]
+            if version.computations.computation[member] !== nothing]
         preceding = unique!(reduce(vcat, map(calls_of, [inputs(value); members]); init=Call[]))
-        signature = version.rows.signature[at]
+        signature = version.computations.signature[at]
         ## The call of `value`, with the calls it reads, kept with each call of the same code on the same inputs.
         function call!(title, code, result)::Call
             entry = get!(() -> Call(title, code, Dict(), Dict(), nothing, Dict(), preceding), known, (title, code, map(objectid, preceding)))

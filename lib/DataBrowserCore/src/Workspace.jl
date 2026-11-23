@@ -174,6 +174,18 @@ struct Code
 end
 
 """
+    NoResult
+
+The type of the value of a version without a result: a computation that did not run yet, or that
+failed. No method of `process` takes it, whatever the methods of the project. Its key is
+`NO_RESULT`, at which every cell of the values holds its default.
+"""
+struct NoResult end
+
+# The key of the value of a version without a result.
+const NO_RESULT = ItemKey(0)
+
+"""
     ProcessMethods(project, T)
 
 What the methods of `process` of `project` say about the values of the type `T`: whether one takes
@@ -197,6 +209,7 @@ ProcessMethods(project, T::Type) = Base.invokelatest() do
     ProcessMethods(project, T, hasmethod(process, Tuple{P,T}), member_type(process, P, T),
         !isempty(methods(process, Tuple{P,T,Any})), IdDict{Type,Bool}())
 end
+ProcessMethods(project, ::Type{NoResult}) = ProcessMethods(project, NoResult, false, nothing, false, IdDict{Type,Bool}())
 Base.:(==)(a::ProcessMethods, b::ProcessMethods) = a.T === b.T && a.alone == b.alone &&
     a.member_type === b.member_type && a.with_group == b.with_group && a.groups == b.groups
 
@@ -205,22 +218,23 @@ Base.:(==)(a::ProcessMethods, b::ProcessMethods) = a.T === b.T && a.alone == b.a
 
 Whether a method of `process` takes a value of the type of `found` and a group of type `G`.
 """
-takes(found::ProcessMethods, G::Type)::Bool = get!(found.groups, G) do
+takes(found::ProcessMethods, G::Type)::Bool = found.with_group && get!(found.groups, G) do
     Base.invokelatest(hasmethod, process, Tuple{typeof(found.project),found.T,G})
 end
+takes(::ProcessMethods, ::Type{NoResult}) = false
 
 """
-The member values that the row of a group process takes: the values of type `T`
-of the ids `root`, and for a group without one, those of its members, and so on below them. For
-each id that it reaches, `rows` holds the row of the version that it takes, or `NOWHERE` when it
-takes none or takes the members of the group in its place; the revision of the value that it takes
+The member values that the computation of a group process takes: the values of type `T` of the ids
+`root`, by their numbers in the table `items`, and for a group without one, those of its members,
+and so on below them. For each id that it reaches, `versions` holds the computation of the version
+that it takes, or `NOWHERE` when it takes none or takes the members of the group in its place; the revision of the value that it takes
 (see `value_revision`); and the number of ids above that lead to it. `revision` is the sum of these
 revisions, so that it follows the change of one member value at once, whatever the number of members.
 """
 mutable struct Taken
     T::Type
-    root::Vector{String}
-    rows::Dict{String,@NamedTuple{row::ComputationKey, term::UInt64, paths::Int32}}
+    root::Vector{Int32}
+    versions::Dict{Int32,@NamedTuple{version::ComputationKey, term::UInt64, paths::Int32}}
     revision::UInt64
 end
 
@@ -367,26 +381,23 @@ Cells(column::Column, count::Integer) = Cells(column.blocks, column.empty, Int(c
 Base.size(cells::Cells) = (cells.count,)
 
 # The cell of the item `number`, of a row or of a value, in the draft or in a version. A `view` of
-# the cells checks the bounds. The cell of `NOWHERE`, or of `NO_VALUE`, is the default.
+# the cells checks the bounds. The cell of `NOWHERE`, or of `NO_RESULT`, is the default.
 function Base.getindex(column::Union{Column,Cells}, number::Integer)
     block, cell = fldmod1(number, BLOCK)
     return get(column.blocks, block, column.empty).cells[cell]
 end
 Base.getindex(column::Union{Column,Cells}, key::Union{ComputationKey,ItemKey}) = column[key.index]
 
-# The key of no value.
-const NO_VALUE = ItemKey(0)
-
 # The type and the default cell of each column of the table `items`.
 const COLUMNS = (id = (String, ""), version = (ComputationKey, Catalogs.NOWHERE), label = (String, ""),
-    type = (Type, Any), value = (ItemKey, NO_VALUE), groups = (Vector{String}, String[]), source = (String, ""))
+    type = (Type, Any), value = (ItemKey, NO_RESULT), groups = (Vector{String}, String[]), source = (String, ""))
 
 # The type and the default cell of each column of the values, by their `ItemKey`.
-const VALUES = (id = (String, ""), type = (Type, Any), label = (String, ""),
+const VALUES = (id = (String, ""), number = (Int32, Int32(0)), type = (Type, NoResult), label = (String, ""),
     members = (Union{Nothing,Vector{String}}, nothing), revision = (UInt64, UInt64(0)))
 
-# The type and the default cell of each column of the rows of the catalog.
-const ROWS = (readiness = (Readiness, UNPROCESSED), failure = (String, ""), changes = (UInt32, UInt32(0)),
+# The type and the default cell of each column of the computations of the catalog.
+const COMPUTATIONS = (readiness = (Readiness, UNPROCESSED), failure = (String, ""), changes = (UInt32, UInt32(0)),
     depth = (Union{Nothing,Int}, nothing), outputs = (Union{Nothing,Vector{ItemKey}}, nothing),
     stored = (Union{Nothing,Tuple{Type,UInt64}}, nothing), execution = (Union{Nothing,ComputationExecution}, nothing),
     computation = (Union{Nothing,Computation}, nothing), signature = (Union{Nothing,Type}, nothing),
@@ -394,17 +405,17 @@ const ROWS = (readiness = (Readiness, UNPROCESSED), failure = (String, ""), chan
 
 """
 A published version of the table `items`, which never changes: the index, which gives the number of
-each id and which all versions share, the cells of each column, the cells of each row of the catalog,
-the cells of each value, the metadata, the `errors` and the
-counts of the workspace, and the generation of its publish. It also holds the catalog whose rows its
-cells follow: a reader finds the row of a computation in the catalog of the version that it reads,
-also while a rebuild replaces both.
+each id and which all versions share, the cells of each column, the cells of each computation of
+the catalog, the cells of each value, the metadata, the `errors` and the counts of the workspace,
+and the generation of its publish. It also holds the catalog whose computations its cells follow: a
+reader finds the key of a computation in the catalog of the version that it reads, also while a
+rebuild replaces both.
 """
 struct Version
     index::Dict{String,Int32}
     index_lock::ReentrantLock
     columns::NamedTuple{keys(COLUMNS),Tuple{(Cells{T} for (T, _) in COLUMNS)...}}
-    rows::NamedTuple{keys(ROWS),Tuple{(Cells{T} for (T, _) in ROWS)...}}
+    computations::NamedTuple{keys(COMPUTATIONS),Tuple{(Cells{T} for (T, _) in COMPUTATIONS)...}}
     values::NamedTuple{keys(VALUES),Tuple{(Cells{T} for (T, _) in VALUES)...}}
     metadata::Dict{Symbol,Cells}
     errors::Base.PersistentDict{ComputationKey,Pair{String,String}}
@@ -416,27 +427,28 @@ end
 """
 The table `items` of a workspace: one row for each item, groups included, numbered 1, 2, 3… in the
 order in which the workspace first sees them. An id keeps its number until the workspace closes, also
-while it is not an item, and `index` gives the number of each id: a writer adds a number under the
+while it is not an item, as an id that a group names before any value has it, and `index` gives the number of each id: a writer adds a number under the
 `index_lock` and the catalog lock, and a reader takes `index_lock` alone. The columns hold, for each
-item, its id; its latest version, the key of a row of the catalog; its label and type; `value`, the
-`ItemKey` of its latest value that has a result; the ids of its groups; and `source`, the id of the
+item, its id; its latest version, the key of a computation of the catalog; its label and type;
+`value`, the `ItemKey` of its latest value that has a result, or `NO_RESULT`; the ids of its groups; and `source`, the id of the
 source item that it comes from. When an item leaves the workspace, its version in the draft is
 `Catalogs.NOWHERE`.
 
-Each row of the catalog keeps cells in `rows`, at its position: its [`Readiness`](@ref), the message
-of its failure, its number of changes (see `Catalogs.changes`), for a row of the pipeline its depth
-(see [`Pipeline.jl`](Workspace/Pipeline.md)) and the values that it gave when it last ran, for a current row the type and the revision of its
-result, under which the store of that type keeps the result of a row outside the pipeline, the last
+Each computation of the catalog keeps cells in `computations`, at its key: its
+[`Readiness`](@ref), the message of its failure, its number of changes (see `Catalogs.changes`), for
+a computation of the pipeline its depth (see [`Pipeline.jl`](Workspace/Pipeline.md)) and the values
+that it gave when it last ran, for a current computation the type and the revision of its result,
+under which the store of that type keeps the result of a computation outside the pipeline, the last
 execution of its function, its computation as the catalog keeps it, the signature of its call, and
-for the row of a group the rows of the member values that it took when it last ran. An item reads
-its readiness, its failure and its revision from the row of its latest version, and `computation`
-and `calls` read the computation, the signature and the members.
+for a group process the computations of the member values that it took when it last ran. An item
+reads its readiness, its failure and its revision from the computation of its latest version, and
+`computation` and `calls` read the computation, the signature and the members.
 
-Each value that a row of the pipeline gives keeps its cells in `values`, at its `ItemKey`: its id,
-type, label, the ids of its members when it is a group, and its revision, under which the store of
+Each value that a computation of the pipeline gives keeps its cells in `values`, at its `ItemKey`: its id
+and the number of that id, type, label, the ids of its members when it is a group, and its revision, under which the store of
 its type keeps it (see `value_revision`). It keeps its metadata in `metadata`, in the cells at its
 key: one column for each metadata key, with `missing` where a value has none. An item shows the
-metadata of its value, which is the value of an earlier row when its latest row has no result, as
+metadata of its value, which is the value of an earlier version when its latest version has no result, as
 when its `process` fails.
 
 The bookkeeper writes the cells of a draft with [`write!`](@ref) and [`store!`](@ref), under the catalog
@@ -447,7 +459,7 @@ never waits for the bookkeeper.
 """
 mutable struct Items
     ## Under the catalog lock: the number of the draft, which each publish increases; the highest
-    ## number; the index, the columns, the rows and the metadata of
+    ## number; the index, the columns, the computations and the metadata of
     ## the draft; the items whose cells shown by `select` changed; and whether a cell changed since
     ## the last publish.
     draft::Int
@@ -455,7 +467,7 @@ mutable struct Items
     const index::Dict{String,Int32}
     const index_lock::ReentrantLock
     const columns::NamedTuple{keys(COLUMNS),Tuple{(Column{T} for (T, _) in COLUMNS)...}}
-    const rows::NamedTuple{keys(ROWS),Tuple{(Column{T} for (T, _) in ROWS)...}}
+    const computations::NamedTuple{keys(COMPUTATIONS),Tuple{(Column{T} for (T, _) in COMPUTATIONS)...}}
     const values::NamedTuple{keys(VALUES),Tuple{(Column{T} for (T, _) in VALUES)...}}
     const metadata::Dict{Symbol,Column}
     shown::Set{Int32}
@@ -491,9 +503,9 @@ mutable struct Items
 end
 function Items(catalog::Catalog)
     lock, index, index_lock, columns = ReentrantLock(), Dict{String,Int32}(), ReentrantLock(), map(((T, default),) -> Column{T}(default), COLUMNS)
-    rows, values = map(((T, default),) -> Column{T}(default), ROWS), map(((T, default),) -> Column{T}(default), VALUES)
-    return Items(1, 0, index, index_lock, columns, rows, values, Dict{Symbol,Column}(), Set{Int32}(), false, Base.Event(true),
-        Version(index, index_lock, map(column -> Cells(column, 0), columns), map(column -> Cells(column, 0), rows),
+    computations, values = map(((T, default),) -> Column{T}(default), COMPUTATIONS), map(((T, default),) -> Column{T}(default), VALUES)
+    return Items(1, 0, index, index_lock, columns, computations, values, Dict{Symbol,Column}(), Set{Int32}(), false, Base.Event(true),
+        Version(index, index_lock, map(column -> Cells(column, 0), columns), map(column -> Cells(column, 0), computations),
             map(column -> Cells(column, 0), values), Dict{Symbol,Cells}(),
             Base.PersistentDict{ComputationKey,Pair{String,String}}(), WorkspaceCounts(), 0, catalog),
         Union{AbstractVector{<:AbstractString},Base.RefValue{Any}}[], lock, Threads.Condition(lock), Set{String}(),
@@ -563,19 +575,43 @@ mutable struct Views
     @atomic closed::Bool
 end
 
+# The kinds of the calls of the pipeline: `read`, and the three calls of `process` (see `Calls`).
+const READ, PROCESS, GROUP, MEMBER = Int32(0), Int32(1), Int32(2), Int32(3)
+
+"""
+    Calls
+
+The computation of each call of the pipeline of a workspace (see [`Pipeline.jl`](Workspace/Pipeline.md)).
+A call is four numbers: its kind, the number of a value in the table `items`, the index of a
+computation and the number of a group, with 0 where the kind has none:
+
+| Call                       | The computation of                                                    |
+| -------------------------- | --------------------------------------------------------------------- |
+| `(READ, x, 0, 0)`          | the read of the source item `x`, or of the source group when `x` is the source |
+| `(PROCESS, x, c, 0)`       | `process(project, v)`, where `v` is the version of `x` that `c` gives  |
+| `(GROUP, x, c, 0)`         | `process(project, v, members)`                                        |
+| `(MEMBER, x, c, g)`        | `process(project, v, group)`, for the group `g`                       |
+
+`calls[call] = computation` adds the computation of a call to the catalog, or gives it a new
+computation, and `delete!(calls, call)` releases it. Both run under the catalog lock.
+"""
+mutable struct Calls{W}
+    const computations::Dict{NTuple{4,Int32},ComputationKey}
+    ## Set once the workspace exists, and again when `modify_workspace!` moves the table into it.
+    workspace::W
+    Calls{W}() where {W} = new{W}(Dict{NTuple{4,Int32},ComputationKey}())
+end
+Base.getindex(calls::Calls, call::NTuple{4,Int32}) = calls.computations[call]
+Base.get(calls::Calls, call::NTuple{4,Int32}, default) = get(calls.computations, call, default)
+Base.haskey(calls::Calls, call::NTuple{4,Int32}) = haskey(calls.computations, call)
+Base.values(calls::Calls) = values(calls.computations)
+
 """
 One open project/source pair and all package-managed state belonging to it.
 
-The computations are the rows of `catalog`. Every field from `catalog` to `completed` is read and
-written under `catalog.lock`, except `workers`, `bookkeeper` and `sleeping`, which the bookkeeper and
-the workers share without a lock.
+Every field from `catalog` to `completed` is read and written under `catalog.lock`, except
+`workers`, `bookkeeper` and `sleeping`, which the bookkeeper and the workers share without a lock.
 """
-# The key of a row of `process`: its kind (`:process`, `:group` or `:member`), the id of the value
-# whose version it takes, the row that gives that version, and the group of a member process, such
-# as `(:process, "x", 3, "")` for the `process` of the version of x that row 3 gives (see `calls!`).
-const CallKey = Tuple{Symbol,String,Int32,String}
-const SOURCE_GROUP = (:source, "", Int32(0), "")
-
 mutable struct Workspace
     project::AbstractProject
     source::AbstractDataSource
@@ -583,27 +619,30 @@ mutable struct Workspace
     ## `tags.txt` and `databrowser.toml`, the settings of the workspace.
     folder::String
     catalog::Catalog
-    ## The row that reads each source item, by its id, and the rows of the calls of `process`, by
-    ## their keys (see `CallKey`), with the row of the source group under `SOURCE_GROUP`.
-    sources::Dict{String,ComputationKey}
-    rows::Dict{CallKey,ComputationKey}
-    ## The rows that give a version of each value, by its id, in the order of their depth: the last
-    ## one gives its latest version. A row that did not run yet counts for the value it is expected
-    ## to give.
-    versions::Dict{String,Vector{ComputationKey}}
-    ## The rows whose results give each id, also those whose results conflict, and the ids of each
-    ## row whose results conflict with those of another row (see `given!`).
-    claims::Dict{String,Vector{ComputationKey}}
-    conflicts::Dict{ComputationKey,Vector{String}}
-    ## The ids of the members of each group, of the groups of each value, and of the groups whose
-    ## members name each id, which can be a source item.
-    members::Dict{String,Vector{String}}
-    groups::Dict{String,Vector{String}}
-    parents::Dict{String,Vector{String}}
-    ## The member values that each row of a group process takes, and the rows that
-    ## take each value, by its id (see `input!`).
+    ## The tables of the pipeline know each id by its number in the table `items` (see `number!`).
+    ## The computation of each call of the pipeline.
+    calls::Calls{Workspace}
+    ## For each computation of the pipeline, by its index: the number of the value whose version it
+    ## takes, and of the source item that its values come from (see `version_of` and `source`).
+    version_numbers::Vector{Int32}
+    source_numbers::Vector{Int32}
+    ## The computations that give a version of each value, in the order of their depth: the last one
+    ## gives its latest version. A computation that did not run yet counts for the value it is
+    ## expected to give.
+    versions::Dict{Int32,Vector{ComputationKey}}
+    ## The computations whose results give each id, also those whose results conflict, and the ids
+    ## of each computation whose results conflict with those of another (see `given!`).
+    claims::Dict{Int32,Vector{ComputationKey}}
+    conflicts::Dict{ComputationKey,Vector{Int32}}
+    ## The members of each group, the groups of each value, and the groups whose members name each
+    ## id, which can be a source item.
+    members::Dict{Int32,Vector{Int32}}
+    groups::Dict{Int32,Vector{Int32}}
+    parents::Dict{Int32,Vector{Int32}}
+    ## The member values that each group process takes, and the group processes that take each
+    ## value (see `input!`).
     taken::Dict{ComputationKey,Taken}
-    takers::Dict{String,Vector{ComputationKey}}
+    takers::Dict{Int32,Vector{ComputationKey}}
     ## What the methods of `process` say about each type of value, until the next code change.
     process_methods::IdDict{Type,ProcessMethods}
     ## The code each row ran with, as signatures: the signature of its call first, then those of the
@@ -630,9 +669,9 @@ mutable struct Workspace
     completed::Int
     @atomic work::NTuple{3,Int}
     ## Under the catalog lock: the epoch, which rises each time `publish!` frees the keys of values,
-    ## and the number of calls that run now by the epoch of their start; see `publish!`.
+    ## and the number of computations that run now by the epoch of their start; see `publish!`.
     epoch::Int
-    calls::Dict{Int,Int}
+    started::Dict{Int,Int}
     ## The store that the project chooses for each result type, or a `MemoryStore` when `storage`
     ## throws.
     stores::IdDict{Type,Union{Nothing,AbstractStore}}
@@ -729,12 +768,12 @@ function Workspace(
     for (key, values) in read(cache_db.item_metadata)
         store!(items, ItemKey(key), values)
     end
-    return Workspace(
+    workspace = Workspace(
         project, source, folder, catalog,
-        Dict{String,ComputationKey}(), Dict{CallKey,ComputationKey}(), Dict{String,Vector{ComputationKey}}(),
-        Dict{String,Vector{ComputationKey}}(), Dict{ComputationKey,Vector{String}}(),
-        Dict{String,Vector{String}}(), Dict{String,Vector{String}}(), Dict{String,Vector{String}}(),
-        Dict{ComputationKey,Taken}(), Dict{String,Vector{ComputationKey}}(),
+        Calls{Workspace}(), Int32[], Int32[], Dict{Int32,Vector{ComputationKey}}(),
+        Dict{Int32,Vector{ComputationKey}}(), Dict{ComputationKey,Vector{Int32}}(),
+        Dict{Int32,Vector{Int32}}(), Dict{Int32,Vector{Int32}}(), Dict{Int32,Vector{Int32}}(),
+        Dict{ComputationKey,Taken}(), Dict{Int32,Vector{ComputationKey}}(),
         IdDict{Type,ProcessMethods}(),
         Dict{ComputationKey,Vector{Type}}(), IdDict{Type,Code}(),
         Base.PersistentDict{ComputationKey,Pair{String,String}}(),
@@ -756,6 +795,8 @@ function Workspace(
         Base.Threads.Atomic{Int}(0), -1 => WorkspaceStatus(),
         CancellationTokenSource(), false,
     )
+    workspace.calls.workspace = workspace
+    return workspace
 end
 
 # ---------------------------------------------------------------------------

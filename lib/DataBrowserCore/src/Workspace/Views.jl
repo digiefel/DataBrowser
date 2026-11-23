@@ -377,7 +377,7 @@ function tell!(views::Views, workspace::Workspace)::Nothing
         union!(intersect!(waiting, keys(taken)), filter(in(moved), keys(taken)))
         asked = filter(subscribed) do input
             found = row(workspace, version, input.computation)
-            found == Catalogs.NOWHERE || version.rows.readiness[found] == UNPROCESSED
+            found == Catalogs.NOWHERE || version.computations.readiness[found] == UNPROCESSED
         end
         isempty(waiting) && isempty(asked) || @lock catalog.lock begin
             workspace.closed && return nothing
@@ -415,14 +415,14 @@ function tell!(views::Views, workspace::Workspace)::Nothing
             for input in subscribed
                 found = row(workspace, version, input.computation)
                 at = revision(version, found)
-                readiness = found == Catalogs.NOWHERE ? UNPROCESSED : version.rows.readiness[found]
+                readiness = found == Catalogs.NOWHERE ? UNPROCESSED : version.computations.readiness[found]
                 had = get(views.computed, input, (; value=nothing, ids=String[], failure="", working=true, asked=UInt(0)))
                 next = if !(readiness in (CURRENT, FAILED))
                     merge(had, (; working=true))
                 elseif had.asked == at
                     had
                 elseif readiness == FAILED
-                    merge(had, (; failure=version.rows.failure[found], working=false, asked=at))
+                    merge(had, (; failure=version.computations.failure[found], working=false, asked=at))
                 else
                     ## A later result is on its way when an input of the computation changed.
                     later = any(in(waiting), view_inputs(input)) || revision((@atomic workspace.items.version), found) != at
@@ -540,7 +540,7 @@ end
 function argument_revision(workspace::Workspace, input::ViewInput)::UInt64
     seed = hash(:items)
     for x in items(workspace, input)
-        versions = get(workspace.versions, x, nothing)
+        versions = get(workspace.versions, number(workspace, x), nothing)
         seed = hash(versions === nothing ? UInt64(0) : Catalogs.revision(workspace.catalog, versions[end]), hash(x, seed))
     end
     return seed
@@ -605,7 +605,7 @@ function loaded(workspace::Workspace, address::AbstractString, id::AbstractStrin
     processed(workspace, [id]) || return nothing
     version = @atomic workspace.items.version
     row = cell(version, id, :version, Catalogs.NOWHERE)
-    version.rows.readiness[row] == FAILED && return Some(Failure(version.rows.failure[row]))
+    version.computations.readiness[row] == FAILED && return Some(Failure(version.computations.failure[row]))
     at = revision(version, [id])
     @lock views.lock begin
         found = findfirst(kept -> kept.id == id && kept.at == at, views.loaded)

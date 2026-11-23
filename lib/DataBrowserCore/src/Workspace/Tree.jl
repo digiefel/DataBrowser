@@ -132,12 +132,13 @@ end
 """
     rooted!(workspace, x)
 
-Internal. Make the trees of `workspace` show the item `x` at their first level when the workspace
+Internal. Make the trees of `workspace` show the item with the number `x` at their first level when the workspace
 has it and it is in no group, and not otherwise. `write!` calls it, under the catalog lock, each
 time it writes the cells of an item.
 """
-function rooted!(workspace::Workspace, x::String)::Nothing
-    root = haskey(workspace.versions, x) && !haskey(workspace.groups, x)
+function rooted!(workspace::Workspace, number::Int32)::Nothing
+    root = haskey(workspace.versions, number) && !haskey(workspace.groups, number)
+    x = workspace.items.columns.id[number]
     @lock TREES begin
         trees = get!(Trees, TREES[], workspace)
         root == (x in trees.roots) && return nothing

@@ -71,6 +71,7 @@ function modify_workspace!(
                     setfield!(workspace, field, getfield(fresh, field))
             end
             workspace.items = fresh.items
+            workspace.calls.workspace = workspace
             @atomic workspace.status = -1 => WorkspaceStatus()
             @atomic workspace.work = (0, 0, 0)
             changed!(workspace)
@@ -271,7 +272,7 @@ function scan_source!(workspace::Workspace; rebuild::Bool=false)::Nothing
             @lock catalog.lock begin
                 for source_item in batch
                     source!(workspace, source_item)
-                    read_again += Catalogs.state(catalog, workspace.sources[id(source_item)]) in (Catalogs.MISSING, Catalogs.STALE)
+                    read_again += Catalogs.state(catalog, workspace.calls[(READ, number(workspace, id(source_item)), Int32(0), Int32(0))]) in (Catalogs.MISSING, Catalogs.STALE)
                 end
                 publish!(workspace)
             end
@@ -282,7 +283,7 @@ function scan_source!(workspace::Workspace; rebuild::Bool=false)::Nothing
             ## finds their versions, and the cache restores it when they are unchanged.
             source_group!(workspace, unique(String[id(x) for x in walked]))
             ## The rows of `process` that the cache did not restore run now.
-            workspace.background_processing && foreach(row -> want!(catalog, row, BACKGROUND_ITEM), values(workspace.rows))
+            workspace.background_processing && foreach(row -> want!(catalog, row, BACKGROUND_ITEM), values(workspace.calls))
             gone = 0
             ## TODO: this also forgets the rows that the workspace adds after the walk, when a job
             ## restores one of their inputs, such as the rows below a group that a source lists before

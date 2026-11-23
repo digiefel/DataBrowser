@@ -423,12 +423,12 @@ function dispatched!(workspace::Workspace, job::Job, reports::Vector{Any})::Unio
                 ## the cache saves the failure without the revision of that result: when the session
                 ## ends before the row has a result again, the store keeps that result for good.
                 if first(previous) == 0 && isempty(record.failure)
-                    workspace.items.rows.depth[row] === nothing && forget!(workspace, record.type, record.result_revision)
+                    workspace.items.computations.depth[row] === nothing && forget!(workspace, record.type, record.result_revision)
                     foreach(x -> forget!(workspace, x.type, value_revision(item_identity(db, x.key).hash, record.result_revision)), record.items)
                 end
                 record = nothing
             end
-            catalog[row], workspace.items.rows.depth[row], at, record, record !== nothing && described(workspace, row, record), previous
+            catalog[row], workspace.items.computations.depth[row], at, record, record !== nothing && described(workspace, row, record), previous
         end
     catch error
         failed!(workspace, job, nothing, error, catch_backtrace(), reports)
@@ -436,7 +436,7 @@ function dispatched!(workspace::Workspace, job::Job, reports::Vector{Any})::Unio
     end
     pipeline = depth !== nothing
     if pipeline && depth > MAX_VERSIONS
-        failed!(workspace, job, nothing, ErrorException("$(version_of(workspace, value)) did not converge: its versions keep changing after $MAX_VERSIONS calls"),
+        failed!(workspace, job, nothing, ErrorException("$(workspace.items.columns.id[version_of(workspace, row)]) did not converge: its versions keep changing after $MAX_VERSIONS calls"),
             backtrace(), reports)
         return nothing
     end
@@ -475,7 +475,7 @@ job ran, its result is dropped and leaves the store. The caller holds the catalo
 function apply!(workspace::Workspace, work::Work, reports::Vector{Any})::Nothing
     catalog, job, db = workspace.catalog, work.job, workspace.cache.db
     row, pipeline, output = job.row, work.depth !== nothing, work.output
-    work.execution === nothing || row in catalog && write!(workspace.items, workspace.items.rows.execution, row.index, work.execution)
+    work.execution === nothing || row in catalog && write!(workspace.items, workspace.items.computations.execution, row.index, work.execution)
     if work.failure !== nothing
         at, error, backtrace, types = work.failure
         return failed!(workspace, job, at, error, backtrace, reports, types)

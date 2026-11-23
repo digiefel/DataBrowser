@@ -346,7 +346,7 @@ end
 # of the cells, and of each vector in them, so that a change to the `Selection` leaves the version
 # as it is. The metadata of an item sits in each metadata column at the `ItemKey` of its latest
 # value that has a result, the column `value` of the table `items`. An item without such a value has
-# the key `NO_VALUE`, where every metadata column holds `missing`.
+# the key `NO_RESULT`, where every metadata column holds `missing`.
 function Selection(workspace::Workspace, version::Version, shared::Shared, numbers::Vector{Int32}; every::Bool=false)
     copied(cells, at=numbers) = eltype(cells)[(cell = cells[n]; cell isa Vector ? copy(cell) : cell) for n in at]
     columns, ids = version.columns, copied(version.columns.id)

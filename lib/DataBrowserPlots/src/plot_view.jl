@@ -104,7 +104,7 @@ script asked for the group.
 """
 function fitting(workspace, ids::AbstractVector{<:AbstractString}, chosen::AbstractString, before=nothing)
     version = @atomic workspace.items.version
-    columns, readiness_of = version.columns, version.rows.readiness
+    columns, readiness_of = version.columns, version.computations.readiness
     again = before !== nothing && !isempty(before.waiting) && before.chosen == chosen && before.ids == ids
     drawn, failed = again ? (before.drawn, before.failed) : (String[], String[])
     kinds = again ? Set{Symbol}(label(Workspace.cell(version, x, :type, Any)) for x in first(drawn, 1)) : Set{Symbol}()
