@@ -181,6 +181,9 @@ mutable struct CacheDB
     ## The new keys: the keys below `next_key` that nothing had at opening, then `next_key` and up.
     free_keys::Vector{Int64}
     next_key::Int64
+    ## The keys that this session gave and that no table has yet: their rows are appended without
+    ## first deleting them from the file.
+    unwritten::Set{Int64}
     key_lock::ReentrantLock
     ## The columns of output_metadata, with their DuckDB types, by metadata name, that the query
     ## view reads; the view is created again only when they change.
@@ -298,6 +301,7 @@ function open_cache_db(
             ## Reversed, so that `pop!` gives the smallest first.
             reverse!(setdiff(Int64(1):next_key - 1, used)),
             next_key,
+            Set{Int64}(),
             ReentrantLock(),
             Pair{String,Vector{Tuple{String,String}}}[],
         )
@@ -329,8 +333,11 @@ key!(cache::CacheDB, call::AbstractString)::Int64 =
     @lock cache.key_lock haskey(cache.kept_keys, call) ? pop!(cache.kept_keys, call) : key!(cache)
 
 # A new key, which no row and no value of the cache has.
-key!(cache::CacheDB)::Int64 =
-    @lock cache.key_lock isempty(cache.free_keys) ? (cache.next_key += 1) - 1 : pop!(cache.free_keys)
+key!(cache::CacheDB)::Int64 = @lock cache.key_lock begin
+    key = isempty(cache.free_keys) ? (cache.next_key += 1) - 1 : pop!(cache.free_keys)
+    push!(cache.unwritten, key)
+    key
+end
 
 """
     output_key!(cache, key, id) -> Int64
@@ -375,8 +382,10 @@ function Base.setindex!(cache::CacheDB, record::NamedTuple, key::Integer)::Recor
     record, key, started = convert(Record, Base.structdiff(record, NamedTuple{(:metadata,)})), Int64(key), time_ns()
     length(metadata) == length(record.items) || throw(ArgumentError("one metadata dictionary is needed for each item"))
     item_keys = [output_key!(cache, key, item.id) for item in record.items]
+    fresh = @lock cache.key_lock Set(x for x in [key; item_keys] if x in cache.unwritten)
     ## The metadata goes first: it is the only part that the cache may refuse.
-    edit!(cache.output_metadata, [x => values for (x, values) in zip(item_keys, metadata)])
+    edit!(cache.output_metadata, [x => values for (x, values) in zip(item_keys, metadata)]; fresh)
+    @lock cache.key_lock setdiff!(cache.unwritten, fresh)
     record_cache_phase!(cache.metrics.metadata_write_ns, cache.metrics.metadata_writes, started)
     started = time_ns()
     before = @lock cache.key_lock get(cache.records, key, nothing)
@@ -388,11 +397,11 @@ function Base.setindex!(cache::CacheDB, record::NamedTuple, key::Integer)::Recor
         delete!(cache.output_metadata, output_key!(cache, key, item.id))
     end
     for (position, (x, item)) in enumerate(zip(item_keys, record.items))
-        edit!(cache.outputs, x, OutputRow(x, key, item.id, item.depth, position, item.label,
+        (x in fresh ? append! : edit!)(cache.outputs, x, OutputRow(x, key, item.id, item.depth, position, item.label,
             _serialize_type(item.type), _serialize_hex(item.members)))
     end
-    edit!(cache.computation_revision_rows, key, ComputationRevisionRow(key, record.call, record.revision,
-        record.result_revision, record.item_revision, _serialize_type(record.type), record.failure))
+    (key in fresh ? append! : edit!)(cache.computation_revision_rows, key, ComputationRevisionRow(key, record.call,
+        record.revision, record.result_revision, record.item_revision, _serialize_type(record.type), record.failure))
     record_cache_phase!(cache.metrics.item_write_ns, cache.metrics.item_writes, started)
     return record
 end

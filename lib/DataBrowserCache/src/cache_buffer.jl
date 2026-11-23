@@ -495,9 +495,10 @@ end
 """
 Buffer whole-row metadata replacements, one for each pair `key => row` of `rows`. An error, which
 changes nothing, when a value cannot be saved. The first value of a new name or type gives its
-column, at once, in memory.
+column, at once, in memory. The keys in `fresh`, which the table does not have, are written without
+deleting them from the table first.
 """
-function edit!(store::WideRowStore{K}, rows::AbstractVector{<:Pair{K}})::Nothing where {K}
+function edit!(store::WideRowStore{K}, rows::AbstractVector{<:Pair{K}}; fresh=())::Nothing where {K}
     lock(store.flush_condition) do
         _writable(store) || return
         ## Every value is checked before anything changes, in one hold of the lock, so that another
@@ -523,8 +524,11 @@ function edit!(store::WideRowStore{K}, rows::AbstractVector{<:Pair{K}})::Nothing
         append!(store.column_order, keys(new))
         append!(store.pending_columns, keys(new))
         for (key, row) in rows
-            previous = get(store.queued, key, nothing)
-            kind = previous !== nothing && previous.kind === BUFFER_APPEND ? BUFFER_APPEND : BUFFER_EDIT
+            previous, writing = get(store.queued, key, nothing), get(store.writing, key, nothing)
+            ## A fresh key that a queued or running flush deletes is still in the table until then.
+            kind = previous === nothing ?
+                (key in fresh && (writing === nothing || writing.kind === BUFFER_DELETE) ? BUFFER_APPEND : BUFFER_EDIT) :
+                previous.kind === BUFFER_APPEND ? BUFFER_APPEND : BUFFER_EDIT
             values = Dict{Symbol,Any}(name => value for (name, value) in row if value !== missing)
             _set_queued!(store, key, BufferMutation{Dict{Symbol,Any}}(kind, values))
         end

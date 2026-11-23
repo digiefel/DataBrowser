@@ -144,13 +144,14 @@ function Base.write(store::DuckDBStore, key::Integer, value)
     @lock store.lock begin
         ## The value replaces what was written before under its key. After this deletion, `append!`
         ## writes a new key to the file without first deleting it there.
+        fresh = haskey(store.metadata, stored) ? () : (stored,)
         delete!(store, stored)
         if item
             ## TODO: when a code change gives a metadata name values of another type, each write
             ## of the new values fails until the file is deleted. The column should take the new
             ## type; the workspace cache and the metadata of the workspace in memory keep the
             ## first type of a name too.
-            edit!(store.metadata_rows, [stored => given])
+            edit!(store.metadata_rows, [stored => given]; fresh)
             store.metadata[stored] = given
             shell = StoredShell(stored, id(value), _serialize_type(typeof(value)))
             append!(store.shell_rows, stored, shell)
