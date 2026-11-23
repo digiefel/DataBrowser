@@ -218,11 +218,11 @@ mutable struct Catalog
     const key::Function
     ## The positions that no row has hold `EMPTY`.
     const nodes::Vector{Node}
-    ## The row of each computation, after `add!` instanced it, as a pair under the hash of the
-    ## computation: a `PersistentDict` compares its keys with `===`, so `findfirst` compares the
-    ## computations with `isequal`. `findfirst` reads it without the lock, so the vectors in it
-    ## never change: a new vector takes the place of one.
-    @atomic row_of::Base.PersistentDict{UInt,Vector{Pair{Computation,Row}}}
+    ## The row of each computation, after `add!` instanced it, or the rows that have it in the order
+    ## they took it, when `replace!` gave one computation to several rows. `findfirst` reads it
+    ## under `index_lock` alone, so that it never waits for a change of the catalog.
+    const row_of::Dict{Computation,Union{Row,Vector{Row}}}
+    const index_lock::ReentrantLock
     ## For each row and each of its inputs: the place of the input among the inputs of the row, the
     ## place of the row among the readers of the input, and how many times the row reads the input.
     const edges::Dict{Tuple{Row,Row},@NamedTuple{input::Int32, reader::Int32, uses::Int32}}
@@ -242,15 +242,17 @@ mutable struct Catalog
 end
 
 Catalog(key::Function) = (lock = ReentrantLock(); Catalog(lock, Threads.Condition(lock), key,
-    Node[], Base.PersistentDict{UInt,Vector{Pair{Computation,Row}}}(),
+    Node[], Dict{Computation,Union{Row,Vector{Row}}}(), ReentrantLock(),
     Dict{Tuple{Row,Row},@NamedTuple{input::Int32, reader::Int32, uses::Int32}}(),
     Dict{Int,Vector{Row}}(), Dict{Row,Int}(), Row[], Set{Row}(), Dict{Type,Vector{Int}}(), false))
 
 # The node of every position that no row has: removed, and never counted.
 const EMPTY = Node(Computation(nothing), Row[], Row[], REMOVED, false, 0, 0, 0, 0, 0, 0, 0, 0, Nothing)
 
-Base.show(io::IO, catalog::Catalog) =
-    print(io, "Catalog(", sum(length, values(@atomic catalog.row_of); init=0), " rows)")
+function Base.show(io::IO, catalog::Catalog)
+    rows = @lock catalog.index_lock sum(x -> x isa Row ? 1 : length(x), values(catalog.row_of); init=0)
+    print(io, "Catalog(", rows, " rows)")
+end
 
 """
     Input(catalog, row)
@@ -469,12 +471,28 @@ const NOWHERE = Row(0)
     findfirst(isequal(computation), catalog) -> Union{Row,Nothing}
 
 The row of `computation`, or `nothing` when the catalog does not have it. `findfirst` leaves the
-catalog as it is, and takes no lock.
+catalog as it is, and never waits for the lock of the catalog.
 """
 function Base.findfirst(equal::Base.Fix2{typeof(isequal),<:Computation}, catalog::Catalog)
     value = instanced(catalog, equal.x; add=false)
-    for (computation, row) in get(@atomic(catalog.row_of), hash(value), ())
-        isequal(computation, value) && return row
+    found = @lock catalog.index_lock get(catalog.row_of, value, nothing)
+    return found isa Vector ? first(found) : found
+end
+
+# Make `row` one of the rows of the computation `value` in `row_of`, or no longer one.
+function index!(catalog::Catalog, value::Computation, row::Row)::Nothing
+    @lock catalog.index_lock begin
+        found = get(catalog.row_of, value, nothing)
+        catalog.row_of[value] = found === nothing ? row : [found; row]
+    end
+    return nothing
+end
+
+function unindex!(catalog::Catalog, value::Computation, row::Row)::Nothing
+    @lock catalog.index_lock begin
+        found = catalog.row_of[value]
+        rows = found isa Row ? Row[] : filter(!=(row), found)
+        isempty(rows) ? delete!(catalog.row_of, value) : (catalog.row_of[value] = length(rows) == 1 ? only(rows) : rows)
     end
     return nothing
 end
@@ -501,8 +519,7 @@ function add!(catalog::Catalog, value::Computation)::Row
         catalog.nodes[row.index] = Node(value, Row[], Row[], MISSING, false, 0, 0, 0, 0, 0, 0, 0, 0, Nothing)
         tally!(catalog, catalog.nodes[row.index], 1)
         push!(catalog.touched, row)
-        row_of, key = @atomic(catalog.row_of), hash(value)
-        @atomic catalog.row_of = Base.PersistentDict(row_of, key => [get(row_of, key, Pair{Computation,Row}[]); value => row])
+        index!(catalog, value, row)
         foreach(input -> connect!(catalog, row, input), input_rows(value.args))
         return row
     end
@@ -521,10 +538,8 @@ function Base.replace!(catalog::Catalog, row::Row, value::Computation)::Row
         value = instanced(catalog, value; add=true)
         current = node(catalog, row)
         before = input_rows(current.computation.args)
-        row_of, key = @atomic(catalog.row_of), hash(current.computation)
-        pairs = filter(pair -> pair.second != row, row_of[key])
-        row_of = isempty(pairs) ? Base.delete(row_of, key) : Base.PersistentDict(row_of, key => pairs)
-        @atomic catalog.row_of = Base.PersistentDict(row_of, hash(value) => [get(row_of, hash(value), Pair{Computation,Row}[]); value => row])
+        unindex!(catalog, current.computation, row)
+        index!(catalog, value, row)
         tally!(catalog, current, -1)
         current.computation = value
         tally!(catalog, current, 1)
@@ -619,9 +634,7 @@ function remove_unheld!(catalog::Catalog, row::Row)::Nothing
     push!(catalog.lost, row)
     before = copy(current.inputs)
     foreach(input -> unlink!(catalog, row, input), before)
-    row_of, key = @atomic(catalog.row_of), hash(current.computation)
-    pairs = filter(pair -> pair.second != row, row_of[key])
-    @atomic catalog.row_of = isempty(pairs) ? Base.delete(row_of, key) : Base.PersistentDict(row_of, key => pairs)
+    unindex!(catalog, current.computation, row)
     delete!(catalog.queued_at, row)
     tally!(catalog, current, -1)
     current.state = REMOVED
