@@ -238,7 +238,9 @@ function _rebuilt(store::DuckDBStore, shell::StoredShell, data)
     given = @lock store.lock get(store.metadata, shell.id, nothing)
     given === nothing && return nothing
     try
-        return DataBrowserAPI.reconstruct(_deserialize_type(shell.type_hex), shell.item_id, data, given)
+        ## A copy of the metadata, so that a reader that changes the item never changes the store.
+        return DataBrowserAPI.reconstruct(_deserialize_type(shell.type_hex), shell.item_id, data,
+            Base.invokelatest(deepcopy, given))
     catch
         ## Written by another Julia or package version: compute it again.
         return nothing

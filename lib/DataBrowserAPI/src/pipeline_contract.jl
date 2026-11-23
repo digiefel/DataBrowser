@@ -5,6 +5,9 @@ The calls of a project: `read` for each source item, and `process` for the value
 values from values. Each value that a call gives can go through `process` again, as long as a
 method of the project takes it. A project defines only the methods that it needs: a value that no
 method takes stays as it is.
+
+The workspace keeps the value that a call returns, so the project's code must not change that value
+after returning it.
 """
 
 # ---------------------------------------------------------------------------

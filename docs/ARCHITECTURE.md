@@ -261,7 +261,8 @@ when a row gets a result with a new revision, its previous result leaves the sto
 By default, each result type has its own 64 MiB `MemoryStore` that evicts least recently used
 results above that limit, so rows may rerun within a session. When `storage` returns `nothing`, the
 workspace stores no results of that type; when `storage` throws, it warns and falls back to a
-`MemoryStore`. The workspace writes copies to stores, and stores return copies. Any result a store
+`MemoryStore`. The workspace writes each result to its store as the project's code returned it,
+and stores return copies, so a reader that changes its copy never changes the stored result. Any result a store
 cannot read counts as lost, so its row runs again. A `DuckDBStore` saves an item's data and
 metadata separately and rebuilds it with `reconstruct(T, id, data, metadata)`; when `reconstruct`
 returns `nothing` (as for `SourceGroup`), it stores the whole item serialized.

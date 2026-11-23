@@ -22,8 +22,8 @@ A method with a default needs no definition.
 | `stored_size(store, T, key)` |                                | Return the size in bytes of the saved item. |
 | `close(store)`               | does nothing                   | Release open files and connections. The workspace calls it when it closes. |
 
-The workspace passes `write` a copy of the item, so a store may keep `item` itself. `read` returns
-copies, which the caller may modify.
+The workspace passes `write` the item that the project's code returned, and a store may keep `item`
+itself. `read` returns copies, which the caller may modify without changing the saved item.
 """
 abstract type AbstractStore end
 

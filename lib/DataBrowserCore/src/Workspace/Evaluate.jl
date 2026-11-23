@@ -677,8 +677,9 @@ end
 # A store of `nothing` keeps no results of that type: the row runs again when something needs its
 # value. When `storage` throws, as when another Julia process has the file of a `DuckDBStore` open,
 # the workspace warns and keeps the results of that type in a `MemoryStore`. A result that its
-# store cannot read counts as lost: the row runs again. A store receives a copy of each result and
-# gives copies; the docstring of `AbstractStore` gives its methods. Four kinds of results never go
+# store cannot read counts as lost: the row runs again. A store receives each result as the
+# project's code returned it, and gives copies, so that a reader that changes its copy never changes
+# the stored result; the docstring of `AbstractStore` gives its methods. Four kinds of results never go
 # to a store:
 #
 # - `nothing`;
@@ -726,7 +727,7 @@ end
 """
     keep!(workspace, computation, result, revision; pipeline, forget=false)
 
-Save a copy of `result`, the result of `computation`, in the store of its type, under `revision`,
+Save `result`, the result of `computation`, in the store of its type, under `revision`,
 the revision of the result. With `pipeline=true`, for a row of the pipeline, save each value of the
 result in the store of the type of the value, under the revision of the value (see
 [`value_revision`](@ref)). The result of `view(item, selection)`, and one value picked from the
@@ -738,8 +739,7 @@ function keep!(workspace::Workspace, value::Computation, output, at::UInt64; pip
     value.f in (view, pick) && return nothing
     for (key, x) in (pipeline ? [(value_revision(id(x), at), x) for x in (output isa AbstractVector ? output : [output])] : [(at, output)])
         place = store(workspace, typeof(x))
-        ## `deepcopy` is a dynamic call: a method of a package loaded later then does not invalidate this code.
-        place === nothing || (forget ? delete!(place, typeof(x), key) : write(place, key, Base.invokelatest(deepcopy, x)))
+        place === nothing || (forget ? delete!(place, typeof(x), key) : write(place, key, x))
     end
     return nothing
 end
