@@ -141,11 +141,12 @@ count at once.
 """
 function work!(workspace::Workspace)::Nothing
     catalog = workspace.catalog
-    job = nothing
+    job, yielded = nothing, time()
     while true
         ## The other tasks of the default threads, such as `answer!` and the task that draws a
         ## plot, run between two jobs: with one default thread, they would wait for the last job.
-        yield()
+        ## They run every 10 ms at most, so that short jobs do not wake them after each job.
+        time() - yielded >= 0.01 && (yield(); yielded = time())
         job = @lock catalog.lock begin
             ended = job !== nothing
             ended && (workspace.running -= 1; workspace.completed += 1; notify(catalog.changed))
