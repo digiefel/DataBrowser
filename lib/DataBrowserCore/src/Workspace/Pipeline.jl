@@ -335,9 +335,11 @@ function conflicted!(workspace::Workspace, row::Row)::Bool
     changed = found != get(workspace.conflicts, row, String[])
     isempty(found) ? delete!(workspace.conflicts, row) : (workspace.conflicts[row] = found)
     ## A row without a result keeps the message of its failure.
-    if outputs !== nothing
-        workspace.errors = isempty(found) ? Base.delete(workspace.errors, row) : Base.PersistentDict(workspace.errors,
+    if outputs !== nothing && !isempty(found)
+        workspace.errors = Base.PersistentDict(workspace.errors,
             row => subject(workspace, row) => "$(function_name(catalog[row].f)) failed: " * join(messages, "\n"))
+    elseif outputs !== nothing && haskey(workspace.errors, row)
+        workspace.errors = Base.delete(workspace.errors, row)
     end
     return changed
 end
@@ -605,7 +607,7 @@ end
 
 # The value with id `x` that `row` gave, or `nothing`, also when it conflicts with the value of
 # another row (see `given!`).
-function output(workspace::Workspace, row::Row, x::String)::Union{Nothing,Output}
+@inline function output(workspace::Workspace, row::Row, x::String)::Union{Nothing,Output}
     x in get(workspace.conflicts, row, ()) && return nothing
     for output in something(workspace.items.rows.outputs[row], ())
         output.id == x && return output
@@ -614,7 +616,7 @@ function output(workspace::Workspace, row::Row, x::String)::Union{Nothing,Output
 end
 
 # The latest version of the value `x` that a row gave, or `nothing`.
-function output(workspace::Workspace, x::String)::Union{Nothing,Output}
+@inline function output(workspace::Workspace, x::String)::Union{Nothing,Output}
     row = latest(workspace, x; T=Any)
     return row === nothing ? nothing : output(workspace, row, x)
 end

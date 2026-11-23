@@ -526,7 +526,7 @@ function revision(workspace::Workspace, row::Row)::UInt64
     for x in value.args
         seed = hash(argument_revision(workspace, row, x), seed)
     end
-    return hash(repr(value.settings), seed)
+    return isempty(value.settings) ? seed : hash(repr(value.settings), seed)
 end
 
 """
