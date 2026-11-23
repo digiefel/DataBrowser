@@ -230,7 +230,8 @@ name them only as "the project" and "the source". The next session finds a saved
 integers: the number of its function, the number of the source item that it reads, which the cache
 finds by the item's id, and its first `ItemKey` and `ComputationKey`. For `read(myproject, folder, a)`
 and `process(myproject, #1)` these integers say everything; for other computations, such as a fit,
-the cache also reads the saved arguments back and compares them with `isequal`. A computation that
+the cache reads their saved arguments back when it opens, and compares them with `isequal`. A
+task of the cache writes the arguments of new computations, so a worker only queues them. A computation that
 cannot be saved or read back, such as one of an anonymous function, is not found, and runs again.
 When the workspace closes, the cache keeps only the computations that this session gave a key to,
 so nothing in the file grows from one session to the next. Because the same computation receives the same key in the next

@@ -483,8 +483,8 @@ resolved(::Workspace, x::Selection) = x
 # whatever the number of rows that the computation reads through it. The next session finds the
 # saved computation by integers: the number of its function, of the source item that it reads, and
 # its first `ItemKey` and `ComputationKey`. These integers say everything about a read and about a
-# `process`, so the cache reads saved arguments back only for other computations, such as a fit (see
-# [`computation_key!`](@ref)). A row has the same key in the next session while the cache has its
+# `process`, so the cache reads saved arguments back, when it opens, only for other computations,
+# such as a fit (see [`computation_key!`](@ref)). A row has the same key in the next session while the cache has its
 # record, so a row that reads it finds its own record too. A computation whose function or arguments
 # cannot be saved or read back, such as an anonymous function, is not found, and runs again. When the
 # workspace closes, the cache keeps only the computations of this session.
