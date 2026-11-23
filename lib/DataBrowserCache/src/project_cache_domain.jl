@@ -502,7 +502,10 @@ end
 # A record holds a type itself, and only the file holds it as text. Julia's `Serialization` writes a
 # type by its module path and the UUID of its package, and finds it again through the package
 # system, which works for any type of the project: with parameters, nested, or from any module.
-_serialize_type(T::Type)::String = something(_serialize_hex(T))
+# Each type is serialized once per session: a type that Revise defines again is another object.
+const SERIALIZED_TYPES = Base.Lockable(IdDict{Type,String}())
+_serialize_type(T::Type)::String =
+    @lock SERIALIZED_TYPES get!(() -> something(_serialize_hex(T)), SERIALIZED_TYPES[], T)
 _deserialize_type(value)::Type = _deserialize_hex(value)
 
 """Map a SQL NULL (`missing`) to `nothing`, passing other values through."""
