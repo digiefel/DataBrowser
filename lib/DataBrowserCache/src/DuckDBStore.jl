@@ -7,7 +7,7 @@ end
 StoredShell(row)::StoredShell = StoredShell(String(row.id), String(row.item_id), String(row.type_hex))
 
 """
-    DuckDBStore(path; max_bytes=64 * 1024^2)
+    DuckDBStore(path)
 
 Store values in the DuckDB file at `path`, so they remain available when the workspace opens
 again. The store keeps the metadata of each item in columns that DuckDB queries can read, one for
@@ -32,8 +32,7 @@ version cannot read back counts as missing, so Core computes it again.
 When a metadata value cannot be saved in a column, or has another type than the values written
 before under its name, the store logs the error and drops the item, which then counts as missing.
 Recently written or read values also stay in
-memory, as in [`MemoryStore`](@ref), up to `max_bytes` in all, where a table counts the bytes of its
-columns and other data the bytes of its serialized form.
+memory, as in [`MemoryStore`](@ref).
 
 While a store is open on `path`, `DuckDBStore(path)` returns that store, so several item types can
 share one file. `close` closes it for all of them; closing it again does nothing.
@@ -73,14 +72,14 @@ const OPEN_STORES = (lock=ReentrantLock(), paths=Dict{String,DuckDBStore}())
 # the previous one cannot read: files written before are then refused.
 const DUCKDB_STORE_VERSION = 2
 
-function DuckDBStore(path::AbstractString; max_bytes::Integer=64 * 1024^2)
+function DuckDBStore(path::AbstractString)
     path = abspath(path)
     @lock OPEN_STORES.lock get!(OPEN_STORES.paths, path) do
-        open_duckdb_store(path, max_bytes)
+        open_duckdb_store(path)
     end
 end
 
-function open_duckdb_store(path::String, max_bytes::Integer)
+function open_duckdb_store(path::String)
     mkpath(dirname(path))
     database = DuckDB.DB(path)
     serialized = DBInterface.connect(database)
@@ -124,7 +123,7 @@ function open_duckdb_store(path::String, max_bytes::Integer)
             weight_limit=CACHE_MEMORY_LIMIT_MIB[] * 2^20 ÷ 16),
         TabularFamilyStore(writer; weight_limit=CACHE_BUFFER_ROW_LIMIT),
         shell_rows, read(shell_rows), metadata_rows, read(metadata_rows),
-        RecentValues{String,Any}(; capacity=Int(max_bytes)))
+        RecentValues{String,Any}())
     start!(store.queue, store)
     return store
 end
@@ -162,16 +161,10 @@ function prepare!(store::DuckDBStore, key::UInt64, value)::Nothing
         ## metadata.
         item = item && DataBrowserAPI.reconstruct(typeof(value), id(value), data, given) !== nothing
         table = item && can_store_payload(data)
-        if table
-            columns = Tables.columns(data)
-            weight = sum(Tables.columnnames(columns); init=0) do name
-                Base.summarysize(Tables.getcolumn(columns, name))
-            end
-        else
+        if !table
             buffer = IOBuffer()
             serialize(buffer, item ? data : value)
             bytes = take!(buffer)
-            weight = length(bytes)
         end
         @lock store.lock begin
             waiting(store.queue, key, value) || return nothing
@@ -196,8 +189,7 @@ function prepare!(store::DuckDBStore, key::UInt64, value)::Nothing
                 append!(store.serialized_rows, stored, (id=stored, value=bytes))
                 push!(store.serialized_ids, stored)
             end
-            ## `recent` weighs a table by its columns, and other data by its serialized form.
-            append!(store.recent, stored, value, weight)
+            append!(store.recent, stored, value)
             delete!(store.queue, typeof(value), key)
         end
         ## `maxlog` limits the messages of each `_id`, so each type gives one warning.
@@ -352,7 +344,7 @@ end
 # TODO(perf): the size in the file, also once the value has left `recent`. A value that waits in
 # the queue has no size yet.
 DataBrowserAPI.stored_size(store::DuckDBStore, ::Type{T}, key::Integer) where {T} =
-    something(stored_weight(store.recent, stored_key(T, key)), 0)
+    DataBrowserAPI.stored_size(store.recent, stored_key(T, key))
 
 # The values given to `write` are added to the stores, queued tables are written, then the
 # write-ahead log is moved into the file, so the next opening does not replay it.

@@ -287,8 +287,9 @@ meanwhile. When a
 write fails, the file takes no more writes in that session, and the next session computes again
 what it lacks. Closing the workspace writes what is queued and moves DuckDB's log into the file.
 
-By default, each result type has its own 64 MiB `MemoryStore` that evicts least recently used
-results above that limit, so rows may rerun within a session. When `storage` returns `nothing`, the
+By default, each result type has its own `MemoryStore`. When the process holds more memory than
+Julia's heap size hint, or half the machine's memory without one, the stores in memory drop their
+least recently used results after a garbage collection, so rows may rerun within a session. When `storage` returns `nothing`, the
 workspace stores no results of that type; when `storage` throws, it warns and falls back to a
 `MemoryStore`. The workspace writes each result to its store as the project's code returned it,
 and stores return copies, so a reader that changes its copy never changes the stored result. Any result a store

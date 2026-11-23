@@ -68,7 +68,7 @@ Base.@kwdef struct BenchProject <: API.AbstractProject
 end
 # The 64 MiB of tables of the cache workload fit in memory with their metadata.
 API.storage(project::BenchProject, ::Type{<:BenchItem}) = project.values === nothing ?
-    MemoryStore(; max_bytes=512 * 1024^2) : DuckDBStore(project.values; max_bytes=512 * 1024^2)
+    MemoryStore() : DuckDBStore(project.values)
 
 function API.read(project::BenchProject, ::PreparedSource, item::BenchSourceItem)
     Threads.atomic_add!(project.reads, 1)

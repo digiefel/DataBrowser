@@ -720,44 +720,52 @@ end
 # Values in memory, the least recently used removed first
 
 """
-Values in memory under keys of type `K`, which removes the least recently used values first. Each
-value counts against `capacity` by the weight given to `append!`. One value larger than the capacity
-stays until another value arrives. A value removed stays alive for the code that still holds it.
-Writing, reading and removing a value take the same time for any number of values.
+Values in memory under keys of type `K`, which keep the machine's memory safe: after each garbage
+collection that leaves more than [`memory_limit`](@ref) bytes alive in the process, `append!` removes
+the least recently used quarter of the values, keeping the newest. Nothing measures the values, so
+writing, reading and removing a value take the same time for any number and size of values. A value
+removed stays alive for the code that still holds it.
 """
 mutable struct RecentValues{K,R}
     lock::ReentrantLock
-    ## Each value with its weight, the least recently used first.
-    entries::OrderedDict{K,Tuple{R,Int}}
-    size::Int
-    capacity::Int
+    ## The least recently used first.
+    entries::OrderedDict{K,R}
+    ## The number of garbage collections when `append!` last looked at the memory of the process.
+    collections::Int
 end
 
-function RecentValues{K,R}(; capacity::Int)::RecentValues{K,R} where {K,R}
-    capacity > 0 || throw(ArgumentError("memory cache capacity must be positive"))
-    return RecentValues{K,R}(ReentrantLock(), OrderedDict{K,Tuple{R,Int}}(), 0, capacity)
+RecentValues{K,R}() where {K,R} = RecentValues{K,R}(ReentrantLock(), OrderedDict{K,R}(), 0)
+
+"""
+    memory_limit() -> Int
+
+The bytes alive in the Julia process above which stores remove values from memory: the heap size
+hint of Julia (`--heap-size-hint`) when it has one, else half the memory of the machine.
+"""
+function memory_limit()::Int
+    hint = Int(Base.JLOptions().heap_size_hint)
+    return hint > 0 ? hint : Int(Sys.total_memory() ÷ 2)
 end
 
-function Base.append!(store::RecentValues{K,R}, key::K, row::R, weight::Int)::Nothing where {K,R}
-    cost = max(1, weight)
+function Base.append!(store::RecentValues{K,R}, key::K, value::R)::Nothing where {K,R}
     lock(store.lock) do
-        replaced = pop!(store.entries, key, nothing)
-        replaced === nothing || (store.size -= last(replaced))
-        store.entries[key] = (row, cost)
-        store.size += cost
-        while store.size > store.capacity && length(store.entries) > 1
-            _, (_, evicted) = popfirst!(store.entries)
-            store.size -= evicted
+        delete!(store.entries, key)
+        store.entries[key] = value
+        ## The live bytes of the process change only at a garbage collection, so the values that this
+        ## removes count once.
+        collections = Int(Base.gc_num().pause)
+        collections == store.collections && return
+        store.collections = collections
+        Base.gc_live_bytes() > memory_limit() || return
+        for _ in 1:min(length(store.entries) ÷ 4 + 1, length(store.entries) - 1)
+            popfirst!(store.entries)
         end
     end
     return nothing
 end
 
 function Base.delete!(store::RecentValues{K}, key::K)::Nothing where {K}
-    lock(store.lock) do
-        removed = pop!(store.entries, key, nothing)
-        removed === nothing || (store.size -= last(removed))
-    end
+    @lock store.lock delete!(store.entries, key)
     return nothing
 end
 
@@ -771,7 +779,7 @@ function read_hit(store::RecentValues{K,R}, key::K)::Union{Nothing,Some} where {
         found === nothing && return nothing
         ## The value read becomes the most recently used.
         store.entries[key] = found
-        return Some(first(found))
+        return Some(found)
     end
     ## `deepcopy` of a value of any type is a dynamic call: a `deepcopy` method of a package loaded later then
     ## does not invalidate the compiled code here.
@@ -780,12 +788,10 @@ end
 
 Base.haskey(store::RecentValues{K}, key::K) where {K} = @lock store.lock haskey(store.entries, key)
 
-"""The recorded weight of the value under `key`, or `nothing` when there is none."""
-function stored_weight(store::RecentValues{K}, key::K)::Union{Nothing,Int} where {K}
-    return lock(store.lock) do
-        found = get(store.entries, key, nothing)
-        found === nothing ? nothing : last(found)
-    end
+"""The size in bytes of the value under `key`, measured now, or 0 when there is none."""
+function DataBrowserAPI.stored_size(store::RecentValues{K}, key::K)::Int where {K}
+    found = @lock store.lock get(store.entries, key, nothing)
+    return found === nothing ? 0 : Base.summarysize(found)
 end
 
 # The queue of the values given to `write`

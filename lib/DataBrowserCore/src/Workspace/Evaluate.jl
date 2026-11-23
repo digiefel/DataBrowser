@@ -688,15 +688,14 @@ end
 # workspace and session: workspaces can share a store, and a store can keep its results from one
 # session to the next. When a row gets a result with another revision, its last result leaves the
 # store. `storage(project, T)` chooses the store for results of type `T`: items, or any other Julia
-# value. By default, each result type has its own `MemoryStore` of 64 MiB, which removes the least
-# recently used results first, and loses them when Julia exits.
+# value. By default, each result type has its own `MemoryStore`, which removes the least recently
+# used results first when the process holds too much memory, and loses them when Julia exits.
 # A project made with DataBrowserRecipes keeps the results of every type in one `DuckDBStore`, the
 # file `values.duckdb` in the folder of its Julia environment, which all such projects of that
 # environment share, so the results stay from one session to the next. A project can choose another
-# size, or another store:
+# store:
 #
 # ```julia
-# DataBrowserAPI.storage(::MyProject, ::Type{MyItem}) = MemoryStore(; max_bytes=512 * 1024^2)
 # DataBrowserAPI.storage(::MyProject, ::Type{MyFit}) = DuckDBStore(joinpath(@__DIR__, "results.duckdb"))
 # ```
 #

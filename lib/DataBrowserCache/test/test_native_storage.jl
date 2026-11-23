@@ -25,27 +25,18 @@ API.reconstruct(::Type{TextItem}, id::AbstractString, text, metadata::Dict) =
 table(id, values) = TableItem(id, (x=values,), Dict{Symbol,Any}())
 
 @testset "native memory storage" begin
-    store = MemoryStore(; max_bytes=20_000)
+    store = MemoryStore()
     write(store, 1, table("one", zeros(1000)))
-    write(store, 2, table("two", ones(1000)))
-    # The store measures the items on a task of its own: an item has a size once measured.
-    @test timedwait(() -> API.stored_size(store, TableItem, 2) > 0, 10) === :ok
-    # Reading the item of key 1 makes the item of key 2 the least recently used, so it goes first.
     @test read(store, TableItem, 1).data.x == zeros(1000)
-    write(store, 3, table("three", fill(3.0, 1000)))
-    @test timedwait(() -> !haskey(store, TableItem, 2), 10) === :ok
-    @test haskey(store, TableItem, 1)
-    @test !haskey(store, TableItem, 2)
-    @test haskey(store, TableItem, 3)
+    @test API.stored_size(store, TableItem, 1) >= 8000
     @test_throws KeyError read(store, TableItem, 2)
-    @test isnothing.(read(store, TableItem, [3, 2])) == [false, true]
+    @test isnothing.(read(store, TableItem, [1, 2])) == [false, true]
     # An item is saved under its type and its key.
     write(store, 1, TextItem("one", "text", Dict()))
     @test read(store, TextItem, 1).text == "text"
     @test haskey(store, TableItem, 1)
     delete!(store, TextItem, 1)
     @test !haskey(store, TextItem, 1)
-    @test_throws ArgumentError MemoryStore(; max_bytes=-1)
 end
 
 @testset "DuckDB storage keeps values after closing" begin
