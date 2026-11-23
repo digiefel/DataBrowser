@@ -744,7 +744,7 @@ function check_code!(workspace::Workspace)::Nothing
     @lock(catalog.lock, all(code -> code.world == world, values(workspace.code))) && return nothing
     ## The types asked about, each with the types of groups asked about.
     known, asked = @lock catalog.lock (copy(workspace.code),
-        IdDict{Type,Vector{Type}}(T => collect(Type, keys(found.groups)) for (T, found) in workspace.process_methods))
+        copy(workspace.process_methods))
     current = IdDict{Type,Code}()
     for (signature, code) in known
         roots = code_roots(workspace.project, signature, code.f)
@@ -753,13 +753,15 @@ function check_code!(workspace::Workspace)::Nothing
         warn_untracked(signature, current[signature], code)
     end
     isempty(current) && return nothing
-    answers = IdDict{Type,ProcessMethods}(T => ProcessMethods(workspace.project, T) for T in keys(asked))
-    foreach(((T, groups),) -> foreach(G -> takes(answers[T], G), groups), asked)
+    answers = ProcessMethods[ProcessMethods(workspace.project, found.T) for found in asked]
+    foreach(((found, answer),) -> foreach(G -> takes(answer, G), keys(found.groups)), zip(asked, answers))
     @lock catalog.lock begin
         workspace.closed && return nothing
         ## The calls of every version are made again when a method applies now that did not, or
         ## the other way around.
-        if !isequal(answers, workspace.process_methods)
+        ## Types first seen while the answers were computed keep theirs.
+        append!(answers, workspace.process_methods[length(answers)+1:end])
+        if answers != workspace.process_methods
             workspace.process_methods = answers
             for x in collect(keys(workspace.versions)), row in copy(get(workspace.versions, x, ComputationKey[]))
                 calls!(workspace, x, row)

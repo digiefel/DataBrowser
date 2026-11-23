@@ -393,7 +393,7 @@ const COLUMNS = (id = (String, ""), version = (ComputationKey, Catalogs.NOWHERE)
     type = (Type, Any), value = (ItemKey, NO_RESULT), groups = (Vector{String}, String[]), source = (String, ""))
 
 # The type and the default cell of each column of the values, by their `ItemKey`.
-const VALUES = (id = (String, ""), number = (Int32, Int32(0)), type = (Type, NoResult), label = (String, ""),
+const VALUES = (id = (String, ""), number = (Int32, Int32(0)), type = (Type, NoResult), type_number = (Int32, Int32(1)), label = (String, ""),
     members = (Union{Nothing,Vector{String}}, nothing), revision = (UInt64, UInt64(0)))
 
 # The type and the default cell of each column of the computations of the catalog.
@@ -445,7 +445,7 @@ reads its readiness, its failure and its revision from the computation of its la
 `computation` and `calls` read the computation, the signature and the members.
 
 Each value that a computation of the pipeline gives keeps its cells in `values`, at its `ItemKey`: its id
-and the number of that id, type, label, the ids of its members when it is a group, and its revision, under which the store of
+and the number of that id, type and the number of that type (see `type_number!`), label, the ids of its members when it is a group, and its revision, under which the store of
 its type keeps it (see `value_revision`). It keeps its metadata in `metadata`, in the cells at its
 key: one column for each metadata key, with `missing` where a value has none. An item shows the
 metadata of its value, which is the value of an earlier version when its latest version has no result, as
@@ -579,6 +579,52 @@ end
 const READ, PROCESS, GROUP, MEMBER = Int32(0), Int32(1), Int32(2), Int32(3)
 
 """
+    Dense{K,V}()
+
+A table with one slot for each number, as a column: the keys are numbers of ids (`Int32`) or keys
+of computations, and the table finds the value of a key at its position, without hashing. It has
+the methods of a `Dict` that the pipeline uses.
+"""
+mutable struct Dense{K,V} <: AbstractDict{K,V}
+    const slots::Vector{Union{Nothing,V}}
+    count::Int
+    Dense{K,V}() where {K,V} = new{K,V}(Union{Nothing,V}[], 0)
+end
+slot_of(x::Int32) = Int(x)
+slot_of(x::ComputationKey) = x.index
+Base.length(table::Dense) = table.count
+function Base.get(table::Dense, key, default)
+    at = slot_of(key)
+    found = 0 < at <= length(table.slots) ? table.slots[at] : nothing
+    return found === nothing ? default : found
+end
+Base.haskey(table::Dense, key) = get(table, key, nothing) !== nothing
+Base.getindex(table::Dense, key) = something(get(table, key, nothing))
+function Base.setindex!(table::Dense{K,V}, value, key) where {K,V}
+    at = slot_of(key)
+    at > length(table.slots) && append!(table.slots, Iterators.repeated(nothing, max(at, 2length(table.slots)) - length(table.slots)))
+    table.slots[at] === nothing && (table.count += 1)
+    table.slots[at] = value
+    return table
+end
+function Base.delete!(table::Dense, key)
+    at = slot_of(key)
+    0 < at <= length(table.slots) && table.slots[at] !== nothing && (table.slots[at] = nothing; table.count -= 1)
+    return table
+end
+Base.get!(f::Union{Function,Type}, table::Dense, key) = let found = get(table, key, nothing)
+    found === nothing ? (table[key] = f(); table[key]) : found
+end
+function Base.iterate(table::Dense{K}, at=1) where {K}
+    while at <= length(table.slots)
+        found = table.slots[at]
+        found === nothing || return (K(at) => found, at + 1)
+        at += 1
+    end
+    return nothing
+end
+
+"""
     Calls
 
 The computation of each call of the pipeline of a workspace (see [`Pipeline.jl`](Workspace/Pipeline.md)).
@@ -596,15 +642,25 @@ computation and the number of a group, with 0 where the kind has none:
 computation, and `delete!(calls, call)` releases it. Both run under the catalog lock.
 """
 mutable struct Calls{W}
-    const computations::Dict{NTuple{4,Int32},ComputationKey}
+    ## The read of each source item, by its number; and the calls of `process` of each version, by
+    ## the index of the computation that gives the version, each as its kind, the number of the
+    ## value, the number of the group and the computation of the call.
+    const reads::Dense{Int32,ComputationKey}
+    const processes::Dense{ComputationKey,Vector{Tuple{Int32,Int32,Int32,ComputationKey}}}
     ## Set once the workspace exists, and again when `modify_workspace!` moves the table into it.
     workspace::W
-    Calls{W}() where {W} = new{W}(Dict{NTuple{4,Int32},ComputationKey}())
+    Calls{W}() where {W} = new{W}(Dense{Int32,ComputationKey}(), Dense{ComputationKey,Vector{Tuple{Int32,Int32,Int32,ComputationKey}}}())
 end
-Base.getindex(calls::Calls, call::NTuple{4,Int32}) = calls.computations[call]
-Base.get(calls::Calls, call::NTuple{4,Int32}, default) = get(calls.computations, call, default)
-Base.haskey(calls::Calls, call::NTuple{4,Int32}) = haskey(calls.computations, call)
-Base.values(calls::Calls) = values(calls.computations)
+function Base.get(calls::Calls, (kind, x, c, g)::NTuple{4,Int32}, default)
+    kind == READ && return get(calls.reads, x, default)
+    for (k, y, h, computation) in get(calls.processes, ComputationKey(c), ())
+        (k, y, h) == (kind, x, g) && return computation
+    end
+    return default
+end
+Base.getindex(calls::Calls, call::NTuple{4,Int32}) = something(get(calls, call, nothing))
+Base.haskey(calls::Calls, call::NTuple{4,Int32}) = get(calls, call, nothing) !== nothing
+Base.values(calls::Calls) = Iterators.flatten((values(calls.reads), (last(call) for found in values(calls.processes) for call in found)))
 
 """
 One open project/source pair and all package-managed state belonging to it.
@@ -629,22 +685,25 @@ mutable struct Workspace
     ## The computations that give a version of each value, in the order of their depth: the last one
     ## gives its latest version. A computation that did not run yet counts for the value it is
     ## expected to give.
-    versions::Dict{Int32,Vector{ComputationKey}}
+    versions::Dense{Int32,Vector{ComputationKey}}
     ## The computations whose results give each id, also those whose results conflict, and the ids
     ## of each computation whose results conflict with those of another (see `given!`).
-    claims::Dict{Int32,Vector{ComputationKey}}
-    conflicts::Dict{ComputationKey,Vector{Int32}}
+    claims::Dense{Int32,Vector{ComputationKey}}
+    conflicts::Dense{ComputationKey,Vector{Int32}}
     ## The members of each group, the groups of each value, and the groups whose members name each
     ## id, which can be a source item.
-    members::Dict{Int32,Vector{Int32}}
-    groups::Dict{Int32,Vector{Int32}}
-    parents::Dict{Int32,Vector{Int32}}
+    members::Dense{Int32,Vector{Int32}}
+    groups::Dense{Int32,Vector{Int32}}
+    parents::Dense{Int32,Vector{Int32}}
     ## The member values that each group process takes, and the group processes that take each
     ## value (see `input!`).
-    taken::Dict{ComputationKey,Taken}
-    takers::Dict{Int32,Vector{ComputationKey}}
-    ## What the methods of `process` say about each type of value, until the next code change.
-    process_methods::IdDict{Type,ProcessMethods}
+    taken::Dense{ComputationKey,Taken}
+    takers::Dense{Int32,Vector{ComputationKey}}
+    ## The number of each type of value, which the cells `type_number` of the values hold; and what
+    ## the methods of `process` say about each type, by its number, until the next code change.
+    ## `NoResult` has the number 1.
+    type_numbers::IdDict{Type,Int32}
+    process_methods::Vector{ProcessMethods}
     ## The code each row ran with, as signatures: the signature of its call first, then those of the
     ## code that describes its items (see `revision`). Also, the code of each signature. When the
     ## revision of a signature's code changes, the rows of that signature are stale.
@@ -770,11 +829,11 @@ function Workspace(
     end
     workspace = Workspace(
         project, source, folder, catalog,
-        Calls{Workspace}(), Int32[], Int32[], Dict{Int32,Vector{ComputationKey}}(),
-        Dict{Int32,Vector{ComputationKey}}(), Dict{ComputationKey,Vector{Int32}}(),
-        Dict{Int32,Vector{Int32}}(), Dict{Int32,Vector{Int32}}(), Dict{Int32,Vector{Int32}}(),
-        Dict{ComputationKey,Taken}(), Dict{Int32,Vector{ComputationKey}}(),
-        IdDict{Type,ProcessMethods}(),
+        Calls{Workspace}(), Int32[], Int32[], Dense{Int32,Vector{ComputationKey}}(),
+        Dense{Int32,Vector{ComputationKey}}(), Dense{ComputationKey,Vector{Int32}}(),
+        Dense{Int32,Vector{Int32}}(), Dense{Int32,Vector{Int32}}(), Dense{Int32,Vector{Int32}}(),
+        Dense{ComputationKey,Taken}(), Dense{Int32,Vector{ComputationKey}}(),
+        IdDict{Type,Int32}(NoResult => Int32(1)), ProcessMethods[ProcessMethods(project, NoResult)],
         Dict{ComputationKey,Vector{Type}}(), IdDict{Type,Code}(),
         Base.PersistentDict{ComputationKey,Pair{String,String}}(),
         Dict{ComputationKey,ReentrantLock}(), Set{ComputationKey}(),

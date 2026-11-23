@@ -129,14 +129,16 @@ function Base.setindex!(calls::Calls{Workspace}, value::Computation, call::NTupl
     workspace = calls.workspace
     catalog, items = workspace.catalog, workspace.items
     held = call[1] == GROUP ? Int32[number!(workspace, m) for m in items.values.members[value.args[2]]] : Int32[]
-    computation = get(calls.computations, call, nothing)
+    computation = get(calls, call, nothing)
     if computation !== nothing
         isequal(catalog[computation], value) || replace!(catalog, computation, value)
         call[1] == GROUP && members!(workspace, computation, held)
         return calls
     end
-    computation = calls.computations[call] = add!(catalog, value)
+    computation = add!(catalog, value)
     read, taken = call[1] == READ, ComputationKey(call[3])
+    read ? (calls.reads[call[2]] = computation) :
+        push!(get!(Vector{Tuple{Int32,Int32,Int32,ComputationKey}}, calls.processes, taken), (call[1], call[2], call[4], computation))
     numbers!(workspace, computation, call[2], read ? call[2] : source(workspace, taken))
     hold!(catalog, computation)
     write!(items, items.computations.depth, computation.index, read ? 0 : items.computations.depth[taken] + 1)
@@ -158,10 +160,15 @@ end
 Release the computation of `call`: its values leave the workspace, and the cache forgets them.
 """
 function Base.delete!(calls::Calls{Workspace}, call::NTuple{4,Int32})
-    computation = get(calls.computations, call, nothing)
+    computation = get(calls, call, nothing)
     computation === nothing && return calls
     release!(calls.workspace, computation)
-    delete!(calls.computations, call)
+    if call[1] == READ
+        delete!(calls.reads, call[2])
+    else
+        found = filter!(!=((call[1], call[2], call[4], computation)), calls.processes[ComputationKey(call[3])])
+        isempty(found) && delete!(calls.processes, ComputationKey(call[3]))
+    end
     return calls
 end
 
@@ -339,6 +346,7 @@ function given!(workspace::Workspace, computation::ComputationKey, outputs::Unio
         write!(items, values.id, output.key.index, output.id)
         write!(items, values.number, output.key.index, x)
         write!(items, values.type, output.key.index, output.type)
+        write!(items, values.type_number, output.key.index, type_number!(workspace, output.type))
         write!(items, values.label, output.key.index, output.label)
         write!(items, values.members, output.key.index, output.members)
         write!(items, values.revision, output.key.index, output.revision)
@@ -584,7 +592,7 @@ method of the project takes the types of its arguments.
 function calls!(workspace::Workspace, x::Int32, version::ComputationKey)::Nothing
     project, calls, values = workspace.project, workspace.calls, workspace.items.values
     value = output(workspace, version, x)
-    found = process_methods(workspace, values.type[value])
+    found = workspace.process_methods[values.type_number[value]]
     call = (PROCESS, x, version.index, Int32(0))
     found.alone ? (calls[call] = Computation(process, (project, value), (;))) : delete!(calls, call)
     call, T = (GROUP, x, version.index, Int32(0)), found.member_type
@@ -604,7 +612,7 @@ result of the call (see [`latest`](@ref)). `x` and `group` are numbers of ids.
 function member!(workspace::Workspace, x::Int32, version::ComputationKey, group::Int32)::Nothing
     project, calls, values = workspace.project, workspace.calls, workspace.items.values
     value = output(workspace, version, x)
-    found = process_methods(workspace, values.type[value])
+    found = workspace.process_methods[values.type_number[value]]
     call = (MEMBER, x, version.index, group)
     ## Without a computation to release and without a method of `process` that may take the value
     ## and a group, there is no call: the latest version of the group is not needed.
@@ -775,9 +783,12 @@ function member_type(f, types...)::Union{Nothing,Type}
     return nothing
 end
 
-# What the methods of `process` say about the values of type `T`. The caller holds the catalog lock.
-process_methods(workspace::Workspace, T::Type)::ProcessMethods =
-    get!(() -> ProcessMethods(workspace.project, T), workspace.process_methods, T)
+# The number of the type `T` of a value, a new number for a type seen first, with what the methods
+# of `process` say about it. The caller holds the catalog lock.
+type_number!(workspace::Workspace, T::Type)::Int32 = get!(workspace.type_numbers, T) do
+    push!(workspace.process_methods, ProcessMethods(workspace.project, T))
+    Int32(length(workspace.process_methods))
+end
 
 # A copy of the vector under `key`, which the caller may change while it walks the copy, or no
 # elements.
