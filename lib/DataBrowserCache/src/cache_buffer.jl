@@ -717,36 +717,30 @@ function _flush_to_db!(
     return nothing
 end
 
-# Memory-only least-recently-used store
+# Values in memory, the least recently used removed first
 
 """
-A store in memory that removes the least recently used values first. Each value counts against
-`capacity` by its weight: the one given to `append!`, by default `weight(value)`.
-
-The store saves the weight of a value when the value arrives, so a later change of the value does
-not change its weight. One value larger than the capacity stays until another value arrives. A
-value removed from the store stays alive for the code that still holds it. Writing, reading and
-removing a value take the same time for any number of values.
+Values in memory under keys of type `K`, which removes the least recently used values first. Each
+value counts against `capacity` by the weight given to `append!`. One value larger than the capacity
+stays until another value arrives. A value removed stays alive for the code that still holds it.
+Writing, reading and removing a value take the same time for any number of values.
 """
-mutable struct MemoryStore{K,R} <: DataBrowserAPI.AbstractStore
+mutable struct RecentValues{K,R}
     lock::ReentrantLock
     ## Each value with its weight, the least recently used first.
     entries::OrderedDict{K,Tuple{R,Int}}
     size::Int
     capacity::Int
-    weight::Function
-    closed::Bool
 end
 
-function MemoryStore{K,R}(; capacity::Int, weight::Function=_weight)::MemoryStore{K,R} where {K,R}
+function RecentValues{K,R}(; capacity::Int)::RecentValues{K,R} where {K,R}
     capacity > 0 || throw(ArgumentError("memory cache capacity must be positive"))
-    return MemoryStore{K,R}(ReentrantLock(), OrderedDict{K,Tuple{R,Int}}(), 0, capacity, weight, false)
+    return RecentValues{K,R}(ReentrantLock(), OrderedDict{K,Tuple{R,Int}}(), 0, capacity)
 end
 
-function Base.append!(store::MemoryStore{K,R}, key::K, row::R, weight::Int=store.weight(row))::Bool where {K,R}
+function Base.append!(store::RecentValues{K,R}, key::K, row::R, weight::Int)::Nothing where {K,R}
     cost = max(1, weight)
     lock(store.lock) do
-        store.closed && error("memory store is closed")
         replaced = pop!(store.entries, key, nothing)
         replaced === nothing || (store.size -= last(replaced))
         store.entries[key] = (row, cost)
@@ -756,12 +750,11 @@ function Base.append!(store::MemoryStore{K,R}, key::K, row::R, weight::Int=store
             store.size -= evicted
         end
     end
-    return true
+    return nothing
 end
 
-function Base.delete!(store::MemoryStore{K}, key::K)::Nothing where {K}
+function Base.delete!(store::RecentValues{K}, key::K)::Nothing where {K}
     lock(store.lock) do
-        store.closed && error("memory store is closed")
         removed = pop!(store.entries, key, nothing)
         removed === nothing || (store.size -= last(removed))
     end
@@ -772,9 +765,8 @@ end
 `Some` copy of the value under `key`, which the caller may change, or `nothing` when the store has
 no value under `key`. The value becomes the most recently used.
 """
-function read_hit(store::MemoryStore{K,R}, key::K)::Union{Nothing,Some} where {K,R}
+function read_hit(store::RecentValues{K,R}, key::K)::Union{Nothing,Some} where {K,R}
     found = lock(store.lock) do
-        store.closed && error("memory store is closed")
         found = pop!(store.entries, key, nothing)
         found === nothing && return nothing
         ## The value read becomes the most recently used.
@@ -786,37 +778,81 @@ function read_hit(store::MemoryStore{K,R}, key::K)::Union{Nothing,Some} where {K
     return found === nothing ? nothing : Some(Base.invokelatest(deepcopy, something(found)))
 end
 
-function Base.haskey(store::MemoryStore{K}, key::K)::Bool where {K}
-    return lock(store.lock) do
-        store.closed && error("memory store is closed")
-        haskey(store.entries, key)
-    end
-end
+Base.haskey(store::RecentValues{K}, key::K) where {K} = @lock store.lock haskey(store.entries, key)
 
 """The recorded weight of the value under `key`, or `nothing` when there is none."""
-function stored_weight(store::MemoryStore{K}, key::K)::Union{Nothing,Int} where {K}
+function stored_weight(store::RecentValues{K}, key::K)::Union{Nothing,Int} where {K}
     return lock(store.lock) do
         found = get(store.entries, key, nothing)
         found === nothing ? nothing : last(found)
     end
 end
 
-function clear!(store::MemoryStore)::Nothing
-    lock(store.lock) do
-        store.closed && error("memory store is closed")
-        empty!(store.entries)
-        store.size = 0
+# The queue of the values given to `write`
+
+# The length of the queue of the values given to `write`: it holds what the workers give while the
+# task of the store prepares one value, and bounds the values that wait in memory.
+const WRITE_QUEUE_LENGTH = 256
+
+"""
+The values given to `write` of a store that the store has not prepared yet. `put!` only adds the
+value to a channel of at most $(WRITE_QUEUE_LENGTH) values, and waits while the channel is full, so
+a worker never does work that grows with the size of the value, such as measuring or serializing it.
+A task of the queue, started by `start!`, calls `prepare!(store, key, value)` for each value, in the
+order of `put!`. Until the store has prepared a value, `pending` keeps it under its type and key: a
+`read_hit` of the key gives a copy of it, and a later `put!` or `delete!` of the key replaces or
+removes it, so that `prepare!` skips the value it then takes from the channel.
+"""
+mutable struct WriteQueue
+    ## The lock of the store, held for `pending`, so that `prepare!` adds a value to the store and
+    ## removes it from `pending` at once.
+    lock::ReentrantLock
+    pending::Dict{Tuple{Type,UInt64},Any}
+    ## The values in the order of `put!`; its length bounds `pending`.
+    inbox::Channel{Tuple{UInt64,Any}}
+    task::Task
+    WriteQueue(lock::ReentrantLock) =
+        new(lock, Dict{Tuple{Type,UInt64},Any}(), Channel{Tuple{UInt64,Any}}(WRITE_QUEUE_LENGTH))
+end
+
+function prepare! end
+
+# Start the task that calls `prepare!(store, key, value)` for each value of `queue`, until `close`.
+function start!(queue::WriteQueue, store)::Nothing
+    queue.task = Threads.@spawn for (key, value) in queue.inbox
+        prepare!(store, key, value)
     end
     return nothing
 end
 
-function close!(store::MemoryStore)::Nothing
-    lock(store.lock) do
-        store.closed && error("memory store is already closed")
-        store.closed = true
-        empty!(store.entries)
-        store.size = 0
-    end
+function Base.put!(queue::WriteQueue, key::UInt64, value)::Nothing
+    @lock queue.lock queue.pending[(typeof(value), key)] = value
+    put!(queue.inbox, (key, value))
+    return nothing
+end
+
+"""Whether `value` waits in `queue` under `key`: no later `put!` or `delete!` of its key came."""
+waiting(queue::WriteQueue, key::UInt64, value)::Bool =
+    @lock queue.lock get(queue.pending, (typeof(value), key), nothing) === value
+
+"""`Some` copy of the value of type `T` that waits under `key`, or `nothing` when none waits."""
+function read_hit(queue::WriteQueue, ::Type{T}, key::UInt64)::Union{Nothing,Some} where {T}
+    found = @lock queue.lock get(queue.pending, (T, key), nothing)
+    return found === nothing ? nothing : Some(Base.invokelatest(deepcopy, found))
+end
+
+Base.haskey(queue::WriteQueue, ::Type{T}, key::UInt64) where {T} =
+    @lock queue.lock haskey(queue.pending, (T, key))
+
+function Base.delete!(queue::WriteQueue, ::Type{T}, key::UInt64)::Nothing where {T}
+    @lock queue.lock delete!(queue.pending, (T, key))
+    return nothing
+end
+
+# The task prepares the values that wait, then ends.
+function Base.close(queue::WriteQueue)::Nothing
+    close(queue.inbox)
+    wait(queue.task)
     return nothing
 end
 

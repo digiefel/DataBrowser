@@ -28,9 +28,12 @@ table(id, values) = TableItem(id, (x=values,), Dict{Symbol,Any}())
     store = MemoryStore(; max_bytes=20_000)
     write(store, 1, table("one", zeros(1000)))
     write(store, 2, table("two", ones(1000)))
+    # The store measures the items on a task of its own: an item has a size once measured.
+    @test timedwait(() -> API.stored_size(store, TableItem, 2) > 0, 10) === :ok
     # Reading the item of key 1 makes the item of key 2 the least recently used, so it goes first.
     @test read(store, TableItem, 1).data.x == zeros(1000)
     write(store, 3, table("three", fill(3.0, 1000)))
+    @test timedwait(() -> !haskey(store, TableItem, 2), 10) === :ok
     @test haskey(store, TableItem, 1)
     @test !haskey(store, TableItem, 2)
     @test haskey(store, TableItem, 3)
