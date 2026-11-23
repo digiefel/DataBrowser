@@ -425,20 +425,21 @@ priority(node::Node)::Int = max(node.priority, node.inherited, node.requested)
 # become stale when they change.
 
 """
-    input_rows(argument) -> Vector{Row}
+    input_rows(argument)
 
-The rows whose results `argument` stands for, among the arguments of a computation. `input_rows`
+The rows whose results `argument` stands for, among the arguments of a computation, as a vector
+or a tuple of rows. `input_rows`
 skips a vector whose element type is concrete and cannot contain rows, such as a `Vector{Float64}`.
 """
-input_rows(value::Input) = Row[value.row]
+input_rows(value::Input) = (value.row,)
 input_rows(value::Part) = input_rows(value.of)
-input_rows(values::Tuple) = reduce(vcat, map(input_rows, values); init=Row[])
+input_rows(values::Tuple) = foldl((rows, x) -> append!(rows, input_rows(x)), values; init=Row[])
 function input_rows(values::AbstractVector{T}) where {T}
     T === Input && return Row[value.row for value in values]
-    isconcretetype(T) && !(T <: Union{Input,Part,Tuple,AbstractVector}) && return Row[]
-    return reduce(vcat, map(input_rows, values); init=Row[])
+    isconcretetype(T) && !(T <: Union{Input,Part,Tuple,AbstractVector}) && return ()
+    return foldl((rows, x) -> append!(rows, input_rows(x)), values; init=Row[])
 end
-input_rows(_) = Row[]
+input_rows(_) = ()
 
 # `value` with each computation and each row among its arguments replaced by its input. With `add`,
 # the computations that the catalog does not have are added; without, they become

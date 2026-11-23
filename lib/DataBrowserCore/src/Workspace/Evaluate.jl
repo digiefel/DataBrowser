@@ -522,7 +522,7 @@ function revision(workspace::Workspace, row::Row)::UInt64
     signature = Tuple{typeof(value.f),map(x -> argument_type(workspace, x), value.args)...}
     get!(() -> Type[signature], workspace.signatures, row)[1] = signature
     ## Types and symbols hash differently in another session; their names do not.
-    seed = hash(function_name(value.f), hash(code!(workspace, signature, value.f).revision.hash))
+    seed = hash(asked(workspace, function_name, value.f), hash(code!(workspace, signature, value.f).revision.hash))
     for x in value.args
         seed = hash(argument_revision(workspace, row, x), seed)
     end
