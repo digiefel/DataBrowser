@@ -142,7 +142,8 @@ function Base.write(store::DuckDBStore, key::Integer, value)
     item = item && DataBrowserAPI.reconstruct(typeof(value), id(value), data, given) !== nothing
     table = item && can_store_payload(data)
     @lock store.lock begin
-        ## The value replaces what was written before under its key.
+        ## The value replaces what was written before under its key. After this deletion, `append!`
+        ## writes a new key to the file without first deleting it there.
         delete!(store, stored)
         if item
             ## TODO: when a code change gives a metadata name values of another type, each write
@@ -152,7 +153,7 @@ function Base.write(store::DuckDBStore, key::Integer, value)
             edit!(store.metadata_rows, [stored => given])
             store.metadata[stored] = given
             shell = StoredShell(stored, id(value), _serialize_type(typeof(value)))
-            edit!(store.shell_rows, stored, shell)
+            append!(store.shell_rows, stored, shell)
             store.shells[stored] = shell
         end
         if table
@@ -165,7 +166,7 @@ function Base.write(store::DuckDBStore, key::Integer, value)
             buffer = IOBuffer()
             serialize(buffer, item ? data : value)
             bytes = take!(buffer)
-            edit!(store.serialized_rows, stored, (id=stored, value=bytes))
+            append!(store.serialized_rows, stored, (id=stored, value=bytes))
             push!(store.serialized_ids, stored)
             weight = length(bytes)
         end
