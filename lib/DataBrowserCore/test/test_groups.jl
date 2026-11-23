@@ -232,7 +232,7 @@ end
 @testset "two calls that give a version of one item at one depth both show the conflict" begin
     conflict_workspace(false) do ws
         @test length(workspace_status(ws).errors) == 2
-        @test API.data(only(materialize_items(ws, ["a"]))).value == [1.0]
+        @test API.data(only(API.items(select(ws, ["a"])))).value == [1.0]
     end
 end
 

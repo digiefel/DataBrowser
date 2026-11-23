@@ -2,7 +2,7 @@ using DataBrowserAPI: AbstractDataSource, AbstractDataSourceItem, process, recon
 using Test, DataBrowserRecipes, DataBrowserAPI
 import DataBrowserSources
 using DataBrowserSources: DirectorySource
-using DataBrowserCore: open_workspace, close_workspace!, wait_workspace_idle!, materialize_items
+using DataBrowserCore: open_workspace, close_workspace!, wait_workspace_idle!, select
 using CancellationTokens: CancellationTokenSource, get_token
 
 struct RecipeSource <: AbstractDataSource end
@@ -97,9 +97,9 @@ end
         workspace = open_workspace(project, DirectorySource(root); cache=false, background_processing=true)
         try
             wait_workspace_idle!(workspace; timeout=20)
-            wafer = only(materialize_items(workspace, ["wafer:W1"]))
+            wafer = only(items(select(workspace, ["wafer:W1"])))
             @test Set(members(wafer)) == Set(["wafer:W1/device:a.dat", "wafer:W1/device:b.dat"])
-            entries = materialize_items(workspace, ["a.dat#trace:1", "a.dat#trace:2", "b.dat#trace:3"])
+            entries = items(select(workspace, ["a.dat#trace:1", "a.dat#trace:2", "b.dat#trace:3"]))
             @test [data(entry).x for entry in entries] == [[3], [4], [4]]
             @test [metadata(entry)[:count] for entry in entries] == [2, 2, 1]
             @test [metadata(entry)[:rank] for entry in entries] == [1, 2, 1]

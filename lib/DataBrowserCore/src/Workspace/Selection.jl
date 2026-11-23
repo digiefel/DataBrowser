@@ -118,20 +118,20 @@ Base.getproperty(data::ItemData, name::Symbol) =
 Base.size(data::ItemData) = size(getfield(data, :items))
 function Base.getindex(data::ItemData, index::Int)
     items = getfield(data, :items)[index:index]
-    return follow(getfield(data, :workspace), only(loaded(getfield(data, :workspace), items)), getfield(data, :path))
+    return follow(getfield(data, :workspace), only(materialized(getfield(data, :workspace), items)), getfield(data, :path))
 end
 # Going through every entry, as `map` and `collect` do, asks for all the items together.
 function Base.iterate(data::ItemData, (items, index)=(nothing, 1))
-    items === nothing && (items = loaded(getfield(data, :workspace), getfield(data, :items)))
+    items === nothing && (items = materialized(getfield(data, :workspace), getfield(data, :items)))
     index > length(items) && return nothing
     return follow(getfield(data, :workspace), items[index], getfield(data, :path)), (items, index + 1)
 end
 
-# `loaded` gives the items themselves. For ids, `materialize_items` asks the workspace for all these
+# `materialized` gives the items themselves. For ids, `materialize_items` asks the workspace for all these
 # items together, waits for those whose latest version is not computed yet, and reads them from
 # their stores. A `Computation` stays as it is, and `follow` evaluates it.
-loaded(workspace::Workspace, items::Vector{String}) = materialize_items(workspace, items)
-loaded(::Workspace, items::Vector) = items
+materialized(workspace::Workspace, items::Vector{String}) = materialize_items(workspace, items)
+materialized(::Workspace, items::Vector) = items
 
 # The part at `path` inside the data of `item`. The data of a computation is its result, which
 # `evaluate` gives, or the data of that result when it is an item.
@@ -395,7 +395,7 @@ call that gives the result, which [`evaluate`](@ref) runs.
 function items(selection::Selection)::Vector
     data = selection.data::ItemData
     ## Narrow the element type, so that methods can dispatch on the type of the items.
-    return identity.(loaded(getfield(data, :workspace), getfield(data, :items)))
+    return identity.(materialized(getfield(data, :workspace), getfield(data, :items)))
 end
 
 """
