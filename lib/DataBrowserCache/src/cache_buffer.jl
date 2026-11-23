@@ -105,11 +105,50 @@ end
 _run(connection::DuckDB.Connection, sql::AbstractString, parameters=())::Nothing =
     DBInterface.close!(_execute_on_duckdb_threads(connection, sql, parameters))
 
+"""
+Commit the transaction of `connection`. DuckDB writes the commit to its log on its own threads, a few
+milliseconds for each, while the calling task checks every millisecond whether it is done: the Julia
+thread runs other tasks meanwhile. When work waits that no DuckDB thread has taken, the calling
+thread does it.
+"""
+function _commit(connection::DuckDB.Connection)::Nothing
+    ## TODO(maintenance): uses DuckDB.jl internals, as `_execute_on_duckdb_threads` does.
+    statement = DuckDB.Stmt(connection, "COMMIT", DuckDB.MaterializedResult)
+    pending = Ref{DuckDB.duckdb_pending_result}(C_NULL)
+    try
+        DuckDB.duckdb_pending_prepared(statement.handle, pending) == DuckDB.DuckDBSuccess ||
+            error("DuckDB could not commit: $(unsafe_string(DuckDB.duckdb_pending_error(pending[])))")
+        while true
+            state = DuckDB.duckdb_pending_execute_check_state(pending[])
+            if state == DuckDB.DUCKDB_PENDING_NO_TASKS_AVAILABLE
+                sleep(0.001)
+            elseif state == DuckDB.DUCKDB_PENDING_RESULT_NOT_READY
+                @ccall gc_safe=true DuckDB.libduckdb.duckdb_pending_execute_task(
+                    pending[]::DuckDB.duckdb_pending_result)::DuckDB.duckdb_pending_state
+            else
+                ## Once the commit ends, the state reads as an error even when it succeeded: the
+                ## call below gives the outcome.
+                break
+            end
+        end
+        result = Ref{DuckDB.duckdb_result}()
+        state = @ccall gc_safe=true DuckDB.libduckdb.duckdb_execute_pending(
+            pending[]::DuckDB.duckdb_pending_result, result::Ref{DuckDB.duckdb_result})::DuckDB.duckdb_state
+        message = state == DuckDB.DuckDBSuccess ? nothing : unsafe_string(DuckDB.duckdb_result_error(result))
+        DuckDB.duckdb_destroy_result(result)
+        message === nothing || error("DuckDB could not commit: $message")
+    finally
+        pending[] == C_NULL || DuckDB.duckdb_destroy_pending(pending)
+        DuckDB._close_stmt(statement)
+    end
+    return nothing
+end
+
 function _transaction(work::Function, connection)::Nothing
     _run(connection, "BEGIN TRANSACTION")
     try
         work()
-        _run(connection, "COMMIT")
+        _commit(connection)
     catch
         ## After a fatal error, DuckDB refuses the rollback too: the error of the write says more.
         try

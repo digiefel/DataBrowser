@@ -260,7 +260,9 @@ when a row gets a result with a new revision, its previous result leaves the sto
 
 The cache and a `DuckDBStore` keep their changes in memory, in a queue for each table, and each
 DuckDB file has one *writer*, a task that writes the queues of the file every 2 seconds, or sooner
-when one is full. A worker waits for the writer only while the queue it adds to is full. When a
+when one is full. A worker waits for the writer only while the queue it adds to is full. Besides,
+the writer leaves each commit to DuckDB's own threads, so its Julia thread runs other tasks
+meanwhile. When a
 write fails, the file takes no more writes in that session, and the next session computes again
 what it lacks. Closing the workspace writes what is queued and moves DuckDB's log into the file.
 
