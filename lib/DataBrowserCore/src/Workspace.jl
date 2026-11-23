@@ -176,16 +176,21 @@ end
 """
 One value that a row of the pipeline gave: its id, its type and label, the ids of its members when
 it is a group, the key under which the cache and the table `items` keep its metadata, and its
-revision, under which the store of its type keeps it (see `value_revision`).
+revision, under which the store of its type keeps it (see `value_revision`). Two outputs are equal
+when their fields are. It is mutable so that a function can return it without copying it.
 """
-struct Output
-    id::String
-    type::Type
-    label::String
-    members::Union{Nothing,Vector{String}}
-    key::Int64
-    revision::UInt64
+mutable struct Output
+    const id::String
+    const type::Type
+    const label::String
+    const members::Union{Nothing,Vector{String}}
+    const key::Int64
+    const revision::UInt64
 end
+Base.isequal(a::Output, b::Output) = a.id == b.id && a.type === b.type && a.label == b.label &&
+    isequal(a.members, b.members) && a.key == b.key && a.revision == b.revision
+Base.:(==)(a::Output, b::Output) = isequal(a, b)
+Base.hash(x::Output, h::UInt) = hash(x.revision, hash(x.key, hash(x.id, h)))
 
 """
 The member values that the row of a group process takes: the values of type `T`

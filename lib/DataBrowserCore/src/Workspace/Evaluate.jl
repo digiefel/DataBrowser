@@ -539,9 +539,15 @@ the labels, ids, members and metadata of its values again (see [`run!`](@ref)). 
 the catalog lock, and computed `revision(workspace, row)` before.
 """
 function revision(workspace::Workspace, row::Row, types)::UInt64
-    signatures = Type[Tuple{typeof(label),typeof(workspace.project),T} for T in unique(types)]
-    workspace.signatures[row] = Type[first(workspace.signatures[row]); signatures]
-    return foldl((seed, signature) -> hash(code!(workspace, signature, label).revision.hash, seed), signatures; init=UInt64(0))
+    ## The signature of the call stays first, followed by one signature for each type.
+    signatures, seed = resize!(workspace.signatures[row], 1), UInt64(0)
+    for T in types
+        signature = Tuple{typeof(label),typeof(workspace.project),T}
+        signature in Iterators.drop(signatures, 1) && continue
+        push!(signatures, signature)
+        seed = hash(code!(workspace, signature, label).revision.hash, seed)
+    end
+    return seed
 end
 
 """
@@ -640,7 +646,7 @@ end
 # describes them now. A row that failed while describing its values saved their types as the type
 # of its result, a `Tuple`.
 described(workspace::Workspace, row::Row, record)::Bool = record.item_revision ==
-    revision(workspace, row, isempty(record.failure) ? [x.type for x in record.items] : fieldtypes(record.type))
+    revision(workspace, row, isempty(record.failure) ? (x.type for x in record.items) : fieldtypes(record.type))
 
 # The values of a row, or its error, as its record holds them; the table `items` took their metadata
 # from the cache when the workspace opened.

@@ -230,7 +230,7 @@ function finished!(workspace::Workspace, row::Row, outputs::Union{Nothing,Vector
     @timed_dbg "finished.refresh!" refresh!(workspace, row, ids)
     after = values(workspace, read_id)
     after == before && return nothing
-    added, gone = setdiff(after, before), setdiff(before, after)
+    added, gone = filter(!in(before), after), filter(!in(after), before)
     ## The groups that name the source item hold the values that it gives now, and so do the rows of
     ## the groups that take it.
     for group in copy_of(workspace.parents, read_id)
@@ -322,20 +322,22 @@ function conflicted!(workspace::Workspace, row::Row)::Bool
     catalog, items, outputs = workspace.catalog, workspace.items, workspace.items.rows.outputs[row]
     conflict(x, other) = other != row && (version_of(catalog[row]) != x && version_of(catalog[other]) != x ||
         items.rows.depth[other] == items.rows.depth[row])
-    found, messages = String[], String[]
+    found, messages = nothing, String[]
     for output in something(outputs, ())
         claims = get(workspace.claims, output.id, nothing)
         at = claims === nothing ? nothing : findfirst(other -> conflict(output.id, other), claims)
         at === nothing && continue
+        found === nothing && (found = String[])
         push!(found, output.id)
         push!(messages, version_of(catalog[claims[at]]) == output.id ?
             "two calls of process give a version of \"$(output.id)\" at the same depth: change the id or the type of the result of one of them" :
             "the item \"$(output.id)\" also comes from \"$(subject(workspace, claims[at]))\"")
     end
-    changed = found != get(workspace.conflicts, row, String[])
-    isempty(found) ? delete!(workspace.conflicts, row) : (workspace.conflicts[row] = found)
+    before = get(workspace.conflicts, row, nothing)
+    changed = something(found, ()) != something(before, ())
+    found === nothing ? before === nothing || delete!(workspace.conflicts, row) : (workspace.conflicts[row] = found)
     ## A row without a result keeps the message of its failure.
-    if outputs !== nothing && !isempty(found)
+    if outputs !== nothing && found !== nothing
         workspace.errors = Base.PersistentDict(workspace.errors,
             row => subject(workspace, row) => "$(function_name(catalog[row].f)) failed: " * join(messages, "\n"))
     elseif outputs !== nothing && haskey(workspace.errors, row)
@@ -750,8 +752,9 @@ read_of(value::Computation) = value.f === SourceGroup ? (value.args[1], value.ar
 
 # The id of the source item that the values of a row of the pipeline come from, or of the source for
 # the source group.
-function source(workspace::Workspace, row::Row)::String
-    value = workspace.catalog[row]
+source(workspace::Workspace, row::Row)::String = source(workspace, workspace.catalog[row])
+# A method for each type of computation, so that it reads the arguments without boxing them.
+function source(workspace::Workspace, value::Computation)::String
     value.f === SourceGroup && return value.args[1]
     length(value.args) >= 3 && value.args[3] isa AbstractDataSourceItem && return id(value.args[3])
     return source(workspace, value.args[2].of.row)
