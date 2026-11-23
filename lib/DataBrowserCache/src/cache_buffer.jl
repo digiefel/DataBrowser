@@ -600,17 +600,13 @@ function Base.read(store::WideRowStore{K})::Dict{K,Dict{Symbol,Any}} where {K}
         filter!(name -> columns[name].type !== nothing, stored_columns)
         rows = Dict{K,Dict{Symbol,Any}}()
         lock(store.read_lock) do
-            for database_row in _execute_on_duckdb_threads(
-                    store.read_connection, "SELECT * FROM $(store.quoted_table)")
-                raw_key = getproperty(database_row, store.key_column)
-                dict = Dict{Symbol,Any}()
-                for name in stored_columns
-                    raw = getproperty(database_row, name)
-                    ismissing(raw) && continue
-                    type = columns[name].type
-                    dict[columns[name].metadata] = raw isa type ? raw : StructUtils.make(type, raw)
-                end
-                rows[convert(K, raw_key)] = dict
+            ## Column by column: a vector of each column holds its values with their own type.
+            table = Tables.columntable(_execute_on_duckdb_threads(
+                store.read_connection, "SELECT * FROM $(store.quoted_table)"))
+            keys = [convert(K, raw_key) for raw_key in getproperty(table, store.key_column)]
+            dicts = [rows[key] = Dict{Symbol,Any}() for key in keys]
+            for name in stored_columns
+                _cells!(dicts, getproperty(table, name), columns[name].type, columns[name].metadata)
             end
         end
         stable = lock(store.writer.condition) do
@@ -622,6 +618,16 @@ function Base.read(store::WideRowStore{K})::Dict{K,Dict{Symbol,Any}} where {K}
         end
         stable && return rows
     end
+end
+
+# Give each dict of `dicts` the value of its row in `cells`, under the name `name`, as a value of
+# `type`. A function of its own, so that it is compiled for the element type of `cells`.
+function _cells!(dicts::Vector{Dict{Symbol,Any}}, cells::AbstractVector, type::Type, name::Symbol)::Nothing
+    for (dict, raw) in zip(dicts, cells)
+        ismissing(raw) && continue
+        dict[name] = raw isa type ? raw : StructUtils.make(type, raw)
+    end
+    return nothing
 end
 
 # The appender cannot write lists and structs. When the table has such columns, rows go to a staging
@@ -1225,6 +1231,17 @@ function _overlay!(
     return nothing
 end
 
+# Add each row of `table`, a table read from the database as a `NamedTuple` of columns, to `rows`
+# under its key. A function of its own, so that it is compiled for the types of the columns.
+function _rows!(rows::Dict{K,R}, table::NamedTuple, key_columns::Tuple)::Nothing where {K,R}
+    for position in eachindex(first(table))
+        database_row = map(column -> column[position], table)
+        values = map(column -> getproperty(database_row, column), key_columns)
+        rows[convert(K, length(values) == 1 ? only(values) : values)] = R(database_row)
+    end
+    return nothing
+end
+
 function Base.read(store::RowStore{K,R})::Dict{K,R} where {K,R}
     while true
         writing, queued = lock(store.writer.condition) do
@@ -1233,14 +1250,9 @@ function Base.read(store::RowStore{K,R})::Dict{K,R} where {K,R}
         end
         rows = Dict{K,R}()
         lock(store.read_lock) do
-            for database_row in _execute_on_duckdb_threads(
-                    store.read_connection, "SELECT * FROM $(store.quoted_table)")
-                row = R(database_row)
-                values = Tuple(
-                    getproperty(database_row, column) for column in store.key_columns)
-                raw_key = length(values) == 1 ? only(values) : values
-                rows[convert(K, raw_key)] = row
-            end
+            table = Tables.columntable(_execute_on_duckdb_threads(
+                store.read_connection, "SELECT * FROM $(store.quoted_table)"))
+            _rows!(rows, table, store.key_columns)
         end
         stable = lock(store.writer.condition) do
             _require_open(store)
