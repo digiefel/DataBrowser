@@ -112,11 +112,17 @@ end
 # Start the tasks that keep the table `items` and the answers of `select`, that call the
 # subscribers of the views and that write the views to their file, the workers, the scan, and the
 # watchers of the source and of the code.
+#
+# The workers run the code of the project on the default threads, and a job does not stop for
+# another task. So the two tasks that a client waits for, `keep!` and `tell!`, run on the
+# interactive thread, where no job runs: with one default thread, a client still gets its
+# revisions while a job runs. Without an interactive thread, as with `--threads=4,0`, Julia runs
+# them on the default threads.
 function start!(workspace::Workspace; rebuild::Bool)::Nothing
-    track_task!(workspace, Threads.@spawn keep!(workspace.items, workspace))
+    track_task!(workspace, Threads.@spawn :interactive keep!(workspace.items, workspace))
     track_task!(workspace, Threads.@spawn answer!(workspace.items, workspace))
     @atomic workspace.views.closed = false
-    track_task!(workspace, Threads.@spawn tell!(workspace.views, workspace))
+    track_task!(workspace, Threads.@spawn :interactive tell!(workspace.views, workspace))
     track_task!(workspace, Threads.@spawn save!(workspace.views, workspace))
     start_workers!(workspace)
     scan_source!(workspace; rebuild)

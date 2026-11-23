@@ -83,7 +83,8 @@ result (through `items.event`), and then
    that a worker waits for 1000 rows at most;
 3. when a cell of the draft changed, publishes the draft as the new version of the table, with the
    next generation, and gives [`answer!`](@ref) the items that were added or removed, and those
-   whose label, groups or metadata changed, or that got a new result.
+   whose label, groups or metadata changed, or that got a new result. [`tell!`](@ref) gets these
+   items too, and the items whose readiness changed.
 
 The task takes steps 2 and 3 immediately while a call such as `select(workspace, ids)` or
 `evaluate` waits, or when the workspace scans no source and no computation waits or runs. Otherwise
@@ -141,6 +142,9 @@ function keep!(items::Items, workspace::Workspace)::Nothing
             ## last part takes all that is left, and in the same take of the lock, the draft
             ## becomes the new version when a cell changed.
             done = false
+            ## The items whose readiness changed in this pass: `tell!` gets them with the next
+            ## version, so that a view shows an item that waits, runs or failed.
+            ready = Int32[]
             while !done
                 done = @lock catalog.lock begin
                     part = length(catalog.touched) > 1000 ? 1000 : typemax(Int)
@@ -152,9 +156,13 @@ function keep!(items::Items, workspace::Workspace)::Nothing
                         ## When its run ends, the row of a group keeps the rows of the versions of
                         ## its members that it took.
                         ## TODO(scale): this takes the time of the number of members at each run.
-                        write!(items, rows.readiness, row.index, readiness) && readiness in (CURRENT, FAILED) &&
-                            haskey(workspace.taken, row) &&
-                            write!(items, rows.members, row.index, [at for (_, at) in member_values(workspace, row)])
+                        if write!(items, rows.readiness, row.index, readiness)
+                            readiness in (CURRENT, FAILED) && haskey(workspace.taken, row) &&
+                                write!(items, rows.members, row.index, [at for (_, at) in member_values(workspace, row)])
+                            ## A row of the pipeline is a version of one value.
+                            number = rows.depth[row] === nothing ? Int32(0) : get(items.index, version_of(catalog[row]), Int32(0))
+                            number != 0 && columns.version[number] == row && push!(ready, number)
+                        end
                         write!(items, rows.failure, row.index, readiness == FAILED ? failure(workspace, row) : "")
                         write!(items, rows.changes, row.index, Catalogs.changes(catalog, row))
                         write!(items, rows.stored, row.index,
@@ -177,8 +185,9 @@ function keep!(items::Items, workspace::Workspace)::Nothing
                                 Dict{Symbol,Cells}(name => Cells(column, BLOCK * length(column.blocks)) for (name, column) in items.metadata),
                                 workspace.errors, counts, Threads.atomic_add!(workspace.generation, 1) + 1, catalog)
                             isempty(items.answers) || (union!(items.pending, items.shown); notify(items.asking))
-                            union!(items.untold, items.shown)
+                            union!(union!(items.untold, items.shown), ready)
                         end
+                        empty!(ready)
                         ## `tell!` gives a new revision to each input of a view that holds one of
                         ## these items.
                         notify(workspace.views.event)
@@ -623,3 +632,15 @@ An id that the workspace does not have is `UNPROCESSED` too, and `haskey` tells 
 """
 readiness(workspace::Workspace, x::AbstractString)::Readiness = readiness((@atomic workspace.items.version), x)
 readiness(version::Version, x::AbstractString)::Readiness = version.rows.readiness[cell(version, x, :version, Catalogs.NOWHERE)]
+
+"""
+    failure(workspace, id) -> String
+
+The message of the error that the item `id` failed with: the error of the computation of its latest
+version, or of a computation that it waits for. It is empty unless the readiness of the item is
+`FAILED`. Its first line says what failed, and a stack trace follows.
+"""
+function failure(workspace::Workspace, x::AbstractString)::String
+    version = @atomic workspace.items.version
+    return version.rows.failure[cell(version, x, :version, Catalogs.NOWHERE)]
+end

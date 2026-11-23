@@ -112,7 +112,7 @@
 Start the worker tasks of the workspace: one for each Julia thread, and at least two.
 """
 function start_workers!(workspace::Workspace)::Nothing
-    Threads.nthreads() == 1 && @warn("Julia runs with one thread: the browser waits while a computation runs. Start Julia with `--threads=auto,1`.", maxlog=1)
+    Threads.nthreads(:interactive) == 0 && @warn("Julia runs without an interactive thread: a client waits while a computation runs. Start Julia with `--threads=auto,1`.", maxlog=1)
     for _ in 1:max(2, Threads.nthreads())
         push!(workspace.workers, Threads.@spawn work!(workspace))
     end
@@ -135,7 +135,7 @@ end
     work!(workspace)
 
 The loop of one worker task: take the job of highest priority, run it, and wait when there is
-none, until the catalog closes. The worker counts the end of a job, even one that threw, in the
+none, until the catalog closes. Between two jobs, the worker lets the other tasks of its thread run. The worker counts the end of a job, even one that threw, in the
 same take of the catalog lock as the next job, before it waits or returns. `work_counts` gives each
 count at once.
 """
@@ -143,6 +143,9 @@ function work!(workspace::Workspace)::Nothing
     catalog = workspace.catalog
     job = nothing
     while true
+        ## The other tasks of the default threads, such as `answer!` and the task that draws a
+        ## plot, run between two jobs: with one default thread, they would wait for the last job.
+        yield()
         job = @lock catalog.lock begin
             ended = job !== nothing
             ended && (workspace.running -= 1; workspace.completed += 1; notify(catalog.changed))
