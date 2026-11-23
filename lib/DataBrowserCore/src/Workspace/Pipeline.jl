@@ -339,10 +339,11 @@ end
     write!(workspace, id)
 
 Make the cells of the item `id` in the draft of the table `items` follow the workspace: its latest
-version, label, type, the revision and the key of its value, groups and source item. A new
-item takes a number that no item has, and an id that is not an item is left out. An item that
-leaves the workspace gives its number to the next new item: the versions published before keep
-their cells. The caller holds the catalog lock.
+version, label, type, the revision and the key of its value, groups and source item. It also tells
+the trees whether the item is in no group (see [`rooted!`](@ref)). A new item takes a number that
+no item has, and an id that is not an item is left out. An item that leaves the workspace gives
+its number to the next new item: the versions published before keep their cells. The caller holds
+the catalog lock.
 """
 function write!(workspace::Workspace, x::String)::Nothing
     items, columns = workspace.items, workspace.items.columns
@@ -362,13 +363,17 @@ function write!(workspace::Workspace, x::String)::Nothing
     ## and a new result.
     shown = (columns.version[number] == Catalogs.NOWHERE) != (version == Catalogs.NOWHERE)
     write!(items, columns.version, number, version)
-    shown |= write!(items, columns.label, number, value === nothing ? x : value.label)
+    ## Before its read has a result, a source item has the label that its source gives it.
+    read_row = get(workspace.sources, x, nothing)
+    shown |= write!(items, columns.label, number, value !== nothing ? value.label :
+        read_row === nothing ? x : label(workspace.catalog[read_row].args[3]))
     shown |= write!(items, columns.groups, number, get(workspace.groups, x, String[]))
     write!(items, columns.type, number, value === nothing ? Any : value.type)
     write!(items, columns.source, number, rows === nothing ? "" : source(workspace, rows[1]))
     shown |= write!(items, columns.value_revision, number, value === nothing ? UInt64(0) : value.revision)
     shown |= write!(items, columns.key, number, value === nothing ? Int64(0) : value.key)
     shown && push!(items.shown, number)
+    rooted!(workspace, x)
     return nothing
 end
 
@@ -462,7 +467,7 @@ function membership!(workspace::Workspace, x::String, group::String, holds::Bool
     holds ? (changed && push!(groups, group)) : filter!(!=(group), groups)
     isempty(groups) && delete!(workspace.groups, x)
     changed && write!(workspace, x)
-    changed && recount!(workspace, group, holds)
+    changed && recount!(workspace, group, x, holds)
     for row in copy(get(workspace.versions, x, Row[]))
         holds ? member!(workspace, x, row, group) : row!(workspace, "member process:$x@$(row.index) in $group", nothing)
     end

@@ -15,10 +15,15 @@
 # ```
 #
 # The state `expanded` of the view holds the ids of the expanded groups: a client expands or
-# collapses a group by writing this state, and then reads the lines again. The workspace keeps, for
-# each expanded group, the list of its members with the position of each one. A read finds the
-# lines that it returns from these positions and from the number of lines under each expanded
-# group, so it reads only the items of the lines that it returns.
+# collapses a group by writing this state, and then reads the lines again. The tree follows the
+# groups to any depth: a group that is a member of another group shows under it, and a group that
+# holds itself, directly or through other groups, shows collapsed inside itself.
+#
+# The workspace keeps the members of each group, in the order of the source, and the items that
+# are in no group, as values join and leave groups. A read finds the lines that it returns from the
+# positions of the expanded groups in these lists and from the number of lines under each expanded
+# group, so it reads only the items of the lines that it returns. A read never waits for the work
+# of the workspace.
 
 """
     AllItems()
@@ -57,10 +62,10 @@ write!(workspace, "view/tree/state/expanded", ["run"])
 read(workspace, "view/tree/input/items"; rows=1:40)
 ```
 
-A read takes the time of the lines that it returns and of the number of expanded groups, whatever
-the number of items and of members. The read that follows the expanding of a group also lists the
-members of that group once, which takes the time of their number, and so does the read that
-follows a change of the members of an expanded group. Collapsing a group lists nothing.
+The members of a group show in the order in which their items came to the workspace, which is the
+order of the source for the items read from it. A read never waits for the work of the
+workspace. It takes the time of the lines that it returns, and of a search for each expanded group
+in the lists that hold it.
 """
 struct TreeView <: AbstractView
     items::ViewInput
@@ -72,49 +77,92 @@ TreeView(; items::ViewInput=AllItems(), expanded::Vector{String}=String[], scrol
     TreeView(items, ViewOutput(LiveSelection()), expanded, scrollTop)
 DataBrowserAPI.kind(::Type{TreeView}) = :tree
 
-# A list of ids that the tree shows at one level, such as the members of a group, with the position
-# of each id in it. `from` is the vector that it was made from: when a list comes from another
-# vector, the tree makes it again.
-struct Listed
-    from::Vector{String}
-    ids::Vector{String}
-    position::Dict{String,Int}
-end
-
-# What the tree views of one workspace keep between reads: the list of the first level of each
-# view and of the members of each group that a view expanded, and the number of members of each
-# group.
-# TODO: release the list of a group that no view expands any more.
+# What the tree views of one workspace keep, as values join and leave groups:
+#
+# - `members`, the members of each group, in the order in which their items first came to the
+#   workspace, which is the order of the source for the items read from it. A member that names a
+#   source item stands for the values that it gives, so these are values of the workspace.
+#   `numbers` holds the number of each member in the table `items`, which gives that order.
+# - `roots`, the items that are in no group: the first level of a tree of every item. `sorted`
+#   holds them in the order of `sort!`, with the sort key of each in `ranks`, as the last read of a
+#   tree sorted them with the order `order`. `stale` holds the items that joined or left `roots`
+#   since then.
+# TODO: the members of a group show in the order of the source, and not in the order of `sort!`.
 struct Trees
-    lists::Dict{Tuple{Symbol,String},Listed}
-    counts::Dict{String,Int}
+    members::Dict{String,Vector{String}}
+    numbers::Dict{String,Vector{Int32}}
+    roots::Set{String}
+    sorted::Vector{String}
+    ranks::Vector{Any}
+    order::Base.RefValue{Any}
+    stale::Set{String}
 end
-Trees() = Trees(Dict{Tuple{Symbol,String},Listed}(), Dict{String,Int}())
+Trees() = Trees(Dict{String,Vector{String}}(), Dict{String,Vector{Int32}}(), Set{String}(), String[], Any[], Ref{Any}(nothing), Set{String}())
 
 # TODO: make this a field of the workspace.
 const TREES = Base.Lockable(WeakKeyDict{Workspace,Trees}())
 const NO_IDS = String[]
 
 """
-    recount!(workspace, group, holds)
+    recount!(workspace, group, x, holds)
 
-Internal. Count one member more in `group`, or with `holds = false` one less, and forget the list
-of its members, so that the next read of a tree lists them again. `membership!` calls it, under the
-catalog lock, each time a value joins or leaves a group.
+Internal. Make the value `x` a member of `group` in the trees of `workspace`, or with
+`holds = false` no longer one. `membership!` calls it, under the catalog lock, each time a value
+joins or leaves a group. A value that joins takes the time of a search in the members of `group`,
+and of the members that come after it; a value that leaves takes the time of all the members.
 """
-function recount!(workspace::Workspace, group::String, holds::Bool)::Nothing
+function recount!(workspace::Workspace, group::String, x::String, holds::Bool)::Nothing
     @lock TREES begin
         trees = get!(Trees, TREES[], workspace)
-        trees.counts[group] = get(trees.counts, group, 0) + (holds ? 1 : -1)
-        ## TODO(scale): while the members of an expanded group change, as when the workspace first
-        ## reads its source, each read lists all of them again.
-        delete!(trees.lists, (:group, group))
+        held, numbers = get!(Vector{String}, trees.members, group), get!(Vector{Int32}, trees.numbers, group)
+        if holds
+            n = get(workspace.items.index, x, Int32(0))
+            at = searchsortedlast(numbers, n) + 1
+            insert!(held, at, x)
+            insert!(numbers, at, n)
+        else
+            at = findfirst(==(x), held)
+            at === nothing || (deleteat!(held, at); deleteat!(numbers, at))
+        end
+        isempty(held) && (delete!(trees.members, group); delete!(trees.numbers, group))
     end
     return nothing
 end
 
-# An item at the first level of a tree of every item.
-in_no_group(item)::Bool = isempty(item.groups)
+"""
+    rooted!(workspace, x)
+
+Internal. Make the trees of `workspace` show the item `x` at their first level when the workspace
+has it and it is in no group, and not otherwise. `write!` calls it, under the catalog lock, each
+time it writes the cells of an item.
+"""
+function rooted!(workspace::Workspace, x::String)::Nothing
+    root = haskey(workspace.versions, x) && !haskey(workspace.groups, x)
+    @lock TREES begin
+        trees = get!(Trees, TREES[], workspace)
+        root == (x in trees.roots) && return nothing
+        root ? push!(trees.roots, x) : delete!(trees.roots, x)
+        push!(trees.stale, x)
+    end
+    return nothing
+end
+
+# The ids `ids`, sorted by their keys `ranks` in the order `order`, merged with `joined`, whose keys
+# are `added`: the ids and the keys of both, sorted.
+function merged(order, ids, ranks, joined, added)
+    at = sortperm(added; order)
+    joined, added = joined[at], added[at]
+    found, keys = sizehint!(String[], length(ids) + length(joined)), sizehint!(Any[], length(ids) + length(joined))
+    n, m = 1, 1
+    while n <= length(ids) || m <= length(joined)
+        if m > length(joined) || n <= length(ids) && !Base.Order.lt(order, added[m], ranks[n])
+            push!(found, ids[n]); push!(keys, ranks[n]); n += 1
+        else
+            push!(found, joined[m]); push!(keys, added[m]); m += 1
+        end
+    end
+    return found, keys
+end
 
 """
     lines(workspace, view::TreeView, id, rows) -> (total, table)
@@ -126,40 +174,43 @@ the columns and for the time that it takes.
 function lines(workspace::Workspace, view::TreeView, id::AbstractString, rows)
     version, views = (@atomic workspace.items.version), workspace.views
     expanded = @lock views.lock convert(Vector{String}, views.values["view/$id/state/expanded"])
-    ## TODO(scale): the workspace runs `in_no_group` on every item at the first read, and again when
-    ## no read asked for 10 seconds; afterwards only on the items that change.
+    shared = @atomic workspace.shared
     ## TODO(scale): a `Link` gives a new vector at each read, so its first level is listed each time.
-    given = view.items isa AllItems ? select(workspace, in_no_group).id : items(workspace, view.items)
+    given = view.items isa AllItems ? nothing : items(workspace, view.items)
     table = (id=String[], label=String[], depth=Int[], group=Bool[], expanded=Bool[], count=Int[], readiness=String[])
-    ## The catalog lock keeps the members of the groups as they are while a read goes through them.
-    total = @lock workspace.catalog.lock @lock TREES begin
+    ## The lock of the trees keeps the members of the groups as they are while a read goes through
+    ## them. A worker waits for it only when a value joins or leaves a group meanwhile.
+    total = @lock TREES begin
         trees = get!(Trees, TREES[], workspace)
-        function listed(resolve, key, from)
-            found = get(trees.lists, key, nothing)
-            found !== nothing && found.from === from && return found
-            ids = unique!(resolve(from))
-            return trees.lists[key] = Listed(from, ids, Dict(x => n for (n, x) in enumerate(ids)))
-        end
-        roots = listed(copy, (:view, String(id)), given)
-        ## The members of each expanded group. A member that names a source item stands for the
-        ## values that it gives.
-        ## TODO: the members show in the order of `members`; show them in the order of `sort!`.
-        inside = Dict{String,Listed}()
-        for group in expanded
-            cell(version, group, :type, Any) <: AbstractGroup || continue
-            inside[group] = listed((:group, group), get(workspace.members, group, NO_IDS)) do from
-                String[x for member in from for x in (haskey(workspace.sources, member) ? values(workspace, member) : (member,))]
+        ## The items in no group, in the order of `sort!`: the items that joined them since the
+        ## last read are sorted, and merged with the others. Another order sorts all of them.
+        ## TODO(scale): a change of their labels or metadata leaves them in the order they had.
+        if given === nothing && (trees.order[] !== shared.order || !isempty(trees.stale))
+            if trees.order[] !== shared.order
+                union!(trees.stale, trees.roots, trees.sorted)
+                trees.order[] = shared.order
             end
+            kept = [n for n in eachindex(trees.sorted) if !(trees.sorted[n] in trees.stale)]
+            joined = String[x for x in trees.stale if x in trees.roots]
+            found = Selection(workspace, version, shared, Int32[number(version, x) for x in joined]; every=true)
+            ranks = Any[Base.invokelatest(shared.order.by, row) for row in found]
+            ids, ranks = Base.invokelatest(merged, shared.order.order, trees.sorted[kept], trees.ranks[kept], joined, ranks)
+            copy!(trees.sorted, ids)
+            copy!(trees.ranks, ranks)
+            empty!(trees.stale)
         end
-        ## The expanded groups in each list, by their positions in it.
-        open = IdDict{Listed,Vector{Pair{Int,String}}}()
-        for group in keys(inside), list in [roots; [inside[x] for x in get(workspace.groups, group, NO_IDS) if haskey(inside, x)]]
-            position = get(list.position, group, 0)
-            position > 0 && push!(get!(Vector{Pair{Int,String}}, open, list), position => group)
+        roots = given === nothing ? trees.sorted : unique(given)
+        ## The members of each expanded group, and the expanded groups in each list with their
+        ## positions in it.
+        inside = Dict{String,Vector{String}}(group => trees.members[group] for group in expanded if haskey(trees.members, group))
+        open = IdDict{Vector{String},Vector{Pair{Int,String}}}()
+        for group in keys(inside), list in Any[roots, (inside[x] for x in cell(version, group, :groups, NO_IDS) if haskey(inside, x))...]
+            position = findfirst(==(group), list)
+            position === nothing || push!(get!(Vector{Pair{Int,String}}, open, list), position => group)
         end
         foreach(sort!, values(open))
         ## The number of lines of `list`, whose groups in `path` hold it: those show collapsed.
-        height(list, path) = length(list.ids) +
+        height(list, path) = length(list) +
             sum(height(inside[group], [path; group]) for (_, group) in get(open, list, ()) if !(group in path); init=0)
         total = height(roots, String[])
         range = rows === nothing ? (1:total) : intersect(rows, 1:total)
@@ -169,13 +220,14 @@ function lines(workspace::Workspace, view::TreeView, id::AbstractString, rows)
             next = 1
             function plain(through, opened)
                 for n in max(next, next + first(range) - at):min(through, next + last(range) - at)
-                    x = list.ids[n]
+                    x = list[n]
                     push!(table.id, x)
                     push!(table.label, cell(version, x, :label, x))
                     push!(table.depth, depth)
-                    push!(table.group, cell(version, x, :type, Any) <: AbstractGroup)
+                    held = get(trees.members, x, NO_IDS)
+                    push!(table.group, !isempty(held) || cell(version, x, :type, Any) <: AbstractGroup)
                     push!(table.expanded, opened && n == through)
-                    push!(table.count, get(trees.counts, x, 0))
+                    push!(table.count, length(held))
                     push!(table.readiness, string(readiness(version, x)))
                 end
                 at += through - next + 1
@@ -188,7 +240,7 @@ function lines(workspace::Workspace, view::TreeView, id::AbstractString, rows)
                 at + under > first(range) && at <= last(range) && walk(inside[group], depth + 1, at, [path; group])
                 at += under
             end
-            plain(length(list.ids), false)
+            plain(length(list), false)
         end
         isempty(range) || walk(roots, 0, 1, String[])
         total
