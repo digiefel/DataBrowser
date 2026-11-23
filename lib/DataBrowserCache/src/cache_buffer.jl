@@ -551,9 +551,10 @@ function edit!(store::WideRowStore{K}, rows::AbstractVector{<:Pair{K}}; fresh=()
         _writable(store) || return
         ## Every value is checked before anything changes, in one hold of the lock, so that another
         ## writer cannot add the same column in between.
-        new = Dict{Symbol,MetadataColumn}()
+        new = nothing
         for (_, row) in rows, (name, value) in row
             (value === missing || haskey(store.typed, (name, typeof(value)))) && continue
+            new === nothing && (new = Dict{Symbol,MetadataColumn}())
             column = Symbol(name, "::", _type_name(typeof(value)))
             found = get(store.columns, column, nothing)
             if found !== nothing
@@ -567,10 +568,12 @@ function edit!(store::WideRowStore{K}, rows::AbstractVector{<:Pair{K}}; fresh=()
                 haskey(new, column) || (new[column] = _new_column(name, value))
             end
         end
-        merge!(store.columns, new)
-        merge!(store.typed, Dict((column.metadata, column.type) => name for (name, column) in new))
-        append!(store.column_order, keys(new))
-        append!(store.pending_columns, keys(new))
+        if new !== nothing
+            merge!(store.columns, new)
+            merge!(store.typed, Dict((column.metadata, column.type) => name for (name, column) in new))
+            append!(store.column_order, keys(new))
+            append!(store.pending_columns, keys(new))
+        end
         for (key, row) in rows
             previous, writing = get(store.queued, key, nothing), get(store.writing, key, nothing)
             ## A fresh key that a queued or running flush deletes is still in the table until then.
@@ -1592,9 +1595,8 @@ function _flush_to_db!(
         )
         isempty(rows) || _append_table!(store.writer.connection, store.table_name) do appender
             for row in rows
-                for column in fieldnames(R)
-                    DuckDB.append(appender, getproperty(row, column))
-                end
+                ## The fields as a tuple, so that each call is compiled for the type of its field.
+                foreach(value -> DuckDB.append(appender, value), ntuple(i -> getfield(row, i), Val(fieldcount(R))))
                 DuckDB.end_row(appender)
             end
         end

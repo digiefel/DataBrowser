@@ -378,7 +378,7 @@ function Base.setindex!(cache::CacheDB, record::NamedTuple, key::Integer)::Recor
     record, key, started = convert(Record, Base.structdiff(record, NamedTuple{(:metadata,)})), Int64(key), time_ns()
     length(metadata) == length(record.items) || throw(ArgumentError("one metadata dictionary is needed for each item"))
     item_keys = [output_key!(cache, key, item.id) for item in record.items]
-    fresh = @lock cache.key_lock Set(x for x in [key; item_keys] if x in cache.unwritten)
+    fresh = @lock cache.key_lock Int64[x for x in Iterators.flatten(((key,), item_keys)) if x in cache.unwritten]
     ## The metadata goes first: it is the only part that the cache may refuse.
     edit!(cache.output_metadata, [x => values for (x, values) in zip(item_keys, metadata)]; fresh)
     @lock cache.key_lock setdiff!(cache.unwritten, fresh)
@@ -386,11 +386,13 @@ function Base.setindex!(cache::CacheDB, record::NamedTuple, key::Integer)::Recor
     started = time_ns()
     before = @lock cache.key_lock get(cache.records, key, nothing)
     @lock cache.key_lock cache.records[key] = record
-    ids = Set(item.id for item in record.items)
-    for item in (before === nothing ? SavedOutput[] : before.items)
-        item.id in ids && continue
-        delete!(cache.outputs, output_key!(cache, key, item.id))
-        delete!(cache.output_metadata, output_key!(cache, key, item.id))
+    if before !== nothing
+        ids = Set(item.id for item in record.items)
+        for item in before.items
+            item.id in ids && continue
+            delete!(cache.outputs, output_key!(cache, key, item.id))
+            delete!(cache.output_metadata, output_key!(cache, key, item.id))
+        end
     end
     for (position, (x, item)) in enumerate(zip(item_keys, record.items))
         (x in fresh ? append! : edit!)(cache.outputs, x, OutputRow(x, key, item.id, item.depth, position, item.label,
