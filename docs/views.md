@@ -223,9 +223,10 @@ What `read` returns depends on the address:
 
 | Address | `kind` | The reply holds |
 | --- | --- | --- |
-| an input | `:items` | `table`, with one row for each item and the columns `id`, `label`, `groups`, `tags`, and one for each metadata key of the workspace |
+| an input | `:items` | `table`, with one row for each item and the columns `id`, `label`, `groups`, `tags`, one for each metadata key of the workspace, and `readiness`, which is `"FAILED"` for an item that failed |
 | the input of a `TreeView` | `:items` | `table`, with one row for each *line*, an item at one place of the tree, and the columns `id`, `label`, `depth`, `group`, `expanded`, `count`, `readiness` |
 | an input, with `path=[id, "data"]` | the kind of the data | a part of the data of the item with that id |
+| an input, with a `path` that starts with the id of an item that failed | `:failure` | `message`, the text of the error |
 | an output or a state | the kind of what was written | that value; `missing` for an output that was never written |
 | `views` | `:views` | `table`, with one row for each view, in the order in which they were added, and the columns `id`, `kind`, and `inputs`, `outputs` and `state`, each a dictionary from the name of a field to its address |
 | `layout` | `:text` | `text`, the layout as JSON text; `missing` before the first write |

@@ -130,6 +130,11 @@
   background: var(--selected);
 }
 
+/* The row of an item that failed. */
+.table .rows .row.failed {
+  color: light-dark(#d1343f, #f0616d);
+}
+
 /* The row that the keyboard moves from. */
 .table .rows .row.cursor {
   box-shadow: inset 2px 0 var(--accent);

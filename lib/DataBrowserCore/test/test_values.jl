@@ -20,6 +20,7 @@ const VALUES = Dict{String,Any}(
     "settings" => Dict{String,Any}("gain" => 2.5, "channels" => ["a", "b"], "probe" => Dict("tip" => "W")),
     "model" => sin,
     "bytes" => Vector{UInt8}("bytes"),
+    "broken" => nothing,
 )
 # The data of the item `huge` is an array that does not fit in memory whole. It is made at each
 # call: the workspace hashes every element of a constant that the code of a project uses.
@@ -53,11 +54,16 @@ struct Doubled <: AbstractDataItem
 end
 DataBrowserAPI.id(doubled::Doubled) = doubled.name
 DataBrowserAPI.data(doubled::Doubled) = 2 .* VALUES[doubled.name]
-DataBrowserAPI.process(::ValuesProject, sample::Holder) = sample.name == "cube" ? Doubled(sample.name) : sample
+# The `process` of the item `broken` fails.
+function DataBrowserAPI.process(::ValuesProject, sample::Holder)
+    sample.name == "broken" && error("broken on purpose")
+    return sample.name == "cube" ? Doubled(sample.name) : sample
+end
 
 @testset "values: the data of an item is read through an input" begin
     workspace = W.open_workspace(ValuesProject(), ValuesSource(); cache=false)
     try
+        W.wait_workspace_idle!(workspace; timeout=60)
         W.visualize!(workspace, W.ValueView(; items=FixedItems(NAMES)); id="value")
         address = "view/value/input/items"
         # A read never waits: it tells that the data is on its way, and the subscriber reads again.
@@ -79,6 +85,10 @@ DataBrowserAPI.process(::ValuesProject, sample::Holder) = sample.name == "cube" 
         @test ready("settings", "metadata", "type").text == "Dict{String, Any}"
         # The data of the cube is the result of `process`.
         @test ready("cube", "data"; ranges=[1:1, 1:1, 1:2]).values == 2 .* VALUES["cube"][1:1, 1:1, 1:2]
+        # An item that failed gives its error in place of its data, and shows as failed.
+        @test occursin("broken on purpose", ready("broken", "data"; ranges=[1:2]).message)
+        rows = read(workspace, address; columns=["id", "readiness"]).table
+        @test rows.readiness[findfirst(==("broken"), rows.id)] == "FAILED"
 
         # A subscriber of the input wakes when the data of an item is there.
         W.visualize!(workspace, W.ValueView(; items=FixedItems(["settings"])); id="late")

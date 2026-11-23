@@ -8,6 +8,7 @@
 //     text        text, read in pieces as it scrolls
 //     bytes       the bytes as hexadecimal numbers
 //     scalar      the value
+//     failure     the error of an item that failed
 //     structure   an image, a page or the text that Julia shows for it; or the list of its fields,
 //                 each of which opens to its own value
 //
@@ -182,6 +183,11 @@ export default renderer('value', (el, rt, view) => {
           lines.push(at.toString(16).padStart(8, '0') + '  ' + [...reply.bytes.subarray(at, at + 16)].map(byte => byte.toString(16).padStart(2, '0')).join(' '))
         body.replaceChildren(element('pre', 'value-text', lines.join('\n')), element('div', 'value-note', `${reply.total} bytes`))
       }
+    }
+    if (probe.kind === 'failure') {
+      body.className = 'value-body failed'
+      body.replaceChildren(element('pre', 'value-text', probe.message))
+      return async () => {}
     }
     if (probe.kind === 'scalar') {
       const shownValue = cell(probe.value)

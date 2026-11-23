@@ -50,6 +50,7 @@ export type Reply = { revision: number; working: boolean; type?: string; represe
   /** `start` is the first byte that an output of a terminal still keeps. */
   | { kind: 'bytes'; bytes: Uint8Array; range: [number, number]; total: number; start?: number }
   | { kind: 'scalar'; value: unknown }
+  | { kind: 'failure'; message: string }
   | { kind: 'structure'; fields: Field[]; total: number }
   | { kind: 'representation'; mime: string; bytes: Uint8Array }
 )

@@ -154,12 +154,12 @@ export default renderer('table', (el, rt, view) => {
         again = false
         const first = Math.floor(top / ROW_HEIGHT)
         // The columns on screen, and the ones less than WIDTH pixels to the left or right of it, which a
-        // short scroll shows. Every row also carries its id.
+        // short scroll shows. Every row also carries its id, and its readiness when the input has one.
         const all = columns()
         const placed = all.filter(column => column.left + column.width > el.scrollLeft - WIDTH && column.left < el.scrollLeft + el.clientWidth + WIDTH)
         const batch = await rt.read(view.inputs.rows, {
           rows: [first, first + Math.ceil(el.clientHeight / ROW_HEIGHT) + 1],
-          columns: [...new Set(['id', ...placed.map(column => column.name)])],
+          columns: [...new Set(['id', ...names.filter(name => name === 'readiness'), ...placed.map(column => column.name)])],
         })
         // The input holds items, or the table that a computation gave.
         if (!('table' in batch)) continue
@@ -185,6 +185,7 @@ export default renderer('table', (el, rt, view) => {
         for (const [i, row] of ([...rows.children] as HTMLElement[]).entries()) {
           row.classList.toggle('selected', chosen.has(String(values[i].id)))
           row.classList.toggle('cursor', first + i === cursor)
+          row.classList.toggle('failed', values[i].readiness === 'FAILED')
           row.dataset.id = String(values[i].id)
         }
         // The element can scroll only now that the spacer has its height.

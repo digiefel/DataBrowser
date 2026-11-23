@@ -37,7 +37,7 @@
 #
 # One task of the workspace, `tell!`, gives each input its revisions and calls the functions given
 # to `subscribe`. An input gets a new revision when it holds other ids, or when one of its items
-# gets a new result, label, tags or metadata, so a change of an item wakes only the subscribers of
+# gets a new result, label, tags, metadata or readiness, so a change of an item wakes only the subscribers of
 # the inputs that hold it. The task sleeps until a value may have changed: `select!`, `tag!` and `sort!` wake it when they publish the shared state,
 # the publishing task `keep!` ([`Items.jl`](Items.md)) wakes it when it publishes a version of the
 # table `items`, which also follows a change of the project's code, and `write!` and `visualize!`
@@ -52,11 +52,12 @@
 
 """
     TableView(; rows=LiveSelection(), selection=ViewOutput(), scrollTop=0.0,
-        widths=Dict(), order=[], hidden=["id"], sortBy="", descending=false)
+        widths=Dict(), order=[], hidden=["id", "readiness"], sortBy="", descending=false)
 
 A view of kind `:table`. Its rows are the items of its input `rows` with their metadata: one row
-for each item, and one column for its id, its label, its groups, its tags and each metadata key of
-the workspace. The table shows no data of an item; a [`ValueView`](@ref) shows that. Its output
+for each item, and one column for its id, its label, its groups, its tags, each metadata key of
+the workspace and its readiness. A client shows the row of an item that failed as failed. The
+table shows no data of an item; a [`ValueView`](@ref) shows that. Its output
 `selection` holds the ids of the items that a person selects in the table. With
 `selection=ViewOutput(LiveSelection())`, the table also selects these items in the workspace.
 
@@ -94,7 +95,7 @@ struct TableView <: AbstractView
     descending::Bool
 end
 TableView(; rows::ViewInput=LiveSelection(), selection::ViewOutput=ViewOutput(), scrollTop::Real=0.0,
-    widths::AbstractDict=Dict{String,Float64}(), order::Vector{String}=String[], hidden::Vector{String}=["id"],
+    widths::AbstractDict=Dict{String,Float64}(), order::Vector{String}=String[], hidden::Vector{String}=["id", "readiness"],
     sortBy::AbstractString="", descending::Bool=false) =
     TableView(rows, selection, scrollTop, widths, order, hidden, sortBy, descending)
 DataBrowserAPI.kind(::Type{TableView}) = :table
@@ -234,8 +235,8 @@ The revision of the value at `address`: a number that increases each time the va
 - `views` counts the views added.
 - `layout`, an output or a state counts its writes.
 - An input counts its changes: other ids, as after `select!` for a `LiveSelection` or after a write
-  to the output that a `Link` names, and a new result, label, tags or metadata of one of its
-  items. A `Computed` input also counts each time its computation starts, and each time its
+  to the output that a `Link` names, and a new result, label, tags, metadata or readiness of one
+  of its items. A `Computed` input also counts each time its computation starts, and each time its
   result is ready. The task [`tell!`](@ref) counts them, shortly after each change.
 """
 function revision(workspace::Workspace, address::AbstractString)::Int
@@ -256,6 +257,10 @@ time the value has a new revision. `close` on the returned subscription ends the
 `f` gets the latest revision only. While a call of `f` runs, the workspace calls it no second time:
 when the call returns, and the value changed in the meantime, one call follows with the latest
 revision, however many times the value changed. `f` reads the value with [`read`](@ref read(::Workspace, ::AbstractString)).
+
+The workspace calls `f` on the interactive thread of Julia, where the clients are answered, so
+that the call does not wait for the computations of the workspace. `f` should therefore return
+quickly: for work that takes long, such as drawing a figure, start a task with `Threads.@spawn`.
 
 ```julia
 subscription = subscribe(workspace, "view/table1/input/rows") do revision
@@ -285,8 +290,8 @@ given to [`subscribe`](@ref), until the workspace stops. The workspace starts th
 opens. The task sleeps until `views.event` wakes it, and then
 
 1. takes the items that changed since it last woke: the items that `keep!` gave it, which were
-   added or removed, or got a new result, label, groups or metadata, and the items whose tags
-   changed;
+   added or removed, or got a new result, label, groups, metadata or readiness, and the items
+   whose tags changed;
 2. gives a new revision to each input that holds one of these items, and to each input whose ids
    come from another list than before: another selection for a `LiveSelection`, a write to the
    output that a `Link` names, another order for the `AllItems` of a tree, or another result
@@ -298,7 +303,8 @@ opens. The task sleeps until `views.event` wakes it, and then
 4. reads the revision of each subscribed address, and calls each function that did not get that
    revision yet, unless a call of the function still runs. Each call runs in its own task, which
    wakes this task when it ends, so that a slow function delays no other and gets the latest
-   revision next.
+   revision next. The task and the calls run on the interactive thread, so that a subscriber is
+   called while the workers run jobs on the default threads.
 
 The task keeps the ids of each input as a set, so one pass takes the time of the number of items
 that changed, for each input, and of the number of subscriptions and of `Computed` inputs,
@@ -308,8 +314,6 @@ An input type that a project defines gets other ids when its method of `items` r
 vector than before, so the method returns the same vector while the ids are the same.
 
 TODO(scale): a change of the tags takes the time of the number of items that have a tag.
-TODO: the column `readiness` of a tree changes without a new revision while an item waits, runs or
-fails; give `tell!` the items whose readiness changed.
 """
 function tell!(views::Views, workspace::Workspace)::Nothing
     ## Owned by this task: for each input, the value that its ids were read from and the ids as a
@@ -455,7 +459,7 @@ function tell!(views::Views, workspace::Workspace)::Nothing
                 for subscription in subscriptions
                     (subscription.running || subscription.sent >= latest) && continue
                     subscription.sent, subscription.running = latest, true
-                    Threads.@spawn try
+                    Threads.@spawn :interactive try
                         ## The latest world, so that `f` can be a function defined after the
                         ## workspace opened.
                         (@atomic subscription.closed) || Base.invokelatest(subscription.f, latest)
@@ -567,13 +571,28 @@ end
 # ```
 
 """
+    Failure(message)
+
+What an item that failed has in place of its data: the message of the error of the computation
+that gives its latest version, as its `process`. [`read`](@ref read(::Workspace, ::AbstractString)) gives it as a
+reply of the kind `:failure`.
+"""
+struct Failure
+    message::String
+end
+kindof(::Failure) = :failure
+part(failure::Failure, ::Val{:failure}; _...) = (; kind=:failure, message=failure.message)
+# A path into the data of a failed item leads to its failure.
+field(failure::Failure, ::AbstractString) = failure
+
+"""
     loaded(workspace, address, id) -> Union{Nothing,Some}
 
 Internal. The latest version of the item `id` as `Some(item)`, for a read of its data at
 `address`, or `nothing` while the item is computed or read from its store. The call never waits:
 it asks for the item ahead of background work, as `processed` does, a task then reads it with
 `materialize_items`, and `address` gets a new revision when the item is there, so that its
-subscribers read again. An item that failed throws its error.
+subscribers read again. An item that failed gives its [`Failure`](@ref) in place of the item.
 
 The workspace keeps the 16 items that the reads loaded last, so the reads that follow take the
 time of the part that they read.
@@ -584,7 +603,10 @@ function loaded(workspace::Workspace, address::AbstractString, id::AbstractStrin
     views = workspace.views
     haskey(workspace, id) || error("The workspace has no item with the id '$id'")
     processed(workspace, [id]) || return nothing
-    at = revision(workspace, [id])
+    version = @atomic workspace.items.version
+    row = cell(version, id, :version, Catalogs.NOWHERE)
+    version.rows.readiness[row] == FAILED && return Some(Failure(version.rows.failure[row]))
+    at = revision(version, [id])
     @lock views.lock begin
         found = findfirst(kept -> kept.id == id && kept.at == at, views.loaded)
         if found === nothing
@@ -597,7 +619,7 @@ function loaded(workspace::Workspace, address::AbstractString, id::AbstractStrin
                 result = try
                     Some(only(materialize_items(workspace, [kept.id])))
                 catch error
-                    ErrorException(sprint(showerror, error))
+                    Some(Failure(sprint(showerror, error)))
                 end
                 @lock views.lock begin
                     kept.result[] = result
@@ -609,7 +631,6 @@ function loaded(workspace::Workspace, address::AbstractString, id::AbstractStrin
         end
         kept = views.loaded[found]
         kept.result[] === nothing && push!(kept.waiting, address)
-        kept.result[] isa Exception && throw(kept.result[])
         return kept.result[]
     end
 end
@@ -665,8 +686,10 @@ function, still shows as text and through its fields.
 
 **The items of an input.** A reply of the kind `:items` holds `table`, with one row for each item
 in the range `rows` and one column for each name in `columns`, and `total`, the number of items of
-the input. The columns are those of a [`Selection`](@ref): `id`, `label`, `groups`, `tags` and one
-for each metadata key of the workspace. This table is one way to show the items; the items
+the input. The columns are those of a [`Selection`](@ref), `id`, `label`, `groups`, `tags` and one
+for each metadata key of the workspace, and the column `readiness`, which holds `"CURRENT"`,
+`"WORKING"`, `"UNPROCESSED"` or `"FAILED"` (see [`readiness`](@ref)). A request for the column `id`
+alone reads no other cell. This table is one way to show the items; the items
 themselves are reached by their ids. `read` never waits for an item: an item that is not computed
 yet shows the label and metadata of its latest version that has a result, and an id that the
 workspace does not have shows empty cells. The input of a [`TreeView`](@ref) gives the lines of
@@ -684,8 +707,12 @@ read(workspace, "view/value1/input/items"; path=["map 3", "metadata"])
 
 `read` never waits for the data. While the item is computed, or read from its store, the reply
 holds `missing` as a scalar with `working=true`, and the input gets a new revision when the data
-is there. An item that failed throws its error. The workspace computes the item ahead of
-background work, and keeps the items that the reads loaded last; see [`loaded`](@ref).
+is there. The workspace computes the item ahead of background work, and keeps the items that
+the reads loaded last; see [`loaded`](@ref).
+
+**An item that failed.** When the computation of the latest version of the item failed, as its
+`process`, the reply has the kind `:failure` and holds `message`, the text of the error, whatever
+the rest of `path` and `asked`. A client shows the message where it would show the data.
 
 **The result of a computation.** A `Computed` input gives its last result that is ready, at once,
 and `working` tells whether a later result is being computed. A result that is a `Selection` or a
@@ -751,9 +778,15 @@ function read(workspace::Workspace, address::AbstractString; path=(), rows=nothi
             version = @atomic workspace.items.version
             view isa TableView && (ids = sorted(workspace, version, ids, split(address, '/')[2]))
             total, ids = length(ids), listed(ids)
-            selected = Selection(workspace, version, (@atomic workspace.shared), Int32[number(version, x) for x in ids]; every=true)
-            ## An id that the workspace does not have keeps its row, with the default cells.
-            found = (; kind=:items, table=merge(Tables.columns(selected), (; id=ids)), total)
+            if columns !== nothing && all(name -> Symbol(name) === :id, columns)
+                ## A client asks for the ids of a range of rows that a person selects.
+                found = (; kind=:items, table=(; id=ids), total)
+            else
+                selected = Selection(workspace, version, (@atomic workspace.shared), Int32[number(version, x) for x in ids]; every=true)
+                ## An id that the workspace does not have keeps its row, with the default cells.
+                state = String[string(readiness(version, x)) for x in ids]
+                found = (; kind=:items, table=merge(Tables.columns(selected), (; id=ids, readiness=state)), total)
+            end
         end
     end
     found.kind in (:items, :views) && columns !== nothing &&

@@ -181,7 +181,7 @@ end
         @test read(workspace, "view/table/output/selection").values == ["w1"]
         @test read(workspace, "view/table/state/scrollTop").value == 120.0
         @test only(read(workspace, "view/table/state/widths").fields) == (name="lot", kind=:scalar, summary="Float64", value=200.0)
-        @test read(workspace, "view/table/state/hidden").values == ["id"]
+        @test read(workspace, "view/table/state/hidden").values == ["id", "readiness"]
         @test JSON.parse(read(workspace, "layout").text) == Dict("split" => "row", "windows" => ["table", nothing])
         # A view declared again under its id keeps the values.
         W.visualize!(workspace, W.TableView(); id="table")

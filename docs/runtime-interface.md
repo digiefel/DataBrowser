@@ -181,9 +181,10 @@ there.
 | --- | --- | --- |
 | `views` | `views` | one row for each view, with the columns `id`; `kind`; and `inputs`, `outputs` and `state`, each the JSON text of an object from the name of a field to its address |
 | `layout` | `text` | the layout as JSON text; a scalar null before the first write |
-| an input, such as `view/table/input/rows` | `items` | one row for each item, with the columns `id`, `label`, `groups`, `tags`, and one for each metadata key of the workspace |
+| an input, such as `view/table/input/rows` | `items` | one row for each item, with the columns `id`, `label`, `groups`, `tags`, one for each metadata key of the workspace, and `readiness` |
 | the input of a tree view | `items` | one row for each line of the tree, with the columns `id`, `label`, `depth`, `group`, `expanded`, `count`, `readiness` |
 | an input with a `path` | the kind of the value that the path reaches | an item, its data or its metadata |
+| an input with a `path` that starts with the id of an item that failed | `failure` | `message`, the text of the error |
 | an output or a state | the kind of what was written | a scalar null for an output that was never written |
 
 For example, the row of a tree view with the id `tree` in a read of `views` holds:

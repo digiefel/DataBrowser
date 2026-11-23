@@ -6,18 +6,22 @@ module DataBrowserPlotsWGLMakieExt
 import Bonito, WGLMakie
 import DataBrowserPlots
 using Bonito: App, DOM, Observable, @js_str
-using DataBrowserAPI: items, label
 using DataBrowserCore: select, subscribe, write!
 using DataBrowserCore.CodeRevisions: code_revision
-using DataBrowserCore.Workspace: CODE_CHANGED
-using DataBrowserPlots: registered_plots
+using DataBrowserCore.Workspace: CODE_CHANGED, label, processed, revision
+using DataBrowserPlots: fitting
 
-# The style of a page: its content fills the window, and a text sits in the middle.
+# The style of a page: its content fills the window, and a text sits in the middle. The line of
+# the failed items sits in the lower left corner, over the figure, and its list opens above it.
 # TODO: the look of a figure belongs to Grafico: its defaults, the project and each user set it.
 # The page draws a figure as the code of its plot and the Makie theme in use give it.
 const STYLE = """
 .page { position: fixed; inset: 0; display: grid; grid-template: minmax(0, 1fr) / minmax(0, 1fr);
     place-items: center; background: #ffffff; color: #6a7180; font: 12px system-ui, sans-serif; }
+.failed { position: fixed; left: 8px; bottom: 6px; max-width: 90%; max-height: 60%; overflow: auto;
+    padding: 2px 6px; border-radius: 4px; background: #ffffffe6; color: #b3261e; }
+.failed summary { cursor: pointer; }
+.failed ul { margin: 4px 0; padding-left: 16px; color: #3c4150; }
 """
 
 # What a page does by itself. It tells the host that it is connected, through `connected`. It also
@@ -35,8 +39,8 @@ addEventListener('keydown', event => {
 
 function DataBrowserPlots.serve_plots(workspace; host::AbstractString="127.0.0.1", port::Integer=0)
     server = Bonito.Server(String(host), Int(port))
-    ## The open pages, each with the id of its view and the function that builds its figure again
-    ## when the code of its plot changed.
+    ## The open pages, each with the id of its view and the function that wakes its task, which
+    ## draws the figure again when the code of its plot changed.
     pages = Dict{Bonito.Session,Tuple{String,Function}}()
     pages_lock = ReentrantLock()
 
@@ -46,66 +50,85 @@ function DataBrowserPlots.serve_plots(workspace; host::AbstractString="127.0.0.1
         ## What the page shows: the figure, or a text while there is none. Bonito replaces the
         ## content of the page when the observable changes.
         shown, connected = Observable{Any}("Loading"), Observable(false)
-        ## The ids and the plot label of the figure that the page shows; then the
-        ## kinds of its items, the plot label and what `fitting` gave for them, or nothing after a
-        ## failure.
-        drawn, built = nothing, nothing
-        drawing = ReentrantLock()
-        ## The plot that draws items of `kinds` when the state `plot` holds `chosen`, or nothing
-        ## when none fits; then the labels of the plots that fit; then the revision of the code of
-        ## that plot.
-        function fitting(kinds, chosen)
-            plots = length(kinds) == 1 ? registered_plots(workspace.project, only(kinds)) : []
-            labels = String[plot.label for plot in plots]
-            at = findfirst(plot -> isempty(chosen) || plot.label == chosen, plots)
-            at === nothing && return nothing, labels, ""
-            return plots[at], labels, code_revision(Any[plots[at].setup, plots[at].draw]).hash
-        end
-        ## Runs off the main task: in a task of the workspace at each new revision of the items or
-        ## of the state `plot`, and when the page connects. Two calls never draw at
-        ## the same time, and each call reads the latest values.
-        ## TODO(scale): the items get a new revision at each change of any of them, and the figure
-        ## is then built again.
-        draw(_=nothing) = @lock drawing try
-            ## A page draws from the moment it is connected until its window closes.
-            isopen(session) || return
+        ## What the figure on the page was drawn from: the ids of its items, the revision of
+        ## their results, the label and the code of its plot. `nothing` when the page shows no
+        ## figure of these.
+        drawn = nothing
+        ## The last answer of `fitting`, which the next one starts from.
+        found = nothing
+        ## Wakes the task of the page: at each new revision of the items or of the state `plot`,
+        ## when the page connects, after a change of code, and when the page closes.
+        wake, closed = Base.Event(true), Ref(false)
+        function draw()
             ids = read(workspace, inputs["items"]; columns=[:id]).table.id
             chosen = read(workspace, state["plot"]).text
-            (ids, chosen) == drawn || (shown[] = "Loading")
-            ## Waits for the items that are still processing.
-            selection = select(workspace, ids)
-            kinds = unique(label(typeof(item)) for item in items(selection))
-            plot, labels, code = fitting(kinds, chosen)
+            found = fitting(workspace, ids, chosen, found)
             ## A client offers these labels as the values of the state `plot`.
-            labels == read(workspace, state["plots"]).values || write!(workspace, state["plots"], labels)
-            if plot === nothing
-                shown[] = "No plot"
-            else
-                figure = plot.setup(selection)
-                plot.draw(selection, figure)
-                ## The figure takes the size of the element around it, which fills the page.
-                shown[] = DOM.div(WGLMakie.WithConfig(figure; resize_to=:parent); style="width:100%;height:100%")
+            found.labels == read(workspace, state["plots"]).values || write!(workspace, state["plots"], found.labels)
+            ## The workspace computes the items ahead of its other work, and the input gets a
+            ## new revision as each one is ready or fails.
+            isempty(found.asking) || processed(workspace, found.asking)
+            if !isempty(found.waiting)
+                drawn = nothing
+                return isequal(shown[], "Loading") || (shown[] = "Loading")
             end
-            drawn, built = (ids, chosen), (kinds, chosen, labels, code)
-        catch error
-            @error "Failed to draw the plot view '$id'" exception = (error, catch_backtrace())
-            drawn, built = nothing, nothing
-            shown[] = sprint(showerror, error)
+            failed = isempty(found.failed) ? nothing : failures(found.failed)
+            if found.plot === nothing || isempty(found.drawn)
+                drawn = nothing
+                return shown[] = DOM.div(found.plot === nothing ? "No plot" : "", failed)
+            end
+            key = (found.drawn, revision(workspace, found.drawn), found.plot.label, code_revision(Any[found.plot.setup, found.plot.draw]).hash)
+            key == drawn && return
+            drawn === nothing && (shown[] = "Loading")
+            figure = try
+                selection = select(workspace, found.drawn)
+                figure = found.plot.setup(selection)
+                found.plot.draw(selection, figure)
+                figure
+            catch error
+                @error "The plot '$(found.plot.label)' of the plot view '$id' failed" exception = (error, catch_backtrace())
+                drawn = nothing
+                return shown[] = DOM.div("Plot failed: ", first(split(sprint(showerror, error), '\n')), failed)
+            end
+            ## The figure takes the size of the element around it, which fills the page.
+            shown[] = DOM.div(DOM.div(WGLMakie.WithConfig(figure; resize_to=:parent); style="width:100%;height:100%"), failed;
+                style="width:100%;height:100%")
+            drawn = key
         end
-        ## The latest world, so that the plot can be a function defined after the page opened.
-        Bonito.on(_ -> Threads.@spawn(Base.invokelatest(draw)), connected)
-        subscriptions = [subscribe(draw, workspace, inputs["items"]), subscribe(draw, workspace, state["plot"])]
-        ## After a method definition: draw when the code of the plot changed, when `register_plot!`
-        ## added or removed a plot for the items, and after a failure, which new code may end.
-        check() = @lock drawing begin
-            built !== nothing && Base.tail(fitting(built[1], built[2])) == built[3:4] || draw()
+        ## The items that failed, as a line that a person opens to see each item with the first
+        ## line of its error, which `read` gives as the data of the item.
+        function failures(ids)
+            message(x) = first(split(read(workspace, inputs["items"]; path=[x]).message, '\n'))
+            listed = [DOM.li(DOM.b(label(workspace, x)), ": ", message(x)) for x in first(ids, 100)]
+            length(ids) > 100 && push!(listed, DOM.li("and $(length(ids) - 100) more"))
+            return DOM.details(DOM.summary("$(length(ids)) failed"), DOM.ul(listed...); class="failed")
         end
-        @lock pages_lock pages[session] = (id, check)
+        ## The task of the page draws on a default thread, where the code of the plot and the
+        ## reads of the data delay no client. It draws again each time it is woken, with the
+        ## latest values, from the moment the page is connected until its window closes.
+        errormonitor(Threads.@spawn while true
+            wait(wake)
+            closed[] && break
+            connected[] || continue
+            try
+                ## The latest world, so that the plot can be a function defined after the page opened.
+                Base.invokelatest(draw)
+            catch error
+                @error "Failed to draw the plot view '$id'" exception = (error, catch_backtrace())
+                drawn = nothing
+                shown[] = "Plot failed"
+            end
+        end)
+        Bonito.on(_ -> notify(wake), connected)
+        subscriptions = [subscribe(_ -> notify(wake), workspace, inputs["items"]), subscribe(_ -> notify(wake), workspace, state["plot"])]
+        @lock pages_lock pages[session] = (id, () -> notify(wake))
         ## Bonito closes the session of a page about 30 seconds after its window closed, and at
         ## once when the server closes.
         Bonito.on(session.on_close) do _
             foreach(close, subscriptions)
             @lock pages_lock delete!(pages, session)
+            closed[] = true
+            notify(wake)
         end
         Bonito.evaljs(session, script(connected))
         return DOM.div(DOM.style(STYLE), DOM.div(shown; class="page"))
@@ -130,17 +153,11 @@ function DataBrowserPlots.serve_plots(workspace; host::AbstractString="127.0.0.1
         end
     end
     ## The workspace wakes this task after each definition of a method, such as an edit of the
-    ## project that Revise loads.
+    ## project that Revise loads. Each page then finds its plot again, and draws when the plot
+    ## or its code is another one.
     errormonitor(Threads.@spawn while Bonito.HTTPServer.isrunning(server)
         @lock CODE_CHANGED wait(CODE_CHANGED)
-        for (id, check) in @lock(pages_lock, collect(values(pages)))
-            try
-                ## The latest world, so that the check sees the new code.
-                Base.invokelatest(check)
-            catch error
-                @error "Failed to check the code of the plot view '$id'" exception = (error, catch_backtrace())
-            end
-        end
+        foreach(((_, woken),) -> woken(), @lock(pages_lock, collect(values(pages))))
     end)
     ## `close` on the server closes the open pages. Here end the subscription to the views and
     ## the task above.
