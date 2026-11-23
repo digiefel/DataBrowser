@@ -186,7 +186,10 @@ function check(args=ARGS)
             Dict("result" => result)
         end
         TOML.print(stdout, record["result"]; sorted=true)
-        full && write_report(records)
+        ## The report keeps each benchmark, also one that fails its checks.
+        write_report(records; sections=full ? ("precompile", "engine") : ("engine",))
+        failed = get(record["result"], "failed", Dict())
+        isempty(failed) || error("The engine benchmark failed its checks: " * join(keys(failed), ", "))
     end
     return nothing
 end

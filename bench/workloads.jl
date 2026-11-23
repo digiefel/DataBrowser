@@ -235,8 +235,9 @@ end
 
 """
 Warm each operation once, then measure identical workloads with fresh caches. Return the median of
-each measurement; fail when time grows faster than the number of items, or when the overhead for
-each item is above `OVERHEAD_LIMITS`.
+each measurement, and under `failed` the measurements that fail their check, each with its limit:
+time that grows faster than the number of items, or an overhead for each item above
+`OVERHEAD_LIMITS`.
 """
 function run_benchmark(repeats::Int)
     payload_source = prepared_source(PAYLOAD_ITEMS, PAYLOAD_ROWS)
@@ -248,16 +249,17 @@ function run_benchmark(repeats::Int)
         GC.gc()
         push!(samples, merge(measure_cache(payload_source), measure_scaling(scaling_sources)))
     end
-    result = Dict(String(name) => median(getproperty.(samples, name))
+    result = Dict{String,Any}(String(name) => median(getproperty.(samples, name))
         for name in keys(first(samples)))
+    failed = Dict{String,Float64}()
     for name in ("scan_exponent", "reopen_exponent")
-        result[name] <= MAX_EXPONENT || error("$name is $(round(result[name]; digits=2)), above " *
-            "$MAX_EXPONENT: time grows faster than the number of items")
+        result[name] <= MAX_EXPONENT || (failed[name] = MAX_EXPONENT)
     end
     for (name, limit) in pairs(OVERHEAD_LIMITS)
-        timed = endswith(String(name), "us_per_item")
-        result[String(name)] <= (timed ? 2limit : limit) || error("$name is $(round(result[String(name)]; digits=1)), " *
-            "above $(timed ? "twice " : "")its limit of $limit")
+        ## Time fails only above twice its limit.
+        limit = endswith(String(name), "us_per_item") ? 2limit : limit
+        result[String(name)] <= limit || (failed[String(name)] = limit)
     end
+    result["failed"] = failed
     return result
 end

@@ -96,10 +96,13 @@ verification once when the change is ready. The full command reuses successful u
 
 ## Measurements
 
-A successful full run writes `bench/status.txt`. Partial runs print their results and record them
-in ignored `bench/results/checks.toml`; they do not update the snapshot.
-The snapshot identifies measurement dates and input fingerprints. Review its diff with the code.
-Compare timings on the same machine, Julia version, thread count and workload.
+`bench/status.txt` is the record of the measurements: each run of the engine benchmark writes its
+section of the file when it ends, also when a check fails, and marks each failed measurement with
+its limit. A full run also writes the section of precompilation; a benchmark-only run keeps it as it
+was. Package test runs record their results in ignored `bench/results/checks.toml` only.
+The file identifies measurement dates and input fingerprints. Each change that affects performance
+commits the file from a benchmark run on that change, so `git log -p bench/status.txt` shows the
+effect of each change. Compare timings on the same machine, Julia version, thread count and workload.
 
 The engine workload uses prepared type-API values: 200 items × 10,000 rows × four Float64 columns.
 Throughput uses logical uncompressed payload bytes. `reopen_ms` is the time to open the workspace

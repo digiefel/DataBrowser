@@ -1,14 +1,16 @@
-# Julia 1.13.3; 10 threads; apple-m1; Darwin/aarch64
+# Julia 1.13.4; 10 threads; apple-m1; Darwin/aarch64
 # precompile: 2026-11-15T17:16:44.525; inputs 7046ad9c0a5db1c9fcb364e7c23a337faa98a17950f82918e1d7ba2fe6bd6f96
 precompile_s                        90.7113
-# engine: 2026-11-15T17:19:48.189; inputs 69f8583a565f3d14689b4186527a51bfa069af82f0eb2d94f7c4d11f3588489e
-cached_materialize_ms                1.9773
-concurrent_materialize_ms            7.8790
-peak_rss_mib                      3042.5469
-read_mib_s                        1940.4294
-reopen_exponent                      0.9877
-reopen_ms                           64.0009
-reopen_us_per_item                  55.4912
-scan_exponent                        0.9354
-scan_us_per_item                   104.2869
-write_mib_s                        117.7858
+# engine: 2026-11-23T13:39:32.839; inputs 7f1009d186d34a078de583037a065d61b87030a60ff74757917ced590e18fda7
+cached_materialize_ms                2.1165
+concurrent_materialize_ms            8.1788
+peak_rss_mib                      2536.9219
+read_mib_s                        1743.2100
+reopen_bytes_per_item            17736.2740   FAILED: limit 2000.0
+reopen_exponent                      1.0182
+reopen_ms                           20.9946
+reopen_us_per_item                  49.8640   FAILED: limit 6.0
+scan_bytes_per_item              38479.2308   FAILED: limit 2000.0
+scan_exponent                        0.9291
+scan_us_per_item                   134.5439   FAILED: limit 6.0
+write_mib_s                        100.9538
