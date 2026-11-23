@@ -4,7 +4,7 @@ using Test, DataBrowserCache, DataBrowserAPI, Tables
 struct CacheItem <: AbstractDataItem end
 
 """Save the record of the row with key 1, which gives one item for each metadata dictionary."""
-store_fixture_item!(cache, metadata...) = cache[1] = (; call="item", revision=UInt64(1),
+store_fixture_item!(cache, metadata...) = cache[1] = (; call=UInt64(7), revision=UInt64(1),
     result_revision=UInt64(1), item_revision=UInt64(0), type=Vector{CacheItem}, failure="",
     items=SavedOutput[(; id="item$i", depth=Int8(1), label="item", type=CacheItem, members=nothing)
         for i in eachindex(metadata)], metadata=Dict{Symbol,Any}[Dict{Symbol,Any}(x) for x in metadata])

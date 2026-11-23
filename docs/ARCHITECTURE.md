@@ -219,7 +219,7 @@ would fail if row 7 returned a `ProcessedItem`). The
 
 The *cache* is a DuckDB file kept per project at `databrowser/<project_name>/cache.duckdb` in the
 first Julia depot. It stores the id of its source, so opening the project on another source fails
-until the cache is rebuilt. It assigns each row a numeric *key*, indexed by the row's
+until the cache is rebuilt. It assigns each row a numeric *key*, indexed by a hash of the row's
 *computation id*: its function name and argument ids, such as `read(myproject, folder, a)` for a
 project named `myproject`. An argument that is the result of another row has the key of that row as
 its id, as in `process(myproject, a of @1)`, so an id stays short whatever the number of rows that

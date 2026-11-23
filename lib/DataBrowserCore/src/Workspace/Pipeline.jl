@@ -358,21 +358,17 @@ end
 
 Make the cells of the item `id` in the draft of the table `items` follow the workspace: its latest
 version, label, type, the revision and the key of its value, groups and source item. It also tells
-the trees whether the item is in no group (see [`rooted!`](@ref)). A new item takes a number that
-no item has, and an id that is not an item is left out. An item that leaves the workspace gives
-its number to the next new item: the versions published before keep their cells. The caller holds
-the catalog lock.
+the trees whether the item is in no group (see [`rooted!`](@ref)). A new id takes the next number,
+which it keeps until the workspace closes, and an id that is not an item is left out. The caller
+holds the catalog lock.
 """
 function write!(workspace::Workspace, x::String)::Nothing
     items, columns = workspace.items, workspace.items.columns
     rows, number = get(workspace.versions, x, nothing), get(items.index, x, Int32(0))
-    if rows === nothing
-        number == 0 && return nothing
-        items.index = Base.delete(items.index, x)
-        push!(items.free, number)
-    elseif number == 0
-        number = isempty(items.free) ? (items.count += Int32(1)) : pop!(items.free)
-        items.index = Base.PersistentDict(items.index, x => number)
+    if number == 0
+        rows === nothing && return nothing
+        number = items.count += Int32(1)
+        @lock items.index_lock items.index[x] = number
         write!(items, columns.id, number, x)
     end
     value = output(workspace, x)

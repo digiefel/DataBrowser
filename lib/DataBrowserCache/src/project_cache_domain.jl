@@ -1,4 +1,4 @@
-const PROJECT_CACHE_SCHEMA_VERSION = 50
+const PROJECT_CACHE_SCHEMA_VERSION = 51
 
 """
 The limit, in MiB, of the memory in which DuckDB keeps the pages it read from a cache file or from
@@ -67,7 +67,7 @@ const SavedOutput = @NamedTuple{
 
 """
 What the cache saves for one row, under the key of the row (see [`key!`](@ref)): `call`, the id of
-the computation of the row; `revision`, the revision of the row when it ran;
+the computation of the row, a hash of its function and arguments; `revision`, the revision of the row when it ran;
 `result_revision`, the revision of its result, which is `revision` or the revision of an earlier
 result `isequal` to it; `item_revision`, the revision of the code that describes its items; `type`,
 the type of its result; `failure`, its message when it failed, else empty; and `items`, the items
@@ -81,7 +81,7 @@ item, under the key of the item (see [`output_key!`](@ref)). `get(cache, key, no
 record, and `delete!(cache, key)` removes it with the metadata of its items.
 """
 const Record = @NamedTuple{
-    call::String,
+    call::UInt64,
     revision::UInt64,
     result_revision::UInt64,
     item_revision::UInt64,
@@ -114,7 +114,7 @@ OutputRow(row)::OutputRow = OutputRow(Int64(row.output_key), Int64(row.computati
 """The fields of a [`Record`](@ref) but its items, by the key of the row."""
 struct ComputationRevisionRow
     key::Int64
-    call::String
+    call::UInt64
     revision::UInt64
     result_revision::UInt64
     item_revision::UInt64
@@ -122,7 +122,7 @@ struct ComputationRevisionRow
     failure::String
 end
 
-ComputationRevisionRow(row)::ComputationRevisionRow = ComputationRevisionRow(Int64(row.key), String(row.call),
+ComputationRevisionRow(row)::ComputationRevisionRow = ComputationRevisionRow(Int64(row.key), UInt64(row.call),
     UInt64(row.revision), UInt64(row.result_revision), UInt64(row.item_revision), String(row.type_hex),
     String(row.failure))
 
@@ -175,7 +175,7 @@ mutable struct CacheDB
     ## lookup does not read them.
     records::Dict{Int64,Record}
     ## The key of each call of the records at opening, until a row of this session takes it.
-    kept_keys::Dict{String,Int64}
+    kept_keys::Dict{UInt64,Int64}
     ## The key of each item, by the key of its row and its id.
     output_keys::Dict{Tuple{Int64,String},Int64}
     ## The new keys: the keys below `next_key` that nothing had at opening, then `next_key` and up.
@@ -294,7 +294,7 @@ function open_cache_db(
             output_metadata,
             computation_revision_rows,
             records,
-            Dict{String,Int64}(record.call => key for (key, record) in records),
+            Dict{UInt64,Int64}(record.call => key for (key, record) in records),
             output_keys,
             ## Reversed, so that `pop!` gives the smallest first.
             reverse!(setdiff(Int64(1):next_key - 1, used)),
@@ -321,11 +321,11 @@ end
 """
     key!(cache, call) -> Int64
 
-The key of a row whose computation has the id `call`: the key that the cache kept for `call`, the
+The key of a row whose computation has the id `call`, a number: the key that the cache kept for `call`, the
 first time a session asks for it; otherwise a new key. A key is never given twice in one session,
 so a second row with the same call, or a row that was removed and is added again, gets a new key.
 """
-key!(cache::CacheDB, call::AbstractString)::Int64 =
+key!(cache::CacheDB, call::UInt64)::Int64 =
     @lock cache.key_lock haskey(cache.kept_keys, call) ? pop!(cache.kept_keys, call) : key!(cache)
 
 # A new key, which no row and no value of the cache has.

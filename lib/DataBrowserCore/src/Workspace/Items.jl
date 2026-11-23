@@ -180,7 +180,7 @@ function keep!(items::Items, workspace::Workspace)::Nothing
                         ## `answer!` takes a version together with the items whose cells shown by
                         ## `select` changed up to it.
                         @lock items.lock begin
-                            @atomic items.version = Version(items.index, map(column -> Cells(column, items.count), columns),
+                            @atomic items.version = Version(items.index, items.index_lock, map(column -> Cells(column, items.count), columns),
                                 map(column -> Cells(column, BLOCK * length(column.blocks)), rows),
                                 Dict{Symbol,Cells}(name => Cells(column, BLOCK * length(column.blocks)) for (name, column) in items.metadata),
                                 workspace.errors, counts, Threads.atomic_add!(workspace.generation, 1) + 1, catalog)
@@ -417,7 +417,10 @@ end
 #
 # The *number* of the item `x` in `version` is the position of its row in that version of the
 # table, or 0 when `version` does not have the item.
-number(version::Version, x::AbstractString)::Int32 = get(version.index, x, Int32(0))
+function number(version::Version, x::AbstractString)::Int32
+    n = @lock version.index_lock get(version.index, x, Int32(0))
+    return n != 0 && n <= length(version.columns.version) && version.columns.version[n] != Catalogs.NOWHERE ? n : Int32(0)
+end
 
 # The cell of the item `x` in the column `name` of `version`, or `default` when `version` does not
 # have the item. The second method reads the version of the table published last. When `name` is a

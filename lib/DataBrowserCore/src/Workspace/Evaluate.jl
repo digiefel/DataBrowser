@@ -302,7 +302,7 @@ function run!(workspace::Workspace, job::Job)::Nothing
         haskey(workspace.errors, row) && (workspace.errors = Base.delete(workspace.errors, row))
         ## The cache saves the record of the row whole, or throws and changes nothing when it cannot
         ## hold one of the metadata values. The table `items` then takes the same metadata.
-        @timed_dbg "job.finish.record" workspace.cache.db[row.index] = (; call=id(value), revision=at, result_revision=result,
+        @timed_dbg "job.finish.record" workspace.cache.db[row.index] = (; call=call_id(value), revision=at, result_revision=result,
             item_revision=revision(workspace, row, [x.type for x in items]), type=typeof(output), failure="", items,
             metadata=item_metadata)
         saved = true
@@ -345,7 +345,7 @@ function failed!(workspace::Workspace, job::Job, at::Union{Nothing,UInt64}, erro
         finish!(catalog, job; failed=true) || return nothing
         workspace.errors = Base.PersistentDict(workspace.errors, row => subject(workspace, row) => "$(function_name(catalog[row].f)) failed: " * message)
         ## TODO: a record removed here may leave its values in the stores.
-        at === nothing ? delete!(workspace.cache.db, row.index) : (workspace.cache.db[row.index] = (; call=id(catalog[row]),
+        at === nothing ? delete!(workspace.cache.db, row.index) : (workspace.cache.db[row.index] = (; call=call_id(catalog[row]),
             revision=at, result_revision=UInt64(0), item_revision=revision(workspace, row, types), type=Tuple{types...},
             failure=message, items=SavedOutput[], metadata=Dict{Symbol,Any}[]))
         workspace.items.rows.depth[row] === nothing || finished!(workspace, row, nothing)
@@ -469,7 +469,8 @@ resolved(::Workspace, x::Selection) = x
 # the fit of the value `a/1` that the row with the key 7 gives. So the length of an id follows the
 # arguments of its own computation, whatever the number of rows that the computation reads through
 # them. A row has the same key in the next session while the cache has its record, so the id of a
-# row that reads it stays the same too. Before a row runs, the workspace computes its revision, a hash of the name of its
+# row that reads it stays the same too. The cache keeps the key under a hash of the id, which
+# [`call_id`](@ref) computes without writing the id as text. Before a row runs, the workspace computes its revision, a hash of the name of its
 # function, the code revision of the function, the revisions of the results of its inputs, and its
 # other arguments and settings: the same revision means the same result, even in another session. A
 # source item contributes its id and its fingerprint, such as the modification time of a file; a
@@ -1174,6 +1175,25 @@ argument_id(selection::Selection) = "[" * join(map(selection.id, getfield(select
 end, ", ") * "]"
 argument_id(xs::Union{AbstractVector,Tuple}) = "[" * join(map(argument_id, xs), ", ") * "]"
 argument_id(x) = repr(x)
+
+"""
+    call_id(computation) -> UInt64
+
+A hash of the id of `computation` (see [`id`](@ref)), the same in each session, computed without
+writing the id as text: the cache keeps the key of the row of the computation under it.
+"""
+call_id(value::Computation)::UInt64 = hash(isempty(value.settings) ? "" : repr(value.settings),
+    foldl((seed, x) -> argument_hash(x, seed), value.args; init=hash(function_name(value.f))))
+# The hash of the id of each argument, as `argument_id` writes it, after `seed`.
+argument_hash(x::Input, seed::UInt64)::UInt64 = hash(x.row.index, hash("@", seed))
+argument_hash(x::Part, seed::UInt64)::UInt64 = hash(x.id, argument_hash(x.of, seed))
+argument_hash(x::AbstractDataItem, seed::UInt64)::UInt64 = hash(id(x), seed)
+argument_hash(x::AbstractProject, seed::UInt64)::UInt64 = hash(project_name(x), seed)
+argument_hash(x::Union{AbstractDataSource,AbstractDataSourceItem}, seed::UInt64)::UInt64 = hash(id(x), seed)
+argument_hash(x::AbstractString, seed::UInt64)::UInt64 = hash(x, seed)
+argument_hash(xs::Union{AbstractVector,Tuple}, seed::UInt64)::UInt64 =
+    foldl((h, x) -> argument_hash(x, h), xs; init=hash(length(xs), seed))
+argument_hash(x, seed::UInt64)::UInt64 = hash(argument_id(x), seed)
 label(value::Computation) = function_name(value.f)
 
 # ## Values
@@ -1192,7 +1212,7 @@ loaded, it is loaded again.
 function materialize_items(workspace::Workspace, ids::AbstractVector{<:AbstractString})::Vector{AbstractDataItem}
     while true
         version = wait_processed(workspace, ids)
-        columns, numbers = version.columns, [version.index[x] for x in ids]
+        columns, numbers = version.columns, [number(version, x) for x in ids]
         ## Read each value from the store of its type, by its revision. A value missing from its
         ## store is computed again, together with the other values of its catalog row.
         found = kept(workspace, [Tuple{Type,UInt64}[(columns.type[n], columns.value_revision[n])] for n in numbers])

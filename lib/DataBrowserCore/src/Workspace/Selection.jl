@@ -260,7 +260,7 @@ To change the shared selection of the workspace, the items selected in the brows
 """
 function select(workspace::Workspace, ids::AbstractVector{<:AbstractString})::Selection
     version = wait_processed(workspace, ids)
-    return Selection(workspace, version, (@atomic workspace.shared), Int32[version.index[x] for x in ids])
+    return Selection(workspace, version, (@atomic workspace.shared), Int32[number(version, x) for x in ids])
 end
 
 """

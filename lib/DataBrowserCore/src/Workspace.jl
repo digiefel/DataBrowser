@@ -274,14 +274,15 @@ const ROWS = (readiness = (Readiness, UNPROCESSED), failure = (String, ""), chan
     members = (Vector{Row}, Row[]))
 
 """
-A published version of the table `items`, which never changes: the number of each item by its id,
-the cells of each column, the cells of each row of the catalog, the metadata, the `errors` and the
+A published version of the table `items`, which never changes: the index, which gives the number of
+each id and which all versions share, the cells of each column, the cells of each row of the catalog, the metadata, the `errors` and the
 counts of the workspace, and the generation of its publish. It also holds the catalog whose rows its
 cells follow: a reader finds the row of a computation in the catalog of the version that it reads,
 also while a rebuild replaces both.
 """
 struct Version
-    index::Base.PersistentDict{String,Int32}
+    index::Dict{String,Int32}
+    index_lock::ReentrantLock
     columns::NamedTuple{keys(COLUMNS),Tuple{(Cells{T} for (T, _) in COLUMNS)...}}
     rows::NamedTuple{keys(ROWS),Tuple{(Cells{T} for (T, _) in ROWS)...}}
     metadata::Dict{Symbol,Cells}
@@ -293,11 +294,13 @@ end
 
 """
 The table `items` of a workspace: one row for each item, groups included, numbered 1, 2, 3… in the
-order in which the workspace first sees them. The columns hold, for each item, its id; its latest
+order in which the workspace first sees them. An id keeps its number until the workspace closes, also
+while it is not an item, and `index` gives the number of each id: a writer adds a number under the
+`index_lock` and the catalog lock, and a reader takes `index_lock` alone. The columns hold, for each item, its id; its latest
 version, a row of the catalog; its label and type; `value_revision`, the key of its value in the
 store of its type; `key`, the key of its value in the cache; the ids of its groups; and `source`,
 the id of the source item that it comes from. When an item leaves the
-workspace, its version in the draft is `Catalogs.NOWHERE`, and the next new item takes its number.
+workspace, its version in the draft is `Catalogs.NOWHERE`.
 
 Each row of the catalog keeps cells in `rows`, at its position: its [`Readiness`](@ref), the message
 of its failure, its number of changes (see `Catalogs.changes`), for a row of the pipeline its depth
@@ -321,13 +324,13 @@ never waits for a worker.
 """
 mutable struct Items
     ## Under the catalog lock: the number of the draft, which each publish increases; the highest
-    ## number; the numbers that no item has; the index, the columns, the rows and the metadata of
+    ## number; the index, the columns, the rows and the metadata of
     ## the draft; the items whose cells shown by `select` changed; and whether a cell changed since
     ## the last publish.
     draft::Int
     count::Int32
-    const free::Vector{Int32}
-    index::Base.PersistentDict{String,Int32}
+    const index::Dict{String,Int32}
+    const index_lock::ReentrantLock
     const columns::NamedTuple{keys(COLUMNS),Tuple{(Column{T} for (T, _) in COLUMNS)...}}
     const rows::NamedTuple{keys(ROWS),Tuple{(Column{T} for (T, _) in ROWS)...}}
     const metadata::Dict{Symbol,Column}
@@ -363,10 +366,10 @@ mutable struct Items
     closed::Bool
 end
 function Items(catalog::Catalog)
-    lock, index, columns = ReentrantLock(), Base.PersistentDict{String,Int32}(), map(((T, default),) -> Column{T}(default), COLUMNS)
+    lock, index, index_lock, columns = ReentrantLock(), Dict{String,Int32}(), ReentrantLock(), map(((T, default),) -> Column{T}(default), COLUMNS)
     rows = map(((T, default),) -> Column{T}(default), ROWS)
-    return Items(1, 0, Int32[], index, columns, rows, Dict{Symbol,Column}(), Set{Int32}(), false, Base.Event(true),
-        Version(index, map(column -> Cells(column, 0), columns), map(column -> Cells(column, 0), rows), Dict{Symbol,Cells}(),
+    return Items(1, 0, index, index_lock, columns, rows, Dict{Symbol,Column}(), Set{Int32}(), false, Base.Event(true),
+        Version(index, index_lock, map(column -> Cells(column, 0), columns), map(column -> Cells(column, 0), rows), Dict{Symbol,Cells}(),
             Base.PersistentDict{Row,Pair{String,String}}(), WorkspaceCounts(), 0, catalog),
         Union{AbstractVector{<:AbstractString},Base.RefValue{Any}}[], lock, Threads.Condition(lock), Set{String}(),
         Dict{Any,@NamedTuple{selection::Any, generation::Int, asked::Float64}}(), Set{Int32}(), Set{Int32}(), Base.Event(true), 0, 0, false)
@@ -584,7 +587,7 @@ function Workspace(
         _open_workspace_cache(project, source, metrics; rebuild, cache)
     folder = dirname(Base.active_project())
     ## The cache keeps the key of each computation, by its id, for the next session.
-    catalog = Catalog(value -> key!(cache_db, id(value)))
+    catalog = Catalog(value -> key!(cache_db, call_id(value)))
     ## The table `items` takes the metadata of every value that the cache saved, under the key of the
     ## value, so that a row that the cache restores shows its metadata at once.
     items = Items(catalog)
