@@ -20,8 +20,8 @@
 # failed (`FAILED`), and the message of its failure. The readiness of an item is that of the row of
 # its latest version.
 #
-# The workers, the tasks that run the rows of the catalog, change the catalog under its lock. To
-# read without waiting for them, windows and scripts read *versions of the table*, copies of type
+# The bookkeeper, the task that applies the results of the rows of the catalog, changes the catalog
+# under its lock. To read without waiting for it, windows and scripts read *versions of the table*, copies of type
 # `Version` that the workspace *publishes* and never changes afterwards. Besides the table, windows
 # and scripts read the *shared state*, which holds the items selected in the browser, the tags and
 # the order of the items. Each time the workspace publishes a version of the table or of the shared
@@ -35,12 +35,12 @@
 # shows, through `select(workspace, ids)`, and a script with `select(workspace, ids)` or with
 # `evaluate`, which gives the value of a `Computation`, a function call with its inputs. The
 # publishing task `keep!` then moves the rows of these items to the front of the background work, so
-# that the workers run them first. The workers and `keep!` write the next version of the table, the
+# that the workers run them first. The bookkeeper and `keep!` write the next version of the table, the
 # *draft*, and `keep!` publishes it. A second task, `answer!`, updates the answers of
 # `select(workspace, f)`:
 #
 # ```text
-#     workers ── run rows ──▶ the catalog
+#  bookkeeper ── applies rows ─▶ the catalog
 #        │                     ▲   │
 #        │    adds rows, and   │   │ the rows
 #        │    runs them first  │   │ that changed
@@ -70,8 +70,8 @@
 
 Internal. The publishing task of `workspace`: publish new versions of its table `items` until
 `close(items)`. The workspace starts this task when it opens. The task writes the draft, the copy
-of the table that becomes the next version, together with the workers: when a row of the catalog
-finishes, its worker writes the cells of the items that the row gives, such as their labels and
+of the table that becomes the next version, together with the bookkeeper: when a row of the catalog
+finishes, the bookkeeper writes the cells of the items that the row gives, such as their labels and
 metadata. The task wakes each time the catalog changes, or a function call asks for an item or a
 result (through `items.event`), and then
 
@@ -80,7 +80,7 @@ result (through `items.event`), and then
    to the front of the background work;
 2. copies into the draft the cells of each changed row of the catalog, such as its readiness and
    the message of its failure. It copies 1000 rows each time it takes the lock of the catalog, so
-   that a worker waits for 1000 rows at most;
+   that the bookkeeper waits for 1000 rows at most;
 3. when a cell of the draft changed, publishes the draft as the new version of the table, with the
    next generation, and gives [`answer!`](@ref) the items that were added or removed, and those
    whose label, groups or metadata changed, or that got a new result. [`tell!`](@ref) gets these
@@ -138,7 +138,7 @@ function keep!(items::Items, workspace::Workspace)::Nothing
                 continue
             end
             ## The cells of the catalog rows that changed follow the catalog, 1000 rows at a time,
-            ## each part under the catalog lock, so that a worker waits for one part at most. The
+            ## each part under the catalog lock, so that the bookkeeper waits for one part at most. The
             ## last part takes all that is left, and in the same take of the lock, the draft
             ## becomes the new version when a cell changed.
             done = false
@@ -266,7 +266,7 @@ order set by `sort!` throws, the task logs the error and sets the order by label
 
 The task runs the functions one after another, so a slow function delays the answers of the others.
 However, it takes no lock of the catalog, so a slow function delays neither the publishing task nor
-the workers. The task holds the answer of each function until 10 seconds after the last call of
+the bookkeeper. The task holds the answer of each function until 10 seconds after the last call of
 `select` with it, and then drops it, so that it stops running the functions that no window or script
 uses any more. A later call with the function runs it on every item again.
 """

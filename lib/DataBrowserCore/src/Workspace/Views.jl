@@ -517,14 +517,14 @@ view_inputs(_) = ViewInput[]
 bound_argument(workspace::Workspace, x::Computed, table, latest) = bound(workspace, x.computation, table, latest)
 bound_argument(::Workspace, x::ViewInput, _, _) = Computation(identity, x)
 
-# The value of an input, as `identity(input)` receives it: the value written to the output that a
-# `Link` names, or `missing` before the first write, and the items of any other input that the
-# workspace has, as a `Selection`.
-function resolved(workspace::Workspace, input::Link)
+# The value of an input, as `identity(input)` receives it when it runs: the value written to the
+# output that a `Link` names, or `missing` before the first write, and the items of any other input
+# that the workspace has, as a `Selection`.
+function fetched(workspace::Workspace, input::Link)
     views = workspace.views
     return @lock views.lock get(views.values, "view/$(input.view)/output/$(input.output)", missing)
 end
-function resolved(workspace::Workspace, input::ViewInput)
+function fetched(workspace::Workspace, input::ViewInput)
     version = @atomic workspace.items.version
     numbers = filter!(!iszero, Int32[number(version, x) for x in items(workspace, input)])
     return Selection(workspace, version, (@atomic workspace.shared), numbers)

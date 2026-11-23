@@ -47,8 +47,8 @@
 # When the plot window opens, the workspace adds row 3, holds it, and *requests* it with `request!`,
 # with the priority of what a window shows: a requested row runs before the rows with a lower
 # priority, until it has a result. Row 3 reads row 2, so row 2 gets the same request when it has no
-# result yet, and runs first. Each run of a row is a *job*, and the *workers*, tasks of the
-# workspace, run the jobs.
+# result yet, and runs first. Each run of a row is a *job*: the *bookkeeper*, a task of the
+# workspace, takes the jobs and gives them to the *workers*, the tasks that run them.
 #
 # When the code of `process` changes, row 2 becomes *stale*: it ran with code that is no longer
 # current. Row 3 reads row 2, so row 3 becomes stale too. The plot window then requests row 3
@@ -102,17 +102,17 @@
 # it was opened with `background_processing=true`. A window that shows an item, or a script that
 # reads it, requests its row, which then runs before everything else. The priorities of the
 # workspace go from `VIEWED_ITEM` (6), for what a window shows or a script reads, down to
-# `BACKGROUND_ITEM` (3), and 0 means that nothing wants or requests the row (see "Workers" in
-# [`Evaluate.jl`](Workspace/Evaluate.md)).
+# `BACKGROUND_ITEM` (3), and 0 means that nothing wants or requests the row (see
+# [`Bookkeeper.jl`](Workspace/Bookkeeper.md)).
 #
 # ## Who calls what
 #
-# The catalog keeps the rows and applies the rules, and the workspace and its workers call it:
+# The catalog keeps the rows and applies the rules, and the workspace and its bookkeeper call it:
 #
 # | Caller                      | Calls                                                              |
 # | --------------------------- | ------------------------------------------------------------------ |
 # | the workspace               | `add!`, `replace!`, `connect!`, `disconnect!`, `hold!`, `release!`, `want!`, `request!`, `invalidate!`, `restore!`, `lost!` |
-# | a worker                    | `take!`, then `finish!`                                            |
+# | the bookkeeper              | `take!`, then `finish!`                                            |
 # | the progress display        | `count`, `queued`                                                  |
 #
 # The workspace decides what a row computes, where its result and its error are kept, and which rows
@@ -132,8 +132,8 @@
 """
 The computations of a workspace as one table and one graph. Each row of a [`Catalog`](@ref) is one
 computation, and the rows among its arguments are its inputs. A row is missing, stale, current,
-failed or removed (see [`State`](@ref)). The catalog decides which rows run and which stay; workers
-run them with [`take!`](@ref) and [`finish!`](@ref).
+failed or removed (see [`State`](@ref)). The catalog decides which rows run and which stay; the
+bookkeeper of the workspace starts and ends their jobs with [`take!`](@ref) and [`finish!`](@ref).
 """
 module Catalogs
 
@@ -219,14 +219,14 @@ The table of the computations of one workspace, with one row for each. `key(comp
 [`ComputationKey`](@ref) of each new row, a key that no row of the catalog had: [`add!`](@ref) calls
 it with the computation after it replaced the computations among its arguments with their keys.
 `call(item)` gives the `ComputationKey` of the computation that returned the value with the
-[`ItemKey`](@ref) `item`. The workers and the tasks of the workspace share the catalog: every
-function reads and changes the fields inside `@lock catalog.lock`, except `findfirst`, which takes
-no lock.
+[`ItemKey`](@ref) `item`. The bookkeeper and the other tasks of the workspace share the catalog:
+every function reads and changes the fields inside `@lock catalog.lock`, except `findfirst`, which
+takes no lock.
 """
 mutable struct Catalog
     const lock::ReentrantLock
-    ## Notified at every change: for the workers that wait for a job.
-    const changed::Threads.Condition
+    ## Notified at every change: for the bookkeeper, which waits for rows that can run.
+    const changed::Base.Event
     const key::Function
     const call::Function
     ## The positions that no row has hold `EMPTY`.
@@ -254,11 +254,11 @@ mutable struct Catalog
     const touched::Set{ComputationKey}
     ## The number of rows in each state, by the type of their function.
     const counts::IdDict{Type,Vector{Int}}
-    ## Set by `close`: workers stop waiting for jobs.
+    ## Set by `close`: the bookkeeper stops.
     closed::Bool
 end
 
-Catalog(key::Function, call::Function) = (lock = ReentrantLock(); Catalog(lock, Threads.Condition(lock), key, call,
+Catalog(key::Function, call::Function) = (lock = ReentrantLock(); Catalog(lock, Base.Event(true), key, call,
     Node[], Dict{Computation,Union{ComputationKey,Vector{ComputationKey}}}(), ReentrantLock(),
     Dict{Tuple{ComputationKey,ComputationKey},@NamedTuple{input::Int32, reader::Int32, uses::Int32}}(),
     Dict{Int,Vector{ComputationKey}}(), Dict{ComputationKey,Int}(), ComputationKey[], Int32[], ItemKey[], Set{ComputationKey}(),
@@ -291,7 +291,7 @@ end
 # ## The facts of a row
 #
 # These functions give the facts of one row. `getindex` and `in` lock the catalog themselves; call
-# the others inside `@lock catalog.lock`. A worker can change a row at any time, so read the facts
+# the others inside `@lock catalog.lock`. The bookkeeper can change a row at any time, so read the facts
 # that belong together under one lock, as
 # `@lock catalog.lock (state(catalog, row), stuck(catalog, row))`.
 
@@ -795,31 +795,19 @@ end
 
 # ## Jobs
 #
-# A worker runs one row at a time. It takes a job inside `@lock catalog.lock`, and waits for
-# `catalog.changed` while no row can run:
+# The bookkeeper starts the job of a row with `take!`, which gives `nothing` when no row can run,
+# and waits for `catalog.changed` until a row may be able to run. A worker computes the result, and
+# the bookkeeper ends the job with `finish!`:
 #
 # ```julia
-# while true
-#     job = @lock catalog.lock begin
-#         job = take!(catalog)
-#         while job === nothing && !catalog.closed
-#             wait(catalog.changed)   # a row may be able to run now
-#             job = take!(catalog)
-#         end
-#         job
-#     end
-#     job === nothing && break        # the catalog closed
-#     try
-#         result = ...                # call `catalog[job.row]` with the results of its inputs
-#         finish!(catalog, job; revision, type=typeof(result))   # `false`: the row changed
-#     catch
-#         finish!(catalog, job; failed=true)
-#     end
-# end
+# job = take!(catalog)                 # under `@lock catalog.lock`
+# ...                                  # a worker calls `catalog[job.row]` with the results of its inputs
+# finish!(catalog, job; revision, type=typeof(result))   # `false`: the row changed meanwhile
+# finish!(catalog, job; failed=true)   # when the function threw
 # ```
 #
-# The workspace computes `revision` before it calls the function; `work!` in
-# [`Evaluate.jl`](Workspace/Evaluate.md) is the loop of the workers.
+# The workspace computes `revision` before the function runs; [`Bookkeeper.jl`](Workspace/Bookkeeper.md)
+# shows the bookkeeper and the workers.
 
 """
     Job
@@ -914,7 +902,7 @@ end
 """
     close(catalog)
 
-Close the catalog: the tasks that wait for `catalog.changed`, such as the workers, wake up and see
+Close the catalog: the task that waits for `catalog.changed`, the bookkeeper, wakes up and sees
 `catalog.closed`.
 """
 Base.close(catalog::Catalog)::Nothing = @lock catalog.lock (catalog.closed = true; notify(catalog.changed); nothing)

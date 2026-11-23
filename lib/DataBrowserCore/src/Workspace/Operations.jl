@@ -67,7 +67,7 @@ function modify_workspace!(
             ## generation. The table `items` comes last, with its catalog: a frame that finds it open
             ## reads the other fields of the rebuilt workspace.
             for field in fieldnames(typeof(workspace))
-                field in (:lifecycle_lock, :shared, :shared_lock, :views, :generation, :status, :work, :items) ||
+                field in (:lifecycle_lock, :shared, :shared_lock, :views, :generation, :status, :work, :sleeping, :items) ||
                     setfield!(workspace, field, getfield(fresh, field))
             end
             workspace.items = fresh.items
@@ -110,12 +110,12 @@ function close_workspace!(workspace::Workspace)::Nothing
 end
 
 # Start the tasks that keep the table `items` and the answers of `select`, that call the
-# subscribers of the views and that write the views to their file, the workers, the scan, and the
-# watchers of the source and of the code.
+# subscribers of the views and that write the views to their file, the bookkeeper and the workers,
+# the scan, and the watchers of the source and of the code.
 #
 # The workers run the code of the project on the default threads, and a job does not stop for
-# another task. So the two tasks that a client waits for, `keep!` and `tell!`, run on the
-# interactive thread, where no job runs: with one default thread, a client still gets its
+# another task. So the tasks that a client waits for, `keep!`, `tell!` and the bookkeeper, run on
+# the interactive thread, where no job runs: with one default thread, a client still gets its
 # revisions while a job runs. Without an interactive thread, as with `--threads=4,0`, Julia runs
 # them on the default threads.
 function start!(workspace::Workspace; rebuild::Bool)::Nothing

@@ -187,6 +187,97 @@ mutable struct Taken
     revision::UInt64
 end
 
+# ## The bookkeeper and the workers
+#
+# The types below carry jobs between the bookkeeper and the workers; see
+# [`Bookkeeper.jl`](Workspace/Bookkeeper.md).
+
+"""
+A number that one task writes and another reads, alone on its cache line, with the writer's last
+view of the other side's number in `seen`.
+"""
+mutable struct Counter
+    @atomic value::Int
+    seen::Int
+    const pad::NTuple{14,Int}
+end
+Counter() = Counter(0, 0, ntuple(_ -> 0, 14))
+
+"""
+    Ring{T}(capacity)
+
+A queue of fixed `capacity`, a power of two, with one task that pushes and one task that pops:
+neither takes a lock. `trypush!` gives `false` when it is full, and `trypop!` gives `nothing` when
+it is empty.
+"""
+struct Ring{T}
+    buffer::Memory{Union{Nothing,T}}
+    mask::Int
+    ## Written by the task that pushes, and by the task that pops.
+    head::Counter
+    tail::Counter
+end
+Ring{T}(capacity::Int) where {T} = (@assert ispow2(capacity);
+    Ring{T}(fill!(Memory{Union{Nothing,T}}(undef, capacity), nothing), capacity - 1, Counter(), Counter()))
+
+"""
+One job that the bookkeeper gives a worker, with what the worker needs to run it without reading
+the catalog: the computation of the row, its arguments as the stores keep them (see `prepared`),
+the revision of the row, and what the row had before. The worker writes the outcome into the same
+`Work` and gives it back. `state` tells whether a worker took it (`CLAIMED`) or the bookkeeper took
+it back (`REVOKED`) to give it to another worker.
+"""
+mutable struct Work
+    const job::Job
+    const value::Computation
+    const depth::Union{Nothing,Int}
+    const at::UInt64
+    const arguments::Tuple
+    ## The revision and the type of the last result of the row, and how to read it from the stores,
+    ## or `nothing` when it had none; see `facts`.
+    const previous::Tuple{UInt64,Type}
+    const before::Any
+    ## For a row whose values only need to be described again: the record of the cache, the ids of
+    ## its values, and the types and revisions under which the stores keep them.
+    const record::Any
+    const record_ids::Vector{String}
+    const parts::Vector{Tuple{Type,UInt64}}
+    ## The id of the value whose version a `process` takes, or `nothing`.
+    const taken::Union{Nothing,String}
+    ## The epoch in which the job started; see `called!`.
+    const epoch::Int
+    @atomic state::UInt8
+    ## Written by the worker.
+    output::Any
+    described::Vector{@NamedTuple{id::String, label::String, type::Type, members::Union{Nothing,Vector{String}}}}
+    item_metadata::Vector{Dict{Symbol,Any}}
+    same::Bool
+    result::UInt64
+    execution::Union{Nothing,ComputationExecution}
+    ## `nothing`, or the revision under which the cache saves the failure, the error, its backtrace
+    ## and the types of the values that the row gave.
+    failure::Union{Nothing,Tuple{Union{Nothing,UInt64},Any,Any,Vector{Type}}}
+end
+
+const QUEUED, CLAIMED, REVOKED = 0x00, 0x01, 0x02
+
+"""
+One worker task: the jobs that the bookkeeper gives it and the jobs that it gives back, each in a
+[`Ring`](@ref). The worker sleeps on `wake` while it has no job. `started` is the `time_ns` at the
+start of its current job, 0 between jobs. `sent` belongs to the bookkeeper: the jobs it gave the
+worker and did not get back, in their order.
+"""
+mutable struct Worker
+    const jobs::Ring{Work}
+    const done::Ring{Work}
+    const wake::Base.Event
+    @atomic sleeping::Bool
+    @atomic stop::Bool
+    @atomic started::UInt64
+    const sent::Vector{Work}
+    task::Union{Nothing,Task}
+end
+
 """
 How far the work for a row of the catalog is, and so for each item whose latest version is that
 row. See [`readiness`](@ref).
@@ -311,11 +402,11 @@ key: one column for each metadata key, with `missing` where a value has none. An
 metadata of its value, which is the value of an earlier row when its latest row has no result, as
 when its `process` fails.
 
-Workers write the cells of a draft with [`write!`](@ref) and [`store!`](@ref), under the catalog
+The bookkeeper writes the cells of a draft with [`write!`](@ref) and [`store!`](@ref), under the catalog
 lock. The task [`keep!`](@ref) makes the draft a new `Version` and stores it in `version`, and the
 task [`answer!`](@ref) keeps the answers of `select(workspace, f)` current. A reader loads
 `version` and reads it without a lock; it takes `lock` only to ask for items or for answers, so it
-never waits for a worker.
+never waits for the bookkeeper.
 """
 mutable struct Items
     ## Under the catalog lock: the number of the draft, which each publish increases; the highest
@@ -439,7 +530,8 @@ end
 One open project/source pair and all package-managed state belonging to it.
 
 The computations are the rows of `catalog`. Every field from `catalog` to `completed` is read and
-written under `catalog.lock`.
+written under `catalog.lock`, except `workers`, `bookkeeper` and `sleeping`, which the bookkeeper and
+the workers share without a lock.
 """
 # The key of a row of `process`: its kind (`:process`, `:group` or `:member`), the id of the value
 # whose version it takes, the row that gives that version, and the group of a member process, such
@@ -490,9 +582,14 @@ mutable struct Workspace
     row_locks::Dict{ComputationKey,ReentrantLock}
     ## TODO: rows that `evaluate` added stay until the workspace closes; release those nothing uses.
     evaluated::Set{ComputationKey}
-    workers::Vector{Task}
+    ## The workers, the bookkeeper task, whether it sleeps, and the jobs that it took back from a
+    ## worker and gives to another (see `Bookkeeper.jl`).
+    workers::Vector{Worker}
+    bookkeeper::Union{Nothing,Task}
+    @atomic sleeping::Bool
+    revoked::Vector{Work}
     ## Jobs that run now, and jobs that ended since the workspace opened; and as `work_counts` gives
-    ## them, written at the start and the end of each job.
+    ## them, written by the bookkeeper.
     running::Int
     completed::Int
     @atomic work::NTuple{3,Int}
@@ -606,7 +703,7 @@ function Workspace(
         Dict{ComputationKey,Vector{Type}}(), IdDict{Type,Code}(),
         Base.PersistentDict{ComputationKey,Pair{String,String}}(),
         Dict{ComputationKey,ReentrantLock}(), Set{ComputationKey}(),
-        Task[], 0, 0, (0, 0, 0), 0, Dict{Int,Int}(),
+        Worker[], nothing, false, Work[], 0, 0, (0, 0, 0), 0, Dict{Int,Int}(),
         IdDict{Type,Union{Nothing,AbstractStore}}(), ReentrantLock(),
         items,
         ## The items sort by their labels until a call to `sort!`.
@@ -651,6 +748,7 @@ include("Workspace/Tags.jl")
 include("Workspace/Selection.jl")
 include("Workspace/Pipeline.jl")
 include("Workspace/Evaluate.jl")
+include("Workspace/Bookkeeper.jl")
 include("Workspace/Operations.jl")
 include("Workspace/Status.jl")
 include("Workspace/Calls.jl")

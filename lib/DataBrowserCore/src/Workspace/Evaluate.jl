@@ -41,323 +41,43 @@
 # The key of a row is its position in the catalog. The cache saves each computation under its key
 # (see "Names and revisions"), so that the computation gets the same key in the next session.
 #
-# Each worker takes a job from the catalog and runs it:
-#
-# ```text
-#     take! a job ─▶ compute the revision of its row ─▶ did the cache save this revision?
-#                                                        │ no                    │ yes
-#                                                        ▼                       ▼
-#                                    call the function with the       finish!: the row is current,
-#                                    results of its inputs            or failed with the saved
-#                                      │                │             error. The function does not
-#                                      │ returns a      │ throws, or  run: the value comes from its
-#                                      │ result of the  │ returns     store when something needs it
-#                                      │ right type     │ another type
-#                                      ▼                ▼
-#                          keep the result in     save the error
-#                          the store of its type  in the cache
-#                          and its revision in
-#                          the cache. A result
-#                          isequal to the last
-#                          result of the row
-#                          keeps the revision of
-#                          the last result
-#                                      │                │
-#                                      ▼                ▼
-#                          finish!: the row is    finish!: the row is
-#                          current                failed
-#                                      │
-#                                      ▼
-#                          finished!: the pipeline adds the rows that the values of the result need
-#
-#     finish! belongs to the catalog: it ends the job and sets the state of the row.
-#     finished! belongs to the pipeline: it adds rows, such as the process of each new value.
-# ```
+# The bookkeeper takes each job from the catalog and gives it to a worker, which runs it
+# ([`Bookkeeper.jl`](Bookkeeper.md)). A job calls its function only when the cache did not save the
+# revision of its row. A result `isequal` to the last result of the row keeps the revision of the
+# last result, and when a row of the pipeline finishes, `finished!` adds the rows that its values
+# need ([`Pipeline.jl`](Pipeline.md)).
 #
 # The revision of a row identifies its result (see "Names and revisions"). A current row whose store
 # no longer has its result runs again when something needs the result.
 
-# ## Workers
-#
-# Worker tasks run the jobs: one for each Julia thread, and at least two. Jobs run in this order of
-# priority, highest first:
-#
-# 1. what a window shows and what a script asks for: its values and computations (`VIEWED_ITEM`);
-# 2. source items (`SOURCES_FIRST`);
-# 3. the `process` methods, in the background (`BACKGROUND_ITEM`).
-#
-# By default, `open_workspace` sets `background_processing=false`: the workers read every source
-# item, but run a `process` method only when a window or a script asks for its value.
-#
-# A `read` or a `process` must return a data item, or a vector of data items, each with an id that
-# the row may give ([`Pipeline.jl`](Pipeline.md)); any other result fails the row. When a function
-# throws, the row fails: the error is logged, the status panel of the browser shows the error next
-# to its value, and the cache saves it. The `id`, `label`, `members` and `metadata` methods of the
-# values count too, and so does a metadata value that the cache cannot hold, as a value of a type
-# that DuckDB has no column type for. When reading a source item fails, its values leave the
-# workspace until a later read succeeds. A `process` that fails gives no values, and the value it
-# was given keeps the failed row as its latest version, until the row runs again. A failed row does
-# not run again, even in a later session, until its revision changes: its code, an input or an
-# argument changed. To run failed rows again without a change, open the workspace with
-# `rebuild=true`, which empties its cache.
-#
-# When the store refuses a result, as a `DuckDBStore` refuses metadata that it cannot save, the row
-# fails in the same way, but the cache does not save the error: the next session runs the row again.
-#
-# TODO: a way to run one failed row again, as after a file was locked for a moment.
-
 """
-    start_workers!(workspace)
-
-Start the worker tasks of the workspace: one for each Julia thread, and at least two.
-"""
-function start_workers!(workspace::Workspace)::Nothing
-    Threads.nthreads(:interactive) == 0 && @warn("Julia runs without an interactive thread: a client waits while a computation runs. Start Julia with `--threads=auto,1`.", maxlog=1)
-    for _ in 1:max(2, Threads.nthreads())
-        push!(workspace.workers, Threads.@spawn work!(workspace))
-    end
-    return nothing
-end
-
-"""
-    stop_workers!(workspace)
-
-Close the catalog and wait until each worker task has finished its job and ended.
-"""
-function stop_workers!(workspace::Workspace)::Nothing
-    close(workspace.catalog)
-    foreach(wait, workspace.workers)
-    empty!(workspace.workers)
-    return nothing
-end
-
-"""
-    work!(workspace)
-
-The loop of one worker task: take the job of highest priority, run it, and wait when there is
-none, until the catalog closes. Between two jobs, the worker lets the other tasks of its thread run. The worker counts the end of a job, even one that threw, in the
-same take of the catalog lock as the next job, before it waits or returns. `work_counts` gives each
-count at once.
-"""
-function work!(workspace::Workspace)::Nothing
-    catalog = workspace.catalog
-    job, yielded, started = nothing, time(), 0
-    while true
-        ## The other tasks of the default threads, such as `answer!` and the task that draws a
-        ## plot, run between two jobs: with one default thread, they would wait for the last job.
-        ## They run every 10 ms at most, so that short jobs do not wake them after each job.
-        time() - yielded >= 0.01 && (yield(); yielded = time())
-        job = @lock catalog.lock begin
-            ended = job !== nothing
-            ended && (workspace.running -= 1; workspace.completed += 1; called!(workspace, started, -1); notify(catalog.changed))
-            while true
-                waiting = queued(catalog)
-                job = take!(catalog)
-                job === nothing || catalog.closed || (workspace.running += 1; started = workspace.epoch; called!(workspace, started, 1))
-                ## The counts and `keep!` follow the end of a job, the start of one, and the queued
-                ## rows that `take!` drops because they can no longer start, which may be the last
-                ## work of the workspace.
-                if ended || job !== nothing || queued(catalog) < waiting
-                    @atomic workspace.work = (workspace.completed, workspace.completed + workspace.running + queued(catalog), workspace.running)
-                    changed!(workspace)
-                end
-                (job !== nothing || catalog.closed) && break
-                ended = false
-                wait(catalog.changed)
-            end
-            catalog.closed ? nothing : job
-        end
-        job === nothing && return nothing
-        try
-            ## The latest world, so that a job runs the code defined after the worker started.
-            Base.invokelatest(run!, workspace, job)
-        catch error
-            @error "A job of the workspace failed" exception=(error, catch_backtrace())
-        end
-    end
-end
-
-"""
-    run!(workspace, job)
-
-Compute the row of `job`, keep its result, and add the rows that its values need. A row whose
-current revision is the one the cache saved becomes current, or failed, without running, with the
-revision of its saved result. When only the code that describes its values changed (see
-[`revision`](@ref)), the row takes its values from their stores, and computes their ids, labels,
-members and metadata again; it runs when a store no longer has one of them. A result `isequal` to
-the last result of the row keeps the revision of the last result, so that the rows that read it
-find the revisions they last ran with. A result of the wrong type fails the row: a `read` or a
-`process` must return an `AbstractDataItem`, or a vector of them. So does a result that gives one id
-twice, or a metadata value that the cache cannot hold. A result whose id conflicts with the result
-of another row is kept, but gives no version of that id (see [`given!`](@ref)).
-"""
-function run!(workspace::Workspace, job::Job)::Nothing
-    catalog, row = workspace.catalog, job.row
-    ## Until `finish!` ends the job, every error fails the row, so that no row stays running without
-    ## a job. The cache saves only the errors of the project's code, under the revision of the row:
-    ## after any other error, the next session runs the row again.
-    value, depth, at, record, current, previous = try
-        @timed_dbg "job.revision" @lock catalog.lock @timed_dbg "job.revision.held" begin
-            at = revision(workspace, row)
-            record = get(workspace.cache.db, row.index, nothing)
-            previous = (revision=Catalogs.revision(catalog, row), type=Catalogs.result_type(catalog, row))
-            if record !== nothing && record.revision != at
-                ## A row that runs no longer gives the result that the cache saved in an earlier
-                ## session: the result or its values leave the stores.
-                ## TODO: a row outside the pipeline that failed keeps its last result in its store, and
-                ## the cache saves the failure without the revision of that result: when the session
-                ## ends before the row has a result again, the store keeps that result for good.
-                if previous.revision == 0 && isempty(record.failure)
-                    workspace.items.rows.depth[row] === nothing && forget!(workspace, record.type, record.result_revision)
-                    foreach(x -> forget!(workspace, x.type, value_revision(item_identity(workspace.cache.db, x.key).hash, record.result_revision)), record.items)
-                end
-                record = nothing
-            end
-            catalog[row], workspace.items.rows.depth[row], at, record, record !== nothing && described(workspace, row, record), previous
-        end
-    catch error
-        return failed!(workspace, job, nothing, error, catch_backtrace())
-    end
-    pipeline = depth !== nothing
-    pipeline && depth > MAX_VERSIONS && return failed!(workspace, job, nothing,
-        ErrorException("$(@lock catalog.lock version_of(workspace, value)) did not converge: its versions keep changing after $MAX_VERSIONS calls"), backtrace())
-    if current
-        @timed_dbg "job.restore" @lock catalog.lock begin
-            finish!(catalog, job; failed=!isempty(record.failure), revision=record.result_revision, type=record.type) &&
-                restored!(workspace, row, record)
-            publish!(workspace)
-        end
-        return nothing
-    end
-    ## When only the code that describes the values changed, the row takes them from their stores.
-    found = record === nothing || !isempty(record.failure) ? [nothing] :
-        only(kept(workspace, [Tuple{Type,UInt64}[(x.type, value_revision(item_identity(workspace.cache.db, x.key).hash, record.result_revision))
-            for x in record.items]]))
-    reuse = !isempty(found) && all(!isnothing, found)
-    output = try
-        reuse ? (record.type <: AbstractVector ? convert(record.type, something.(found)) : something(only(found))) :
-            @timed_dbg "job.call" call(workspace, row, value)
-    catch error
-        return failed!(workspace, job, at, error, catch_backtrace())
-    end
-    given = output isa AbstractVector ? output : [output]
-    pipeline && !all(x -> x isa AbstractDataItem, given) && return failed!(workspace, job, at,
-        ErrorException("$(function_name(value.f)) returned a $(typeof(output)), not an item or a vector of items"), backtrace())
-    ## A value `isequal` to the version that a call of `process` takes is no new version: the chain
-    ## of versions of its id ends there.
-    taken_id = pipeline && value.f === process ? @lock(catalog.lock, workspace.items.values.id[value.args[2]::ItemKey]) : nothing
-    if !reuse && taken_id !== nothing && any(x -> id(x) == taken_id, given)
-        taken = try
-            resolved(workspace, value.args[2])
-        catch error
-            return failed!(workspace, job, nothing, error, catch_backtrace())
-        end
-        new = filter(x -> !(id(x) == id(taken) && Base.invokelatest(isequal, x, taken)), given)
-        length(new) == length(given) || (output = given = new)
-    end
-    ## The ids, labels, members and metadata of the values are the project's code too: when it
-    ## throws, the cache saves the failure with the types of the values, whose code describes them.
-    ## Each value gets the key that the cache gives to its id among the values of the row.
-    ## TODO: when the row is removed while it runs, the new keys given here are never freed.
-    db, ids, items, item_metadata = workspace.cache.db, String[], SavedItem[], Dict{Symbol,Any}[]
-    try
-        pipeline && append!(ids, id(x) for x in given)
-        pipeline && append!(items, (; key=item_key!(db, row.index, x), depth, label=label(workspace.project, v), type=typeof(v),
-            members=v isa AbstractGroup ? members(v) : nothing) for (x, v) in zip(ids, given))
-        pipeline && append!(item_metadata, metadata_dict(metadata(x)) for x in given)
-        allunique(ids) || error("it gives the id \"$(first(x for x in ids if count(==(x), ids) > 1))\" twice")
-    catch error
-        return failed!(workspace, job, at, error, catch_backtrace(), unique(typeof.(given)))
-    end
-    ## A result `isequal` to the last result of the row, which its store still has, is the same
-    ## result: the row keeps the revision of the last result. The readers of a row of the pipeline
-    ## find its values by id, so the ids count too. `isequal` is the project's code: when it throws,
-    ## the results differ.
-    ## TODO: compare each value of a row of the pipeline on its own. The revision of a value follows
-    ## the revision of the whole row, so one changed value of a read runs the `process` of every value
-    ## again.
-    ## TODO: when the values from the stores get other ids, those under the old ids stay in the stores.
-    same = reuse ? isequal([x.key for x in items], [x.key for x in record.items]) :
-        previous.revision != 0 && typeof(output) === previous.type && @timed_dbg "job.compare" try
-            found = only(kept(workspace, [row]))
-            before = found === nothing ? nothing : output isa AbstractVector ? something(found) : [something(found)]
-            before !== nothing && Base.invokelatest(isequal, before, given) && (!pipeline || isequal(id.(before), ids))
-        catch
-            false
-        end
-    ## The same result keeps its revision, under which its store has it already.
-    result = !same ? at : reuse ? record.result_revision : previous.revision
-    ## A row of the pipeline keeps each value under its own revision.
-    outputs = Given[(; key=ItemKey(x.key), id=v, x.type, x.label, x.members,
-        revision=value_revision(item_identity(db, x.key).hash, result)) for (x, v) in zip(items, ids)]
-    kept_as = pipeline ? UInt64[x.revision for x in outputs] : result
-    written = !same && keepable(catalog, job)
-    try
-        @timed_dbg "job.keep" written && keep!(workspace, value, output, kept_as)
-    catch error
-        return failed!(workspace, job, nothing, error, catch_backtrace())
-    end
-    saved = false
-    @timed_dbg "job.finish" @lock catalog.lock @timed_dbg "job.finish.held" try
-        ## A result that the row does not keep leaves the store.
-        finish!(catalog, job; revision=result, type=typeof(output)) ||
-            return written ? keep!(workspace, value, output, kept_as; forget=true) : nothing
-        ## The last result of the row leaves its store; for a row of the pipeline, `given!` does the
-        ## same with each value.
-        pipeline || previous.revision in (0, result) || forget!(workspace, previous.type, previous.revision)
-        haskey(workspace.errors, row) && (workspace.errors = Base.delete(workspace.errors, row))
-        ## The cache saves the record of the row whole, or throws and changes nothing when it cannot
-        ## hold one of the metadata values. The table `items` then takes the same metadata.
-        @timed_dbg "job.finish.record" db[row.index] = (; revision=at, result_revision=result,
-            item_revision=revision(workspace, row, [x.type for x in items]), type=typeof(output), failure="", items,
-            metadata=item_metadata)
-        saved = true
-        if pipeline
-            @timed_dbg "job.finish.finished!" finished!(workspace, row, outputs)
-            foreach((output, x) -> store!(workspace.items, output.key, x), outputs, item_metadata)
-        end
-        @timed_dbg "job.finish.publish!" publish!(workspace)
-    catch error
-        ## When the cache cannot hold a metadata value, the row fails, and the cache saves the
-        ## failure.
-        written && keep!(workspace, value, output, kept_as; forget=true)
-        failed!(workspace, job, saved ? nothing : at, error, catch_backtrace(), unique(typeof.(given)))
-    end
-    return nothing
-end
-
-"""
-    failed!(workspace, job, revision, error, backtrace, types=())
+    failed!(workspace, job, revision, error, backtrace, reports, types=())
 
 Fail the row of `job` and save its message in the cache under `revision`, so that the next session
 shows the same failure without running the row. `types` are the types of the values that the row
 gave when describing them failed: the cache saves the failure until their `label`, `id`, `members`
 or `metadata` methods change too. A `revision` of `nothing` removes the record of the row from the
-cache instead, so that the next session runs the row. The message goes to `report_error`, and the
-status panel of the browser shows the message next to the value. A row of the pipeline that fails
-gives no values.
+cache instead, so that the next session runs the row. The arguments of `report_error` go to
+`reports`, for the bookkeeper to log once it lets go of the catalog lock, and the status panel of
+the browser shows the message next to the value. A row of the pipeline that fails gives no values.
+The caller holds the catalog lock.
 """
-function failed!(workspace::Workspace, job::Job, at::Union{Nothing,UInt64}, error, backtrace, types=())::Nothing
+function failed!(workspace::Workspace, job::Job, at::Union{Nothing,UInt64}, error, backtrace, reports::Vector{Any}, types=())::Nothing
     catalog, row = workspace.catalog, job.row
-    context = @lock catalog.lock begin
-        depth, f = workspace.items.rows.depth[row], catalog[row].f
-        about = depth == 0 ? "Source item: $(subject(workspace, row))" :
-            depth !== nothing ? "Function: $(function_name(f))\n  Item: $(subject(workspace, row))" :
-            "Computation: $(subject(workspace, row))"
-        "A computation failed\n  $about\n  Source: $(DataBrowserAPI.source_description(workspace.source))"
-    end
+    depth, f = workspace.items.rows.depth[row], catalog[row].f
+    about = depth == 0 ? "Source item: $(subject(workspace, row))" :
+        depth !== nothing ? "Function: $(function_name(f))\n  Item: $(subject(workspace, row))" :
+        "Computation: $(subject(workspace, row))"
+    context = "A computation failed\n  $about\n  Source: $(DataBrowserAPI.source_description(workspace.source))"
     message = DataBrowserAPI.error_summary(error, backtrace) * "\n\n" * context
-    @lock catalog.lock begin
-        finish!(catalog, job; failed=true) || return nothing
-        workspace.errors = Base.PersistentDict(workspace.errors, row => subject(workspace, row) => "$(function_name(catalog[row].f)) failed: " * message)
-        ## TODO: a record removed here may leave its values in the stores.
-        at === nothing ? delete!(workspace.cache.db, row.index) : (workspace.cache.db[row.index] = (;
-            revision=at, result_revision=UInt64(0), item_revision=revision(workspace, row, types), type=Tuple{types...},
-            failure=message, items=SavedItem[], metadata=Dict{Symbol,Any}[]))
-        workspace.items.rows.depth[row] === nothing || finished!(workspace, row, nothing)
-        publish!(workspace)
-    end
-    DataBrowserAPI.report_error(context, error, backtrace)
+    finish!(catalog, job; failed=true) || return nothing
+    workspace.errors = Base.PersistentDict(workspace.errors, row => subject(workspace, row) => "$(function_name(f)) failed: " * message)
+    ## TODO: a record removed here may leave its values in the stores.
+    at === nothing ? delete!(workspace.cache.db, row.index) : (workspace.cache.db[row.index] = (;
+        revision=at, result_revision=UInt64(0), item_revision=revision(workspace, row, types), type=Tuple{types...},
+        failure=message, items=SavedItem[], metadata=Dict{Symbol,Any}[]))
+    depth === nothing || finished!(workspace, row, nothing)
+    push!(reports, (context, error, backtrace))
     return nothing
 end
 
@@ -377,21 +97,20 @@ function failure(workspace::Workspace, row::ComputationKey)::String
 end
 
 """
-    call(workspace, row, computation)
+    call(workspace, computation, arguments, execution)
 
-Call the function of `computation`, the value of `row`, with the results of its inputs, and record
-how long it took and whether it threw.
+Call the function of `computation` with `arguments`, its arguments as [`prepared`](@ref) gives
+them, read from the stores, and set `execution[]` to how long the call took and whether it threw.
 """
-function call(workspace::Workspace, row::ComputationKey, value::Computation)
-    args = map(x -> resolved(workspace, row, x), value.args)
+function call(workspace::Workspace, value::Computation, arguments::Tuple, execution::Base.RefValue{Union{Nothing,ComputationExecution}})
+    args = map(x -> fetched(workspace, x), arguments)
     started, succeeded = time_ns(), false
     try
         output = Base.invokelatest(value.f, args...; value.settings...)
         succeeded = true
         return output
     finally
-        execution = ComputationExecution((time_ns() - started) / 1.0e9, now(), succeeded)
-        @lock workspace.catalog.lock row in workspace.catalog && write!(workspace.items, workspace.items.rows.execution, row.index, execution)
+        execution[] = ComputationExecution((time_ns() - started) / 1.0e9, now(), succeeded)
     end
 end
 
@@ -434,13 +153,31 @@ function Base.getindex(members::Members{T}, index::Int)::T where {T}
     end
 end
 
-# The value that a function receives for an argument: the key of a row stands for its result, an
-# `ItemKey` for the value with that key, and the values of members that the row takes are a
-# `Members` vector, in the order of the members.
-function resolved(workspace::Workspace, row::ComputationKey, ::MemberValues{T}) where {T}
+"""
+    Stored
+
+An argument of a job as a worker reads it from the stores, without the catalog: the result of the
+row `row`, read with its [`facts`](@ref), or the value `id` of the row `row`, kept under `key`.
+"""
+struct Stored
+    row::ComputationKey
+    facts::Any
+    id::String
+    key::Tuple{Type,UInt64}
+end
+
+"""
+    prepared(workspace, row, argument)
+
+The argument of the computation of `row` as a worker reads it without the catalog, a
+[`Stored`](@ref) for the key of a row or of a value; [`fetched`](@ref) gives the value that the
+function receives. The values of members that the row takes are a `Members` vector, in the order of
+the members. The caller holds the catalog lock.
+"""
+function prepared(workspace::Workspace, row::ComputationKey, ::MemberValues{T}) where {T}
     catalog, values = workspace.catalog, workspace.items.values
     ids, rows, keys = String[], ComputationKey[], Tuple{Type,UInt64}[]
-    @lock catalog.lock for (x, at) in member_values(workspace, row)
+    for (x, at) in member_values(workspace, row)
         found = output(workspace, at, x)
         found === nothing && continue
         ## A group process that takes a version made by a member process with the same group would
@@ -456,23 +193,46 @@ function resolved(workspace::Workspace, row::ComputationKey, ::MemberValues{T}) 
     end
     return Members{T}(workspace, ids, rows, keys, ReentrantLock(), 0, Any[])
 end
-resolved(workspace::Workspace, ::ComputationKey, x) = resolved(workspace, x)
-resolved(workspace::Workspace, x::ComputationKey) = only(results(workspace, [x]))
-# A value missing from its store is computed again, with the other values of its row.
-function resolved(workspace::Workspace, x::ItemKey)
+prepared(workspace::Workspace, row::ComputationKey, x::Tuple) = map(v -> prepared(workspace, row, v), x)
+prepared(workspace::Workspace, ::ComputationKey, x) = prepared(workspace, x)
+prepared(workspace::Workspace, x::ComputationKey) = Stored(x, facts(workspace, x), "", (Nothing, UInt64(0)))
+function prepared(workspace::Workspace, x::ItemKey)
     values = workspace.items.values
-    x_id, key = @lock workspace.catalog.lock (values.id[x], (values.type[x], values.revision[x]))
-    found = only(only(kept(workspace, [Tuple{Type,UInt64}[key]])))
-    return found === nothing ? pick(computed!(workspace, workspace.catalog.call(x)::ComputationKey), x_id) : something(found)
+    return Stored(workspace.catalog.call(x)::ComputationKey, nothing, values.id[x], (values.type[x], values.revision[x]))
 end
-resolved(workspace::Workspace, x::Tuple) = map(v -> resolved(workspace, v), x)
-function resolved(workspace::Workspace, x::AbstractVector)
-    ## Results of rows, read together, in a vector of their common type.
-    eltype(x) === ComputationKey && return identity.(results(workspace, x))
-    return any(v -> v isa Union{ComputationKey,ItemKey,Tuple,AbstractVector}, x) ? map(v -> resolved(workspace, v), x) : x
+prepared(workspace::Workspace, x::Tuple) = map(v -> prepared(workspace, v), x)
+prepared(workspace::Workspace, x::AbstractVector) =
+    any(v -> v isa Union{ComputationKey,ItemKey,Tuple,AbstractVector}, x) ? map(v -> prepared(workspace, v), x) : x
+prepared(::Workspace, x) = x
+prepared(::Workspace, x::Selection) = x
+
+"""
+    fetched(workspace, argument)
+
+The value that a function receives for an argument that [`prepared`](@ref) gave: for a `Stored`,
+the result of a row or one value, from its store, or computed again with [`computed!`](@ref) when
+the store no longer has it. Results of rows in a vector are read together, in a vector of their
+common type.
+"""
+function fetched(workspace::Workspace, x::Stored)
+    if x.facts === nothing
+        found = only(only(kept(workspace, [Tuple{Type,UInt64}[x.key]])))
+        return found === nothing ? pick(computed!(workspace, x.row), x.id) : something(found)
+    end
+    found = only(kept(workspace, [x.facts]))
+    return found === nothing ? computed!(workspace, x.row) : something(found)
 end
-resolved(::Workspace, x) = x
-resolved(::Workspace, x::Selection) = x
+function fetched(workspace::Workspace, x::Vector{Stored})
+    all(v -> v.facts !== nothing, x) || return map(v -> fetched(workspace, v), x)
+    found = kept(workspace, Any[v.facts for v in x])
+    return identity.([value === nothing ? computed!(workspace, v.row) : something(value) for (v, value) in zip(x, found)])
+end
+fetched(workspace::Workspace, x::Tuple) = map(v -> fetched(workspace, v), x)
+fetched(workspace::Workspace, x::AbstractVector) =
+    any(v -> v isa Union{Stored,Tuple,AbstractVector}, x) ? map(v -> fetched(workspace, v), x) : x
+fetched(::Workspace, x) = x
+fetched(::Workspace, x::Members) = x
+fetched(::Workspace, x::Selection) = x
 
 # ## Names and revisions
 #
@@ -785,17 +545,6 @@ store_keys(values, depth, outputs, stored::Tuple{Type,UInt64})::Vector{Tuple{Typ
     Tuple{Type,UInt64}[(values.type[x], values.revision[x]) for x in something(outputs, ())] : [stored]
 
 """
-    results(workspace, rows) -> Vector{Any}
-
-The results of `rows`, which are current: from their stores, read together for each type, or else
-computed again with [`computed!`](@ref).
-"""
-function results(workspace::Workspace, rows::Vector{ComputationKey})::Vector{Any}
-    found = kept(workspace, rows)
-    return Any[value === nothing ? computed!(workspace, row) : something(value) for (row, value) in zip(rows, found)]
-end
-
-"""
     kept(workspace, rows) -> Vector{Union{Nothing,Some}}
 
 The results of `rows` that a store still has, as `Some(result)`, and `nothing` for each result that
@@ -803,12 +552,21 @@ must be computed again. The result of a row of the pipeline is read from the sto
 and must be computed again when one of them is missing, or when the row has no values, as after it
 failed. The results of `view` and `pick`, which `keep!` does not save, are always computed again.
 """
-function kept(workspace::Workspace, rows::Vector{ComputationKey})::Vector{Union{Nothing,Some}}
+kept(workspace::Workspace, rows::Vector{ComputationKey})::Vector{Union{Nothing,Some}} =
+    kept(workspace, @lock workspace.catalog.lock [facts(workspace, row) for row in rows])
+
+"""
+    facts(workspace, row)
+
+What the stores need to give the result of `row`: its function, its depth, the values that it gave,
+the type and the revision of its result, and the types and revisions under which the stores keep it.
+[`kept`](@ref) reads the result with them, without the catalog. The caller holds the catalog lock.
+"""
+function facts(workspace::Workspace, row::ComputationKey)
     catalog, items = workspace.catalog, workspace.items
-    return kept(workspace, @lock catalog.lock [let depth = items.rows.depth[row], outputs = items.rows.outputs[row],
-            stored = (Catalogs.result_type(catalog, row), Catalogs.revision(catalog, row))
-        (catalog[row].f, depth, outputs, stored, store_keys(items.values, depth, outputs, stored))
-    end for row in rows])
+    depth, outputs = items.rows.depth[row], items.rows.outputs[row]
+    stored = (Catalogs.result_type(catalog, row), Catalogs.revision(catalog, row))
+    return (catalog[row].f, depth, outputs, stored, store_keys(items.values, depth, outputs, stored))
 end
 # The results of `rows`, which `version` shows current, from the cells of `version`: without the
 # catalog lock.
@@ -870,12 +628,17 @@ function computed!(workspace::Workspace, row::ComputationKey)
     @lock one begin
         found = only(kept(workspace, [row]))
         found === nothing || return something(found)
-        value, pipeline, before, at, started = @lock catalog.lock (catalog[row], workspace.items.rows.depth[row] !== nothing,
-            Catalogs.changes(catalog, row), Catalogs.revision(catalog, row), (called!(workspace, workspace.epoch, 1); workspace.epoch))
+        value, arguments, pipeline, before, at, started = @lock catalog.lock (catalog[row], prepared(workspace, row, catalog[row].args),
+            workspace.items.rows.depth[row] !== nothing, Catalogs.changes(catalog, row), Catalogs.revision(catalog, row),
+            (called!(workspace, workspace.epoch, 1); workspace.epoch))
+        execution = Ref{Union{Nothing,ComputationExecution}}(nothing)
         output = try
-            call(workspace, row, value)
+            call(workspace, value, arguments, execution)
         finally
-            @lock catalog.lock called!(workspace, started, -1)
+            @lock catalog.lock begin
+                called!(workspace, started, -1)
+                execution[] === nothing || row in catalog && write!(workspace.items, workspace.items.rows.execution, row.index, execution[])
+            end
         end
         @lock catalog.lock Catalogs.changes(catalog, row) == before || return output
         keep!(workspace, value, output, pipeline ?

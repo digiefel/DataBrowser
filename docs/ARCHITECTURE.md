@@ -231,7 +231,7 @@ integers: the number of its function, the number of the source item that it read
 finds by the item's id, and its first `ItemKey` and `ComputationKey`. For `read(myproject, folder, a)`
 and `process(myproject, #1)` these integers say everything; for other computations, such as a fit,
 the cache reads their saved arguments back when it opens, and compares them with `isequal`. A
-task of the cache writes the arguments of new computations, so a worker only queues them. A computation that
+task of the cache writes the arguments of new computations, so the bookkeeper only queues them. A computation that
 cannot be saved or read back, such as one of an anonymous function, is not found, and runs again.
 When the workspace closes, the cache keeps only the computations that this session gave a key to,
 so nothing in the file grows from one session to the next. Because the same computation receives the same key in the next
@@ -276,7 +276,8 @@ when a row gets a result with a new revision, its previous result leaves the sto
 
 The cache and a `DuckDBStore` keep their changes in memory, in a queue for each table, and each
 DuckDB file has one *writer*, a task that writes the queues of the file every 2 seconds, or sooner
-when one is full. A worker waits for the writer only while the queue it adds to is full. Each
+when one is full. The bookkeeper or a worker waits for the writer only while the queue it adds to is
+full. Each
 store, a `MemoryStore` as well as a `DuckDBStore`, also has a queue of the values given to `write`,
 so the worker hands over a result without measuring or serializing it. A task of a `MemoryStore`
 measures each value, so its limit of bytes may lag behind the writes by the length of the queue,
@@ -317,13 +318,14 @@ fails without caching the error, so the next session runs the row again.
       ▲                                           │
       └── its code, an input or its source item changes
 
-    A worker running a row calls its function only when the cache did not save its revision.
+    A row calls its function only when the cache did not save its revision.
 ```
 
 The workspace *wants* every `read` row (and every other row when `background_processing=true`) to run
 in the background. A script *requests* the rows it needs, which run ahead of wanted rows.
-Worker tasks — at least two, and one per Julia thread — run missing or stale rows that are wanted or
-requested. The *revision of a result* is a hash identifying that result across sessions. Before
+One task, the *bookkeeper*, takes the missing or stale rows that are wanted or requested, and gives
+each to a *worker*, a task that runs project code: at least two, and one per Julia thread. The
+*revision of a result* is a hash identifying that result across sessions. Before
 running a row, the workspace computes the *revision of the row* that its result will receive:
 
 ```text
@@ -383,8 +385,10 @@ These pages of `DataBrowserCore` explain the details:
 
 ### How scripts read the workspace
 
-Workers execute project code without holding a lock, taking the *catalog lock* only before and
-after a row runs so one task modifies the catalog at a time. Scripts never wait for that lock.
+Workers execute project code without any lock, and never read or change the catalog: each has two
+queues of fixed size that need no lock, one for the jobs that the bookkeeper gives it and one for
+the results it gives back. The bookkeeper changes the catalog under the *catalog lock*, so one task
+modifies the catalog at a time. Scripts never wait for that lock.
 Instead, they read two snapshots *published* by
 the workspace — each snapshot is replaced whole and never mutated, so reading needs no lock:
 
@@ -401,6 +405,7 @@ the workspace — each snapshot is replaced whole and never mutated, so reading 
 ```mermaid
 flowchart LR
     workers["the workers:<br/>read and process"]
+    bookkeeper["the bookkeeper"]
     catalog["the catalog"]
     task["the publishing task"]
     subgraph published["published, read without a lock"]
@@ -408,7 +413,9 @@ flowchart LR
         shared["the shared state:<br/>selection, tags, order"]
     end
     clients["scripts"]
-    workers -- "results, under<br/>the lock of the catalog" --> catalog
+    bookkeeper -- "jobs" --> workers
+    workers -- "results" --> bookkeeper
+    bookkeeper -- "results, under<br/>the lock of the catalog" --> catalog
     catalog -- "the rows that changed" --> task
     task -- "publishes" --> table
     clients -- "evaluate" --> task

@@ -72,7 +72,7 @@
 # change takes the same time whatever the number of members.
 #
 # Windows come first: the rows of the values that a window shows run before all others (see
-# "Workers" in [`Evaluate.jl`](Evaluate.md)). Reads always run in the background. The rows of
+# [`Bookkeeper.jl`](Bookkeeper.md)). Reads always run in the background. The rows of
 # `process` run in the background only with the option `background_processing` of `open_workspace`,
 # which is off by default. Without `background_processing`, they run only when a window or a script
 # asks for them.
@@ -89,9 +89,9 @@
 # Changes reach the pipeline from three places:
 #
 # ```text
-#     the scan, the source watcher  ─▶ source!, remove_source_item!, apply!   reads
-#     a worker, when a row finishes ─▶ finished!                              the rows that read it
-#     a code change                 ─▶ check_code! (Evaluate.jl)
+#     the scan, the source watcher    ─▶ source!, remove_source_item!, apply!   reads
+#     the bookkeeper, when a row ends ─▶ finished!                              the rows that read it
+#     a code change                   ─▶ check_code! (Evaluate.jl)
 # ```
 #
 # When you edit a `process` method, the rows that call it become stale. They run again when a window
@@ -231,7 +231,7 @@ const Given = @NamedTuple{key::ItemKey, id::String, type::Type, label::String,
 
 Make `outputs` the values that the row of the pipeline `row` gives, each a [`Given`](@ref), and
 add, change or release the rows that read them. `nothing` stands for a row without a result, which
-did not run yet or failed. A worker calls `finished!` when the row finishes, and so does `restore!`
+did not run yet or failed. The bookkeeper calls `finished!` when the row finishes, and so does `restore!`
 when the cache saved its result.
 """
 function finished!(workspace::Workspace, row::ComputationKey, outputs::Union{Nothing,Vector{Given}})::Nothing
