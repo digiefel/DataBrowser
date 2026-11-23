@@ -90,7 +90,7 @@ end
 What a failed row computes, for a reader: the source item it reads, or the source for the source
 group, the value its `process` takes, or else its name. The caller holds the catalog lock.
 """
-function subject(workspace::Workspace, row::Row)::String
+function subject(workspace::Workspace, row::ComputationKey)::String
     workspace.items.rows.depth[row] === nothing && return id(workspace.catalog[row])
-    return version_of(workspace.catalog[row])
+    return version_of(workspace, row)
 end

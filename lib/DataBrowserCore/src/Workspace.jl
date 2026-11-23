@@ -19,7 +19,7 @@ using CancellationTokens:
     is_cancellation_requested
 
 using ..Catalogs
-using ..Catalogs: Catalog, Row, Part, Job, add!, hold!, release!, want!, request!, finish!, keepable, lost!, queued
+using ..Catalogs: Catalog, ComputationKey, ItemKey, Job, add!, hold!, release!, want!, request!, finish!, keepable, lost!, queued
 using ..CodeRevisions: CodeRevision, code_revision
 using DataBrowserAPI: metadata_dict
 
@@ -28,12 +28,14 @@ using DataBrowserCache:
     BuildMetrics,
     ProjectCacheSchemaError,
     ProjectCacheIdentity,
-    SavedOutput,
+    SavedItem,
+    argument_key!,
     cache_pending_counts,
     close_cache_db!,
-    key!,
+    computation_key!,
+    item_identity,
+    item_key!,
     open_cache_db,
-    output_key!,
     project_cache_identity,
     reset_build_metrics!
 import DataBrowserCache
@@ -41,7 +43,6 @@ import DataBrowserCache: query_items
 import DataBrowserAnnotations: Tags
 import DataBrowserAnnotations.Tags: Tag, TagState, Untagged
 import ..DataBrowserCore
-using ..Catalogs: Input
 using ..DataBrowserCore: Computation, MemberValues, pick
 using DataBrowserAPI: ComputationExecution
 import DataBrowserAPI: last_execution, cache_info
@@ -171,27 +172,6 @@ struct Code
     revision::CodeRevision
 end
 
-# Metadata
-
-"""
-One value that a row of the pipeline gave: its id, its type and label, the ids of its members when
-it is a group, the key under which the cache and the table `items` keep its metadata, and its
-revision, under which the store of its type keeps it (see `value_revision`). Two outputs are equal
-when their fields are. It is mutable so that a function can return it without copying it.
-"""
-mutable struct Output
-    const id::String
-    const type::Type
-    const label::String
-    const members::Union{Nothing,Vector{String}}
-    const key::Int64
-    const revision::UInt64
-end
-Base.isequal(a::Output, b::Output) = a.id == b.id && a.type === b.type && a.label == b.label &&
-    isequal(a.members, b.members) && a.key == b.key && a.revision == b.revision
-Base.:(==)(a::Output, b::Output) = isequal(a, b)
-Base.hash(x::Output, h::UInt) = hash(x.revision, hash(x.key, hash(x.id, h)))
-
 """
 The member values that the row of a group process takes: the values of type `T`
 of the ids `root`, and for a group without one, those of its members, and so on below them. For
@@ -203,7 +183,7 @@ revisions, so that it follows the change of one member value at once, whatever t
 mutable struct Taken
     T::Type
     root::Vector{String}
-    rows::Dict{String,@NamedTuple{row::Row, term::UInt64, paths::Int32}}
+    rows::Dict{String,@NamedTuple{row::ComputationKey, term::UInt64, paths::Int32}}
     revision::UInt64
 end
 
@@ -258,29 +238,36 @@ end
 Cells(column::Column, count::Integer) = Cells(column.blocks, column.empty, Int(count))
 Base.size(cells::Cells) = (cells.count,)
 
-# The cell of the item `number`, or of a row, in the draft or in a version. A `view` of the cells
-# checks the bounds. The cell of `NOWHERE` is the default.
+# The cell of the item `number`, of a row or of a value, in the draft or in a version. A `view` of
+# the cells checks the bounds. The cell of `NOWHERE`, or of `NO_VALUE`, is the default.
 function Base.getindex(column::Union{Column,Cells}, number::Integer)
     block, cell = fldmod1(number, BLOCK)
     return get(column.blocks, block, column.empty).cells[cell]
 end
-Base.getindex(column::Union{Column,Cells}, row::Row) = column[row.index]
+Base.getindex(column::Union{Column,Cells}, key::Union{ComputationKey,ItemKey}) = column[key.index]
+
+# The key of no value.
+const NO_VALUE = ItemKey(0)
 
 # The type and the default cell of each column of the table `items`.
-const COLUMNS = (id = (String, ""), version = (Row, Catalogs.NOWHERE), label = (String, ""),
-    type = (Type, Any), value_revision = (UInt64, UInt64(0)), key = (Int64, Int64(0)),
-    groups = (Vector{String}, String[]), source = (String, ""))
+const COLUMNS = (id = (String, ""), version = (ComputationKey, Catalogs.NOWHERE), label = (String, ""),
+    type = (Type, Any), value = (ItemKey, NO_VALUE), groups = (Vector{String}, String[]), source = (String, ""))
+
+# The type and the default cell of each column of the values, by their `ItemKey`.
+const VALUES = (id = (String, ""), type = (Type, Any), label = (String, ""),
+    members = (Union{Nothing,Vector{String}}, nothing), revision = (UInt64, UInt64(0)))
 
 # The type and the default cell of each column of the rows of the catalog.
 const ROWS = (readiness = (Readiness, UNPROCESSED), failure = (String, ""), changes = (UInt32, UInt32(0)),
-    depth = (Union{Nothing,Int}, nothing), outputs = (Union{Nothing,Vector{Output}}, nothing),
+    depth = (Union{Nothing,Int}, nothing), outputs = (Union{Nothing,Vector{ItemKey}}, nothing),
     stored = (Union{Nothing,Tuple{Type,UInt64}}, nothing), execution = (Union{Nothing,ComputationExecution}, nothing),
     computation = (Union{Nothing,Computation}, nothing), signature = (Union{Nothing,Type}, nothing),
-    members = (Vector{Row}, Row[]))
+    members = (Vector{ComputationKey}, ComputationKey[]))
 
 """
 A published version of the table `items`, which never changes: the index, which gives the number of
-each id and which all versions share, the cells of each column, the cells of each row of the catalog, the metadata, the `errors` and the
+each id and which all versions share, the cells of each column, the cells of each row of the catalog,
+the cells of each value, the metadata, the `errors` and the
 counts of the workspace, and the generation of its publish. It also holds the catalog whose rows its
 cells follow: a reader finds the row of a computation in the catalog of the version that it reads,
 also while a rebuild replaces both.
@@ -290,8 +277,9 @@ struct Version
     index_lock::ReentrantLock
     columns::NamedTuple{keys(COLUMNS),Tuple{(Cells{T} for (T, _) in COLUMNS)...}}
     rows::NamedTuple{keys(ROWS),Tuple{(Cells{T} for (T, _) in ROWS)...}}
+    values::NamedTuple{keys(VALUES),Tuple{(Cells{T} for (T, _) in VALUES)...}}
     metadata::Dict{Symbol,Cells}
-    errors::Base.PersistentDict{Row,Pair{String,String}}
+    errors::Base.PersistentDict{ComputationKey,Pair{String,String}}
     counts::WorkspaceCounts
     generation::Int
     catalog::Catalog
@@ -301,11 +289,11 @@ end
 The table `items` of a workspace: one row for each item, groups included, numbered 1, 2, 3… in the
 order in which the workspace first sees them. An id keeps its number until the workspace closes, also
 while it is not an item, and `index` gives the number of each id: a writer adds a number under the
-`index_lock` and the catalog lock, and a reader takes `index_lock` alone. The columns hold, for each item, its id; its latest
-version, a row of the catalog; its label and type; `value_revision`, the key of its value in the
-store of its type; `key`, the key of its value in the cache; the ids of its groups; and `source`,
-the id of the source item that it comes from. When an item leaves the
-workspace, its version in the draft is `Catalogs.NOWHERE`.
+`index_lock` and the catalog lock, and a reader takes `index_lock` alone. The columns hold, for each
+item, its id; its latest version, the key of a row of the catalog; its label and type; `value`, the
+`ItemKey` of its latest value that has a result; the ids of its groups; and `source`, the id of the
+source item that it comes from. When an item leaves the workspace, its version in the draft is
+`Catalogs.NOWHERE`.
 
 Each row of the catalog keeps cells in `rows`, at its position: its [`Readiness`](@ref), the message
 of its failure, its number of changes (see `Catalogs.changes`), for a row of the pipeline its depth
@@ -316,7 +304,9 @@ for the row of a group the rows of the member values that it took when it last r
 its readiness, its failure and its revision from the row of its latest version, and `computation`
 and `calls` read the computation, the signature and the members.
 
-Each value that a row of the pipeline gives keeps its metadata in `metadata`, in the cells at its
+Each value that a row of the pipeline gives keeps its cells in `values`, at its `ItemKey`: its id,
+type, label, the ids of its members when it is a group, and its revision, under which the store of
+its type keeps it (see `value_revision`). It keeps its metadata in `metadata`, in the cells at its
 key: one column for each metadata key, with `missing` where a value has none. An item shows the
 metadata of its value, which is the value of an earlier row when its latest row has no result, as
 when its `process` fails.
@@ -338,6 +328,7 @@ mutable struct Items
     const index_lock::ReentrantLock
     const columns::NamedTuple{keys(COLUMNS),Tuple{(Column{T} for (T, _) in COLUMNS)...}}
     const rows::NamedTuple{keys(ROWS),Tuple{(Column{T} for (T, _) in ROWS)...}}
+    const values::NamedTuple{keys(VALUES),Tuple{(Column{T} for (T, _) in VALUES)...}}
     const metadata::Dict{Symbol,Column}
     shown::Set{Int32}
     changed::Bool
@@ -372,10 +363,11 @@ mutable struct Items
 end
 function Items(catalog::Catalog)
     lock, index, index_lock, columns = ReentrantLock(), Dict{String,Int32}(), ReentrantLock(), map(((T, default),) -> Column{T}(default), COLUMNS)
-    rows = map(((T, default),) -> Column{T}(default), ROWS)
-    return Items(1, 0, index, index_lock, columns, rows, Dict{Symbol,Column}(), Set{Int32}(), false, Base.Event(true),
-        Version(index, index_lock, map(column -> Cells(column, 0), columns), map(column -> Cells(column, 0), rows), Dict{Symbol,Cells}(),
-            Base.PersistentDict{Row,Pair{String,String}}(), WorkspaceCounts(), 0, catalog),
+    rows, values = map(((T, default),) -> Column{T}(default), ROWS), map(((T, default),) -> Column{T}(default), VALUES)
+    return Items(1, 0, index, index_lock, columns, rows, values, Dict{Symbol,Column}(), Set{Int32}(), false, Base.Event(true),
+        Version(index, index_lock, map(column -> Cells(column, 0), columns), map(column -> Cells(column, 0), rows),
+            map(column -> Cells(column, 0), values), Dict{Symbol,Cells}(),
+            Base.PersistentDict{ComputationKey,Pair{String,String}}(), WorkspaceCounts(), 0, catalog),
         Union{AbstractVector{<:AbstractString},Base.RefValue{Any}}[], lock, Threads.Condition(lock), Set{String}(),
         Dict{Any,@NamedTuple{selection::Any, generation::Int, asked::Float64}}(), Set{Int32}(), Set{Int32}(), Base.Event(true), 0, 0, false)
 end
@@ -464,16 +456,16 @@ mutable struct Workspace
     catalog::Catalog
     ## The row that reads each source item, by its id, and the rows of the calls of `process`, by
     ## their keys (see `CallKey`), with the row of the source group under `SOURCE_GROUP`.
-    sources::Dict{String,Row}
-    rows::Dict{CallKey,Row}
+    sources::Dict{String,ComputationKey}
+    rows::Dict{CallKey,ComputationKey}
     ## The rows that give a version of each value, by its id, in the order of their depth: the last
     ## one gives its latest version. A row that did not run yet counts for the value it is expected
     ## to give.
-    versions::Dict{String,Vector{Row}}
+    versions::Dict{String,Vector{ComputationKey}}
     ## The rows whose results give each id, also those whose results conflict, and the ids of each
     ## row whose results conflict with those of another row (see `given!`).
-    claims::Dict{String,Vector{Row}}
-    conflicts::Dict{Row,Vector{String}}
+    claims::Dict{String,Vector{ComputationKey}}
+    conflicts::Dict{ComputationKey,Vector{String}}
     ## The ids of the members of each group, of the groups of each value, and of the groups whose
     ## members name each id, which can be a source item.
     members::Dict{String,Vector{String}}
@@ -481,23 +473,23 @@ mutable struct Workspace
     parents::Dict{String,Vector{String}}
     ## The member values that each row of a group process takes, and the rows that
     ## take each value, by its id (see `input!`).
-    taken::Dict{Row,Taken}
-    takers::Dict{String,Vector{Row}}
+    taken::Dict{ComputationKey,Taken}
+    takers::Dict{String,Vector{ComputationKey}}
     ## What the methods of the project answered about the types of the values, until the next code
     ## change (see `asked`).
     methods::IdDict{Any,Any}
     ## The code each row ran with, as signatures: the signature of its call first, then those of the
     ## code that describes its items (see `revision`). Also, the code of each signature. When the
     ## revision of a signature's code changes, the rows of that signature are stale.
-    signatures::Dict{Row,Vector{Type}}
+    signatures::Dict{ComputationKey,Vector{Type}}
     code::IdDict{Type,Code}
     ## The subject and the message of each failed row; see `subject`. Each version of the table
     ## `items` keeps the errors of its time.
-    errors::Base.PersistentDict{Row,Pair{String,String}}
+    errors::Base.PersistentDict{ComputationKey,Pair{String,String}}
     ## One lock per row whose result is computed again outside its job.
-    row_locks::Dict{Row,ReentrantLock}
+    row_locks::Dict{ComputationKey,ReentrantLock}
     ## TODO: rows that `evaluate` added stay until the workspace closes; release those nothing uses.
-    evaluated::Set{Row}
+    evaluated::Set{ComputationKey}
     workers::Vector{Task}
     ## Jobs that run now, and jobs that ended since the workspace opened; and as `work_counts` gives
     ## them, written at the start and the end of each job.
@@ -591,24 +583,26 @@ function Workspace(
     cache_db, disk_error, identity =
         _open_workspace_cache(project, source, metrics; rebuild, cache)
     folder = dirname(Base.active_project())
-    ## The cache keeps the key of each computation, by its id, for the next session.
-    catalog = Catalog(value -> key!(cache_db, call_id(value)))
+    ## The cache numbers the computations and their values, for the next session.
+    projects = IdDict{Any,Int64}()
+    catalog = Catalog(value -> computation_key!(cache_db, call_identity(cache_db, projects, value)),
+        item -> ComputationKey(item_identity(cache_db, item.index).call))
     ## The table `items` takes the metadata of every value that the cache saved, under the key of the
     ## value, so that a row that the cache restores shows its metadata at once.
     items = Items(catalog)
-    for (key, values) in read(cache_db.output_metadata)
-        store!(items, key, values)
+    for (key, values) in read(cache_db.item_metadata)
+        store!(items, ItemKey(key), values)
     end
     return Workspace(
         project, source, folder, catalog,
-        Dict{String,Row}(), Dict{CallKey,Row}(), Dict{String,Vector{Row}}(),
-        Dict{String,Vector{Row}}(), Dict{Row,Vector{String}}(),
+        Dict{String,ComputationKey}(), Dict{CallKey,ComputationKey}(), Dict{String,Vector{ComputationKey}}(),
+        Dict{String,Vector{ComputationKey}}(), Dict{ComputationKey,Vector{String}}(),
         Dict{String,Vector{String}}(), Dict{String,Vector{String}}(), Dict{String,Vector{String}}(),
-        Dict{Row,Taken}(), Dict{String,Vector{Row}}(),
+        Dict{ComputationKey,Taken}(), Dict{String,Vector{ComputationKey}}(),
         IdDict{Any,Any}(),
-        Dict{Row,Vector{Type}}(), IdDict{Type,Code}(),
-        Base.PersistentDict{Row,Pair{String,String}}(),
-        Dict{Row,ReentrantLock}(), Set{Row}(),
+        Dict{ComputationKey,Vector{Type}}(), IdDict{Type,Code}(),
+        Base.PersistentDict{ComputationKey,Pair{String,String}}(),
+        Dict{ComputationKey,ReentrantLock}(), Set{ComputationKey}(),
         Task[], 0, 0, (0, 0, 0),
         IdDict{Type,Union{Nothing,AbstractStore}}(), ReentrantLock(),
         items,

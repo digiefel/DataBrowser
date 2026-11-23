@@ -219,20 +219,25 @@ would fail if row 7 returned a `ProcessedItem`). The
 
 The *cache* is a DuckDB file kept per project at `databrowser/<project_name>/cache.duckdb` in the
 first Julia depot. It stores the id of its source, so opening the project on another source fails
-until the cache is rebuilt. It assigns each row a numeric *key*, indexed by a hash of the row's
-*computation id*: its function name and argument ids, such as `read(myproject, folder, a)` for a
-project named `myproject`. An argument that is the result of another row has the key of that row as
-its id, as in `process(myproject, a of @1)`, so an id stays short whatever the number of rows that
-its computation reads. Because the same computation receives the same key in the next session,
-the catalog places each row at the index of its key. A `process` call can return several items, so
-the cache assigns each output item its own key from the same counter. Under these keys, the cache
-keeps what the next session needs: its `output_metadata` table stores each item's metadata under its
-item key, and an opening workspace fills its `items` table from `output_metadata` so restored items
-display their metadata before their data loads.
+until the cache is rebuilt. It gives each row a `ComputationKey`, a number, by the *identity* of the
+row's computation: a short vector of numbers, one for its function and one for each argument. An
+argument such as the project or a source item gets a number of its own, the same in each session,
+so `read(myproject, folder, a)` has the identity `[read, myproject, folder, a]`, with each name
+replaced by its number. A `process` call can return several items, so the cache also gives each
+value that a row returns an `ItemKey`, one per row and id. An argument that is one value of another
+row is its `ItemKey`, as in `process(myproject, #1)`, so an identity stays short whatever the number
+of rows that its computation reads. Because the same computation receives the same key in the next
+session, the catalog places each row at the index of its key. The workspace uses ids only where
+people see them; inside, it keeps the facts of each value, such as its id, type and label, in
+columns indexed by its `ItemKey`. Under these keys, the cache keeps what the next session needs: its
+`item_metadata` table stores each item's metadata under its `ItemKey`, and an opening workspace
+fills its `items` table from `item_metadata` so restored items display their metadata before their
+data loads.
 
 A *store* holds computed values. It keeps each call's result under its *revision*, a hash
 identifying that result (see "When a row runs"), and stores each item returned by a project row
-under its own revision: a hash of the item's id and the row's result revision. The same revision
+under its own revision: a hash of the hash of the item's id, which the cache keeps with its
+`ItemKey`, and the row's result revision. The same revision
 always stands for the same result across workspaces and sessions, so several workspaces can share a
 store and a store can keep results across sessions:
 
@@ -240,10 +245,10 @@ store and a store can keep results across sessions:
     part                    under                  what it holds, for row 2: process(project, a)
     catalog, in memory      key 2                  the computation, its state, its inputs, the
                                                    rows that have it as an input, and its priority
-    cache, a DuckDB file    key 2                  the record of the row: the id of the
+    cache, a DuckDB file    key 2                  the record of the row: the identity of the
                                                    computation, the revision of its result or its
                                                    error, and the items it returns
-                            key 12                 the item a returned by row 2: its id, label, type
+                            item key 12            the item a returned by row 2: its id, label, type
                                                    and metadata
     store of its type       the revision of a      the item a
 ```

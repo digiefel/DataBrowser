@@ -1,16 +1,16 @@
 # Julia 1.13.4; 10 threads; apple-m1; Darwin/aarch64
 # precompile: 2026-11-15T17:16:44.525; inputs 7046ad9c0a5db1c9fcb364e7c23a337faa98a17950f82918e1d7ba2fe6bd6f96
 precompile_s                        90.7113
-# engine: 2026-11-23T13:39:32.839; inputs 7f1009d186d34a078de583037a065d61b87030a60ff74757917ced590e18fda7
-cached_materialize_ms                2.1165
-concurrent_materialize_ms            8.1788
-peak_rss_mib                      2536.9219
-read_mib_s                        1743.2100
-reopen_bytes_per_item            17736.2740   FAILED: limit 2000.0
-reopen_exponent                      1.0182
-reopen_ms                           20.9946
-reopen_us_per_item                  49.8640   FAILED: limit 6.0
-scan_bytes_per_item              38479.2308   FAILED: limit 2000.0
-scan_exponent                        0.9291
-scan_us_per_item                   134.5439   FAILED: limit 6.0
-write_mib_s                        100.9538
+# engine: 2026-11-23T14:31:32.548; inputs 34b60da6a02fb67f79ac9edd8f2f87372a4c8e777539dbb925f7018474f0f76b
+cached_materialize_ms                1.9962
+concurrent_materialize_ms            7.7675
+peak_rss_mib                      2454.7031
+read_mib_s                        1749.5539
+reopen_bytes_per_item            19130.1708   FAILED: limit 2000.0
+reopen_exponent                      1.0280
+reopen_ms                           22.9468
+reopen_us_per_item                  55.7398   FAILED: limit 6.0
+scan_bytes_per_item              38221.1056   FAILED: limit 2000.0
+scan_exponent                        0.9811
+scan_us_per_item                   133.8714   FAILED: limit 6.0
+write_mib_s                        104.0900

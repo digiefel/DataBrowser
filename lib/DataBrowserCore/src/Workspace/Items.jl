@@ -128,7 +128,7 @@ function keep!(items::Items, workspace::Workspace)::Nothing
                         error
                     end : reader[]
                     reader[] isa Computation && push!(added, reader => found)
-                    found isa Row && request!(catalog, found, VIEWED_ITEM)
+                    found isa ComputationKey && request!(catalog, found, VIEWED_ITEM)
                 end
                 !source_scan_running(workspace) && workspace.running == 0 && queued(catalog) == 0
             end
@@ -160,7 +160,7 @@ function keep!(items::Items, workspace::Workspace)::Nothing
                             readiness in (CURRENT, FAILED) && haskey(workspace.taken, row) &&
                                 write!(items, rows.members, row.index, [at for (_, at) in member_values(workspace, row)])
                             ## A row of the pipeline is a version of one value.
-                            number = rows.depth[row] === nothing ? Int32(0) : get(items.index, version_of(catalog[row]), Int32(0))
+                            number = rows.depth[row] === nothing ? Int32(0) : get(items.index, version_of(workspace, row), Int32(0))
                             number != 0 && columns.version[number] == row && push!(ready, number)
                         end
                         write!(items, rows.failure, row.index, readiness == FAILED ? failure(workspace, row) : "")
@@ -182,6 +182,7 @@ function keep!(items::Items, workspace::Workspace)::Nothing
                         @lock items.lock begin
                             @atomic items.version = Version(items.index, items.index_lock, map(column -> Cells(column, items.count), columns),
                                 map(column -> Cells(column, BLOCK * length(column.blocks)), rows),
+                                map(column -> Cells(column, BLOCK * length(column.blocks)), items.values),
                                 Dict{Symbol,Cells}(name => Cells(column, BLOCK * length(column.blocks)) for (name, column) in items.metadata),
                                 workspace.errors, counts, Threads.atomic_add!(workspace.generation, 1) + 1, catalog)
                             isempty(items.answers) || (union!(items.pending, items.shown); notify(items.asking))
@@ -603,7 +604,7 @@ dictionary.
 """
 function metadata(workspace::Workspace, x::AbstractString)::Dict{Symbol,Any}
     version, found = (@atomic workspace.items.version), Dict{Symbol,Any}()
-    key = cell(version, x, :key, Int64(0))
+    key = cell(version, x, :value, NO_VALUE)
     for (name, cells) in version.metadata
         value = cells[key]
         value === missing || (found[name] = value isa Vector ? copy(value) : value)

@@ -289,7 +289,7 @@ function scan_source!(workspace::Workspace; rebuild::Bool=false)::Nothing
             ## its members: they run again.
             for key in keys(db)
                 record = get(db, key, nothing)
-                (Row(key) in catalog || isempty(record.items)) && continue
+                (ComputationKey(key) in catalog || isempty(record.items)) && continue
                 gone += first(record.items).depth == 0
                 delete!(db, key)
             end

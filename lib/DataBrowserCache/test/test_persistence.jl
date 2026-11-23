@@ -3,12 +3,13 @@ using Test, DataBrowserCache, DataBrowserAPI, Tables
 
 struct CacheItem <: AbstractDataItem end
 
-"""Save the record of the row with key 1, which gives one item for each metadata dictionary."""
-store_fixture_item!(cache, metadata...) = cache[1] = (; call=UInt64(7), revision=UInt64(1),
-    result_revision=UInt64(1), item_revision=UInt64(0), type=Vector{CacheItem}, failure="",
-    items=SavedOutput[(; id="item$i", depth=Int8(1), label="item", type=CacheItem, members=nothing)
-        for i in eachindex(metadata)], metadata=Dict{Symbol,Any}[Dict{Symbol,Any}(x) for x in metadata])
-saved(cache) = only(values(read(cache.output_metadata)))
+"""Save the record of a computation, by default the first, with key 1, which gives one item for each metadata dictionary."""
+function store_fixture_item!(cache, metadata...; key=computation_key!(cache, Int64[7]))
+    cache[key] = (; revision=UInt64(1), result_revision=UInt64(1), item_revision=UInt64(0), type=Vector{CacheItem}, failure="",
+        items=SavedItem[(; key=item_key!(cache, key, "item$i"), depth=Int8(1), label="item", type=CacheItem, members=nothing)
+            for i in eachindex(metadata)], metadata=Dict{Symbol,Any}[Dict{Symbol,Any}(x) for x in metadata])
+end
+saved(cache) = only(values(read(cache.item_metadata)))
 
 @testset "in-memory storage supports queries without touching the cache file" begin
     mktempdir() do dir
@@ -91,9 +92,10 @@ end
     mktempdir() do dir
         cache = open_cache_db(ProjectCacheIdentity("test", "source", "source", joinpath(dir, "cache.duckdb")))
         try
-            @test_throws ErrorException store_fixture_item!(cache, Dict(:x => 1), Dict(:x => sin))
-            @test get(cache, 1, nothing) === nothing
-            store_fixture_item!(cache, Dict(:x => 1.5))
+            key = computation_key!(cache, Int64[7])
+            @test_throws ErrorException store_fixture_item!(cache, Dict(:x => 1), Dict(:x => sin); key)
+            @test get(cache, key, nothing) === nothing
+            store_fixture_item!(cache, Dict(:x => 1.5); key)
             @test saved(cache)[:x] == 1.5
         finally
             close_cache_db!(cache)
@@ -113,8 +115,9 @@ end
         end
         cache = open_cache_db(identity)
         try
-            metadata = read(cache.output_metadata)
-            @test [metadata[output_key!(cache, 1, item.id)][:fit] for item in get(cache, 1, nothing).items] == fits
+            metadata = read(cache.item_metadata)
+            @test [metadata[item.key][:fit] for item in get(cache, 1, nothing).items] == fits
+            @test [item_identity(cache, item.key).id for item in get(cache, 1, nothing).items] == ["item1", "item2"]
         finally
             close_cache_db!(cache)
         end

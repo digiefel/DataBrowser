@@ -384,7 +384,7 @@ function tell!(views::Views, workspace::Workspace)::Nothing
             for input in collect(waiting)
                 found = findfirst(isequal(Computation(identity, input)), catalog)
                 ## The rows that read the value of the input, and the rows that read these.
-                reading = found === nothing ? Row[] : copy(Catalogs.readers(catalog, found))
+                reading = found === nothing ? ComputationKey[] : copy(Catalogs.readers(catalog, found))
                 for reader in reading
                     append!(reading, Catalogs.readers(catalog, reader))
                 end
@@ -514,8 +514,8 @@ view_inputs(_) = ViewInput[]
 
 # Among the arguments of a computation, a `Computed` stands for its computation, and any other
 # input for the row that gives its value.
-bound_argument(workspace::Workspace, x::Computed, latest) = bound(workspace, x.computation, latest)
-bound_argument(::Workspace, x::ViewInput, _) = Computation(identity, x)
+bound_argument(workspace::Workspace, x::Computed, table, latest) = bound(workspace, x.computation, table, latest)
+bound_argument(::Workspace, x::ViewInput, _, _) = Computation(identity, x)
 
 # The value of an input, as `identity(input)` receives it: the value written to the output that a
 # `Link` names, or `missing` before the first write, and the items of any other input that the

@@ -357,14 +357,13 @@ end
 # items has, in alphabetical order; with `every=true`, the metadata columns are all the metadata
 # keys of `version`, as `select(workspace, f)` gives them to `f`. The columns are copies
 # of the cells, and of each vector in them, so that a change to the `Selection` leaves the version
-# as it is. The metadata of an item sits in each metadata column at its *cache key*, the column
-# `key` of the table `items`: the number under which the cache keeps its latest version that has a
-# result. An item without such a version has the cache key 0, where every metadata column holds
-# `missing`.
+# as it is. The metadata of an item sits in each metadata column at the `ItemKey` of its latest
+# value that has a result, the column `value` of the table `items`. An item without such a value has
+# the key `NO_VALUE`, where every metadata column holds `missing`.
 function Selection(workspace::Workspace, version::Version, shared::Shared, numbers::Vector{Int32}; every::Bool=false)
     copied(cells, at=numbers) = eltype(cells)[(cell = cells[n]; cell isa Vector ? copy(cell) : cell) for n in at]
     columns, ids = version.columns, copied(version.columns.id)
-    at = copied(columns.key)
+    at = copied(columns.value)
     names = sort!([name for (name, cells) in version.metadata if every || any(key -> cells[key] !== missing, at)])
     return Selection(ItemData(workspace, copy(ids)), ids, copied(columns.label), copied(columns.groups),
         [[tag.name for tag in tags(shared.tags, x)] for x in ids], [name => copied(version.metadata[name], at) for name in names])

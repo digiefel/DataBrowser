@@ -7,7 +7,7 @@
 # The workspace adds a row for each call of the project's code ([`Pipeline.jl`](Pipeline.md)), and
 # one row for each computation that a script or a window asks for:
 #
-# | Row            | Calls                                  |
+# | ComputationKey            | Calls                                  |
 # |:---------------|:---------------------------------------|
 # | read           | `read(project, source, source_item)`   |
 # | process        | `process(project, value)`              |
@@ -209,7 +209,7 @@ function run!(workspace::Workspace, job::Job)::Nothing
                 ## ends before the row has a result again, the store keeps that result for good.
                 if previous.revision == 0 && isempty(record.failure)
                     workspace.items.rows.depth[row] === nothing && forget!(workspace, record.type, record.result_revision)
-                    foreach(x -> forget!(workspace, x.type, value_revision(x.id, record.result_revision)), record.items)
+                    foreach(x -> forget!(workspace, x.type, value_revision(item_identity(workspace.cache.db, x.key).hash, record.result_revision)), record.items)
                 end
                 record = nothing
             end
@@ -220,7 +220,7 @@ function run!(workspace::Workspace, job::Job)::Nothing
     end
     pipeline = depth !== nothing
     pipeline && depth > MAX_VERSIONS && return failed!(workspace, job, nothing,
-        ErrorException("$(version_of(value)) did not converge: its versions keep changing after $MAX_VERSIONS calls"), backtrace())
+        ErrorException("$(@lock catalog.lock version_of(workspace, value)) did not converge: its versions keep changing after $MAX_VERSIONS calls"), backtrace())
     if current
         @timed_dbg "job.restore" @lock catalog.lock begin
             finish!(catalog, job; failed=!isempty(record.failure), revision=record.result_revision, type=record.type) &&
@@ -231,7 +231,8 @@ function run!(workspace::Workspace, job::Job)::Nothing
     end
     ## When only the code that describes the values changed, the row takes them from their stores.
     found = record === nothing || !isempty(record.failure) ? [nothing] :
-        only(kept(workspace, [Tuple{Type,UInt64}[(x.type, value_revision(x.id, record.result_revision)) for x in record.items]]))
+        only(kept(workspace, [Tuple{Type,UInt64}[(x.type, value_revision(item_identity(workspace.cache.db, x.key).hash, record.result_revision))
+            for x in record.items]]))
     reuse = !isempty(found) && all(!isnothing, found)
     output = try
         reuse ? (record.type <: AbstractVector ? convert(record.type, something.(found)) : something(only(found))) :
@@ -244,7 +245,8 @@ function run!(workspace::Workspace, job::Job)::Nothing
         ErrorException("$(function_name(value.f)) returned a $(typeof(output)), not an item or a vector of items"), backtrace())
     ## A value `isequal` to the version that a call of `process` takes is no new version: the chain
     ## of versions of its id ends there.
-    if pipeline && !reuse && value.f === process && any(x -> id(x) == value.args[2].id, given)
+    taken_id = pipeline && value.f === process ? @lock(catalog.lock, workspace.items.values.id[value.args[2]::ItemKey]) : nothing
+    if !reuse && taken_id !== nothing && any(x -> id(x) == taken_id, given)
         taken = try
             resolved(workspace, value.args[2])
         catch error
@@ -255,13 +257,14 @@ function run!(workspace::Workspace, job::Job)::Nothing
     end
     ## The ids, labels, members and metadata of the values are the project's code too: when it
     ## throws, the cache saves the failure with the types of the values, whose code describes them.
-    items, item_metadata = SavedOutput[], Dict{Symbol,Any}[]
+    ## Each value gets the key that the cache gives to its id among the values of the row.
+    db, ids, items, item_metadata = workspace.cache.db, String[], SavedItem[], Dict{Symbol,Any}[]
     try
-        pipeline && append!(items, (; id=id(x), depth, label=label(workspace.project, x), type=typeof(x),
-            members=x isa AbstractGroup ? members(x) : nothing) for x in given)
+        pipeline && append!(ids, id(x) for x in given)
+        pipeline && append!(items, (; key=item_key!(db, row.index, x), depth, label=label(workspace.project, v), type=typeof(v),
+            members=v isa AbstractGroup ? members(v) : nothing) for (x, v) in zip(ids, given))
         pipeline && append!(item_metadata, metadata_dict(metadata(x)) for x in given)
-        allunique(x.id for x in items) ||
-            error("it gives the id \"$(first(x.id for x in items if count(y -> y.id == x.id, items) > 1))\" twice")
+        allunique(ids) || error("it gives the id \"$(first(x for x in ids if count(==(x), ids) > 1))\" twice")
     catch error
         return failed!(workspace, job, at, error, catch_backtrace(), unique(typeof.(given)))
     end
@@ -269,11 +272,11 @@ function run!(workspace::Workspace, job::Job)::Nothing
     ## result: the row keeps the revision of the last result. The readers of a row of the pipeline
     ## find its values by id, so the ids count too. `isequal` is the project's code: when it throws,
     ## the results differ.
-    ## TODO: compare each value of a row of the pipeline on its own. A `Part` follows the revision of
-    ## the whole row, so one changed value of a read runs the `process` of every value again.
+    ## TODO: compare each value of a row of the pipeline on its own. The revision of a value follows
+    ## the revision of the whole row, so one changed value of a read runs the `process` of every value
+    ## again.
     ## TODO: when the values from the stores get other ids, those under the old ids stay in the stores.
-    ids = [x.id for x in items]
-    same = reuse ? isequal(ids, [x.id for x in record.items]) :
+    same = reuse ? isequal([x.key for x in items], [x.key for x in record.items]) :
         previous.revision != 0 && typeof(output) === previous.type && @timed_dbg "job.compare" try
             found = only(kept(workspace, [row]))
             before = found === nothing ? nothing : output isa AbstractVector ? something(found) : [something(found)]
@@ -283,38 +286,40 @@ function run!(workspace::Workspace, job::Job)::Nothing
         end
     ## The same result keeps its revision, under which its store has it already.
     result = !same ? at : reuse ? record.result_revision : previous.revision
+    ## A row of the pipeline keeps each value under its own revision.
+    outputs = Given[(; key=ItemKey(x.key), id=v, x.type, x.label, x.members,
+        revision=value_revision(item_identity(db, x.key).hash, result)) for (x, v) in zip(items, ids)]
+    kept_as = pipeline ? UInt64[x.revision for x in outputs] : result
     written = !same && keepable(catalog, job)
     try
-        @timed_dbg "job.keep" written && keep!(workspace, value, output, result; pipeline)
+        @timed_dbg "job.keep" written && keep!(workspace, value, output, kept_as)
     catch error
         return failed!(workspace, job, nothing, error, catch_backtrace())
     end
-    outputs = Output[Output(x.id, x.type, x.label, x.members, output_key!(workspace.cache.db, row.index, x.id),
-        value_revision(x.id, result)) for x in items]
     saved = false
     @timed_dbg "job.finish" @lock catalog.lock @timed_dbg "job.finish.held" try
         ## A result that the row does not keep leaves the store.
         finish!(catalog, job; revision=result, type=typeof(output)) ||
-            return written ? keep!(workspace, value, output, result; pipeline, forget=true) : nothing
+            return written ? keep!(workspace, value, output, kept_as; forget=true) : nothing
         ## The last result of the row leaves its store; for a row of the pipeline, `given!` does the
         ## same with each value.
         pipeline || previous.revision in (0, result) || forget!(workspace, previous.type, previous.revision)
         haskey(workspace.errors, row) && (workspace.errors = Base.delete(workspace.errors, row))
         ## The cache saves the record of the row whole, or throws and changes nothing when it cannot
         ## hold one of the metadata values. The table `items` then takes the same metadata.
-        @timed_dbg "job.finish.record" workspace.cache.db[row.index] = (; call=call_id(value), revision=at, result_revision=result,
+        @timed_dbg "job.finish.record" db[row.index] = (; revision=at, result_revision=result,
             item_revision=revision(workspace, row, [x.type for x in items]), type=typeof(output), failure="", items,
             metadata=item_metadata)
         saved = true
         if pipeline
             @timed_dbg "job.finish.finished!" finished!(workspace, row, outputs)
-            foreach((output, x) -> store!(workspace.items, output, x), outputs, item_metadata)
+            foreach((output, x) -> store!(workspace.items, output.key, x), outputs, item_metadata)
         end
         @timed_dbg "job.finish.publish!" publish!(workspace)
     catch error
         ## When the cache cannot hold a metadata value, the row fails, and the cache saves the
         ## failure.
-        written && keep!(workspace, value, output, result; pipeline, forget=true)
+        written && keep!(workspace, value, output, kept_as; forget=true)
         failed!(workspace, job, saved ? nothing : at, error, catch_backtrace(), unique(typeof.(given)))
     end
     return nothing
@@ -345,9 +350,9 @@ function failed!(workspace::Workspace, job::Job, at::Union{Nothing,UInt64}, erro
         finish!(catalog, job; failed=true) || return nothing
         workspace.errors = Base.PersistentDict(workspace.errors, row => subject(workspace, row) => "$(function_name(catalog[row].f)) failed: " * message)
         ## TODO: a record removed here may leave its values in the stores.
-        at === nothing ? delete!(workspace.cache.db, row.index) : (workspace.cache.db[row.index] = (; call=call_id(catalog[row]),
+        at === nothing ? delete!(workspace.cache.db, row.index) : (workspace.cache.db[row.index] = (;
             revision=at, result_revision=UInt64(0), item_revision=revision(workspace, row, types), type=Tuple{types...},
-            failure=message, items=SavedOutput[], metadata=Dict{Symbol,Any}[]))
+            failure=message, items=SavedItem[], metadata=Dict{Symbol,Any}[]))
         workspace.items.rows.depth[row] === nothing || finished!(workspace, row, nothing)
         publish!(workspace)
     end
@@ -360,7 +365,7 @@ end
 
 The message of the failed row that `row` waits for, or of `row` itself when it failed.
 """
-function failure(workspace::Workspace, row::Row)::String
+function failure(workspace::Workspace, row::ComputationKey)::String
     catalog = workspace.catalog
     @lock catalog.lock while Catalogs.state(catalog, row) != Catalogs.FAILED
         stuck = findfirst(input -> Catalogs.stuck(catalog, input), Catalogs.inputs(catalog, row))
@@ -376,7 +381,7 @@ end
 Call the function of `computation`, the value of `row`, with the results of its inputs, and record
 how long it took and whether it threw.
 """
-function call(workspace::Workspace, row::Row, value::Computation)
+function call(workspace::Workspace, row::ComputationKey, value::Computation)
     args = map(x -> resolved(workspace, row, x), value.args)
     started, succeeded = time_ns(), false
     try
@@ -400,7 +405,7 @@ mutable struct Members{T} <: AbstractVector{T}
     const workspace::Workspace
     ## The id of each member value, the row that gives it, and its type and revision in its store.
     const ids::Vector{String}
-    const rows::Vector{Row}
+    const rows::Vector{ComputationKey}
     const keys::Vector{Tuple{Type,UInt64}}
     const lock::ReentrantLock
     batch::Int
@@ -428,49 +433,56 @@ function Base.getindex(members::Members{T}, index::Int)::T where {T}
     end
 end
 
-# The value that a function receives for an argument: an input is the result of its row, a part is
-# the value with its id in that result, and the values of members that the row takes are a
+# The value that a function receives for an argument: the key of a row stands for its result, an
+# `ItemKey` for the value with that key, and the values of members that the row takes are a
 # `Members` vector, in the order of the members.
-function resolved(workspace::Workspace, row::Row, ::MemberValues{T}) where {T}
-    catalog = workspace.catalog
-    ids, rows, keys = String[], Row[], Tuple{Type,UInt64}[]
+function resolved(workspace::Workspace, row::ComputationKey, ::MemberValues{T}) where {T}
+    catalog, values = workspace.catalog, workspace.items.values
+    ids, rows, keys = String[], ComputationKey[], Tuple{Type,UInt64}[]
     @lock catalog.lock for (x, at) in member_values(workspace, row)
         found = output(workspace, at, x)
         found === nothing && continue
         ## A group process that takes a version made by a member process with the same group would
         ## make a later version of the group, then of the member, without end: the project fails.
-        group, version = version_of(catalog[row]), at
+        group, version = version_of(workspace, row), at
         while catalog[version].f === process
             value = catalog[version]
-            length(value.args) == 3 && value.args[3] isa Part && value.args[3].id == group &&
+            length(value.args) == 3 && value.args[3] isa ItemKey && values.id[value.args[3]] == group &&
                 error("the member process of \"$x\" in \"$group\" gives the version of \"$x\" that this group process takes, so each gives a later version of the other without end: change the type that one of them returns")
-            version = value.args[2].of.row
+            version = catalog.call(value.args[2])::ComputationKey
         end
-        push!(ids, x); push!(rows, at); push!(keys, (found.type, found.revision))
+        push!(ids, x); push!(rows, at); push!(keys, (values.type[found], values.revision[found]))
     end
     return Members{T}(workspace, ids, rows, keys, ReentrantLock(), 0, Any[])
 end
-resolved(workspace::Workspace, ::Row, x) = resolved(workspace, x)
-resolved(workspace::Workspace, x::Input) = only(results(workspace, [x.row]))
-resolved(workspace::Workspace, x::Part) = pick(resolved(workspace, x.of), x.id)
+resolved(workspace::Workspace, ::ComputationKey, x) = resolved(workspace, x)
+resolved(workspace::Workspace, x::ComputationKey) = only(results(workspace, [x]))
+# A value missing from its store is computed again, with the other values of its row.
+function resolved(workspace::Workspace, x::ItemKey)
+    values = workspace.items.values
+    x_id, key = @lock workspace.catalog.lock (values.id[x], (values.type[x], values.revision[x]))
+    found = only(only(kept(workspace, [Tuple{Type,UInt64}[key]])))
+    return found === nothing ? pick(computed!(workspace, workspace.catalog.call(x)::ComputationKey), x_id) : something(found)
+end
 resolved(workspace::Workspace, x::Tuple) = map(v -> resolved(workspace, v), x)
 function resolved(workspace::Workspace, x::AbstractVector)
     ## Results of rows, read together, in a vector of their common type.
-    eltype(x) === Input && return identity.(results(workspace, Row[v.row for v in x]))
-    return any(v -> v isa Union{Input,Part,Tuple,AbstractVector}, x) ? map(v -> resolved(workspace, v), x) : x
+    eltype(x) === ComputationKey && return identity.(results(workspace, x))
+    return any(v -> v isa Union{ComputationKey,ItemKey,Tuple,AbstractVector}, x) ? map(v -> resolved(workspace, v), x) : x
 end
 resolved(::Workspace, x) = x
 resolved(::Workspace, x::Selection) = x
 
 # ## Names and revisions
 #
-# The computation of each row has an id, which is its function with the id of each argument. An
-# argument that is the result of another row has the key of that row as its id: `fit(a/1 of @7)` is
-# the fit of the value `a/1` that the row with the key 7 gives. So the length of an id follows the
+# The cache gives each row its key from the *identity* of its computation, a vector of numbers: one
+# for its function, one for each argument and one for its settings (see [`call_identity`](@ref)). An
+# argument that is the result of another row is the key of that row, and an argument that is one
+# value of another row is the `ItemKey` of that value, so the identity of `fit(a/1)` holds the key of
+# the value `a/1` that a row of the pipeline gives. So the length of an identity follows the
 # arguments of its own computation, whatever the number of rows that the computation reads through
-# them. A row has the same key in the next session while the cache has its record, so the id of a
-# row that reads it stays the same too. The cache keeps the key under a hash of the id, which
-# [`call_id`](@ref) computes without writing the id as text. Before a row runs, the workspace computes its revision, a hash of the name of its
+# them. A row has the same key in the next session while the cache has its record, so the identity
+# of a row that reads it stays the same too. Before a row runs, the workspace computes its revision, a hash of the name of its
 # function, the code revision of the function, the revisions of the results of its inputs, and its
 # other arguments and settings: the same revision means the same result, even in another session. A
 # source item contributes its id and its fingerprint, such as the modification time of a file; a
@@ -483,13 +495,14 @@ resolved(::Workspace, x::Selection) = x
 # method changes nothing in what it returns, the rows that read its values do not call their
 # functions again. Each value that a row of the pipeline gives has a revision of its own, a hash of
 # its id and the revision of the result of the row, which the `process` of the value uses as the
-# revision of its input.
+# revision of its input (see [`value_revision`](@ref)).
 #
-# The cache saves a *record* of each row under its key: the id of its computation, the revision
+# The cache saves a *record* of each row under its key: the identity of its computation, the revision
 # that it computed before it ran, the revision of its result, its error when it failed, and the
 # values it gives, with their labels and metadata. The record also holds the *item revision* of the
 # row, the code revision of the `label`, `id`, `members` and `metadata` methods of the types of its
-# values. The next session gives the key to the first row whose computation has that id.
+# values. The next session gives the key to the first row whose computation has that identity, and
+# each value that the row gives the same `ItemKey` as before.
 #
 # The *code revision* of a function, which the revision of a row uses, is a hash of the code that
 # the function can reach; the workspace keeps it in memory (see "Code changes"). The catalog also
@@ -518,7 +531,7 @@ inputs, and its other arguments and settings. Its result gets this revision, or 
 of the last result when the two are `isequal` (see [`run!`](@ref)). The caller holds the catalog
 lock.
 """
-function revision(workspace::Workspace, row::Row)::UInt64
+function revision(workspace::Workspace, row::ComputationKey)::UInt64
     value = workspace.catalog[row]
     signature = Tuple{typeof(value.f),map(x -> argument_type(workspace, x), value.args)...}
     get!(() -> Type[signature], workspace.signatures, row)[1] = signature
@@ -538,7 +551,7 @@ methods of `types`, the types of the values that the row gives. When it changes,
 the labels, ids, members and metadata of its values again (see [`run!`](@ref)). The caller holds
 the catalog lock, and computed `revision(workspace, row)` before.
 """
-function revision(workspace::Workspace, row::Row, types)::UInt64
+function revision(workspace::Workspace, row::ComputationKey, types)::UInt64
     ## The signature of the call stays first, followed by one signature for each type.
     signatures, seed = resize!(workspace.signatures[row], 1), UInt64(0)
     for T in types
@@ -551,31 +564,29 @@ function revision(workspace::Workspace, row::Row, types)::UInt64
 end
 
 """
-    value_revision(id, revision) -> UInt64
+    value_revision(id_hash, revision) -> UInt64
 
-The revision of the value `id` that a row of the pipeline gives, when `revision` is the revision of
-the result of the row: the rows that read the value, and the store of its type, use it.
+The revision of a value that a row of the pipeline gives, from `id_hash`, the `hash` of its id, and
+`revision`, the revision of the result of the row: the rows that read the value, and the store of its
+type, use it. The cache keeps the hash of the id of each value with its key (see `item_identity`).
 """
-value_revision(x::AbstractString, at::UInt64)::UInt64 = hash(x, at)
+value_revision(id_hash::UInt64, at::UInt64)::UInt64 = hash(id_hash, at)
 
-argument_type(workspace::Workspace, x::Input) = Catalogs.result_type(workspace.catalog, x.row)
-function argument_type(workspace::Workspace, x::Part)
-    found = output(workspace, x.of.row, x.id)
-    return found === nothing ? Any : found.type
-end
+argument_type(workspace::Workspace, x::ComputationKey) = Catalogs.result_type(workspace.catalog, x)
+argument_type(workspace::Workspace, x::ItemKey) = workspace.items.values.type[x]
 argument_type(::Workspace, ::MemberValues{T}) where {T} = Members{T}
 argument_type(::Workspace, x) = typeof(x)
 
 # The values of members count as the sum of a hash of the id and the revision of each, which the
 # workspace keeps as they change (see `input!`).
-argument_revision(workspace::Workspace, row::Row, ::MemberValues)::UInt64 = workspace.taken[row].revision
-argument_revision(workspace::Workspace, ::Row, x)::UInt64 = argument_revision(workspace, x)
-argument_revision(workspace::Workspace, x::Input)::UInt64 = Catalogs.revision(workspace.catalog, x.row)
-argument_revision(workspace::Workspace, x::Part)::UInt64 = value_revision(x.id, argument_revision(workspace, x.of))
-argument_revision(workspace::Workspace, x::Union{Tuple,AbstractVector{<:Union{Input,Part}}})::UInt64 =
+argument_revision(workspace::Workspace, row::ComputationKey, ::MemberValues)::UInt64 = workspace.taken[row].revision
+argument_revision(workspace::Workspace, ::ComputationKey, x)::UInt64 = argument_revision(workspace, x)
+argument_revision(workspace::Workspace, x::ComputationKey)::UInt64 = Catalogs.revision(workspace.catalog, x)
+argument_revision(workspace::Workspace, x::ItemKey)::UInt64 = workspace.items.values.revision[x]
+argument_revision(workspace::Workspace, x::Union{Tuple,AbstractVector{<:Union{ComputationKey,ItemKey}}})::UInt64 =
     foldl((seed, v) -> hash(argument_revision(workspace, v), seed), x; init=UInt64(0))
-argument_revision(workspace::Workspace, x::Selection)::UInt64 =
-    foldl((seed, row) -> hash(Catalogs.revision(workspace.catalog, row), seed), Catalogs.input_rows(x); init=hash(argument_id(x)))
+argument_revision(workspace::Workspace, x::Selection)::UInt64 = foldl((seed, row) -> hash(Catalogs.revision(workspace.catalog, row), seed),
+    Catalogs.input_keys(workspace.catalog, x); init=hash(argument_id(x)))
 # A source item without a fingerprint may have changed at any time: its result is never the saved
 # one.
 argument_revision(::Workspace, x::AbstractDataSourceItem)::UInt64 =
@@ -629,7 +640,7 @@ Give `row` the result that the cache saved for it, with the revision of that res
 revision and the item revision of the row are those of its record, and its inputs are current,
 without a job. Return whether it did. The caller holds the catalog lock.
 """
-function restore!(workspace::Workspace, row::Row)::Bool
+function restore!(workspace::Workspace, row::ComputationKey)::Bool
     catalog = workspace.catalog
     Catalogs.state(catalog, row) in (Catalogs.MISSING, Catalogs.STALE) || return false
     all(input -> Catalogs.state(catalog, input) == Catalogs.CURRENT, Catalogs.inputs(catalog, row)) || return false
@@ -645,18 +656,19 @@ end
 # Whether the code that describes the values of `record`, the record of `row`, is the code that
 # describes them now. A row that failed while describing its values saved their types as the type
 # of its result, a `Tuple`.
-described(workspace::Workspace, row::Row, record)::Bool = record.item_revision ==
+described(workspace::Workspace, row::ComputationKey, record)::Bool = record.item_revision ==
     revision(workspace, row, isempty(record.failure) ? (x.type for x in record.items) : fieldtypes(record.type))
 
 # The values of a row, or its error, as its record holds them; the table `items` took their metadata
 # from the cache when the workspace opened.
-function restored!(workspace::Workspace, row::Row, record)::Nothing
+function restored!(workspace::Workspace, row::ComputationKey, record)::Nothing
     failed = !isempty(record.failure)
     failed && (workspace.errors = Base.PersistentDict(workspace.errors,
         row => subject(workspace, row) => "$(function_name(workspace.catalog[row].f)) failed: " * record.failure))
     workspace.items.rows.depth[row] === nothing && return nothing
-    outputs = @timed_dbg "restored.outputs" Output[Output(x.id, x.type, x.label, x.members,
-        output_key!(workspace.cache.db, row.index, x.id), value_revision(x.id, record.result_revision)) for x in record.items]
+    outputs = @timed_dbg "restored.outputs" Given[let identity = item_identity(workspace.cache.db, x.key)
+        (; key=ItemKey(x.key), identity.id, x.type, x.label, x.members, revision=value_revision(identity.hash, record.result_revision))
+    end for x in record.items]
     @timed_dbg "restored.finished!" finished!(workspace, row, failed ? nothing : outputs)
     return nothing
 end
@@ -732,19 +744,21 @@ function store(workspace::Workspace, type::Type)::Union{Nothing,AbstractStore}
 end
 
 """
-    keep!(workspace, computation, result, revision; pipeline, forget=false)
+    keep!(workspace, computation, result, revision; forget=false)
+    keep!(workspace, computation, result, revisions; forget=false)
 
 Save `result`, the result of `computation`, in the store of its type, under `revision`,
-the revision of the result. With `pipeline=true`, for a row of the pipeline, save each value of the
-result in the store of the type of the value, under the revision of the value (see
-[`value_revision`](@ref)). The result of `view(item, selection)`, and one value picked from the
-result of another row, is not saved: it is made again when needed, and another copy of the item
-would push other results out. With `forget=true`, delete from the stores what `keep!` saves for
-`result`.
+the revision of the result. For a row of the pipeline, save each value of the result in the store of
+the type of the value, under its revision in the vector `revisions` (see [`value_revision`](@ref)).
+The result of `view(item, selection)`, and one value picked from the result of another row, is not
+saved: it is made again when needed, and another copy of the item would push other results out.
+With `forget=true`, delete from the stores what `keep!` saves for `result`.
 """
-function keep!(workspace::Workspace, value::Computation, output, at::UInt64; pipeline::Bool, forget::Bool=false)::Nothing
+keep!(workspace::Workspace, value::Computation, output, at::UInt64; forget::Bool=false)::Nothing =
+    keep!(workspace, value, [output], [at]; forget)
+function keep!(workspace::Workspace, value::Computation, output, revisions::Vector{UInt64}; forget::Bool=false)::Nothing
     value.f in (view, pick) && return nothing
-    for (key, x) in (pipeline ? [(value_revision(id(x), at), x) for x in (output isa AbstractVector ? output : [output])] : [(at, output)])
+    for (key, x) in zip(revisions, output isa AbstractVector ? output : [output])
         place = store(workspace, typeof(x))
         place === nothing || (forget ? delete!(place, typeof(x), key) : write(place, key, x))
     end
@@ -759,10 +773,10 @@ function forget!(workspace::Workspace, type::Type, at::UInt64)::Nothing
 end
 
 # The type and the revision under which the stores keep the result of a row, or for a row of the
-# pipeline, each value that it gives, from its depth, the values that it gave, and `stored`, the type
-# and the revision of its result.
-store_keys(depth, outputs, stored::Tuple{Type,UInt64})::Vector{Tuple{Type,UInt64}} = depth !== nothing ?
-    Tuple{Type,UInt64}[(output.type, output.revision) for output in something(outputs, Output[])] : [stored]
+# pipeline, each value that it gives, from its depth, the keys of the values that it gave, with the
+# cells `values` of these values, and `stored`, the type and the revision of its result.
+store_keys(values, depth, outputs, stored::Tuple{Type,UInt64})::Vector{Tuple{Type,UInt64}} = depth !== nothing ?
+    Tuple{Type,UInt64}[(values.type[x], values.revision[x]) for x in something(outputs, ())] : [stored]
 
 """
     results(workspace, rows) -> Vector{Any}
@@ -770,7 +784,7 @@ store_keys(depth, outputs, stored::Tuple{Type,UInt64})::Vector{Tuple{Type,UInt64
 The results of `rows`, which are current: from their stores, read together for each type, or else
 computed again with [`computed!`](@ref).
 """
-function results(workspace::Workspace, rows::Vector{Row})::Vector{Any}
+function results(workspace::Workspace, rows::Vector{ComputationKey})::Vector{Any}
     found = kept(workspace, rows)
     return Any[value === nothing ? computed!(workspace, row) : something(value) for (row, value) in zip(rows, found)]
 end
@@ -783,24 +797,27 @@ must be computed again. The result of a row of the pipeline is read from the sto
 and must be computed again when one of them is missing, or when the row has no values, as after it
 failed. The results of `view` and `pick`, which `keep!` does not save, are always computed again.
 """
-function kept(workspace::Workspace, rows::Vector{Row})::Vector{Union{Nothing,Some}}
-    catalog = workspace.catalog
-    return kept(workspace, @lock catalog.lock [(catalog[row].f, workspace.items.rows.depth[row], workspace.items.rows.outputs[row],
-        (Catalogs.result_type(catalog, row), Catalogs.revision(catalog, row))) for row in rows])
+function kept(workspace::Workspace, rows::Vector{ComputationKey})::Vector{Union{Nothing,Some}}
+    catalog, items = workspace.catalog, workspace.items
+    return kept(workspace, @lock catalog.lock [let depth = items.rows.depth[row], outputs = items.rows.outputs[row],
+            stored = (Catalogs.result_type(catalog, row), Catalogs.revision(catalog, row))
+        (catalog[row].f, depth, outputs, stored, store_keys(items.values, depth, outputs, stored))
+    end for row in rows])
 end
 # The results of `rows`, which `version` shows current, from the cells of `version`: without the
 # catalog lock.
-kept(workspace::Workspace, version::Version, rows::Vector{Row})::Vector{Union{Nothing,Some}} = kept(workspace,
-    [(something(version.rows.computation[row]).f, version.rows.depth[row], version.rows.outputs[row], something(version.rows.stored[row]))
-        for row in rows])
-# The results of rows, each given as its function, its depth, the values that it gave, and the type
-# and the revision of its result.
+kept(workspace::Workspace, version::Version, rows::Vector{ComputationKey})::Vector{Union{Nothing,Some}} = kept(workspace,
+    [let depth = version.rows.depth[row], outputs = version.rows.outputs[row], stored = something(version.rows.stored[row])
+        (something(version.rows.computation[row]).f, depth, outputs, stored, store_keys(version.values, depth, outputs, stored))
+    end for row in rows])
+# The results of rows, each given as its function, its depth, the values that it gave, the type and
+# the revision of its result, and the types and revisions under which the stores keep it.
 function kept(workspace::Workspace, facts::Vector)::Vector{Union{Nothing,Some}}
-    vectors = [depth !== nothing && first(stored) <: AbstractVector for (_, depth, _, stored) in facts]
-    found = kept(workspace, Vector{Tuple{Type,UInt64}}[store_keys(depth, outputs, stored) for (_, depth, outputs, stored) in facts])
+    vectors = [depth !== nothing && first(stored) <: AbstractVector for (_, depth, _, stored, _) in facts]
+    found = kept(workspace, Vector{Tuple{Type,UInt64}}[parts for (_, _, _, _, parts) in facts])
     ## Any other result has one part, or none when a row of the pipeline failed.
     return Union{Nothing,Some}[f in (view, pick) || vector && outputs === nothing || any(isnothing, values) ? nothing :
-        vector ? Some(identity.(something.(values))) : get(values, 1, nothing) for ((f, _, outputs, _), values, vector) in zip(facts, found, vectors)]
+        vector ? Some(identity.(something.(values))) : get(values, 1, nothing) for ((f, _, outputs, _, _), values, vector) in zip(facts, found, vectors)]
 end
 
 """
@@ -839,7 +856,7 @@ Compute the result of a current row again, once for all the tasks that ask for i
 time, and keep it. The row stays current: it ran before with the same revision, and its store had
 dropped the result.
 """
-function computed!(workspace::Workspace, row::Row)
+function computed!(workspace::Workspace, row::ComputationKey)
     ## TODO: this reads the catalog under its lock, so a client that asks for a result that its
     ## store lacks waits for the lock.
     catalog = workspace.catalog
@@ -851,7 +868,8 @@ function computed!(workspace::Workspace, row::Row)
             Catalogs.changes(catalog, row), Catalogs.revision(catalog, row))
         output = call(workspace, row, value)
         @lock catalog.lock Catalogs.changes(catalog, row) == before || return output
-        keep!(workspace, value, output, at; pipeline)
+        keep!(workspace, value, output, pipeline ?
+            UInt64[value_revision(hash(id(x)), at) for x in (output isa AbstractVector ? output : [output])] : at)
         return output
     end
 end
@@ -945,7 +963,7 @@ function check_code!(workspace::Workspace)::Nothing
         ## the other way around.
         if !isequal(answers, asked)
             workspace.methods = answers
-            for x in collect(keys(workspace.versions)), row in copy(get(workspace.versions, x, Row[]))
+            for x in collect(keys(workspace.versions)), row in copy(get(workspace.versions, x, ComputationKey[]))
                 calls!(workspace, x, row)
             end
         end
@@ -1008,35 +1026,73 @@ end
 # until the workspace closes.
 
 """
-    bound(workspace, computation) -> Computation
+    bound(workspace, computation, table=workspace.items, latest) -> Computation
 
 `computation` with each data item among its arguments that is a value of the workspace replaced by
-its latest version, so that it follows the changes of that value. `latest(id)` gives the row of the
-latest version of a value, or `Catalogs.NOWHERE`; by default, it reads the versions in the catalog,
-and the caller holds the catalog lock.
+the `ItemKey` of its latest version, so that it follows the changes of that value, and each
+`Computation(pick, c, id)` whose `c` has a row replaced by the `ItemKey` of the value `id` of that
+row. `table` is the draft of the table `items`, or a version of it, which holds the values of each
+row. `latest(id)` gives the row of the latest version of a value, or `Catalogs.NOWHERE`; by
+default, it reads the versions in the catalog, and the caller holds the catalog lock.
 """
-bound(workspace::Workspace, value::Computation, latest=x -> last(get(workspace.versions, x, [Catalogs.NOWHERE]))) =
-    Computation(value.f, map(x -> bound_argument(workspace, x, latest), value.args), value.settings)
-bound_argument(workspace::Workspace, x::Computation, latest) = bound(workspace, x, latest)
-function bound_argument(workspace::Workspace, x::AbstractDataItem, latest)
-    row = latest(id(x))
-    return row == Catalogs.NOWHERE ? x : Part(Input(workspace.catalog, row), id(x))
+bound(workspace::Workspace, value::Computation, table=workspace.items,
+    latest=x -> last(get(workspace.versions, x, [Catalogs.NOWHERE]))) =
+    Computation(value.f, map(x -> bound_argument(workspace, x, table, latest), value.args), value.settings)
+function bound_argument(workspace::Workspace, x::Computation, table, latest)
+    x.f === pick && length(x.args) == 2 && x.args[1] isa Computation && x.args[2] isa AbstractString || return bound(workspace, x, table, latest)
+    of = bound(workspace, x.args[1], table, latest)
+    row = findfirst(isequal(of), workspace.catalog)
+    found = row === nothing ? nothing : value_of(table, row, x.args[2])
+    return found === nothing ? Computation(pick, (of, x.args[2]), x.settings) : found
 end
-bound_argument(workspace::Workspace, x::Tuple, latest) = map(v -> bound_argument(workspace, v, latest), x)
-bound_argument(workspace::Workspace, x::AbstractVector, latest) =
-    any(v -> v isa AbstractDataItem, x) ? map(v -> bound_argument(workspace, v, latest), x) : x
-bound_argument(::Workspace, x::Selection, _) = x
-bound_argument(::Workspace, x, _) = x
+function bound_argument(workspace::Workspace, x::AbstractDataItem, table, latest)
+    row = latest(id(x))
+    return something(row == Catalogs.NOWHERE ? nothing : value_of(table, row, id(x)), x)
+end
+bound_argument(workspace::Workspace, x::Tuple, table, latest) = map(v -> bound_argument(workspace, v, table, latest), x)
+bound_argument(workspace::Workspace, x::AbstractVector, table, latest) =
+    any(v -> v isa Union{AbstractDataItem,Computation}, x) ? map(v -> bound_argument(workspace, v, table, latest), x) : x
+bound_argument(::Workspace, x::Selection, _, _) = x
+bound_argument(::Workspace, x, _, _) = x
+
+# The key of the value with id `x` among the values of `row` in `table`, or `nothing`.
+function value_of(table, row::ComputationKey, x::AbstractString)::Union{Nothing,ItemKey}
+    for value in something(table.rows.outputs[row], ())
+        table.values.id[value] == x && return value
+    end
+    return nothing
+end
+
+"""
+    public(workspace, version, computation) -> Computation
+
+`computation`, the computation of a row, as scripts see it: the key of a row among its arguments
+becomes the computation of that row, and the `ItemKey` of a value becomes
+`Computation(pick, c, id)`, where `c` is the computation of the row that gives the value and `id` its
+id. [`bound`](@ref) turns it back into the computation of the row.
+"""
+public(workspace::Workspace, version::Version, value::Computation)::Computation =
+    Computation(value.f, map(x -> public_argument(workspace, version, x), value.args), value.settings)
+public_argument(workspace::Workspace, version::Version, x::ComputationKey) =
+    public(workspace, version, something(version.rows.computation[x]))
+public_argument(workspace::Workspace, version::Version, x::ItemKey) =
+    Computation(pick, public_argument(workspace, version, workspace.catalog.call(x)::ComputationKey), version.values.id[x])
+public_argument(workspace::Workspace, version::Version, x::Tuple) = map(v -> public_argument(workspace, version, v), x)
+function public_argument(workspace::Workspace, version::Version, x::AbstractVector{T}) where {T}
+    isconcretetype(T) && !(T <: Union{ComputationKey,ItemKey,Tuple,AbstractVector}) && return x
+    return map(v -> public_argument(workspace, version, v), x)
+end
+public_argument(::Workspace, ::Version, x) = x
 
 # A selection reads the latest version of each of its values, and the result of each of its
 # computations.
-function Catalogs.input_rows(selection::Selection)::Vector{Row}
+function Catalogs.input_keys(catalog::Catalogs.Catalog, selection::Selection)::Vector{ComputationKey}
     data = selection.data::ItemData
     workspace = getfield(data, :workspace)
-    found = Row[]
+    found = ComputationKey[]
     for x in getfield(data, :items)
         row = x isa String ? last(get(workspace.versions, x, [Catalogs.NOWHERE])) :
-            something(findfirst(isequal(bound(workspace, x)), workspace.catalog), Catalogs.NOWHERE)
+            something(findfirst(isequal(bound(workspace, x)), catalog), Catalogs.NOWHERE)
         row == Catalogs.NOWHERE || push!(found, row)
     end
     return found
@@ -1066,7 +1122,7 @@ function evaluate(workspace::Workspace, value::Computation)
             items.closed && error("The workspace was closed")
             added[] isa Exception && throw(added[])
             version = @atomic items.version
-            added[] isa Row && version.rows.readiness[added[]] in (CURRENT, FAILED) && break
+            added[] isa ComputationKey && version.rows.readiness[added[]] in (CURRENT, FAILED) && break
             wait(items.published)
         end
         version
@@ -1093,7 +1149,7 @@ function computation(workspace::Workspace, value::Union{AbstractString,AbstractD
     version = @atomic workspace.items.version
     row = cell(version, x, :version, Catalogs.NOWHERE)
     row == Catalogs.NOWHERE && error("The workspace has no value with the id \"$x\"")
-    return version.rows.computation[row]
+    return public(workspace, version, something(version.rows.computation[row]))
 end
 
 """
@@ -1112,8 +1168,8 @@ end
 # The row of a computation, with the latest versions of the values in `version`, or
 # `Catalogs.NOWHERE` when the workspace does not have it, in the catalog of `version`. The catalog
 # stays as it is, and no lock is taken.
-row(workspace::Workspace, version::Version, value::Computation)::Row =
-    something(findfirst(isequal(bound(workspace, value, x -> cell(version, x, :version, Catalogs.NOWHERE))),
+row(workspace::Workspace, version::Version, value::Computation)::ComputationKey =
+    something(findfirst(isequal(bound(workspace, value, version, x -> cell(version, x, :version, Catalogs.NOWHERE))),
         version.catalog), Catalogs.NOWHERE)
 
 # The time of an execution covers the call of the function, with compilation and waits, and not the
@@ -1132,7 +1188,7 @@ function cache_info(workspace::Workspace, value::Computation)
     found = row(workspace, version, value)
     version.rows.readiness[found] == CURRENT || return (cached=false, bytes=nothing)
     bytes = 0
-    for (type, key) in store_keys(version.rows.depth[found], version.rows.outputs[found], something(version.rows.stored[found]))
+    for (type, key) in store_keys(version.values, version.rows.depth[found], version.rows.outputs[found], something(version.rows.stored[found]))
         place = store(workspace, type)
         (place !== nothing && haskey(place, type, key)) || return (cached=false, bytes=nothing)
         bytes += DataBrowserAPI.stored_size(place, type, key)
@@ -1164,13 +1220,11 @@ id(value::Computation) = string(function_name(value.f), "(",
     join(map(argument_id, value.args), ", "),
     isempty(value.settings) ? "" : "; " * join(("$name = $(repr(setting))" for (name, setting) in pairs(value.settings)), ", "),
     ")")
-# The result of a row is named with the key of the row, which is the same in each session (see
-# "Names and revisions"). With the id of the computation of the row in its place, each id would
-# hold the ids of all the rows before it: each member call of a group would hold the id of every
-# member of the group.
-argument_id(x::Input) = "@$(x.row.index)"
-# A value is named with the row that gives it, so that each version of an id has its own name.
-argument_id(x::Part) = "$(x.id) of $(argument_id(x.of))"
+# The key of a row or of a value names the result of a row, or one of its values: the same key
+# stands for the same result in each session (see "Names and revisions"). The status of the
+# workspace shows these names in the messages of failed computations.
+argument_id(x::ComputationKey) = "@$(x.index)"
+argument_id(x::ItemKey) = "#$(x.index)"
 argument_id(x::AbstractDataItem) = id(x)
 argument_id(x::AbstractProject) = project_name(x)
 argument_id(x::Union{AbstractDataSource,AbstractDataSourceItem}) = id(x)
@@ -1183,23 +1237,41 @@ argument_id(xs::Union{AbstractVector,Tuple}) = "[" * join(map(argument_id, xs), 
 argument_id(x) = repr(x)
 
 """
-    call_id(computation) -> UInt64
+    call_identity(cache, projects, computation) -> Vector{Int64}
 
-A hash of the id of `computation` (see [`id`](@ref)), the same in each session, computed without
-writing the id as text: the cache keeps the key of the row of the computation under it.
+The identity of `computation`, under which the cache keeps the key of its row (see
+`computation_key!`): one number for its function, then for each argument, then for its settings
+when it has some. The key of a row or the `ItemKey` of a value is its own number. Any other argument
+gets the number that `argument_key!` gives to its [`argument_id`](@ref), the same in each session;
+a tuple or a vector that holds keys gets its length, then the number of each element. The number of
+each project is kept in `projects`, so that the cache looks it up once in each session. The kind of
+each number is in its high 32 bits.
 """
-call_id(value::Computation)::UInt64 = hash(isempty(value.settings) ? "" : repr(value.settings),
-    foldl((seed, x) -> argument_hash(x, seed), value.args; init=hash(function_name(value.f))))
-# The hash of the id of each argument, as `argument_id` writes it, after `seed`.
-argument_hash(x::Input, seed::UInt64)::UInt64 = hash(x.row.index, hash("@", seed))
-argument_hash(x::Part, seed::UInt64)::UInt64 = hash(x.id, argument_hash(x.of, seed))
-argument_hash(x::AbstractDataItem, seed::UInt64)::UInt64 = hash(id(x), seed)
-argument_hash(x::AbstractProject, seed::UInt64)::UInt64 = hash(project_name(x), seed)
-argument_hash(x::Union{AbstractDataSource,AbstractDataSourceItem}, seed::UInt64)::UInt64 = hash(id(x), seed)
-argument_hash(x::AbstractString, seed::UInt64)::UInt64 = hash(x, seed)
-argument_hash(xs::Union{AbstractVector,Tuple}, seed::UInt64)::UInt64 =
-    foldl((h, x) -> argument_hash(x, h), xs; init=hash(length(xs), seed))
-argument_hash(x, seed::UInt64)::UInt64 = hash(argument_id(x), seed)
+function call_identity(cache, projects::IdDict{Any,Int64}, value::Computation)::Vector{Int64}
+    numbers = Int64[Int64(3) << 32 | argument_key!(cache, function_name(value.f))]
+    function add(x)
+        if x isa ComputationKey
+            push!(numbers, Int64(1) << 32 | x.index)
+        elseif x isa ItemKey
+            push!(numbers, Int64(2) << 32 | x.index)
+        elseif x isa Union{Tuple,AbstractVector} && holds_keys(x)
+            push!(numbers, Int64(5) << 32 | length(x))
+            foreach(add, x)
+        elseif x isa AbstractProject
+            push!(numbers, get!(() -> Int64(3) << 32 | argument_key!(cache, argument_id(x)), projects, x))
+        else
+            push!(numbers, Int64(3) << 32 | argument_key!(cache, argument_id(x)))
+        end
+    end
+    foreach(add, value.args)
+    isempty(value.settings) || push!(numbers, Int64(4) << 32 | argument_key!(cache, repr(value.settings)))
+    return numbers
+end
+# Whether `x` is a key, or a tuple or a vector that holds one.
+holds_keys(x) = x isa Union{ComputationKey,ItemKey}
+holds_keys(x::Tuple) = any(holds_keys, x)
+holds_keys(x::AbstractVector{T}) where {T} =
+    !(isconcretetype(T) && !(T <: Union{ComputationKey,ItemKey,Tuple,AbstractVector})) && any(holds_keys, x)
 label(value::Computation) = function_name(value.f)
 
 # ## Values
@@ -1221,7 +1293,7 @@ function materialize_items(workspace::Workspace, ids::AbstractVector{<:AbstractS
         columns, numbers = version.columns, [number(version, x) for x in ids]
         ## Read each value from the store of its type, by its revision. A value missing from its
         ## store is computed again, together with the other values of its catalog row.
-        found = kept(workspace, [Tuple{Type,UInt64}[(columns.type[n], columns.value_revision[n])] for n in numbers])
+        found = kept(workspace, [Tuple{Type,UInt64}[(columns.type[n], version.values.revision[columns.value[n]])] for n in numbers])
         delivered = AbstractDataItem[only(value) === nothing ? pick(computed!(workspace, columns.version[n]), x) : something(only(value))
             for (value, n, x) in zip(found, numbers, ids)]
         revision(workspace, ids) == revision(version, ids) && return delivered
@@ -1256,7 +1328,7 @@ error. The version follows the workspace as it was when the call started, or lat
 function wait_processed(workspace::Workspace, ids::AbstractVector{<:AbstractString})::Version
     items = workspace.items
     ## The latest version of each id when the call last asked for it.
-    asked = Dict{String,Row}()
+    asked = Dict{String,ComputationKey}()
     @lock items.lock try
         push!(items.readers, ids)
         while true
@@ -1303,7 +1375,7 @@ revision(version::Version, ids::AbstractVector{<:AbstractString})::UInt =
     foldl((seed, x) -> hash(revision(version, cell(version, x, :version, Catalogs.NOWHERE)), seed), ids; init=UInt(0))
 
 # The part of a row in `revision`: it changes when the row becomes current, or stops being so.
-revision(version::Version, row::Row)::UInt = row == Catalogs.NOWHERE ? UInt(0) :
+revision(version::Version, row::ComputationKey)::UInt = row == Catalogs.NOWHERE ? UInt(0) :
     hash(row.index, hash(version.rows.readiness[row] == CURRENT, hash(version.rows.changes[row])))
 
 """

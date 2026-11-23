@@ -5,31 +5,37 @@
 #
 # The catalog is a table with one row for each computation, and each row contains the computation,
 # its state, the rows that it reads and the rows that read it, and its priority. The rest of the
-# workspace refers to a row by its position in the table, as in a spreadsheet: `Row(3)` is the third
-# row.
+# workspace refers to a row by its *key*, its position in the table, as in a spreadsheet:
+# `ComputationKey(3)` is the key of the third row.
+#
+# Each value that a computation returns has a key too, an [`ItemKey`](@ref): when a `process`
+# returns two items, each of them has its own `ItemKey`. A computation that takes such a value has
+# its `ItemKey` among its arguments, and a computation that takes the whole result of another
+# computation has the `ComputationKey` of that computation. The catalog knows which computation
+# returned each value from the function `call` that the workspace gives it.
 #
 # Two other parts of the workspace keep information about a row: the stores keep the result of each
 # row, and the cache keeps the revision of each result and the error of each failed row (see
-# [`Evaluate.jl`](Workspace/Evaluate.md)). Both keep them under the position of the row, which is
-# its *key*. The cache keeps the key of each computation, so that the same computation gets the same
-# position in each session; a position that no row has is empty.
+# [`Evaluate.jl`](Workspace/Evaluate.md)). The cache also numbers the computations and the values,
+# so that the same computation gets the same key in each session, and so does each value that it
+# returns; a position that no row has is empty.
 #
-# When an argument is another computation, that computation is a row too: it is an *input* of the
-# row, and the row is a *reader* of it. The rows and their inputs form a graph. The workspace can
-# also give a row inputs that are not among its arguments, with `connect!`: the row of a group
-# process reads the rows of the values of its members.
+# When an argument is the key of another computation or of one of its values, that computation is
+# an *input* of the row, and the row is a *reader* of it. The rows and their inputs form a graph.
+# The workspace can also give a row inputs that are not among its arguments, with `connect!`: the
+# row of a group process reads the rows of the values of its members.
 #
 # When a plot window draws a fit of the item `a/1`, which the `process` of the table in the source
 # item `a.csv` gives, the catalog has three rows:
 #
 # ```text
-#     row 1   read(project, source, a.csv)                read the table of the source item a.csv
-#               │
+#     row 1   read(project, source, a.csv)        read the table of the source item a.csv:
+#               │                                 its value a has the ItemKey 1
 #               ▼
-#     row 2   process(project, Part(row 1, "a.csv"))      process it into the items a/1 and a/2
-#               │
+#     row 2   process(project, ItemKey(1))        process it into the items a/1 and a/2,
+#               │                                 the values with the ItemKeys 2 and 3
 #               ▼
-#     row 3   fit(Part(row 2, "a/1"))                     the fit that the plot window draws
+#     row 3   fit(ItemKey(2))                     the fit that the plot window draws
 #
 #     ▼  the row below reads the result of the row above
 # ```
@@ -134,30 +140,32 @@ module Catalogs
 using ..DataBrowserCore: Computation
 
 """
-    Row
+    ComputationKey(index)
 
-The position of a row in the table of a [`Catalog`](@ref): `Row(3)` is the third row. The position
-is also the key of the row in the cache and in the stores, and the same computation gets the same
-position in each session, because the cache keeps it. A new row always takes a new position, so a
-`Row` refers to one row for as long as the catalog exists, even when [`replace!`](@ref) gives that
-row another computation; `in` tells whether the row is still there.
+The key of a row of a [`Catalog`](@ref): its position in the table, so `ComputationKey(3)` is the
+key of the third row. The key is also the key of the row in the cache and in the stores, and the
+same computation gets the same key in each session, because the cache keeps it. A new row always
+takes a new key, so a `ComputationKey` refers to one row for as long as the catalog exists, even
+when [`replace!`](@ref) gives that row another computation; `in` tells whether the row is still
+there. Among the arguments of a computation, it stands for the result of that row.
 """
-struct Row
+struct ComputationKey
     index::Int32
 end
 
 """
-    Part(of, id)
+    ItemKey(index)
 
-The value with id `id` among the values that `of` gives: its result, or an element of the vector
-it gives. When the `process` of the table of `a.csv` gives the items `a/1` and `a/2`, a fit of `a/1`
-receives `Part(row, "a/1")`, where `row` is that `process`. `of` is a computation, its row, or its
-[`Input`](@ref): `add!` replaces the first two with the third. When the row of `of` becomes stale,
-so does each row that reads one of its parts, and each of those rows runs again once `of` has run.
+The key of one value that a computation returned: each value has its own key, also when two
+computations return values with the same id, as two versions of one item. When the `process` of
+the table of `a.csv` returns the items `a/1` and `a/2`, each has an `ItemKey`, and a fit of `a/1`
+receives the `ItemKey` of `a/1` among its arguments. When the computation that returned the value
+becomes stale, so does each row that takes the value, and each of those rows runs again once that
+computation has run. The cache keeps the key of each value, so that the same computation gives
+its value the same key in each session.
 """
-struct Part{T}
-    of::T
-    id::String
+struct ItemKey
+    index::Int32
 end
 
 """
@@ -180,8 +188,8 @@ mutable struct Node
     computation::Computation
     ## Each input once, in no order: the rows among its arguments and those that `connect!` gave
     ## it; and the rows that read it.
-    inputs::Vector{Row}
-    readers::Vector{Row}
+    inputs::Vector{ComputationKey}
+    readers::Vector{ComputationKey}
     state::State
     running::Bool
     ## See `changes`.
@@ -203,79 +211,59 @@ end
 # TODO: a row costs about 300 bytes, and each of its inputs an entry of `edges`. Keep the inputs and
 # readers of all rows in flat vectors when a workspace with millions of items needs it.
 """
-    Catalog(key)
+    Catalog(key, call)
 
 The table of the computations of one workspace, with one row for each. `key(computation)` gives the
-position of each new row, a position that no row of the catalog had: [`add!`](@ref) calls it with
-the computation after it replaced the computations among its arguments with their
-[`Input`](@ref)s. The workers and the tasks of the workspace share the catalog: every function reads
-and changes the fields inside `@lock catalog.lock`, except `findfirst`, which takes no lock.
+[`ComputationKey`](@ref) of each new row, a key that no row of the catalog had: [`add!`](@ref) calls
+it with the computation after it replaced the computations among its arguments with their keys.
+`call(item)` gives the `ComputationKey` of the computation that returned the value with the
+[`ItemKey`](@ref) `item`. The workers and the tasks of the workspace share the catalog: every
+function reads and changes the fields inside `@lock catalog.lock`, except `findfirst`, which takes
+no lock.
 """
 mutable struct Catalog
     const lock::ReentrantLock
     ## Notified at every change: for the workers that wait for a job.
     const changed::Threads.Condition
     const key::Function
+    const call::Function
     ## The positions that no row has hold `EMPTY`.
     const nodes::Vector{Node}
     ## The row of each computation, after `add!` instanced it, or the rows that have it in the order
     ## they took it, when `replace!` gave one computation to several rows. `findfirst` reads it
     ## under `index_lock` alone, so that it never waits for a change of the catalog.
-    const row_of::Dict{Computation,Union{Row,Vector{Row}}}
+    const row_of::Dict{Computation,Union{ComputationKey,Vector{ComputationKey}}}
     const index_lock::ReentrantLock
     ## For each row and each of its inputs: the place of the input among the inputs of the row, the
     ## place of the row among the readers of the input, and how many times the row reads the input.
-    const edges::Dict{Tuple{Row,Row},@NamedTuple{input::Int32, reader::Int32, uses::Int32}}
+    const edges::Dict{Tuple{ComputationKey,ComputationKey},@NamedTuple{input::Int32, reader::Int32, uses::Int32}}
     ## The rows that can run, by priority, in the order they became able to run, and the priority
     ## of each.
-    const queue::Dict{Int,Vector{Row}}
-    const queued_at::Dict{Row,Int}
+    const queue::Dict{Int,Vector{ComputationKey}}
+    const queued_at::Dict{ComputationKey,Int}
     ## The rows that lost their result or were removed since the last `lost!`.
-    const lost::Vector{Row}
+    const lost::Vector{ComputationKey}
     ## The rows that are new, or whose computation, state, priority, job or the state of an input
     ## changed, until the workspace reads them for the cells of its rows (see `keep!`).
-    const touched::Set{Row}
+    const touched::Set{ComputationKey}
     ## The number of rows in each state, by the type of their function.
     const counts::IdDict{Type,Vector{Int}}
     ## Set by `close`: workers stop waiting for jobs.
     closed::Bool
 end
 
-Catalog(key::Function) = (lock = ReentrantLock(); Catalog(lock, Threads.Condition(lock), key,
-    Node[], Dict{Computation,Union{Row,Vector{Row}}}(), ReentrantLock(),
-    Dict{Tuple{Row,Row},@NamedTuple{input::Int32, reader::Int32, uses::Int32}}(),
-    Dict{Int,Vector{Row}}(), Dict{Row,Int}(), Row[], Set{Row}(), IdDict{Type,Vector{Int}}(), false))
+Catalog(key::Function, call::Function) = (lock = ReentrantLock(); Catalog(lock, Threads.Condition(lock), key, call,
+    Node[], Dict{Computation,Union{ComputationKey,Vector{ComputationKey}}}(), ReentrantLock(),
+    Dict{Tuple{ComputationKey,ComputationKey},@NamedTuple{input::Int32, reader::Int32, uses::Int32}}(),
+    Dict{Int,Vector{ComputationKey}}(), Dict{ComputationKey,Int}(), ComputationKey[], Set{ComputationKey}(), IdDict{Type,Vector{Int}}(), false))
 
 # The node of every position that no row has: removed, and never counted.
-const EMPTY = Node(Computation(nothing), Row[], Row[], REMOVED, false, 0, 0, 0, 0, 0, 0, 0, 0, Nothing)
+const EMPTY = Node(Computation(nothing), ComputationKey[], ComputationKey[], REMOVED, false, 0, 0, 0, 0, 0, 0, 0, 0, Nothing)
 
 function Base.show(io::IO, catalog::Catalog)
-    rows = @lock catalog.index_lock sum(x -> x isa Row ? 1 : length(x), values(catalog.row_of); init=0)
+    rows = @lock catalog.index_lock sum(x -> x isa ComputationKey ? 1 : length(x), values(catalog.row_of); init=0)
     print(io, "Catalog(", rows, " rows)")
 end
-
-"""
-    Input(catalog, row)
-
-Stands for the result of `row` among the arguments of a computation. When `add!` adds a
-computation, it replaces each computation among the arguments with the `Input` of its row. When the
-row runs, the workspace passes the result of each `Input` to the function in its place. An `Input`
-belongs to one catalog. It also keeps the computation of its row as it was when the `Input` was
-made, so that `inputs` reads it without the lock. Two inputs are equal when they stand for the same
-row.
-"""
-struct Input
-    catalog::Catalog
-    row::Row
-    computation::Computation
-end
-
-# The caller holds the catalog lock.
-Input(catalog::Catalog, row::Row) = Input(catalog, row, row == NOWHERE ? EMPTY.computation : node(catalog, row).computation)
-Base.:(==)(a::Input, b::Input) = a.catalog === b.catalog && a.row == b.row
-Base.hash(input::Input, h::UInt) = hash(input.row, hash(objectid(input.catalog), h))
-
-Base.show(io::IO, input::Input) = print(io, "Input(", input.row.index, ")")
 
 """
     count(catalog, F, state) -> Int
@@ -300,21 +288,22 @@ end
 # that belong together under one lock, as
 # `@lock catalog.lock (state(catalog, row), stuck(catalog, row))`.
 
-node(catalog::Catalog, row::Row)::Node = catalog.nodes[row.index]
+node(catalog::Catalog, row::ComputationKey)::Node = catalog.nodes[row.index]
 
 """
     catalog[row] -> Computation
 
-The computation of `row`. Each argument that was a computation is the [`Input`](@ref) of its row.
+The computation of `row`. Each argument that was a computation is the [`ComputationKey`](@ref) of
+its row.
 """
-Base.getindex(catalog::Catalog, row::Row)::Computation = @lock catalog.lock node(catalog, row).computation
+Base.getindex(catalog::Catalog, row::ComputationKey)::Computation = @lock catalog.lock node(catalog, row).computation
 
 """
     row in catalog -> Bool
 
 Whether `row` is in the catalog: a row has its position, and it was not removed.
 """
-Base.in(row::Row, catalog::Catalog)::Bool =
+Base.in(row::ComputationKey, catalog::Catalog)::Bool =
     @lock catalog.lock checkbounds(Bool, catalog.nodes, row.index) && node(catalog, row).state != REMOVED
 
 """
@@ -322,7 +311,7 @@ Base.in(row::Row, catalog::Catalog)::Bool =
 
 The state of `row`; see [`State`](@ref). Call it inside `@lock catalog.lock`.
 """
-state(catalog::Catalog, row::Row)::State = node(catalog, row).state
+state(catalog::Catalog, row::ComputationKey)::State = node(catalog, row).state
 
 """
     changes(catalog, row) -> UInt32
@@ -331,17 +320,17 @@ The number of changes of `row`: it rises when the code, an input, a file that it
 computation of `row` changes, or when `row` is removed. A job of the row keeps the number from its
 start; see [`keepable`](@ref). Call it inside `@lock catalog.lock`.
 """
-changes(catalog::Catalog, row::Row)::UInt32 = node(catalog, row).changes
+changes(catalog::Catalog, row::ComputationKey)::UInt32 = node(catalog, row).changes
 
 """
-    inputs(catalog, row) -> Vector{Row}
-    readers(catalog, row) -> Vector{Row}
+    inputs(catalog, row) -> Vector{ComputationKey}
+    readers(catalog, row) -> Vector{ComputationKey}
 
 The rows that `row` reads, each once, and the rows that read it. Call them inside
 `@lock catalog.lock`.
 """
-inputs(catalog::Catalog, row::Row)::Vector{Row} = node(catalog, row).inputs
-readers(catalog::Catalog, row::Row)::Vector{Row} = node(catalog, row).readers
+inputs(catalog::Catalog, row::ComputationKey)::Vector{ComputationKey} = node(catalog, row).inputs
+readers(catalog::Catalog, row::ComputationKey)::Vector{ComputationKey} = node(catalog, row).readers
 
 """
     reads(catalog, row, other) -> Bool
@@ -349,8 +338,8 @@ readers(catalog::Catalog, row::Row)::Vector{Row} = node(catalog, row).readers
 Whether `row` reads `other`, directly or through other rows: then `other` must not read `row`,
 which would make a cycle. Call it inside `@lock catalog.lock`.
 """
-function reads(catalog::Catalog, row::Row, other::Row)::Bool
-    seen, next = Set{Row}(), Row[row]
+function reads(catalog::Catalog, row::ComputationKey, other::ComputationKey)::Bool
+    seen, next = Set{ComputationKey}(), ComputationKey[row]
     while !isempty(next)
         at = pop!(next)
         at == other && return true
@@ -364,7 +353,7 @@ end
 
 Whether a job runs for `row` now. Call it inside `@lock catalog.lock`.
 """
-running(catalog::Catalog, row::Row)::Bool = node(catalog, row).running
+running(catalog::Catalog, row::ComputationKey)::Bool = node(catalog, row).running
 
 """
     wanted(catalog, row) -> Bool
@@ -372,7 +361,7 @@ running(catalog::Catalog, row::Row)::Bool = node(catalog, row).running
 Whether something wants or requests `row`: its [`priority`](@ref) is above 0. Call it inside
 `@lock catalog.lock`.
 """
-wanted(catalog::Catalog, row::Row)::Bool = priority(node(catalog, row)) > 0
+wanted(catalog::Catalog, row::ComputationKey)::Bool = priority(node(catalog, row)) > 0
 
 """
     stuck(catalog, row) -> Bool
@@ -380,7 +369,7 @@ wanted(catalog::Catalog, row::Row)::Bool = priority(node(catalog, row)) > 0
 Whether `row` is stuck: it failed, or it reads a row that failed, directly or through other rows.
 Call it inside `@lock catalog.lock`.
 """
-stuck(catalog::Catalog, row::Row)::Bool = stuck(node(catalog, row))
+stuck(catalog::Catalog, row::ComputationKey)::Bool = stuck(node(catalog, row))
 stuck(node::Node)::Bool = node.state == FAILED || node.blocked > 0
 
 """
@@ -391,8 +380,8 @@ The revision and the type of the result of `row`, as [`finish!`](@ref) or [`rest
 them: `0` and `Nothing` for a row that never had a result. A stale or failed row keeps the revision
 and the type of its last result. Call them inside `@lock catalog.lock`.
 """
-revision(catalog::Catalog, row::Row)::UInt64 = node(catalog, row).revision
-result_type(catalog::Catalog, row::Row)::Type = node(catalog, row).type
+revision(catalog::Catalog, row::ComputationKey)::UInt64 = node(catalog, row).revision
+result_type(catalog::Catalog, row::ComputationKey)::Type = node(catalog, row).type
 
 """
     priority(catalog, row) -> Int
@@ -401,22 +390,23 @@ The priority of `row`: the one [`want!`](@ref) gave it, the highest that it inhe
 reader, or the one of a [`request!`](@ref), whichever is highest. A row with priority 0 does not
 run. Call it inside `@lock catalog.lock`.
 """
-priority(catalog::Catalog, row::Row)::Int = priority(node(catalog, row))
+priority(catalog::Catalog, row::ComputationKey)::Int = priority(node(catalog, row))
 priority(node::Node)::Int = max(node.priority, node.inherited, node.requested)
 
 # ## Instancing
 #
 # `add!` gives each computation one row, after it *instances* the computation: each computation
-# among its arguments is added as a row first, and replaced by the `Input` of that row. `findfirst`
-# finds the row of the instanced computation, so two equal computations find the same row.
+# among its arguments is added as a row first, and replaced by the `ComputationKey` of that row.
+# `findfirst` finds the row of the instanced computation, so two equal computations find the same
+# row.
 #
-# `input_rows(argument)` finds the inputs among the arguments, and
-# `argument(catalog, argument, add)` instances one argument. Both look inside tuples, vectors and
-# parts. When an argument of your own type contains computations, define a method of each function
-# for it, as the workspace does for a selection:
+# `input_keys(catalog, argument)` finds the inputs among the arguments, and
+# `argument(catalog, argument, add)` instances one argument. Both look inside tuples and vectors.
+# When an argument of your own type contains computations, define a method of each function for
+# it, as the workspace does for a selection:
 #
 # ```julia
-# Catalogs.input_rows(x::MyArgument) = Catalogs.input_rows(x.items)
+# Catalogs.input_keys(catalog::Catalog, x::MyArgument) = Catalogs.input_keys(catalog, x.items)
 # Catalogs.argument(catalog::Catalog, x::MyArgument, add::Bool) =
 #     MyArgument(Catalogs.argument(catalog, x.items, add))
 # ```
@@ -425,38 +415,32 @@ priority(node::Node)::Int = max(node.priority, node.inherited, node.requested)
 # become stale when they change.
 
 """
-    input_rows(argument)
+    input_keys(catalog, argument)
 
-The rows whose results `argument` stands for, among the arguments of a computation, as a vector
-or a tuple of rows. `input_rows`
-skips a vector whose element type is concrete and cannot contain rows, such as a `Vector{Float64}`.
+The keys of the rows whose results `argument` stands for, among the arguments of a computation, as
+a vector or a tuple: the row of a `ComputationKey`, and the row that returned the value of an
+`ItemKey`. `input_keys` skips a vector whose element type is concrete and cannot contain keys, such
+as a `Vector{Float64}`.
 """
-input_rows(value::Input) = (value.row,)
-input_rows(value::Part) = input_rows(value.of)
-input_rows(values::Tuple) = foldl((rows, x) -> append!(rows, input_rows(x)), values; init=Row[])
-function input_rows(values::AbstractVector{T}) where {T}
-    T === Input && return Row[value.row for value in values]
-    isconcretetype(T) && !(T <: Union{Input,Part,Tuple,AbstractVector}) && return ()
-    return foldl((rows, x) -> append!(rows, input_rows(x)), values; init=Row[])
+input_keys(::Catalog, value::ComputationKey) = (value,)
+input_keys(catalog::Catalog, value::ItemKey) = (catalog.call(value)::ComputationKey,)
+input_keys(catalog::Catalog, values::Tuple) = foldl((keys, x) -> append!(keys, input_keys(catalog, x)), values; init=ComputationKey[])
+function input_keys(catalog::Catalog, values::AbstractVector{T}) where {T}
+    T === ComputationKey && return values
+    isconcretetype(T) && !(T <: Union{ComputationKey,ItemKey,Tuple,AbstractVector}) && return ()
+    return foldl((keys, x) -> append!(keys, input_keys(catalog, x)), values; init=ComputationKey[])
 end
-input_rows(_) = ()
+input_keys(::Catalog, _) = ()
 
-# `value` with each computation and each row among its arguments replaced by its input. With `add`,
-# the computations that the catalog does not have are added; without, they become
-# `Input(catalog, NOWHERE)`.
+# `value` with each computation among its arguments replaced by its key. With `add`, the
+# computations that the catalog does not have are added; without, they become `NOWHERE`.
 instanced(catalog::Catalog, value::Computation; add::Bool) =
     Computation(value.f, argument(catalog, value.args, add), value.settings)
-argument(catalog::Catalog, value::Computation, add::Bool) = Input(catalog,
-    add ? add!(catalog, value) : something(findfirst(isequal(value), catalog), NOWHERE))
-argument(catalog::Catalog, value::Row, _) = Input(catalog, value)
-function argument(catalog::Catalog, value::Input, _)
-    value.catalog === catalog || error("The computation reads a result of another workspace")
-    return value
-end
-argument(catalog::Catalog, value::Part, add::Bool) = Part(argument(catalog, value.of, add), value.id)
+argument(catalog::Catalog, value::Computation, add::Bool) =
+    add ? add!(catalog, value) : something(findfirst(isequal(value), catalog), NOWHERE)
 argument(catalog::Catalog, values::Tuple, add::Bool) = map(x -> argument(catalog, x, add), values)
 function argument(catalog::Catalog, values::AbstractVector{T}, add::Bool) where {T}
-    isconcretetype(T) && !(T <: Union{Computation,Row,Input,Part,Tuple,AbstractVector}) && return values
+    isconcretetype(T) && !(T <: Union{Computation,Tuple,AbstractVector}) && return values
     return map(x -> argument(catalog, x, add), values)
 end
 argument(_, value, _) = value
@@ -464,14 +448,14 @@ argument(_, value, _) = value
 """
     NOWHERE
 
-The row of no computation, `Row(0)`.
+The key of no computation, `ComputationKey(0)`.
 """
-const NOWHERE = Row(0)
+const NOWHERE = ComputationKey(0)
 
 """
-    findfirst(isequal(computation), catalog) -> Union{Row,Nothing}
+    findfirst(isequal(computation), catalog) -> Union{ComputationKey,Nothing}
 
-The row of `computation`, or `nothing` when the catalog does not have it. `findfirst` leaves the
+The key of the row of `computation`, or `nothing` when the catalog does not have it. `findfirst` leaves the
 catalog as it is, and never waits for the lock of the catalog.
 """
 function Base.findfirst(equal::Base.Fix2{typeof(isequal),<:Computation}, catalog::Catalog)
@@ -481,7 +465,7 @@ function Base.findfirst(equal::Base.Fix2{typeof(isequal),<:Computation}, catalog
 end
 
 # Make `row` one of the rows of the computation `value` in `row_of`, or no longer one.
-function index!(catalog::Catalog, value::Computation, row::Row)::Nothing
+function index!(catalog::Catalog, value::Computation, row::ComputationKey)::Nothing
     @lock catalog.index_lock begin
         found = get(catalog.row_of, value, nothing)
         catalog.row_of[value] = found === nothing ? row : [found; row]
@@ -489,56 +473,56 @@ function index!(catalog::Catalog, value::Computation, row::Row)::Nothing
     return nothing
 end
 
-function unindex!(catalog::Catalog, value::Computation, row::Row)::Nothing
+function unindex!(catalog::Catalog, value::Computation, row::ComputationKey)::Nothing
     @lock catalog.index_lock begin
         found = catalog.row_of[value]
-        rows = found isa Row ? Row[] : filter(!=(row), found)
+        rows = found isa ComputationKey ? ComputationKey[] : filter(!=(row), found)
         isempty(rows) ? delete!(catalog.row_of, value) : (catalog.row_of[value] = length(rows) == 1 ? only(rows) : rows)
     end
     return nothing
 end
 
 """
-    add!(catalog, computation) -> Row
+    add!(catalog, computation) -> ComputationKey
 
-The row of `computation`, which `add!` adds when the catalog does not have it, together with each
-computation among its arguments that the catalog does not have. The `key` of the catalog gives the
-position of each new row. A new row is `MISSING`, and nothing wants or holds it. A row is removed
+The key of the row of `computation`, which `add!` adds when the catalog does not have it, together
+with each computation among its arguments that the catalog does not have. The `key` of the catalog
+gives the key of each new row. A new row is `MISSING`, and nothing wants or holds it. A row is removed
 only when it loses its last hold or its last reader (see [`hold!`](@ref)), so a row that is never
 held and never read stays. `add!` throws an error when an input of the computation was removed.
 """
-function add!(catalog::Catalog, value::Computation)::Row
+function add!(catalog::Catalog, value::Computation)::ComputationKey
     @lock catalog.lock begin
         row = findfirst(isequal(value), catalog)
         row === nothing || return row
         ## The catalog does not have the computation, nor will it after the inputs are added.
         value = instanced(catalog, value; add=true)
-        any(input -> node(catalog, input).state == REMOVED, input_rows(value.args)) &&
+        any(input -> node(catalog, input).state == REMOVED, input_keys(catalog, value.args)) &&
             error("An input of the computation was removed from the workspace")
-        row = Row(catalog.key(value))
+        row = ComputationKey(catalog.key(value))
         length(catalog.nodes) < row.index && append!(catalog.nodes, fill(EMPTY, row.index - length(catalog.nodes)))
-        catalog.nodes[row.index] = Node(value, Row[], Row[], MISSING, false, 0, 0, 0, 0, 0, 0, 0, 0, Nothing)
+        catalog.nodes[row.index] = Node(value, ComputationKey[], ComputationKey[], MISSING, false, 0, 0, 0, 0, 0, 0, 0, 0, Nothing)
         tally!(catalog, catalog.nodes[row.index], 1)
         push!(catalog.touched, row)
         index!(catalog, value, row)
-        foreach(input -> connect!(catalog, row, input), input_rows(value.args))
+        foreach(input -> connect!(catalog, row, input), input_keys(catalog, value.args))
         return row
     end
 end
 
 """
-    replace!(catalog, row, computation) -> Row
+    replace!(catalog, row, computation) -> ComputationKey
 
 Make `row` compute `computation` from now on. The row and its readers become stale; its holds,
 its priority, its readers and the inputs that [`connect!`](@ref) gave it stay. The workspace uses it
 when the source item that a row reads changed, or when a `process` takes its value from another
 row: its readers keep reading the same row.
 """
-function Base.replace!(catalog::Catalog, row::Row, value::Computation)::Row
+function Base.replace!(catalog::Catalog, row::ComputationKey, value::Computation)::ComputationKey
     @lock catalog.lock begin
         value = instanced(catalog, value; add=true)
         current = node(catalog, row)
-        before = input_rows(current.computation.args)
+        before = input_keys(catalog, current.computation.args)
         unindex!(catalog, current.computation, row)
         index!(catalog, value, row)
         tally!(catalog, current, -1)
@@ -546,7 +530,7 @@ function Base.replace!(catalog::Catalog, row::Row, value::Computation)::Row
         tally!(catalog, current, 1)
         push!(catalog.touched, row)
         ## The rows among the new arguments are connected first, so that a row among both stays.
-        foreach(input -> connect!(catalog, row, input), input_rows(value.args))
+        foreach(input -> connect!(catalog, row, input), input_keys(catalog, value.args))
         foreach(input -> disconnect!(catalog, row, input), before)
         invalidate!(catalog, row, true)
         return row
@@ -565,7 +549,7 @@ to `input`. Apart from making `row` stale, each takes the same time whatever the
 and readers. `disconnect!`
 removes `input` when it is left with no hold and no reader.
 """
-function connect!(catalog::Catalog, row::Row, input::Row)::Nothing
+function connect!(catalog::Catalog, row::ComputationKey, input::ComputationKey)::Nothing
     @lock catalog.lock begin
         current, other = node(catalog, row), node(catalog, input)
         edge = get(catalog.edges, (row, input), nothing)
@@ -585,7 +569,7 @@ function connect!(catalog::Catalog, row::Row, input::Row)::Nothing
     return nothing
 end
 
-function disconnect!(catalog::Catalog, row::Row, input::Row)::Nothing
+function disconnect!(catalog::Catalog, row::ComputationKey, input::ComputationKey)::Nothing
     @lock catalog.lock begin
         edge = catalog.edges[(row, input)]
         edge.uses > 1 ? (catalog.edges[(row, input)] = (; edge..., uses=edge.uses - 1)) : unlink!(catalog, row, input)
@@ -597,7 +581,7 @@ end
 
 # Take `input` from the inputs of `row`, and `row` from the readers of `input`: the last element of
 # each vector takes the place of the one that leaves.
-function unlink!(catalog::Catalog, row::Row, input::Row)::Nothing
+function unlink!(catalog::Catalog, row::ComputationKey, input::ComputationKey)::Nothing
     edge = pop!(catalog.edges, (row, input))
     current, other = node(catalog, row), node(catalog, input)
     moved = pop!(current.inputs)
@@ -621,15 +605,15 @@ Hold `row` so that it stays, or let go of one hold; call `release!` once for eac
 removed when it loses its last hold while no row reads it, or its last reader while it has no hold.
 Each input of a removed row that is then left with no hold and no reader is removed too.
 """
-hold!(catalog::Catalog, row::Row)::Nothing = @lock catalog.lock (node(catalog, row).holds += 1; nothing)
+hold!(catalog::Catalog, row::ComputationKey)::Nothing = @lock catalog.lock (node(catalog, row).holds += 1; nothing)
 
-function release!(catalog::Catalog, row::Row)::Nothing
+function release!(catalog::Catalog, row::ComputationKey)::Nothing
     @lock catalog.lock (node(catalog, row).holds -= 1; remove_unheld!(catalog, row))
     return nothing
 end
 
 # Remove a row that has no hold and no reader, and then each of its inputs that is left with neither.
-function remove_unheld!(catalog::Catalog, row::Row)::Nothing
+function remove_unheld!(catalog::Catalog, row::ComputationKey)::Nothing
     current = node(catalog, row)
     (current.state == REMOVED || current.holds > 0 || !isempty(current.readers)) && return nothing
     push!(catalog.lost, row)
@@ -657,7 +641,7 @@ runs, and 0 means that nothing wants it. The workspace has a constant for each p
 `BACKGROUND_ITEM` for the `process` of an item in the background. Each row that `row` reads,
 directly or through other rows, inherits the priority when it has a lower one.
 """
-function want!(catalog::Catalog, row::Row, priority::Int)::Nothing
+function want!(catalog::Catalog, row::ComputationKey, priority::Int)::Nothing
     @lock catalog.lock begin
         current = node(catalog, row)
         current.priority = priority
@@ -669,7 +653,7 @@ function want!(catalog::Catalog, row::Row, priority::Int)::Nothing
 end
 
 # Give a row, and the rows that it reads, at least `priority` as their inherited priority.
-function inherit!(catalog::Catalog, row::Row, priority::Int)::Nothing
+function inherit!(catalog::Catalog, row::ComputationKey, priority::Int)::Nothing
     current = node(catalog, row)
     current.inherited >= priority && return nothing
     current.inherited = priority
@@ -689,7 +673,7 @@ request, and runs once the failed row is current again. When a row becomes stale
 of a reader waits, it gets that request. The workspace requests what a window shows and what a
 script reads with `VIEWED_ITEM`.
 """
-function request!(catalog::Catalog, row::Row, priority::Int)::Nothing
+function request!(catalog::Catalog, row::ComputationKey, priority::Int)::Nothing
     @lock catalog.lock begin
         current = node(catalog, row)
         (current.state in (MISSING, STALE) && current.requested < priority) || return nothing
@@ -711,11 +695,11 @@ it when the code of the function of `row` changed, or when something that `row` 
 catalog, such as a file, changed. A job that runs for one of these rows can finish, but `finish!`
 drops its result, and the row runs again.
 """
-invalidate!(catalog::Catalog, row::Row)::Nothing = @lock catalog.lock invalidate!(catalog, row, true)
+invalidate!(catalog::Catalog, row::ComputationKey)::Nothing = @lock catalog.lock invalidate!(catalog, row, true)
 
 # `outside` is true for the row whose code or outside input changed. A reader that is missing or
 # stale and has no job made its own readers stale already, so `invalidate!` goes no further from it.
-function invalidate!(catalog::Catalog, row::Row, outside::Bool)::Nothing
+function invalidate!(catalog::Catalog, row::ComputationKey, outside::Bool)::Nothing
     current = node(catalog, row)
     had = current.state in (CURRENT, FAILED)
     (had || current.running || outside) || return nothing
@@ -735,7 +719,7 @@ end
 
 # Change the state of a row, and update in each reader the counts of its inputs that are not
 # current and that are stuck.
-function set!(catalog::Catalog, row::Row, state::State)::Nothing
+function set!(catalog::Catalog, row::ComputationKey, state::State)::Nothing
     current = node(catalog, row)
     was_current, was_stuck = current.state == CURRENT, stuck(current)
     tally!(catalog, current, -1)
@@ -757,7 +741,7 @@ end
 
 # Count one more (`change` 1) or one less (`change` -1) stuck input of a row, and pass on to its
 # readers a change of whether the row itself is stuck.
-function block!(catalog::Catalog, row::Row, change::Int)::Nothing
+function block!(catalog::Catalog, row::ComputationKey, change::Int)::Nothing
     current = node(catalog, row)
     was_stuck = stuck(current)
     current.blocked += change
@@ -772,12 +756,12 @@ startable(current::Node)::Bool = current.state in (MISSING, STALE) && !current.r
 
 # Put a row that can run and is wanted in the queue, at its priority. A row in the queue at another
 # priority goes in again; `take!` skips its old place.
-function queue!(catalog::Catalog, row::Row)::Nothing
+function queue!(catalog::Catalog, row::ComputationKey)::Nothing
     current = node(catalog, row)
     rank = priority(current)
     (rank > 0 && startable(current)) || return nothing
     get(catalog.queued_at, row, 0) == rank && return nothing
-    push!(get!(Vector{Row}, catalog.queue, rank), row)
+    push!(get!(Vector{ComputationKey}, catalog.queue, rank), row)
     catalog.queued_at[row] = rank
     notify(catalog.changed)
     return nothing
@@ -817,7 +801,7 @@ end
 One row to compute, with the number of [`changes`](@ref) of the row when the job started.
 """
 struct Job
-    row::Row
+    row::ComputationKey
     changes::UInt32
 end
 
@@ -891,7 +875,7 @@ a job: the row becomes current or failed. Gives `false`, and changes nothing, wh
 current or the row is not missing or stale. The workspace restores the rows of a source item first,
 then the rows that read them.
 """
-function restore!(catalog::Catalog, row::Row; failed::Bool=false, revision::UInt64=UInt64(0), type::Type=Nothing)::Bool
+function restore!(catalog::Catalog, row::ComputationKey; failed::Bool=false, revision::UInt64=UInt64(0), type::Type=Nothing)::Bool
     @lock catalog.lock begin
         current = node(catalog, row)
         (current.waiting == 0 && current.state in (MISSING, STALE) && !current.running) || return false
@@ -910,14 +894,14 @@ Close the catalog: the tasks that wait for `catalog.changed`, such as the worker
 Base.close(catalog::Catalog)::Nothing = @lock catalog.lock (catalog.closed = true; notify(catalog.changed); nothing)
 
 """
-    lost!(catalog) -> Vector{Row}
+    lost!(catalog) -> Vector{ComputationKey}
 
 Return and clear the list of the rows that lost their result or were removed since the last call;
 a row can appear more than once. The workspace calls it after each change that can make rows lose
 their result or be removed, and then forgets the results and errors that it keeps for those rows.
 
 """
-lost!(catalog::Catalog)::Vector{Row} = @lock catalog.lock (lost = copy(catalog.lost); empty!(catalog.lost); lost)
+lost!(catalog::Catalog)::Vector{ComputationKey} = @lock catalog.lock (lost = copy(catalog.lost); empty!(catalog.lost); lost)
 
 """
     queued(catalog) -> Int

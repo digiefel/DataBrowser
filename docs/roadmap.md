@@ -249,7 +249,7 @@ workloads, completed disk writes, cache reads and process memory measurements.
 - [x] Each result of `read` and `process` goes to the store that `storage(project, T)` chooses for
   its type, as other computations do. The default is a `MemoryStore`, and a DBRecipes project keeps
   its results in one `DuckDBStore`. The cache file keeps the records of the calls and the metadata
-  of their items in its table `output_metadata`, and no results.
+  of their items in its table `item_metadata`, and no results.
 - [x] `selection(workspace)` reads the shared selection, which `select!(workspace, ids)` sets.
 
 - [ ] StructUtils saves a `Measurement` as its text, such as `"1520.0 ± 83.0"`, so a query cannot

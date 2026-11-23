@@ -1,4 +1,4 @@
-const PROJECT_CACHE_SCHEMA_VERSION = 51
+const PROJECT_CACHE_SCHEMA_VERSION = 52
 
 """
 The limit, in MiB, of the memory in which DuckDB keeps the pages it read from a cache file or from
@@ -54,11 +54,12 @@ struct ProjectCacheIdentity
 end
 
 """
-An item that a row gave, as the cache saves it: its id, its depth in the pipeline (see
-DataBrowserCore), its label and type, and the ids of its members when it is a group.
+A value that a computation returned, as the cache saves it: its [`item_key!`](@ref), its depth in
+the pipeline (see DataBrowserCore), its label and type, and the ids of its members when it is a
+group. The cache keeps its id with its key.
 """
-const SavedOutput = @NamedTuple{
-    id::String,
+const SavedItem = @NamedTuple{
+    key::Int32,
     depth::Int8,
     label::String,
     type::Type,
@@ -66,55 +67,55 @@ const SavedOutput = @NamedTuple{
 }
 
 """
-What the cache saves for one row, under the key of the row (see [`key!`](@ref)): `call`, the id of
-the computation of the row, a hash of its function and arguments; `revision`, the revision of the row when it ran;
-`result_revision`, the revision of its result, which is `revision` or the revision of an earlier
-result `isequal` to it; `item_revision`, the revision of the code that describes its items; `type`,
-the type of its result; `failure`, its message when it failed, else empty; and `items`, the items
-that it gave, in their order.
+What the cache saves for one computation, under its key (see [`computation_key!`](@ref)): `call`,
+the identity of the computation, which [`computation_key!`](@ref) took; `revision`, the revision of
+the computation when it ran; `result_revision`, the revision of its result, which is `revision` or
+the revision of an earlier result `isequal` to it; `item_revision`, the revision of the code that
+describes its items; `type`, the type of its result; `failure`, its message when it failed, else
+empty; and `items`, the values that it returned, in their order.
 
 `cache[key] = (; record..., metadata)` saves the record whole, with `metadata`, a vector that holds
-the metadata of each item of the record in its order, in place of the record that the cache had for
+the metadata of each item of the record in its order, and without `call`, which the cache adds, in place of the record that the cache had for
 `key`. It throws and changes nothing when the cache cannot hold one of the metadata values. The
-cache keeps the metadata in its file only: `read(cache.output_metadata)` gives the metadata of every
-item, under the key of the item (see [`output_key!`](@ref)). `get(cache, key, nothing)` gives the
-record, and `delete!(cache, key)` removes it with the metadata of its items.
+cache keeps the metadata in its file only: `read(cache.item_metadata)` gives the metadata of every
+item, under its key. `get(cache, key, nothing)` gives the record, and `delete!(cache, key)` removes
+it with the metadata of its items.
 """
 const Record = @NamedTuple{
-    call::UInt64,
+    call::Vector{Int64},
     revision::UInt64,
     result_revision::UInt64,
     item_revision::UInt64,
     type::Type,
     failure::String,
-    items::Vector{SavedOutput},
+    items::Vector{SavedItem},
 }
 
 # The rows of the tables of the cache. The names of the fields are the columns of the table, and
 # `R(database_row)` builds a row from a row that a query gives.
 
 """
-One item that a row gave: the key of its row, its depth in the pipeline, and the position
-of the item among the items it gave. `output_key` is the key of the item's metadata.
+One value that a computation returned: its key, the key of the computation, its id, its depth in
+the pipeline, and its position among the values that the computation returned.
 """
-struct OutputRow
-    output_key::Int64
-    computation::Int64
+struct ItemRow
+    item::Int32
+    computation::Int32
     id::String
     depth::Int8
-    position::Int64
+    position::Int32
     label::String
     type_hex::String
     members_hex::Union{Nothing,String}
 end
 
-OutputRow(row)::OutputRow = OutputRow(Int64(row.output_key), Int64(row.computation), String(row.id),
-    Int8(row.depth), Int64(row.position), String(row.label), String(row.type_hex), _null_to_nothing(row.members_hex))
+ItemRow(row)::ItemRow = ItemRow(Int32(row.item), Int32(row.computation), String(row.id),
+    Int8(row.depth), Int32(row.position), String(row.label), String(row.type_hex), _null_to_nothing(row.members_hex))
 
-"""The fields of a [`Record`](@ref) but its items, by the key of the row."""
-struct ComputationRevisionRow
-    key::Int64
-    call::UInt64
+"""The fields of a [`Record`](@ref) but its items, by the key of the computation."""
+struct ComputationRow
+    key::Int32
+    call::Vector{Int64}
     revision::UInt64
     result_revision::UInt64
     item_revision::UInt64
@@ -122,9 +123,17 @@ struct ComputationRevisionRow
     failure::String
 end
 
-ComputationRevisionRow(row)::ComputationRevisionRow = ComputationRevisionRow(Int64(row.key), UInt64(row.call),
+ComputationRow(row)::ComputationRow = ComputationRow(Int32(row.key), Int64[x for x in row.call],
     UInt64(row.revision), UInt64(row.result_revision), UInt64(row.item_revision), String(row.type_hex),
     String(row.failure))
+
+"""An argument of computations that is no key, by the key that [`argument_key!`](@ref) gave its text."""
+struct ArgumentRow
+    key::Int32
+    text::String
+end
+
+ArgumentRow(row)::ArgumentRow = ArgumentRow(Int32(row.key), String(row.text))
 
 # Identity
 
@@ -158,34 +167,45 @@ end
 # Connection + schema
 
 """
-An open cache, in a DuckDB file or in memory. It keeps the [`Record`](@ref) of each row in
-memory, and saves it to three tables, each with a store that writes its rows in the background:
-the fields `outputs`, `output_metadata` and `computation_revision_rows`. The records in memory
-leave out the metadata of the items, which only `output_metadata` holds.
+An open cache, in a DuckDB file or in memory. It keeps the [`Record`](@ref) of each computation in
+memory, and numbers the computations, their values and the other arguments of computations, so that
+each gets the same key in each session. It saves them to four tables, each with a store that writes
+its rows in the background: the fields `computations`, `items`, `item_metadata` and `arguments`.
+The records in memory leave out the metadata of the items, which only `item_metadata` holds.
 Use `cache[key] = record`, `get(cache, key, nothing)`, `delete!(cache, key)` and `keys(cache)`.
 """
 mutable struct CacheDB
     identity::ProjectCacheIdentity
     db::DuckDB.DB
     metrics::BuildMetrics
-    outputs::RowStore{Int64,OutputRow}
-    output_metadata::WideRowStore{Int64}
-    computation_revision_rows::RowStore{Int64,ComputationRevisionRow}
-    ## The records of the tables `outputs` and `computation_revisions`, read at opening, so that a
-    ## lookup does not read them.
-    records::Dict{Int64,Record}
-    ## The key of each call of the records at opening, until a row of this session takes it.
-    kept_keys::Dict{UInt64,Int64}
-    ## The key of each item, by the key of its row and its id.
-    output_keys::Dict{Tuple{Int64,String},Int64}
-    ## The new keys: the keys below `next_key` that nothing had at opening, then `next_key` and up.
-    free_keys::Vector{Int64}
-    next_key::Int64
-    ## The keys that this session gave and that no table has yet: their rows are appended without
-    ## first deleting them from the file.
-    unwritten::Set{Int64}
+    computations::RowStore{Int32,ComputationRow}
+    items::RowStore{Int32,ItemRow}
+    item_metadata::WideRowStore{Int32}
+    arguments::RowStore{Int32,ArgumentRow}
+    ## Under `key_lock`: the records of the computations.
+    records::Dict{Int32,Record}
+    ## The key of each computation by its identity, the identity by key, and the keys given in this
+    ## session.
+    computation_keys::Dict{Vector{Int64},Int32}
+    calls::Vector{Vector{Int64}}
+    given::Set{Int32}
+    ## The key of each value by the key of the computation that returned it and its id; and for each
+    ## key, that computation, the id, and a hash of the id.
+    item_keys::Dict{Tuple{Int32,String},Int32}
+    item_identities::Vector{@NamedTuple{call::Int32, id::String, hash::UInt64}}
+    ## The key of each argument by its text.
+    argument_keys::Dict{String,Int32}
+    ## The new keys of computations and of values: the keys below the next key that nothing had at
+    ## opening, then the next key and up.
+    free_computation_keys::Vector{Int32}
+    next_computation_key::Int32
+    free_item_keys::Vector{Int32}
+    ## The keys of computations and of values that this session gave and that no table has yet:
+    ## their rows are appended without first deleting them from the file.
+    unwritten_computations::Set{Int32}
+    unwritten_items::Set{Int32}
     key_lock::ReentrantLock
-    ## The columns of output_metadata, with their DuckDB types, by metadata name, that the query
+    ## The columns of item_metadata, with their DuckDB types, by metadata name, that the query
     ## view reads; the view is created again only when they change.
     query_view_signature::Vector{Pair{String,Vector{Tuple{String,String}}}}
 end
@@ -268,42 +288,54 @@ function open_cache_db(
         finally
             DBInterface.close!(connection)
         end
-        outputs = RowStore{Int64,OutputRow}(writer, "outputs", ("output_key",))
-        output_metadata = WideRowStore{Int64}(writer, "output_metadata", "output_key")
-        computation_revision_rows = RowStore{Int64,ComputationRevisionRow}(writer, "computation_revisions", ("key",))
+        computations = RowStore{Int32,ComputationRow}(writer, "computations", ("key",))
+        items = RowStore{Int32,ItemRow}(writer, "items", ("item",))
+        item_metadata = WideRowStore{Int32}(writer, "item_metadata", "item")
+        arguments = RowStore{Int32,ArgumentRow}(writer, "arguments", ("key",))
         ## A type that no longer exists, as after a rename, reads as `Union{}`.
         types = Dict{String,Type}()
         type(hex) = get!(() -> try _deserialize_type(hex) catch; Union{} end, types, hex)
-        records = Dict{Int64,Record}(key => (; row.call, row.revision, row.result_revision, row.item_revision,
-            type=type(row.type_hex), row.failure, items=SavedOutput[]) for (key, row) in read(computation_revision_rows))
-        output_keys = Dict{Tuple{Int64,String},Int64}()
-        ## TODO: the cache writes the items of a row and its record apart, so after a crash, a row can
-        ## come back with fewer items than it gave.
-        for row in sort!(collect(values(read(outputs))); by=row -> row.position)
-            output_keys[(row.computation, row.id)] = row.output_key
-            haskey(records, row.computation) && push!(records[row.computation].items, (; row.id, row.depth,
+        records = Dict{Int32,Record}(key => (; row.call, row.revision, row.result_revision, row.item_revision,
+            type=type(row.type_hex), row.failure, items=SavedItem[]) for (key, row) in read(computations))
+        saved_items = sort!(collect(values(read(items))); by=row -> row.position)
+        identities = Vector{@NamedTuple{call::Int32, id::String, hash::UInt64}}(undef, maximum(row -> row.item, saved_items; init=Int32(0)))
+        fill!(identities, (; call=Int32(0), id="", hash=UInt64(0)))
+        item_keys = Dict{Tuple{Int32,String},Int32}()
+        ## TODO: the cache writes the items of a computation and its record apart, so after a crash,
+        ## a computation can come back with fewer items than it returned.
+        for row in saved_items
+            item_keys[(row.computation, row.id)] = row.item
+            identities[row.item] = (; call=row.computation, row.id, hash=hash(row.id))
+            haskey(records, row.computation) && push!(records[row.computation].items, (; key=row.item, row.depth,
                 row.label, type=type(row.type_hex), members=_deserialize_hex(row.members_hex)))
         end
-        used = union!(Set{Int64}(keys(records)), values(output_keys), (key for (key, _) in keys(output_keys)))
-        next_key = maximum(used; init=Int64(0)) + 1
+        used = Set{Int32}(keys(records))
+        next_computation_key = maximum(used; init=Int32(0)) + Int32(1)
         cache = CacheDB(
             identity,
             db,
             metrics,
-            outputs,
-            output_metadata,
-            computation_revision_rows,
+            computations,
+            items,
+            item_metadata,
+            arguments,
             records,
-            Dict{UInt64,Int64}(record.call => key for (key, record) in records),
-            output_keys,
+            Dict{Vector{Int64},Int32}(record.call => key for (key, record) in records),
+            [haskey(records, key) ? records[key].call : Int64[] for key in Int32(1):next_computation_key - Int32(1)],
+            Set{Int32}(),
+            item_keys,
+            identities,
+            Dict{String,Int32}(row.text => key for (key, row) in read(arguments)),
             ## Reversed, so that `pop!` gives the smallest first.
-            reverse!(setdiff(Int64(1):next_key - 1, used)),
-            next_key,
-            Set{Int64}(),
+            reverse!(setdiff(Int32(1):next_computation_key - Int32(1), used)),
+            next_computation_key,
+            reverse!(Int32[key for key in eachindex(identities) if identities[key].call == 0]),
+            Set{Int32}(),
+            Set{Int32}(),
             ReentrantLock(),
             Pair{String,Vector{Tuple{String,String}}}[],
         )
-        ## The cache forgets a record with a type that no longer exists: its row runs again.
+        ## The cache forgets a record with a type that no longer exists: its computation runs again.
         foreach(key -> delete!(cache, key), [key for (key, record) in records
             if Union{} in (record.type, (item.type for item in record.items)...)])
         return cache
@@ -319,31 +351,66 @@ function open_cache_db(
 end
 
 """
-    key!(cache, call) -> Int64
+    computation_key!(cache, call) -> Int32
 
-The key of a row whose computation has the id `call`, a number: the key that the cache kept for `call`, the
-first time a session asks for it; otherwise a new key. A key is never given twice in one session,
-so a second row with the same call, or a row that was removed and is added again, gets a new key.
+The key of a computation whose identity is `call`: the key that the cache kept for `call`, the first
+time a session asks for it; otherwise a new key. The identity is a vector of numbers, one for the
+function and each argument, as DataBrowserCore makes it from the keys of computations, of values
+and of arguments (see [`argument_key!`](@ref)). A key is never given twice in one session, so a
+second row with the same identity, or a row that was removed and is added again, gets a new key.
 """
-key!(cache::CacheDB, call::UInt64)::Int64 =
-    @lock cache.key_lock haskey(cache.kept_keys, call) ? pop!(cache.kept_keys, call) : key!(cache)
+function computation_key!(cache::CacheDB, call::Vector{Int64})::Int32
+    @lock cache.key_lock begin
+        key = get(cache.computation_keys, call, Int32(0))
+        if key == 0 || key in cache.given
+            key = isempty(cache.free_computation_keys) ? (cache.next_computation_key += Int32(1)) - Int32(1) :
+                pop!(cache.free_computation_keys)
+            cache.computation_keys[call] = key
+            length(cache.calls) < key && resize!(cache.calls, key)
+            cache.calls[key] = call
+            push!(cache.unwritten_computations, key)
+        end
+        push!(cache.given, key)
+        return key
+    end
+end
 
-# A new key, which no row and no value of the cache has.
-key!(cache::CacheDB)::Int64 = @lock cache.key_lock begin
-    key = isempty(cache.free_keys) ? (cache.next_key += 1) - 1 : pop!(cache.free_keys)
-    push!(cache.unwritten, key)
+"""
+    argument_key!(cache, text) -> Int32
+
+The key of an argument of computations that is neither a computation nor one of its values, such as
+a source item, by `text`, which names it in each session, such as the id of the source item. A key
+stays the same while the cache file exists.
+"""
+argument_key!(cache::CacheDB, text::AbstractString)::Int32 = @lock cache.key_lock get!(cache.argument_keys, text) do
+    key = Int32(length(cache.argument_keys) + 1)
+    append!(cache.arguments, key, ArgumentRow(key, text))
     key
 end
 
 """
-    output_key!(cache, key, id) -> Int64
+    item_key!(cache, computation, id) -> Int32
 
-The key of the value with id `id` that the row with key `key` gives. A value keeps its key while the
-cache keeps it; its metadata is kept under that key. The new keys of values and of rows are
-different.
+The key of the value with id `id` that the computation with key `computation` returns. A value keeps
+its key while the cache keeps the record of its computation; its metadata is kept under that key.
 """
-output_key!(cache::CacheDB, key::Integer, id::AbstractString)::Int64 =
-    @lock cache.key_lock get!(() -> key!(cache), cache.output_keys, (Int64(key), String(id)))
+function item_key!(cache::CacheDB, computation::Integer, id::AbstractString)::Int32
+    @lock cache.key_lock get!(cache.item_keys, (Int32(computation), id)) do
+        identity = (; call=Int32(computation), id=String(id), hash=hash(id))
+        key = isempty(cache.free_item_keys) ? Int32(length(push!(cache.item_identities, identity))) :
+            pop!(cache.free_item_keys)
+        cache.item_identities[key] = identity
+        push!(cache.unwritten_items, key)
+        key
+    end
+end
+
+"""
+    item_identity(cache, item) -> (; call, id, hash)
+
+The key of the computation that returned the value with key `item`, its id, and the hash of its id.
+"""
+item_identity(cache::CacheDB, item::Integer) = @lock cache.key_lock cache.item_identities[item]
 
 _weight(data)::Int = Tables.istable(data) ? _payload_rows(data) : 1
 
@@ -354,8 +421,9 @@ function ensure_schema!(connection)::Nothing
             key TEXT PRIMARY KEY,
             value TEXT)
     """)
-    _run(connection, create_table_sql(OutputRow, "outputs", (:output_key,)))
-    _run(connection, create_table_sql(ComputationRevisionRow, "computation_revisions", (:key,)))
+    _run(connection, create_table_sql(ItemRow, "items", (:item,)))
+    _run(connection, create_table_sql(ComputationRow, "computations", (:key,)))
+    _run(connection, create_table_sql(ArgumentRow, "arguments", (:key,)))
     _run(connection, """
         CREATE TABLE IF NOT EXISTS wide_columns(
             table_name TEXT,
@@ -365,63 +433,65 @@ function ensure_schema!(connection)::Nothing
             sql_type TEXT,
             PRIMARY KEY (table_name, column_name))
     """)
-    _run(connection, "CREATE TABLE IF NOT EXISTS output_metadata(output_key BIGINT PRIMARY KEY)")
+    _run(connection, "CREATE TABLE IF NOT EXISTS item_metadata(item INTEGER PRIMARY KEY)")
     return nothing
 end
 
-# Saving, reading and removing records. A record goes to the tables `computation_revisions`, one
-# row for each record, `outputs`, one row for each item it gave, and `output_metadata`, the
-# metadata of each item.
+# Saving, reading and removing records. A record goes to the tables `computations`, one row for
+# each record, `items`, one row for each item it gave, and `item_metadata`, the metadata of each
+# item.
 
 function Base.setindex!(cache::CacheDB, record::NamedTuple, key::Integer)::Record
-    metadata = record.metadata::Vector{Dict{Symbol,Any}}
-    record, key, started = convert(Record, Base.structdiff(record, NamedTuple{(:metadata,)})), Int64(key), time_ns()
+    metadata, key, started = record.metadata::Vector{Dict{Symbol,Any}}, Int32(key), time_ns()
+    call = @lock cache.key_lock cache.calls[key]
+    record = convert(Record, (; call, Base.structdiff(record, NamedTuple{(:metadata,)})...))
     length(metadata) == length(record.items) || throw(ArgumentError("one metadata dictionary is needed for each item"))
-    item_keys = [output_key!(cache, key, item.id) for item in record.items]
-    fresh = @lock cache.key_lock Int64[x for x in Iterators.flatten(((key,), item_keys)) if x in cache.unwritten]
+    fresh_items = @lock cache.key_lock Int32[item.key for item in record.items if item.key in cache.unwritten_items]
     ## The metadata goes first: it is the only part that the cache may refuse.
-    edit!(cache.output_metadata, [x => values for (x, values) in zip(item_keys, metadata)]; fresh)
-    @lock cache.key_lock setdiff!(cache.unwritten, fresh)
+    edit!(cache.item_metadata, [item.key => values for (item, values) in zip(record.items, metadata)]; fresh=fresh_items)
     record_cache_phase!(cache.metrics.metadata_write_ns, cache.metrics.metadata_writes, started)
     started = time_ns()
-    before = @lock cache.key_lock get(cache.records, key, nothing)
-    @lock cache.key_lock cache.records[key] = record
+    before, fresh = @lock cache.key_lock begin
+        setdiff!(cache.unwritten_items, fresh_items)
+        before = get(cache.records, key, nothing)
+        cache.records[key] = record
+        before, key in cache.unwritten_computations && (delete!(cache.unwritten_computations, key); true)
+    end
     if before !== nothing
-        ids = Set(item.id for item in record.items)
         for item in before.items
-            item.id in ids && continue
-            delete!(cache.outputs, output_key!(cache, key, item.id))
-            delete!(cache.output_metadata, output_key!(cache, key, item.id))
+            any(other -> other.key == item.key, record.items) && continue
+            delete!(cache.items, item.key)
+            delete!(cache.item_metadata, item.key)
         end
     end
-    for (position, (x, item)) in enumerate(zip(item_keys, record.items))
-        (x in fresh ? append! : edit!)(cache.outputs, x, OutputRow(x, key, item.id, item.depth, position, item.label,
-            _serialize_type(item.type), _serialize_hex(item.members)))
+    for (position, item) in enumerate(record.items)
+        (item.key in fresh_items ? append! : edit!)(cache.items, item.key, ItemRow(item.key, key,
+            item_identity(cache, item.key).id, item.depth, position, item.label, _serialize_type(item.type), _serialize_hex(item.members)))
     end
-    (key in fresh ? append! : edit!)(cache.computation_revision_rows, key, ComputationRevisionRow(key, record.call,
+    (fresh ? append! : edit!)(cache.computations, key, ComputationRow(key, record.call,
         record.revision, record.result_revision, record.item_revision, _serialize_type(record.type), record.failure))
     record_cache_phase!(cache.metrics.item_write_ns, cache.metrics.item_writes, started)
     return record
 end
 
-Base.get(cache::CacheDB, key::Integer, default) = @lock cache.key_lock get(cache.records, Int64(key), default)
+Base.get(cache::CacheDB, key::Integer, default) = @lock cache.key_lock get(cache.records, Int32(key), default)
 
-"""The keys of the rows that have a [`Record`](@ref) in `cache`."""
-Base.keys(cache::CacheDB)::Vector{Int64} = @lock cache.key_lock collect(keys(cache.records))
+"""The keys of the computations that have a [`Record`](@ref) in `cache`."""
+Base.keys(cache::CacheDB)::Vector{Int32} = @lock cache.key_lock collect(keys(cache.records))
 
 function Base.delete!(cache::CacheDB, key::Integer)::CacheDB
-    record = @lock cache.key_lock pop!(cache.records, Int64(key), nothing)
+    record = @lock cache.key_lock pop!(cache.records, Int32(key), nothing)
     record === nothing && return cache
     for item in record.items
-        delete!(cache.outputs, output_key!(cache, key, item.id))
-        delete!(cache.output_metadata, output_key!(cache, key, item.id))
+        delete!(cache.items, item.key)
+        delete!(cache.item_metadata, item.key)
     end
-    delete!(cache.computation_revision_rows, Int64(key))
+    delete!(cache.computations, Int32(key))
     return cache
 end
 
 """Every store of `cache`."""
-cache_stores(cache::CacheDB) = (cache.outputs, cache.output_metadata, cache.computation_revision_rows)
+cache_stores(cache::CacheDB) = (cache.computations, cache.items, cache.item_metadata, cache.arguments)
 
 """
     cache_pending_counts(cache) -> (; items, rows)
@@ -461,7 +531,7 @@ Write what waits in the stores of `cache`, move the write-ahead log into the fil
 function close_cache_db!(cachedb::CacheDB)::Nothing
     failures = Any[]
     try
-        close!(cachedb.outputs.writer)
+        close!(cachedb.computations.writer)
     catch error
         push!(failures, error)
     end
@@ -580,7 +650,7 @@ function query_items(cache::CacheDB, predicate::AbstractString)::Vector{String}
 end
 
 """
-Create again the view that `query_items` reads, when `output_metadata` has other columns. The view
+Create again the view that `query_items` reads, when `item_metadata` has other columns. The view
 has one column for each metadata name: the column of its one type, or the first value among the
 columns of its types, in a DuckDB type that holds all of them, such as `DOUBLE` for an `Int` and a
 `Float64`, or else as text.
@@ -592,7 +662,7 @@ function _ensure_items_view!(cache::CacheDB)::Nothing
         columns = Dict{String,Vector{Tuple{String,String}}}()
         for row in _execute_on_duckdb_threads(connection, """
             SELECT column_name, metadata_name, sql_type FROM wide_columns
-            WHERE table_name = 'output_metadata' ORDER BY column_name
+            WHERE table_name = 'item_metadata' ORDER BY column_name
         """)
             push!(get!(columns, String(row.metadata_name), Tuple{String,String}[]),
                 (String(row.column_name), String(row.sql_type)))
@@ -617,9 +687,9 @@ function _ensure_items_view!(cache::CacheDB)::Nothing
             end
             _run(connection, """
                 CREATE OR REPLACE VIEW mb_item_query AS
-                SELECT outputs.* EXCLUDE (output_key, computation, depth, position, members_hex)
+                SELECT items.* EXCLUDE (item, computation, depth, position, members_hex)
                     $(join([", " * column for column in selected]))
-                FROM outputs LEFT JOIN output_metadata USING (output_key)
+                FROM items LEFT JOIN item_metadata USING (item)
                 QUALIFY row_number() OVER (PARTITION BY id ORDER BY depth DESC) = 1
             """)
             cache.query_view_signature = signature

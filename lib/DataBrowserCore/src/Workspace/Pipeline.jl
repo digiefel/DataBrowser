@@ -133,7 +133,7 @@ end
 Add the row that reads from the source with the computation `value`, kept in `rows` under `key`, or
 give the row `value`. When the cache saved the result of a new row, the row is current at once.
 """
-function source!(workspace::Workspace, rows::Dict{K,Row}, key::K, value::Computation)::Nothing where {K}
+function source!(workspace::Workspace, rows::Dict{K,ComputationKey}, key::K, value::Computation)::Nothing where {K}
     catalog, row = workspace.catalog, get(rows, key, nothing)
     row === nothing || (replace!(catalog, row, value); return nothing)
     row = rows[key] = @timed_dbg "source.add!" add!(catalog, value)
@@ -168,7 +168,7 @@ function remove_source_item!(workspace::Workspace, read_id::String)::Nothing
     release!(workspace, row)
     delete!(workspace.sources, read_id)
     ## The group rows that take it no longer take its read.
-    foreach(group -> input!(workspace, group, read_id), copy(get(workspace.takers, read_id, Row[])))
+    foreach(group -> input!(workspace, group, read_id), copy(get(workspace.takers, read_id, ComputationKey[])))
     return nothing
 end
 
@@ -196,12 +196,13 @@ the calls of `process` give from them, at any depth. Until its read has a result
 is a value of its own, with its id.
 """
 function Base.values(workspace::Workspace, read_id::AbstractString)::Vector{String}
-    outputs, row = workspace.items.rows.outputs, get(workspace.sources, read_id, Catalogs.NOWHERE)
-    found = String[output.id for output in something(outputs[row], ())]
+    outputs, ids = workspace.items.rows.outputs, workspace.items.values.id
+    row = get(workspace.sources, read_id, Catalogs.NOWHERE)
+    found = String[ids[value] for value in something(outputs[row], ())]
     outputs[row] === nothing && row in get(workspace.versions, read_id, ()) && push!(found, read_id)
     function add(key)
-        for output in something(outputs[get(workspace.rows, key, Catalogs.NOWHERE)], ())
-            output.id in found || push!(found, output.id)
+        for value in something(outputs[get(workspace.rows, key, Catalogs.NOWHERE)], ())
+            ids[value] in found || push!(found, ids[value])
         end
     end
     ## `found` grows while the loop walks it, so the loop reaches the new values too.
@@ -216,14 +217,24 @@ end
 # ## Values and their versions
 
 """
+    Given
+
+One value that a row of the pipeline gives: its [`ItemKey`](@ref), id, type and label, the ids of
+its members when it is a group, and its revision, under which the store of its type keeps it (see
+[`value_revision`](@ref)). [`given!`](@ref) writes them in the cells of the value.
+"""
+const Given = @NamedTuple{key::ItemKey, id::String, type::Type, label::String,
+    members::Union{Nothing,Vector{String}}, revision::UInt64}
+
+"""
     finished!(workspace, row, outputs)
 
-Make `outputs` the values that the row of the pipeline `row` gives, and add, change or release the
-rows that read them. `nothing` stands for a row without a result, which did not run yet or failed. A
-worker calls `finished!` when the row finishes, and so does `restore!` when the cache saved its
-result.
+Make `outputs` the values that the row of the pipeline `row` gives, each a [`Given`](@ref), and
+add, change or release the rows that read them. `nothing` stands for a row without a result, which
+did not run yet or failed. A worker calls `finished!` when the row finishes, and so does `restore!`
+when the cache saved its result.
 """
-function finished!(workspace::Workspace, row::Row, outputs::Union{Nothing,Vector{Output}})::Nothing
+function finished!(workspace::Workspace, row::ComputationKey, outputs::Union{Nothing,Vector{Given}})::Nothing
     read_id = source(workspace, row)
     before = values(workspace, read_id)
     ids = @timed_dbg "finished.given!" given!(workspace, row, outputs)
@@ -261,40 +272,50 @@ the ids that `row` no longer gives. The stores forget the values that `row` no l
 same revision. Returns the ids of the values whose versions changed, or none when `row` gives values
 of the same ids, types and members as before.
 """
-function given!(workspace::Workspace, row::Row, outputs::Union{Nothing,Vector{Output}})::Vector{String}
-    catalog, items = workspace.catalog, workspace.items
+function given!(workspace::Workspace, row::ComputationKey, outputs::Union{Nothing,Vector{Given}})::Vector{String}
+    catalog, items, values = workspace.catalog, workspace.items, workspace.items.values
     given, before = something(outputs, ()), items.rows.outputs[row]
     ids = String[]
-    for output in something(before, ()); output.id in ids || push!(ids, output.id); end
+    for value in something(before, ()); values.id[value] in ids || push!(ids, values.id[value]); end
     for output in given; output.id in ids || push!(ids, output.id); end
-    version_of(catalog[row]) in ids || push!(ids, version_of(catalog[row]))
+    version_of(workspace, row) in ids || push!(ids, version_of(workspace, row))
     for x in ids
-        claims = filter!(!=(row), get!(Vector{Row}, workspace.claims, x))
+        claims = filter!(!=(row), get!(Vector{ComputationKey}, workspace.claims, x))
         any(output -> output.id == x, given) && push!(claims, row)
         isempty(claims) && delete!(workspace.claims, x)
     end
+    ## Whether the row gives values of the same ids, types and members as before.
+    same = before !== nothing && outputs !== nothing && length(before) == length(given) &&
+        all(((a, b),) -> values.id[a] == b.id && values.type[a] == b.type && isequal(values.members[a], b.members), zip(before, given))
     ## The table `items` forgets the metadata of the ids that the row no longer gives. The stores
     ## forget the values that it gave before, unless it gives them again with the same revision.
-    for output in something(before, ())
-        any(found -> found.id == output.id, given) || store!(items, output, Dict{Symbol,Any}())
-        any(found -> (found.type, found.revision) == (output.type, output.revision), given) ||
-            forget!(workspace, output.type, output.revision)
+    for value in something(before, ())
+        any(found -> found.key == value, given) || store!(items, value, Dict{Symbol,Any}())
+        any(found -> (found.type, found.revision) == (values.type[value], values.revision[value]), given) ||
+            forget!(workspace, values.type[value], values.revision[value])
     end
-    write!(items, items.rows.outputs, row.index, outputs)
+    for output in given
+        write!(items, values.id, output.key.index, output.id)
+        write!(items, values.type, output.key.index, output.type)
+        write!(items, values.label, output.key.index, output.label)
+        write!(items, values.members, output.key.index, output.members)
+        write!(items, values.revision, output.key.index, output.revision)
+    end
+    write!(items, items.rows.outputs, row.index, outputs === nothing ? nothing : ItemKey[output.key for output in given])
     ## The conflicts of the row, and of each other row that gives one of these ids, follow from
     ## their results now. The row itself gives versions of `ids`; another row changes only when its
     ## conflicts do.
-    moved = Pair{Row,Vector{String}}[row => ids]
-    others = Row[]
+    moved = Pair{ComputationKey,Vector{String}}[row => ids]
+    others = ComputationKey[]
     for x in ids, other in get(workspace.claims, x, ())
         other == row || other in others || push!(others, other)
     end
     for other in others
-        conflicted!(workspace, other) && push!(moved, other => unique!(String[[output.id for output in something(items.rows.outputs[other], ())]; version_of(catalog[other])]))
+        conflicted!(workspace, other) && push!(moved, other => unique!(String[[values.id[value] for value in something(items.rows.outputs[other], ())]; version_of(workspace, other)]))
     end
     conflicted!(workspace, row)
     for (r, xs) in moved, x in xs
-        rows = filter!(!=(r), get!(Vector{Row}, workspace.versions, x))
+        rows = filter!(!=(r), get!(Vector{ComputationKey}, workspace.versions, x))
         x in versions_given(workspace, r) &&
             insert!(rows, something(findfirst(other -> items.rows.depth[other] > items.rows.depth[r], rows), length(rows) + 1), r)
         isempty(rows) && delete!(workspace.versions, x)
@@ -306,9 +327,6 @@ function given!(workspace::Workspace, row::Row, outputs::Union{Nothing,Vector{Ou
     for (r, xs) in Iterators.drop(moved, 1)
         refresh!(workspace, r, xs)
     end
-    after = items.rows.outputs[row]
-    same = before !== nothing && after !== nothing && length(before) == length(after) &&
-        all(((a, b),) -> a.id == b.id && a.type == b.type && isequal(a.members, b.members), zip(before, after))
     return same ? String[] : ids
 end
 
@@ -318,20 +336,21 @@ end
 Make the conflicts of `row` follow the results of the rows that give its ids (see [`given!`](@ref)),
 with their message in the status of the workspace. Returns whether they changed.
 """
-function conflicted!(workspace::Workspace, row::Row)::Bool
+function conflicted!(workspace::Workspace, row::ComputationKey)::Bool
     catalog, items, outputs = workspace.catalog, workspace.items, workspace.items.rows.outputs[row]
-    conflict(x, other) = other != row && (version_of(catalog[row]) != x && version_of(catalog[other]) != x ||
+    conflict(x, other) = other != row && (version_of(workspace, row) != x && version_of(workspace, other) != x ||
         items.rows.depth[other] == items.rows.depth[row])
     found, messages = nothing, String[]
-    for output in something(outputs, ())
-        claims = get(workspace.claims, output.id, nothing)
-        at = claims === nothing ? nothing : findfirst(other -> conflict(output.id, other), claims)
+    for value in something(outputs, ())
+        x = items.values.id[value]
+        claims = get(workspace.claims, x, nothing)
+        at = claims === nothing ? nothing : findfirst(other -> conflict(x, other), claims)
         at === nothing && continue
         found === nothing && (found = String[])
-        push!(found, output.id)
-        push!(messages, version_of(catalog[claims[at]]) == output.id ?
-            "two calls of process give a version of \"$(output.id)\" at the same depth: change the id or the type of the result of one of them" :
-            "the item \"$(output.id)\" also comes from \"$(subject(workspace, claims[at]))\"")
+        push!(found, x)
+        push!(messages, version_of(workspace, claims[at]) == x ?
+            "two calls of process give a version of \"$x\" at the same depth: change the id or the type of the result of one of them" :
+            "the item \"$x\" also comes from \"$(subject(workspace, claims[at]))\"")
     end
     before = get(workspace.conflicts, row, nothing)
     changed = something(found, ()) != something(before, ())
@@ -348,18 +367,18 @@ end
 
 # The ids of which `row` gives a version: those of its values that are in no conflict, or, for a
 # row without a result or with only values in conflict, the id of the value whose version it takes.
-function versions_given(workspace::Workspace, row::Row)::Vector{String}
-    outputs, conflicts = workspace.items.rows.outputs[row], get(workspace.conflicts, row, ())
-    outputs === nothing && return [version_of(workspace.catalog[row])]
-    kept = String[output.id for output in outputs if !(output.id in conflicts)]
-    return isempty(kept) && !isempty(conflicts) ? [version_of(workspace.catalog[row])] : kept
+function versions_given(workspace::Workspace, row::ComputationKey)::Vector{String}
+    outputs, conflicts, ids = workspace.items.rows.outputs[row], get(workspace.conflicts, row, ()), workspace.items.values.id
+    outputs === nothing && return [version_of(workspace, row)]
+    kept = String[ids[value] for value in outputs if !(ids[value] in conflicts)]
+    return isempty(kept) && !isempty(conflicts) ? [version_of(workspace, row)] : kept
 end
 
 """
     write!(workspace, id)
 
 Make the cells of the item `id` in the draft of the table `items` follow the workspace: its latest
-version, label, type, the revision and the key of its value, groups and source item. It also tells
+version, label, type, the key and the revision of its value, groups and source item. It also tells
 the trees whether the item is in no group (see [`rooted!`](@ref)). A new id takes the next number,
 which it keeps until the workspace closes, and an id that is not an item is left out. The caller
 holds the catalog lock.
@@ -381,29 +400,27 @@ function write!(workspace::Workspace, x::String)::Nothing
     write!(items, columns.version, number, version)
     ## Before its read has a result, a source item has the label that its source gives it.
     read_row = get(workspace.sources, x, nothing)
-    shown |= write!(items, columns.label, number, value !== nothing ? value.label :
+    shown |= write!(items, columns.label, number, value !== nothing ? items.values.label[value] :
         read_row === nothing ? x : label(workspace.catalog[read_row].args[3]))
     shown |= write!(items, columns.groups, number, get(workspace.groups, x, String[]))
-    write!(items, columns.type, number, value === nothing ? Any : value.type)
+    write!(items, columns.type, number, value === nothing ? Any : items.values.type[value])
     write!(items, columns.source, number, rows === nothing ? "" : source(workspace, rows[1]))
-    shown |= write!(items, columns.value_revision, number, value === nothing ? UInt64(0) : value.revision)
-    shown |= write!(items, columns.key, number, value === nothing ? Int64(0) : value.key)
+    shown |= write!(items, columns.value, number, something(value, NO_VALUE))
     shown && push!(items.shown, number)
     rooted!(workspace, x)
     return nothing
 end
 
 """
-    store!(items, output, values)
-    store!(items, key, values) -> Bool
+    store!(items, value, values) -> Bool
 
-Replace the metadata of the value `output`, or of the value with the cache key `key`, in the draft of
-`items` with `values`, keeping a copy of each vector value. The method with `key` returns whether a
-cell changed. The column of a metadata name holds the types of all its values: a value of another
+Replace the metadata of the value with the [`ItemKey`](@ref) `value` in the draft of `items` with
+`values`, keeping a copy of each vector value, and return whether a cell changed. An item whose
+value it is shows the change in `select`. The column of a metadata name holds the types of all its values: a value of another
 type gives the column a wider element type, such as `Union{Missing,Int,Float64}`. The caller holds
 the catalog lock.
 """
-function store!(items::Items, key::Int64, values::AbstractDict{Symbol})::Bool
+function store!(items::Items, value::ItemKey, values::AbstractDict{Symbol})::Bool
     for (name, value) in values
         value === missing && continue
         column = get(items.metadata, name, nothing)
@@ -418,17 +435,12 @@ function store!(items::Items, key::Int64, values::AbstractDict{Symbol})::Bool
     end
     changed = false
     for (name, column) in items.metadata
-        changed |= write!(items, column, key, get(values, name, missing))
+        changed |= write!(items, column, value.index, get(values, name, missing))
     end
-    return changed
-end
-
-function store!(items::Items, output::Output, values::AbstractDict{Symbol})::Nothing
-    shown = store!(items, output.key, values)
     ## `select` shows the metadata of the value of an item.
-    number = get(items.index, output.id, Int32(0))
-    shown && number != 0 && items.columns.key[number] == output.key && push!(items.shown, number)
-    return nothing
+    number = get(items.index, items.values.id[value], Int32(0))
+    changed && number != 0 && items.columns.value[number] == value && push!(items.shown, number)
+    return changed
 end
 
 """
@@ -439,11 +451,11 @@ versions changed (see [`calls!`](@ref)). Also make each value whose latest versi
 the members of that version, and a member that names a source item stands for the values that it
 gives.
 """
-function refresh!(workspace::Workspace, row::Row, ids::Vector{String})::Nothing
+function refresh!(workspace::Workspace, row::ComputationKey, ids::Vector{String})::Nothing
     for x in ids
         calls!(workspace, x, row)
         value = output(workspace, x)
-        held = value === nothing || value.members === nothing ? String[] : value.members
+        held = something(value === nothing ? nothing : workspace.items.values.members[value], String[])
         before = get(workspace.members, x, String[])
         ## A value that is not a group, and was not one, has no members to follow.
         isempty(held) && isempty(before) && continue
@@ -462,7 +474,7 @@ function refresh!(workspace::Workspace, row::Row, ids::Vector{String})::Nothing
         end
         isempty(held) ? delete!(workspace.members, x) : (workspace.members[x] = held)
         ## A group row that takes the members of `x` in its place takes its members now.
-        for group in get(workspace.takers, x, Row[])
+        for group in get(workspace.takers, x, ComputationKey[])
             workspace.taken[group].rows[x].row == Catalogs.NOWHERE || continue
             foreach(member -> input!(workspace, group, member, 1), setdiff(held, before))
             foreach(member -> input!(workspace, group, member, -1), setdiff(before, held))
@@ -504,14 +516,13 @@ gives: `process(project, v)`; `process(project, v, members)` when `v` is a group
 `process(project, v, group)` for each group of `x`. Each call exists when a method of the project
 takes the types of its arguments, and `v` has a result.
 """
-function calls!(workspace::Workspace, x::String, row::Row)::Nothing
-    project, value = workspace.project, output(workspace, row, x)
-    version = Part(Input(workspace.catalog, row), x)
-    takes = value !== nothing && asked(workspace, hasmethod, process, Tuple{typeof(project),value.type})
-    row!(workspace, (:process, x, row.index, ""), takes ? Computation(process, (project, version), (;)) : nothing)
-    T = value === nothing || value.members === nothing ? nothing : asked(workspace, member_type, process, typeof(project), value.type)
-    row!(workspace, (:group, x, row.index, ""), T === nothing ? nothing : Computation(process, (project, version, MemberValues{T}(x)), (;)),
-        T === nothing ? String[] : value.members)
+function calls!(workspace::Workspace, x::String, row::ComputationKey)::Nothing
+    project, value, values = workspace.project, output(workspace, row, x), workspace.items.values
+    takes = value !== nothing && asked(workspace, hasmethod, process, Tuple{typeof(project),values.type[value]})
+    row!(workspace, (:process, x, row.index, ""), takes ? Computation(process, (project, value), (;)) : nothing)
+    T = value === nothing || values.members[value] === nothing ? nothing : asked(workspace, member_type, process, typeof(project), values.type[value])
+    row!(workspace, (:group, x, row.index, ""), T === nothing ? nothing : Computation(process, (project, value, MemberValues{T}(x)), (;)),
+        T === nothing ? String[] : values.members[value])
     foreach(group -> member!(workspace, x, row, group), copy_of(workspace.groups, x))
     return nothing
 end
@@ -523,17 +534,17 @@ Add, change or release the member call `process(project, v, g)` of the version `
 gives, where `g` is the latest version of `group` that does not come from the result of the call
 (see [`latest`](@ref)).
 """
-function member!(workspace::Workspace, x::String, row::Row, group::String)::Nothing
-    catalog, project, value = workspace.catalog, workspace.project, output(workspace, row, x)
+function member!(workspace::Workspace, x::String, row::ComputationKey, group::String)::Nothing
+    project, value, values = workspace.project, output(workspace, row, x), workspace.items.values
     key = (:member, x, row.index, group)
     ## Without a row to release and without a method of `process` that may take the value and a
     ## group, there is no call: the latest version of the group is not needed.
     haskey(workspace.rows, key) || value === nothing ||
-        !isempty(asked(workspace, methods, process, Tuple{typeof(project),value.type,Any})) || return nothing
+        !isempty(asked(workspace, methods, process, Tuple{typeof(project),values.type[value],Any})) || return nothing
     at = value === nothing ? nothing : latest(workspace, group; T=Any, skip=get(workspace.rows, key, Catalogs.NOWHERE))
-    takes = at !== nothing && asked(workspace, hasmethod, process, Tuple{typeof(project),value.type,output(workspace, at, group).type})
-    row!(workspace, key, takes ?
-        Computation(process, (project, Part(Input(catalog, row), x), Part(Input(catalog, at), group)), (;)) : nothing)
+    taken = at === nothing ? nothing : output(workspace, at, group)
+    takes = taken !== nothing && asked(workspace, hasmethod, process, Tuple{typeof(project),values.type[value],values.type[taken]})
+    row!(workspace, key, takes ? Computation(process, (project, value, taken), (;)) : nothing)
     return nothing
 end
 
@@ -557,7 +568,7 @@ function row!(workspace::Workspace, key::CallKey, value::Union{Nothing,Computati
         row = add!(catalog, value)
         hold!(catalog, row)
         workspace.rows[key] = row
-        write!(items, items.rows.depth, row.index, items.rows.depth[value.args[2].of.row] + 1)
+        write!(items, items.rows.depth, row.index, items.rows.depth[catalog.call(value.args[2])::ComputationKey] + 1)
         ## During a scan, the cache restores what it can first: the scan wants the rows when it ends.
         workspace.background_processing && !source_scan_running(workspace) && want!(catalog, row, BACKGROUND_ITEM)
         given!(workspace, row, nothing)
@@ -575,8 +586,8 @@ end
 
 Release a row of the pipeline: its values leave the workspace, and the cache forgets them.
 """
-function Catalogs.release!(workspace::Workspace, row::Row)::Nothing
-    finished!(workspace, row, Output[])
+function Catalogs.release!(workspace::Workspace, row::ComputationKey)::Nothing
+    finished!(workspace, row, Given[])
     haskey(workspace.taken, row) && members!(workspace, row, nothing)
     write!(workspace.items, workspace.items.rows.depth, row.index, nothing)
     release!(workspace.catalog, row)
@@ -584,37 +595,37 @@ function Catalogs.release!(workspace::Workspace, row::Row)::Nothing
 end
 
 """
-    latest(workspace, id; T=nothing, skip=NOWHERE) -> Union{Nothing,Row}
+    latest(workspace, id; T=nothing, skip=NOWHERE) -> Union{Nothing,ComputationKey}
 
 The row of the latest version of the value `id`. With `T`, the latest row that gave a value of type
 `T`; without, also a row that did not run yet. A version that reads the row `skip`, directly or
 through other rows, is left out: the call of `skip` takes its other inputs this way, so that it
 never takes a version that comes from its own result. `nothing` when there is none.
 """
-function latest(workspace::Workspace, x::String; T=nothing, skip::Row=Catalogs.NOWHERE)::Union{Nothing,Row}
+function latest(workspace::Workspace, x::String; T=nothing, skip::ComputationKey=Catalogs.NOWHERE)::Union{Nothing,ComputationKey}
     rows = get(workspace.versions, x, nothing)
     rows === nothing && return nothing
     for row in Iterators.reverse(rows)
         skip != Catalogs.NOWHERE && Catalogs.reads(workspace.catalog, row, skip) && continue
         T === nothing && return row
         found = output(workspace, row, x)
-        found !== nothing && found.type <: T && return row
+        found !== nothing && workspace.items.values.type[found] <: T && return row
     end
     return nothing
 end
 
-# The value with id `x` that `row` gave, or `nothing`, also when it conflicts with the value of
-# another row (see `given!`).
-@inline function output(workspace::Workspace, row::Row, x::String)::Union{Nothing,Output}
+# The key of the value with id `x` that `row` gave, or `nothing`, also when it conflicts with the
+# value of another row (see `given!`).
+@inline function output(workspace::Workspace, row::ComputationKey, x::String)::Union{Nothing,ItemKey}
     x in get(workspace.conflicts, row, ()) && return nothing
-    for output in something(workspace.items.rows.outputs[row], ())
-        output.id == x && return output
+    for value in something(workspace.items.rows.outputs[row], ())
+        workspace.items.values.id[value] == x && return value
     end
     return nothing
 end
 
-# The latest version of the value `x` that a row gave, or `nothing`.
-@inline function output(workspace::Workspace, x::String)::Union{Nothing,Output}
+# The key of the latest version of the value `x` that a row gave, or `nothing`.
+@inline function output(workspace::Workspace, x::String)::Union{Nothing,ItemKey}
     row = latest(workspace, x; T=Any)
     return row === nothing ? nothing : output(workspace, row, x)
 end
@@ -627,7 +638,7 @@ Make the row of a group process take the values of the members `ids`, in their o
 that leaves or has no members any more. It changes nothing when the row takes these members
 already, and else takes the time of the number of members.
 """
-function members!(workspace::Workspace, row::Row, ids::Union{Nothing,Vector{String}})::Nothing
+function members!(workspace::Workspace, row::ComputationKey, ids::Union{Nothing,Vector{String}})::Nothing
     catalog, before = workspace.catalog, get(workspace.taken, row, nothing)
     T = ids === nothing ? nothing : eltype(catalog[row].args[end])
     before !== nothing && before.T == T && isequal(before.root, ids) && return nothing
@@ -646,15 +657,15 @@ function members!(workspace::Workspace, row::Row, ids::Union{Nothing,Vector{Stri
 end
 
 """
-    member_values(workspace, row) -> Vector{Pair{String,Row}}
+    member_values(workspace, row) -> Vector{Pair{String,ComputationKey}}
 
 The ids of the values that the row of a group process takes, each with the row of
 the version that it takes, in the order of the members: each member, then the values that it gives
 when it is a source item, and the members of a group that stands for its members. It takes the time
 of the number of members, as the call that reads these values does.
 """
-function member_values(workspace::Workspace, row::Row)::Vector{Pair{String,Row}}
-    rows, found, seen = workspace.taken[row].rows, Pair{String,Row}[], Set{String}()
+function member_values(workspace::Workspace, row::ComputationKey)::Vector{Pair{String,ComputationKey}}
+    rows, found, seen = workspace.taken[row].rows, Pair{String,ComputationKey}[], Set{String}()
     function visit(x)
         (x in seen || !haskey(rows, x)) && return
         push!(seen, x)
@@ -676,17 +687,17 @@ wanted or requested, and does not read a failed row. A source item stands for th
 gives, and for its read while that will run, and a group without such a version stands for its
 members. The row reads the row of each version that it takes, and its revision follows theirs.
 """
-function input!(workspace::Workspace, row::Row, x::String, change::Int=0)::Nothing
+function input!(workspace::Workspace, row::ComputationKey, x::String, change::Int=0)::Nothing
     catalog, taken = workspace.catalog, workspace.taken[row]
     before = get(taken.rows, x, (row=Catalogs.NOWHERE, term=UInt64(0), paths=Int32(0)))
     paths, after = before.paths + change, Catalogs.NOWHERE
     runs(other) = Catalogs.state(catalog, other) in (Catalogs.MISSING, Catalogs.STALE) &&
         Catalogs.wanted(catalog, other) && !Catalogs.stuck(catalog, other)
     if paths > 0
-        for version in Iterators.reverse(get(workspace.versions, x, Row[]))
+        for version in Iterators.reverse(get(workspace.versions, x, ComputationKey[]))
             Catalogs.reads(catalog, version, row) && continue
             found = output(workspace, version, x)
-            (found === nothing ? runs(version) : found.type <: taken.T) && (after = version; break)
+            (found === nothing ? runs(version) : workspace.items.values.type[found] <: taken.T) && (after = version; break)
         end
         read = get(workspace.sources, x, Catalogs.NOWHERE)
         after == Catalogs.NOWHERE && read != Catalogs.NOWHERE && runs(read) && (after = read)
@@ -694,11 +705,11 @@ function input!(workspace::Workspace, row::Row, x::String, change::Int=0)::Nothi
     ## The new row is connected first, so that a row that the group reads twice stays.
     after == before.row || after == Catalogs.NOWHERE || Catalogs.connect!(catalog, row, after)
     after == before.row || before.row == Catalogs.NOWHERE || Catalogs.disconnect!(catalog, row, before.row)
-    term = after == Catalogs.NOWHERE ? UInt64(0) : value_revision(x, Catalogs.revision(catalog, after))
+    term = after == Catalogs.NOWHERE ? UInt64(0) : value_revision(hash(x), Catalogs.revision(catalog, after))
     taken.revision += term - before.term
     if paths > 0
         taken.rows[x] = (row=after, term, paths)
-        before.paths > 0 || push!(get!(Vector{Row}, workspace.takers, x), row)
+        before.paths > 0 || push!(get!(Vector{ComputationKey}, workspace.takers, x), row)
     else
         delete!(taken.rows, x)
         takers = filter!(!=(row), workspace.takers[x])
@@ -744,7 +755,9 @@ copy_of(dict::AbstractDict, key) = haskey(dict, key) ? copy(dict[key]) : ()
 
 # The id of the value whose version a row of the pipeline takes: for a read, the source item that
 # it reads, and for the source group, the source.
-version_of(value::Computation)::String = value.f === process ? value.args[2].id : first(read_of(value))
+version_of(workspace::Workspace, row::ComputationKey)::String = version_of(workspace, workspace.catalog[row])
+version_of(workspace::Workspace, value::Computation)::String =
+    value.f === process ? workspace.items.values.id[value.args[2]::ItemKey] : first(read_of(value))
 
 # The id and the label of what the row of a read reads: a source item, or for the source group, the
 # source.
@@ -752,10 +765,10 @@ read_of(value::Computation) = value.f === SourceGroup ? (value.args[1], value.ar
 
 # The id of the source item that the values of a row of the pipeline come from, or of the source for
 # the source group.
-source(workspace::Workspace, row::Row)::String = source(workspace, workspace.catalog[row])
+source(workspace::Workspace, row::ComputationKey)::String = source(workspace, workspace.catalog[row])
 # A method for each type of computation, so that it reads the arguments without boxing them.
 function source(workspace::Workspace, value::Computation)::String
     value.f === SourceGroup && return value.args[1]
     length(value.args) >= 3 && value.args[3] isa AbstractDataSourceItem && return id(value.args[3])
-    return source(workspace, value.args[2].of.row)
+    return source(workspace, workspace.catalog.call(value.args[2])::ComputationKey)
 end
