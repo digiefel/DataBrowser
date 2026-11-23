@@ -274,28 +274,24 @@ result, which did not run yet or failed. The bookkeeper calls `finished!` when t
 finishes, and so does `restore!` when the cache saved its result.
 """
 function finished!(workspace::Workspace, computation::ComputationKey, outputs::Union{Nothing,Vector{Given}})::Nothing
-    read_id = source(workspace, computation)
-    before = values(workspace, read_id)
-    ids = @timed_dbg "finished.given!" given!(workspace, computation, outputs)
+    ids, joined = @timed_dbg "finished.given!" given!(workspace, computation, outputs)
     @timed_dbg "finished.refresh!" refresh!(workspace, computation, ids)
-    after = values(workspace, read_id)
-    after == before && return nothing
-    added, gone = filter(!in(before), after), filter(!in(after), before)
-    ## The groups that name the source item hold the values that it gives now, and so do the group
+    ## The groups that name a source item hold the values that it gives now, and so do the group
     ## processes that take it.
-    for group in copy_of(workspace.parents, read_id)
-        foreach(x -> membership!(workspace, x, group, true), added)
-        foreach(x -> membership!(workspace, x, group, false), gone)
-    end
-    for group in copy_of(workspace.takers, read_id)
-        foreach(x -> x == read_id || input!(workspace, group, x, 1), added)
-        foreach(x -> x == read_id || input!(workspace, group, x, -1), gone)
+    for (x, read_id, holds) in something(joined, ())
+        for group in copy_of(workspace.parents, read_id)
+            membership!(workspace, x, group, holds)
+        end
+        x == read_id && continue
+        for group in copy_of(workspace.takers, read_id)
+            input!(workspace, group, x, holds ? 1 : -1)
+        end
     end
     return nothing
 end
 
 """
-    given!(workspace, computation, outputs) -> Vector{Int32}
+    given!(workspace, computation, outputs) -> (ids, joined)
 
 Make `outputs` the values of `computation`, each a version of its id at the depth of
 `computation`, unless it conflicts with the value of another computation. Two computations conflict
@@ -311,9 +307,11 @@ value whose version it takes: for a read, the source item itself, with its id. T
 forgets the metadata of the ids that `computation` no longer gives. The stores forget the values
 that `computation` no longer gives with the same revision. Returns the numbers of the values whose
 versions changed, or none when `computation` gives values of the same ids, types and members as
-before.
+before; and `joined`, for each value that got its first version or lost its last, its number, the
+number of its source item and whether it has a version now, or `nothing` when there is none.
 """
-function given!(workspace::Workspace, computation::ComputationKey, outputs::Union{Nothing,Vector{Given}})::Vector{Int32}
+function given!(workspace::Workspace, computation::ComputationKey, outputs::Union{Nothing,Vector{Given}})
+    joined::Union{Nothing,Vector{Tuple{Int32,Int32,Bool}}} = nothing
     items, values = workspace.items, workspace.items.values
     given, before = something(outputs, ()), items.computations.outputs[computation]
     numbers = Int32[number!(workspace, output.id) for output in given]
@@ -359,10 +357,15 @@ function given!(workspace::Workspace, computation::ComputationKey, outputs::Unio
     end
     conflicted!(workspace, computation)
     for (c, xs) in moved, x in xs
+        had = haskey(workspace.versions, x)
         versions = filter!(!=(c), get!(Vector{ComputationKey}, workspace.versions, x))
         x in versions_given(workspace, c) &&
             insert!(versions, something(findfirst(other -> items.computations.depth[other] > items.computations.depth[c], versions), length(versions) + 1), c)
         isempty(versions) && delete!(workspace.versions, x)
+        if had == isempty(versions)
+            joined === nothing && (joined = Tuple{Int32,Int32,Bool}[])
+            push!(joined, (x, source(workspace, c), !isempty(versions)))
+        end
         write!(workspace, x)
         ## The group processes that take this value take its latest version now.
         foreach(group -> input!(workspace, group, x), get(workspace.takers, x, ()))
@@ -371,7 +374,7 @@ function given!(workspace::Workspace, computation::ComputationKey, outputs::Unio
     for (c, xs) in Iterators.drop(moved, 1)
         refresh!(workspace, c, xs)
     end
-    return same ? Int32[] : ids
+    return same ? Int32[] : ids, joined
 end
 
 """

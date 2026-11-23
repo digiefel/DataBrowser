@@ -165,12 +165,12 @@ WorkspaceStatus() =
 The code that the rows of one signature run: the function and its name, the roots that
 [`code_roots`](@ref) gives, the world they were read in, and their code revision.
 """
-struct Code
-    f::Any
-    name::String
-    roots::Vector
-    world::UInt
-    revision::CodeRevision
+mutable struct Code
+    const f::Any
+    const name::String
+    const roots::Vector
+    const world::UInt
+    const revision::CodeRevision
 end
 
 """
@@ -196,13 +196,13 @@ type of group asked about, whether one takes a `T` and a group of that type (`gr
 [`check_code!`](@ref)). It looks at the latest methods, also when the caller runs in an older world,
 as code that defines the methods of a project and opens its workspace in one function.
 """
-struct ProcessMethods
-    project::Any
-    T::Type
-    alone::Bool
-    member_type::Union{Nothing,Type}
-    with_group::Bool
-    groups::IdDict{Type,Bool}
+mutable struct ProcessMethods
+    const project::Any
+    const T::Type
+    const alone::Bool
+    const member_type::Union{Nothing,Type}
+    const with_group::Bool
+    const groups::IdDict{Type,Bool}
 end
 ProcessMethods(project, T::Type) = Base.invokelatest() do
     P = typeof(project)

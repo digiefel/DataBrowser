@@ -481,13 +481,14 @@ function apply!(workspace::Workspace, work::Work, reports::Vector{Any})::Nothing
         return failed!(workspace, job, at, error, backtrace, reports, types)
     end
     written = !work.same
-    types = unique(Type[x.type for x in work.described])
+    ## The types of the values, which the cache saves with a failure.
+    types() = unique(Type[x.type for x in work.described])
     ## TODO: when the row is removed while it ran, the new keys given here are never freed.
     items = try
         SavedItem[(; key=item_key!(db, row.index, x.id), work.depth, x.label, x.type, x.members) for x in work.described]
     catch error
         written && keep!(workspace, work.value, output, value_revisions(work); forget=true)
-        return failed!(workspace, job, work.at, error, catch_backtrace(), reports, types)
+        return failed!(workspace, job, work.at, error, catch_backtrace(), reports, types())
     end
     outputs = Given[(; key=ItemKey(x.key), id=v.id, x.type, x.label, x.members, revision=value_revision(hash(v.id), work.result))
         for (x, v) in zip(items, work.described)]
@@ -517,7 +518,7 @@ function apply!(workspace::Workspace, work::Work, reports::Vector{Any})::Nothing
         ## When the cache cannot hold a metadata value, the row fails, and the cache saves the
         ## failure.
         written && keep!(workspace, work.value, output, value_revisions(work); forget=true)
-        failed!(workspace, job, saved ? nothing : work.at, error, catch_backtrace(), reports, types)
+        failed!(workspace, job, saved ? nothing : work.at, error, catch_backtrace(), reports, types())
     end
     return nothing
 end

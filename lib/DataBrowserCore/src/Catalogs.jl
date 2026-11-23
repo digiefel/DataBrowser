@@ -205,6 +205,8 @@ mutable struct Node
     inherited::Int
     requested::Int
     holds::Int32
+    ## The priority at which it waits in the queue, or 0 when it does not.
+    queued::Int
     ## The revision and the type of its result; see `finish!`.
     revision::UInt64
     type::Type
@@ -239,10 +241,12 @@ mutable struct Catalog
     ## For each row and each of its inputs: the place of the input among the inputs of the row, the
     ## place of the row among the readers of the input, and how many times the row reads the input.
     const edges::Dict{Tuple{ComputationKey,ComputationKey},@NamedTuple{input::Int32, reader::Int32, uses::Int32}}
-    ## The rows that can run, by priority, in the order they became able to run, and the priority
-    ## of each.
+    ## The rows that can run, by priority, in the order they became able to run; the priorities
+    ## that have a bucket, highest first; and the number of rows in the queue. A row whose priority
+    ## changed stays in the bucket of its old priority, and `take!` skips it there.
     const queue::Dict{Int,Vector{ComputationKey}}
-    const queued_at::Dict{ComputationKey,Int}
+    const ranks::Vector{Int}
+    queued::Int
     ## The rows that lost their result or were removed since the last `lost!`.
     const lost::Vector{ComputationKey}
     ## For each `ItemKey`, the number of times that the computations of the rows take it among their
@@ -261,11 +265,11 @@ end
 Catalog(key::Function, call::Function) = (lock = ReentrantLock(); Catalog(lock, Base.Event(true), key, call,
     Node[], Dict{Computation,Union{ComputationKey,Vector{ComputationKey}}}(), ReentrantLock(),
     Dict{Tuple{ComputationKey,ComputationKey},@NamedTuple{input::Int32, reader::Int32, uses::Int32}}(),
-    Dict{Int,Vector{ComputationKey}}(), Dict{ComputationKey,Int}(), ComputationKey[], Int32[], ItemKey[], Set{ComputationKey}(),
+    Dict{Int,Vector{ComputationKey}}(), Int[], 0, ComputationKey[], Int32[], ItemKey[], Set{ComputationKey}(),
     IdDict{Type,Vector{Int}}(), false))
 
 # The node of every position that no row has: removed, and never counted.
-const EMPTY = Node(Computation(nothing), ComputationKey[], ComputationKey[], REMOVED, false, 0, 0, 0, 0, 0, 0, 0, 0, Nothing)
+const EMPTY = Node(Computation(nothing), ComputationKey[], ComputationKey[], REMOVED, false, 0, 0, 0, 0, 0, 0, 0, 0, 0, Nothing)
 
 function Base.show(io::IO, catalog::Catalog)
     rows = @lock catalog.index_lock sum(x -> x isa ComputationKey ? 1 : length(x), values(catalog.row_of); init=0)
@@ -522,7 +526,7 @@ function add!(catalog::Catalog, value::Computation)::ComputationKey
             error("An input of the computation was removed from the workspace")
         row = ComputationKey(catalog.key(value))
         length(catalog.nodes) < row.index && append!(catalog.nodes, fill(EMPTY, row.index - length(catalog.nodes)))
-        catalog.nodes[row.index] = Node(value, ComputationKey[], ComputationKey[], MISSING, false, 0, 0, 0, 0, 0, 0, 0, 0, Nothing)
+        catalog.nodes[row.index] = Node(value, ComputationKey[], ComputationKey[], MISSING, false, 0, 0, 0, 0, 0, 0, 0, 0, 0, Nothing)
         tally!(catalog, catalog.nodes[row.index], 1)
         push!(catalog.touched, row)
         index!(catalog, value, row)
@@ -646,7 +650,7 @@ function remove_unheld!(catalog::Catalog, row::ComputationKey)::Nothing
     foreach(input -> unlink!(catalog, row, input), before)
     unindex!(catalog, current.computation, row)
     uses!(catalog, current.computation.args, -1)
-    delete!(catalog.queued_at, row)
+    current.queued == 0 || (current.queued = 0; catalog.queued -= 1)
     tally!(catalog, current, -1)
     current.state = REMOVED
     current.changes += 1
@@ -786,9 +790,15 @@ function queue!(catalog::Catalog, row::ComputationKey)::Nothing
     current = node(catalog, row)
     rank = priority(current)
     (rank > 0 && startable(current)) || return nothing
-    get(catalog.queued_at, row, 0) == rank && return nothing
-    push!(get!(Vector{ComputationKey}, catalog.queue, rank), row)
-    catalog.queued_at[row] = rank
+    current.queued == rank && return nothing
+    current.queued == 0 && (catalog.queued += 1)
+    current.queued = rank
+    bucket = get(catalog.queue, rank, nothing)
+    if bucket === nothing
+        bucket = catalog.queue[rank] = ComputationKey[]
+        insert!(catalog.ranks, searchsortedfirst(catalog.ranks, rank; rev=true), rank)
+    end
+    push!(bucket, row)
     notify(catalog.changed)
     return nothing
 end
@@ -827,19 +837,20 @@ stale and no job runs for it, and its inputs are current. Rows of one priority s
 they became able to run. `take!` does not wait: it gives `nothing` when no row can run.
 """
 function Base.take!(catalog::Catalog)::Union{Job,Nothing}
-    @lock catalog.lock while !isempty(catalog.queue)
-        rank = maximum(keys(catalog.queue))
+    @lock catalog.lock for rank in catalog.ranks
         bucket = catalog.queue[rank]
-        row = popfirst!(bucket)
-        isempty(bucket) && delete!(catalog.queue, rank)
-        get(catalog.queued_at, row, 0) == rank || continue
-        delete!(catalog.queued_at, row)
-        current = node(catalog, row)
-        startable(current) || continue
-        current.running = true
-        push!(catalog.touched, row)
-        notify(catalog.changed)
-        return Job(row, current.changes)
+        while !isempty(bucket)
+            row = popfirst!(bucket)
+            current = node(catalog, row)
+            current.queued == rank || continue
+            current.queued = 0
+            catalog.queued -= 1
+            startable(current) || continue
+            current.running = true
+            push!(catalog.touched, row)
+            notify(catalog.changed)
+            return Job(row, current.changes)
+        end
     end
     return nothing
 end
@@ -939,6 +950,6 @@ uses(catalog::Catalog, item::ItemKey)::Int = get(catalog.uses, item.index, 0)
 
 The number of rows that wait for a worker.
 """
-queued(catalog::Catalog)::Int = @lock catalog.lock length(catalog.queued_at)
+queued(catalog::Catalog)::Int = @lock catalog.lock catalog.queued
 
 end
