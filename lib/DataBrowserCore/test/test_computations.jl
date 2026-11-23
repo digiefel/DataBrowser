@@ -223,6 +223,8 @@ end
     end
 end
 
+failing_fit(item) = error("deliberate fit failure of $(id(item))")
+
 @testset "execution information includes failures without replaying them" begin
     workspace = CW.open_workspace(ComputationProject(), ComputationSource(); cache=false, background_processing=true)
     try
@@ -235,6 +237,10 @@ end
         @test !execution.succeeded
         @test execution.duration >= 0
         @test last_execution(workspace, value) === execution
+        # The message of a failed computation names the items among its arguments by their ids.
+        item = only(materialize_items(workspace, ["sample"]))
+        message = try evaluate(workspace, Computation(failing_fit, item)); "" catch error; sprint(showerror, error) end
+        @test occursin("failing_fit(\"sample\")", message)
     finally
         CW.close_workspace!(workspace)
     end

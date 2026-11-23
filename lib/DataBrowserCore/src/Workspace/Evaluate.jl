@@ -1220,11 +1220,7 @@ id(value::Computation) = string(function_name(value.f), "(",
     join(map(argument_id, value.args), ", "),
     isempty(value.settings) ? "" : "; " * join(("$name = $(repr(setting))" for (name, setting) in pairs(value.settings)), ", "),
     ")")
-# The key of a row or of a value names the result of a row, or one of its values: the same key
-# stands for the same result in each session (see "Names and revisions"). The status of the
-# workspace shows these names in the messages of failed computations.
-argument_id(x::ComputationKey) = "@$(x.index)"
-argument_id(x::ItemKey) = "#$(x.index)"
+argument_id(x::Computation) = id(x)
 argument_id(x::AbstractDataItem) = id(x)
 argument_id(x::AbstractProject) = project_name(x)
 argument_id(x::Union{AbstractDataSource,AbstractDataSourceItem}) = id(x)
