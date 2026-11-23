@@ -113,12 +113,15 @@ numerical analysis or parsing is profiled. Measurements are medians of three run
 A scaling sweep checks that the time to open a workspace grows in proportion to its number of
 items. It opens workspaces of 2,500, 10,000 and 40,000 items of one row each, each in a new cache,
 with `background_processing=true`, so that each item is read and processed; `read` and `process`
-only return prepared values, so the sweep measures the overhead of the workspace.
-`scan_us_per_item` is the time per item of the first opening at 40,000 items: the scan of the
-source until the workspace is idle, plus closing the workspace, which saves the index.
-`reopen_us_per_item` is the time per item to open the workspace again from that index until it is
-idle. `scan_bytes_per_item` and `reopen_bytes_per_item` are the bytes that all threads allocate per
-item in the same two openings.
+only return prepared values, so the sweep measures the overhead of the workspace. The sweep runs
+twice: once with the items kept in the default `MemoryStore`, and once in a `DuckDBStore` file,
+with the same limits. The name of each measurement of the sweep ends with its store, as in
+`scan_us_per_item_memory` and `scan_us_per_item_duckdb`. `scan_us_per_item` is the time per item of
+the first opening at 40,000 items: the scan of the source until the workspace is idle, plus closing
+the workspace, which saves the index and writes the `DuckDBStore` file. `reopen_us_per_item` is the
+time per item to open the workspace again from that index until it is idle. `scan_bytes_per_item`
+and `reopen_bytes_per_item` are the bytes that all threads allocate per item in the same two
+openings.
 
 The overhead of the workspace has a budget: a fixed cost per item of about 3 µs and 2,000 bytes,
 whatever the project's code and the size of its results. The benchmark fails when the bytes per item

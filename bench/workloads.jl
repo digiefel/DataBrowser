@@ -10,6 +10,8 @@ const PAYLOAD_ITEMS = 200
 const PAYLOAD_ROWS = 10_000
 # Numbers of one-row items in the scaling sweep. Times per item are recorded at the largest.
 const SCALING_ITEMS = (2_500, 10_000, 40_000)
+# The stores of the items in the scaling sweep: the default `MemoryStore`, and a `DuckDBStore` file.
+const SCALING_STORES = (:memory, :duckdb)
 # An exponent of 1 is time proportional to the number of items, 2 is quadratic growth. Timing noise
 # and n log n growth (about 1.1 over these sizes) stay below this limit.
 const MAX_EXPONENT = 1.3
@@ -132,17 +134,20 @@ end
 """
 Time of the first opening, which reads and processes every item and saves the index at close, and
 of a reopen from that index, for sources of increasing size; callbacks only return prepared data.
-Each exponent is the least-squares slope of log(time) against log(number of items). The time and
-the bytes allocated for each item are those of the largest source.
+`store` is `:memory` to keep the items in a `MemoryStore`, or `:duckdb` to keep them in a
+`DuckDBStore` file. Each exponent is the least-squares slope of log(time) against log(number of
+items). The time and the bytes allocated for each item are those of the largest source. The name of
+each measurement ends with `store`.
 """
-function measure_scaling(sources)
+function measure_scaling(sources, store::Symbol)
     scan_s, reopen_s, scan_bytes, reopen_bytes = Float64[], Float64[], Int[], Int[]
     for source in sources
         ids = sort([API.id(x.item) for x in source.items])
         with_benchmark_cache() do
             ws = nothing
+            file = store === :duckdb ? joinpath(first(DEPOT_PATH), "values.duckdb") : nothing
             try
-                project = BenchProject()
+                project = BenchProject(; values=file)
                 allocated = Base.gc_bytes()
                 scan = @elapsed begin
                     ws = Workspace.open_workspace(project, source; background_processing=true)
@@ -152,7 +157,7 @@ function measure_scaling(sources)
                 push!(scan_s, scan + @elapsed(Workspace.close_workspace!(ws)))
                 push!(scan_bytes, Base.gc_bytes() - allocated)
                 callback_counts(project) == (length(ids), length(ids)) || error("Unexpected scan callbacks")
-                project = BenchProject()
+                project = BenchProject(; values=file)
                 allocated = Base.gc_bytes()
                 reopen = @elapsed begin
                     ws = Workspace.open_workspace(project, source; background_processing=true)
@@ -168,12 +173,13 @@ function measure_scaling(sources)
         end
     end
     items = [length(source.items) for source in sources]
-    return (scan_exponent=cov(log.(items), log.(scan_s)) / var(log.(items)),
+    measured = (scan_exponent=cov(log.(items), log.(scan_s)) / var(log.(items)),
         scan_us_per_item=last(scan_s) * 1e6 / last(items),
         scan_bytes_per_item=last(scan_bytes) / last(items),
         reopen_exponent=cov(log.(items), log.(reopen_s)) / var(log.(items)),
         reopen_us_per_item=last(reopen_s) * 1e6 / last(items),
         reopen_bytes_per_item=last(reopen_bytes) / last(items))
+    return NamedTuple{Symbol.(keys(measured), "_", store)}(Tuple(measured))
 end
 
 """Cache throughput and materialization latency, with identity processing."""
@@ -243,22 +249,26 @@ function run_benchmark(repeats::Int)
     payload_source = prepared_source(PAYLOAD_ITEMS, PAYLOAD_ROWS)
     scaling_sources = [prepared_source(n, 1) for n in SCALING_ITEMS]
     measure_cache(payload_source)
-    measure_scaling(scaling_sources)
+    foreach(store -> measure_scaling(scaling_sources, store), SCALING_STORES)
     samples = NamedTuple[]
     for _ in 1:repeats
         GC.gc()
-        push!(samples, merge(measure_cache(payload_source), measure_scaling(scaling_sources)))
+        push!(samples, merge(measure_cache(payload_source),
+            (measure_scaling(scaling_sources, store) for store in SCALING_STORES)...))
     end
     result = Dict{String,Any}(String(name) => median(getproperty.(samples, name))
         for name in keys(first(samples)))
     failed = Dict{String,Float64}()
-    for name in ("scan_exponent", "reopen_exponent")
-        result[name] <= MAX_EXPONENT || (failed[name] = MAX_EXPONENT)
-    end
-    for (name, limit) in pairs(OVERHEAD_LIMITS)
-        ## Time fails only above twice its limit.
-        limit = endswith(String(name), "us_per_item") ? 2limit : limit
-        result[String(name)] <= limit || (failed[String(name)] = limit)
+    for store in SCALING_STORES
+        for name in ("scan_exponent_$store", "reopen_exponent_$store")
+            result[name] <= MAX_EXPONENT || (failed[name] = MAX_EXPONENT)
+        end
+        for (name, limit) in pairs(OVERHEAD_LIMITS)
+            ## Time fails only above twice its limit.
+            limit = endswith(String(name), "us_per_item") ? 2limit : limit
+            name = "$(name)_$store"
+            result[name] <= limit || (failed[name] = limit)
+        end
     end
     result["failed"] = failed
     return result
