@@ -200,39 +200,64 @@ function _weight end
 
 # Stores of database tables
 #
-# A store of a database table keeps the changes of its rows in memory, in `queued`, and a background
-# task writes them to the table when 2 seconds have passed since the last write, when the weight of
-# the queue reaches `weight_limit`, or when the store closes. While the task writes them, the
-# changes are in `writing`. A read gives the rows of the table with the changes of `writing` and
-# `queued` on top. `RowStore` keeps rows of one struct type, by their key.
+# A store of a database table keeps the changes of its rows in memory, in `queued`. The *writer* of
+# its database file, one task for all the stores of the file, writes them to the tables when 2
+# seconds have passed since its last write, when the weight of a queue reaches its `weight_limit`, or
+# when the file closes. It then takes the queue of every store that has changes, and writes them
+# store by store. While it writes them, the changes are in `writing`. A read gives the rows of the
+# table with the changes of `writing` and `queued` on top. `RowStore` keeps rows of one struct type,
+# by their key.
 #
 # The weight of a change is what `_weight` gives for its row: the rows of a table, or the bytes of a
-# serialized value. A writer waits while the queue weighs `weight_limit` or more, so one write to the
-# file holds at most the limit and one more change, and the queue never takes more memory. A store
-# without a limit writes everything that arrived in 2 seconds at once.
+# serialized value. A task that adds a change waits while the queue weighs `weight_limit` or more,
+# so one write to the file holds at most the limit and one more change, and the queue never takes
+# more memory. A store without a limit writes everything that arrived in 2 seconds at once.
+#
+# The writer holds the connection on which every store of the file writes, and the lock of their
+# queues. Every change of a key goes through `queued`, then `writing`, in the order the tasks add
+# them, and the writer writes one batch after the other: a delete and a later append of one key
+# reach the file in that order.
+
+"""
+    Writer(database)
+
+The writer of a database file: one task that writes the queued changes of every store of the file,
+on one connection. The stores of the file share its lock for their queues.
+"""
+mutable struct Writer
+    const database::DuckDB.DB
+    const connection::DuckDB.Connection
+    const condition::Base.Threads.Condition
+    const stores::Vector{AbstractDatabaseStore}
+    last_flush::Float64
+    closing::Bool
+    task::Task
+    function Writer(database::DuckDB.DB)
+        writer = new(database, DBInterface.connect(database), Base.Threads.Condition(),
+            AbstractDatabaseStore[], time(), false)
+        writer.task = Base.Threads.@spawn _write_loop!(writer)
+        return writer
+    end
+end
 
 mutable struct RowStore{K,R} <: AbstractDatabaseStore{K,R}
     read_connection::DuckDB.Connection
     ## DuckDB connections are not thread-safe; every read_connection use holds this lock.
     read_lock::ReentrantLock
-    write_connection::DuckDB.Connection
+    writer::Writer
     table_name::String
     quoted_table::String
     key_columns::Tuple{Vararg{Symbol}}
     quoted_key_columns::Vector{String}
-    flush_condition::Base.Threads.Condition
     queued::Dict{K,BufferMutation{R}}
     writing::Dict{K,BufferMutation{R}}
     queued_weight::Int
     writing_weight::Int
     weight_limit::Union{Nothing,Int}
-    last_flush::Float64
-    closing::Bool
-    flush_task::Task
 end
 
 function RowStore{K,R}(
-    database::DuckDB.DB,
+    writer::Writer,
     table::AbstractString,
     key_columns::Tuple{Vararg{AbstractString}};
     weight_limit::Union{Nothing,Int}=nothing,
@@ -244,28 +269,21 @@ function RowStore{K,R}(
     key_symbols = Tuple(Symbol(String(column)) for column in key_columns)
     quoted_table = _quote_identifier(table)
     quoted_key_columns = String[_quote_identifier(String(column)) for column in key_symbols]
-    read_connection = DBInterface.connect(database)
-    write_connection = DBInterface.connect(database)
-    initial_flush_task = current_task()
     store = RowStore{K,R}(
-        read_connection,
+        DBInterface.connect(writer.database),
         ReentrantLock(),
-        write_connection,
+        writer,
         String(table),
         quoted_table,
         key_symbols,
         quoted_key_columns,
-        Base.Threads.Condition(),
         Dict{K,BufferMutation{R}}(),
         Dict{K,BufferMutation{R}}(),
         0,
         0,
         weight_limit,
-        time(),
-        false,
-        initial_flush_task,
     )
-    store.flush_task = Base.Threads.@spawn _flush_loop!(store)
+    @lock writer.condition push!(writer.stores, store)
     return store
 end
 
@@ -394,20 +412,16 @@ written.
 mutable struct WideRowStore{K} <: AbstractDatabaseStore{K,Dict{Symbol,Any}}
     read_connection::DuckDB.Connection
     read_lock::ReentrantLock
-    write_connection::DuckDB.Connection
+    writer::Writer
     table_name::String
     quoted_table::String
     key_column::Symbol
     quoted_key_column::String
-    flush_condition::Base.Threads.Condition
     queued::Dict{K,BufferMutation{Dict{Symbol,Any}}}
     writing::Dict{K,BufferMutation{Dict{Symbol,Any}}}
     queued_weight::Int
     writing_weight::Int
     weight_limit::Union{Nothing,Int}
-    last_flush::Float64
-    closing::Bool
-    flush_task::Task
     ## The columns by their names in the table, and the name of the column of each metadata name and
     ## loaded type.
     columns::Dict{Symbol,MetadataColumn}
@@ -421,14 +435,13 @@ end
 _weight(::Dict{Symbol,Any})::Int = 1
 
 function WideRowStore{K}(
-    database::DuckDB.DB,
+    writer::Writer,
     table::AbstractString,
     key_column::AbstractString,
 ) where {K}
     key_symbol = Symbol(String(key_column))
     quoted_table = _quote_identifier(table)
-    read_connection = DBInterface.connect(database)
-    write_connection = DBInterface.connect(database)
+    read_connection = DBInterface.connect(writer.database)
     columns = Dict{Symbol,MetadataColumn}()
     for row in _execute_on_duckdb_threads(read_connection,
             "SELECT column_name, metadata_name, julia_type, sql_type FROM wide_columns WHERE table_name = ?",
@@ -451,26 +464,22 @@ function WideRowStore{K}(
     store = WideRowStore{K}(
         read_connection,
         ReentrantLock(),
-        write_connection,
+        writer,
         String(table),
         quoted_table,
         key_symbol,
         _quote_identifier(String(key_column)),
-        Base.Threads.Condition(),
         Dict{K,BufferMutation{Dict{Symbol,Any}}}(),
         Dict{K,BufferMutation{Dict{Symbol,Any}}}(),
         0,
         0,
         nothing,
-        time(),
-        false,
-        current_task(),
         columns,
         typed,
         column_order,
         Symbol[],
     )
-    store.flush_task = Base.Threads.@spawn _flush_loop!(store)
+    @lock writer.condition push!(writer.stores, store)
     return store
 end
 
@@ -499,7 +508,7 @@ column, at once, in memory. The keys in `fresh`, which the table does not have, 
 deleting them from the table first.
 """
 function edit!(store::WideRowStore{K}, rows::AbstractVector{<:Pair{K}}; fresh=())::Nothing where {K}
-    lock(store.flush_condition) do
+    lock(store.writer.condition) do
         _writable(store) || return
         ## Every value is checked before anything changes, in one hold of the lock, so that another
         ## writer cannot add the same column in between.
@@ -539,7 +548,7 @@ end
 # A column whose type is not loaded is left out of the rows read.
 function Base.read(store::WideRowStore{K})::Dict{K,Dict{Symbol,Any}} where {K}
     while true
-        writing, queued, columns, stored_columns = lock(store.flush_condition) do
+        writing, queued, columns, stored_columns = lock(store.writer.condition) do
             _require_open(store)
             ## Columns not written yet are only in `queued` and `writing`.
             (
@@ -565,7 +574,7 @@ function Base.read(store::WideRowStore{K})::Dict{K,Dict{Symbol,Any}} where {K}
                 rows[convert(K, raw_key)] = dict
             end
         end
-        stable = lock(store.flush_condition) do
+        stable = lock(store.writer.condition) do
             _require_open(store)
             store.writing === writing && store.queued === queued || return false
             _overlay!(rows, store.writing)
@@ -592,7 +601,7 @@ function _flush_to_db!(
             push!(rows, key => something(mutation.row))
         end
     end
-    new_columns, column_order, columns = lock(store.flush_condition) do
+    new_columns, column_order, columns = lock(store.writer.condition) do
         (copy(store.pending_columns), copy(store.column_order), copy(store.columns))
     end
     nested(name) = occursin(r"\[|STRUCT|MAP", columns[name].sql)
@@ -604,22 +613,22 @@ function _flush_to_db!(
     end
     quoted(name) = _quote_identifier(String(name))
     staging = store.table_name * "_staging"
-    _transaction(store.write_connection) do
+    _transaction(store.writer.connection) do
         for name in new_columns
-            _run(store.write_connection,
+            _run(store.writer.connection,
                 "ALTER TABLE $(store.quoted_table) ADD COLUMN $(quoted(name)) $(columns[name].sql)")
-            _run(store.write_connection, "INSERT INTO wide_columns VALUES (?, ?, ?, ?, ?)",
+            _run(store.writer.connection, "INSERT INTO wide_columns VALUES (?, ?, ?, ?, ?)",
                 (store.table_name, String(name), String(columns[name].metadata), columns[name].name, columns[name].sql))
         end
         _delete_keys!(
-            store.write_connection,
+            store.writer.connection,
             store.quoted_table,
             String[store.quoted_key_column],
             deleted_keys,
         )
         isempty(rows) && return
         if !any(nested, column_order)
-            _append_table!(store.write_connection, store.table_name) do appender
+            _append_table!(store.writer.connection, store.table_name) do appender
                 for (key, dict) in rows
                     DuckDB.append(appender, key)
                     for name in column_order
@@ -631,12 +640,12 @@ function _flush_to_db!(
             end
             return
         end
-        _run(store.write_connection, "CREATE OR REPLACE TABLE $(_quote_identifier(staging)) AS " *
+        _run(store.writer.connection, "CREATE OR REPLACE TABLE $(_quote_identifier(staging)) AS " *
             "SELECT $(store.quoted_key_column)" *
             join([", $(nested(name) ? "CAST(NULL AS VARCHAR) AS $(quoted(name))" : quoted(name))"
                   for name in column_order]) *
             " FROM $(store.quoted_table) LIMIT 0")
-        _append_table!(store.write_connection, staging) do appender
+        _append_table!(store.writer.connection, staging) do appender
             for (key, dict) in rows
                 DuckDB.append(appender, key)
                 for name in column_order
@@ -647,14 +656,14 @@ function _flush_to_db!(
                 DuckDB.end_row(appender)
             end
         end
-        _run(store.write_connection, "INSERT INTO $(store.quoted_table) " *
+        _run(store.writer.connection, "INSERT INTO $(store.quoted_table) " *
             "SELECT $(store.quoted_key_column)" *
             join([", " * (nested(name) ? "CAST($(quoted(name)) AS $(columns[name].sql))" : quoted(name))
                   for name in column_order]) *
             " FROM $(_quote_identifier(staging))")
-        _run(store.write_connection, "DROP TABLE $(_quote_identifier(staging))")
+        _run(store.writer.connection, "DROP TABLE $(_quote_identifier(staging))")
     end
-    lock(store.flush_condition) do
+    lock(store.writer.condition) do
         filter!(name -> !(name in new_columns), store.pending_columns)
     end
     return nothing
@@ -789,18 +798,14 @@ mutable struct TabularFamilyStore <:
     read_connection::DuckDB.Connection
     ## DuckDB connections are not thread-safe; every read_connection use holds this lock.
     read_lock::ReentrantLock
-    write_connection::DuckDB.Connection
+    writer::Writer
     ## One connection for each task that appends payload rows during a flush.
     append_connections::Vector{DuckDB.Connection}
-    flush_condition::Base.Threads.Condition
     queued::Dict{Tuple{UInt16,UInt32},BufferMutation{TabularBodyBatch}}
     writing::Dict{Tuple{UInt16,UInt32},BufferMutation{TabularBodyBatch}}
     queued_weight::Int
     writing_weight::Int
     weight_limit::Union{Nothing,Int}
-    last_flush::Float64
-    closing::Bool
-    flush_task::Task
     item_locations::Dict{String,Tuple{UInt16,UInt32}}
     payload_schemas::Dict{PayloadShape,UInt16}
     ## Hex-serialized container type per stored payload, rebuilt on read via Tables.materializer.
@@ -813,14 +818,13 @@ mutable struct TabularFamilyStore <:
 end
 
 function TabularFamilyStore(
-    database::DuckDB.DB;
+    writer::Writer;
     weight_limit::Union{Nothing,Int}=nothing,
 )::TabularFamilyStore
     weight_limit === nothing || weight_limit > 0 ||
         throw(ArgumentError("cache buffer row limit must be positive"))
-    read_connection = DBInterface.connect(database)
-    write_connection = DBInterface.connect(database)
-    _run(write_connection, """
+    read_connection = DBInterface.connect(writer.database)
+    _run(writer.connection, """
         CREATE TABLE IF NOT EXISTS item_data(
             id VARCHAR PRIMARY KEY,
             storage_id USMALLINT,
@@ -828,7 +832,7 @@ function TabularFamilyStore(
             container TEXT,
             rows UBIGINT,
             UNIQUE (storage_id, seq))""")
-    _run(write_connection, """
+    _run(writer.connection, """
         CREATE TABLE IF NOT EXISTS payload_schemas(
             storage_id USMALLINT PRIMARY KEY,
             column_names VARCHAR[],
@@ -866,17 +870,13 @@ function TabularFamilyStore(
     store = TabularFamilyStore(
         read_connection,
         ReentrantLock(),
-        write_connection,
-        [DBInterface.connect(database) for _ in 1:PAYLOAD_APPEND_TASKS],
-        Base.Threads.Condition(),
+        writer,
+        [DBInterface.connect(writer.database) for _ in 1:PAYLOAD_APPEND_TASKS],
         Dict{Tuple{UInt16,UInt32},BufferMutation{TabularBodyBatch}}(),
         Dict{Tuple{UInt16,UInt32},BufferMutation{TabularBodyBatch}}(),
         0,
         0,
         weight_limit,
-        time(),
-        false,
-        current_task(),
         locations,
         schemas,
         containers,
@@ -884,18 +884,18 @@ function TabularFamilyStore(
         Dict{Type,String}(),
         UInt32(max_seq + 1),
     )
-    store.flush_task = Base.Threads.@spawn _flush_loop!(store)
+    @lock writer.condition push!(writer.stores, store)
     return store
 end
 
 # The queue of changes, which every store of a database table shares
 
 _require_open(store::AbstractDatabaseStore)::Nothing =
-    store.closing ? error("cache store is closed") : nothing
+    store.writer.closing ? error("cache store is closed") : nothing
 
-# After a write to the file failed, which the flush task logged, the store drops each change: the
+# After a write to the file failed, which the writer logged, the store drops each change: the
 # file keeps what it had, the next session computes the rest again, and the queue does not grow.
-_writable(store::AbstractDatabaseStore)::Bool = (_require_open(store); !istaskfailed(store.flush_task))
+_writable(store::AbstractDatabaseStore)::Bool = (_require_open(store); !istaskfailed(store.writer.task))
 
 function _mutation_weight(
     store::AbstractDatabaseStore{K,R},
@@ -919,11 +919,11 @@ function _set_queued!(
         store.queued[key] = mutation
         store.queued_weight += _mutation_weight(store, mutation)
     end
-    ## The flush task is woken only when its wait can end: the queue got its first entry, or
-    ## reached its limit. A removed entry can make room for a writer that waits. Waking the flush
-    ## task for every entry makes all writers queue for the lock behind it.
+    ## The writer is woken only when its wait can end: the queue got its first entry, or reached
+    ## its limit. A removed entry can make room for a task that waits to add a change. Waking the
+    ## writer for every entry makes all tasks that add changes queue for the lock behind it.
     at_limit = store.weight_limit !== nothing && store.queued_weight >= store.weight_limit
-    (was_empty || at_limit || mutation === nothing) && notify(store.flush_condition)
+    (was_empty || at_limit || mutation === nothing) && notify(store.writer.condition)
     return nothing
 end
 
@@ -935,10 +935,10 @@ function _accept_weight!(
     store.weight_limit === nothing && return true
     previous = get(store.queued, key, nothing)
     previous_weight = _mutation_weight(store, previous)
-    ## A writer waits only while the queue is at its limit, which is also when a flush is due:
-    ## otherwise the writer and the flush task would wait for each other until the flush interval.
+    ## A task waits only while the queue is at its limit, which is also when a flush is due:
+    ## otherwise the task and the writer would wait for each other until the flush interval.
     while store.queued_weight - previous_weight >= store.weight_limit
-        wait(store.flush_condition)
+        wait(store.writer.condition)
         _writable(store) || return false
         previous = get(store.queued, key, nothing)
         previous_weight = _mutation_weight(store, previous)
@@ -951,7 +951,7 @@ function Base.append!(
     key::K,
     row::R,
 )::Bool where {K,R}
-    lock(store.flush_condition)
+    lock(store.writer.condition)
     try
         _writable(store) && _accept_weight!(store, key, row) || return false
         previous = get(store.queued, key, nothing)
@@ -965,7 +965,7 @@ function Base.append!(
         _set_queued!(store, key, BufferMutation{R}(kind, row))
         return true
     finally
-        unlock(store.flush_condition)
+        unlock(store.writer.condition)
     end
 end
 
@@ -974,7 +974,7 @@ function edit!(
     key::K,
     row::R,
 )::Bool where {K,R}
-    lock(store.flush_condition)
+    lock(store.writer.condition)
     try
         _writable(store) && _accept_weight!(store, key, row) || return false
         previous = get(store.queued, key, nothing)
@@ -983,12 +983,12 @@ function edit!(
         _set_queued!(store, key, BufferMutation{R}(kind, row))
         return true
     finally
-        unlock(store.flush_condition)
+        unlock(store.writer.condition)
     end
 end
 
 function Base.delete!(store::AbstractDatabaseStore{K,R}, key::K)::Nothing where {K,R}
-    lock(store.flush_condition) do
+    lock(store.writer.condition) do
         _writable(store) || return
         previous = get(store.queued, key, nothing)
         if previous !== nothing && previous.kind === BUFFER_APPEND
@@ -1031,7 +1031,7 @@ function Base.append!(
         "Table '$payload_key' uses a reserved cache column name " *
         "'$MB_SEQ_COLUMN' or '$MB_ROW_COLUMN'",
     )
-    lock(store.flush_condition)
+    lock(store.writer.condition)
     try
         _writable(store) || return false
         batch = TabularBodyBatch(
@@ -1043,7 +1043,7 @@ function Base.append!(
         old_weight = _mutation_weight(store, old_mutation)
         ## A writer waits only while the queue is at its limit, which is also when a flush is due.
         while store.weight_limit !== nothing && store.queued_weight - old_weight >= store.weight_limit
-            wait(store.flush_condition)
+            wait(store.writer.condition)
             _writable(store) || return false
             old_location = get(store.item_locations, payload_key, nothing)
             old_mutation = old_location === nothing ?
@@ -1076,12 +1076,12 @@ function Base.append!(
         )
         return true
     finally
-        unlock(store.flush_condition)
+        unlock(store.writer.condition)
     end
 end
 
 function Base.delete!(store::TabularFamilyStore, payload_key::String)::Nothing
-    lock(store.flush_condition) do
+    lock(store.writer.condition) do
         _writable(store) || return
         location = pop!(store.item_locations, payload_key, nothing)
         location === nothing || _queue_delete_location!(store, location)
@@ -1090,7 +1090,7 @@ function Base.delete!(store::TabularFamilyStore, payload_key::String)::Nothing
 end
 
 function Base.haskey(store::TabularFamilyStore, payload_key::String)::Bool
-    return lock(store.flush_condition) do
+    return lock(store.writer.condition) do
         _require_open(store)
         haskey(store.item_locations, payload_key)
     end
@@ -1113,49 +1113,50 @@ end
 
 _queue_empty(store::AbstractDatabaseStore)::Bool = isempty(store.queued)
 
-function _flush_due(store::AbstractDatabaseStore, now::Float64)::Bool
-    _queue_empty(store) && return false
-    at_capacity = store.weight_limit !== nothing && store.queued_weight >= store.weight_limit
-    return store.closing || at_capacity ||
-        now - store.last_flush >= CACHE_BUFFER_FLUSH_INTERVAL
-end
+_flush_due(store::AbstractDatabaseStore, now::Float64)::Bool = !_queue_empty(store) &&
+    (store.writer.closing || store.weight_limit !== nothing && store.queued_weight >= store.weight_limit ||
+     now - store.writer.last_flush >= CACHE_BUFFER_FLUSH_INTERVAL)
 
-function _flush_loop!(store::AbstractDatabaseStore{K,R})::Nothing where {K,R}
+function _write_loop!(writer::Writer)::Nothing
     while true
-        writing = lock(store.flush_condition) do
-            while !_flush_due(store, time())
-                store.closing && _queue_empty(store) && return nothing
-                if _queue_empty(store)
+        ## Each store with changes gives them to one batch, as soon as one store is due.
+        batches = lock(writer.condition) do
+            while !any(store -> _flush_due(store, time()), writer.stores)
+                writer.closing && all(_queue_empty, writer.stores) && return nothing
+                if all(_queue_empty, writer.stores)
                     ## No queued rows means no flush deadline; sleep until an append notifies.
-                    wait(store.flush_condition)
+                    wait(writer.condition)
                 else
-                    _wait_condition_deadline(
-                        store.flush_condition,
-                        store.last_flush + CACHE_BUFFER_FLUSH_INTERVAL,
-                    )
+                    _wait_condition_deadline(writer.condition, writer.last_flush + CACHE_BUFFER_FLUSH_INTERVAL)
                 end
             end
-            store.writing = store.queued
-            store.writing_weight = store.queued_weight
-            store.queued = Dict{K,BufferMutation{R}}()
-            store.queued_weight = 0
-            store.last_flush = time()
-            notify(store.flush_condition)
-            store.writing
+            batches = Pair{AbstractDatabaseStore,Dict}[]
+            for store in writer.stores
+                _queue_empty(store) && continue
+                push!(batches, store => store.queued)
+                store.writing, store.writing_weight = store.queued, store.queued_weight
+                store.queued, store.queued_weight = empty(store.queued), 0
+            end
+            writer.last_flush = time()
+            notify(writer.condition)
+            batches
         end
-        writing === nothing && return nothing
+        batches === nothing && return nothing
         try
-            @timed_dbg _flush_to_db!(store, writing)
+            for (store, batch) in batches
+                @timed_dbg _flush_to_db!(store, batch)
+            end
         catch error
             @error "A write to the cache file failed: the file takes no more writes in this session" exception=error
             ## The writers that wait for room in the queue find the store failed, and return.
-            lock(() -> notify(store.flush_condition), store.flush_condition)
+            lock(() -> notify(writer.condition), writer.condition)
             rethrow()
         end
-        lock(store.flush_condition) do
-            store.writing = Dict{K,BufferMutation{R}}()
-            store.writing_weight = 0
-            notify(store.flush_condition)
+        lock(writer.condition) do
+            for (store, _) in batches
+                store.writing, store.writing_weight = empty(store.writing), 0
+            end
+            notify(writer.condition)
         end
     end
 end
@@ -1187,7 +1188,7 @@ end
 
 function Base.read(store::RowStore{K,R})::Dict{K,R} where {K,R}
     while true
-        writing, queued = lock(store.flush_condition) do
+        writing, queued = lock(store.writer.condition) do
             _require_open(store)
             (store.writing, store.queued)
         end
@@ -1202,7 +1203,7 @@ function Base.read(store::RowStore{K,R})::Dict{K,R} where {K,R}
                 rows[convert(K, raw_key)] = row
             end
         end
-        stable = lock(store.flush_condition) do
+        stable = lock(store.writer.condition) do
             _require_open(store)
             store.writing === writing && store.queued === queued || return false
             _overlay!(rows, store.writing)
@@ -1248,7 +1249,7 @@ function _read_tabular_locations(
     end
     rows_by_location = Dict{Tuple{UInt16,UInt32},Any}()
     ## The column names and DuckDB column types of each payload table.
-    shapes = lock(() -> Dict(storage_id => shape for (shape, storage_id) in store.payload_schemas), store.flush_condition)
+    shapes = lock(() -> Dict(storage_id => shape for (shape, storage_id) in store.payload_schemas), store.writer.condition)
     for (storage_id, seqs) in by_storage
         table = _quote_identifier(_payload_table_name(storage_id))
         remaining = sort!(seqs)
@@ -1409,7 +1410,7 @@ function Base.read(
     while !isempty(remaining)
         locations = Dict{String,Tuple{UInt16,UInt32}}()
         stored_values = Dict{Tuple{UInt16,UInt32},Int}()
-        lock(store.flush_condition) do
+        lock(store.writer.condition) do
             _require_open(store)
             columns = Dict(storage_id => length(first(shape)) for (shape, storage_id) in store.payload_schemas)
             for key in remaining
@@ -1430,7 +1431,7 @@ function Base.read(
         isempty(locations) && break
         stored_rows = _read_tabular_locations(store, stored_values)
         retry = String[]
-        lock(store.flush_condition) do
+        lock(store.writer.condition) do
             _require_open(store)
             for (key, location) in locations
                 current_location = get(store.item_locations, key, nothing)
@@ -1531,14 +1532,14 @@ function _flush_to_db!(
             push!(rows, something(mutation.row))
         end
     end
-    _transaction(store.write_connection) do
+    _transaction(store.writer.connection) do
         _delete_keys!(
-            store.write_connection,
+            store.writer.connection,
             store.quoted_table,
             store.quoted_key_columns,
             deleted_keys,
         )
-        isempty(rows) || _append_table!(store.write_connection, store.table_name) do appender
+        isempty(rows) || _append_table!(store.writer.connection, store.table_name) do appender
             for row in rows
                 for column in fieldnames(R)
                     DuckDB.append(appender, getproperty(row, column))
@@ -1603,16 +1604,16 @@ function _flush_to_db!(
     end
     ## The flush has three transactions, so that several tasks can append the payload rows. A
     ## reader finds a payload through `item_data`, which is written last.
-    _transaction(store.write_connection) do
-        _delete_payloads!(store.write_connection, deleted)
+    _transaction(store.writer.connection) do
+        _delete_payloads!(store.writer.connection, deleted)
         for (storage_id, storage_appends) in groups
             columns, types = _payload_shape(first(storage_appends).second.body)
             definitions = join(
                 ("$(_quote_identifier(name)) $type" for (name, type) in zip(columns, types)), ", ")
             table = _quote_identifier(_payload_table_name(storage_id))
-            _run(store.write_connection, "CREATE TABLE IF NOT EXISTS $table (" *
+            _run(store.writer.connection, "CREATE TABLE IF NOT EXISTS $table (" *
                 "$MB_SEQ_COLUMN UINTEGER, $MB_ROW_COLUMN UBIGINT, $definitions)")
-            _run(store.write_connection,
+            _run(store.writer.connection,
                 "INSERT INTO payload_schemas VALUES (?, ?, ?) ON CONFLICT (storage_id) DO NOTHING",
                 (storage_id, collect(columns), collect(types)))
         end
@@ -1645,8 +1646,8 @@ function _flush_to_db!(
     ## Every writer finishes before the payload locations are recorded, also when one fails.
     waitall(tasks; failfast=false)
 
-    _transaction(store.write_connection) do
-        _append_table!(store.write_connection, "item_data") do appender
+    _transaction(store.writer.connection) do
+        _append_table!(store.writer.connection, "item_data") do appender
             for (location, entry) in appends
                 DuckDB.append(appender, entry.id)
                 DuckDB.append(appender, location[1])
@@ -1662,23 +1663,30 @@ end
 
 # Lifecycle
 
-function close!(store::AbstractDatabaseStore)::Nothing
-    lock(store.flush_condition) do
-        store.closing && error("cache store is already closed")
-        store.closing = true
-        notify(store.flush_condition)
+"""
+    close!(writer)
+
+Write what waits in the stores of the file of `writer`, end its task, and close their connections.
+"""
+function close!(writer::Writer)::Nothing
+    lock(writer.condition) do
+        writer.closing && error("cache store is already closed")
+        writer.closing = true
+        notify(writer.condition)
     end
     try
-        wait(store.flush_task)
+        wait(writer.task)
     catch error
-        ## The flush task logged the error of the write that failed.
+        ## The writer logged the error of the write that failed.
         error isa TaskFailedException || rethrow()
     end
     try
-        DBInterface.close!(store.read_connection)
-        store isa TabularFamilyStore && foreach(DBInterface.close!, store.append_connections)
+        for store in writer.stores
+            DBInterface.close!(store.read_connection)
+            store isa TabularFamilyStore && foreach(DBInterface.close!, store.append_connections)
+        end
     finally
-        DBInterface.close!(store.write_connection)
+        DBInterface.close!(writer.connection)
     end
     return nothing
 end

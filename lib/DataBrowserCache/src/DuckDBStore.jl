@@ -43,6 +43,8 @@ mutable struct DuckDBStore <: DataBrowserAPI.AbstractStore
     lock::ReentrantLock
     database::DuckDB.DB
     serialized::DuckDB.Connection
+    ## The task that writes the changes of the four stores below to the file.
+    writer::Writer
     ## The ids in `stored_values`, so that writes and lookups need no query.
     serialized_ids::Set{String}
     serialized_rows::RowStore{String,@NamedTuple{id::String, value::Vector{UInt8}}}
@@ -101,16 +103,17 @@ function open_duckdb_store(path::String, max_bytes::Integer)
     _run(serialized, "CREATE TABLE IF NOT EXISTS stored_item_metadata (id VARCHAR PRIMARY KEY)")
     _run(serialized, "CREATE TABLE IF NOT EXISTS wide_columns(table_name TEXT, column_name TEXT, " *
         "metadata_name TEXT, julia_type TEXT, sql_type TEXT, PRIMARY KEY (table_name, column_name))")
-    shell_rows = RowStore{String,StoredShell}(database, "stored_item_types", ("id",))
-    metadata_rows = WideRowStore{String}(database, "stored_item_metadata", "id")
+    writer = Writer(database)
+    shell_rows = RowStore{String,StoredShell}(writer, "stored_item_types", ("id",))
+    metadata_rows = WideRowStore{String}(writer, "stored_item_metadata", "id")
     serialized_ids = Set{String}(String(row.id)
         for row in _execute_on_duckdb_threads(serialized, "SELECT id FROM stored_values"))
     ## DuckDB holds the serialized values of a write in memory until the write ends: one write takes
     ## at most a sixteenth of the memory limit of DuckDB.
-    return DuckDBStore(path, ReentrantLock(), database, serialized, serialized_ids,
-        RowStore{String,@NamedTuple{id::String, value::Vector{UInt8}}}(database, "stored_values", ("id",);
+    return DuckDBStore(path, ReentrantLock(), database, serialized, writer, serialized_ids,
+        RowStore{String,@NamedTuple{id::String, value::Vector{UInt8}}}(writer, "stored_values", ("id",);
             weight_limit=CACHE_MEMORY_LIMIT_MIB[] * 2^20 ÷ 16),
-        TabularFamilyStore(database; weight_limit=CACHE_BUFFER_ROW_LIMIT),
+        TabularFamilyStore(writer; weight_limit=CACHE_BUFFER_ROW_LIMIT),
         shell_rows, read(shell_rows), metadata_rows, read(metadata_rows),
         MemoryStore{String,Any}(; capacity=Int(max_bytes)))
 end
@@ -253,7 +256,7 @@ function _read_serialized(store::DuckDBStore, keys::Vector{String})::Dict{String
     found = Dict{String,Any}()
     @lock store.lock begin
         rows, bytes, written = store.serialized_rows, Dict{String,Vector{UInt8}}(), String[]
-        lock(rows.flush_condition) do
+        lock(rows.writer.condition) do
             for key in keys
                 waiting, row = _read_mutation(rows.queued, key)
                 waiting || ((waiting, row) = _read_mutation(rows.writing, key))
@@ -315,13 +318,9 @@ function Base.close(store::DuckDBStore)
         delete!(OPEN_STORES.paths, store.path)
     end
     @lock store.lock begin
-        close!(store.tables)
-        close!(store.shell_rows)
-        close!(store.metadata_rows)
-        close!(store.serialized_rows)
+        close!(store.writer)
         ## After a failed write, DuckDB may refuse every statement.
-        any(rows -> istaskfailed(rows.flush_task), (store.tables, store.shell_rows, store.metadata_rows, store.serialized_rows)) ||
-            _run(store.serialized, "CHECKPOINT")
+        istaskfailed(store.writer.task) || _run(store.serialized, "CHECKPOINT")
         DBInterface.close!(store.serialized)
         DBInterface.close!(store.database)
     end

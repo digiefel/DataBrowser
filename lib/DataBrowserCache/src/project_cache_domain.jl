@@ -246,10 +246,9 @@ function open_cache_db(
     end
     persistent && @lock OPEN_FILES_LOCK OPEN_FILES[path] = db
     connection = DBInterface.connect(db)
-    ## Each store starts a task that writes to the database. When opening fails, the stores that
-    ## already started are closed.
-    stores = AbstractDatabaseStore[]
-    started(store) = (push!(stores, store); store)
+    ## The writer starts a task that writes the changes of the stores to the database. When opening
+    ## fails, it closes with the stores that it has.
+    writer = Writer(db)
     try
         try
             ## As in a `DuckDBStore`, queries run on DuckDB's own threads and on the calling thread.
@@ -269,10 +268,9 @@ function open_cache_db(
         finally
             DBInterface.close!(connection)
         end
-        outputs = started(RowStore{Int64,OutputRow}(db, "outputs", ("output_key",)))
-        output_metadata = started(WideRowStore{Int64}(db, "output_metadata", "output_key"))
-        computation_revision_rows = started(RowStore{Int64,ComputationRevisionRow}(
-            db, "computation_revisions", ("key",)))
+        outputs = RowStore{Int64,OutputRow}(writer, "outputs", ("output_key",))
+        output_metadata = WideRowStore{Int64}(writer, "output_metadata", "output_key")
+        computation_revision_rows = RowStore{Int64,ComputationRevisionRow}(writer, "computation_revisions", ("key",))
         ## A type that no longer exists, as after a rename, reads as `Union{}`.
         types = Dict{String,Type}()
         type(hex) = get!(() -> try _deserialize_type(hex) catch; Union{} end, types, hex)
@@ -310,11 +308,9 @@ function open_cache_db(
             if Union{} in (record.type, (item.type for item in record.items)...)])
         return cache
     catch
-        for store in stores
-            try
-                close!(store)
-            catch
-            end
+        try
+            close!(writer)
+        catch
         end
         DBInterface.close!(db)
         persistent && @lock OPEN_FILES_LOCK delete!(OPEN_FILES, path)
@@ -434,14 +430,14 @@ every store of `cache` at the same moment.
 function cache_pending_counts(cache::CacheDB)::NamedTuple{(:items, :rows),Tuple{Int,Int}}
     buffers = cache_stores(cache)
     ## Every store is locked before any is read. No other code holds two of these locks.
-    foreach(buffer -> lock(buffer.flush_condition), buffers)
+    foreach(buffer -> lock(buffer.writer.condition), buffers)
     try
         return (
             items=sum(length(buffer.queued) + length(buffer.writing) for buffer in buffers),
             rows=sum(buffer.queued_weight + buffer.writing_weight for buffer in buffers),
         )
     finally
-        foreach(buffer -> unlock(buffer.flush_condition), buffers)
+        foreach(buffer -> unlock(buffer.writer.condition), buffers)
     end
 end
 
@@ -462,12 +458,10 @@ Write what waits in the stores of `cache`, move the write-ahead log into the fil
 """
 function close_cache_db!(cachedb::CacheDB)::Nothing
     failures = Any[]
-    for buffer in cache_stores(cachedb)
-        try
-            close!(buffer)
-        catch error
-            push!(failures, error)
-        end
+    try
+        close!(cachedb.outputs.writer)
+    catch error
+        push!(failures, error)
     end
     try
         connection = DBInterface.connect(cachedb.db)

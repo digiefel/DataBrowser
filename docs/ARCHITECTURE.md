@@ -258,6 +258,12 @@ when a row gets a result with a new revision, its previous result leaves the sto
 | a `MemoryStore`, the default store | Julia memory | lost: rows rerun when their results are needed |
 | a `DuckDBStore`, the store of a `DataBrowserRecipes` project | `values.duckdb` in the active Julia environment folder, shared by its projects | kept |
 
+The cache and a `DuckDBStore` keep their changes in memory, in a queue for each table, and each
+DuckDB file has one *writer*, a task that writes the queues of the file every 2 seconds, or sooner
+when one is full. A worker waits for the writer only while the queue it adds to is full. When a
+write fails, the file takes no more writes in that session, and the next session computes again
+what it lacks. Closing the workspace writes what is queued and moves DuckDB's log into the file.
+
 By default, each result type has its own 64 MiB `MemoryStore` that evicts least recently used
 results above that limit, so rows may rerun within a session. When `storage` returns `nothing`, the
 workspace stores no results of that type; when `storage` throws, it warns and falls back to a
