@@ -197,12 +197,18 @@ is a value of its own, with its id.
 """
 function Base.values(workspace::Workspace, read_id::AbstractString)::Vector{String}
     outputs, row = workspace.items.rows.outputs, get(workspace.sources, read_id, Catalogs.NOWHERE)
-    found = String[output.id for output in something(outputs[row], Output[])]
-    outputs[row] === nothing && row in get(workspace.versions, read_id, Row[]) && push!(found, read_id)
+    found = String[output.id for output in something(outputs[row], ())]
+    outputs[row] === nothing && row in get(workspace.versions, read_id, ()) && push!(found, read_id)
+    function add(key)
+        for output in something(outputs[get(workspace.rows, key, Catalogs.NOWHERE)], ())
+            output.id in found || push!(found, output.id)
+        end
+    end
     ## `found` grows while the loop walks it, so the loop reaches the new values too.
-    for x in found, version in get(workspace.versions, x, Row[]), key in call_keys(workspace, x, version)
-        given = something(outputs[get(workspace.rows, key, Catalogs.NOWHERE)], Output[])
-        append!(found, output.id for output in given if !(output.id in found))
+    for x in found, version in get(workspace.versions, x, ())
+        add((:process, x, version.index, ""))
+        add((:group, x, version.index, ""))
+        foreach(group -> add((:member, x, version.index, group)), get(workspace.groups, x, ()))
     end
     return found
 end
@@ -223,14 +229,15 @@ function finished!(workspace::Workspace, row::Row, outputs::Union{Nothing,Vector
     ids = @timed_dbg "finished.given!" given!(workspace, row, outputs)
     @timed_dbg "finished.refresh!" refresh!(workspace, row, ids)
     after = values(workspace, read_id)
+    after == before && return nothing
     added, gone = setdiff(after, before), setdiff(before, after)
     ## The groups that name the source item hold the values that it gives now, and so do the rows of
     ## the groups that take it.
-    for group in copy(get(workspace.parents, read_id, String[]))
+    for group in copy_of(workspace.parents, read_id)
         foreach(x -> membership!(workspace, x, group, true), added)
         foreach(x -> membership!(workspace, x, group, false), gone)
     end
-    for group in copy(get(workspace.takers, read_id, Row[]))
+    for group in copy_of(workspace.takers, read_id)
         foreach(x -> x == read_id || input!(workspace, group, x, 1), added)
         foreach(x -> x == read_id || input!(workspace, group, x, -1), gone)
     end
@@ -256,8 +263,11 @@ of the same ids, types and members as before.
 """
 function given!(workspace::Workspace, row::Row, outputs::Union{Nothing,Vector{Output}})::Vector{String}
     catalog, items = workspace.catalog, workspace.items
-    given, before = something(outputs, Output[]), items.rows.outputs[row]
-    ids = unique!(String[[output.id for output in something(before, Output[])]; [output.id for output in given]; version_of(catalog[row])])
+    given, before = something(outputs, ()), items.rows.outputs[row]
+    ids = String[]
+    for output in something(before, ()); output.id in ids || push!(ids, output.id); end
+    for output in given; output.id in ids || push!(ids, output.id); end
+    version_of(catalog[row]) in ids || push!(ids, version_of(catalog[row]))
     for x in ids
         claims = filter!(!=(row), get!(Vector{Row}, workspace.claims, x))
         any(output -> output.id == x, given) && push!(claims, row)
@@ -265,7 +275,7 @@ function given!(workspace::Workspace, row::Row, outputs::Union{Nothing,Vector{Ou
     end
     ## The table `items` forgets the metadata of the ids that the row no longer gives. The stores
     ## forget the values that it gave before, unless it gives them again with the same revision.
-    for output in something(before, Output[])
+    for output in something(before, ())
         any(found -> found.id == output.id, given) || store!(items, output, Dict{Symbol,Any}())
         any(found -> (found.type, found.revision) == (output.type, output.revision), given) ||
             forget!(workspace, output.type, output.revision)
@@ -275,8 +285,12 @@ function given!(workspace::Workspace, row::Row, outputs::Union{Nothing,Vector{Ou
     ## their results now. The row itself gives versions of `ids`; another row changes only when its
     ## conflicts do.
     moved = Pair{Row,Vector{String}}[row => ids]
-    for other in unique!(Row[x_row for x in ids for x_row in get(workspace.claims, x, Row[]) if x_row != row])
-        conflicted!(workspace, other) && push!(moved, other => unique!(String[[output.id for output in something(items.rows.outputs[other], Output[])]; version_of(catalog[other])]))
+    others = Row[]
+    for x in ids, other in get(workspace.claims, x, ())
+        other == row || other in others || push!(others, other)
+    end
+    for other in others
+        conflicted!(workspace, other) && push!(moved, other => unique!(String[[output.id for output in something(items.rows.outputs[other], ())]; version_of(catalog[other])]))
     end
     conflicted!(workspace, row)
     for (r, xs) in moved, x in xs
@@ -286,14 +300,16 @@ function given!(workspace::Workspace, row::Row, outputs::Union{Nothing,Vector{Ou
         isempty(rows) && delete!(workspace.versions, x)
         write!(workspace, x)
         ## The group rows that take this value take its latest version now.
-        foreach(group -> input!(workspace, group, x), get(workspace.takers, x, Row[]))
+        foreach(group -> input!(workspace, group, x), get(workspace.takers, x, ()))
     end
     ## The calls of the versions of another row follow its conflicts.
-    for (r, xs) in moved[2:end]
+    for (r, xs) in Iterators.drop(moved, 1)
         refresh!(workspace, r, xs)
     end
-    shape(found) = found === nothing ? nothing : [(output.id, output.type, output.members) for output in found]
-    return before !== nothing && isequal(shape(before), shape(items.rows.outputs[row])) ? String[] : ids
+    after = items.rows.outputs[row]
+    same = before !== nothing && after !== nothing && length(before) == length(after) &&
+        all(((a, b),) -> a.id == b.id && a.type == b.type && isequal(a.members, b.members), zip(before, after))
+    return same ? String[] : ids
 end
 
 """
@@ -307,9 +323,9 @@ function conflicted!(workspace::Workspace, row::Row)::Bool
     conflict(x, other) = other != row && (version_of(catalog[row]) != x && version_of(catalog[other]) != x ||
         items.rows.depth[other] == items.rows.depth[row])
     found, messages = String[], String[]
-    for output in something(outputs, Output[])
-        claims = get(workspace.claims, output.id, Row[])
-        at = findfirst(other -> conflict(output.id, other), claims)
+    for output in something(outputs, ())
+        claims = get(workspace.claims, output.id, nothing)
+        at = claims === nothing ? nothing : findfirst(other -> conflict(output.id, other), claims)
         at === nothing && continue
         push!(found, output.id)
         push!(messages, version_of(catalog[claims[at]]) == output.id ?
@@ -329,7 +345,7 @@ end
 # The ids of which `row` gives a version: those of its values that are in no conflict, or, for a
 # row without a result or with only values in conflict, the id of the value whose version it takes.
 function versions_given(workspace::Workspace, row::Row)::Vector{String}
-    outputs, conflicts = workspace.items.rows.outputs[row], get(workspace.conflicts, row, String[])
+    outputs, conflicts = workspace.items.rows.outputs[row], get(workspace.conflicts, row, ())
     outputs === nothing && return [version_of(workspace.catalog[row])]
     kept = String[output.id for output in outputs if !(output.id in conflicts)]
     return isempty(kept) && !isempty(conflicts) ? [version_of(workspace.catalog[row])] : kept
@@ -429,6 +445,8 @@ function refresh!(workspace::Workspace, row::Row, ids::Vector{String})::Nothing
         value = output(workspace, x)
         held = value === nothing || value.members === nothing ? String[] : value.members
         before = get(workspace.members, x, String[])
+        ## A value that is not a group, and was not one, has no members to follow.
+        isempty(held) && isempty(before) && continue
         ## A member that names a source item stands for the values that it gives.
         values_of(ids) = String[v for m in ids for v in (haskey(workspace.sources, m) ? values(workspace, m) : (m,))]
         foreach(v -> membership!(workspace, v, x, false), setdiff(values_of(before), values_of(held)))
@@ -462,13 +480,17 @@ Make the value `x` a member of `group`, with the member calls of its versions, o
 false` no longer one.
 """
 function membership!(workspace::Workspace, x::String, group::String, holds::Bool)::Nothing
-    groups = get!(Vector{String}, workspace.groups, x)
-    changed = holds != (group in groups)
-    holds ? (changed && push!(groups, group)) : filter!(!=(group), groups)
-    isempty(groups) && delete!(workspace.groups, x)
+    groups = get(workspace.groups, x, nothing)
+    changed = holds != (groups !== nothing && group in groups)
+    if changed && holds
+        groups === nothing ? (workspace.groups[x] = [group]) : push!(groups, group)
+    elseif changed
+        filter!(!=(group), groups)
+        isempty(groups) && delete!(workspace.groups, x)
+    end
     changed && write!(workspace, x)
     changed && recount!(workspace, group, x, holds)
-    for row in copy(get(workspace.versions, x, Row[]))
+    for row in copy_of(workspace.versions, x)
         holds ? member!(workspace, x, row, group) : row!(workspace, (:member, x, row.index, group), nothing)
     end
     return nothing
@@ -490,7 +512,7 @@ function calls!(workspace::Workspace, x::String, row::Row)::Nothing
     T = value === nothing || value.members === nothing ? nothing : asked(workspace, member_type, process, typeof(project), value.type)
     row!(workspace, (:group, x, row.index, ""), T === nothing ? nothing : Computation(process, project, version, MemberValues{T}(x)),
         T === nothing ? String[] : value.members)
-    foreach(group -> member!(workspace, x, row, group), copy(get(workspace.groups, x, String[])))
+    foreach(group -> member!(workspace, x, row, group), copy_of(workspace.groups, x))
     return nothing
 end
 
@@ -514,11 +536,6 @@ function member!(workspace::Workspace, x::String, row::Row, group::String)::Noth
         Computation(process, project, Part(Input(catalog, row), x), Part(Input(catalog, at), group)) : nothing)
     return nothing
 end
-
-# The keys of the calls of the version of `x` that `row` gives.
-call_keys(workspace::Workspace, x::String, row::Row)::Vector{CallKey} =
-    CallKey[(:process, x, row.index, ""); (:group, x, row.index, "");
-     [(:member, x, row.index, group) for group in get(workspace.groups, x, String[])]]
 
 """
     row!(workspace, key, computation, held=String[])
@@ -575,7 +592,9 @@ through other rows, is left out: the call of `skip` takes its other inputs this 
 never takes a version that comes from its own result. `nothing` when there is none.
 """
 function latest(workspace::Workspace, x::String; T=nothing, skip::Row=Catalogs.NOWHERE)::Union{Nothing,Row}
-    for row in Iterators.reverse(get(workspace.versions, x, Row[]))
+    rows = get(workspace.versions, x, nothing)
+    rows === nothing && return nothing
+    for row in Iterators.reverse(rows)
         skip != Catalogs.NOWHERE && Catalogs.reads(workspace.catalog, row, skip) && continue
         T === nothing && return row
         found = output(workspace, row, x)
@@ -587,10 +606,11 @@ end
 # The value with id `x` that `row` gave, or `nothing`, also when it conflicts with the value of
 # another row (see `given!`).
 function output(workspace::Workspace, row::Row, x::String)::Union{Nothing,Output}
-    x in get(workspace.conflicts, row, String[]) && return nothing
-    found = something(workspace.items.rows.outputs[row], Output[])
-    index = findfirst(output -> output.id == x, found)
-    return index === nothing ? nothing : found[index]
+    x in get(workspace.conflicts, row, ()) && return nothing
+    for output in something(workspace.items.rows.outputs[row], ())
+        output.id == x && return output
+    end
+    return nothing
 end
 
 # The latest version of the value `x` that a row gave, or `nothing`.
@@ -717,6 +737,10 @@ end
 # world, as code that defines the methods of a project and opens its workspace in one function.
 asked(workspace::Workspace, query, arguments...) =
     get!(() -> Base.invokelatest(query, arguments...), workspace.methods, (query, arguments...))
+
+# A copy of the vector under `key`, which the caller may change while it walks the copy, or no
+# elements.
+copy_of(dict::AbstractDict, key) = haskey(dict, key) ? copy(dict[key]) : ()
 
 # The id of the value whose version a row of the pipeline takes: for a read, the source item that
 # it reads, and for the source group, the source.
