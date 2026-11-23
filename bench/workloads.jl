@@ -5,13 +5,21 @@ import DataBrowserCore.Workspace as Workspace
 using Statistics: cov, median, var
 
 const BENCH_TIMEOUT = 120.0
-const PAYLOAD_ITEMS = 400
+# 200 items keep the peak memory of the benchmark below 3 GB.
+const PAYLOAD_ITEMS = 200
 const PAYLOAD_ROWS = 10_000
 # Numbers of one-row items in the scaling sweep. Times per item are recorded at the largest.
 const SCALING_ITEMS = (2_500, 10_000, 40_000)
 # An exponent of 1 is time proportional to the number of items, 2 is quadratic growth. Timing noise
 # and n log n growth (about 1.1 over these sizes) stay below this limit.
 const MAX_EXPONENT = 1.3
+# The overhead of the workspace for each item of the scaling sweep, whose `read` and `process` do
+# nearly nothing: the time and the bytes allocated by all threads, at the largest size. Allocations
+# do not depend on the machine, so they fail the benchmark above their limit; time is noisy, so it
+# fails only above twice its limit. The limits are the budget of the workspace: a fixed cost for
+# each item, whatever the project's code does and whatever the size of its results.
+const OVERHEAD_LIMITS = (scan_us_per_item=3.0, scan_bytes_per_item=2_000.0,
+    reopen_us_per_item=3.0, reopen_bytes_per_item=2_000.0)
 const SELECTION_SIZE = 10
 const SELECTION_REPEATS = 5
 
@@ -56,7 +64,7 @@ Base.@kwdef struct BenchProject <: API.AbstractProject
     processes::Threads.Atomic{Int} = Threads.Atomic{Int}(0)
     values::Union{Nothing,String} = nothing
 end
-# The 128 MiB of tables of the cache workload fit in memory with their metadata.
+# The 64 MiB of tables of the cache workload fit in memory with their metadata.
 API.storage(project::BenchProject, ::Type{<:BenchItem}) = project.values === nothing ?
     MemoryStore(; max_bytes=512 * 1024^2) : DuckDBStore(project.values; max_bytes=512 * 1024^2)
 
@@ -122,31 +130,36 @@ function with_benchmark_cache(f)
 end
 
 """
-Time of the first scan, including saving the index at close, and of a reopen from that index, for
-sources of increasing size; callbacks only return prepared data. Each exponent is the least-squares
-slope of log(time) against log(number of items).
+Time of the first opening, which reads and processes every item and saves the index at close, and
+of a reopen from that index, for sources of increasing size; callbacks only return prepared data.
+Each exponent is the least-squares slope of log(time) against log(number of items). The time and
+the bytes allocated for each item are those of the largest source.
 """
 function measure_scaling(sources)
-    scan_s, reopen_s = Float64[], Float64[]
+    scan_s, reopen_s, scan_bytes, reopen_bytes = Float64[], Float64[], Int[], Int[]
     for source in sources
         ids = sort([API.id(x.item) for x in source.items])
         with_benchmark_cache() do
             ws = nothing
             try
                 project = BenchProject()
+                allocated = Base.gc_bytes()
                 scan = @elapsed begin
-                    ws = Workspace.open_workspace(project, source)
+                    ws = Workspace.open_workspace(project, source; background_processing=true)
                     settle!(ws)
                 end
                 sort(setdiff(Workspace.query_items(ws), [id(ws.source)])) == ids || error("Incorrect indexed items")
                 push!(scan_s, scan + @elapsed(Workspace.close_workspace!(ws)))
-                callback_counts(project) == (length(ids), 0) || error("Unexpected scan callbacks")
+                push!(scan_bytes, Base.gc_bytes() - allocated)
+                callback_counts(project) == (length(ids), length(ids)) || error("Unexpected scan callbacks")
                 project = BenchProject()
+                allocated = Base.gc_bytes()
                 reopen = @elapsed begin
-                    ws = Workspace.open_workspace(project, source)
+                    ws = Workspace.open_workspace(project, source; background_processing=true)
                     settle!(ws)
                 end
                 push!(reopen_s, reopen)
+                push!(reopen_bytes, Base.gc_bytes() - allocated)
                 sort(setdiff(Workspace.query_items(ws), [id(ws.source)])) == ids || error("Reopen lost items")
                 callback_counts(project) == (0, 0) || error("Reopen reran user callbacks")
             finally
@@ -157,8 +170,10 @@ function measure_scaling(sources)
     items = [length(source.items) for source in sources]
     return (scan_exponent=cov(log.(items), log.(scan_s)) / var(log.(items)),
         scan_us_per_item=last(scan_s) * 1e6 / last(items),
+        scan_bytes_per_item=last(scan_bytes) / last(items),
         reopen_exponent=cov(log.(items), log.(reopen_s)) / var(log.(items)),
-        reopen_us_per_item=last(reopen_s) * 1e6 / last(items))
+        reopen_us_per_item=last(reopen_s) * 1e6 / last(items),
+        reopen_bytes_per_item=last(reopen_bytes) / last(items))
 end
 
 """Cache throughput and materialization latency, with identity processing."""
@@ -220,7 +235,8 @@ end
 
 """
 Warm each operation once, then measure identical workloads with fresh caches. Return the median of
-each measurement; fail when time grows faster than the number of items.
+each measurement; fail when time grows faster than the number of items, or when the overhead for
+each item is above `OVERHEAD_LIMITS`.
 """
 function run_benchmark(repeats::Int)
     payload_source = prepared_source(PAYLOAD_ITEMS, PAYLOAD_ROWS)
@@ -237,6 +253,11 @@ function run_benchmark(repeats::Int)
     for name in ("scan_exponent", "reopen_exponent")
         result[name] <= MAX_EXPONENT || error("$name is $(round(result[name]; digits=2)), above " *
             "$MAX_EXPONENT: time grows faster than the number of items")
+    end
+    for (name, limit) in pairs(OVERHEAD_LIMITS)
+        timed = endswith(String(name), "us_per_item")
+        result[String(name)] <= (timed ? 2limit : limit) || error("$name is $(round(result[String(name)]; digits=1)), " *
+            "above $(timed ? "twice " : "")its limit of $limit")
     end
     return result
 end
