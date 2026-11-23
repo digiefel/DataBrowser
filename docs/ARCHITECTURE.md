@@ -219,14 +219,21 @@ would fail if row 7 returned a `ProcessedItem`). The
 
 The *cache* is a DuckDB file kept per project at `databrowser/<project_name>/cache.duckdb` in the
 first Julia depot. It stores the id of its source, so opening the project on another source fails
-until the cache is rebuilt. It gives each row a `ComputationKey`, a number, by the *identity* of the
-row's computation: a short vector of numbers, one for its function and one for each argument. An
-argument such as the project or a source item gets a number of its own, the same in each session,
-so `read(myproject, folder, a)` has the identity `[read, myproject, folder, a]`, with each name
-replaced by its number. A `process` call can return several items, so the cache also gives each
-value that a row returns an `ItemKey`, one per row and id. An argument that is one value of another
-row is its `ItemKey`, as in `process(myproject, #1)`, so an identity stays short whatever the number
-of rows that its computation reads. Because the same computation receives the same key in the next
+until the cache is rebuilt. It gives each row a `ComputationKey`, a number, and saves the row's
+computation under it: the number of its function, and its arguments and settings written with
+Julia's `Serialization`. A `process` call can return several items, so the cache also gives each
+value that a row returns an `ItemKey`, one per row and id. In a saved computation, an argument that
+is the result of another row is that row's key, and an argument that is one value of another row is
+its `ItemKey`, as in `process(myproject, #1)`, so a saved computation stays short whatever the number
+of rows that it reads. The cache file belongs to one project and one source, so the saved arguments
+name them only as "the project" and "the source". The next session finds a saved computation by
+integers: the number of its function, the number of the source item that it reads, which the cache
+finds by the item's id, and its first `ItemKey` and `ComputationKey`. For `read(myproject, folder, a)`
+and `process(myproject, #1)` these integers say everything; for other computations, such as a fit,
+the cache also reads the saved arguments back and compares them with `isequal`. A computation that
+cannot be saved or read back, such as one of an anonymous function, is not found, and runs again.
+When the workspace closes, the cache keeps only the computations that this session gave a key to,
+so nothing in the file grows from one session to the next. Because the same computation receives the same key in the next
 session, the catalog places each row at the index of its key. The workspace uses ids only where
 people see them; inside, it keeps the facts of each value, such as its id, type and label, in
 columns indexed by its `ItemKey`. Under these keys, the cache keeps what the next session needs: its
@@ -248,8 +255,8 @@ store and a store can keep results across sessions:
     part                    under                  what it holds, for row 2: process(project, a)
     catalog, in memory      key 2                  the computation, its state, its inputs, the
                                                    rows that have it as an input, and its priority
-    cache, a DuckDB file    key 2                  the record of the row: the identity of the
-                                                   computation, the revision of its result or its
+    cache, a DuckDB file    key 2                  the record of the row: its computation, the
+                                                   revision of its result or its
                                                    error, and the items it returns
                             item key 12            the item a returned by row 2: its id, label, type
                                                    and metadata
@@ -268,10 +275,12 @@ when a row gets a result with a new revision, its previous result leaves the sto
 
 The cache and a `DuckDBStore` keep their changes in memory, in a queue for each table, and each
 DuckDB file has one *writer*, a task that writes the queues of the file every 2 seconds, or sooner
-when one is full. A worker waits for the writer only while the queue it adds to is full. A
-`DuckDBStore` also has a queue of the values given to `write`, so the worker hands over a result
-without serializing it: a task of the store splits each item into rows of metadata and data and adds
-them to the queues of its tables. Besides,
+when one is full. A worker waits for the writer only while the queue it adds to is full. Each
+store, a `MemoryStore` as well as a `DuckDBStore`, also has a queue of the values given to `write`,
+so the worker hands over a result without measuring or serializing it. A task of a `MemoryStore`
+measures each value, so its limit of bytes may lag behind the writes by the length of the queue,
+while a task of a `DuckDBStore` splits each item into rows of metadata and data and adds them to
+the queues of its tables. Besides,
 the writer leaves each commit to DuckDB's own threads, so its Julia thread runs other tasks
 meanwhile. When a
 write fails, the file takes no more writes in that session, and the next session computes again

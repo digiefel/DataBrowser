@@ -29,7 +29,6 @@ using DataBrowserCache:
     ProjectCacheSchemaError,
     ProjectCacheIdentity,
     SavedItem,
-    argument_key!,
     cache_pending_counts,
     close_cache_db!,
     computation_key!,
@@ -37,7 +36,8 @@ using DataBrowserCache:
     item_key!,
     open_cache_db,
     project_cache_identity,
-    reset_build_metrics!
+    reset_build_metrics!,
+    source_item_key!
 import DataBrowserCache
 import DataBrowserCache: query_items
 import DataBrowserAnnotations: Tags
@@ -588,8 +588,7 @@ function Workspace(
         _open_workspace_cache(project, source, metrics; rebuild, cache)
     folder = dirname(Base.active_project())
     ## The cache numbers the computations and their values, for the next session.
-    projects = IdDict{Any,Int64}()
-    catalog = Catalog(value -> computation_key!(cache_db, call_identity(cache_db, projects, value)),
+    catalog = Catalog(value -> computation_key!(cache_db, project, source, value),
         item -> ComputationKey(item_identity(cache_db, item.index).call))
     ## The table `items` takes the metadata of every value that the cache saved, under the key of the
     ## value, so that a row that the cache restores shows its metadata at once.

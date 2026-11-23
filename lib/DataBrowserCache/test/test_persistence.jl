@@ -4,7 +4,7 @@ using Test, DataBrowserCache, DataBrowserAPI, Tables
 struct CacheItem <: AbstractDataItem end
 
 """Save the record of a computation, by default the first, with key 1, which gives one item for each metadata dictionary."""
-function store_fixture_item!(cache, metadata...; key=computation_key!(cache, Int64[7]))
+function store_fixture_item!(cache, metadata...; key=computation_key!(cache, sin))
     cache[key] = (; revision=UInt64(1), result_revision=UInt64(1), item_revision=UInt64(0), type=Vector{CacheItem}, failure="",
         items=SavedItem[(; key=item_key!(cache, key, "item$i"), depth=Int8(1), label="item", type=CacheItem, members=nothing)
             for i in eachindex(metadata)], metadata=Dict{Symbol,Any}[Dict{Symbol,Any}(x) for x in metadata])
@@ -92,7 +92,7 @@ end
     mktempdir() do dir
         cache = open_cache_db(ProjectCacheIdentity("test", "source", "source", joinpath(dir, "cache.duckdb")))
         try
-            key = computation_key!(cache, Int64[7])
+            key = computation_key!(cache, sin)
             @test_throws ErrorException store_fixture_item!(cache, Dict(:x => 1), Dict(:x => sin); key)
             @test get(cache, key, nothing) === nothing
             store_fixture_item!(cache, Dict(:x => 1.5); key)

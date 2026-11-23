@@ -38,8 +38,8 @@
 #                                 project made with DataBrowserRecipes uses, keeps them in a file
 # ```
 #
-# The key of a row is its position in the catalog. The cache keeps the key of each computation by
-# its id (see "Names and revisions"), so that the computation gets the same key in the next session.
+# The key of a row is its position in the catalog. The cache saves each computation under its key
+# (see "Names and revisions"), so that the computation gets the same key in the next session.
 #
 # Each worker takes a job from the catalog and runs it:
 #
@@ -476,14 +476,20 @@ resolved(::Workspace, x::Selection) = x
 
 # ## Names and revisions
 #
-# The cache gives each row its key from the *identity* of its computation, a vector of numbers: one
-# for its function, one for each argument and one for its settings (see [`call_identity`](@ref)). An
-# argument that is the result of another row is the key of that row, and an argument that is one
-# value of another row is the `ItemKey` of that value, so the identity of `fit(a/1)` holds the key of
-# the value `a/1` that a row of the pipeline gives. So the length of an identity follows the
-# arguments of its own computation, whatever the number of rows that the computation reads through
-# them. A row has the same key in the next session while the cache has its record, so the identity
-# of a row that reads it stays the same too. Before a row runs, the workspace computes its revision, a hash of the name of its
+# The cache saves the computation of each row under its key: the number of its function, and its
+# arguments and settings, written with `Serialization`. An argument that is the result of another row
+# is the key of that row, and an argument that is one value of another row is the `ItemKey` of that
+# value, so the saved `fit(a/1)` holds the key of the value `a/1` that a row of the pipeline gives,
+# whatever the number of rows that the computation reads through it. The next session finds the
+# saved computation by integers: the number of its function, of the source item that it reads, and
+# its first `ItemKey` and `ComputationKey`. These integers say everything about a read and about a
+# `process`, so the cache reads saved arguments back only for other computations, such as a fit (see
+# [`computation_key!`](@ref)). A row has the same key in the next session while the cache has its
+# record, so a row that reads it finds its own record too. A computation whose function or arguments
+# cannot be saved or read back, such as an anonymous function, is not found, and runs again. When the
+# workspace closes, the cache keeps only the computations of this session.
+#
+# Before a row runs, the workspace computes its revision, a hash of the name of its
 # function, the code revision of the function, the revisions of the results of its inputs, and its
 # other arguments and settings: the same revision means the same result, even in another session. A
 # source item contributes its id and its fingerprint, such as the modification time of a file; a
@@ -498,12 +504,12 @@ resolved(::Workspace, x::Selection) = x
 # its id and the revision of the result of the row, which the `process` of the value uses as the
 # revision of its input (see [`value_revision`](@ref)).
 #
-# The cache saves a *record* of each row under its key: the identity of its computation, the revision
-# that it computed before it ran, the revision of its result, its error when it failed, and the
+# The cache saves a *record* of each row under its key: its computation, the revision that it
+# computed before it ran, the revision of its result, its error when it failed, and the
 # values it gives, with their labels and metadata. The record also holds the *item revision* of the
 # row, the code revision of the `label`, `id`, `members` and `metadata` methods of the types of its
-# values. The next session gives the key to the first row whose computation has that identity, and
-# each value that the row gives the same `ItemKey` as before.
+# values. The next session gives the key to the first row with that computation, and each value that
+# the row gives the same `ItemKey` as before.
 #
 # The *code revision* of a function, which the revision of a row uses, is a hash of the code that
 # the function can reach; the workspace keeps it in memory (see "Code changes"). The catalog also
@@ -1259,41 +1265,29 @@ argument_id(xs::Union{AbstractVector,Tuple}) = "[" * join(map(argument_id, xs), 
 argument_id(x) = repr(x)
 
 """
-    call_identity(cache, projects, computation) -> Vector{Int64}
+    computation_key!(cache, project, source, computation) -> Int32
 
-The identity of `computation`, under which the cache keeps the key of its row (see
-`computation_key!`): one number for its function, then for each argument, then for its settings
-when it has some. The key of a row or the `ItemKey` of a value is its own number. Any other argument
-gets the number that `argument_key!` gives to its [`argument_id`](@ref), the same in each session;
-a tuple or a vector that holds keys gets its length, then the number of each element. The number of
-each project is kept in `projects`, so that the cache looks it up once in each session. The kind of
-each number is in its high 32 bits.
+The key that the cache gives to `computation`, a computation of the workspace of `project` on
+`source` whose computations among its arguments are replaced by their keys. The cache file belongs
+to one project and one source, so in the arguments that the cache saves, `AbstractProject` stands
+for `project` and `AbstractDataSource` for `source`. A source item that a read takes is its number
+in the cache, found by its id, so that a read finds its saved computation also after the source item
+changed. The integers of a read of a source item, and of a `process` of one value, say everything
+about the computation; any other computation gives the cache its arguments and settings too.
 """
-function call_identity(cache, projects::IdDict{Any,Int64}, value::Computation)::Vector{Int64}
-    numbers = Int64[Int64(3) << 32 | argument_key!(cache, function_name(value.f))]
-    function add(x)
-        if x isa ComputationKey
-            push!(numbers, Int64(1) << 32 | x.index)
-        elseif x isa ItemKey
-            push!(numbers, Int64(2) << 32 | x.index)
-        elseif x isa Union{Tuple,AbstractVector} && holds_keys(x)
-            push!(numbers, Int64(5) << 32 | length(x))
-            foreach(add, x)
-        elseif x isa AbstractProject
-            push!(numbers, get!(() -> Int64(3) << 32 | argument_key!(cache, argument_id(x)), projects, x))
-        else
-            push!(numbers, Int64(3) << 32 | argument_key!(cache, argument_id(x)))
-        end
+function DataBrowserCache.computation_key!(cache::CacheDB, project::AbstractProject, source::AbstractDataSource, value::Computation)::Int32
+    args = value.args
+    if isempty(value.settings) && length(args) == 3 && args[1] === project && args[2] === source && args[3] isa AbstractDataSourceItem
+        return computation_key!(cache, value.f; source_item=source_item_key!(cache, id(args[3])))
+    elseif isempty(value.settings) && length(args) == 2 && args[1] === project && args[2] isa ItemKey
+        return computation_key!(cache, value.f; item=args[2].index)
     end
-    foreach(add, value.args)
-    isempty(value.settings) || push!(numbers, Int64(4) << 32 | argument_key!(cache, repr(value.settings)))
-    return numbers
+    item = findfirst(x -> x isa ItemKey, args)
+    input = findfirst(x -> x isa ComputationKey, args)
+    saved = map(x -> x === project ? AbstractProject : x === source ? AbstractDataSource : x, args)
+    return computation_key!(cache, value.f; item=item === nothing ? 0 : args[item].index,
+        input=input === nothing ? 0 : args[input].index, arguments=(saved, value.settings))
 end
-# Whether `x` is a key, or a tuple or a vector that holds one.
-holds_keys(x) = x isa Union{ComputationKey,ItemKey}
-holds_keys(x::Tuple) = any(holds_keys, x)
-holds_keys(x::AbstractVector{T}) where {T} =
-    !(isconcretetype(T) && !(T <: Union{ComputationKey,ItemKey,Tuple,AbstractVector})) && any(holds_keys, x)
 label(value::Computation) = function_name(value.f)
 
 # ## Values
