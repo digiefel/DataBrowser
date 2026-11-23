@@ -185,35 +185,34 @@ The state of a row:
 """
 @enum State::UInt8 MISSING STALE CURRENT FAILED REMOVED
 
-"""One row of the table of a [`Catalog`](@ref): a computation and what the catalog knows of it."""
-mutable struct Node
-    computation::Computation
-    ## Each input once, in no order: the rows among its arguments and those that `connect!` gave
-    ## it; and the rows that read it.
-    inputs::Vector{ComputationKey}
-    readers::Vector{ComputationKey}
-    state::State
-    running::Bool
-    ## See `changes`.
-    changes::UInt32
-    ## How many inputs are not current, and how many failed or are stuck.
-    waiting::Int32
-    blocked::Int32
-    ## The priority given with `want!`, the highest priority it inherited from a want of a reader,
-    ## the priority of a request that waits for its result (see `request!`), and its holds.
-    priority::Int
-    inherited::Int
-    requested::Int
-    holds::Int32
-    ## The priority at which it waits in the queue, or 0 when it does not.
-    queued::Int
-    ## The revision and the type of its result; see `finish!`.
-    revision::UInt64
-    type::Type
-end
+"""
+    Touched()
 
-# TODO: a row costs about 300 bytes, and each of its inputs an entry of `edges`. Keep the inputs and
-# readers of all rows in flat vectors when a workspace with millions of items needs it.
+The rows whose cells the workspace must read again, each once, in a list with a flag for each row,
+as a column: `push!` adds a row that is not in the list, `pop!` takes the last one.
+"""
+struct Touched
+    rows::Vector{ComputationKey}
+    flags::Vector{Bool}
+    Touched() = new(ComputationKey[], Bool[])
+end
+function Base.push!(touched::Touched, row::ComputationKey)
+    length(touched.flags) < row.index && append!(touched.flags, falses(max(row.index, 2length(touched.flags)) - length(touched.flags)))
+    touched.flags[row.index] && return touched
+    touched.flags[row.index] = true
+    push!(touched.rows, row)
+    return touched
+end
+function Base.pop!(touched::Touched)::ComputationKey
+    row = pop!(touched.rows)
+    touched.flags[row.index] = false
+    return row
+end
+Base.length(touched::Touched) = length(touched.rows)
+Base.isempty(touched::Touched) = isempty(touched.rows)
+
+# TODO: each row has two vectors, its inputs and its readers, and each of its inputs an entry of
+# `edges`. Keep them in flat vectors when a workspace with millions of items needs it.
 """
     Catalog(key, call)
 
@@ -231,8 +230,29 @@ mutable struct Catalog
     const changed::Base.Event
     const key::Function
     const call::Function
-    ## The positions that no row has hold `EMPTY`.
-    const nodes::Vector{Node}
+    ## One column for each fact of a row, at the index of its key; a position that no row has is
+    ## `REMOVED`. Each row has its computation; its inputs, each once and in no order, the rows
+    ## among its arguments and those that `connect!` gave it; the rows that read it; its state,
+    ## whether a job runs for it and its number of `changes`; how many of its inputs are not
+    ## current, and how many failed or are stuck; the priority given with `want!`, the highest
+    ## priority it inherited from a want of a reader, and the priority of a request that waits for
+    ## its result (see `request!`); its holds; the priority at which it waits in the queue, or 0;
+    ## and the revision and the type of its result (see `finish!`).
+    const computation::Vector{Computation}
+    const inputs::Vector{Vector{ComputationKey}}
+    const readers::Vector{Vector{ComputationKey}}
+    const state::Vector{State}
+    const running::Vector{Bool}
+    const changes::Vector{UInt32}
+    const waiting::Vector{Int32}
+    const blocked::Vector{Int32}
+    const priority::Vector{Int}
+    const inherited::Vector{Int}
+    const requested::Vector{Int}
+    const holds::Vector{Int32}
+    const rank::Vector{Int}
+    const revision::Vector{UInt64}
+    const type::Vector{Type}
     ## The row of each computation, after `add!` instanced it, or the rows that have it in the order
     ## they took it, when `replace!` gave one computation to several rows. `findfirst` reads it
     ## under `index_lock` alone, so that it never waits for a change of the catalog.
@@ -255,7 +275,7 @@ mutable struct Catalog
     const unused::Vector{ItemKey}
     ## The rows that are new, or whose computation, state, priority, job or the state of an input
     ## changed, until the workspace reads them for the cells of its rows (see `keep!`).
-    const touched::Set{ComputationKey}
+    const touched::Touched
     ## The number of rows in each state, by the type of their function.
     const counts::IdDict{Type,Vector{Int}}
     ## Set by `close`: the bookkeeper stops.
@@ -263,13 +283,11 @@ mutable struct Catalog
 end
 
 Catalog(key::Function, call::Function) = (lock = ReentrantLock(); Catalog(lock, Base.Event(true), key, call,
-    Node[], Dict{Computation,Union{ComputationKey,Vector{ComputationKey}}}(), ReentrantLock(),
+    Computation[], Vector{ComputationKey}[], Vector{ComputationKey}[], State[], Bool[], UInt32[], Int32[], Int32[],
+    Int[], Int[], Int[], Int32[], Int[], UInt64[], Type[], Dict{Computation,Union{ComputationKey,Vector{ComputationKey}}}(), ReentrantLock(),
     Dict{Tuple{ComputationKey,ComputationKey},@NamedTuple{input::Int32, reader::Int32, uses::Int32}}(),
-    Dict{Int,Vector{ComputationKey}}(), Int[], 0, ComputationKey[], Int32[], ItemKey[], Set{ComputationKey}(),
+    Dict{Int,Vector{ComputationKey}}(), Int[], 0, ComputationKey[], Int32[], ItemKey[], Touched(),
     IdDict{Type,Vector{Int}}(), false))
-
-# The node of every position that no row has: removed, and never counted.
-const EMPTY = Node(Computation(nothing), ComputationKey[], ComputationKey[], REMOVED, false, 0, 0, 0, 0, 0, 0, 0, 0, 0, Nothing)
 
 function Base.show(io::IO, catalog::Catalog)
     rows = @lock catalog.index_lock sum(x -> x isa ComputationKey ? 1 : length(x), values(catalog.row_of); init=0)
@@ -287,8 +305,8 @@ Base.count(catalog::Catalog, F::Type, state::State)::Int =
 
 # Add 1 to the number of rows in the state of a row (`change` 1), or subtract 1 before its state
 # changes (`change` -1).
-function tally!(catalog::Catalog, current::Node, change::Int)::Nothing
-    get!(() -> zeros(Int, 5), catalog.counts, typeof(current.computation.f))[Int(current.state) + 1] += change
+function tally!(catalog::Catalog, i::Integer, change::Int)::Nothing
+    get!(() -> zeros(Int, 5), catalog.counts, typeof(catalog.computation[i].f))[Int(catalog.state[i]) + 1] += change
     return nothing
 end
 
@@ -299,15 +317,13 @@ end
 # that belong together under one lock, as
 # `@lock catalog.lock (state(catalog, row), stuck(catalog, row))`.
 
-node(catalog::Catalog, row::ComputationKey)::Node = catalog.nodes[row.index]
-
 """
     catalog[row] -> Computation
 
 The computation of `row`. Each argument that was a computation is the [`ComputationKey`](@ref) of
 its row.
 """
-Base.getindex(catalog::Catalog, row::ComputationKey)::Computation = @lock catalog.lock node(catalog, row).computation
+Base.getindex(catalog::Catalog, row::ComputationKey)::Computation = @lock catalog.lock catalog.computation[row.index]
 
 """
     row in catalog -> Bool
@@ -315,14 +331,14 @@ Base.getindex(catalog::Catalog, row::ComputationKey)::Computation = @lock catalo
 Whether `row` is in the catalog: a row has its position, and it was not removed.
 """
 Base.in(row::ComputationKey, catalog::Catalog)::Bool =
-    @lock catalog.lock checkbounds(Bool, catalog.nodes, row.index) && node(catalog, row).state != REMOVED
+    @lock catalog.lock checkbounds(Bool, catalog.state, row.index) && catalog.state[row.index] != REMOVED
 
 """
     state(catalog, row) -> State
 
 The state of `row`; see [`State`](@ref). Call it inside `@lock catalog.lock`.
 """
-state(catalog::Catalog, row::ComputationKey)::State = node(catalog, row).state
+state(catalog::Catalog, row::ComputationKey)::State = catalog.state[row.index]
 
 """
     changes(catalog, row) -> UInt32
@@ -331,7 +347,7 @@ The number of changes of `row`: it rises when the code, an input, a file that it
 computation of `row` changes, or when `row` is removed. A job of the row keeps the number from its
 start; see [`keepable`](@ref). Call it inside `@lock catalog.lock`.
 """
-changes(catalog::Catalog, row::ComputationKey)::UInt32 = node(catalog, row).changes
+changes(catalog::Catalog, row::ComputationKey)::UInt32 = catalog.changes[row.index]
 
 """
     inputs(catalog, row) -> Vector{ComputationKey}
@@ -340,8 +356,8 @@ changes(catalog::Catalog, row::ComputationKey)::UInt32 = node(catalog, row).chan
 The rows that `row` reads, each once, and the rows that read it. Call them inside
 `@lock catalog.lock`.
 """
-inputs(catalog::Catalog, row::ComputationKey)::Vector{ComputationKey} = node(catalog, row).inputs
-readers(catalog::Catalog, row::ComputationKey)::Vector{ComputationKey} = node(catalog, row).readers
+inputs(catalog::Catalog, row::ComputationKey)::Vector{ComputationKey} = catalog.inputs[row.index]
+readers(catalog::Catalog, row::ComputationKey)::Vector{ComputationKey} = catalog.readers[row.index]
 
 """
     reads(catalog, row, other) -> Bool
@@ -364,7 +380,7 @@ end
 
 Whether a job runs for `row` now. Call it inside `@lock catalog.lock`.
 """
-running(catalog::Catalog, row::ComputationKey)::Bool = node(catalog, row).running
+running(catalog::Catalog, row::ComputationKey)::Bool = catalog.running[row.index]
 
 """
     wanted(catalog, row) -> Bool
@@ -372,7 +388,7 @@ running(catalog::Catalog, row::ComputationKey)::Bool = node(catalog, row).runnin
 Whether something wants or requests `row`: its [`priority`](@ref) is above 0. Call it inside
 `@lock catalog.lock`.
 """
-wanted(catalog::Catalog, row::ComputationKey)::Bool = priority(node(catalog, row)) > 0
+wanted(catalog::Catalog, row::ComputationKey)::Bool = priority(catalog, row) > 0
 
 """
     stuck(catalog, row) -> Bool
@@ -380,8 +396,8 @@ wanted(catalog::Catalog, row::ComputationKey)::Bool = priority(node(catalog, row
 Whether `row` is stuck: it failed, or it reads a row that failed, directly or through other rows.
 Call it inside `@lock catalog.lock`.
 """
-stuck(catalog::Catalog, row::ComputationKey)::Bool = stuck(node(catalog, row))
-stuck(node::Node)::Bool = node.state == FAILED || node.blocked > 0
+stuck(catalog::Catalog, row::ComputationKey)::Bool = stuck(catalog, row.index)
+stuck(catalog::Catalog, i::Integer)::Bool = catalog.state[i] == FAILED || catalog.blocked[i] > 0
 
 """
     revision(catalog, row) -> UInt64
@@ -391,8 +407,8 @@ The revision and the type of the result of `row`, as [`finish!`](@ref) or [`rest
 them: `0` and `Nothing` for a row that never had a result. A stale or failed row keeps the revision
 and the type of its last result. Call them inside `@lock catalog.lock`.
 """
-revision(catalog::Catalog, row::ComputationKey)::UInt64 = node(catalog, row).revision
-result_type(catalog::Catalog, row::ComputationKey)::Type = node(catalog, row).type
+revision(catalog::Catalog, row::ComputationKey)::UInt64 = catalog.revision[row.index]
+result_type(catalog::Catalog, row::ComputationKey)::Type = catalog.type[row.index]
 
 """
     priority(catalog, row) -> Int
@@ -401,8 +417,8 @@ The priority of `row`: the one [`want!`](@ref) gave it, the highest that it inhe
 reader, or the one of a [`request!`](@ref), whichever is highest. A row with priority 0 does not
 run. Call it inside `@lock catalog.lock`.
 """
-priority(catalog::Catalog, row::ComputationKey)::Int = priority(node(catalog, row))
-priority(node::Node)::Int = max(node.priority, node.inherited, node.requested)
+priority(catalog::Catalog, row::ComputationKey)::Int = priority(catalog, row.index)
+priority(catalog::Catalog, i::Integer)::Int = max(catalog.priority[i], catalog.inherited[i], catalog.requested[i])
 
 # ## Instancing
 #
@@ -507,6 +523,9 @@ function unindex!(catalog::Catalog, value::Computation, row::ComputationKey)::No
     return nothing
 end
 
+# The inputs and the readers of each position that no row ever had; never changed.
+const NO_KEYS = ComputationKey[]
+
 """
     add!(catalog, computation) -> ComputationKey
 
@@ -522,12 +541,31 @@ function add!(catalog::Catalog, value::Computation)::ComputationKey
         row === nothing || return row
         ## The catalog does not have the computation, nor will it after the inputs are added.
         value = instanced(catalog, value; add=true)
-        any(input -> node(catalog, input).state == REMOVED, input_keys(catalog, value.args)) &&
+        any(input -> catalog.state[input.index] == REMOVED, input_keys(catalog, value.args)) &&
             error("An input of the computation was removed from the workspace")
         row = ComputationKey(catalog.key(value))
-        length(catalog.nodes) < row.index && append!(catalog.nodes, fill(EMPTY, row.index - length(catalog.nodes)))
-        catalog.nodes[row.index] = Node(value, ComputationKey[], ComputationKey[], MISSING, false, 0, 0, 0, 0, 0, 0, 0, 0, 0, Nothing)
-        tally!(catalog, catalog.nodes[row.index], 1)
+        i = row.index
+        if length(catalog.state) < i
+            ## Each column grows to the same length; a new position has no row.
+            n = max(i, 2length(catalog.state))
+            append!(catalog.computation, Iterators.repeated(Computation(nothing), n - length(catalog.computation)))
+            append!(catalog.inputs, Iterators.repeated(NO_KEYS, n - length(catalog.inputs)))
+            append!(catalog.readers, Iterators.repeated(NO_KEYS, n - length(catalog.readers)))
+            append!(catalog.state, Iterators.repeated(REMOVED, n - length(catalog.state)))
+            append!(catalog.type, Iterators.repeated(Nothing, n - length(catalog.type)))
+            for column in (catalog.running, catalog.changes, catalog.waiting, catalog.blocked, catalog.priority,
+                    catalog.inherited, catalog.requested, catalog.holds, catalog.rank, catalog.revision)
+                append!(column, zeros(eltype(column), n - length(column)))
+            end
+        end
+        ## A position that a removed row had takes a new row; its number of changes keeps rising.
+        catalog.computation[i], catalog.state[i], catalog.running[i] = value, MISSING, false
+        catalog.inputs[i] === NO_KEYS ? (catalog.inputs[i] = ComputationKey[]) : empty!(catalog.inputs[i])
+        catalog.readers[i] === NO_KEYS ? (catalog.readers[i] = ComputationKey[]) : empty!(catalog.readers[i])
+        catalog.waiting[i] = catalog.blocked[i] = catalog.holds[i] = 0
+        catalog.priority[i] = catalog.inherited[i] = catalog.requested[i] = catalog.rank[i] = 0
+        catalog.revision[i], catalog.type[i] = 0, Nothing
+        tally!(catalog, i, 1)
         push!(catalog.touched, row)
         index!(catalog, value, row)
         uses!(catalog, value.args, 1)
@@ -547,16 +585,16 @@ row: its readers keep reading the same row.
 function Base.replace!(catalog::Catalog, row::ComputationKey, value::Computation)::ComputationKey
     @lock catalog.lock begin
         value = instanced(catalog, value; add=true)
-        current = node(catalog, row)
-        before = input_keys(catalog, current.computation.args)
-        unindex!(catalog, current.computation, row)
+        i = row.index
+        before = input_keys(catalog, catalog.computation[i].args)
+        unindex!(catalog, catalog.computation[i], row)
         index!(catalog, value, row)
         ## A value among both computations keeps its uses above 0.
         uses!(catalog, value.args, 1)
-        uses!(catalog, current.computation.args, -1)
-        tally!(catalog, current, -1)
-        current.computation = value
-        tally!(catalog, current, 1)
+        uses!(catalog, catalog.computation[i].args, -1)
+        tally!(catalog, i, -1)
+        catalog.computation[i] = value
+        tally!(catalog, i, 1)
         push!(catalog.touched, row)
         ## The rows among the new arguments are connected first, so that a row among both stays.
         foreach(input -> connect!(catalog, row, input), input_keys(catalog, value.args))
@@ -580,19 +618,19 @@ removes `input` when it is left with no hold and no reader.
 """
 function connect!(catalog::Catalog, row::ComputationKey, input::ComputationKey)::Nothing
     @lock catalog.lock begin
-        current, other = node(catalog, row), node(catalog, input)
+        i, j = row.index, input.index
         edge = get(catalog.edges, (row, input), nothing)
         if edge === nothing
-            push!(current.inputs, input)
-            push!(other.readers, row)
-            catalog.edges[(row, input)] = (input=length(current.inputs), reader=length(other.readers), uses=1)
-            current.waiting += other.state != CURRENT
-            stuck(other) && block!(catalog, row, 1)
+            push!(catalog.inputs[i], input)
+            push!(catalog.readers[j], row)
+            catalog.edges[(row, input)] = (input=length(catalog.inputs[i]), reader=length(catalog.readers[j]), uses=1)
+            catalog.waiting[i] += catalog.state[j] != CURRENT
+            stuck(catalog, j) && block!(catalog, row, 1)
         else
             catalog.edges[(row, input)] = (; edge..., uses=edge.uses + 1)
         end
-        inherit!(catalog, input, max(current.priority, current.inherited))
-        request!(catalog, input, current.requested)
+        inherit!(catalog, input, max(catalog.priority[i], catalog.inherited[i]))
+        request!(catalog, input, catalog.requested[i])
         invalidate!(catalog, row, true)
     end
     return nothing
@@ -612,15 +650,15 @@ end
 # each vector takes the place of the one that leaves.
 function unlink!(catalog::Catalog, row::ComputationKey, input::ComputationKey)::Nothing
     edge = pop!(catalog.edges, (row, input))
-    current, other = node(catalog, row), node(catalog, input)
-    moved = pop!(current.inputs)
-    moved == input || (current.inputs[edge.input] = moved;
+    i, j = row.index, input.index
+    moved = pop!(catalog.inputs[i])
+    moved == input || (catalog.inputs[i][edge.input] = moved;
         catalog.edges[(row, moved)] = (; catalog.edges[(row, moved)]..., input=edge.input))
-    moved = pop!(other.readers)
-    moved == row || (other.readers[edge.reader] = moved;
+    moved = pop!(catalog.readers[j])
+    moved == row || (catalog.readers[j][edge.reader] = moved;
         catalog.edges[(moved, input)] = (; catalog.edges[(moved, input)]..., reader=edge.reader))
-    current.waiting -= other.state != CURRENT
-    stuck(other) && block!(catalog, row, -1)
+    catalog.waiting[i] -= catalog.state[j] != CURRENT
+    stuck(catalog, j) && block!(catalog, row, -1)
     return nothing
 end
 
@@ -634,26 +672,26 @@ Hold `row` so that it stays, or let go of one hold; call `release!` once for eac
 removed when it loses its last hold while no row reads it, or its last reader while it has no hold.
 Each input of a removed row that is then left with no hold and no reader is removed too.
 """
-hold!(catalog::Catalog, row::ComputationKey)::Nothing = @lock catalog.lock (node(catalog, row).holds += 1; nothing)
+hold!(catalog::Catalog, row::ComputationKey)::Nothing = @lock catalog.lock (catalog.holds[row.index] += 1; nothing)
 
 function release!(catalog::Catalog, row::ComputationKey)::Nothing
-    @lock catalog.lock (node(catalog, row).holds -= 1; remove_unheld!(catalog, row))
+    @lock catalog.lock (catalog.holds[row.index] -= 1; remove_unheld!(catalog, row))
     return nothing
 end
 
 # Remove a row that has no hold and no reader, and then each of its inputs that is left with neither.
 function remove_unheld!(catalog::Catalog, row::ComputationKey)::Nothing
-    current = node(catalog, row)
-    (current.state == REMOVED || current.holds > 0 || !isempty(current.readers)) && return nothing
+    i = row.index
+    (catalog.state[i] == REMOVED || catalog.holds[i] > 0 || !isempty(catalog.readers[i])) && return nothing
     push!(catalog.lost, row)
-    before = copy(current.inputs)
+    before = copy(catalog.inputs[i])
     foreach(input -> unlink!(catalog, row, input), before)
-    unindex!(catalog, current.computation, row)
-    uses!(catalog, current.computation.args, -1)
-    current.queued == 0 || (current.queued = 0; catalog.queued -= 1)
-    tally!(catalog, current, -1)
-    current.state = REMOVED
-    current.changes += 1
+    unindex!(catalog, catalog.computation[i], row)
+    uses!(catalog, catalog.computation[i].args, -1)
+    catalog.rank[i] == 0 || (catalog.rank[i] = 0; catalog.queued -= 1)
+    tally!(catalog, i, -1)
+    catalog.state[i] = REMOVED
+    catalog.changes[i] += 1
     foreach(input -> remove_unheld!(catalog, input), before)
     notify(catalog.changed)
     return nothing
@@ -673,23 +711,23 @@ directly or through other rows, inherits the priority when it has a lower one.
 """
 function want!(catalog::Catalog, row::ComputationKey, priority::Int)::Nothing
     @lock catalog.lock begin
-        current = node(catalog, row)
-        current.priority = priority
+        i = row.index
+        catalog.priority[i] = priority
         push!(catalog.touched, row)
         queue!(catalog, row)
-        foreach(input -> inherit!(catalog, input, priority), current.inputs)
+        foreach(input -> inherit!(catalog, input, priority), catalog.inputs[i])
     end
     return nothing
 end
 
 # Give a row, and the rows that it reads, at least `priority` as their inherited priority.
 function inherit!(catalog::Catalog, row::ComputationKey, priority::Int)::Nothing
-    current = node(catalog, row)
-    current.inherited >= priority && return nothing
-    current.inherited = priority
+    i = row.index
+    catalog.inherited[i] >= priority && return nothing
+    catalog.inherited[i] = priority
     push!(catalog.touched, row)
     queue!(catalog, row)
-    foreach(input -> inherit!(catalog, input, priority), current.inputs)
+    foreach(input -> inherit!(catalog, input, priority), catalog.inputs[i])
     return nothing
 end
 
@@ -705,12 +743,12 @@ script reads with `VIEWED_ITEM`.
 """
 function request!(catalog::Catalog, row::ComputationKey, priority::Int)::Nothing
     @lock catalog.lock begin
-        current = node(catalog, row)
-        (current.state in (MISSING, STALE) && current.requested < priority) || return nothing
-        current.requested = priority
+        i = row.index
+        (catalog.state[i] in (MISSING, STALE) && catalog.requested[i] < priority) || return nothing
+        catalog.requested[i] = priority
         push!(catalog.touched, row)
         queue!(catalog, row)
-        foreach(input -> request!(catalog, input, priority), current.inputs)
+        foreach(input -> request!(catalog, input, priority), catalog.inputs[i])
     end
     return nothing
 end
@@ -730,18 +768,18 @@ invalidate!(catalog::Catalog, row::ComputationKey)::Nothing = @lock catalog.lock
 # `outside` is true for the row whose code or outside input changed. A reader that is missing or
 # stale and has no job made its own readers stale already, so `invalidate!` goes no further from it.
 function invalidate!(catalog::Catalog, row::ComputationKey, outside::Bool)::Nothing
-    current = node(catalog, row)
-    had = current.state in (CURRENT, FAILED)
-    (had || current.running || outside) || return nothing
-    current.state == REMOVED && return nothing
-    current.changes += 1
+    i = row.index
+    had = catalog.state[i] in (CURRENT, FAILED)
+    (had || catalog.running[i] || outside) || return nothing
+    catalog.state[i] == REMOVED && return nothing
+    catalog.changes[i] += 1
     ## The readers of a row without a result have none either, and passed their requests on to it.
     if had
         push!(catalog.lost, row)
         set!(catalog, row, STALE)
-        foreach(reader -> invalidate!(catalog, reader, false), current.readers)
+        foreach(reader -> invalidate!(catalog, reader, false), catalog.readers[i])
         ## A reader whose request waits needs this row again.
-        request!(catalog, row, maximum(reader -> node(catalog, reader).requested, current.readers; init=0))
+        request!(catalog, row, maximum(reader -> catalog.requested[reader.index], catalog.readers[i]; init=0))
     end
     queue!(catalog, row)
     return nothing
@@ -750,21 +788,21 @@ end
 # Change the state of a row, and update in each reader the counts of its inputs that are not
 # current and that are stuck.
 function set!(catalog::Catalog, row::ComputationKey, state::State)::Nothing
-    current = node(catalog, row)
-    was_current, was_stuck = current.state == CURRENT, stuck(current)
-    tally!(catalog, current, -1)
-    current.state = state
+    i = row.index
+    was_current, was_stuck = catalog.state[i] == CURRENT, stuck(catalog, i)
+    tally!(catalog, i, -1)
+    catalog.state[i] = state
     push!(catalog.touched, row)
     ## A request ends with a result.
-    state in (CURRENT, FAILED) && (current.requested = 0)
-    tally!(catalog, current, 1)
-    for reader in current.readers
-        other = node(catalog, reader)
+    state in (CURRENT, FAILED) && (catalog.requested[i] = 0)
+    tally!(catalog, i, 1)
+    for reader in catalog.readers[i]
+        j = reader.index
         push!(catalog.touched, reader)
-        other.waiting += was_current - (state == CURRENT)
-        other.waiting == 0 && queue!(catalog, reader)
+        catalog.waiting[j] += was_current - (state == CURRENT)
+        catalog.waiting[j] == 0 && queue!(catalog, reader)
     end
-    stuck(current) == was_stuck || foreach(reader -> block!(catalog, reader, stuck(current) ? 1 : -1), current.readers)
+    stuck(catalog, i) == was_stuck || foreach(reader -> block!(catalog, reader, stuck(catalog, i) ? 1 : -1), catalog.readers[i])
     notify(catalog.changed)
     return nothing
 end
@@ -772,27 +810,27 @@ end
 # Count one more (`change` 1) or one less (`change` -1) stuck input of a row, and pass on to its
 # readers a change of whether the row itself is stuck.
 function block!(catalog::Catalog, row::ComputationKey, change::Int)::Nothing
-    current = node(catalog, row)
-    was_stuck = stuck(current)
-    current.blocked += change
+    i = row.index
+    was_stuck = stuck(catalog, i)
+    catalog.blocked[i] += change
     push!(catalog.touched, row)
-    stuck(current) == was_stuck || foreach(reader -> block!(catalog, reader, stuck(current) ? 1 : -1), current.readers)
+    stuck(catalog, i) == was_stuck || foreach(reader -> block!(catalog, reader, stuck(catalog, i) ? 1 : -1), catalog.readers[i])
     return nothing
 end
 
 # Whether a job can start for a row: it is missing or stale, no job runs for it, and its inputs are
 # current, whatever its priority.
-startable(current::Node)::Bool = current.state in (MISSING, STALE) && !current.running && current.waiting == 0
+startable(catalog::Catalog, i::Integer)::Bool = catalog.state[i] in (MISSING, STALE) && !catalog.running[i] && catalog.waiting[i] == 0
 
 # Put a row that can run and is wanted in the queue, at its priority. A row in the queue at another
 # priority goes in again; `take!` skips its old place.
 function queue!(catalog::Catalog, row::ComputationKey)::Nothing
-    current = node(catalog, row)
-    rank = priority(current)
-    (rank > 0 && startable(current)) || return nothing
-    current.queued == rank && return nothing
-    current.queued == 0 && (catalog.queued += 1)
-    current.queued = rank
+    i = row.index
+    rank = priority(catalog, i)
+    (rank > 0 && startable(catalog, i)) || return nothing
+    catalog.rank[i] == rank && return nothing
+    catalog.rank[i] == 0 && (catalog.queued += 1)
+    catalog.rank[i] = rank
     bucket = get(catalog.queue, rank, nothing)
     if bucket === nothing
         bucket = catalog.queue[rank] = ComputationKey[]
@@ -841,15 +879,15 @@ function Base.take!(catalog::Catalog)::Union{Job,Nothing}
         bucket = catalog.queue[rank]
         while !isempty(bucket)
             row = popfirst!(bucket)
-            current = node(catalog, row)
-            current.queued == rank || continue
-            current.queued = 0
+            i = row.index
+            catalog.rank[i] == rank || continue
+            catalog.rank[i] = 0
             catalog.queued -= 1
-            startable(current) || continue
-            current.running = true
+            startable(catalog, i) || continue
+            catalog.running[i] = true
             push!(catalog.touched, row)
             notify(catalog.changed)
-            return Job(row, current.changes)
+            return Job(row, catalog.changes[i])
         end
     end
     return nothing
@@ -862,7 +900,7 @@ Whether the result of `job` can still be kept: its row is in the catalog, and it
 [`changes`](@ref) did not rise since the job started, as it does when its code or an input changes.
 """
 keepable(catalog::Catalog, job::Job)::Bool = @lock catalog.lock (
-    node(catalog, job.row).state != REMOVED && node(catalog, job.row).changes == job.changes)
+    catalog.state[job.row.index] != REMOVED && catalog.changes[job.row.index] == job.changes)
 
 """
     finish!(catalog, job; revision, type) -> Bool
@@ -877,15 +915,15 @@ again when it can.
 """
 function finish!(catalog::Catalog, job::Job; failed::Bool=false, revision::UInt64=UInt64(0), type::Type=Nothing)::Bool
     @lock catalog.lock begin
-        current = node(catalog, job.row)
-        current.running = false
+        i = job.row.index
+        catalog.running[i] = false
         push!(catalog.touched, job.row)
         if !keepable(catalog, job)
             queue!(catalog, job.row)
             notify(catalog.changed)
             return false
         end
-        failed || (current.revision = revision; current.type = type)
+        failed || (catalog.revision[i] = revision; catalog.type[i] = type)
         set!(catalog, job.row, failed ? FAILED : CURRENT)
         return true
     end
@@ -902,9 +940,9 @@ then the rows that read them.
 """
 function restore!(catalog::Catalog, row::ComputationKey; failed::Bool=false, revision::UInt64=UInt64(0), type::Type=Nothing)::Bool
     @lock catalog.lock begin
-        current = node(catalog, row)
-        (current.waiting == 0 && current.state in (MISSING, STALE) && !current.running) || return false
-        failed || (current.revision = revision; current.type = type)
+        i = row.index
+        (catalog.waiting[i] == 0 && catalog.state[i] in (MISSING, STALE) && !catalog.running[i]) || return false
+        failed || (catalog.revision[i] = revision; catalog.type[i] = type)
         set!(catalog, row, failed ? FAILED : CURRENT)
         return true
     end
