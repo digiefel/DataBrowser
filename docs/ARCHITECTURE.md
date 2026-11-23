@@ -265,7 +265,10 @@ when a row gets a result with a new revision, its previous result leaves the sto
 
 The cache and a `DuckDBStore` keep their changes in memory, in a queue for each table, and each
 DuckDB file has one *writer*, a task that writes the queues of the file every 2 seconds, or sooner
-when one is full. A worker waits for the writer only while the queue it adds to is full. Besides,
+when one is full. A worker waits for the writer only while the queue it adds to is full. A
+`DuckDBStore` also has a queue of the values given to `write`, so the worker hands over a result
+without serializing it: a task of the store splits each item into rows of metadata and data and adds
+them to the queues of its tables. Besides,
 the writer leaves each commit to DuckDB's own threads, so its Julia thread runs other tasks
 meanwhile. When a
 write fails, the file takes no more writes in that session, and the next session computes again
@@ -290,7 +293,7 @@ reruns only when it becomes *stale*. A row turns stale when its function's code 
 input turns stale, or when a source item it reads changes. A `read` or `process` call fails its row
 if it returns anything other than an item or a vector of items, or if it returns metadata the cache
 cannot store. When a `read` fails, its values leave the workspace until a later `read` succeeds; a
-failed `process` stays the latest version of its input item. When a store rejects a result, the row
+failed `process` stays the latest version of its input item. When a store's `write` throws, the row
 fails without caching the error, so the next session runs the row again.
 
 ```text

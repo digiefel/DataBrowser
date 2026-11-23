@@ -6,6 +6,10 @@ struct StoredShell
 end
 StoredShell(row)::StoredShell = StoredShell(String(row.id), String(row.item_id), String(row.type_hex))
 
+# The length of the queue of the values given to `write`: it holds what a worker gives while the
+# preparer serializes one value, and bounds the values that wait in memory.
+const PREPARE_QUEUE_LENGTH = 256
+
 """
     DuckDBStore(path; max_bytes=64 * 1024^2)
 
@@ -15,17 +19,23 @@ each metadata name, of the type of its values. It keeps the data of an item as D
 the data is a table (a Tables.jl table whose columns DuckDB can hold), and any other data with
 Julia's `Serialization`. Reading an item rebuilds it with `reconstruct` from its id, data and
 metadata. The store serializes the whole value when it is not an item, such as a number, or when
-`reconstruct` gives `nothing` for it, as for a `SourceGroup`. A background task writes the values
-to the file in batches of limited size. When a write fails, as when DuckDB runs out of memory, the
-store logs the error once and writes nothing more to the file until the workspace opens again: the
-values it lacks are then computed again.
+`reconstruct` gives `nothing` for it, as for a `SourceGroup`.
+
+`write` only adds the value to a queue of at most $(PREPARE_QUEUE_LENGTH) values, and waits while the
+queue is full. A task of the store takes the values from the queue: it splits each item into its
+metadata and its data, serializes the data or measures the table, and adds them to the queues of the
+file. Until then, `read` gives a copy of the value from the queue. Another task, the writer of the
+file, writes the queues to the file in batches of limited size. When a write fails, as when DuckDB
+runs out of memory, the store logs the error once and writes nothing more to the file until the
+workspace opens again: the values it lacks are then computed again.
 
 For each type of value whose data it serializes, the store warns once: another Julia version may
 fail to read that data back, and DuckDB queries cannot read it. A value that the running Julia
 version cannot read back counts as missing, so Core computes it again.
 
-Writing an item is an error when a metadata value cannot be saved in a column, or has another type
-than the values written before under its name. Recently written or read values also stay in
+When a metadata value cannot be saved in a column, or has another type than the values written
+before under its name, the store logs the error and drops the item, which then counts as missing.
+Recently written or read values also stay in
 memory, as in [`MemoryStore`](@ref), up to `max_bytes` in all, where a table counts the bytes of its
 columns and other data the bytes of its serialized form.
 
@@ -38,11 +48,19 @@ deletes such a file and starts it over.
 """
 mutable struct DuckDBStore <: DataBrowserAPI.AbstractStore
     path::String
-    ## Held for `serialized`, `serialized_ids`, `shells` and `metadata`; the table store has its own
-    ## lock.
+    ## Held for `pending`, `serialized`, `serialized_ids`, `shells` and `metadata`; the table store
+    ## has its own lock.
     lock::ReentrantLock
     database::DuckDB.DB
     serialized::DuckDB.Connection
+    ## The values given to `write` that `preparer` has not added to the stores below yet, by type and
+    ## key. A later `write` or a `delete!` of the key replaces or removes its value here, and
+    ## `preparer` then skips the value it finds in `inbox`.
+    pending::Dict{Tuple{Type,UInt64},Any}
+    ## The values in the order of `write`; its length bounds `pending`.
+    inbox::Channel{Tuple{UInt64,Any}}
+    ## The task that takes the values from `inbox`, see `prepare!`.
+    preparer::Task
     ## The task that writes the changes of the four stores below to the file.
     writer::Writer
     ## The ids in `stored_values`, so that writes and lookups need no query.
@@ -110,12 +128,18 @@ function open_duckdb_store(path::String, max_bytes::Integer)
         for row in _execute_on_duckdb_threads(serialized, "SELECT id FROM stored_values"))
     ## DuckDB holds the serialized values of a write in memory until the write ends: one write takes
     ## at most a sixteenth of the memory limit of DuckDB.
-    return DuckDBStore(path, ReentrantLock(), database, serialized, writer, serialized_ids,
+    store = DuckDBStore(path, ReentrantLock(), database, serialized,
+        Dict{Tuple{Type,UInt64},Any}(), Channel{Tuple{UInt64,Any}}(PREPARE_QUEUE_LENGTH), current_task(),
+        writer, serialized_ids,
         RowStore{String,@NamedTuple{id::String, value::Vector{UInt8}}}(writer, "stored_values", ("id",);
             weight_limit=CACHE_MEMORY_LIMIT_MIB[] * 2^20 ÷ 16),
         TabularFamilyStore(writer; weight_limit=CACHE_BUFFER_ROW_LIMIT),
         shell_rows, read(shell_rows), metadata_rows, read(metadata_rows),
         MemoryStore{String,Any}(; capacity=Int(max_bytes)))
+    store.preparer = Threads.@spawn for (key, value) in store.inbox
+        prepare!(store, key, value)
+    end
+    return store
 end
 
 # The text under which the file and `recent` keep the item of type `T` and key `key`. Each thread
@@ -136,32 +160,28 @@ function stored_key(::Type{T}, key::Integer) where {T}
 end
 
 function Base.write(store::DuckDBStore, key::Integer, value)
+    @lock store.lock store.pending[(typeof(value), UInt64(key))] = value
+    put!(store.inbox, (UInt64(key), value))
+    return nothing
+end
+
+# Add `value`, given to `write` under `key`, to the stores of the file and to `recent`, unless a later
+# `write` or a `delete!` of its key replaced it in `pending`. The task of the store runs it for each
+# value of `inbox`.
+function prepare!(store::DuckDBStore, key::UInt64, value)::Nothing
+    current() = @lock store.lock get(store.pending, (typeof(value), key), nothing) === value
+    current() || return nothing
     stored = stored_key(typeof(value), key)
     item = value isa DataBrowserAPI.AbstractDataItem
-    data = item ? DataBrowserAPI.data(value) : value
-    given = item ? metadata_dict(metadata(value)) : nothing
-    ## An item that `reconstruct` cannot rebuild from its id, data and metadata, as a `SourceGroup`,
-    ## is kept whole, as a value that is not an item: all of it is data, with no metadata.
-    item = item && DataBrowserAPI.reconstruct(typeof(value), id(value), data, given) !== nothing
-    table = item && can_store_payload(data)
-    @lock store.lock begin
-        ## The value replaces what was written before under its key. After this deletion, `append!`
-        ## writes a new key to the file without first deleting it there.
-        fresh = haskey(store.metadata, stored) ? () : (stored,)
-        delete!(store, stored)
-        if item
-            ## TODO: when a code change gives a metadata name values of another type, each write
-            ## of the new values fails until the file is deleted. The column should take the new
-            ## type; the workspace cache and the metadata of the workspace in memory keep the
-            ## first type of a name too.
-            edit!(store.metadata_rows, [stored => given]; fresh)
-            store.metadata[stored] = given
-            shell = StoredShell(stored, id(value), _serialize_type(typeof(value)))
-            append!(store.shell_rows, stored, shell)
-            store.shells[stored] = shell
-        end
+    try
+        data = item ? DataBrowserAPI.data(value) : value
+        given = item ? metadata_dict(metadata(value)) : nothing
+        ## An item that `reconstruct` cannot rebuild from its id, data and metadata, as a
+        ## `SourceGroup`, is kept whole, as a value that is not an item: all of it is data, with no
+        ## metadata.
+        item = item && DataBrowserAPI.reconstruct(typeof(value), id(value), data, given) !== nothing
+        table = item && can_store_payload(data)
         if table
-            append!(store.tables, stored, data)
             columns = Tables.columns(data)
             weight = sum(Tables.columnnames(columns); init=0) do name
                 Base.summarysize(Tables.getcolumn(columns, name))
@@ -170,17 +190,48 @@ function Base.write(store::DuckDBStore, key::Integer, value)
             buffer = IOBuffer()
             serialize(buffer, item ? data : value)
             bytes = take!(buffer)
-            append!(store.serialized_rows, stored, (id=stored, value=bytes))
-            push!(store.serialized_ids, stored)
             weight = length(bytes)
         end
-        ## `recent` weighs a table by its columns, and other data by its serialized form.
-        append!(store.recent, stored, value, weight)
+        @lock store.lock begin
+            current() || return nothing
+            ## The value replaces what was written before under its key. After this deletion,
+            ## `append!` writes a new key to the file without first deleting it there.
+            fresh = haskey(store.metadata, stored) ? () : (stored,)
+            delete!(store, stored)
+            if item
+                ## TODO: when a code change gives a metadata name values of another type, each
+                ## write of the new values fails until the file is deleted. The column should take
+                ## the new type; the workspace cache and the metadata of the workspace in memory
+                ## keep the first type of a name too.
+                edit!(store.metadata_rows, [stored => given]; fresh)
+                store.metadata[stored] = given
+                shell = StoredShell(stored, id(value), _serialize_type(typeof(value)))
+                append!(store.shell_rows, stored, shell)
+                store.shells[stored] = shell
+            end
+            if table
+                append!(store.tables, stored, data)
+            else
+                append!(store.serialized_rows, stored, (id=stored, value=bytes))
+                push!(store.serialized_ids, stored)
+            end
+            ## `recent` weighs a table by its columns, and other data by its serialized form.
+            append!(store.recent, stored, value, weight)
+            delete!(store.pending, (typeof(value), key))
+        end
+        ## `maxlog` limits the messages of each `_id`, so each type gives one warning.
+        table || @warn("DuckDBStore keeps the data of $(typeof(value)) values with Julia's " *
+            "Serialization: another Julia version may fail to read it back, and DuckDB queries " *
+            "cannot read it", maxlog=1, _id=(DuckDBStore, typeof(value)))
+    catch error
+        ## The value counts as missing, so the workspace computes it again when it needs it.
+        @lock store.lock begin
+            current() && delete!(store.pending, (typeof(value), key))
+            delete!(store, stored)
+        end
+        @error("DuckDBStore failed to save a value of type $(typeof(value)): it counts as missing",
+            exception=(error, catch_backtrace()), maxlog=1, _id=(prepare!, typeof(value)))
     end
-    ## `maxlog` limits the messages of each `_id`, so each type gives one warning.
-    table || @warn("DuckDBStore keeps the data of $(typeof(value)) values with Julia's " *
-        "Serialization: another Julia version may fail to read it back, and DuckDB queries " *
-        "cannot read it", maxlog=1, _id=(DuckDBStore, typeof(value)))
     return nothing
 end
 
@@ -193,6 +244,12 @@ function Base.read(store::DuckDBStore, ::Type{T}, keys::AbstractVector)::Vector{
     ## The shell of an item whose data was serialized, or `nothing` for a value serialized whole.
     serialized = Pair{Int,Union{Nothing,StoredShell}}[]
     for (position, key) in pairs(stored)
+        ## A value that waits in `pending` is newer than the one in `recent`.
+        found = @lock store.lock get(store.pending, (T, UInt64(keys[position])), nothing)
+        if found !== nothing
+            items[position] = Base.invokelatest(deepcopy, found)
+            continue
+        end
         recent = read_hit(store.recent, key)
         if recent !== nothing
             something(recent) isa T && (items[position] = something(recent))
@@ -284,11 +341,17 @@ end
 function Base.haskey(store::DuckDBStore, ::Type{T}, key::Integer)::Bool where {T}
     stored = stored_key(T, key)
     haskey(store.recent, stored) && return true
-    return @lock store.lock haskey(store.shells, stored) || stored in store.serialized_ids
+    return @lock store.lock haskey(store.pending, (T, UInt64(key))) ||
+        haskey(store.shells, stored) || stored in store.serialized_ids
 end
 
-Base.delete!(store::DuckDBStore, ::Type{T}, key::Integer) where {T} =
-    delete!(store, stored_key(T, key))
+function Base.delete!(store::DuckDBStore, ::Type{T}, key::Integer) where {T}
+    @lock store.lock begin
+        delete!(store.pending, (T, UInt64(key)))
+        delete!(store, stored_key(T, key))
+    end
+    return store
+end
 
 # Delete the value under `stored`, its key in the file, from memory and from the file.
 function Base.delete!(store::DuckDBStore, stored::String)
@@ -305,18 +368,21 @@ function Base.delete!(store::DuckDBStore, stored::String)
     return store
 end
 
-# TODO(perf): the size in the file, also once the value has left `recent`.
+# TODO(perf): the size in the file, also once the value has left `recent`. A value that waits in
+# `pending` has no size yet.
 DataBrowserAPI.stored_size(store::DuckDBStore, ::Type{T}, key::Integer) where {T} =
     something(stored_weight(store.recent, stored_key(T, key)), 0)
 
-# Queued tables are written, then the write-ahead log is moved into the file, so the next opening
-# does not replay it.
+# The values given to `write` are added to the stores, queued tables are written, then the
+# write-ahead log is moved into the file, so the next opening does not replay it.
 function Base.close(store::DuckDBStore)
     ## Every item type that shares the store closes it; only the first close does the work.
     @lock OPEN_STORES.lock begin
         get(OPEN_STORES.paths, store.path, nothing) === store || return nothing
         delete!(OPEN_STORES.paths, store.path)
     end
+    close(store.inbox)
+    wait(store.preparer)
     @lock store.lock begin
         close!(store.writer)
         ## After a failed write, DuckDB may refuse every statement.
