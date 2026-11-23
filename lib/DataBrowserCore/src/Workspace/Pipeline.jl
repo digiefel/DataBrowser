@@ -124,7 +124,7 @@ function source!(workspace::Workspace, source_item::AbstractDataSourceItem)::Not
     ## A source item without a fingerprint may have changed whenever it is reported.
     row !== nothing && fingerprint(source_item) !== nothing &&
         isequal(fingerprint(workspace.catalog[row].args[3]), fingerprint(source_item)) && return nothing
-    return source!(workspace, workspace.sources, id(source_item), Computation(read, workspace.project, workspace.source, source_item))
+    return source!(workspace, workspace.sources, id(source_item), Computation(read, (workspace.project, workspace.source, source_item), (;)))
 end
 
 """
@@ -510,9 +510,9 @@ function calls!(workspace::Workspace, x::String, row::Row)::Nothing
     project, value = workspace.project, output(workspace, row, x)
     version = Part(Input(workspace.catalog, row), x)
     takes = value !== nothing && asked(workspace, hasmethod, process, Tuple{typeof(project),value.type})
-    row!(workspace, (:process, x, row.index, ""), takes ? Computation(process, project, version) : nothing)
+    row!(workspace, (:process, x, row.index, ""), takes ? Computation(process, (project, version), (;)) : nothing)
     T = value === nothing || value.members === nothing ? nothing : asked(workspace, member_type, process, typeof(project), value.type)
-    row!(workspace, (:group, x, row.index, ""), T === nothing ? nothing : Computation(process, project, version, MemberValues{T}(x)),
+    row!(workspace, (:group, x, row.index, ""), T === nothing ? nothing : Computation(process, (project, version, MemberValues{T}(x)), (;)),
         T === nothing ? String[] : value.members)
     foreach(group -> member!(workspace, x, row, group), copy_of(workspace.groups, x))
     return nothing
@@ -535,7 +535,7 @@ function member!(workspace::Workspace, x::String, row::Row, group::String)::Noth
     at = value === nothing ? nothing : latest(workspace, group; T=Any, skip=get(workspace.rows, key, Catalogs.NOWHERE))
     takes = at !== nothing && asked(workspace, hasmethod, process, Tuple{typeof(project),value.type,output(workspace, at, group).type})
     row!(workspace, key, takes ?
-        Computation(process, project, Part(Input(catalog, row), x), Part(Input(catalog, at), group)) : nothing)
+        Computation(process, (project, Part(Input(catalog, row), x), Part(Input(catalog, at), group)), (;)) : nothing)
     return nothing
 end
 

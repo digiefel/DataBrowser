@@ -477,12 +477,12 @@ mutable struct Workspace
     takers::Dict{String,Vector{Row}}
     ## What the methods of the project answered about the types of the values, until the next code
     ## change (see `asked`).
-    methods::Dict{Tuple,Any}
+    methods::IdDict{Any,Any}
     ## The code each row ran with, as signatures: the signature of its call first, then those of the
     ## code that describes its items (see `revision`). Also, the code of each signature. When the
     ## revision of a signature's code changes, the rows of that signature are stale.
     signatures::Dict{Row,Vector{Type}}
-    code::Dict{Type,Code}
+    code::IdDict{Type,Code}
     ## The subject and the message of each failed row; see `subject`. Each version of the table
     ## `items` keeps the errors of its time.
     errors::Base.PersistentDict{Row,Pair{String,String}}
@@ -498,7 +498,7 @@ mutable struct Workspace
     @atomic work::NTuple{3,Int}
     ## The store that the project chooses for each result type, or a `MemoryStore` when `storage`
     ## throws.
-    stores::Dict{Type,Union{Nothing,AbstractStore}}
+    stores::IdDict{Type,Union{Nothing,AbstractStore}}
     stores_lock::ReentrantLock
     items::Items
     ## The shared state, and the lock that its writers take; see `share!`.
@@ -597,12 +597,12 @@ function Workspace(
         Dict{String,Vector{Row}}(), Dict{Row,Vector{String}}(),
         Dict{String,Vector{String}}(), Dict{String,Vector{String}}(), Dict{String,Vector{String}}(),
         Dict{Row,Taken}(), Dict{String,Vector{Row}}(),
-        Dict{Tuple,Any}(),
-        Dict{Row,Vector{Type}}(), Dict{Type,Code}(),
+        IdDict{Any,Any}(),
+        Dict{Row,Vector{Type}}(), IdDict{Type,Code}(),
         Base.PersistentDict{Row,Pair{String,String}}(),
         Dict{Row,ReentrantLock}(), Set{Row}(),
         Task[], 0, 0, (0, 0, 0),
-        Dict{Type,Union{Nothing,AbstractStore}}(), ReentrantLock(),
+        IdDict{Type,Union{Nothing,AbstractStore}}(), ReentrantLock(),
         items,
         ## The items sort by their labels until a call to `sort!`.
         (; selection=String[], tags(project, folder)..., order=let labels = SortKeys([:label => false])

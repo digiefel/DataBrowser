@@ -236,7 +236,7 @@ mutable struct Catalog
     ## changed, until the workspace reads them for the cells of its rows (see `keep!`).
     const touched::Set{Row}
     ## The number of rows in each state, by the type of their function.
-    const counts::Dict{Type,Vector{Int}}
+    const counts::IdDict{Type,Vector{Int}}
     ## Set by `close`: workers stop waiting for jobs.
     closed::Bool
 end
@@ -244,7 +244,7 @@ end
 Catalog(key::Function) = (lock = ReentrantLock(); Catalog(lock, Threads.Condition(lock), key,
     Node[], Dict{Computation,Union{Row,Vector{Row}}}(), ReentrantLock(),
     Dict{Tuple{Row,Row},@NamedTuple{input::Int32, reader::Int32, uses::Int32}}(),
-    Dict{Int,Vector{Row}}(), Dict{Row,Int}(), Row[], Set{Row}(), Dict{Type,Vector{Int}}(), false))
+    Dict{Int,Vector{Row}}(), Dict{Row,Int}(), Row[], Set{Row}(), IdDict{Type,Vector{Int}}(), false))
 
 # The node of every position that no row has: removed, and never counted.
 const EMPTY = Node(Computation(nothing), Row[], Row[], REMOVED, false, 0, 0, 0, 0, 0, 0, 0, 0, Nothing)

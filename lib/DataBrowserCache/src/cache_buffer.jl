@@ -861,7 +861,7 @@ mutable struct TabularFamilyStore <:
     ## Number of rows per stored payload, which sets how many payloads one query of a read takes.
     rows::Dict{Tuple{UInt16,UInt32},Int}
     ## The hex-serialized name of each container type stored so far.
-    container_names::Dict{Type,String}
+    container_names::IdDict{Type,String}
     next_seq::UInt32
 end
 
@@ -929,7 +929,7 @@ function TabularFamilyStore(
         schemas,
         containers,
         rows,
-        Dict{Type,String}(),
+        IdDict{Type,String}(),
         UInt32(max_seq + 1),
     )
     @lock writer.condition push!(writer.stores, store)

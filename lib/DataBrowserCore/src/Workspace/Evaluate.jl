@@ -805,7 +805,7 @@ any lock.
 """
 function kept(workspace::Workspace, parts::Vector{Vector{Tuple{Type,UInt64}}})::Vector{Vector{Union{Nothing,Some}}}
     found = [Vector{Union{Nothing,Some}}(nothing, length(part)) for part in parts]
-    by_type = Dict{Type,Vector{Tuple{Int,Int}}}()
+    by_type = IdDict{Type,Vector{Tuple{Int,Int}}}()
     for (position, part) in enumerate(parts), (index, (type, _)) in enumerate(part)
         type === Nothing ? (found[position][index] = Some(nothing)) : push!(get!(Vector{Tuple{Int,Int}}, by_type, type), (position, index))
     end
@@ -923,7 +923,7 @@ function check_code!(workspace::Workspace)::Nothing
     ## world counter.
     @lock(catalog.lock, all(code -> code.world == world, values(workspace.code))) && return nothing
     known, asked = @lock catalog.lock (copy(workspace.code), copy(workspace.methods))
-    current = Dict{Type,Code}()
+    current = IdDict{Type,Code}()
     for (signature, code) in known
         roots = code_roots(workspace.project, signature, code.f)
         code.world == world && isequal(code.roots, roots) && continue
@@ -931,7 +931,7 @@ function check_code!(workspace::Workspace)::Nothing
         warn_untracked(signature, current[signature], code)
     end
     isempty(current) && return nothing
-    answers = Dict{Tuple,Any}(question => first(question)(Base.tail(question)...) for question in keys(asked))
+    answers = IdDict{Any,Any}(question => first(question)(Base.tail(question)...) for question in keys(asked))
     @lock catalog.lock begin
         workspace.closed && return nothing
         ## The calls of every version are made again when a method applies now that did not, or

@@ -124,7 +124,7 @@ end
 # TODO(perf): integer keys, so that the file needs no VARCHAR primary key.
 # FIXME: `string(T)` depends on the modules that Main uses ("DataFrame" after `using DataFrames`,
 # else "DataFrames.DataFrame"), so a value written in another session may count as missing.
-const TYPE_TEXTS = OncePerThread{Dict{Type,String}}(() -> Dict{Type,String}())
+const TYPE_TEXTS = OncePerThread{IdDict{Type,String}}(() -> IdDict{Type,String}())
 function stored_key(::Type{T}, key::Integer) where {T}
     text = get(TYPE_TEXTS(), T, nothing)
     if text === nothing

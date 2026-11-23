@@ -116,8 +116,9 @@ share(ws, x) = get(W.metadata(ws, x), :share, nothing)
             @test share(ws, "a") == 0.125 && share(ws, "c") == 0.5
 
             write(joinpath(root, "run", "a.dat"), "a 9")
-            @test timedwait(() -> share(ws, "b") == 0.1875 && share(ws, "c") == 0.25, 20) === :ok
-            @test total(ws, whole(ws)) == 16 && total(ws, "run") == 12
+            # The shares and the totals come from different rows, which may finish in any order.
+            @test timedwait(() -> share(ws, "b") == 0.1875 && share(ws, "c") == 0.25 &&
+                total(ws, whole(ws)) == 16 && total(ws, "run") == 12, 20) === :ok
 
             # A file that comes and a file that goes change the totals of the groups that hold them.
             write(joinpath(root, "run", "d.dat"), "d 2")
