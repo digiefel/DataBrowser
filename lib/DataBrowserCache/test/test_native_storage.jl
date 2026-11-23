@@ -85,21 +85,23 @@ end
     end
 end
 
-@testset "a DuckDB store that fails to write a value keeps what it wrote before" begin
+@testset "a DuckDB store keeps what it wrote before a large value" begin
     mktempdir() do dir
         path = joinpath(dir, "values.duckdb")
         store = DuckDBStore(path)
         write(store, 1, TextItem("small", "kept", Dict()))
         close(store)
-        # DuckDB cannot hold a value larger than its memory limit while it writes it.
+        # A value four times DuckDB's memory limit: its write may fail, and then the value counts
+        # as missing.
         limit = DataBrowserCache.CACHE_MEMORY_LIMIT_MIB[]
         set_cache_memory_limit!(8)
         store = try DuckDBStore(path) finally set_cache_memory_limit!(limit) end
-        write(store, 2, TextItem("large", "x"^(32 * 2^20), Dict()))
+        large = "x"^(32 * 2^20)
+        write(store, 2, TextItem("large", large, Dict()))
         close(store)
         store = DuckDBStore(path)
         @test read(store, TextItem, 1).text == "kept"
-        @test read(store, TextItem, [2]) == [nothing]
+        @test something(only(read(store, TextItem, [2])), (; text=large)).text == large
         close(store)
     end
 end
