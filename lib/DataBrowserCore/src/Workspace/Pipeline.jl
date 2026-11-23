@@ -133,7 +133,7 @@ end
 Add the row that reads from the source with the computation `value`, kept in `rows` under `key`, or
 give the row `value`. When the cache saved the result of a new row, the row is current at once.
 """
-function source!(workspace::Workspace, rows::Dict{String,Row}, key::String, value::Computation)::Nothing
+function source!(workspace::Workspace, rows::Dict{K,Row}, key::K, value::Computation)::Nothing where {K}
     catalog, row = workspace.catalog, get(rows, key, nothing)
     row === nothing || (replace!(catalog, row, value); return nothing)
     row = rows[key] = @timed_dbg "source.add!" add!(catalog, value)
@@ -151,9 +151,9 @@ Make the [`SourceGroup`](@ref) of the source hold the source items `ids`, in the
 """
 function source_group!(workspace::Workspace, ids::Vector{String})::Nothing
     value = Computation(SourceGroup, id(workspace.source), label(workspace.source), ids)
-    row = get(workspace.rows, "source group", nothing)
+    row = get(workspace.rows, SOURCE_GROUP, nothing)
     row !== nothing && isequal(workspace.catalog[row], value) && return nothing
-    return source!(workspace, workspace.rows, "source group", value)
+    return source!(workspace, workspace.rows, SOURCE_GROUP, value)
 end
 
 """
@@ -182,7 +182,7 @@ function apply!(workspace::Workspace, changes::SourceChanges)::Nothing
     foreach(source -> remove_source_item!(workspace, source), changes.removals)
     foreach(source_item -> source!(workspace, source_item), changes.upserts)
     ## TODO: this takes the time of the number of source items, for each batch of changes.
-    row = get(workspace.rows, "source group", nothing)
+    row = get(workspace.rows, SOURCE_GROUP, nothing)
     row === nothing ||
         source_group!(workspace, union(setdiff(workspace.catalog[row].args[3], changes.removals), String[id(x) for x in changes.upserts]))
     return nothing
@@ -469,7 +469,7 @@ function membership!(workspace::Workspace, x::String, group::String, holds::Bool
     changed && write!(workspace, x)
     changed && recount!(workspace, group, x, holds)
     for row in copy(get(workspace.versions, x, Row[]))
-        holds ? member!(workspace, x, row, group) : row!(workspace, "member process:$x@$(row.index) in $group", nothing)
+        holds ? member!(workspace, x, row, group) : row!(workspace, (:member, x, row.index, group), nothing)
     end
     return nothing
 end
@@ -484,11 +484,11 @@ takes the types of its arguments, and `v` has a result.
 """
 function calls!(workspace::Workspace, x::String, row::Row)::Nothing
     project, value = workspace.project, output(workspace, row, x)
-    key, version = "$x@$(row.index)", Part(Input(workspace.catalog, row), x)
+    version = Part(Input(workspace.catalog, row), x)
     takes = value !== nothing && asked(workspace, hasmethod, process, Tuple{typeof(project),value.type})
-    row!(workspace, "process:" * key, takes ? Computation(process, project, version) : nothing)
+    row!(workspace, (:process, x, row.index, ""), takes ? Computation(process, project, version) : nothing)
     T = value === nothing || value.members === nothing ? nothing : asked(workspace, member_type, process, typeof(project), value.type)
-    row!(workspace, "group process:" * key, T === nothing ? nothing : Computation(process, project, version, MemberValues{T}(x)),
+    row!(workspace, (:group, x, row.index, ""), T === nothing ? nothing : Computation(process, project, version, MemberValues{T}(x)),
         T === nothing ? String[] : value.members)
     foreach(group -> member!(workspace, x, row, group), copy(get(workspace.groups, x, String[])))
     return nothing
@@ -503,7 +503,11 @@ gives, where `g` is the latest version of `group` that does not come from the re
 """
 function member!(workspace::Workspace, x::String, row::Row, group::String)::Nothing
     catalog, project, value = workspace.catalog, workspace.project, output(workspace, row, x)
-    key = "member process:$x@$(row.index) in $group"
+    key = (:member, x, row.index, group)
+    ## Without a row to release and without a method of `process` that may take the value and a
+    ## group, there is no call: the latest version of the group is not needed.
+    haskey(workspace.rows, key) || value === nothing ||
+        !isempty(asked(workspace, methods, process, Tuple{typeof(project),value.type,Any})) || return nothing
     at = value === nothing ? nothing : latest(workspace, group; T=Any, skip=get(workspace.rows, key, Catalogs.NOWHERE))
     takes = at !== nothing && asked(workspace, hasmethod, process, Tuple{typeof(project),value.type,output(workspace, at, group).type})
     row!(workspace, key, takes ?
@@ -512,19 +516,19 @@ function member!(workspace::Workspace, x::String, row::Row, group::String)::Noth
 end
 
 # The keys of the calls of the version of `x` that `row` gives.
-call_keys(workspace::Workspace, x::String, row::Row)::Vector{String} =
-    ["process:$x@$(row.index)"; "group process:$x@$(row.index)";
-     ["member process:$x@$(row.index) in $group" for group in get(workspace.groups, x, String[])]]
+call_keys(workspace::Workspace, x::String, row::Row)::Vector{CallKey} =
+    CallKey[(:process, x, row.index, ""); (:group, x, row.index, "");
+     [(:member, x, row.index, group) for group in get(workspace.groups, x, String[])]]
 
 """
     row!(workspace, key, computation, held=String[])
 
-Add the row of `process` that `workspace.rows` holds under `key`, such as `"process:a/1@3"`, or give
+Add the row of `process` that `workspace.rows` holds under `key`, such as `(:process, "a/1", 3, "")`, or give
 it `computation` when it has another computation. `nothing` releases the row. The row is one deeper
 than the version that it takes, and until it has a result, it is a version of that value. A group
 process takes the values of the members `held`.
 """
-function row!(workspace::Workspace, key::String, value::Union{Nothing,Computation}, held::Vector{String}=String[])::Nothing
+function row!(workspace::Workspace, key::CallKey, value::Union{Nothing,Computation}, held::Vector{String}=String[])::Nothing
     catalog, items = workspace.catalog, workspace.items
     row = get(workspace.rows, key, nothing)
     group = value !== nothing && value.args[end] isa MemberValues

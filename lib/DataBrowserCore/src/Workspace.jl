@@ -441,6 +441,12 @@ One open project/source pair and all package-managed state belonging to it.
 The computations are the rows of `catalog`. Every field from `catalog` to `completed` is read and
 written under `catalog.lock`.
 """
+# The key of a row of `process`: its kind (`:process`, `:group` or `:member`), the id of the value
+# whose version it takes, the row that gives that version, and the group of a member process, such
+# as `(:process, "x", 3, "")` for the `process` of the version of x that row 3 gives (see `calls!`).
+const CallKey = Tuple{Symbol,String,Int32,String}
+const SOURCE_GROUP = (:source, "", Int32(0), "")
+
 mutable struct Workspace
     project::AbstractProject
     source::AbstractDataSource
@@ -449,10 +455,9 @@ mutable struct Workspace
     folder::String
     catalog::Catalog
     ## The row that reads each source item, by its id, and the rows of the calls of `process`, by
-    ## their keys, such as "process:x@3" for the `process` of the version of x that row 3 gives (see
-    ## `calls!`), with the row of the source group under "source group".
+    ## their keys (see `CallKey`), with the row of the source group under `SOURCE_GROUP`.
     sources::Dict{String,Row}
-    rows::Dict{String,Row}
+    rows::Dict{CallKey,Row}
     ## The rows that give a version of each value, by its id, in the order of their depth: the last
     ## one gives its latest version. A row that did not run yet counts for the value it is expected
     ## to give.
@@ -588,7 +593,7 @@ function Workspace(
     end
     return Workspace(
         project, source, folder, catalog,
-        Dict{String,Row}(), Dict{String,Row}(), Dict{String,Vector{Row}}(),
+        Dict{String,Row}(), Dict{CallKey,Row}(), Dict{String,Vector{Row}}(),
         Dict{String,Vector{Row}}(), Dict{Row,Vector{String}}(),
         Dict{String,Vector{String}}(), Dict{String,Vector{String}}(), Dict{String,Vector{String}}(),
         Dict{Row,Taken}(), Dict{String,Vector{Row}}(),
