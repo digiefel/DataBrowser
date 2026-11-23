@@ -917,8 +917,11 @@ is computed again only when a method was defined since the last check, or when
 """
 function check_code!(workspace::Workspace)::Nothing
     catalog = workspace.catalog
-    known, asked = @lock catalog.lock (copy(workspace.code), copy(workspace.methods))
     world = Base.get_world_counter()
+    ## The roots and the methods that apply change only with a method definition, which changes the
+    ## world counter.
+    @lock(catalog.lock, all(code -> code.world == world, values(workspace.code))) && return nothing
+    known, asked = @lock catalog.lock (copy(workspace.code), copy(workspace.methods))
     current = Dict{Type,Code}()
     for (signature, code) in known
         roots = code_roots(workspace.project, signature, code.f)
