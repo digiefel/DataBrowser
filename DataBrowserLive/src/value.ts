@@ -17,7 +17,7 @@
 import './value.css'
 import './table.css'
 import { cell, fill, ROW_HEIGHT, WIDTH, type Column } from './table'
-import { renderer } from './renderer'
+import { around, renderer } from './renderer'
 import { whole, type Part, type Reply } from './runtime'
 
 const ITEMS = 20 // the number of items that the view shows
@@ -60,6 +60,8 @@ export default renderer('value', (el, rt, view) => {
     header.style.width = rows.style.width = spacer.style.width = `${(count + 1) * WIDTH}px`
     let drawing = false
     let again = false
+    let drawn: [number, number] = [0, 0] // the rows drawn, `[first, last)`
+    let left = 0 // the horizontal scroll position drawn
     const draw = async () => {
       again = true
       if (drawing) return
@@ -67,8 +69,9 @@ export default renderer('value', (el, rt, view) => {
       try {
         while (again) {
           again = false
-          const first = Math.floor(body.scrollTop / ROW_HEIGHT)
-          const last = Math.min(total, first + Math.ceil(body.clientHeight / ROW_HEIGHT) + 1)
+          const [first, below] = around(body, body.scrollTop, ROW_HEIGHT)
+          const last = Math.min(total, below)
+          left = body.scrollLeft
           const from = Math.max(0, Math.floor(body.scrollLeft / WIDTH) - 1)
           const to = Math.min(count, from + Math.ceil(body.clientWidth / WIDTH) + 2)
           const at = await read([first, last], [from, to])
@@ -80,12 +83,14 @@ export default renderer('value', (el, rt, view) => {
           fill(header, rows, columns, first, last - first, (row, column) => (column.name === '' ? first + row + 1 : at(row, columns.indexOf(column) - 1)))
           header.firstElementChild?.classList.add('index')
           for (const row of rows.children) row.firstElementChild?.classList.add('index')
+          drawn = [first, last]
         }
       } finally {
         drawing = false
       }
     }
-    body.onscroll = draw
+    // A vertical scroll reads more rows only when the rows drawn no longer cover the screen and a screen around it.
+    body.onscroll = () => (body.scrollLeft !== left || around(body, body.scrollTop, ROW_HEIGHT, drawn, total) !== drawn) && draw()
     new ResizeObserver(draw).observe(body)
     return draw
   }

@@ -3,7 +3,7 @@
 // one for each item at one place of the tree, so the renderer holds only the lines on screen.
 
 import './tree.css'
-import { renderer } from './renderer'
+import { around, renderer } from './renderer'
 import { whole, type Reply } from './runtime'
 
 const LINE_HEIGHT = 22
@@ -40,7 +40,7 @@ export default renderer('tree', (el, rt, view) => {
   let drawing = false
   let again = false
 
-  // Read the visible lines and show them. A request made during a read runs once, after it.
+  // Read the lines around the screen and show them. A request made during a read runs once, after it.
   const draw = async () => {
     again = true
     if (drawing) return
@@ -48,10 +48,11 @@ export default renderer('tree', (el, rt, view) => {
     try {
       while (again) {
         again = false
-        first = Math.floor(top / LINE_HEIGHT)
-        const batch = await rt.read(view.inputs.items, { rows: [first, first + Math.ceil(el.clientHeight / LINE_HEIGHT) + 1] })
+        const rows = around(el, top, LINE_HEIGHT)
+        const batch = await rt.read(view.inputs.items, { rows })
         if (batch.kind !== 'items') continue
         total = batch.total
+        first = rows[0]
         shown = batch.table.toArray().map(row => ({
           id: String(row.id),
           label: String(row.label),
@@ -84,7 +85,6 @@ export default renderer('tree', (el, rt, view) => {
         )
         // The element can scroll only now that the spacer has its height.
         if (el.scrollTop !== top) el.scrollTop = top
-        if (top !== written) rt.write(view.state.scrollTop, (written = top))
       }
     } finally {
       drawing = false
@@ -132,9 +132,12 @@ export default renderer('tree', (el, rt, view) => {
     }
   }
 
+  // A scroll reads more lines only when the lines drawn no longer cover the screen and a screen around it.
   el.onscroll = () => {
     top = el.scrollTop
-    draw()
+    if (top !== written) rt.write(view.state.scrollTop, (written = top))
+    const drawn: [number, number] = [first, first + shown.length]
+    if (around(el, top, LINE_HEIGHT, drawn, total) !== drawn) draw()
   }
   lines.onclick = event => {
     const target = event.target as HTMLElement

@@ -17,6 +17,20 @@ export type View = {
 /** Draws one view into `el`, and reaches the workspace only through `rt`. */
 export type Renderer = (el: HTMLElement, rt: Runtime, view: View) => unknown
 
+/**
+ * The lines that a view which scrolls `el` to `top` pixels, with lines `height` pixels high,
+ * draws: the lines on screen and two screens above and below them, as `[first, last)`. The scroll
+ * then shows lines already drawn while the host reads the next ones, since a fast scroll moves a
+ * screen in a few frames. Given the lines drawn now, `drawn`, and the number of all lines, `total`,
+ * it returns `drawn` itself while they still cover the screen and one screen above and below it.
+ */
+export function around(el: HTMLElement, top: number, height: number, drawn?: [number, number], total = Infinity): [number, number] {
+  const first = Math.floor(top / height)
+  const screen = Math.ceil(el.clientHeight / height) + 1
+  if (drawn && drawn[0] <= Math.max(0, first - screen) && drawn[1] >= Math.min(total, first + 2 * screen)) return drawn
+  return [Math.max(0, first - 2 * screen), first + 3 * screen]
+}
+
 /** The renderer of each kind of view. */
 export const renderers = new Map<string, Renderer>()
 

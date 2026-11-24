@@ -8,7 +8,7 @@ import { DataType } from 'apache-arrow'
 import './table.css'
 import { commands, keyOf, keys } from './commands'
 import { pick } from './picker'
-import { renderer } from './renderer'
+import { around, renderer } from './renderer'
 import { whole } from './runtime'
 
 export const ROW_HEIGHT = 24
@@ -118,6 +118,8 @@ export default renderer('table', (el, rt, view) => {
   let cursor = -1 // the number of the row that the keyboard moves from
   let anchor = -1 // the number of the row where a range selection starts
   let total = 0 // the number of rows of the whole table
+  let drawn: [number, number] = [0, 0] // the rows drawn, `[first, last)`
+  let left = 0 // the horizontal scroll position drawn
   // The state of the view, as the workspace holds it: the width of each resized column in pixels,
   // the names of the columns in the order to show them, the names of the hidden columns, the name
   // of the column that the host sorts the rows by, and whether the largest cell comes first.
@@ -144,7 +146,7 @@ export default renderer('table', (el, rt, view) => {
       })
   }
 
-  // Read the visible rows of the visible columns and show them. A request made during a read runs once, after it.
+  // Read the rows around the screen of the visible columns and show them. A request made during a read runs once, after it.
   const draw = async () => {
     again = true
     if (drawing || waiting || !names.length) return
@@ -152,13 +154,15 @@ export default renderer('table', (el, rt, view) => {
     try {
       while (again) {
         again = false
-        const first = Math.floor(top / ROW_HEIGHT)
+        const asked = around(el, top, ROW_HEIGHT)
+        const first = asked[0]
+        left = el.scrollLeft
         // The columns on screen, and the ones less than WIDTH pixels to the left or right of it, which a
         // short scroll shows. Every row also carries its id, and its readiness when the input has one.
         const all = columns()
         const placed = all.filter(column => column.left + column.width > el.scrollLeft - WIDTH && column.left < el.scrollLeft + el.clientWidth + WIDTH)
         const batch = await rt.read(view.inputs.rows, {
-          rows: [first, first + Math.ceil(el.clientHeight / ROW_HEIGHT) + 1],
+          rows: asked,
           columns: [...new Set(['id', ...names.filter(name => name === 'readiness'), ...placed.map(column => column.name)])],
         })
         // The input holds items, or the table that a computation gave.
@@ -180,6 +184,7 @@ export default renderer('table', (el, rt, view) => {
         header.append(marker, button)
         button.title = [commands.get('table.columns')?.title, keyOf('table.columns')].filter(Boolean).join(' · ')
         total = batch.total
+        drawn = [first, first + values.length]
         const chosen = new Set(selected)
         spacer.style.height = `${total * ROW_HEIGHT}px`
         for (const [i, row] of ([...rows.children] as HTMLElement[]).entries()) {
@@ -190,16 +195,17 @@ export default renderer('table', (el, rt, view) => {
         }
         // The element can scroll only now that the spacer has its height.
         if (el.scrollTop !== top) el.scrollTop = top
-        if (top !== written) rt.write(view.state.scrollTop, (written = top))
       }
     } finally {
       drawing = false
     }
   }
 
+  // A vertical scroll reads more rows only when the rows drawn no longer cover the screen and a screen around it.
   el.onscroll = () => {
     top = el.scrollTop
-    draw()
+    if (top !== written) rt.write(view.state.scrollTop, (written = top))
+    if (el.scrollLeft !== left || around(el, top, ROW_HEIGHT, drawn, total) !== drawn) draw()
   }
   // Select the row number `row`: alone, added to or removed from the selection, or with every row
   // from the anchor. The selection holds ids, which keep their meaning when the rows change.
