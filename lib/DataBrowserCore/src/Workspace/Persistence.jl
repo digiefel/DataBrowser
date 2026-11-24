@@ -37,6 +37,8 @@ Save the tables of the engine of `workspace` in its catalog, for the next sessio
 has stopped. A failure leaves no catalog, with a warning.
 """
 function save(workspace::Workspace)::Nothing
+    ## TODO(perf): closing should cost O(1). Today it writes every table of the engine, about 7 µs
+    ## per item: helpers should save what changed while the workspace runs.
     engine, path = workspace.engine, workspace.cache.catalog
     try
         mkpath(dirname(path))
