@@ -45,9 +45,9 @@
 # change the type or the id that one of the methods returns.
 #
 # The reads of the source items hang from the read of the whole source, which takes every source
-# item that the source lists: by default, it gives the *source group*, the [`SourceGroup`](@ref)
+# item that the source reported: by default, it gives the *source group*, the [`SourceGroup`](@ref)
 # of the whole source, whose members are all the source items. The reads of the source items start
-# as soon as the source lists them, and the read of the source runs once the list is complete.
+# as soon as the source reports them, and the read of the source runs again after each batch.
 #
 # A computation fails when it gives one id twice. Like any failure, a failed computation gives no
 # values, and the status panel of the browser shows the error next to it.
@@ -72,7 +72,7 @@
 # Changes reach the pipeline from three places, each run by the bookkeeper:
 #
 # ```text
-#     the scan, the source watcher            ─▶ upsert_source_item!, remove_source_item!, apply!   reads
+#     the source                              ─▶ apply!, upsert_source_item!, remove_source_item!   reads
 #     the bookkeeper, when a computation ends ─▶ set_outputs!, clear_outputs!                       the calls that take its values
 #     a code change                           ─▶ check_code! (Evaluate.jl)
 # ```
@@ -87,14 +87,14 @@ const MAX_VERSIONS = 100
     upsert_source_item!(workspace, source_item)
 
 Add the read of a source item that the source reports for the first time. A source item that has a
-read already makes it stale when it changed, or when it has no *fingerprint*, the value that a
-source gives to tell whether a source item changed, such as the modification time of a file.
+read already makes it stale when its *fingerprint*, the value that a source gives to tell whether a
+source item changed, such as the modification time of a file, changed.
 """
 function upsert_source_item!(workspace::Workspace, source_item::AbstractDataSourceItem)::Nothing
     engine = workspace.engine
     x = get!(engine.ids, id(source_item))
-    found = fingerprint(source_item)
-    at = found === nothing ? rand(UInt64) : hash(found)
+    at = hash(fingerprint(source_item))
+    push!(workspace.reported, x)
     engine.source_item[x] = source_item
     c = engine.read[x]
     if c == 0
@@ -132,6 +132,10 @@ function read_source!(workspace::Workspace, ids::Vector{String})::Nothing
     engine.label[x] = label(workspace.source)
     at, engine.fingerprint[x] = engine.fingerprint[x], hash(ids)
     engine.read[x] == 0 ? add_read!(workspace, x) : at == engine.fingerprint[x] || mark_stale!(workspace, engine.read[x])
+    ## It runs before the reads queued earlier, which the queue takes last in first out, so that
+    ## the source items show under the group of the source as soon as they arrive.
+    ## TODO: the group of the source made by the workspace, with the groups design, replaces this.
+    delete!(engine.queue, engine.read[x])
     want!(engine, engine.read[x], SOURCES_FIRST)
     return nothing
 end
@@ -158,18 +162,31 @@ end
 """
     apply!(workspace, changes::SourceChanges)
 
-Apply one batch of changes that the source watcher reported: the source items that were removed,
-and the source items that are new or changed (the field `upserts`). The read of the whole source
-follows them.
+Apply one batch of changes that the source reported: the source items that were removed, and the
+source items that are new or may have changed (the field `upserts`). After a complete batch, the
+source items that the source did not report since the last complete batch leave. The read of the
+whole source follows them.
 """
 function apply!(workspace::Workspace, changes::SourceChanges)::Nothing
+    engine = workspace.engine
+    workspace.source_error = ""
     foreach(source -> remove_source_item!(workspace, source), changes.removals)
     foreach(source_item -> upsert_source_item!(workspace, source_item), changes.upserts)
+    gone = String[]
+    if changes.complete
+        for x in 1:length(engine.ids)
+            engine.read[x] != 0 && engine.source_item[x] isa AbstractDataSourceItem && !(x in workspace.reported) &&
+                push!(gone, engine.ids[x])
+        end
+        foreach(x -> remove_source_item!(workspace, x), gone)
+        empty!(workspace.reported)
+        workspace.listed = true
+    end
     ## TODO(scale): the read of the source runs again over every source item for each batch of
     ## changes, so each added file costs the time of all of them; this needs an incremental design.
-    ids = workspace.engine.source_item[workspace.engine.ids[id(workspace.source)]]
-    ids isa Vector{String} &&
-        read_source!(workspace, union(setdiff(ids, changes.removals), String[id(x) for x in changes.upserts]))
+    x = engine.ids[id(workspace.source)]
+    ids = x == 0 ? String[] : something(engine.source_item[x], String[])
+    read_source!(workspace, union(setdiff(ids, changes.removals, gone), String[id(x) for x in changes.upserts]))
     return nothing
 end
 
@@ -534,14 +551,14 @@ end
 The call of `kind` that takes the value `argument`, the version of `x` that `c` gives: a new
 computation, or the one that exists, stale when it takes another value now. A new call is a version
 of `x` one deeper than `c`, without a result. A call runs without being asked when the value that it
-takes is [`eager`](@ref); the calls made during the scan wait for its end.
+takes is [`eager`](@ref).
 """
 function upsert_process_call!(workspace::Workspace, kind::UInt8, x::Int32, c::Integer, argument::Integer, group::Integer=0, group_value::Integer=0)::Nothing
     engine = workspace.engine
     found = find_call(engine, kind, x, c, group)
     wanted = engine.value_eager[argument] ? BACKGROUND_ITEM : 0x00
     if found != 0
-        source_scan_running(workspace) || engine.want[found] == wanted || want!(engine, found, wanted)
+        engine.want[found] == wanted || want!(engine, found, wanted)
         ## A group process takes the members that its group has now, and a member process reads
         ## the computation of the group value that it takes: the edge of its inputs that is not
         ## the one to `c`.
@@ -564,7 +581,7 @@ function upsert_process_call!(workspace::Workspace, kind::UInt8, x::Int32, c::In
     engine.next_call[found], engine.first_call[c] = engine.first_call[c], found
     add_edge!(engine, c, found)
     kind == MEMBER && add_edge!(engine, engine.maker[group_value], found)
-    wanted == 0 || source_scan_running(workspace) || want!(engine, found, wanted)
+    wanted == 0 || want!(engine, found, wanted)
     kind == GROUP && set_group_call_members!(workspace, found, Int32[get!(engine.ids, m) for m in something(engine.value_members[argument], ())])
     replace_outputs!(workspace, found, nothing)
     return nothing

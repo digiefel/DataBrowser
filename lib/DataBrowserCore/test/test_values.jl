@@ -35,7 +35,7 @@ struct ValueFile <: AbstractDataSourceItem
 end
 DataBrowserAPI.id(::ValuesSource) = "values"
 DataBrowserAPI.label(::ValuesSource) = "values"
-DataBrowserAPI.items(::ValuesSource; kwargs...) = [ValueFile(name) for name in NAMES]
+DataBrowserAPI.watch_source(::ValuesSource, on_change; cancel_token) = on_change(DataBrowserAPI.SourceChanges([ValueFile(name) for name in NAMES]; complete=true))
 DataBrowserAPI.id(file::ValueFile) = file.name
 DataBrowserAPI.label(file::ValueFile) = file.name
 DataBrowserAPI.fingerprint(::ValueFile) = 1

@@ -7,7 +7,7 @@
 #   project. A worker never reads or writes the tables.
 #
 # ```text
-#   scan, source watcher, windows, scripts ──▶ inbox: functions for the bookkeeper to run
+#   source, windows, scripts ──▶ inbox: functions for the bookkeeper to run
 #                                                │
 #                       ┌────────────────────────▼─────────────────────────┐
 #                       │ bookkeeper: applies the functions and the results │
@@ -540,7 +540,7 @@ end
 function record_pass!(workspace::Workspace, busy::Bool)::Nothing
     items = workspace.items
     quiet = !busy && workspace.running == 0 && isempty(workspace.engine.queue) && isempty(workspace.writes) &&
-        (@atomic workspace.writing) == 0 && !source_scan_running(workspace) && !cache_work_running(workspace)
+        (@atomic workspace.writing) == 0 && workspace.listed
     ## Without a reader that waits, a pass takes no lock.
     (quiet || busy) || return nothing
     @lock items.lock begin

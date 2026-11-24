@@ -92,9 +92,7 @@ argument_revision(workspace::Workspace, x::Union{Tuple,AbstractVector{<:Union{Co
     foldl((seed, v) -> hash(argument_revision(workspace, v), seed), x; init=UInt64(0))
 argument_revision(workspace::Workspace, x::Selection)::UInt64 =
     foldl((seed, c) -> hash(workspace.engine.result[c], seed), inputs(workspace, x); init=hash(argument_id(x)))
-# A source item without a fingerprint may have changed at any time: its result is never the last one.
-argument_revision(::Workspace, x::AbstractDataSourceItem)::UInt64 =
-    fingerprint(x) === nothing ? rand(UInt64) : hash(id(x), hash(repr(fingerprint(x))))
+argument_revision(::Workspace, x::AbstractDataSourceItem)::UInt64 = hash(id(x), hash(repr(fingerprint(x))))
 argument_revision(::Workspace, x)::UInt64 = hash(argument_id(x))
 
 argument_type(workspace::Workspace, x::ComputationKey) = workspace.engine.result_type[x]

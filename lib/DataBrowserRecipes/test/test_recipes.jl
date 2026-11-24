@@ -3,7 +3,6 @@ using Test, DataBrowserRecipes, DataBrowserAPI
 import DataBrowserSources
 using DataBrowserSources: DirectorySource
 using DataBrowserCore: open_workspace, close_workspace!, wait_workspace_idle!, select
-using CancellationTokens: CancellationTokenSource, get_token
 
 struct RecipeSource <: AbstractDataSource end
 struct RecipeFile <: AbstractDataSourceItem
@@ -49,7 +48,7 @@ end
     mktempdir() do dir
         write(joinpath(dir, "sample.csv"), "x,y\n1,2\n3,4\n")
         source = open_source(DirectorySource(dir))
-        file = only(filter(item -> endswith(id(item), ".csv"), items(source; cancel_token=get_token(CancellationTokenSource()))))
+        file = DataBrowserSources.index_source_file(joinpath(dir, "sample.csv"), dir)
         # A registration defines methods, which a running function calls with `@invokelatest`.
         project = register_csv!(define_project("csv"))
         item = @invokelatest read(project, source, file)
@@ -64,7 +63,6 @@ end
 
         register_csv!(project; label=nothing)
         @test @invokelatest(label(project, item)) == id(item)
-        close_source!(source)
     end
 end
 

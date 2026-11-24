@@ -13,7 +13,7 @@
 #     address                         value                                   new revision
 #     views                           the views                               visualize!
 #     layout                          what a client wrote last                write!
-#     status                          how far the workspace has got           a read, a process, the scan
+#     status                          how far the workspace has got           a read, a process, a batch
 #     view/table1/input/rows          the selected items                      select!, tags, new results
 #     view/table1/output/selection    what the view wrote last                write!
 #     view/table1/state/scrollTop     what the view wrote last                write!
@@ -236,7 +236,7 @@ The revision of the value at `address`: a number that increases each time the va
 
 - `views` counts the views added.
 - `layout`, an output or a state counts its writes.
-- `status` counts the changes of the workspace: a read, a `process` or a step of the scan.
+- `status` counts the changes of the workspace: a read, a `process` or a batch of source items.
 - An input counts its changes: other ids, as after `select!` for a `LiveSelection` or after a write
   to the output that a `Link` names, and a new result, label, tags, metadata or readiness of one
   of its items. A `Computed` input also counts each time its computation starts, and each time its
@@ -759,7 +759,7 @@ function read(workspace::Workspace, address::AbstractString; path=(), rows=nothi
         status = workspace_status(workspace)
         completed, total, _ = work_counts(workspace)
         ## The counts of the source items found and read, of the items, and of the calls done and asked for.
-        found = part(JSON.json((; status.label, status.busy, finding=workspace.scan.state === :discovering,
+        found = part(JSON.json((; status.label, status.busy, finding=!workspace.listed,
             status.counts.sources, status.counts.read, status.counts.items, completed, total,
             errors=length(status.errors))); asked...)
     else

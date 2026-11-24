@@ -64,18 +64,6 @@ import DataBrowserAPI: AbstractView, ViewInput, ViewOutput, LiveSelection, Fixed
 
 
 """
-State of the workspace's source scan: running or idle, cancel token, and how many sources were found.
-"""
-mutable struct WorkspaceScan
-    state::Symbol
-    error::String
-    cancel_token::Union{Nothing,CancellationTokenSource}
-    discovered::Base.Threads.Atomic{Int}
-end
-
-WorkspaceScan()::WorkspaceScan = WorkspaceScan(:idle, "", nothing, Base.Threads.Atomic{Int}(0))
-
-"""
 The *shared state* of a workspace: the ids of its selection, in the order given, with ids of items
 that the workspace does not have yet or no longer has; its tags, as `tags.txt` keeps them, and why
 that file could not be read, if it could not; the order of its items, set by `sort!`; and the
@@ -123,11 +111,10 @@ later): watchers read `WorkspaceStatus` and nothing else about jobs, progress, o
 recomputed only after engine publications and discovery progress, so an idle render loop reads a
 cached value instead of rebuilding strings every frame.
 
-- `level` drives the watcher's color/emphasis: `:none`, `:busy`, `:fresh`, `:stale`, `:missing`,
-  `:error`.
-- `label` is a short word for a button or chip ("Building", "Fresh", "Errors").
+- `level` drives the watcher's color/emphasis: `:busy`, `:fresh` or `:error`.
+- `label` is a short word for a button or chip ("Working", "Ready", "Errors").
 - `detail` is the one merged human line: the live activity while `busy`, otherwise a short state.
-- `busy` is true while any scan, processing, or cache work runs.
+- `busy` is true until the source reported every source item, and while any work runs.
 - `progress` is a determinate fraction when counts are known, or `nothing` for an indeterminate or
   absent bar.
 - `counts` carries the numbers shown by status watchers.
@@ -395,12 +382,11 @@ mutable struct Workspace
     ## What the tree views keep, under its lock; `recount!` and `rooted!` change it.
     trees::Base.Lockable{Trees,ReentrantLock}
     cache::WorkspaceCache
-    scan::WorkspaceScan
-    ## The cache is the persistence side of the scan, not a separately cancellable job, so it needs
-    ## only a visible state and last error.
-    cache_state::Symbol
-    cache_error::String
-    ## Last recoverable failure reported by the source watcher; cleared by the next good update.
+    ## The numbers of the source items that the source reported since its last complete batch (see
+    ## `SourceChanges`), and whether it sent a complete batch yet.
+    reported::BitSet
+    listed::Bool
+    ## The last failure that the source reported; the next batch clears it.
     source_error::String
     ## Requested disk cache. Kept even when a schema error falls back to a memory cache, so a
     ## rebuild can open a real disk cache again.
@@ -434,7 +420,7 @@ function Workspace(
     folder = dirname(Base.active_project())
     ## A rebuild starts from no catalog; closing then replaces the tables saved for this source.
     engine = load_catalog(cache && !rebuild ? catalog : "", project, source)
-    cache_state = WorkspaceCache(catalog, cache, nothing, :load)
+    cache_state = WorkspaceCache(catalog, cache, nothing, rebuild ? :rebuild : :update)
     workspace = Workspace(
         project, source, folder, engine,
         Worker[], nothing, false, Base.Event(true), Any[], Threads.SpinLock(), false, nothing, Job[], Int32[], 0, 0, (0, 0, 0),
@@ -449,8 +435,7 @@ function Workspace(
         Views(project, folder),
         Base.Lockable(Trees()),
         cache_state,
-        WorkspaceScan(),
-        :idle, "", "",
+        BitSet(), false, "",
         cache,
         Base.Lockable(Task[]), ReentrantLock(),
         Base.Threads.Atomic{Int}(0), -1 => WorkspaceStatus(),
@@ -478,8 +463,7 @@ function Base.show(io::IO, ::MIME"text/plain", workspace::Workspace)
     println(io, "Workspace · ", project_name(workspace.project))
     println(io, "  source label: ", label(workspace.source))
     println(io, "  source:       ", id(workspace.source))
-    println(io, "  scan:         ", workspace.scan.state)
-    println(io, "  cache:        ", workspace.cache_state)
+    println(io, "  listed:       ", workspace.listed)
     println(io, "  items:        ", length(items(workspace)))
     print(io,   "  failures:     ", length((@atomic workspace.items.version).errors))
     workspace.closed && print(io, "\n  (closed)")

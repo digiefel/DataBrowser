@@ -10,7 +10,7 @@ struct TreeFile <: API.AbstractDataSourceItem
 end
 API.id(::TreeSource) = "samples"
 API.label(::TreeSource) = "samples"
-API.items(::TreeSource; kwargs...) = TreeFile.(["a", "b", "c", "run"])
+API.watch_source(::TreeSource, on_change; cancel_token) = on_change(API.SourceChanges(TreeFile.(["a", "b", "c", "run"]); complete=true))
 API.id(file::TreeFile) = file.name
 API.label(file::TreeFile) = file.name
 API.fingerprint(::TreeFile) = 1
@@ -77,5 +77,40 @@ end
         finally
             popfirst!(DEPOT_PATH)
         end
+    end
+end
+
+# A source that reports the batches put in its channel, until the channel closes.
+struct LiveTreeSource <: API.AbstractDataSource
+    batches::Channel{API.SourceChanges}
+end
+API.id(::LiveTreeSource) = "samples"
+API.label(::LiveTreeSource) = "samples"
+API.watch_source(source::LiveTreeSource, on_change; cancel_token) = foreach(on_change, source.batches)
+API.read(project::TreeProject, ::LiveTreeSource, file::TreeFile) = API.read(project, TreeSource(), file)
+
+@testset "the tree stays as it is when the source has reported every source item, and takes later ones alike" begin
+    source = LiveTreeSource(Channel{API.SourceChanges}(Inf))
+    workspace = W.open_workspace(TreeProject(), source; cache=false)
+    try
+        W.visualize!(workspace, W.TreeView(); id="tree")
+        lines() = read(workspace, "view/tree/input/items").table
+        put!(source.batches, API.SourceChanges(TreeFile.(["run", "a"])))
+        put!(source.batches, API.SourceChanges(TreeFile.(["b"])))
+        W.write!(workspace, "view/tree/state/expanded", ["samples", "run"])
+        @test timedwait(() -> lines().id == ["samples", "run", "a", "b"] && all(==("CURRENT"), lines().readiness), 20) === :ok
+        before = lines()
+        put!(source.batches, API.SourceChanges(TreeFile[]; complete=true))
+        W.wait_workspace_idle!(workspace; timeout=20)
+        @test lines() == before
+        put!(source.batches, API.SourceChanges(TreeFile.(["c"])))
+        W.wait_workspace_idle!(workspace; timeout=20)
+        # A member shows in the order in which it came to the workspace.
+        @test timedwait(() -> lines().id == ["samples", "run", "a", "b", "c"], 20) === :ok
+        @test lines().expanded == [true, true, false, false, false]
+    finally
+        close(source.batches)
+        W.close_workspace!(workspace)
+        rm(joinpath(dirname(Base.active_project()), "databrowser.toml"); force=true)
     end
 end

@@ -30,7 +30,7 @@ end
 DataBrowserAPI.project_name(::FitTestProject) = "fits"
 DataBrowserAPI.id(::FitTestSource) = "devices"
 DataBrowserAPI.label(::FitTestSource) = "devices"
-DataBrowserAPI.items(source::FitTestSource; kwargs...) = FitTestFile.(source.devices)
+DataBrowserAPI.watch_source(source::FitTestSource, on_change; cancel_token) = on_change(DataBrowserAPI.SourceChanges(FitTestFile.(source.devices); complete=true))
 DataBrowserAPI.id(file::FitTestFile) = file.device.name
 DataBrowserAPI.label(file::FitTestFile) = file.device.name
 DataBrowserAPI.fingerprint(::FitTestFile) = 1

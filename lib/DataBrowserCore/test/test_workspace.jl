@@ -30,8 +30,7 @@ end
 EngineItem(key, data, meta) = EngineItem{:read}(key, data, meta)
 DataBrowserAPI.id(s::EngineSource) = s.name
 DataBrowserAPI.label(s::EngineSource) = s.name
-DataBrowserAPI.items(s::EngineSource; kwargs...) =
-    s.version == 0 ? EngineSourceItem[] : [EngineSourceItem(s.version, s.fail)]
+DataBrowserAPI.watch_source(s::EngineSource, on_change; cancel_token) = on_change(DataBrowserAPI.SourceChanges(s.version == 0 ? EngineSourceItem[] : [EngineSourceItem(s.version, s.fail)]; complete=true))
 DataBrowserAPI.id(::EngineSourceItem) = "source"
 DataBrowserAPI.label(::EngineSourceItem) = "source"
 DataBrowserAPI.fingerprint(s::EngineSourceItem) = (s.version, s.fail)
@@ -50,20 +49,6 @@ end
 DataBrowserAPI.process(::EngineProject, i::EngineItem{:read}) =
     [EngineItem{:processed}(string(n), (x=i.data.x .* 2,), merge(i.meta, Dict(:total => sum(i.data.x .* 2)))) for n in 1:only(i.data.x)]
 DataBrowserAPI.eager(::EngineProject, ::EngineItem) = true
-
-mutable struct ControlledSource <: AbstractDataSource
-    release::Channel{Nothing}
-end
-struct ControlledSourceItem <: AbstractDataSourceItem end
-DataBrowserAPI.id(::ControlledSource) = "controlled"
-DataBrowserAPI.label(::ControlledSource) = "controlled"
-DataBrowserAPI.items(
-    source::ControlledSource;
-    kwargs...,
-) = begin
-    take!(source.release)
-    ControlledSourceItem[]
-end
 
 struct TypedProject <: AbstractProject end
 DataBrowserAPI.project_name(::TypedProject) = "typed"
@@ -104,7 +89,7 @@ struct GatedSourceItem <: AbstractDataSourceItem
 end
 DataBrowserAPI.id(::GatedSource) = "gated"
 DataBrowserAPI.label(::GatedSource) = "gated"
-DataBrowserAPI.items(::GatedSource; kwargs...) = GatedSourceItem.(["folder/a", "folder/b"])
+DataBrowserAPI.watch_source(::GatedSource, on_change; cancel_token) = on_change(DataBrowserAPI.SourceChanges(GatedSourceItem.(["folder/a", "folder/b"]); complete=true))
 DataBrowserAPI.id(s::GatedSourceItem) = s.name
 DataBrowserAPI.label(s::GatedSourceItem) = s.name
 DataBrowserAPI.fingerprint(::GatedSourceItem) = 1
@@ -166,31 +151,6 @@ end
     finally
         W.close_workspace!(ws)
     end
-end
-
-@testset "rebuild availability follows scan state and outcome" begin
-    source = ControlledSource(Channel{Nothing}(1))
-    project = EngineProject("controlled", 0)
-    ws = W.open_workspace(project, source; cache=false)
-    try
-        @test !W.can_rebuild_cache(ws)
-
-        W.cancel_scan!(ws)
-        put!(source.release, nothing)
-        W.wait_workspace_idle!(ws; timeout=20)
-        @test !W.workspace_status(ws).busy
-        @test W.can_rebuild_cache(ws)
-
-        put!(source.release, nothing)
-        W.rebuild_cache!(ws)
-        settled(ws)
-        @test isempty(items_of(ws))
-        @test W.workspace_status(ws).level === :fresh
-    finally
-        W.close_workspace!(ws)
-    end
-    @test !W.can_rebuild_cache(ws)
-    @test_throws ErrorException W.rebuild_cache!(ws)
 end
 
 # Its item has the metadata `:input`, of the type of `input`. Its `process` also gives an item whose
@@ -471,7 +431,6 @@ end
                 settled(ws)
                 @test isempty(items_of(ws))
                 @test isempty(W.workspace_status(ws).errors)
-                @test W.can_rebuild_cache(ws)
                 W.rebuild_cache!(ws)
                 settled(ws)
                 @test isempty(items_of(ws))
@@ -530,7 +489,6 @@ end
             try
                 settled(ws)
                 @test !isempty(W.workspace_status(ws).errors)
-                @test W.can_rebuild_cache(ws)
                 W.rebuild_cache!(ws)
                 settled(ws)
                 @test !isempty(W.workspace_status(ws).errors)
@@ -584,7 +542,7 @@ end
 struct ManyGatedSource <: AbstractDataSource end
 DataBrowserAPI.id(::ManyGatedSource) = "many gated"
 DataBrowserAPI.label(::ManyGatedSource) = "many gated"
-DataBrowserAPI.items(::ManyGatedSource; kwargs...) = GatedSourceItem.(string.("item", 1:40))
+DataBrowserAPI.watch_source(::ManyGatedSource, on_change; cancel_token) = on_change(DataBrowserAPI.SourceChanges(GatedSourceItem.(string.("item", 1:40)); complete=true))
 DataBrowserAPI.read(p::GatedProject, ::ManyGatedSource, s::GatedSourceItem) = DataBrowserAPI.read(p, GatedSource(), s)
 
 @testset "the reads that had not run when the workspace closed run after it opens again" begin

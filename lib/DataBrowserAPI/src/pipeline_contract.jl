@@ -2,10 +2,9 @@
 The calls of a project: `read` for the source and for each of its source items, and `process` for
 the values that they give.
 
-A scan of the source starts from the read of the whole source, `read(project, source,
-source_items)`, which takes every source item that the source lists; the read of each source item,
-`read(project, source, item)`, follows from it. `read` is the only function that sees the
-source. `process` makes
+The workspace reads each source item that the source reports, `read(project, source, item)`, and
+the whole source, `read(project, source, source_items)`, which takes every source item reported so
+far. `read` is the only function that sees the source. `process` makes
 values from values. Each value that a call gives can go through `process` again, as long as a
 method of the project takes it. A project defines only the methods that it needs: a value that no
 method takes stays as it is.
@@ -36,13 +35,13 @@ There is no default: the workspace reads only the source items that a method of 
 """
 read(::AbstractProject, ::AbstractDataSource, ::AbstractDataSourceItem)
 
+# TODO(scale): the read of the whole source runs again over every source item for each batch.
 """
     read(project, source, source_items::AbstractVector) -> AbstractDataItem or AbstractVector{<:AbstractDataItem}
 
-Read the whole source, the start of every scan: `source_items` holds every source item that
-`source` lists, in its order, and the read of each of them follows. The workspace calls it when it
-opens, and again when source items are added or removed, so it has to be quick: it may look at the
-source items, such as their paths, but not read them.
+Read the whole source: `source_items` holds every source item that `source` reported so far, in
+its order. The workspace calls it again after each batch of source items that are added or removed,
+so it has to be quick: it may look at the source items, such as their paths, but not read them.
 
 The default gives the [`SourceGroup`](@ref) of the source. A project can define it to give the
 groups that make the structure of the source, such as a group for the files of each device named in

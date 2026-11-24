@@ -3,7 +3,7 @@ using DataFrames: DataFrame, nrow
 
 # A project for the precompile workload, on the CSV files of `PRECOMPILE_FIXTURES`. The functions of
 # a user's project compile when the project first runs; this project runs the package code around
-# them: scan, read, process, analyze and the cache.
+# them: the source, read, process, analyze and the cache.
 function _precompile_project()
     project = define_project("Precompile")
     register_item!(project, :iv;

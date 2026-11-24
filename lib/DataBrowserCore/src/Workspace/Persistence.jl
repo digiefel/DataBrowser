@@ -128,6 +128,11 @@ function load_catalog(path::AbstractString, project::AbstractProject, source::Ab
         engine.pending[e] = true
         engine.waiting[engine.edge_reader[e]] += 1
     end
+    ## The calls of `process` that take an `eager` value run without being asked, as when they were made.
+    for c in 1:engine.computations
+        engine.state[c] != REMOVED && engine.kind[c] in (PROCESS, GROUP, MEMBER) && engine.value_eager[engine.argument[c]] &&
+            want!(engine, c, BACKGROUND_ITEM)
+    end
     return engine
 end
 

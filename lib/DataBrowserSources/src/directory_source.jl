@@ -1,5 +1,5 @@
 using BetterFileWatching
-using CancellationTokens: CancellationToken, CancellationTokenSource, OperationCanceledException, cancel, get_token, is_cancellation_requested
+using CancellationTokens: CancellationToken, OperationCanceledException, is_cancellation_requested
 
 using DataBrowserAPI:
     AbstractDataSource,
@@ -7,14 +7,12 @@ using DataBrowserAPI:
     SourceChanges,
     SourceError
 import DataBrowserAPI:
-    close_source!,
     fingerprint,
     id,
     label,
     members,
     metadata,
     open_source,
-    items,
     watch_source
 
 """
@@ -40,18 +38,16 @@ Hidden files and folders, whose names start with `.`, are not source items.
 While a workspace has the source open, the source watches the folder. It reports files and folders
 that are added, changed or removed. A folder changes when a member is added or removed.
 """
-mutable struct DirectorySource <: AbstractDataSource
+struct DirectorySource <: AbstractDataSource
     root_path::String
     recursive::Bool
-    watcher_task::Union{Nothing,Task}
-    watcher_cancel::Union{Nothing,CancellationTokenSource}
 end
 
 function DirectorySource(root_path::AbstractString; recursive::Bool=true)::DirectorySource
     ## `dirname(joinpath(path, ""))` removes a trailing `/`. With it, the same folder would have
     ## another id, and so another cache.
     root = dirname(joinpath(abspath(expanduser(root_path)), ""))
-    return DirectorySource(root, recursive, nothing, nothing)
+    return DirectorySource(root, recursive)
 end
 
 """
@@ -115,42 +111,33 @@ function index_source_file(path::AbstractString, root::AbstractString)::SourceFi
     )
 end
 
-function items(
-    source::DirectorySource;
-    on_progress::Union{Nothing,Function}=nothing,
-    on_item::Union{Nothing,Function}=nothing,
-    cancel_token::CancellationToken,
-)::Vector{AbstractDataSourceItem}
-    found = AbstractDataSourceItem[]
-    function report(item::AbstractDataSourceItem)
-        push!(found, item)
-        on_item === nothing || on_item(item)
-        on_progress !== nothing && length(found) % 256 == 0 && on_progress(length(found))
-        return item
-    end
-    ## The source items directly in `folder`. A folder is reported after its members, so that its
-    ## members are complete when it is. An empty folder holds nothing, so it is not a source item.
-    function scan(folder::String)::Vector{AbstractDataSourceItem}
-        folder_members = AbstractDataSourceItem[]
-        for name in readdir(folder)
-            is_cancellation_requested(cancel_token) && throw(OperationCanceledException(cancel_token))
-            ## Hidden files and folders, such as `.git`, hold no source files.
-            startswith(name, ".") && continue
-            path = joinpath(folder, name)
-            ## A link to a folder can point to a folder above it, so links are not followed.
-            if isdir(path) && source.recursive && !islink(path)
-                below = scan(path)
-                isempty(below) || push!(folder_members,
-                    report(SourceDirectory(path, relpath(path, source.root_path), below)))
-            elseif isfile(path)
-                push!(folder_members, report(index_source_file(path, source.root_path)))
-            end
+# The source items below `folder`, added to `found`, each folder before its members, so that the
+# workspace reads first the folders, which make the groups of the tree; and the source items directly
+# in `folder`. A folder holds its members, so it is made after them. An empty folder holds nothing,
+# so it is not a source item.
+function walk!(found::Vector{AbstractDataSourceItem}, source::DirectorySource, folder::String, cancel_token::CancellationToken)::Vector{AbstractDataSourceItem}
+    folder_members = AbstractDataSourceItem[]
+    for name in readdir(folder)
+        is_cancellation_requested(cancel_token) && throw(OperationCanceledException(cancel_token))
+        ## Hidden files and folders, such as `.git`, hold no source files.
+        startswith(name, ".") && continue
+        path = joinpath(folder, name)
+        ## A link to a folder can point to a folder above it, so links are not followed.
+        if isdir(path) && source.recursive && !islink(path)
+            below = AbstractDataSourceItem[]
+            inside = walk!(below, source, path, cancel_token)
+            isempty(inside) && continue
+            directory = SourceDirectory(path, relpath(path, source.root_path), inside)
+            push!(folder_members, directory)
+            push!(found, directory)
+            append!(found, below)
+        elseif isfile(path)
+            file = index_source_file(path, source.root_path)
+            push!(folder_members, file)
+            push!(found, file)
         end
-        return folder_members
     end
-    scan(source.root_path)
-    on_progress === nothing || on_progress(length(found))
-    return found
+    return folder_members
 end
 
 function open_source(source::DirectorySource)::DirectorySource
@@ -160,58 +147,32 @@ function open_source(source::DirectorySource)::DirectorySource
     return source
 end
 
-function watch_source(
-    source::DirectorySource,
-    on_change::Function;
-    cancel_token::CancellationToken,
-)::Task
-    source.watcher_task === nothing || error(
-        "DirectorySource '$(source.root_path)' is already being watched",
-    )
-    cancel_source = CancellationTokenSource(cancel_token)
-    watch_token = get_token(cancel_source)
-    ## Typed, as the watcher replaces it: a captured variable that changes is otherwise of unknown type.
-    known::Dict{String,Any} = Dict(id(item) => fingerprint(item) for item in items(source; cancel_token=watch_token))
-    ## Ignore what `items` does not read: hidden files and folders, and the folders below a source
+# Report every source item of the folder, in batches of 256, the last batch complete; then walk the
+# folder again and report everything at each change of a file.
+# TODO(scale): each change walks the whole folder; report from the paths that the events name.
+function watch_source(source::DirectorySource, on_change::Function; cancel_token::CancellationToken)::Nothing
+    function report()
+        found = AbstractDataSourceItem[]
+        walk!(found, source, source.root_path, cancel_token)
+        foreach(batch -> on_change(SourceChanges(collect(batch))), Iterators.partition(found, 256))
+        on_change(SourceChanges(AbstractDataSourceItem[]; complete=true))
+    end
+    report()
+    ## Ignore what the walk does not read: hidden files and folders, and the folders below a source
     ## that is not recursive.
     ignore(path::AbstractString)::Bool =
         any(startswith('.'), split(path, '/')) || (!source.recursive && occursin('/', path))
-    task = Base.Threads.@spawn begin
+    watch_folder(source.root_path, cancel_token; ignore) do _
         try
-            watch_folder(source.root_path, watch_token; ignore) do _
-                is_cancellation_requested(watch_token) && return
-                found = items(source; cancel_token=watch_token)
-                is_cancellation_requested(watch_token) && return
-                current = Dict(id(item) => fingerprint(item) for item in found)
-                upserts = AbstractDataSourceItem[item for item in found if !isequal(get(known, id(item), nothing), fingerprint(item))]
-                removals = String[item_id for item_id in keys(known) if !haskey(current, item_id)]
-                isempty(upserts) && isempty(removals) && return
-                known = current
-                on_change(SourceChanges(upserts, removals))
-            end
+            report()
         catch error
             error isa OperationCanceledException && return
+            ## A file that leaves during the walk, for example: the next change walks again.
             on_change(SourceError(sprint(showerror, error)))
         end
     end
-    source.watcher_task = task
-    source.watcher_cancel = cancel_source
-    return task
-end
-
-"""
-    copy(source::DirectorySource) -> DirectorySource
-
-A new `DirectorySource` with the same folder and the same `recursive`. The copy is closed and starts
-without a watcher.
-"""
-Base.copy(source::DirectorySource) = DirectorySource(source.root_path; recursive=source.recursive)
-
-function close_source!(source::DirectorySource)::Nothing
-    source.watcher_cancel === nothing || cancel(source.watcher_cancel)
-    ## The task reports its own errors through `on_change`, so waiting for it does not throw.
-    source.watcher_task === nothing || wait(source.watcher_task)
-    source.watcher_task = nothing
-    source.watcher_cancel = nothing
     return nothing
 end
+
+# A `DirectorySource` holds no open resource, so a workspace that opens again can take it as it is.
+Base.copy(source::DirectorySource) = source

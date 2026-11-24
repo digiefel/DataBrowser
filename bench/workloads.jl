@@ -55,7 +55,7 @@ struct PreparedSource <: API.AbstractDataSource
 end
 API.id(::PreparedSource) = "prepared-benchmark"
 API.label(::PreparedSource) = "Prepared benchmark data"
-API.items(source::PreparedSource; kwargs...) = source.items
+API.watch_source(source::PreparedSource, on_change; cancel_token) = on_change(API.SourceChanges(source.items; complete=true))
 
 """
 Callback counts are correctness checks, not performance measurements. With `values`, the items are

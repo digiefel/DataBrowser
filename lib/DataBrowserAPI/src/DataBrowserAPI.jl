@@ -1,8 +1,8 @@
 """
 The types and functions that connect projects, sources and stores to the workspace.
 
-A project defines methods of `read` and `process` for its item types, a source lists its source
-items with `items`, and a store saves the results of the workspace. `DataBrowserCore` calls these
+A project defines methods of `read` and `process` for its item types, a source reports its source
+items with `watch_source`, and a store saves the results of the workspace. `DataBrowserCore` calls these
 functions. `DataBrowserSources`, `DataBrowserCache`, `DataBrowserRecipes` and `DataBrowserPlots`
 define methods of them, as a project does.
 """

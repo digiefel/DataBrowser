@@ -13,7 +13,7 @@ struct ChipsFile <: AbstractDataSourceItem end
 DataBrowserAPI.id(::ChipsSource) = "chips"
 DataBrowserAPI.label(::ChipsSource) = "chips"
 DataBrowserAPI.label(::ChipsFile) = "file"
-DataBrowserAPI.items(::ChipsSource; kwargs...) = [ChipsFile()]
+DataBrowserAPI.watch_source(::ChipsSource, on_change; cancel_token) = on_change(DataBrowserAPI.SourceChanges([ChipsFile()]; complete=true))
 DataBrowserAPI.id(::ChipsFile) = "file"
 DataBrowserAPI.fingerprint(::ChipsFile) = 1
 

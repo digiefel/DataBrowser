@@ -11,7 +11,7 @@ struct WaferFile <: AbstractDataSourceItem
 end
 DataBrowserAPI.id(::WafersSource) = "wafers"
 DataBrowserAPI.label(::WafersSource) = "wafers"
-DataBrowserAPI.items(::WafersSource; kwargs...) = [WaferFile("w1"), WaferFile("w2")]
+DataBrowserAPI.watch_source(::WafersSource, on_change; cancel_token) = on_change(DataBrowserAPI.SourceChanges([WaferFile("w1"), WaferFile("w2")]; complete=true))
 DataBrowserAPI.id(file::WaferFile) = file.name
 DataBrowserAPI.label(file::WaferFile) = file.name
 DataBrowserAPI.fingerprint(::WaferFile) = 1

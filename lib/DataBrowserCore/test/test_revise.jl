@@ -8,7 +8,7 @@ struct SourceItem <: API.AbstractDataSourceItem end
 API.id(::Source) = "saved code"
 API.id(::SourceItem) = "sample"
 API.label(source::Union{Source,SourceItem}) = API.id(source)
-API.items(::Source; kwargs...) = [SourceItem()]
+API.watch_source(::Source, on_change; cancel_token) = on_change(API.SourceChanges([SourceItem()]; complete=true))
 API.fingerprint(::SourceItem) = 1
 
 @testset "saved process edits update registered results while the REPL is idle" begin

@@ -39,7 +39,7 @@ ComputationItem(name, data, metadata) = ComputationItem(name, data, metadata, 1.
 DataBrowserAPI.project_name(::ComputationProject) = "computation-graph"
 DataBrowserAPI.id(::ComputationSource) = "computation-source"
 DataBrowserAPI.label(::ComputationSource) = "computation-source"
-DataBrowserAPI.items(::ComputationSource; kwargs...) = [ComputationFile()]
+DataBrowserAPI.watch_source(::ComputationSource, on_change; cancel_token) = on_change(DataBrowserAPI.SourceChanges([ComputationFile()]; complete=true))
 DataBrowserAPI.id(::ComputationFile) = "input"
 DataBrowserAPI.label(::ComputationFile) = "input"
 DataBrowserAPI.fingerprint(::ComputationFile) = 1
@@ -131,7 +131,7 @@ end
 DataBrowserAPI.project_name(::PolicyProject) = "type-policy-reopen"
 DataBrowserAPI.id(::PolicySource) = "policy-source"
 DataBrowserAPI.label(::PolicySource) = "policy-source"
-DataBrowserAPI.items(source::PolicySource; kwargs...) = (source.scans[] += 1; [ComputationFile()])
+DataBrowserAPI.watch_source(source::PolicySource, on_change; cancel_token) = on_change(DataBrowserAPI.SourceChanges((source.scans[] += 1; [ComputationFile()]); complete=true))
 DataBrowserAPI.storage(project::PolicyProject, ::Type{<:ComputationItem}) = project.retain[] ? MemoryStore() : nothing
 DataBrowserAPI.read(project::PolicyProject, ::PolicySource, file::ComputationFile) =
     read(project.project, ComputationSource(), file)
