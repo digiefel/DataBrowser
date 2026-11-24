@@ -726,7 +726,7 @@ end
     set_state!(workspace, c, state)
 
 Set the state of the computation `c`, and keep the counts of each kind of computation in each
-state.
+state, and for the pipeline, of each type of value that its computations take (see `TypeCounts`).
 """
 function set_state!(workspace::Workspace, c::Integer, state::State)::Nothing
     engine = workspace.engine
@@ -738,6 +738,17 @@ function set_state!(workspace::Workspace, c::Integer, state::State)::Nothing
     kind <= size(engine.counts, 1) || (kind = size(engine.counts, 1))
     before == REMOVED || (engine.counts[kind, Int(before) + 1] -= 1)
     state == REMOVED || (engine.counts[kind, Int(state) + 1] += 1)
+    if engine.kind[c] != EVALUATE
+        ## `c` leaves the counts of the type that it was counted under, and joins those of the type
+        ## that it takes now: the type of its source item, or of the value that it takes.
+        read, t = engine.kind[c] == READ, engine.tally[c]
+        before == REMOVED || t == 0 || ((read ? engine.type_counts[t].reads : engine.type_counts[t].processes)[Int(before) + 1] -= 1)
+        argument = engine.argument[c]
+        t = state == REMOVED ? Int32(0) : read ? type_number!(workspace, typeof(engine.source_item[engine.target[c]])) :
+            argument == 0 ? Int32(0) : engine.type_number[argument]
+        t == 0 || ((read ? type_counts!(engine, t).reads : type_counts!(engine, t).processes)[Int(state) + 1] += 1)
+        engine.tally[c] = t
+    end
     engine.state[c] = state
     return nothing
 end
@@ -915,7 +926,11 @@ function apply_done!(workspace::Workspace, worker::Worker, done::Done, reports::
         recycle_computation!(workspace, c)
         return nothing
     end
-    done.execution === nothing || (engine.execution[c] = done.execution)
+    if done.execution !== nothing
+        engine.execution[c] = done.execution
+        t = engine.tally[c]
+        t == 0 || (found = engine.type_counts[t]; found.seconds += done.execution.duration; found.jobs += 1)
+    end
     ## The computation takes the revision of the job only now: one whose job did not end before the
     ## workspace closed keeps the revision of its last result.
     engine.revision[c] = job.revision
@@ -1025,16 +1040,17 @@ function recycle_computation!(workspace::Workspace, c::Integer)::Nothing
 end
 
 """
-    alloc_computation!(workspace, kind, x) -> Int32
+    alloc_computation!(workspace, kind, x, argument=0) -> Int32
 
-A new computation of `kind`, which takes a version of the value with the number `x`, or reads the
-source item `x`: missing, with no priority.
+A new computation of `kind`, which takes a version of the value with the number `x`, the value with
+the key `argument`, or reads the source item `x`: missing, with no priority.
 """
-function alloc_computation!(workspace::Workspace, kind::UInt8, x::Integer)::Int32
+function alloc_computation!(workspace::Workspace, kind::UInt8, x::Integer, argument::Integer=0)::Int32
     engine = workspace.engine
     c = isempty(engine.free_computations) ? (engine.computations += Int32(1)) : pop!(engine.free_computations)
     engine.kind[c] = kind
     engine.target[c] = x
+    engine.argument[c] = argument
     engine.state[c] = REMOVED
     set_state!(workspace, c, MISSING)
     engine.changes[c] += UInt32(1)

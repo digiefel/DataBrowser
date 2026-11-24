@@ -31,7 +31,7 @@ end
 # the queues.
 const UNSAVED = (:held, :process_methods, :code, :signatures, :codes, :execution, :running, :again, :waiting, :changed, :priority, :want, :request,
     :queue, :pending, :marks, :settles, :ready, :demanded, :refreshes, :joins, :followed, :old_values, :output_ids, :given_ids,
-    :evaluated, :computation)
+    :evaluated, :computation, :type_counts)
 
 """
     save_catalog(workspace)
@@ -121,6 +121,8 @@ function load_catalog(path::AbstractString, project::AbstractProject, source::Ab
         end
         engine.state[c], engine.changed[c] = STALE, true
         engine.counts[engine.kind[c] + 1, Int(STALE) + 1] += 1
+        t = engine.tally[c]
+        t == 0 || ((engine.kind[c] == READ ? type_counts!(engine, t).reads : type_counts!(engine, t).processes)[Int(STALE) + 1] += 1)
     end
     ## A group process waits for no member version: none has a priority yet.
     for e in 1:engine.edges

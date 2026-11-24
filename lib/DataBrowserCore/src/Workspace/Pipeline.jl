@@ -575,8 +575,8 @@ function upsert_process_call!(workspace::Workspace, kind::UInt8, x::Int32, c::In
         mark_stale!(workspace, found)
         return nothing
     end
-    found = alloc_computation!(workspace, kind, x)
-    engine.input[found], engine.argument[found], engine.group[found], engine.group_value[found] = c, argument, group, group_value
+    found = alloc_computation!(workspace, kind, x, argument)
+    engine.input[found], engine.group[found], engine.group_value[found] = c, group, group_value
     engine.depth[found], engine.origin[found] = engine.depth[c] + 1, engine.origin[c]
     engine.next_call[found], engine.first_call[c] = engine.first_call[c], found
     add_edge!(engine, c, found)

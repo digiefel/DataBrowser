@@ -212,6 +212,21 @@ How far the work for a computation is, and so for each item whose latest version
 # three calls of `process` (see [`Pipeline.jl`](Pipeline.md)), and a computation given to `evaluate`.
 const READ, PROCESS, GROUP, MEMBER, EVALUATE = 0x00, 0x01, 0x02, 0x03, 0x04
 
+"""
+The computations of the pipeline that take values of one type, as the status window of a client
+shows them: how many reads and how many calls of `process` are in each state, `MISSING`, `STALE`,
+`COMPUTED` and `ERRORED`, and the seconds that their jobs took in this session, with the number of
+these jobs. A read takes a source item, and a call of `process` takes an item.
+"""
+mutable struct TypeCounts
+    const reads::Vector{Int}
+    const processes::Vector{Int}
+    seconds::Float64
+    jobs::Int
+end
+TypeCounts() = TypeCounts(zeros(Int, 4), zeros(Int, 4), 0.0, 0)
+Base.copy(x::TypeCounts) = TypeCounts(copy(x.reads), copy(x.processes), x.seconds, x.jobs)
+
 # The priorities of computations, highest last. A computation that a window shows or a script
 # reads comes first, then the reads of source items, then the background work.
 const BACKGROUND_ITEM = 0x01
@@ -652,6 +667,8 @@ mutable struct Engine
     const first_call::Column{Int32}
     const next_call::Column{Int32}
     const execution::Column{Union{Nothing,ComputationExecution}}
+    ## The number of the type under which `type_counts` counts it, 0 for none.
+    const tally::Column{Int32}
     ## The keys of removed computations, which later computations take, and the highest key.
     const free_computations::Vector{Int32}
     computations::Int32
@@ -733,6 +750,17 @@ mutable struct Engine
     const old_values::Vector{Int32}
     const output_ids::Vector{Int32}
     const given_ids::Vector{Int32}
-    ## The number of computations of each kind in each state.
+    ## The number of computations of each kind in each state, and the counts of each type of value
+    ## by its number.
     const counts::Matrix{Int}
+    const type_counts::Vector{TypeCounts}
+end
+
+# The counts of the type with the number `t`, new for a type counted first.
+function type_counts!(engine::Engine, t::Integer)::TypeCounts
+    found = engine.type_counts
+    while length(found) < t
+        push!(found, TypeCounts())
+    end
+    return found[t]
 end

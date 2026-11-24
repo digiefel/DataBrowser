@@ -57,8 +57,11 @@ function publish!(workspace::Workspace)::Nothing
     computed, errored = Int(COMPUTED), Int(ERRORED)
     counts = WorkspaceCounts(count((READ,), 0:3), count((READ,), (computed, errored)), length(engine.versions),
         count((PROCESS, GROUP, MEMBER), (computed,)))
+    ## The counts of each type that some computation took, by the number of the type.
+    types = Pair{Type,TypeCounts}[engine.process_methods[t].T => copy(found)
+        for (t, found) in enumerate(engine.type_counts) if any(!iszero, found.reads) || any(!iszero, found.processes)]
     @lock items.lock begin
-        @atomic items.version = Version(engine, engine.errors, counts, Threads.atomic_add!(workspace.generation, 1) + 1)
+        @atomic items.version = Version(engine, engine.errors, counts, Threads.atomic_add!(workspace.generation, 1) + 1, types)
         isempty(items.answers) || (union!(items.pending, workspace.changed); notify(items.asking))
         union!(items.untold, workspace.changed)
         notify(items.published)

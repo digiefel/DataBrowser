@@ -148,7 +148,7 @@ function Engine()
         column(State, REMOVED), column(Bool, false), column(Bool, false), ints(), column(Bool, false), column(UInt8, 0x00), column(UInt8, 0x00),
         column(UInt8, 0x00), column(UInt32, UInt32(0)),
         column(UInt64, UInt64(0)), column(UInt64, UInt64(0)), column(Type, Nothing), column(UInt64, UInt64(0)),
-        ints(), column(Int32, Int32(-1)), ints(), ints(), column(Union{Nothing,ComputationExecution}, nothing),
+        ints(), column(Int32, Int32(-1)), ints(), ints(), column(Union{Nothing,ComputationExecution}, nothing), ints(),
         Int32[], Int32(0), Dict{Int32,Vector{Int32}}(), Dict{Int32,GroupCallMembers}(),
         Dict{Computation,Int32}(), Dict{Int32,Computation}(),
         ints(), ints(), ints(), ints(), ints(), ints(), ints(), ints(), column(Bool, false), column(Bool, false), Int32[], Int32(0),
@@ -158,7 +158,7 @@ function Engine()
         IdDict{Type,Int32}(NoResult => Int32(1)), ProcessMethods[], IdDict{Type,Code}(), Dict{Tuple{UInt8,Int32},Type}(), Dict{Tuple{UInt8,Int32},Code}(),
         Base.PersistentDict{Int32,Pair{String,String}}(),
         PriorityQueue(VIEWED_ITEM), Int32[], Tuple{Int32,Bool}[], Int32[], Int32[],
-        Tuple{Int32,Int32}[], Tuple{Int32,Int32}[], Tuple{Int32,Int32}[], Int32[], Int32[], Int32[], zeros(Int, 5, 5))
+        Tuple{Int32,Int32}[], Tuple{Int32,Int32}[], Tuple{Int32,Int32}[], Int32[], Int32[], Int32[], zeros(Int, 5, 5), TypeCounts[])
 end
 
 """
@@ -189,9 +189,10 @@ A *version* of the items of a workspace, as windows and scripts read it: the col
 by their numbers (`id`; `version`, the computation of the latest version, 0 when the workspace does
 not have the item; `label`, `type`, `value`, the key of the latest value that has a result,
 `groups` and `source`), the metadata columns by the keys of the values, the `errors` and the counts
-of the workspace, and the generation of its publish. The columns are those of the engine, which the
-bookkeeper writes in place, so a reader sees changes at once; `metadata`, `errors`, `counts` and
-`generation` stay as they were published.
+of the workspace, the counts of each type of value that a computation takes (see `TypeCounts`), and
+the generation of its publish. The columns are those of the engine, which the bookkeeper writes in
+place, so a reader sees changes at once; `metadata`, `errors`, `counts`, `types` and `generation`
+stay as they were published.
 """
 struct Version
     engine::Engine
@@ -200,11 +201,12 @@ struct Version
     metadata::Dict{Symbol,Column}
     errors::Base.PersistentDict{Int32,Pair{String,String}}
     counts::WorkspaceCounts
+    types::Vector{Pair{Type,TypeCounts}}
     generation::Int
 end
-Version(engine::Engine, errors, counts::WorkspaceCounts, generation::Int) = Version(engine,
+Version(engine::Engine, errors, counts::WorkspaceCounts, generation::Int, types=Pair{Type,TypeCounts}[]) = Version(engine,
     (; id=engine.ids.to_id, version=engine.versions.latest, engine.label, engine.type, engine.value, groups=GroupIds(engine), source=SourceIds(engine)),
-    copy(engine.metadata), errors, counts, generation)
+    copy(engine.metadata), errors, counts, types, generation)
 
 """
 What windows and scripts read of a workspace, and wait for: the latest published [`Version`](@ref),
