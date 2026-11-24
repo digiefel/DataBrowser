@@ -106,8 +106,9 @@ version cannot read back counts as missing, so Core computes it again.
 
 When a metadata value cannot be saved in a column, or has another type than the values written
 before under its name, the store logs the error and drops the item, which then counts as missing.
-Recently written or read values also stay in
-memory, as in [`MemoryStore`](@ref).
+Once a value is in the queues of the file, `read` reads it back from there or from the file: the
+store keeps no other copy in memory, so its memory stays within the limits of the queues and of
+DuckDB, whatever the number and size of the values.
 
 While a store is open on `path`, `DuckDBStore(path)` returns that store, so several item types can
 share one file. `close` closes it for all of them; closing it again does nothing.
@@ -140,8 +141,6 @@ mutable struct DuckDBStore <: DataBrowserAPI.AbstractStore
     metadata_rows::WideRowStore{StoredKey}
     ## The metadata of each item.
     metadata::Dict{StoredKey,Dict{Symbol,Any}}
-    ## Recently written items, by their key in the file.
-    recent::RecentValues{StoredKey,Any}
 end
 
 const OPEN_STORES = (lock=ReentrantLock(), paths=Dict{String,DuckDBStore}())
@@ -201,13 +200,12 @@ function open_duckdb_store(path::String)
         RowStore{StoredKey,SerializedRow}(writer, "stored_values", ("type", "revision");
             weight_limit=CACHE_MEMORY_LIMIT_MIB[] * 2^20 ÷ 16),
         TabularFamilyStore(writer; weight_limit=CACHE_BUFFER_ROW_LIMIT),
-        shell_rows, read(shell_rows), metadata_rows, read(metadata_rows),
-        RecentValues{StoredKey,Any}())
+        shell_rows, read(shell_rows), metadata_rows, read(metadata_rows))
     start!(store.queue, store)
     return store
 end
 
-# The key under which the file and `recent` keep the item of type `T` and revision `key`. Each
+# The key under which the file keeps the item of type `T` and revision `key`. Each
 # thread keeps the name of each type in `TYPE_TEXTS`: printing a type can take hundreds of
 # microseconds, and one lock for all threads would make them wait for each other.
 # FIXME: `string(T)` depends on the modules that Main uses ("DataFrame" after `using DataFrames`,
@@ -225,7 +223,7 @@ end
 
 Base.write(store::DuckDBStore, key::Integer, value) = put!(store.queue, UInt64(key), value)
 
-# Add `value`, given to `write` under `key`, to the stores of the file and to `recent`, unless a later
+# Add `value`, given to `write` under `key`, to the stores of the file, unless a later
 # `write` or a `delete!` of its key replaced it in the queue.
 function prepare!(store::DuckDBStore, key::UInt64, value)::Nothing
     waiting(store.queue, key, value) || return nothing
@@ -268,7 +266,6 @@ function prepare!(store::DuckDBStore, key::UInt64, value)::Nothing
                     value isa DataBrowserAPI.AbstractDataItem ? String(id(value)) : missing, bytes)))
                 push!(store.serialized_ids, stored)
             end
-            append!(store.recent, stored, value)
             delete!(store.queue, typeof(value), key)
         end
         ## `maxlog` limits the messages of each `_id`, so each type gives one warning.
@@ -296,15 +293,9 @@ function Base.read(store::DuckDBStore, ::Type{T}, keys::AbstractVector)::Vector{
     ## The shell of an item whose data was serialized, or `nothing` for a value serialized whole.
     serialized = Pair{Int,Union{Nothing,StoredShell}}[]
     for (position, key) in pairs(stored)
-        ## A value that waits in the queue is newer than the one in `recent`.
         found = read_hit(store.queue, T, UInt64(keys[position]))
         if found !== nothing
             items[position] = something(found)
-            continue
-        end
-        recent = read_hit(store.recent, key)
-        if recent !== nothing
-            something(recent) isa T && (items[position] = something(recent))
             continue
         end
         @lock store.lock begin
@@ -395,7 +386,6 @@ end
 
 function Base.haskey(store::DuckDBStore, ::Type{T}, key::Integer)::Bool where {T}
     stored = stored_key(T, key)
-    haskey(store.recent, stored) && return true
     haskey(store.queue, T, UInt64(key)) && return true
     return @lock store.lock haskey(store.shells, stored) || stored in store.serialized_ids
 end
@@ -408,9 +398,8 @@ function Base.delete!(store::DuckDBStore, ::Type{T}, key::Integer) where {T}
     return store
 end
 
-# Delete the value under `stored`, its key in the file, from memory and from the file.
+# Delete the value under `stored`, its key in the file, from the file and from its queues.
 function Base.delete!(store::DuckDBStore, stored::StoredKey)
-    delete!(store.recent, stored)
     @lock store.lock begin
         pop!(store.metadata, stored, nothing) === nothing || delete!(store.metadata_rows, stored)
         if pop!(store.shells, stored, nothing) !== nothing
@@ -423,10 +412,12 @@ function Base.delete!(store::DuckDBStore, stored::StoredKey)
     return store
 end
 
-# TODO(perf): the size in the file, also once the value has left `recent`. A value that waits in
-# the queue has no size yet.
-DataBrowserAPI.stored_size(store::DuckDBStore, ::Type{T}, key::Integer) where {T} =
-    DataBrowserAPI.stored_size(store.recent, stored_key(T, key))
+# The size of the value in memory, as `read` gives it.
+# TODO(perf): the size in the file, which needs no read.
+function DataBrowserAPI.stored_size(store::DuckDBStore, ::Type{T}, key::Integer)::Int where {T}
+    found = only(read(store, T, [key]))
+    return found === nothing ? 0 : Base.summarysize(found)
+end
 
 # The values given to `write` are added to the stores, queued tables are written, then the
 # write-ahead log is moved into the file, so the next opening does not replay it.
