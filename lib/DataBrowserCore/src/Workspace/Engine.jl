@@ -269,14 +269,14 @@ function run_job!(workspace::Workspace, worker::Worker, job::Job)::Done
         ## A call without keywords skips the allocation of the keyword call.
         job.kind == DESCRIBE && previous !== nothing ? something(previous) : isempty(job.settings) ?
             Base.invokelatest(job.f, arguments...) : Base.invokelatest(job.f, arguments...; job.settings...)
-    catch error
-        return Done(job, true, 0, nothing, nothing, error, catch_backtrace(), false,
+    catch
+        return Done(job, true, 0, nothing, nothing, current_exceptions(), false,
             ComputationExecution((time_ns() - started) / 1.0e9, now(), false))
     end
     execution = job.kind == DESCRIBE ? nothing : ComputationExecution((time_ns() - started) / 1.0e9, now(), true)
     ## A `Bool`, so that the `Done` below is built without a dynamic call.
     same = previous !== nothing && try Base.invokelatest(isequal, something(previous), output) === true catch; false end
-    job.kind == EVALUATE && return Done(job, false, 0, nothing, output, nothing, nothing, same, execution)
+    job.kind == EVALUATE && return Done(job, false, 0, nothing, output, nothing, same, execution)
     given = output isa AbstractVector ? output : (output,)
     ## The value whose version a `process` takes, for the end of the chain of its id.
     taken = job.kind in (PROCESS, GROUP, MEMBER) ? arguments[2] : nothing
@@ -306,11 +306,11 @@ function run_job!(workspace::Workspace, worker::Worker, job::Job)::Done
             end
             count += 1
         end
-    catch error
+    catch
         ## The values pushed already stay in the queue: the bookkeeper takes them out.
-        return Done(job, true, count, more, nothing, error, catch_backtrace(), false, execution)
+        return Done(job, true, count, more, nothing, current_exceptions(), false, execution)
     end
-    return Done(job, false, count, more, typeof(output), nothing, nothing, same, execution)
+    return Done(job, false, count, more, typeof(output), nothing, same, execution)
 end
 
 # The ids of a collection that `members` or `groups` gave, each once.
@@ -516,12 +516,12 @@ the result fails, until the workspace opens again. Once written, the bookkeeper 
 results that no job waits for.
 """
 function write_to_stores!(workspace::Workspace, writes::Vector{Write})::Nothing
-    refused = Tuple{Int32,UInt64,Any,Any}[]
+    refused = Tuple{Int32,Base.ExceptionStack}[]
     for (; place, type, at, value, computation) in writes
         try
             value === nothing ? delete!(place, type, at) : write(place, at, value)
-        catch error
-            value === nothing || push!(refused, (computation, at, error, catch_backtrace()))
+        catch
+            value === nothing || push!(refused, (computation, current_exceptions()))
         end
     end
     post!(() -> finish_store_writes!(workspace, writes, refused), workspace)
@@ -537,9 +537,9 @@ function finish_store_writes!(workspace::Workspace, writes::Vector{Write}, refus
         value === nothing && continue
         engine.value_revision[key] == at && engine.held[key] === value && (delete!(workspace.unwritten, key); release_held!(workspace, key))
     end
-    for (c, _, error, backtrace) in refused
+    for (c, errors) in refused
         engine.state[c] == REMOVED && continue
-        fail_computation!(workspace, c, error, backtrace, reports; saved=false)
+        fail_computation!(workspace, c, errors, reports; saved=false)
         ## A computation whose job runs follows when its job ends.
         engine.running[c] || settle!(workspace, c, true)
     end
@@ -870,7 +870,7 @@ function decide!(workspace::Workspace, c::Integer)::Nothing
     for e in input_edges(engine, c)
         input = engine.edge_input[e]
         if engine.state[input] == ERRORED
-            fail_computation!(workspace, c, nothing, nothing, Any[]; from=input)
+            fail_computation!(workspace, c, nothing, Any[]; from=input)
             settle!(workspace, c, true)
             return nothing
         end
@@ -902,8 +902,8 @@ function prepare_job!(workspace::Workspace, c::Int32, reports::Vector{Any})::Job
     (engine.state[c] in (MISSING, STALE) && !engine.running[c] && engine.waiting[c] == 0) || return NO_JOB
     job = try
         build_job(workspace, c)
-    catch error
-        fail_computation!(workspace, c, error, catch_backtrace(), reports; saved=false)
+    catch
+        fail_computation!(workspace, c, current_exceptions(), reports; saved=false)
         settle!(workspace, c, true)
         return NO_JOB
     end
@@ -948,7 +948,7 @@ function apply_done!(workspace::Workspace, worker::Worker, done::Done, reports::
     ## workspace closed keeps the revision of its last result.
     engine.revision[c] = job.revision
     if done.failed
-        fail_computation!(workspace, c, done.error, done.backtrace, reports)
+        fail_computation!(workspace, c, done.errors, reports)
     elseif job.kind == EVALUATE
         set_evaluate_result!(workspace, c, done.result, done.same)
     else
@@ -969,27 +969,24 @@ function apply_done!(workspace::Workspace, worker::Worker, done::Done, reports::
 end
 
 """
-    fail_computation!(workspace, c, error, backtrace, reports; saved=true, from=0)
+    fail_computation!(workspace, c, errors, reports; saved=true, from=0)
 
-Fail the computation `c` with `error`, or with the failure of its input `from`. Its message, with
-the stack trace, goes to the errors of the workspace, which the status panel of the browser shows
-next to its value, and to `reports`, which the bookkeeper logs. A computation that fails gives no
-values. With `saved`, the failure stays until the revision of `c` changes, also in the next
+Fail the computation `c` with `errors`, as `current_exceptions()` gives them, or with the failure of
+its input `from`. Its message says which call failed (see [`failed_call`](@ref)), then gives the
+error with its stack trace. It goes to the errors of the workspace, which the status panel of the
+browser shows next to its value, and to `reports`, which the bookkeeper logs. A computation that
+fails gives no values. With `saved`, the failure stays until the revision of `c` changes, also in the next
 session; else the next session runs `c` again.
 """
-function fail_computation!(workspace::Workspace, c::Integer, error, backtrace, reports::Vector{Any}; saved::Bool=true, from::Integer=0)::Nothing
+function fail_computation!(workspace::Workspace, c::Integer, errors, reports::Vector{Any}; saved::Bool=true, from::Integer=0)::Nothing
     engine = workspace.engine
     kind = engine.kind[c]
     message = if from != 0
         ## The computation shows the error of the input that failed.
         last(engine.errors[from])
     else
-        name = function_name(kind == EVALUATE ? engine.computation[c].f : kind == READ ? read : process)
-        about = kind == READ ? "Source item: $(subject(workspace, c))" :
-            kind == EVALUATE ? "Computation: $(subject(workspace, c))" : "Function: $name\n  Item: $(subject(workspace, c))"
-        context = "A computation failed\n  $about\n  Source: $(DataBrowserAPI.source_description(workspace.source))"
-        push!(reports, (context, error, backtrace))
-        "$name failed: " * DataBrowserAPI.error_summary(error, backtrace) * "\n\n" * context
+        push!(reports, (failed_call(workspace, c), errors))
+        failed_call(workspace, c) * "\n" * DataBrowserAPI.error_summary(errors)
     end
     engine.errors = Base.PersistentDict(engine.errors, Int32(c) => subject(workspace, c) => message)
     set_state!(workspace, c, ERRORED)

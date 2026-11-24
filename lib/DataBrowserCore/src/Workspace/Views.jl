@@ -737,8 +737,8 @@ the computations change, so a read takes the time of the number of types.
 
 **The errors.** The table at `errors` has one row for each computation that failed, ordered by
 `id`, the id of the item that it gives, or of the source item that it reads. Its other columns
-are `call`, `"read"`, `"process"` or `"evaluate"`; `summary`,
-the first line of the message; and `message`, the whole message, with the stack trace. A read
+are `call`, `"read"`, `"process"` or `"evaluate"`; `summary`, the error: the second line of the
+message, after the line that names the call; and `message`, the whole message, with the stack trace. A read
 of a range of rows takes the time of these rows, after a change of the errors orders them again.
 
 **The views.** A reply of the kind `:views` holds `table`, with one row for each view in the order
@@ -806,7 +806,7 @@ function read(workspace::Workspace, address::AbstractString; path=(), rows=nothi
         kinds = workspace.engine.kind
         cells = (; id=String[first(errors[c]) for c in shown],
             call=String[kinds[c] == READ ? "read" : kinds[c] == EVALUATE ? "evaluate" : "process" for c in shown],
-            summary=String[first(eachsplit(last(errors[c]), '\n')) for c in shown], message=String[last(errors[c]) for c in shown])
+            summary=String[split(last(errors[c]), '\n'; limit=3)[2] for c in shown], message=String[last(errors[c]) for c in shown])
         table = columns === nothing ? cells : NamedTuple{Tuple(Symbol.(columns))}(cells)
         found = (; kind=:table, table, total=length(order), columns=String.(collect(keys(cells))))
     elseif address == "selection"

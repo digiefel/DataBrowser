@@ -82,8 +82,7 @@ end
             end
             @test failure isa ErrorException
             message = sprint(showerror, failure)
-            @test occursin("Function: process", message)
-            @test occursin("Item: sample", message)
+            @test occursin("Failed to process sample", message)
             @test occursin("test_source_updates.jl", message)
 
             write(path, "sample 9")
@@ -92,7 +91,7 @@ end
 
             write(path, "sample invalid")
             @test timedwait(() -> items_of(ws) == ["sample.dat"] && !isempty(workspace_status(ws).errors), 20) === :ok
-            @test occursin("Source item: sample", last(only(workspace_status(ws).errors)))
+            @test occursin("Failed to read sample", last(only(workspace_status(ws).errors)))
             @test_throws ErrorException API.items(select(ws, ["sample"]))
 
             write(path, "sample 16")

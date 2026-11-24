@@ -7,6 +7,34 @@ collection gives the items and the collections directly below it their new data 
 """
 
 """
+The error of a callback that threw: `callback` names the callback, such as `:expand`, and
+`registration` the item registration that holds it, such as `:pund`, or with `level`, the level of
+the collection registration. It is thrown while the error of the callback is handled, so the error
+says where it occurred, as in ``In the `expand` callback of `pund`: ArgumentError: …``.
+"""
+struct CallbackError <: Exception
+    callback::Symbol
+    registration::Symbol
+    level::Bool
+end
+CallbackError(callback::Symbol, registration::Symbol) = CallbackError(callback, registration, false)
+
+function Base.showerror(io::IO, e::CallbackError)
+    print(io, "In the `", e.callback, "` callback")
+    e.level ? print(io, " of the level `", e.registration, "`") :
+        e.registration === UNNAMED_ITEM_REGISTRATION || print(io, " of `", e.registration, "`")
+end
+
+"""Call the callback `f` with `arguments`, and throw `failure` when it throws."""
+function _call(f, failure::CallbackError, arguments...)
+    try
+        return f(arguments...)
+    catch
+        throw(failure)
+    end
+end
+
+"""
 Split a callback result of the form `(data=..., metadata=...)` into its data and its metadata. Any
 other result is data with no metadata.
 """
@@ -35,7 +63,7 @@ function _registered_item(
 )::RegisteredDataItem
     data, entry_metadata = _data_and_metadata(value)
     local_metadata = merge(copy(inherited_metadata), entry_metadata)
-    supplied_key = id === nothing ? nothing : id(data, local_metadata)
+    supplied_key = id === nothing ? nothing : _call(id, CallbackError(:id, kind), data, local_metadata)
     key = supplied_key === nothing || supplied_key == "" ?
         string(position) : string(supplied_key)
     item_id = "$(source_item_id)#$(kind):$(key)"
@@ -51,9 +79,9 @@ Process one item of a registration with its `process` callback, then its `analyz
 metadata the processed item gets. A callback that is `nothing` is left out.
 """
 function _processed_item(item::RegisteredDataItem{K,:read}, process, analyze) where {K}
-    data = process === nothing ? item.data : process(item.data, item.metadata)
+    data = process === nothing ? item.data : _call(process, CallbackError(:process, K), item.data, item.metadata)
     analyze === nothing && return RegisteredDataItem{K,:made}(item.id, data, item.metadata)
-    analysis = @timed_dbg "recipe.analyze" metadata_dict(analyze(data, item.metadata))
+    analysis = @timed_dbg "recipe.analyze" metadata_dict(_call(analyze, CallbackError(:analyze, K), data, item.metadata))
     return RegisteredDataItem{K,:made}(item.id, data, merge(item.metadata, analysis))
 end
 
@@ -65,12 +93,12 @@ each item also holds the metadata of the source item. With a `collection` callba
 names its collection, and the collections above it come with the items (see [`_collections!`](@ref)).
 """
 function _read(::Val{K}, ::Val{S}, read, expand, id_callback, collection, levels::Tuple, source_item::AbstractDataSourceItem) where {K,S}
-    data, read_metadata = _data_and_metadata(@timed_dbg "read" read(source_item))
+    data, read_metadata = _data_and_metadata(@timed_dbg "read" _call(read, CallbackError(:read, K), source_item))
     item_metadata = merge(metadata_dict(metadata(source_item)), read_metadata)
     items = if expand === nothing
         [RegisteredDataItem{K,S}(id(source_item), data, item_metadata)]
     else
-        entries = @timed_dbg "expand" expand(data, item_metadata)
+        entries = @timed_dbg "expand" _call(expand, CallbackError(:expand, K), data, item_metadata)
         entries isa AbstractVector || error(
             "expand callback for registration $K must return a vector; got $(typeof(entries))")
         RegisteredDataItem{K,S}[_registered_item(K, S, id_callback, entry, item_metadata, id(source_item), position)
@@ -101,7 +129,7 @@ names its levels from the top down, as `wafer:W1/device:A`.
 function _collections!(items::AbstractVector, collection, levels::Tuple)::Vector{NamedCollection}
     found = Dict{String,NamedCollection}()
     for item in items
-        path = collection(item.data, item.metadata)
+        path = _call(collection, CallbackError(:collection, label(typeof(item))), item.data, item.metadata)
         path isa NamedTuple || throw(ArgumentError(
             "a register_item! collection callback must return a named tuple that names each level, " *
             "such as (wafer = \"W1\", device = \"A\"); got $(repr(path))"))
@@ -128,7 +156,7 @@ function _processed(collection::NamedCollection{L}, items::AbstractVector, level
         isempty(group) && continue
         outputs = data.(group)
         if process !== nothing
-            outputs = process(outputs, metadata.(group))
+            outputs = _call(process, CallbackError(:process, level, true), outputs, metadata.(group))
             outputs isa AbstractVector && length(outputs) == length(group) || error(
                 "collection process for level $level must return a vector with one value per " *
                 "member; got $(typeof(outputs)) for $(length(group)) members")
@@ -137,7 +165,7 @@ function _processed(collection::NamedCollection{L}, items::AbstractVector, level
             end
         end
         if analyze !== nothing
-            analysis = analyze(outputs, metadata.(group))
+            analysis = _call(analyze, CallbackError(:analyze, level, true), outputs, metadata.(group))
             analysis isa AbstractVector && length(analysis) == length(group) || error(
                 "collection analyze for level $level must return a vector with one metadata set " *
                 "per member; got $(typeof(analysis)) for $(length(group)) members")

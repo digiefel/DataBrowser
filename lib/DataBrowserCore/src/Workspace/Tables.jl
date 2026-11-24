@@ -561,7 +561,7 @@ const NO_OUT = Out(nothing, "", "", nothing, NO_IDS, UInt64(0), Dict{Symbol,Any}
 """
 The end of a job, as the worker gives it back: the job, whether it failed, how many values it gave
 (in the ring `outs` of the worker, then in `more` once the ring was full), its result (for a computation of the pipeline, the type of its
-result), the error and backtrace of a failure, whether the result is `isequal` to the last result,
+result), the errors of a failure, as `current_exceptions()` gives them, whether the result is `isequal` to the last result,
 and the execution of its function.
 """
 struct Done
@@ -570,12 +570,11 @@ struct Done
     outputs::Int32
     more::Union{Nothing,Vector{Out}}
     result::Any
-    error::Any
-    backtrace::Any
+    errors::Union{Nothing,Base.ExceptionStack}
     same::Bool
     execution::Union{Nothing,ComputationExecution}
 end
-const NO_DONE = Done(NO_JOB, false, 0, nothing, nothing, nothing, nothing, false, nothing)
+const NO_DONE = Done(NO_JOB, false, 0, nothing, nothing, nothing, false, nothing)
 
 """
 A result that goes to its store, or leaves it when `value` is `nothing`: the store, the type of

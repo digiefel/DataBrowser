@@ -28,7 +28,7 @@ function define!(project::Project{N}, r::ItemRecipe) where {N}
     r.process === r.analyze === nothing ? forget(process, P, D) : define(r.mod, r.registered,
         :process, [:(::$P), :(item::$D)], :($_processed_item(item, $(r.process), $(r.analyze))))
     r.label === nothing ? forget(label, P, R) : define(r.mod, r.registered, :label,
-        [:(::$P), :(item::$R)], :(String($(r.label)(item.data, item.metadata))))
+        [:(::$P), :(item::$R)], :(String($_call($(r.label), $(CallbackError(:label, r.kind)), item.data, item.metadata))))
     r.eager ? define(r.mod, r.registered, :eager, [:(::$P), :(::$R)], true) : forget(eager, P, R)
     return nothing
 end
@@ -49,7 +49,7 @@ function define!(project::Project{N}, mod::Module, line::LineNumberNode) where {
     P, C, V = Project{N}, NamedCollection{<:Any,:made}, AbstractVector{RegisteredDataItem{<:Any,:made}}
     waiting = Tuple(unique(c.level for c in project.collections if c.process !== nothing || c.analyze !== nothing))
     ## The items that `read` gives are made, unless their `process` or `analyze` callbacks remain.
-    asks = [Expr(:block, r.registered, :($(r.detect)(item)::Bool && return $_read(
+    asks = [Expr(:block, r.registered, :($_call($(r.detect), $(CallbackError(:detect, r.kind)), item)::Bool && return $_read(
         $(Val(r.kind)), $(Val(r.process === r.analyze === nothing ? :made : :read)),
         $(r.read), $(r.expand), $(r.id), $(r.collection), $waiting, item))) for r in project.recipes]
     collected = any(r -> r.collection !== nothing, project.recipes)

@@ -47,6 +47,22 @@ function subject(workspace::Workspace, c::Integer)::String
     return engine.kind[c] == EVALUATE ? id(readable(workspace, engine.computation[c])) : engine.ids[engine.target[c]]
 end
 
+"""
+The call of the computation `c`, as the message of its failure names it: the `read` of a source
+item, or of the source for the group of the source; the `process` of a value, of a group with the
+values of its members, or of a member with the value of its group; or the computation given to
+`evaluate`. For example, `Failed to read a.csv from DirectorySource("data")`.
+"""
+function failed_call(workspace::Workspace, c::Integer)::String
+    engine, x = workspace.engine, subject(workspace, c)
+    kind = engine.kind[c]
+    kind == READ && return "Failed to read $x from $(DataBrowserAPI.source_description(workspace.source))"
+    kind == GROUP && return "Failed to process the group $x with the values of its members"
+    kind == MEMBER && return "Failed to process $x with the value of its group $(engine.ids[engine.group[c]])"
+    kind == EVALUATE && return "Failed to compute $x"
+    return "Failed to process $x"
+end
+
 # A computation as people read it: the key of a computation among its arguments becomes that
 # computation, and the `ItemKey` of a value becomes its id.
 readable(workspace::Workspace, x::ComputationKey) = readable(workspace, public(workspace, x))

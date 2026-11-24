@@ -3,7 +3,7 @@ using Test, DataBrowserRecipes, DataBrowserAPI
 import DataBrowserSources
 import DataBrowserCache
 using DataBrowserSources: DirectorySource
-using DataBrowserCore: open_workspace, close_workspace!, wait_workspace_idle!, select, visualize!, write!, TreeView
+using DataBrowserCore: open_workspace, close_workspace!, wait_workspace_idle!, select, visualize!, write!, TreeView, workspace_status
 
 struct RecipeSource <: AbstractDataSource end
 struct RecipeFile <: AbstractDataSourceItem
@@ -160,6 +160,22 @@ end
             @test [label(workspace, "a.dat") for workspace in workspaces] == ["first", "second"]
         finally
             foreach(close_workspace!, workspaces)
+        end
+    end
+end
+
+@testset "the error of a callback says which callback threw, on which item" begin
+    mktempdir() do root
+        write(joinpath(root, "a.dat"), "1")
+        project = register_item!(define_project("failing"), :pulses;
+            read=_ -> 1, expand=(_, _) -> error("found 4 pulses"))
+        workspace = open_workspace(project, DirectorySource(root); cache=false)
+        try
+            wait_workspace_idle!(workspace; timeout=20)
+            message = last(only(workspace_status(workspace).errors))
+            @test all(name -> occursin(name, message), ("a.dat", "`expand`", "`pulses`", "found 4 pulses"))
+        finally
+            close_workspace!(workspace)
         end
     end
 end

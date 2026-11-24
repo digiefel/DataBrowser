@@ -677,7 +677,7 @@ function update_conflicts!(workspace::Workspace, c::Integer)::Bool
     found === nothing ? delete!(engine.conflicts, c) : (engine.conflicts[c] = found)
     ## A computation without a result keeps the message of its failure.
     if engine.outputs[c] >= 0 && found !== nothing
-        engine.errors = Base.PersistentDict(engine.errors, Int32(c) => subject(workspace, c) => "$(function_name(engine.kind[c] == READ ? read : process)) failed: " * join(messages, "\n"))
+        engine.errors = Base.PersistentDict(engine.errors, Int32(c) => subject(workspace, c) => failed_call(workspace, c) * "\n" * join(messages, "\n"))
     elseif engine.outputs[c] >= 0 && haskey(engine.errors, c)
         engine.errors = Base.delete(engine.errors, c)
     end

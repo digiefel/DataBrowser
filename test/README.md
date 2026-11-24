@@ -19,7 +19,7 @@ each package test process only that package's dependencies and `Test`.
 - Test failures do not prevent Git commits.
 
 Callback failures log a concise stacktrace at error level. Set
-`ENV["JULIA_DEBUG"] = "DataBrowserAPI"` to also log full exceptions and item details.
+`ENV["JULIA_DEBUG"] = "DataBrowserAPI"` to also log the full errors, with every frame.
 
 ## Commands
 
