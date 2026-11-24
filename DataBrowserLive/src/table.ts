@@ -114,6 +114,7 @@ export default renderer('table', (el, rt, view) => {
 
   let top = 0 // the scroll position to draw
   let written = 0 // the scroll position last written to the view's state
+  let settling = 0 // the timer that writes the scroll position once the scroll stops
   let selected: string[] = [] // the ids of the selected rows, as the view's output holds them
   let cursor = -1 // the number of the row that the keyboard moves from
   let anchor = -1 // the number of the row where a range selection starts
@@ -204,7 +205,10 @@ export default renderer('table', (el, rt, view) => {
   // A vertical scroll reads more rows only when the rows drawn no longer cover the screen and a screen around it.
   el.onscroll = () => {
     top = el.scrollTop
-    if (top !== written) rt.write(view.state.scrollTop, (written = top))
+    // The view's state gets the scroll position once the scroll stops: a write at each scroll
+    // event would reach the host 60 times a second, and delay its answers to the reads.
+    clearTimeout(settling)
+    settling = window.setTimeout(() => top !== written && rt.write(view.state.scrollTop, (written = top)), 300)
     if (el.scrollLeft !== left || around(el, top, ROW_HEIGHT, drawn, total) !== drawn) draw()
   }
   // Select the row number `row`: alone, added to or removed from the selection, or with every row

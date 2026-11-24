@@ -28,6 +28,7 @@ export default renderer('tree', (el, rt, view) => {
 
   let top = 0 // the scroll position to draw
   let written = 0 // the scroll position last written to the view's state
+  let settling = 0 // the timer that writes the scroll position once the scroll stops
   let expanded: string[] = [] // the ids of the expanded groups, as the view's state holds them
   let selected: string[] = [] // the ids of the selected items, as the view's output holds them
   let cursor = -1 // the number of the line that the keyboard moves from
@@ -135,7 +136,10 @@ export default renderer('tree', (el, rt, view) => {
   // A scroll reads more lines only when the lines drawn no longer cover the screen and a screen around it.
   el.onscroll = () => {
     top = el.scrollTop
-    if (top !== written) rt.write(view.state.scrollTop, (written = top))
+    // The view's state gets the scroll position once the scroll stops: a write at each scroll
+    // event would reach the host 60 times a second, and delay its answers to the reads.
+    clearTimeout(settling)
+    settling = window.setTimeout(() => top !== written && rt.write(view.state.scrollTop, (written = top)), 300)
     const drawn: [number, number] = [first, first + shown.length]
     if (around(el, top, LINE_HEIGHT, drawn, total) !== drawn) draw()
   }
