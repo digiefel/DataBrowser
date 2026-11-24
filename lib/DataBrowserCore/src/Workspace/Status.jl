@@ -32,6 +32,9 @@ function build_status(workspace::Workspace, previous::WorkspaceStatus, counts::W
     calm_level = settled ? previous.level : :busy
     calm_label = settled ? previous.label : "Building"
 
+    ## A bookkeeper that failed leaves the work unfinished for good.
+    workspace.failure isa CapturedException && return WorkspaceStatus(
+        :error, "Engine Error", "The workspace stopped. See the console for full details.", false, nothing, counts, errors)
     ## Active work: one live line, determinate bar when totals are known.
     if scan.state == :discovering
         return WorkspaceStatus(

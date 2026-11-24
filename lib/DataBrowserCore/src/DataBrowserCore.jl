@@ -1,6 +1,6 @@
 """
-Headless workspace engine: the catalog of rows and jobs, and the workspace lifecycle over it and
-the `DataBrowserCache` store.
+Headless workspace engine: the tables of the computations and their jobs, and the workspace
+lifecycle over them and the `DataBrowserCache` stores.
 """
 module DataBrowserCore
 

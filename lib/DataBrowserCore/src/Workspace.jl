@@ -22,12 +22,7 @@ import Serialization
 using ..CodeRevisions: CodeRevision, code_revision
 using DataBrowserAPI: metadata_dict
 
-using DataBrowserCache:
-    BuildMetrics,
-    ProjectCacheSchemaError,
-    ProjectCacheIdentity,
-    project_cache_identity,
-    reset_build_metrics!
+using DataBrowserCache: ProjectCacheSchemaError
 import DataBrowserCache
 import DataBrowserCache: query_items
 import DataBrowserAnnotations: Tags
@@ -93,14 +88,14 @@ const Shared = @NamedTuple{selection::Vector{String}, tags::TagState, tags_error
     order::@NamedTuple{by::Any, order::Base.Order.Ordering}, generation::Int}
 
 """
-The cache of a workspace: the project and the source whose tables it saves, whether it saves them
-in a file when the workspace closes (`persistent`), the error that keeps a store file from use, such
+The cache of a workspace: the file of its catalog (see [`catalog_path`](@ref)), whether it saves
+the tables of the engine there when the workspace closes (`persistent`), the error that keeps a store file from use, such
 as an old layout, for which the browser offers a rebuild, and whether the last opening loaded the
 saved tables (`:update`) or started empty (`:rebuild`). A store sets `disk_error` when it first
 opens, from any thread.
 """
 mutable struct WorkspaceCache
-    identity::ProjectCacheIdentity
+    catalog::String
     persistent::Bool
     @atomic disk_error::Union{Nothing,Exception}
     operation::Symbol
@@ -309,7 +304,8 @@ mutable struct Workspace
     folder::String
     engine::Engine
     ## The workers and the bookkeeper task; whether it sleeps, and the event that wakes it; the
-    ## functions that other tasks give it to run, under `inbox_lock`; and whether it stops.
+    ## functions that other tasks give it to run, under `inbox_lock`; whether it stops; and, once it
+    ## stopped, the error that a function given to it then throws.
     workers::Vector{Worker}
     bookkeeper::Union{Nothing,Task}
     @atomic sleeping::Bool
@@ -317,6 +313,7 @@ mutable struct Workspace
     inbox::Vector{Any}
     inbox_lock::Threads.SpinLock
     @atomic stopping::Bool
+    failure::Union{Nothing,Exception}
     ## The jobs that the bookkeeper took back from a worker, to give to another.
     revoked::Vector{Job}
     ## The numbers of the items whose cells changed since the last publish.
@@ -356,7 +353,6 @@ mutable struct Workspace
     disk_cache::Bool
     ## The tasks that `stop!` waits for; see `track_task!`.
     background_tasks::Base.Lockable{Vector{Task},ReentrantLock}
-    metrics::BuildMetrics
     ## Held for the whole of `modify_workspace!` and `close_workspace!`, so that one waits for the
     ## other.
     lifecycle_lock::ReentrantLock
@@ -381,14 +377,13 @@ function Workspace(
     cache::Bool=true,
     background_processing::Bool=false,
 )::Workspace
-    metrics = BuildMetrics()
-    identity = project_cache_identity(project_name(project), source)
+    catalog = catalog_path(project_name(project))
     folder = dirname(Base.active_project())
-    rebuild && rm(catalog_path(identity); force=true)
-    engine = loaded(cache ? catalog_path(identity) : "", project, source)
+    rebuild && rm(catalog; force=true)
+    engine = loaded(cache ? catalog : "", project, source)
     workspace = Workspace(
         project, source, folder, engine,
-        Worker[], nothing, false, Base.Event(true), Any[], Threads.SpinLock(), false, Job[], Int32[], 0, 0, (0, 0, 0),
+        Worker[], nothing, false, Base.Event(true), Any[], Threads.SpinLock(), false, nothing, Job[], Int32[], 0, 0, (0, 0, 0),
         Any[], 0, Set{Int32}(),
         IdDict{Type,Union{Nothing,AbstractStore}}(), ReentrantLock(),
         Items(engine),
@@ -398,11 +393,11 @@ function Workspace(
         end, generation=0),
         ReentrantLock(),
         Views(project, folder),
-        WorkspaceCache(identity, cache, nothing, :load),
+        WorkspaceCache(catalog, cache, nothing, :load),
         WorkspaceScan(),
         :idle, "", "",
         background_processing, cache,
-        Base.Lockable(Task[]), metrics, ReentrantLock(),
+        Base.Lockable(Task[]), ReentrantLock(),
         Base.Threads.Atomic{Int}(0), -1 => WorkspaceStatus(),
         CancellationTokenSource(), false,
     )

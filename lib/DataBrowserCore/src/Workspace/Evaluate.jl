@@ -71,8 +71,9 @@ function revision(workspace::Workspace, c::Integer)::UInt64
     code = code!(workspace, c)
     ## Types and symbols hash differently in another session; their names do not.
     seed = hash(code.revision.hash, hash(code.name))
-    ## A read depends on its project too: projects that share a store keep their values apart.
-    kind == READ && return hash(engine.fingerprint[engine.x[c]], hash(engine.id[engine.x[c]], hash(workspace.cache.identity.project_name, seed)))
+    ## A read depends on its project too, whose name is in the path of the catalog: projects that
+    ## share a store keep their values apart.
+    kind == READ && return hash(engine.fingerprint[engine.x[c]], hash(engine.id[engine.x[c]], hash(workspace.cache.catalog, seed)))
     if kind == EVALUATE
         value = engine.computation[c]
         seed = foldl((seed, x) -> hash(argument_revision(workspace, x), seed), value.args; init=seed)
@@ -263,7 +264,8 @@ function Stored(workspace::Workspace, c::Integer, v::Integer=0)
     engine = workspace.engine
     keys = v == 0 ? values_of(engine, c) : Int32[v]
     return Stored(c, v == 0 ? "" : engine.id[engine.number[v]], Tuple{Type,UInt64}[(engine.value_type[k], engine.value_revision[k]) for k in keys],
-        Any[engine.held[k] for k in keys], v == 0 && engine.result_type[c] <: AbstractVector)
+        ## The result of `evaluate` is one value, also when it is a vector.
+        Any[engine.held[k] for k in keys], v == 0 && engine.kind[c] != EVALUATE && engine.result_type[c] <: AbstractVector)
 end
 
 # An argument as a worker reads it: a value that the engine holds, or else a `Stored`.

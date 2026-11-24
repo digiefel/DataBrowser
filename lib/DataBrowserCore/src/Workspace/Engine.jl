@@ -103,14 +103,18 @@ Base.isempty(ring::Ring)::Bool = (@atomic :acquire ring.head.value) == (@atomic 
 
 Give the bookkeeper the function `f` to run, with no argument, and return at once. The functions
 run in the order they were given, between two passes of the bookkeeper. Before the bookkeeper
-starts, and after it stops, `f` runs at once.
+starts, and after [`stop_workers!`](@ref), `f` runs at once. While the bookkeeper stops, and after
+it failed, `post!` throws: the error of the bookkeeper, or an error that says the workspace closed.
 """
 function post!(f, workspace::Workspace)::Nothing
     if workspace.bookkeeper === nothing
         f()
         return nothing
     end
-    @lock workspace.inbox_lock push!(workspace.inbox, f)
+    @lock workspace.inbox_lock begin
+        workspace.failure === nothing || throw(workspace.failure)
+        push!(workspace.inbox, f)
+    end
     wake_bookkeeper!(workspace)
     return nothing
 end
@@ -137,7 +141,6 @@ function onbookkeeper(f, workspace::Workspace)
     wait(done)
     found = result[]
     found isa CapturedException && throw(found.ex)
-    found === nothing && error("The workspace was closed")
     return something(found)
 end
 
@@ -160,6 +163,7 @@ function start_workers!(workspace::Workspace)::Nothing
         push!(workspace.workers, worker)
     end
     @atomic workspace.stopping = false
+    workspace.failure = nothing
     workspace.bookkeeper = interactive ? (Threads.@spawn :interactive bookkeep!(workspace)) : (Threads.@spawn bookkeep!(workspace))
     return nothing
 end
@@ -297,7 +301,7 @@ to do, until the workspace stops. Then it stops the workers, waits for their las
 them, and waits for the results to go to their stores.
 """
 function bookkeep!(workspace::Workspace)::Nothing
-    idle = UInt64(0)
+    idle, failure = UInt64(0), ErrorException("The workspace was closed")
     try
         while !(@atomic workspace.stopping)
             pass!(workspace) && (idle = UInt64(0); continue)
@@ -319,7 +323,11 @@ function bookkeep!(workspace::Workspace)::Nothing
         end
     catch error
         @error "The bookkeeper of the workspace stopped" exception=(error, catch_backtrace())
+        failure = CapturedException(error, catch_backtrace())
     finally
+        ## The functions given from now on throw, and the passes below run the ones given before.
+        @lock workspace.inbox_lock workspace.failure = failure
+        failure isa CapturedException && changed!(workspace)
         for worker in workspace.workers
             @atomic worker.stop = true
             notify(worker.wake)

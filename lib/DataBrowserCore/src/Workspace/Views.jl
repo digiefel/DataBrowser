@@ -372,7 +372,7 @@ function tell!(views::Views, workspace::Workspace)::Nothing
         ## that read it. While one of them runs, the input waits, so that the run ends and gives
         ## its result, and the next run takes the latest value. A `Computed` input that a function
         ## subscribes to is asked from the workers when one of its inputs changed, and when its
-        ## row has no result and nothing asks for it, as after a change of its code.
+        ## computation has no result and nothing asks for it, as after a change of its code.
         engine = workspace.engine
         union!(intersect!(waiting, keys(taken)), filter(in(moved), keys(taken)))
         asked = filter(subscribed) do input
@@ -403,8 +403,8 @@ function tell!(views::Views, workspace::Workspace)::Nothing
                 end
             end
         end
-        ## The last result of each subscribed `Computed` input follows its row: `working` while
-        ## the row has no result, the failure of a failed row, and the result of a current row,
+        ## The last result of each subscribed `Computed` input follows its computation: `working`
+        ## while it has no result, its failure when it failed, and its result when it is current,
         ## which a task reads from its store. A result is kept unless the task of a later result
         ## started in the meantime.
         again = false
@@ -476,10 +476,10 @@ end
 # ## An input that is the result of a computation
 #
 # An input declared with `Computed(f, args...)` holds the result of the computation
-# `Computation(f, args...)`, which is a row of the catalog as any other ([`Evaluate.jl`](Evaluate.md)):
-# the workers run it, its store keeps its result, and it runs again when the code of `f` changes.
-# An input among the arguments, such as a `Link`, is a row too, `identity(input)`, whose result is
-# the value of that input. The row of `f` reads it as it reads any other row:
+# `Computation(f, args...)`, a computation as any other ([`Evaluate.jl`](Evaluate.md)): the workers
+# run it, its store keeps its result, and it runs again when the code of `f` changes. An input among
+# the arguments, such as a `Link`, is a computation too, `identity(input)`, whose result is the
+# value of that input. The computation of `f` reads it as it reads any other computation:
 #
 # ```text
 #     TableView(; rows=Computed(points_in, LiveSelection(), Link("plot", :brush)))
@@ -489,13 +489,13 @@ end
 #     identity(Link("plot", :brush)) ─┘
 # ```
 #
-# When the output `brush` is written, `tell!` makes the row `identity(Link("plot", :brush))` stale,
-# and with it the row of `points_in`. While a function subscribes to `view/table1/input/rows`,
+# When the output `brush` is written, `tell!` makes the computation of `points_in` stale, and the
+# computations that read it. While a function subscribes to `view/table1/input/rows`,
 # `tell!` asks the workers for the result ahead of background work. The input gets a new revision
 # when the computation starts, so that `read` returns the last result with `working=true`, and a
 # second one when the result is ready. A job that has not started takes the latest values. A job
-# that runs when the output is written again ends and gives its result: `tell!` makes the row
-# stale only afterwards, so the input shows the latest result that is ready, with `working=true`,
+# that runs when the output is written again ends and gives its result: `tell!` makes the
+# computation stale only afterwards, so the input shows the latest result that is ready, with `working=true`,
 # while the output is written more often than `f` takes to run. The results reach the input in
 # the order of the writes.
 #
@@ -510,7 +510,7 @@ view_inputs(x::Tuple) = reduce(vcat, map(view_inputs, x); init=ViewInput[])
 view_inputs(_) = ViewInput[]
 
 # Among the arguments of a computation, a `Computed` stands for its computation, and any other
-# input for the row that gives its value.
+# input for the computation that gives its value.
 bound_argument(workspace::Workspace, x::Computed, table, latest) = bound(workspace, x.computation, table, latest)
 bound_argument(::Workspace, x::ViewInput, _, _) = Computation(identity, x)
 

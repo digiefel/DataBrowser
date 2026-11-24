@@ -245,7 +245,6 @@ function scan_source!(workspace::Workspace; rebuild::Bool=false)::Nothing
         scan.state, scan.error, scan.discovered[] = :discovering, "", 0
         workspace.cache_state, workspace.cache_error = :loading, ""
         workspace.cache.operation = rebuild ? :rebuild : :update
-        reset_build_metrics!(workspace.metrics)
         scan.cancel_token = CancellationTokenSource(get_token(workspace.cancel_source))
         changed!(workspace)
         scan.cancel_token

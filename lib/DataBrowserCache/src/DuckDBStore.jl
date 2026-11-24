@@ -1,3 +1,76 @@
+"""
+The limit, in MiB, of the memory in which DuckDB keeps the pages it read from the file of a
+`DuckDBStore`. Without it, DuckDB keeps them up to most of the memory of the computer, for as long
+as the workspace is open. The store writes in batches of limited size, so a smaller limit keeps a
+large file out of swap and does not slow down a scan. Set it with [`set_cache_memory_limit!`](@ref);
+a new limit applies to the files opened afterwards.
+"""
+const CACHE_MEMORY_LIMIT_MIB = Ref(1024)
+
+_memory_limit_sql(mib::Integer)::String = "SET memory_limit = '$(Int(mib)) MiB'"
+
+"""
+    set_cache_memory_limit!(mib) -> Int
+
+Set to `mib` the limit, in MiB, of the memory in which DuckDB keeps the pages it read from each
+`DuckDBStore` file opened afterwards. The default is 1024 MiB.
+"""
+function set_cache_memory_limit!(mib::Integer)::Int
+    mib >= 1 || throw(ArgumentError("cache memory limit must be at least 1 MiB"))
+    return CACHE_MEMORY_LIMIT_MIB[] = Int(mib)
+end
+
+"""
+Error thrown when the file of a `DuckDBStore` was written by an older version of DataBrowser whose
+tables have another layout. Opening the workspace with `rebuild=true` deletes the file and starts
+it over.
+"""
+struct ProjectCacheSchemaError <: Exception
+    path::String
+    message::String
+end
+
+Base.showerror(io::IO, err::ProjectCacheSchemaError)::Nothing =
+    print(io, "Invalid store file $(err.path): $(err.message)")
+
+"""Delete the DuckDB file at `path` and its write-ahead log, when the workspace rebuilds it."""
+function _remove_cache_files!(path::AbstractString)::Nothing
+    for candidate in (path, path * ".wal")
+        ispath(candidate) && rm(candidate; force=true)
+    end
+    return nothing
+end
+
+_weight(data)::Int = Tables.istable(data) ? _payload_rows(data) : 1
+# Encoding helpers
+
+"""The bytes of `value`, as Julia's `Serialization` writes it."""
+function _serialize_bytes(value)::Vector{UInt8}
+    io = IOBuffer()
+    serialize(io, value)
+    return take!(io)
+end
+
+"""Hex-encode any value for a TEXT column, or `nothing` (SQL NULL) when absent."""
+_serialize_hex(value) = value === nothing ? nothing : bytes2hex(_serialize_bytes(value))
+
+"""Deserialize a hex-text cell back to its value (or `nothing` for SQL NULL)."""
+function _deserialize_hex(value)
+    (value === nothing || ismissing(value)) && return nothing
+    ## A dynamic call: a package loaded later that invalidates `deserialize` then does not invalidate the
+    ## compiled code that reads the cache.
+    return Base.invokelatest(deserialize, IOBuffer(hex2bytes(String(value))))
+end
+
+# A store keeps the type of a value as text. Julia's `Serialization` writes a
+# type by its module path and the UUID of its package, and finds it again through the package
+# system, which works for any type of the project: with parameters, nested, or from any module.
+# Each type is serialized once per session: a type that Revise defines again is another object.
+const SERIALIZED_TYPES = Base.Lockable(IdDict{Type,String}())
+_serialize_type(T::Type)::String =
+    @lock SERIALIZED_TYPES get!(() -> something(_serialize_hex(T)), SERIALIZED_TYPES[], T)
+_deserialize_type(value)::Type = _deserialize_hex(value)
+
 """An item that a `DuckDBStore` keeps: its key in the file, its id, and its serialized type."""
 struct StoredShell
     id::String
@@ -38,7 +111,7 @@ While a store is open on `path`, `DuckDBStore(path)` returns that store, so seve
 share one file. `close` closes it for all of them; closing it again does nothing.
 
 A file written by an older version of DataBrowser, whose tables have another layout, is refused
-with a `ProjectCacheSchemaError`, as an old cache file is. A workspace opened with `rebuild=true`
+with a `ProjectCacheSchemaError`. A workspace opened with `rebuild=true`
 deletes such a file and starts it over.
 """
 mutable struct DuckDBStore <: DataBrowserAPI.AbstractStore

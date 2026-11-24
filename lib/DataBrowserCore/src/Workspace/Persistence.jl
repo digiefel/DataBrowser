@@ -12,8 +12,18 @@
 # given to `evaluate` are saved apart: when one of them cannot be read, as when its function is not
 # defined in the next session, all of them are left out.
 
-# The file of the catalog of a project.
-catalog_path(identity::ProjectCacheIdentity)::String = joinpath(dirname(identity.cache_path), "catalog.jls")
+"""
+    catalog_path(name) -> String
+
+The file of the catalog of the project named `name`: `databrowser/<name>/catalog.jls` in the first
+Julia depot. So the name has to be one directory name: an empty name, `.`, `..` or a name with a
+path separator is an `ArgumentError`.
+"""
+function catalog_path(name::AbstractString)::String
+    (isempty(name) || name in (".", "..") || isabspath(name) || basename(name) != name || occursin('\\', name) || occursin('\0', name)) &&
+        throw(ArgumentError("project name '$name' must be one directory name without path separators"))
+    return joinpath(isempty(DEPOT_PATH) ? homedir() : DEPOT_PATH[1], "databrowser", name, "catalog.jls")
+end
 
 # The fields of the engine that a new session computes again: the values that it holds, what the
 # methods and the code of the project say, the priorities and the queues.
@@ -27,7 +37,7 @@ Save the tables of the engine of `workspace` in its catalog, for the next sessio
 has stopped. A failure leaves no catalog, with a warning.
 """
 function save(workspace::Workspace)::Nothing
-    engine, path = workspace.engine, catalog_path(workspace.cache.identity)
+    engine, path = workspace.engine, workspace.cache.catalog
     try
         mkpath(dirname(path))
         fields = Any[name in UNSAVED ? nothing : getfield(engine, name) for name in fieldnames(Engine)]

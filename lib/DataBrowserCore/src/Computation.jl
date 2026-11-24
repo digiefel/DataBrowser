@@ -1,4 +1,4 @@
-# The value with id `id` among the values that a row gives: its result, or an element of the vector
+# The value with id `id` among the values that a computation gives: its result, or an element of the vector
 # it gives.
 function pick(result, id::AbstractString)
     for value in (result isa AbstractVector ? result : (result,))
@@ -12,7 +12,7 @@ end
 
 The values of the members of `group` that a group `process` receives: a vector of the latest
 value of type `T` of each member, in the order of the members, which reads each value when the code
-reads it (`Members`). The workspace keeps which rows give these values, so the computation stays the
+reads it (`Members`). The workspace keeps which computations give these values, so the computation stays the
 same when they change.
 """
 struct MemberValues{T}
