@@ -24,7 +24,7 @@ using DataBrowserAPI: metadata_dict
 
 using DataBrowserCache: ProjectCacheSchemaError
 import DataBrowserCache
-import DataBrowserCache: query_items
+import DataBrowserCache: query_items, ItemTable
 import DataBrowserAnnotations: Tags
 import DataBrowserAnnotations.Tags: Tag, TagState, Untagged
 import ..DataBrowserCore
@@ -242,9 +242,14 @@ mutable struct Items
     ## Owned by the bookkeeper: the `time()` of the last publish, and whether work ran then.
     published_at::Float64
     working::Bool
+    ## Under `querying`: the table of `query_items`, and the generation of the version that it was
+    ## made from.
+    const querying::ReentrantLock
+    table::Union{Nothing,Pair{Int,ItemTable}}
 end
 Items(engine::Engine) = (lock = ReentrantLock(); Items(Version(engine, engine.errors, WorkspaceCounts(), 0), lock, Threads.Condition(lock),
-    Dict{Any,@NamedTuple{selection::Any, generation::Int, asked::Float64}}(), Set{Int32}(), Set{Int32}(), Base.Event(true), 0, 0, false, 0.0, false))
+    Dict{Any,@NamedTuple{selection::Any, generation::Int, asked::Float64}}(), Set{Int32}(), Set{Int32}(), Base.Event(true), 0, 0, false, 0.0, false,
+    ReentrantLock(), nothing))
 
 """
 A function that [`subscribe`](@ref) registered for the value at an address. `close(subscription)`

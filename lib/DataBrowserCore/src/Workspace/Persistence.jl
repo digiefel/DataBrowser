@@ -118,11 +118,20 @@ whose values have several types, such as an `Int` and a `String`, is a column of
 reads the items as the workspace last published them.
 """
 function query_items(workspace::Workspace, predicate::AbstractString)::Vector{String}
-    version = @atomic workspace.items.version
-    numbers = [n for n in 1:length(version.columns.id) if version.columns.version[n] != 0]
-    keys = [version.columns.value[n] for n in numbers]
-    metadata = [name => Any[column[k] for k in keys] for (name, column) in sort!(collect(version.metadata); by=first)]
-    return query_items(String[version.columns.id[n] for n in numbers], String[version.columns.label[n] for n in numbers], metadata, predicate)
+    items = workspace.items
+    @lock items.querying begin
+        version = @atomic items.version
+        ## The table is made again only after a publish.
+        if items.table === nothing || first(items.table) != version.generation
+            numbers = [n for n in 1:length(version.columns.id) if version.columns.version[n] != 0]
+            keys = [version.columns.value[n] for n in numbers]
+            metadata = [name => Any[column[k] for k in keys] for (name, column) in sort!(collect(version.metadata); by=first)]
+            items.table === nothing || close(last(items.table))
+            items.table = version.generation => ItemTable(String[version.columns.id[n] for n in numbers],
+                String[version.columns.label[n] for n in numbers], metadata)
+        end
+        return query_items(last(items.table), predicate)
+    end
 end
 
 """Return the stable IDs of all values currently published in a workspace, sorted."""

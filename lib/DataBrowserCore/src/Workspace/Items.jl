@@ -253,6 +253,7 @@ workspace calls `close` when it closes, and when `modify_workspace!` rebuilds it
 function Base.close(items::Items)::Nothing
     @lock items.lock (items.closed = true; notify(items.published))
     notify(items.asking)
+    @lock items.querying (items.table === nothing || close(last(items.table)); items.table = nothing)
     return nothing
 end
 
