@@ -34,13 +34,12 @@ function define!(project::Project{N}, r::ItemRecipe) where {N}
 end
 
 """
-Define the methods of the whole project: the `read` of the source, which makes the collections
-with the [`SourceGroup`](@ref); the `read` of a source item, which asks the `detect` callback of
-each item registration, in the order of registration; and the group `process` of a collection,
-which runs the callbacks of its level. Without a `collection` callback, the `read` of the source is
-the default one, and the `read` of a source item with members, such as a folder, makes a
-[`SourceItemGroup`](@ref): then folders are the groups of the tree. Without collection callbacks,
-the project has no group `process` of a collection.
+Define the methods of the whole project: its `read`, which makes a [`SourceItemGroup`](@ref) of a
+source item with members and asks the `detect` callback of each item registration, in the order of
+registration, for any other source item; the `process` of the [`SourceGroup`](@ref) of the source,
+which makes the collections; and the group `process` of a collection, which runs the callbacks of
+its level. Without a `collection` callback, the project has no `process` of the `SourceGroup`,
+and without collection callbacks, it has no group `process` of a collection.
 """
 function define!(project::Project{N}, mod::Module, line::LineNumberNode) where {N}
     P, C, V = Project{N}, NamedCollection{<:Any,:made}, AbstractVector{RegisteredDataItem{<:Any,:made}}
@@ -48,20 +47,17 @@ function define!(project::Project{N}, mod::Module, line::LineNumberNode) where {
     asks = [Expr(:block, r.registered, :($(r.detect)(item)::Bool && return $_read(
         $(Val(r.kind)), $(Val(r.process === r.analyze === nothing ? :made : :read)),
         $(r.read), $(r.expand), $(r.id), item))) for r in project.recipes]
-    collected = any(r -> r.collection !== nothing, project.recipes)
-    waiting = Tuple(unique(c.level for c in project.collections if c.process !== nothing || c.analyze !== nothing))
     group = :(isempty($members(source, item)) ||
-        return $(collected ? :($AbstractDataItem[]) : :($SourceItemGroup(item, map($id, $members(source, item))))))
+        return $SourceItemGroup(item, map($id, $members(source, item))))
     define(mod, line, :read, [:(::$P), :(source::$AbstractDataSource), :(item::$AbstractDataSourceItem)],
         Expr(:block, group, asks..., :(return $AbstractDataItem[])))
-    ## Each source item is in the collections of the first registration whose `detect` accepts it.
-    paths = [:($(r.detect) => $(r.collection)) for r in project.recipes]
-    S = AbstractVector{<:AbstractDataSourceItem}
-    collected ? define(mod, line, :read, [:(::$P), :(source::$AbstractDataSource), :(source_items::$S)],
-        :($_collections(source, source_items, ($(paths...),), $waiting))) : forget(read, P, AbstractDataSource, S)
+    paths = [:($(QuoteNode(r.kind)) => $(r.collection))
+        for r in project.recipes if r.collection !== nothing]
+    waiting = Tuple(unique(c.level for c in project.collections if c.process !== nothing || c.analyze !== nothing))
     levels = [:(($(QuoteNode(c.level)), $(QuoteNode(c.members)), $(c.process), $(c.analyze)))
         for c in project.collections]
-    forget(process, P, SourceGroup, V)
+    isempty(paths) ? forget(process, P, SourceGroup, V) : define(mod, line, :process,
+        [:(::$P), :(::$SourceGroup), :(items::$V)], :($_collections(items, ($(paths...),), $waiting)))
     isempty(waiting) ? forget(process, P, C, V) : define(mod, line, :process,
         [:(::$P), :(collection::$C), :(items::$V)], :($_processed(collection, items, ($(levels...),))))
     for c in project.collections
@@ -69,5 +65,8 @@ function define!(project::Project{N}, mod::Module, line::LineNumberNode) where {
         any(r -> r.level === c.level && r.eager, project.collections) ?
             define(mod, line, :eager, [:(::$P), :(::$L)], true) : forget(eager, P, L)
     end
+    ## TODO: the collections come from the read of the source in the next step; until then, the
+    ## process of the source group that makes them is eager.
+    isempty(paths) ? forget(eager, P, SourceGroup) : define(mod, line, :eager, [:(::$P), :(::$SourceGroup)], true)
     return nothing
 end

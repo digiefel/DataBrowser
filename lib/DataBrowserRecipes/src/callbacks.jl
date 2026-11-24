@@ -1,9 +1,9 @@
 """
 The functions that the methods of a registration call, with the callbacks of the registration as
 arguments. `read` runs the `detect`, `read` and `expand` callbacks of a registration, and the
-`process` of its items runs its `process` and `analyze` callbacks. The `read` of the source makes the collections, the group
+`process` of its items runs its `process` and `analyze` callbacks. The `process` of the group of the source makes the collections, the group
 `process` of each collection runs the callbacks of its level, and the member `process` of each
-collection gives the collections and the items directly below it their new data and metadata.
+collection gives the items and the collections directly below it their new data and metadata.
 """
 
 """
@@ -75,23 +75,17 @@ function _read(::Val{K}, ::Val{S}, read, expand, id_callback, source_item::Abstr
 end
 
 """
-Read the source: make the collections that the `collection` callbacks name for its source items,
-and the [`SourceGroup`](@ref). `paths` pairs the `detect` callback of each item registration with
-its `collection` callback, and a collection of one of the `levels` waits for the callbacks of its
-level. The id of a collection names its levels from the top down, as `wafer:W1/device:A`, and the
-collection at the bottom holds the source items, which stand for the items that they give. The
-`SourceGroup` holds every source item and every collection, so that the tree shows each item only
-under its collection.
+Make the collections that the `collection` callbacks name for the items of the source. `paths`
+pairs the kind of each item registration with its `collection` callback, and a collection of one of
+the `levels` waits for the callbacks of its level. The id of a collection names its levels from the
+top down, as `wafer:W1/device:A`.
 """
-function _collections(source::AbstractDataSource, source_items::AbstractVector, paths::Tuple, levels::Tuple)::Vector{AbstractDataItem}
-    ## TODO(scale): the workspace reads the whole source again for each change of its source
-    ## items, so each added file costs the time of all of them; this needs an incremental read.
+function _collections(items::AbstractVector, paths::Tuple, levels::Tuple)::Vector{NamedCollection}
     found, order = Dict{String,NamedCollection}(), String[]
-    for item in source_items
-        isempty(members(source, item)) || continue
-        index = findfirst(path -> first(path)(item)::Bool, paths)
-        (index === nothing || last(paths[index]) === nothing) && continue
-        path = last(paths[index])(item)
+    for item in items
+        index = findfirst(path -> first(path) === label(typeof(item)), paths)
+        index === nothing && continue
+        path = last(paths[index])(item.data, item.metadata)
         path isa NamedTuple || throw(ArgumentError(
             "a register_item! collection callback must return a named tuple that names each level, " *
             "such as (wafer = \"W1\", device = \"A\"); got $(repr(path))"))
@@ -104,10 +98,9 @@ function _collections(source::AbstractDataSource, source_items::AbstractVector, 
                 isempty(above) || push!(found[above].members, x)
             end
         end
-        isempty(x) || push!(found[x].members, id(item))
+        isempty(x) || push!(found[x].members, item.id)
     end
-    return AbstractDataItem[SourceGroup(id(source), label(source), [String[id(x) for x in source_items]; order]);
-        [found[x] for x in order]]
+    return NamedCollection[found[x] for x in order]
 end
 
 """

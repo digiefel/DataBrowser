@@ -79,12 +79,10 @@ data and the metadata of an item.
 - `label(data, metadata)` returns the label of the item. It runs when the item is created, and again
   after `process` and `analyze` with the metadata they added, so a label can show analysis results
   once they exist.
-- `collection(source_item)` returns a named tuple that names the collections of the items of a
-  source item from the top level down, such as `(wafer = "W1", device = "A")` from the path of a
-  file. It runs for every source item that `detect` accepts when the workspace opens, before any
-  `read`, so it has to be quick and must not read the source item. [`register_collection!`](@ref)
-  registers the callbacks that run in the collections of a level. Without `collection`, the items
-  are in no collection. When a registration has `collection`, folders are no longer groups.
+- `collection(data, metadata)` returns a named tuple that names the collections of the item from the
+  top level down, such as `(wafer = metadata[:wafer], device = metadata[:device])`.
+  [`register_collection!`](@ref) registers the callbacks that run in the collections of a level.
+  Without `collection`, the item is in no collection.
 
 With `eager=true`, the `process` and `analyze` callbacks run as soon as the item is read, and the
 items take the results of their collections at once. Otherwise they run when the browser shows an
@@ -144,8 +142,7 @@ With `eager=true`, the callbacks run as soon as the items below the collection a
 the collections of the level as soon as the collection above has its results. Otherwise they run
 when the browser shows the collection or an item below it, or a script asks for it.
 
-Each collection is a group whose members are the collections directly below it, or at the lowest
-level, the source items whose items it holds. Its id
+Each collection is a group whose members are the collections and the items directly below it. Its id
 names its levels from the top down: `wafer:W1/device:A` for `(wafer = "W1", device = "A")`.
 """
 function register_collection!(
