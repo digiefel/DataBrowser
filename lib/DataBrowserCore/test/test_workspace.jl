@@ -132,6 +132,37 @@ end
     end
 end
 
+@testset "reading and writing the workspace do not wait for a busy bookkeeper" begin
+    ws = W.open_workspace(EngineProject("held", 0), EngineSource("engine", 1, false); cache=false, background_processing=true)
+    try
+        settled(ws)
+        held, release = Base.Event(), Base.Event()
+        W.post!(ws) do
+            notify(held)
+            wait(release)
+        end
+        wait(held)
+        # A change since the last status makes the next call compute the status again.
+        Threads.atomic_add!(ws.generation, 1)
+        reader = Threads.@spawn (W.workspace_status(ws), W.work_counts(ws))
+        @test timedwait(() -> istaskdone(reader), 1.0) === :ok
+        writer = Threads.@spawn begin
+            W.select!(ws, ["1"])
+            tag!(ws, Tag("held"))
+            tag!(ws, "1", "held")
+            sort!(ws; by=item -> item.id)
+            # A script reads its own writes at once.
+            W.select(ws, item -> "held" in item.tags).id
+        end
+        @test timedwait(() -> istaskdone(writer), 5.0) === :ok
+        notify(release)
+        @test fetch(writer) == ["1"]
+        @test W.selection(ws).tags == [["held"]]
+    finally
+        W.close_workspace!(ws)
+    end
+end
+
 @testset "rebuild availability follows scan state and outcome" begin
     source = ControlledSource(Channel{Nothing}(1))
     project = EngineProject("controlled", 0)
