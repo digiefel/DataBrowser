@@ -445,7 +445,8 @@ function _named_type(text::AbstractString)::Union{Nothing,Type}
 end
 
 """
-A metadata table: one row per entity, and one column for each metadata name and type of its values.
+A metadata table: one row per entity, under a key of one or more columns given as a tuple, and one
+column for each metadata name and type of its values.
 
 The values of one name can have several types, such as `temperature = 300`, an `Int`, for one
 entity, and `temperature = 300.5`, a `Float64`, for another. Each type has its own column, named
@@ -461,8 +462,8 @@ mutable struct WideRowStore{K} <: AbstractDatabaseStore{K,Dict{Symbol,Any}}
     writer::Writer
     table_name::String
     quoted_table::String
-    key_column::Symbol
-    quoted_key_column::String
+    key_columns::Tuple{Vararg{Symbol}}
+    quoted_key_columns::Vector{String}
     queued::Dict{K,BufferMutation{Dict{Symbol,Any}}}
     writing::Dict{K,BufferMutation{Dict{Symbol,Any}}}
     queued_weight::Int
@@ -483,9 +484,9 @@ _weight(::Dict{Symbol,Any})::Int = 1
 function WideRowStore{K}(
     writer::Writer,
     table::AbstractString,
-    key_column::AbstractString,
-) where {K}
-    key_symbol = Symbol(String(key_column))
+    key_columns::Tuple{Vararg{AbstractString}},
+) where {K<:Tuple}
+    key_symbols = Tuple(Symbol(String(column)) for column in key_columns)
     quoted_table = _quote_identifier(table)
     read_connection = DBInterface.connect(writer.database)
     columns = Dict{Symbol,MetadataColumn}()
@@ -505,7 +506,7 @@ function WideRowStore{K}(
             ORDER BY ordinal_position
         """, (String(table),))
         name = Symbol(String(row.column_name))
-        name === key_symbol || push!(column_order, name)
+        name in key_symbols || push!(column_order, name)
     end
     store = WideRowStore{K}(
         read_connection,
@@ -513,8 +514,8 @@ function WideRowStore{K}(
         writer,
         String(table),
         quoted_table,
-        key_symbol,
-        _quote_identifier(String(key_column)),
+        key_symbols,
+        String[_quote_identifier(String(column)) for column in key_columns],
         Dict{K,BufferMutation{Dict{Symbol,Any}}}(),
         Dict{K,BufferMutation{Dict{Symbol,Any}}}(),
         0,
@@ -614,7 +615,7 @@ function Base.read(store::WideRowStore{K})::Dict{K,Dict{Symbol,Any}} where {K}
             ## Column by column: a vector of each column holds its values with their own type.
             table = Tables.columntable(_execute_on_duckdb_threads(
                 store.read_connection, "SELECT * FROM $(store.quoted_table)"))
-            keys = [convert(K, raw_key) for raw_key in getproperty(table, store.key_column)]
+            keys = [convert(K, key) for key in zip((getproperty(table, column) for column in store.key_columns)...)]
             dicts = [rows[key] = Dict{Symbol,Any}() for key in keys]
             for name in stored_columns
                 _cells!(dicts, getproperty(table, name), columns[name].type, columns[name].metadata)
@@ -679,14 +680,14 @@ function _flush_to_db!(
         _delete_keys!(
             store.writer.connection,
             store.quoted_table,
-            String[store.quoted_key_column],
+            store.quoted_key_columns,
             deleted_keys,
         )
         isempty(rows) && return
         if !any(nested, column_order)
             _append_table!(store.writer.connection, store.table_name) do appender
                 for (key, dict) in rows
-                    DuckDB.append(appender, key)
+                    foreach(value -> DuckDB.append(appender, value), key)
                     for name in column_order
                         value = cell(dict, name)
                         DuckDB.append(appender, value === missing ? missing : _saved(value))
@@ -697,13 +698,13 @@ function _flush_to_db!(
             return
         end
         _run(store.writer.connection, "CREATE OR REPLACE TABLE $(_quote_identifier(staging)) AS " *
-            "SELECT $(store.quoted_key_column)" *
+            "SELECT $(join(store.quoted_key_columns, ", "))" *
             join([", $(nested(name) ? "CAST(NULL AS VARCHAR) AS $(quoted(name))" : quoted(name))"
                   for name in column_order]) *
             " FROM $(store.quoted_table) LIMIT 0")
         _append_table!(store.writer.connection, staging) do appender
             for (key, dict) in rows
-                DuckDB.append(appender, key)
+                foreach(value -> DuckDB.append(appender, value), key)
                 for name in column_order
                     value = cell(dict, name)
                     saved = value === missing ? missing : _saved(value)
@@ -713,7 +714,7 @@ function _flush_to_db!(
             end
         end
         _run(store.writer.connection, "INSERT INTO $(store.quoted_table) " *
-            "SELECT $(store.quoted_key_column)" *
+            "SELECT $(join(store.quoted_key_columns, ", "))" *
             join([", " * (nested(name) ? "CAST($(quoted(name)) AS $(columns[name].sql))" : quoted(name))
                   for name in column_order]) *
             " FROM $(_quote_identifier(staging))")
@@ -872,15 +873,18 @@ end
 
 # A store of tables as DuckDB columns
 
-# Tables kept as DuckDB columns, one DuckDB table per set of column names and types, under string
-# ids. Writes are queued and written in batches by a background task.
+# The key of a value in a store file: the name of its type, and the revision of the value.
+const StoredKey = Tuple{String,UInt64}
+
+# Tables kept as DuckDB columns, one DuckDB table per set of column names and types, under the key
+# of their value. Writes are queued and written in batches by a background task.
 
 # `body` is the Tables.jl table that the caller gave; a read before it is written gives a copy of
 # it, and the background task reads it only through Tables.jl. `container` is the hex-serialized container
 # type, carried in the batch because the store's `containers` map can drop a superseded location
 # while its append is still being flushed.
 struct TabularBodyBatch
-    id::String
+    id::StoredKey
     body::Any
     container::String
 end
@@ -904,7 +908,7 @@ mutable struct TabularFamilyStore <:
     queued_weight::Int
     writing_weight::Int
     weight_limit::Union{Nothing,Int}
-    item_locations::Dict{String,Tuple{UInt16,UInt32}}
+    item_locations::Dict{StoredKey,Tuple{UInt16,UInt32}}
     payload_schemas::Dict{PayloadShape,UInt16}
     ## Hex-serialized container type per stored payload, rebuilt on read via Tables.materializer.
     containers::Dict{Tuple{UInt16,UInt32},String}
@@ -924,24 +928,26 @@ function TabularFamilyStore(
     read_connection = DBInterface.connect(writer.database)
     _run(writer.connection, """
         CREATE TABLE IF NOT EXISTS item_data(
-            id VARCHAR PRIMARY KEY,
+            type VARCHAR,
+            revision UBIGINT,
             storage_id USMALLINT,
             seq UINTEGER,
             container TEXT,
             rows UBIGINT,
+            PRIMARY KEY (type, revision),
             UNIQUE (storage_id, seq))""")
     _run(writer.connection, """
         CREATE TABLE IF NOT EXISTS payload_schemas(
             storage_id USMALLINT PRIMARY KEY,
             column_names VARCHAR[],
             column_types VARCHAR[])""")
-    locations = Dict{String,Tuple{UInt16,UInt32}}()
+    locations = Dict{StoredKey,Tuple{UInt16,UInt32}}()
     containers = Dict{Tuple{UInt16,UInt32},String}()
     rows = Dict{Tuple{UInt16,UInt32},Int}()
     for row in _execute_on_duckdb_threads(
-            read_connection, "SELECT id, storage_id, seq, container, rows FROM item_data")
+            read_connection, "SELECT type, revision, storage_id, seq, container, rows FROM item_data")
         location = (UInt16(row.storage_id), UInt32(row.seq))
-        locations[String(row.id)] = location
+        locations[(String(row.type), UInt64(row.revision))] = location
         containers[location] = String(row.container)
         rows[location] = Int(row.rows)
     end
@@ -1119,7 +1125,7 @@ end
 
 function Base.append!(
     store::TabularFamilyStore,
-    payload_key::String,
+    payload_key::StoredKey,
     body,
 )::Bool
     any(
@@ -1178,7 +1184,7 @@ function Base.append!(
     end
 end
 
-function Base.delete!(store::TabularFamilyStore, payload_key::String)::Nothing
+function Base.delete!(store::TabularFamilyStore, payload_key::StoredKey)::Nothing
     lock(store.writer.condition) do
         _writable(store) || return
         location = pop!(store.item_locations, payload_key, nothing)
@@ -1187,7 +1193,7 @@ function Base.delete!(store::TabularFamilyStore, payload_key::String)::Nothing
     return nothing
 end
 
-function Base.haskey(store::TabularFamilyStore, payload_key::String)::Bool
+function Base.haskey(store::TabularFamilyStore, payload_key::StoredKey)::Bool
     return lock(store.writer.condition) do
         _require_open(store)
         haskey(store.item_locations, payload_key)
@@ -1506,13 +1512,13 @@ materialized(container, columns) = Tables.materializer(container)(columns)
 
 function Base.read(
     store::TabularFamilyStore,
-    payload_keys::Vector{String},
-)::Dict{String,Any}
+    payload_keys::Vector{StoredKey},
+)::Dict{StoredKey,Any}
     ## Typed, as each pass replaces it: a captured variable that changes is otherwise of unknown type.
-    remaining::Vector{String} = unique(payload_keys)
-    results = Dict{String,Any}()
+    remaining::Vector{StoredKey} = unique(payload_keys)
+    results = Dict{StoredKey,Any}()
     while !isempty(remaining)
-        locations = Dict{String,Tuple{UInt16,UInt32}}()
+        locations = Dict{StoredKey,Tuple{UInt16,UInt32}}()
         stored_values = Dict{Tuple{UInt16,UInt32},Int}()
         lock(store.writer.condition) do
             _require_open(store)
@@ -1534,7 +1540,7 @@ function Base.read(
         end
         isempty(locations) && break
         stored_rows = _read_tabular_locations(store, stored_values)
-        retry = String[]
+        retry = StoredKey[]
         lock(store.writer.condition) do
             _require_open(store)
             for (key, location) in locations
@@ -1752,7 +1758,7 @@ function _flush_to_db!(
     _transaction(store.writer.connection) do
         _append_table!(store.writer.connection, "item_data") do appender
             for (location, entry) in appends
-                DuckDB.append(appender, entry.id)
+                foreach(value -> DuckDB.append(appender, value), entry.id)
                 DuckDB.append(appender, location[1])
                 DuckDB.append(appender, location[2])
                 DuckDB.append(appender, entry.container)

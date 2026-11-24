@@ -71,13 +71,15 @@ _serialize_type(T::Type)::String =
     @lock SERIALIZED_TYPES get!(() -> something(_serialize_hex(T)), SERIALIZED_TYPES[], T)
 _deserialize_type(value)::Type = _deserialize_hex(value)
 
-"""An item that a `DuckDBStore` keeps: its key in the file, its id, and its serialized type."""
+"""An item that a `DuckDBStore` keeps: its key in the file, the name of its type and its revision;
+its id; and its serialized type."""
 struct StoredShell
+    type::String
+    revision::UInt64
     id::String
-    item_id::String
     type_hex::String
 end
-StoredShell(row)::StoredShell = StoredShell(String(row.id), String(row.item_id), String(row.type_hex))
+StoredShell(row)::StoredShell = StoredShell(String(row.type), UInt64(row.revision), String(row.id), String(row.type_hex))
 
 """
     DuckDBStore(path)
@@ -114,6 +116,9 @@ A file written by an older version of DataBrowser, whose tables have another lay
 with a `ProjectCacheSchemaError`. A workspace opened with `rebuild=true`
 deletes such a file and starts it over.
 """
+# A value serialized whole, or the data of an item: the id is `missing` for a value that is not an item.
+const SerializedRow = @NamedTuple{type::String, revision::UInt64, id::Union{Missing,String}, value::Vector{UInt8}}
+
 mutable struct DuckDBStore <: DataBrowserAPI.AbstractStore
     path::String
     ## Held for `queue.pending`, `serialized`, `serialized_ids`, `shells` and `metadata`; the table
@@ -126,24 +131,24 @@ mutable struct DuckDBStore <: DataBrowserAPI.AbstractStore
     ## The task that writes the changes of the four stores below to the file.
     writer::Writer
     ## The ids in `stored_values`, so that writes and lookups need no query.
-    serialized_ids::Set{String}
-    serialized_rows::RowStore{String,@NamedTuple{id::String, value::Vector{UInt8}}}
+    serialized_ids::Set{StoredKey}
+    serialized_rows::RowStore{StoredKey,SerializedRow}
     tables::TabularFamilyStore
-    shell_rows::RowStore{String,StoredShell}
+    shell_rows::RowStore{StoredKey,StoredShell}
     ## The id and the type of each item.
-    shells::Dict{String,StoredShell}
-    metadata_rows::WideRowStore{String}
+    shells::Dict{StoredKey,StoredShell}
+    metadata_rows::WideRowStore{StoredKey}
     ## The metadata of each item.
-    metadata::Dict{String,Dict{Symbol,Any}}
+    metadata::Dict{StoredKey,Dict{Symbol,Any}}
     ## Recently written items, by their key in the file.
-    recent::RecentValues{String,Any}
+    recent::RecentValues{StoredKey,Any}
 end
 
 const OPEN_STORES = (lock=ReentrantLock(), paths=Dict{String,DuckDBStore}())
 
 # The layout of the tables of a store file. Raise it with each change of the layout that the code of
 # the previous one cannot read: files written before are then refused.
-const DUCKDB_STORE_VERSION = 2
+const DUCKDB_STORE_VERSION = 3
 
 function DuckDBStore(path::AbstractString)
     path = abspath(path)
@@ -178,44 +183,44 @@ function open_duckdb_store(path::String)
     else
         _run(serialized, "CREATE OR REPLACE TABLE store_version AS SELECT $DUCKDB_STORE_VERSION AS version")
     end
-    _run(serialized, "CREATE TABLE IF NOT EXISTS stored_values (id VARCHAR PRIMARY KEY, value BLOB NOT NULL)")
-    _run(serialized, create_table_sql(StoredShell, "stored_item_types", (:id,)))
-    _run(serialized, "CREATE TABLE IF NOT EXISTS stored_item_metadata (id VARCHAR PRIMARY KEY)")
+    _run(serialized, "CREATE TABLE IF NOT EXISTS stored_values (type VARCHAR, revision UBIGINT, id VARCHAR, " *
+        "value BLOB NOT NULL, PRIMARY KEY (type, revision))")
+    _run(serialized, create_table_sql(StoredShell, "stored_item_types", (:type, :revision)))
+    _run(serialized, "CREATE TABLE IF NOT EXISTS stored_item_metadata (type VARCHAR, revision UBIGINT, PRIMARY KEY (type, revision))")
     _run(serialized, "CREATE TABLE IF NOT EXISTS wide_columns(table_name TEXT, column_name TEXT, " *
         "metadata_name TEXT, julia_type TEXT, sql_type TEXT, PRIMARY KEY (table_name, column_name))")
     writer = Writer(database)
-    shell_rows = RowStore{String,StoredShell}(writer, "stored_item_types", ("id",))
-    metadata_rows = WideRowStore{String}(writer, "stored_item_metadata", "id")
-    serialized_ids = Set{String}(String(row.id)
-        for row in _execute_on_duckdb_threads(serialized, "SELECT id FROM stored_values"))
+    shell_rows = RowStore{StoredKey,StoredShell}(writer, "stored_item_types", ("type", "revision"))
+    metadata_rows = WideRowStore{StoredKey}(writer, "stored_item_metadata", ("type", "revision"))
+    serialized_ids = Set{StoredKey}((String(row.type), UInt64(row.revision))
+        for row in _execute_on_duckdb_threads(serialized, "SELECT type, revision FROM stored_values"))
     ## DuckDB holds the serialized values of a write in memory until the write ends: one write takes
     ## at most a sixteenth of the memory limit of DuckDB.
     lock = ReentrantLock()
     store = DuckDBStore(path, lock, database, serialized, WriteQueue(lock), writer, serialized_ids,
-        RowStore{String,@NamedTuple{id::String, value::Vector{UInt8}}}(writer, "stored_values", ("id",);
+        RowStore{StoredKey,SerializedRow}(writer, "stored_values", ("type", "revision");
             weight_limit=CACHE_MEMORY_LIMIT_MIB[] * 2^20 ÷ 16),
         TabularFamilyStore(writer; weight_limit=CACHE_BUFFER_ROW_LIMIT),
         shell_rows, read(shell_rows), metadata_rows, read(metadata_rows),
-        RecentValues{String,Any}())
+        RecentValues{StoredKey,Any}())
     start!(store.queue, store)
     return store
 end
 
-# The text under which the file and `recent` keep the item of type `T` and key `key`. Each thread
-# keeps the text of each type in `TYPE_TEXTS`: printing a type can take hundreds of microseconds,
-# and one lock for all threads would make them wait for each other.
-# TODO(perf): integer keys, so that the file needs no VARCHAR primary key.
+# The key under which the file and `recent` keep the item of type `T` and revision `key`. Each
+# thread keeps the name of each type in `TYPE_TEXTS`: printing a type can take hundreds of
+# microseconds, and one lock for all threads would make them wait for each other.
 # FIXME: `string(T)` depends on the modules that Main uses ("DataFrame" after `using DataFrames`,
 # else "DataFrames.DataFrame"), so a value written in another session may count as missing.
 const TYPE_TEXTS = OncePerThread{IdDict{Type,String}}(() -> IdDict{Type,String}())
-function stored_key(::Type{T}, key::Integer) where {T}
+function stored_key(::Type{T}, key::Integer)::StoredKey where {T}
     text = get(TYPE_TEXTS(), T, nothing)
     if text === nothing
         text = string(T)
         ## Printing may move the task to another thread, so the texts are taken again.
         TYPE_TEXTS()[T] = text
     end
-    return string(text, '\x1f', key)
+    return (text, UInt64(key))
 end
 
 Base.write(store::DuckDBStore, key::Integer, value) = put!(store.queue, UInt64(key), value)
@@ -252,14 +257,15 @@ function prepare!(store::DuckDBStore, key::UInt64, value)::Nothing
                 ## keep the first type of a name too.
                 edit!(store.metadata_rows, [stored => given]; fresh)
                 store.metadata[stored] = given
-                shell = StoredShell(stored, id(value), _serialize_type(typeof(value)))
+                shell = StoredShell(stored..., String(id(value)), _serialize_type(typeof(value)))
                 append!(store.shell_rows, stored, shell)
                 store.shells[stored] = shell
             end
             if table
                 append!(store.tables, stored, data)
             else
-                append!(store.serialized_rows, stored, (id=stored, value=bytes))
+                append!(store.serialized_rows, stored, SerializedRow((stored...,
+                    value isa DataBrowserAPI.AbstractDataItem ? String(id(value)) : missing, bytes)))
                 push!(store.serialized_ids, stored)
             end
             append!(store.recent, stored, value)
@@ -336,16 +342,16 @@ end
 const READ_BATCH_IDS = 1_000
 
 # A serialized value weighs its bytes in the queue of `stored_values`.
-_weight(row::@NamedTuple{id::String, value::Vector{UInt8}})::Int = length(row.value)
+_weight(row::SerializedRow)::Int = length(row.value)
 
 # The item of `shell`, rebuilt from `data` and its metadata, or `nothing` when it was deleted
 # meanwhile.
 function _rebuilt(store::DuckDBStore, shell::StoredShell, data)
-    given = @lock store.lock get(store.metadata, shell.id, nothing)
+    given = @lock store.lock get(store.metadata, (shell.type, shell.revision), nothing)
     given === nothing && return nothing
     try
         ## A copy of the metadata, so that a reader that changes the item never changes the store.
-        return DataBrowserAPI.reconstruct(_deserialize_type(shell.type_hex), shell.item_id, data,
+        return DataBrowserAPI.reconstruct(_deserialize_type(shell.type_hex), shell.id, data,
             Base.invokelatest(deepcopy, given))
     catch
         ## Written by another Julia or package version: compute it again.
@@ -355,10 +361,10 @@ end
 
 # The values in `stored_values` under `keys`, by key: the data of items, and values serialized
 # whole. A value that waits to be written comes from the queue of `serialized_rows`.
-function _read_serialized(store::DuckDBStore, keys::Vector{String})::Dict{String,Any}
-    found = Dict{String,Any}()
+function _read_serialized(store::DuckDBStore, keys::Vector{StoredKey})::Dict{StoredKey,Any}
+    found = Dict{StoredKey,Any}()
     @lock store.lock begin
-        rows, bytes, written = store.serialized_rows, Dict{String,Vector{UInt8}}(), String[]
+        rows, bytes, written = store.serialized_rows, Dict{StoredKey,Vector{UInt8}}(), StoredKey[]
         lock(rows.writer.condition) do
             for key in keys
                 waiting, row = _read_mutation(rows.queued, key)
@@ -366,10 +372,13 @@ function _read_serialized(store::DuckDBStore, keys::Vector{String})::Dict{String
                 waiting ? (row === nothing || (bytes[key] = row.value)) : push!(written, key)
             end
         end
-        if !isempty(written)
-            sql = "SELECT id, value FROM stored_values WHERE id IN (" * join(fill("?", length(written)), ", ") * ")"
-            for row in _execute_on_duckdb_threads(store.serialized, sql, written)
-                bytes[String(row.id)] = row.value
+        ## One query for each type.
+        for type in unique(first.(written))
+            revisions = [revision for (other, revision) in written if other == type]
+            sql = "SELECT revision, value FROM stored_values WHERE type = ? AND revision IN (" *
+                join(fill("?", length(revisions)), ", ") * ")"
+            for row in _execute_on_duckdb_threads(store.serialized, sql, Any[type; revisions])
+                bytes[(type, UInt64(row.revision))] = row.value
             end
         end
         for (key, value) in bytes
@@ -400,7 +409,7 @@ function Base.delete!(store::DuckDBStore, ::Type{T}, key::Integer) where {T}
 end
 
 # Delete the value under `stored`, its key in the file, from memory and from the file.
-function Base.delete!(store::DuckDBStore, stored::String)
+function Base.delete!(store::DuckDBStore, stored::StoredKey)
     delete!(store.recent, stored)
     @lock store.lock begin
         pop!(store.metadata, stored, nothing) === nothing || delete!(store.metadata_rows, stored)
