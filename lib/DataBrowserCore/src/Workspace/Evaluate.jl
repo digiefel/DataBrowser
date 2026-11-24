@@ -198,7 +198,7 @@ Return whether it did.
 function verified!(workspace::Workspace, c::Integer)::Bool
     engine = workspace.engine
     (engine.state[c] in (MISSING, STALE) && !engine.running[c] && engine.revision[c] != 0) || return false
-    all(input -> engine.state[input] == COMPUTED, inputs(workspace, c)) || return false
+    all(e -> engine.state[engine.edge_input[e]] == COMPUTED, input_edges(engine, c)) || return false
     revision(workspace, c) == engine.revision[c] || return false
     ## A computation of the pipeline keeps its values while it is stale, and one given to `evaluate`
     ## its one value.
@@ -208,8 +208,7 @@ function verified!(workspace::Workspace, c::Integer)::Bool
     state!(workspace, c, failed ? ERRORED : COMPUTED)
     engine.queued[c] == 0 || (engine.queued_count -= 1; engine.queued[c] = 0x00)
     waited!(workspace, c)
-    ## The readers include the calls of `c`.
-    foreach(reader -> verified!(workspace, reader), readers(workspace, c))
+    foreach(e -> verified!(workspace, engine.edge_reader[e]), reader_edges(engine, c))
     return true
 end
 
@@ -667,8 +666,7 @@ function evaluated!(workspace::Workspace, value::Computation)::Int32
     c == 0 || return c
     c = computation!(workspace, EVALUATE, 0)
     engine.computation[c], engine.evaluated[b] = b, c
-    found = engine.inputs[c] = input_keys(workspace, b.args)
-    foreach(input -> push!(engine.readers, input, c), found)
+    foreach(input -> edge!(engine, input, c), input_keys(workspace, b.args))
     foreach(x -> x isa ItemKey && (engine.uses[x.index] += 1), b.args)
     return c
 end

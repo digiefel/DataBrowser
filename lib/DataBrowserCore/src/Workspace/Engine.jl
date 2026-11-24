@@ -533,6 +533,56 @@ function idle!(workspace::Workspace, busy::Bool)::Nothing
     return nothing
 end
 
+# ## Edges
+
+# The edges of the computations that `c` reads, and of the computations that read `c`.
+input_edges(engine::Engine, c::Integer) = Chain(engine.next_input, engine.first_input[c])
+reader_edges(engine::Engine, c::Integer) = Chain(engine.next_reader, engine.first_reader[c])
+
+"""
+    edge!(engine, input, reader) -> Int32
+
+A new edge: the computation `reader` reads the result of the computation `input`.
+"""
+function edge!(engine::Engine, input::Integer, reader::Integer)::Int32
+    e = isempty(engine.free_edges) ? (engine.edges += Int32(1)) : pop!(engine.free_edges)
+    engine.edge_input[e], engine.edge_reader[e] = input, reader
+    link!(engine.first_input, engine.next_input, engine.prev_input, reader, e)
+    link!(engine.first_reader, engine.next_reader, engine.prev_reader, input, e)
+    return e
+end
+
+# The edge `e` now goes from the computation `input`.
+function retarget!(engine::Engine, e::Integer, input::Integer)::Nothing
+    unlink!(engine.first_reader, engine.next_reader, engine.prev_reader, engine.edge_input[e], e)
+    engine.edge_input[e] = input
+    link!(engine.first_reader, engine.next_reader, engine.prev_reader, input, e)
+    return nothing
+end
+
+# The edge `e` leaves, and its key goes to a later edge.
+function unlink!(engine::Engine, e::Integer)::Nothing
+    unlink!(engine.first_input, engine.next_input, engine.prev_input, engine.edge_reader[e], e)
+    unlink!(engine.first_reader, engine.next_reader, engine.prev_reader, engine.edge_input[e], e)
+    engine.edge_input[e] = engine.edge_reader[e] = 0
+    push!(engine.free_edges, e)
+    return nothing
+end
+
+# Put the edge `e` first in the list of `c`, or take it out, in a list linked both ways.
+function link!(first::Column{Int32}, next::Column{Int32}, prev::Column{Int32}, c::Integer, e::Integer)::Nothing
+    next[e], prev[e] = first[c], 0
+    first[c] == 0 || (prev[first[c]] = e)
+    first[c] = e
+    return nothing
+end
+function unlink!(first::Column{Int32}, next::Column{Int32}, prev::Column{Int32}, c::Integer, e::Integer)::Nothing
+    prev[e] == 0 ? (first[c] = next[e]) : (next[prev[e]] = next[e])
+    next[e] == 0 || (prev[next[e]] = prev[e])
+    next[e] = prev[e] = 0
+    return nothing
+end
+
 # ## Priorities
 
 """
@@ -641,56 +691,9 @@ function stale!(workspace::Workspace, c::Integer; below::Bool=true)::Nothing
             continue
         end
         below || continue
-        foreach(reader -> push!(next, reader), readers(workspace, c))
+        foreach(e -> push!(next, engine.edge_reader[e]), reader_edges(engine, c))
     end
     return nothing
-end
-
-"""
-    readers(workspace, c) -> Vector{Int32}
-
-The computations that read the result of `c`: the calls of the pipeline that take a version that
-it gives, the group processes that take one, the member processes that take one as their group,
-and the computations given to `evaluate` that read it.
-"""
-function readers(workspace::Workspace, c::Integer)::Vector{Int32}
-    engine = workspace.engine
-    found = collect(calls_of(engine, c))
-    for v in values_of(engine, c)
-        x = engine.number[v]
-        for group in engine.takers[x]
-            haskey(engine.taken, group) && get(engine.taken[group].versions, x, (; version=Int32(0))).version == c &&
-                push!(found, group)
-        end
-        ## A member that names a source item stands for the values that it gives.
-        for m in get(engine.members, x, ()), member in (engine.read[m] != 0 ? values(workspace, m) : (m,)), version in versions(engine, member)
-            taker = call(engine, MEMBER, member, version, x)
-            taker != 0 && engine.group_value[taker] == v && push!(found, taker)
-        end
-    end
-    append!(found, engine.readers[c])
-    return found
-end
-
-"""
-    inputs(workspace, c) -> Vector{Int32}
-
-The computations whose results `c` reads: the computation of the version that a call of the
-pipeline takes, the versions of the members that a group process takes, and the computations among
-the arguments of a computation given to `evaluate`.
-"""
-function inputs(workspace::Workspace, c::Integer)::Vector{Int32}
-    engine = workspace.engine
-    found = Int32[]
-    engine.input[c] == 0 || push!(found, engine.input[c])
-    engine.kind[c] == MEMBER && engine.group_value[c] != 0 && push!(found, engine.maker[engine.group_value[c]])
-    if haskey(engine.taken, c)
-        for (_, taken) in engine.taken[c].versions
-            taken.version == 0 || taken.version in found || push!(found, taken.version)
-        end
-    end
-    append!(found, get(engine.inputs, c, ()))
-    return found
 end
 
 """
@@ -705,7 +708,8 @@ function started!(workspace::Workspace, c::Int32, reports::Vector{Any})::Job
     engine = workspace.engine
     (engine.state[c] in (MISSING, STALE) && !engine.running[c]) || return NO_JOB
     ## A group waits only for the members that are queued or run: it takes the others as they are.
-    for input in inputs(workspace, c)
+    for e in input_edges(engine, c)
+        input = engine.edge_input[e]
         state = engine.state[input]
         state == COMPUTED && continue
         if state == ERRORED
@@ -784,8 +788,7 @@ function waited!(workspace::Workspace, c::Integer)::Nothing
     engine.priority[c] = engine.want[c]
     haskey(engine.readers, c) || return nothing
     for reader in collect(engine.readers[c])
-        ## A computation given to `evaluate` reads `c` for good; any other only waited for it.
-        c in get(engine.inputs, reader, ()) || delete!(engine.readers, c, reader)
+        delete!(engine.readers, c, reader)
         queue!(engine, reader)
         verified!(workspace, reader)
     end
@@ -826,7 +829,7 @@ function failed!(workspace::Workspace, c::Integer, error, backtrace, reports::Ve
     else
         finished!(workspace, c, nothing, false)
     end
-    foreach(reader -> stale!(workspace, reader), readers(workspace, c))
+    foreach(e -> stale!(workspace, engine.edge_reader[e]), reader_edges(engine, c))
     waited!(workspace, c)
     return nothing
 end
@@ -845,7 +848,7 @@ function result!(workspace::Workspace, c::Integer, result, same::Bool)::Nothing
     engine.computation[c].f in (view, pick) ? (engine.value_revision[v] = engine.revision[c]) :
         place!(workspace, c, v, result, engine.revision[c])
     engine.value_type[v] = typeof(result)
-    foreach(reader -> stale!(workspace, reader), readers(workspace, c))
+    foreach(e -> stale!(workspace, engine.edge_reader[e]), reader_edges(engine, c))
     return nothing
 end
 
@@ -913,10 +916,22 @@ function remove!(workspace::Workspace, c::Integer)::Nothing
             queue!(engine, reader)
         end
     end
-    for input in get(engine.inputs, c, ())
-        delete!(engine.readers, input, c)
+    while engine.first_input[c] != 0
+        e = engine.first_input[c]
+        delete!(engine.readers, engine.edge_input[e], c)
+        unlink!(engine, e)
     end
-    delete!(engine.inputs, c)
+    while engine.first_reader[c] != 0
+        e = engine.first_reader[c]
+        ## A group process that still takes a version from `c` takes none from it now.
+        taken = get(engine.taken, engine.edge_reader[e], nothing)
+        if taken !== nothing
+            for (x, t) in taken.versions
+                t.edge == e && (taken.versions[x] = (edge=Int32(0), term=t.term, paths=t.paths))
+            end
+        end
+        unlink!(engine, e)
+    end
     if haskey(engine.computation, c)
         delete!(engine.evaluated, engine.computation[c])
         delete!(engine.computation, c)

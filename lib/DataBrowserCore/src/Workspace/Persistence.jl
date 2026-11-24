@@ -110,6 +110,8 @@ function loaded(path::AbstractString, project::AbstractProject, source::Abstract
         ## Its key is not given again: a new computation would keep its other cells.
         if engine.kind[c] == EVALUATE && !haskey(engine.computation, c)
             engine.state[c] = REMOVED
+            foreach(e -> unlink!(engine, e), input_edges(engine, c))
+            foreach(e -> unlink!(engine, e), reader_edges(engine, c))
             continue
         end
         engine.state[c] = STALE

@@ -254,15 +254,15 @@ takes(::ProcessMethods, ::Type{NoResult}) = false
 """
 The member values that a group process takes: the values of type `T` of the ids `root`, by their
 numbers, and for a group without one, those of its members, and so on below them. For each id that
-it reaches, `versions` holds the computation of the version that it takes, or 0 when it takes none
-or takes the members of the group in its place; the revision of the value that it takes; and the
+it reaches, `versions` holds the edge to the computation of the version that it takes (see
+[`edge!`](@ref)), or 0 when it takes none or takes the members of the group in its place; the revision of the value that it takes; and the
 number of ids above that lead to it. `revision` is the sum of these revisions, so that it follows
 the change of one member value at once, whatever the number of members.
 """
 mutable struct Taken
     T::Type
     root::Vector{Int32}
-    versions::Dict{Int32,@NamedTuple{version::Int32, term::UInt64, paths::Int32}}
+    versions::Dict{Int32,@NamedTuple{edge::Int32, term::UInt64, paths::Int32}}
     revision::UInt64
 end
 
@@ -466,12 +466,24 @@ mutable struct Engine
     ## For each number, the computations of the versions before its latest, in the order of their
     ## depth; with `latest`, these are its versions (see `versions`).
     const older::Dict{Int32,Vector{Int32}}
-    ## The computations given to `evaluate`, with their inputs, and the computations that read each
-    ## computation besides the calls of the pipeline.
+    ## The computations given to `evaluate`, and the computations that wait for each computation.
     const evaluated::Dict{Computation,Int32}
     const computation::Dict{Int32,Computation}
-    const inputs::Dict{Int32,Vector{Int32}}
     const readers::Links
+    ## The *edges*: each says that a computation, the reader, reads the result of another, the input.
+    ## For each computation, the first of the edges of its inputs and the first of the edges of its
+    ## readers; for each edge, its input and its reader, and the next and the previous edge of the
+    ## same reader and of the same input. The keys of removed edges, and the highest key.
+    const first_input::Column{Int32}
+    const first_reader::Column{Int32}
+    const edge_input::Column{Int32}
+    const edge_reader::Column{Int32}
+    const next_input::Column{Int32}
+    const prev_input::Column{Int32}
+    const next_reader::Column{Int32}
+    const prev_reader::Column{Int32}
+    const free_edges::Vector{Int32}
+    edges::Int32
 
     ## For each value: the number of its id; the computation that gave it; its type and the number
     ## of the type; its label; the ids of its members when it is a group; its revision, under which

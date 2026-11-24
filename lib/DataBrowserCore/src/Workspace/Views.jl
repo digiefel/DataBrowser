@@ -386,7 +386,7 @@ function tell!(views::Views, workspace::Workspace)::Nothing
                 reading = Int32[key(workspace, taking.computation, nothing) for taking in subscribed if input in view_inputs(taking)]
                 filter!(!=(0), reading)
                 for reader in reading
-                    append!(reading, readers(workspace, reader))
+                    append!(reading, (engine.edge_reader[e] for e in reader_edges(engine, reader)))
                 end
                 any(reader -> engine.running[reader], reading) && continue
                 foreach(c -> stale!(workspace, c), reading)

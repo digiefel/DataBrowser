@@ -548,7 +548,7 @@ function refresh!(workspace::Workspace, c::Integer, ids::Vector{Int32})::Nothing
         isempty(held) ? delete!(engine.members, x) : (engine.members[x] = held)
         ## A group process that takes the members of `x` in its place takes its members now.
         for group in collect(engine.takers[x])
-            engine.taken[group].versions[x].version == 0 || continue
+            engine.taken[group].versions[x].edge == 0 || continue
             foreach(member -> input!(workspace, group, member, 1), setdiff(held, before))
             foreach(member -> input!(workspace, group, member, -1), setdiff(before, held))
         end
@@ -598,8 +598,17 @@ function call!(workspace::Workspace, kind::UInt8, x::Int32, c::Integer, argument
     engine = workspace.engine
     found = call(engine, kind, x, c, group)
     if found != 0
-        ## A group process takes the members that its group has now.
+        ## A group process takes the members that its group has now, and a member process reads
+        ## the computation of the group value that it takes: the edge of its inputs that is not
+        ## the one to `c`.
         kind == GROUP && members!(workspace, found, Int32[number!(workspace, m) for m in something(engine.value_members[argument], ())])
+        if kind == MEMBER
+            skipped = false
+            for e in input_edges(engine, found)
+                engine.edge_input[e] == c && !skipped && (skipped = true; continue)
+                engine.edge_input[e] == engine.maker[group_value] || retarget!(engine, e, engine.maker[group_value])
+            end
+        end
         (engine.argument[found], engine.group_value[found]) == (argument, group_value) && return nothing
         engine.argument[found], engine.group_value[found] = argument, group_value
         stale!(workspace, found)
@@ -609,6 +618,8 @@ function call!(workspace::Workspace, kind::UInt8, x::Int32, c::Integer, argument
     engine.input[found], engine.argument[found], engine.group[found], engine.group_value[found] = c, argument, group, group_value
     engine.depth[found], engine.origin[found] = engine.depth[c] + 1, engine.origin[c]
     engine.next_call[found], engine.first_call[c] = engine.first_call[c], found
+    edge!(engine, c, found)
+    kind == MEMBER && edge!(engine, engine.maker[group_value], found)
     workspace.background_processing && !source_scan_running(workspace) && want!(engine, found, BACKGROUND_ITEM)
     kind == GROUP && members!(workspace, found, Int32[number!(workspace, m) for m in something(engine.value_members[argument], ())])
     given!(workspace, found, nothing)
@@ -726,7 +737,7 @@ function reads(workspace::Workspace, c::Integer, other::Integer)::Bool
     while !isempty(next)
         at = pop!(next)
         at == other && return true
-        at in seen || (push!(seen, at); append!(next, inputs(workspace, at)))
+        at in seen || (push!(seen, at); foreach(e -> push!(next, workspace.engine.edge_input[e]), input_edges(workspace.engine, at)))
     end
     return false
 end
@@ -761,8 +772,9 @@ function members!(workspace::Workspace, c::Integer, ids::Union{Nothing,Vector{In
     T = ids === nothing ? nothing : engine.process_methods[engine.type_number[engine.argument[c]]].member_type
     before !== nothing && before.T == T && isequal(before.root, ids) && return nothing
     ## Leave every value that it takes, also those that it took after it got its members.
-    for x in keys(something(before, (; versions=Dict())).versions)
+    for (x, taken) in something(before, (; versions=Dict())).versions
         delete!(engine.takers, x, c)
+        taken.edge == 0 || unlink!(engine, taken.edge)
     end
     delete!(engine.taken, c)
     ids === nothing && return nothing
@@ -788,7 +800,7 @@ function member_values(workspace::Workspace, c::Integer)::Vector{Pair{Int32,Int3
     function visit(x)
         (x in seen || !haskey(versions, x)) && return
         push!(seen, x)
-        versions[x].version == 0 ? foreach(visit, get(engine.members, x, Int32[])) : push!(found, x => versions[x].version)
+        versions[x].edge == 0 ? foreach(visit, get(engine.members, x, Int32[])) : push!(found, x => engine.edge_input[versions[x].edge])
         foreach(visit, values(workspace, x))
     end
     foreach(visit, engine.taken[c].root)
@@ -810,7 +822,8 @@ when it changes, the group process is stale.
 function input!(workspace::Workspace, group::Integer, x::Int32, change::Int=0)::Nothing
     engine = workspace.engine
     taken = engine.taken[group]
-    before = get(taken.versions, x, (version=Int32(0), term=UInt64(0), paths=Int32(0)))
+    before = get(taken.versions, x, (edge=Int32(0), term=UInt64(0), paths=Int32(0)))
+    taken_before = before.edge == 0 ? Int32(0) : engine.edge_input[before.edge]
     paths, after = before.paths + change, Int32(0)
     runs(other) = engine.state[other] == ERRORED || engine.state[other] in (MISSING, STALE) && (engine.running[other] || engine.queued[other] != 0)
     read = engine.read[x]
@@ -826,17 +839,26 @@ function input!(workspace::Workspace, group::Integer, x::Int32, change::Int=0)::
     ## The id, which stays the same in the next session, makes the revision.
     term = after == 0 ? UInt64(0) : hash(hash(engine.id[x]), engine.result[after])
     taken.revision += term - before.term
+    ## The edge of the group process follows the version that it takes.
+    edge = before.edge
+    if after == 0
+        edge == 0 || (unlink!(engine, edge); edge = Int32(0))
+    elseif edge == 0
+        edge = edge!(engine, after, group)
+    elseif taken_before != after
+        retarget!(engine, edge, after)
+    end
     if paths > 0
-        taken.versions[x] = (version=after, term, paths)
+        taken.versions[x] = (edge, term, paths)
         before.paths > 0 || push!(engine.takers, x, group)
     else
         delete!(taken.versions, x)
         delete!(engine.takers, x, group)
     end
-    term == before.term && after == before.version || stale!(workspace, group)
+    term == before.term && after == taken_before || stale!(workspace, group)
     ## A group without a version to take stands for its members.
     stands(found, count) = count > 0 && found == 0
-    stands(before.version, before.paths) == stands(after, paths) ||
+    stands(taken_before, before.paths) == stands(after, paths) ||
         foreach(member -> input!(workspace, group, member, stands(after, paths) ? 1 : -1), get(engine.members, x, Int32[]))
     read != 0 && (before.paths > 0) != (paths > 0) &&
         foreach(v -> v == x || input!(workspace, group, v, paths > 0 ? 1 : -1), values(workspace, x))
