@@ -230,6 +230,13 @@ function _payload_shape(data)::PayloadShape
     )
 end
 
+# A named tuple has the names and the element types of its columns in its type, so each thread
+# finds the answers above once for each type.
+const STORABLE = OncePerThread{IdDict{Type,Bool}}(() -> IdDict{Type,Bool}())
+const SHAPES = OncePerThread{IdDict{Type,PayloadShape}}(() -> IdDict{Type,PayloadShape}())
+can_store_payload(data::NamedTuple)::Bool = get!(() -> invoke(can_store_payload, Tuple{Any}, data), STORABLE(), typeof(data))
+_payload_shape(data::NamedTuple)::PayloadShape = get!(() -> invoke(_payload_shape, Tuple{Any}, data), SHAPES(), typeof(data))
+
 """Number of rows in one tabular payload."""
 _payload_rows(data)::Int = Tables.rowcount(Tables.columns(data))
 
@@ -580,7 +587,8 @@ function edit!(store::WideRowStore{K}, rows::AbstractVector{<:Pair{K}}; fresh=()
             kind = previous === nothing ?
                 (key in fresh && (writing === nothing || writing.kind === BUFFER_DELETE) ? BUFFER_APPEND : BUFFER_EDIT) :
                 previous.kind === BUFFER_APPEND ? BUFFER_APPEND : BUFFER_EDIT
-            values = Dict{Symbol,Any}(name => value for (name, value) in row if value !== missing)
+            ## The row is kept as it is, unless it has missing values: no one changes it later.
+            values = any(ismissing, Base.values(row)) ? Dict{Symbol,Any}(name => value for (name, value) in row if value !== missing) : row
             _set_queued!(store, key, BufferMutation{Dict{Symbol,Any}}(kind, values))
         end
     end
@@ -748,15 +756,15 @@ function memory_limit()::Int
 end
 
 function Base.append!(store::RecentValues{K,R}, key::K, value::R)::Nothing where {K,R}
-    lock(store.lock) do
+    @lock store.lock begin
         delete!(store.entries, key)
         store.entries[key] = value
         ## The live bytes of the process change only at a garbage collection, so the values that this
         ## removes count once.
         collections = Int(Base.gc_num().pause)
-        collections == store.collections && return
+        collections == store.collections && return nothing
         store.collections = collections
-        Base.gc_live_bytes() > memory_limit() || return
+        Base.gc_live_bytes() > memory_limit() || return nothing
         for _ in 1:min(length(store.entries) ÷ 4 + 1, length(store.entries) - 1)
             popfirst!(store.entries)
         end
