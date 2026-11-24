@@ -565,6 +565,7 @@ function edge!(engine::Engine, input::Integer, reader::Integer; weak::Bool=false
     link!(engine.first_input, engine.next_input, engine.prev_input, reader, e)
     link!(engine.first_reader, engine.next_reader, engine.prev_reader, input, e)
     waits!(engine, e)
+    raise!(engine, reader, engine.height[input] + Int32(1))
     return e
 end
 
@@ -575,6 +576,26 @@ function retarget!(engine::Engine, e::Integer, input::Integer)::Nothing
     engine.edge_input[e] = input
     link!(engine.first_reader, engine.next_reader, engine.prev_reader, input, e)
     waits!(engine, e)
+    raise!(engine, engine.edge_reader[e], engine.height[input] + Int32(1))
+    return nothing
+end
+
+# Make the height of `c` at least `height`, and the heights of its readers above it. A height never
+# goes down. One above the number of computations means that two computations read each other.
+function raise!(engine::Engine, c::Integer, height::Int32)::Nothing
+    engine.height[c] >= height && return nothing
+    engine.height[c] = height
+    next = Int32[c]
+    while !isempty(next)
+        c = pop!(next)
+        engine.height[c] > engine.computations && error("computations read each other without end")
+        for e in reader_edges(engine, c)
+            reader = engine.edge_reader[e]
+            engine.height[reader] > engine.height[c] && continue
+            engine.height[reader] = engine.height[c] + Int32(1)
+            push!(next, reader)
+        end
+    end
     return nothing
 end
 
@@ -997,7 +1018,7 @@ computation.
 function removed!(workspace::Workspace, c::Integer)::Nothing
     engine = workspace.engine
     engine.running[c] && return nothing
-    for column in (engine.kind, engine.x, engine.input, engine.argument, engine.group, engine.group_value, engine.depth, engine.origin,
+    for column in (engine.kind, engine.x, engine.input, engine.argument, engine.group, engine.group_value, engine.depth, engine.origin, engine.height,
             engine.priority, engine.want, engine.request, engine.queued, engine.revision, engine.result, engine.result_type,
             engine.described, engine.first_value, engine.outputs, engine.first_call, engine.next_call, engine.execution)
         column[c] = column.default

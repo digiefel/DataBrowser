@@ -156,7 +156,7 @@ function Engine()
     return Engine(Dict{String,Int32}(), ReentrantLock(),
         column(String, ""), ints(), ints(), column(String, ""), column(Type, Any), ints(), ints(), column(Any, nothing),
         column(UInt64, UInt64(0)), ints(), Links(), Links(), Links(), Dict{Int32,Vector{Int32}}(),
-        column(UInt8, 0x00), ints(), ints(), ints(), ints(), ints(), column(Int32, Int32(-1)), ints(),
+        column(UInt8, 0x00), ints(), ints(), ints(), ints(), ints(), column(Int32, Int32(-1)), ints(), ints(),
         column(State, REMOVED), column(Bool, false), column(Bool, false), ints(), column(Bool, false), column(UInt8, 0x00), column(UInt8, 0x00),
         column(UInt8, 0x00), column(UInt8, 0x00), column(UInt32, UInt32(0)),
         column(UInt64, UInt64(0)), column(UInt64, UInt64(0)), column(Type, Nothing), column(UInt64, UInt64(0)),

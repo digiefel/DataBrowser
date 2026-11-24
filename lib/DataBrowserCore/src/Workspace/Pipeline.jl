@@ -726,13 +726,18 @@ function latest(workspace::Workspace, x::Int32; T=nothing, skip::Integer=0)::Int
     return Int32(0)
 end
 
-# Whether `c` reads `other`, directly or through other computations.
+# Whether `c` reads `other`, directly or through other computations. A computation that reads
+# `other` is higher than it, so the walk leaves out the lower ones.
 function reads(workspace::Workspace, c::Integer, other::Integer)::Bool
+    engine = workspace.engine
+    engine.height[c] > engine.height[other] || return c == other
     seen, next = Set{Int32}(), Int32[c]
     while !isempty(next)
         at = pop!(next)
         at == other && return true
-        at in seen || (push!(seen, at); foreach(e -> push!(next, workspace.engine.edge_input[e]), input_edges(workspace.engine, at)))
+        (engine.height[at] > engine.height[other] && !(at in seen)) || continue
+        push!(seen, at)
+        foreach(e -> push!(next, engine.edge_input[e]), input_edges(engine, at))
     end
     return false
 end

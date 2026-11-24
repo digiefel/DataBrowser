@@ -422,7 +422,8 @@ mutable struct Engine
     ## of its source item); the computation whose version it takes; the key of the value that it
     ## takes, and for a member process, the number of the group and the key of the group value that
     ## it takes; its depth, -1 outside the
-    ## pipeline; the number of the source item that its values come from.
+    ## pipeline; the number of the source item that its values come from; its height, above the
+    ## height of each computation that it reads (see `reads`).
     const kind::Column{UInt8}
     const x::Column{Int32}
     const input::Column{Int32}
@@ -431,6 +432,7 @@ mutable struct Engine
     const group_value::Column{Int32}
     const depth::Column{Int32}
     const origin::Column{Int32}
+    const height::Column{Int32}
     ## Its state; whether a job runs for it, and whether it became stale while it ran; the number
     ## of its inputs that it waits for, and whether what it reads may have changed since it last
     ## ran (see [`propagate!`](@ref)); its
