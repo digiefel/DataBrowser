@@ -197,11 +197,7 @@ function verified!(workspace::Workspace, c::Integer)::Bool
     state!(workspace, c, failed ? ERRORED : COMPUTED)
     engine.queued[c] == 0 || (engine.queued_count -= 1; engine.queued[c] = 0x00)
     waited!(workspace, c)
-    call = engine.first_call[c]
-    while call != 0
-        verified!(workspace, call)
-        call = engine.next_call[call]
-    end
+    ## The readers include the calls of `c`.
     foreach(reader -> verified!(workspace, reader), readers(workspace, c))
     return true
 end
@@ -262,7 +258,7 @@ struct Stored
 end
 function Stored(workspace::Workspace, c::Integer, v::Integer=0)
     engine = workspace.engine
-    keys = v == 0 ? values_of(engine, c) : Int32[v]
+    keys = v == 0 ? collect(values_of(engine, c)) : Int32[v]
     return Stored(c, v == 0 ? "" : engine.id[engine.number[v]], Tuple{Type,UInt64}[(engine.value_type[k], engine.value_revision[k]) for k in keys],
         ## The result of `evaluate` is one value, also when it is a vector.
         Any[engine.held[k] for k in keys], v == 0 && engine.kind[c] != EVALUATE && engine.result_type[c] <: AbstractVector)
@@ -453,7 +449,7 @@ end
 function forget!(workspace::Workspace, type::Type, at::UInt64, c::Integer)::Nothing
     (at == 0 || type === NoResult) && return nothing
     place = store(workspace, type)
-    place === nothing || push!(workspace.writes, (place, type, at, nothing, Int32(c)))
+    place === nothing || push!(workspace.writes, Write(place, type, at, nothing, c))
     return nothing
 end
 

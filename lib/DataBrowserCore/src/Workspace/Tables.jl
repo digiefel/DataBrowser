@@ -114,6 +114,21 @@ function Base.delete!(links::Links, key::Integer, n::Integer)::Links
 end
 
 """
+    Chain(next, first)
+
+A list of numbers that a column links: `first`, then `next[first]`, and so on until 0, as the
+values of a computation follow each other in `next_value`. A loop walks it without a vector, and
+reads the next number before the body runs, so the body can unlink the current one.
+"""
+struct Chain
+    next::Column{Int32}
+    first::Int32
+end
+Base.iterate(chain::Chain, v::Int32=chain.first) = v == 0 ? nothing : (v, chain.next[v])
+Base.IteratorSize(::Type{Chain}) = Base.SizeUnknown()
+Base.eltype(::Type{Chain}) = Int32
+
+"""
     ComputationKey(index)
 
 The key of a computation of a workspace: its position in the table of computations, so
@@ -332,6 +347,18 @@ end
 const NO_DONE = Done(NO_JOB, false, 0, nothing, nothing, nothing, false, nothing)
 
 """
+A result that goes to its store, or leaves it when `value` is `nothing`: the store, the type of
+the value, its revision `at`, under which the store keeps it, and the computation that gave it.
+"""
+struct Write
+    place::AbstractStore
+    type::Type
+    at::UInt64
+    value::Any
+    computation::Int32
+end
+
+"""
 One worker task, with the jobs that the bookkeeper gives it and the jobs it gives back, each in a
 [`Ring`](@ref), and the values of these jobs in `outs`. The worker sleeps on `wake` while it has no
 job. `started` is the `time_ns` at the start of its current job, 0 between jobs.
@@ -347,10 +374,11 @@ mutable struct Worker
     ## Whether the job in each slot of `jobs` waits, was taken by the worker or taken back by the
     ## bookkeeper.
     const claims::AtomicMemory{UInt8}
-    ## Owned by the bookkeeper: the number of jobs given and not given back, and these jobs with
-    ## their slots, in their order.
+    ## Owned by the bookkeeper: the number of jobs given and not given back, these jobs with their
+    ## slots, in their order, and the values of the job given back last, taken from `outs`.
     out::Int
     const sent::Vector{Tuple{Int,Job}}
+    const taken::Vector{Out}
     task::Union{Nothing,Task}
 end
 

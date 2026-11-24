@@ -158,7 +158,7 @@ function start_workers!(workspace::Workspace)::Nothing
     interactive || @warn("Julia runs without an interactive thread: a client waits while a computation runs. Start Julia with `--threads=auto,1`.", maxlog=1)
     for _ in 1:max(1, Threads.nthreads(:default) - !interactive)
         worker = Worker(Ring{Job}(2DEPTH, NO_JOB), Ring{Done}(4DEPTH, NO_DONE), Ring{Out}(OUTS, NO_OUT),
-            Base.Event(true), false, false, 0, AtomicMemory{UInt8}(undef, 2DEPTH), 0, Tuple{Int,Job}[], nothing)
+            Base.Event(true), false, false, 0, AtomicMemory{UInt8}(undef, 2DEPTH), 0, Tuple{Int,Job}[], Out[], nothing)
         worker.task = Threads.@spawn work!(workspace, worker)
         push!(workspace.workers, worker)
     end
@@ -229,16 +229,20 @@ function work!(workspace::Workspace, worker::Worker)::Nothing
         (@atomicreplace worker.claims[slot] QUEUED => CLAIMED).success || continue
         @atomic worker.started = time_ns()
         ## The latest world, so that a job runs the code defined after the worker started.
-        done = Base.invokelatest(run!, workspace, worker, job)::Done
-        @atomic worker.started = UInt64(0)
         ## Fewer than `DEPTH` jobs of the worker are out, so its queue of jobs given back has room.
-        trypush!(worker.done, done) == 0 && error("The queue of a worker is full")
+        Base.invokelatest(run!, workspace, worker, job) == 0 && error("The queue of a worker is full")
+        @atomic worker.started = UInt64(0)
         wake_bookkeeper!(workspace)
     end
 end
 
+# Run `job` and give its end back to the bookkeeper, in the queue `done` of the worker: the slot, or
+# 0 when the queue is full. The `Done` is pushed here, since a `Done` that `invokelatest` returned
+# would be allocated on the heap.
+run!(workspace::Workspace, worker::Worker, job::Job)::Int = trypush!(worker.done, Done(workspace, worker, job))
+
 """
-    run!(workspace, worker, job) -> Done
+    Done(workspace, worker, job)
 
 Run `job` on a worker: call its function, describe the values that it gives (their ids, labels,
 members and metadata, which are the project's code too) into the queue `outs` of the worker, and
@@ -248,7 +252,7 @@ must return an `AbstractDataItem`, or a vector of them. So does a result that gi
 A result `isequal` to the last result of the computation is the `same`: the computation keeps the
 revision of its last result.
 """
-function run!(workspace::Workspace, worker::Worker, job::Job)::Done
+function Done(workspace::Workspace, worker::Worker, job::Job)::Done
     started = time_ns()
     arguments = map(x -> fetched(workspace, x), job.arguments)
     previous = job.previous === nothing ? nothing : kept(workspace, job.previous)
@@ -452,7 +456,7 @@ function flush!(workspace::Workspace)::Nothing
     isempty(workspace.writes) && return nothing
     (@atomic workspace.writing) == 0 || return nothing
     writes = workspace.writes
-    workspace.writes = Any[]
+    workspace.writes = Write[]
     @atomic workspace.writing = 1
     Threads.@spawn try
         write!(workspace, writes)
@@ -471,13 +475,13 @@ store refuses a result, as a `DuckDBStore` refuses metadata that it cannot save,
 the result fails, until the workspace opens again. Once written, the bookkeeper lets go of the
 results that no job waits for.
 """
-function write!(workspace::Workspace, writes::Vector{Any})::Nothing
+function write!(workspace::Workspace, writes::Vector{Write})::Nothing
     refused = Tuple{Int32,UInt64,Any,Any}[]
-    for (place, type, at, value, c) in writes
+    for (; place, type, at, value, computation) in writes
         try
             value === nothing ? delete!(place, type, at) : write(place, at, value)
         catch error
-            value === nothing || push!(refused, (c, at, error, catch_backtrace()))
+            value === nothing || push!(refused, (computation, at, error, catch_backtrace()))
         end
     end
     post!(() -> written!(workspace, writes, refused), workspace)
@@ -486,14 +490,12 @@ end
 
 # After the results `writes` went to their stores: the engine lets go of the values that no job
 # waits for, and the computations whose result a store refused fail.
-function written!(workspace::Workspace, writes::Vector{Any}, refused)::Nothing
+function written!(workspace::Workspace, writes::Vector{Write}, refused)::Nothing
     engine, reports = workspace.engine, Any[]
-    for (_, _, at, value, c) in writes
+    for (; at, value, computation) in writes
         value === nothing && continue
-        v = engine.first_value[c]
-        while v != 0
+        for v in values_of(engine, computation)
             engine.value_revision[v] == at && engine.held[v] === value && (delete!(workspace.unwritten, v); let_go!(workspace, v))
-            v = engine.next_value[v]
         end
     end
     for (c, _, error, backtrace) in refused
@@ -639,14 +641,9 @@ it gives, the group processes that take one, the member processes that take one 
 and the computations given to `evaluate` that read it.
 """
 function readers(workspace::Workspace, c::Integer)::Vector{Int32}
-    engine, found = workspace.engine, Int32[]
-    next = engine.first_call[c]
-    while next != 0
-        push!(found, next)
-        next = engine.next_call[next]
-    end
-    v = engine.first_value[c]
-    while v != 0
+    engine = workspace.engine
+    found = collect(calls_of(engine, c))
+    for v in values_of(engine, c)
         x = engine.number[v]
         for group in engine.takers[x]
             haskey(engine.taken, group) && get(engine.taken[group].versions, x, (; version=Int32(0))).version == c &&
@@ -657,7 +654,6 @@ function readers(workspace::Workspace, c::Integer)::Vector{Int32}
             taker = call(engine, MEMBER, member, version, x)
             taker != 0 && engine.group_value[taker] == v && push!(found, taker)
         end
-        v = engine.next_value[v]
     end
     append!(found, engine.readers[c])
     return found
@@ -734,7 +730,7 @@ function applied!(workspace::Workspace, worker::Worker, done::Done, reports::Vec
     engine, job = workspace.engine, done.job
     c = job.computation
     ## The values of the job, which leave the queue in any case.
-    outs = Out[]
+    outs = empty!(worker.taken)
     for _ in 1:done.outputs
         push!(outs, first(something(trypop!(worker.outs, NO_OUT))))
     end
@@ -844,11 +840,8 @@ end
 function let_go!(workspace::Workspace, v::Integer)::Nothing
     engine = workspace.engine
     (engine.held[v] === nothing || v in workspace.unwritten) && return nothing
-    call = engine.first_call[engine.maker[v]]
-    while call != 0
-        engine.argument[call] == v && engine.state[call] in (MISSING, STALE) && engine.priority[call] > 0 && return nothing
-        call = engine.next_call[call]
-    end
+    any(call -> engine.argument[call] == v && engine.state[call] in (MISSING, STALE) && engine.priority[call] > 0,
+        calls_of(engine, engine.maker[v])) && return nothing
     engine.held[v] = nothing
     return nothing
 end

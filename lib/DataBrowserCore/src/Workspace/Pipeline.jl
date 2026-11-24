@@ -207,16 +207,8 @@ function Base.values(workspace::Workspace, x::Int32)::Vector{Int32}
     pending = Int32[read]
     while !isempty(pending)
         c = pop!(pending)
-        v = engine.first_value[c]
-        while v != 0
-            engine.number[v] in found || push!(found, engine.number[v])
-            v = engine.next_value[v]
-        end
-        call = engine.first_call[c]
-        while call != 0
-            push!(pending, call)
-            call = engine.next_call[call]
-        end
+        foreach(v -> engine.number[v] in found || push!(found, engine.number[v]), values_of(engine, c))
+        append!(pending, calls_of(engine, c))
     end
     return found
 end
@@ -253,11 +245,7 @@ function finished!(workspace::Workspace, c::Integer, outs::Union{Nothing,Vector{
         end
     end
     ## The calls whose inputs did not change are current again without a job.
-    call = engine.first_call[c]
-    while call != 0
-        verified!(workspace, call)
-        call = engine.next_call[call]
-    end
+    foreach(call -> verified!(workspace, call), calls_of(engine, c))
     ## A value that no store keeps and no call waits for leaves the memory at once.
     foreach(v -> let_go!(workspace, v), values_of(engine, c))
     return nothing
@@ -286,15 +274,16 @@ its source item and whether it has a version now.
 function given!(workspace::Workspace, c::Integer, outs::Union{Nothing,Vector{Out}})
     engine = workspace.engine
     joined = Tuple{Int32,Int32,Bool}[]
-    before = Int32[]
-    v = engine.first_value[c]
-    while v != 0
-        push!(before, v)
-        v = engine.next_value[v]
-    end
+    before = collect(values_of(engine, c))
     had = engine.outputs[c] >= 0
     numbers = outs === nothing ? Int32[] : Int32[number!(workspace, out.id) for out in outs]
-    ids = unique!(Int32[[engine.number[v] for v in before]; numbers; engine.x[c]])
+    ids = Int32[engine.x[c]]
+    for x in numbers
+        x in ids || push!(ids, x)
+    end
+    for v in before
+        engine.number[v] in ids || push!(ids, engine.number[v])
+    end
     same = had && outs !== nothing && length(before) == length(outs) &&
         all(((v, out),) -> engine.id[engine.number[v]] == out.id && engine.value_type[v] === typeof(out.value) &&
             isequal(engine.value_members[v], out.members), zip(before, outs))
@@ -330,16 +319,19 @@ function given!(workspace::Workspace, c::Integer, outs::Union{Nothing,Vector{Out
         end
     end
     conflicted!(workspace, c)
-    for (k, xs) in moved, x in xs
-        had = engine.latest[x] != 0
-        unversion!(engine, x, k)
-        x in versions_given(workspace, k) && version!(engine, x, k)
-        if had != (engine.latest[x] != 0)
-            push!(joined, (x, engine.origin[k], engine.latest[x] != 0))
+    for (k, xs) in moved
+        given = versions_given(workspace, k)
+        for x in xs
+            had = engine.latest[x] != 0
+            unversion!(engine, x, k)
+            x in given && version!(engine, x, k)
+            if had != (engine.latest[x] != 0)
+                push!(joined, (x, engine.origin[k], engine.latest[x] != 0))
+            end
+            write!(workspace, x)
+            ## The group processes that take this value take its latest version now.
+            foreach(group -> input!(workspace, group, x), collect(engine.takers[x]))
         end
-        write!(workspace, x)
-        ## The group processes that take this value take its latest version now.
-        foreach(group -> input!(workspace, group, x), collect(engine.takers[x]))
     end
     ## The calls of the versions of another computation follow its conflicts.
     for (k, xs) in Iterators.drop(moved, 1)
@@ -349,26 +341,11 @@ function given!(workspace::Workspace, c::Integer, outs::Union{Nothing,Vector{Out
 end
 
 # The computations whose values have the id with the number `x`.
-function claimers(engine::Engine, x::Integer)::Vector{Int32}
-    found = Int32[]
-    v = engine.claims[x]
-    while v != 0
-        push!(found, engine.maker[v])
-        v = engine.next_claim[v]
-    end
-    return found
-end
+claimers(engine::Engine, x::Integer) = (engine.maker[v] for v in Chain(engine.next_claim, engine.claims[x]))
 
-# The keys of the values of the computation `c`.
-function values_of(engine::Engine, c::Integer)::Vector{Int32}
-    found = Int32[]
-    v = engine.first_value[c]
-    while v != 0
-        push!(found, v)
-        v = engine.next_value[v]
-    end
-    return found
-end
+# The keys of the values of the computation `c`, and the calls that take them.
+values_of(engine::Engine, c::Integer) = Chain(engine.next_value, engine.first_value[c])
+calls_of(engine::Engine, c::Integer) = Chain(engine.next_call, engine.first_call[c])
 
 # A new value of `c` with the number `x`, among the claims of its id.
 function value!(workspace::Workspace, c::Integer, x::Int32)::Int32
@@ -417,7 +394,7 @@ function place!(workspace::Workspace, c::Integer, v::Int32, value, revision::UIn
     engine.value_revision[v] = revision
     engine.held[v] = value
     place = store(workspace, typeof(value))
-    place === nothing || (push!(workspace.writes, (place, typeof(value), revision, value, Int32(c))); push!(workspace.unwritten, v))
+    place === nothing || (push!(workspace.writes, Write(place, typeof(value), revision, value, c)); push!(workspace.unwritten, v))
     return nothing
 end
 
@@ -456,21 +433,23 @@ function conflicted!(workspace::Workspace, c::Integer)::Bool
     engine = workspace.engine
     conflict(x, other) = other != c &&
         (engine.x[c] != x && engine.x[other] != x || engine.depth[other] == engine.depth[c])
-    found, messages = Int32[], String[]
+    ## Without a conflict, which is the usual case, nothing is allocated.
+    found, messages = nothing, nothing
     for v in values_of(engine, c)
         x = engine.number[v]
-        other = findfirst(other -> conflict(x, other), claimers(engine, x))
-        other === nothing && continue
-        other = claimers(engine, x)[other]
-        push!(found, x)
-        push!(messages, engine.x[other] == x ?
-            "two calls of process give a version of \"$(engine.id[x])\" at the same depth: change the id or the type of the result of one of them" :
-            "the item \"$(engine.id[x])\" also comes from \"$(subject(workspace, other))\"")
+        for other in claimers(engine, x)
+            conflict(x, other) || continue
+            found = push!(something(found, Int32[]), x)
+            messages = push!(something(messages, String[]), engine.x[other] == x ?
+                "two calls of process give a version of \"$(engine.id[x])\" at the same depth: change the id or the type of the result of one of them" :
+                "the item \"$(engine.id[x])\" also comes from \"$(subject(workspace, other))\"")
+            break
+        end
     end
-    changed = found != get(engine.conflicts, c, Int32[])
-    isempty(found) ? delete!(engine.conflicts, c) : (engine.conflicts[c] = found)
+    changed = found === nothing ? haskey(engine.conflicts, c) : get(engine.conflicts, c, nothing) != found
+    found === nothing ? delete!(engine.conflicts, c) : (engine.conflicts[c] = found)
     ## A computation without a result keeps the message of its failure.
-    if engine.outputs[c] >= 0 && !isempty(found)
+    if engine.outputs[c] >= 0 && found !== nothing
         engine.errors = Base.PersistentDict(engine.errors, Int32(c) => subject(workspace, c) => "$(function_name(engine.kind[c] == READ ? read : process)) failed: " * join(messages, "\n"))
     elseif engine.outputs[c] >= 0 && haskey(engine.errors, c)
         engine.errors = Base.delete(engine.errors, c)
@@ -496,7 +475,10 @@ versions(engine::Engine, x::Integer) = Links(engine.latest, engine.older)[x]
 # Add `c` to the versions of `x`, in the order of their depth, or remove it.
 function version!(engine::Engine, x::Int32, c::Integer)::Nothing
     found = versions(engine, x)
-    at = something(findfirst(v -> engine.depth[v] <= engine.depth[c], found), length(found) + 1)
+    at = length(found) + 1
+    for (n, v) in enumerate(found)
+        engine.depth[v] <= engine.depth[c] && (at = n; break)
+    end
     isempty(found) && (engine.items_count += 1)
     if at == 1
         isempty(found) || pushfirst!(get!(Vector{Int32}, engine.older, x), engine.latest[x])
@@ -550,10 +532,10 @@ function refresh!(workspace::Workspace, c::Integer, ids::Vector{Int32})::Nothing
     for x in ids
         calls!(workspace, x, c)
         named = engine.value_members[output(workspace, x)]
+        ## A value that is not a group, and was not one, has no members to follow.
+        (named === nothing || isempty(named)) && !haskey(engine.members, x) && continue
         held = named === nothing ? Int32[] : Int32[number!(workspace, m) for m in named]
         before = get(engine.members, x, Int32[])
-        ## A value that is not a group, and was not one, has no members to follow.
-        isempty(held) && isempty(before) && continue
         ## A member that names a source item stands for the values that it gives.
         values_of(ids) = Int32[v for m in ids for v in (engine.read[m] != 0 ? values(workspace, m) : (m,))]
         foreach(v -> membership!(workspace, v, x, false), setdiff(values_of(before), values_of(held)))
@@ -595,10 +577,8 @@ end
 
 # The call of `kind` that takes the version of `x` that `c` gives, for the group `group`, or 0.
 function call(engine::Engine, kind::UInt8, x::Integer, c::Integer, group::Integer=0)::Int32
-    call = engine.first_call[c]
-    while call != 0
+    for call in calls_of(engine, c)
         engine.kind[call] == kind && engine.x[call] == x && engine.group[call] == group && return call
-        call = engine.next_call[call]
     end
     return Int32(0)
 end
@@ -754,10 +734,8 @@ function output(workspace::Workspace, c::Integer, x::Integer)::Int32
     engine = workspace.engine
     c == 0 && return Int32(0)
     haskey(engine.conflicts, c) && x in engine.conflicts[c] && return Int32(0)
-    v = engine.first_value[c]
-    while v != 0
+    for v in values_of(engine, c)
         engine.number[v] == x && return v
-        v = engine.next_value[v]
     end
     return Int32(0)
 end

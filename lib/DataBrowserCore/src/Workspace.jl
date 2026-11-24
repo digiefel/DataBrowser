@@ -326,7 +326,7 @@ mutable struct Workspace
     ## The results that wait to go to their stores, as (store, type, revision, value) or a
     ## `delete!` as (store, type, revision, nothing), which the bookkeeper hands to `write!` tasks;
     ## and how many of these tasks run.
-    writes::Vector{Any}
+    writes::Vector{Write}
     @atomic writing::Int
     ## The values whose results wait to go to their stores: the engine holds them until then.
     unwritten::Set{Int32}
@@ -384,7 +384,7 @@ function Workspace(
     workspace = Workspace(
         project, source, folder, engine,
         Worker[], nothing, false, Base.Event(true), Any[], Threads.SpinLock(), false, nothing, Job[], Int32[], 0, 0, (0, 0, 0),
-        Any[], 0, Set{Int32}(),
+        Write[], 0, Set{Int32}(),
         IdDict{Type,Union{Nothing,AbstractStore}}(), ReentrantLock(),
         Items(engine),
         ## The items sort by their labels until a call to `sort!`.
