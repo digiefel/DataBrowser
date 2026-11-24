@@ -1,0 +1,480 @@
+# The tables of the engine of a workspace, and the types that carry jobs between its tasks. One task,
+# the *bookkeeper*, is the only writer of every table ([`Engine.jl`](Engine.md)); the *workers* run
+# the project's code, and windows and scripts read the tables without a lock.
+#
+# Each table is a set of columns, as in a spreadsheet, and a key is a position in them:
+#
+# | Table          | Key                         | One entry for each                                 |
+# |:---------------|:----------------------------|:---------------------------------------------------|
+# | items          | the *number* of an id       | id that the workspace saw: an item, a source item  |
+# | computations   | `ComputationKey`            | computation: a `read`, a `process`, an `evaluate`  |
+# | values         | `ItemKey`                   | value that a computation gave                      |
+
+"""
+    Column{T}(default)
+
+A column of a table: one cell of type `T` for each key 1, 2, 3…, and `default` in each cell that
+was never written. The bookkeeper writes the cells with `column[key] = value`; any task reads them
+with `column[key]`, without a lock. The column keeps its cells in pages of fixed size that never
+move, and a new page goes into a new list of pages, which replaces the old one in one atomic step,
+so a reader never sees a cell move. A reader can see the cells of a change that the bookkeeper has
+only half made, so a reader reads each cell once, and asks the bookkeeper for answers that must
+agree with each other.
+"""
+mutable struct Column{T} <: AbstractVector{T}
+    @atomic pages::Memory{Memory{T}}
+    @atomic length::Int
+    const default::T
+end
+Column{T}(default) where {T} = Column{T}(Memory{Memory{T}}(undef, 0), 0, default)
+
+# The cells in each page of a column.
+const PAGE_BITS = 12
+const PAGE = 1 << PAGE_BITS
+
+Base.size(column::Column) = (@atomic(:acquire, column.length),)
+Base.IndexStyle(::Type{<:Column}) = IndexLinear()
+
+@inline function Base.getindex(column::Column{T}, key::Integer)::T where {T}
+    pages = @atomic :acquire column.pages
+    at = Int(key) - 1
+    page = at >> PAGE_BITS + 1
+    (at < 0 || page > length(pages)) && return column.default
+    return @inbounds pages[page][at & (PAGE - 1) + 1]
+end
+
+function Base.setindex!(column::Column{T}, value, key::Integer) where {T}
+    pages = column.pages
+    at = Int(key) - 1
+    page = at >> PAGE_BITS + 1
+    if page > length(pages)
+        added = Memory{Memory{T}}(undef, page)
+        copyto!(added, pages)
+        for n in length(pages)+1:page
+            added[n] = fill!(Memory{T}(undef, PAGE), column.default)
+        end
+        @atomic :release column.pages = added
+        pages = added
+    end
+    @inbounds pages[page][at & (PAGE - 1) + 1] = value
+    key > column.length && @atomic :release column.length = Int(key)
+    return column
+end
+
+# A column with the cells of `column`, of the wider type `T`: the bookkeeper replaces a column of
+# metadata with it when a value of another type comes.
+function Base.convert(::Type{Column{T}}, column::Column) where {T}
+    wider = Column{T}(column.default)
+    for key in 1:length(column)
+        wider[key] = column[key]
+    end
+    return wider
+end
+
+"""
+    Links(column)
+
+For each key of a table, a list of numbers that is usually empty or holds one number, as the
+groups of an item: the first number in a [`Column`](@ref), and the others, in the rare case that
+there are more, in a dictionary. `links[key]` gives the list, `push!(links, key, n)` adds a number
+and `delete!(links, key, n)` removes it. Only the bookkeeper reads and writes it, except the first
+number, which any task can read.
+"""
+struct Links
+    first::Column{Int32}
+    more::Dict{Int32,Vector{Int32}}
+end
+Links() = Links(Column{Int32}(Int32(0)), Dict{Int32,Vector{Int32}}())
+
+"""The numbers of one key of [`Links`](@ref), first the one in the column."""
+struct Linked <: AbstractVector{Int32}
+    links::Links
+    key::Int32
+end
+Base.getindex(links::Links, key::Integer) = Linked(links, Int32(key))
+Base.size(found::Linked) = (found.links.first[found.key] == 0 ? 0 : 1 + length(get(found.links.more, found.key, ())),)
+Base.getindex(found::Linked, n::Int) = n == 1 ? found.links.first[found.key] : found.links.more[found.key][n - 1]
+Base.isempty(found::Linked) = found.links.first[found.key] == 0
+Base.haskey(links::Links, key::Integer) = links.first[key] != 0
+
+function Base.push!(links::Links, key::Integer, n::Integer)::Links
+    links.first[key] == 0 ? (links.first[key] = n) : push!(get!(Vector{Int32}, links.more, key), n)
+    return links
+end
+function Base.delete!(links::Links, key::Integer, n::Integer)::Links
+    more = get(links.more, key, nothing)
+    if links.first[key] == n
+        links.first[key] = more === nothing ? Int32(0) : popfirst!(more)
+    elseif more !== nothing
+        at = findfirst(==(n), more)
+        at === nothing || deleteat!(more, at)
+    end
+    more !== nothing && isempty(more) && delete!(links.more, key)
+    return links
+end
+
+"""
+    ComputationKey(index)
+
+The key of a computation of a workspace: its position in the table of computations, so
+`ComputationKey(3)` is the third. The key of a computation stays the same in the next session,
+because the workspace saves its tables when it closes. Among the arguments of a computation, it
+stands for the result of that computation.
+"""
+struct ComputationKey
+    index::Int32
+end
+
+"""
+    ItemKey(index)
+
+The key of one value that a computation gave: each value has its own key, also when two
+computations give values with the same id, as two versions of one item. Among the arguments of a
+computation, it stands for that value.
+"""
+struct ItemKey
+    index::Int32
+end
+
+Base.getindex(column::Column, key::Union{ComputationKey,ItemKey}) = column[key.index]
+
+# The key of no computation, and of a value without a result.
+const NOWHERE = ComputationKey(0)
+
+"""
+    NoResult
+
+The type of the value of a version without a result: a computation that did not run yet, or that
+failed. No method of `process` takes it, whatever the methods of the project. Its key is
+`NO_RESULT`, at which every cell of the values holds its default.
+"""
+struct NoResult end
+const NO_RESULT = ItemKey(0)
+
+"""
+    State
+
+The state of a computation:
+
+- `MISSING`: it never ran;
+- `STALE`: its code, an input, or the source item that it reads changed since it ran;
+- `COMPUTED`: it ran with its current code, on the current results of its inputs;
+- `ERRORED`: it ran like a computed one, and threw an error, or an input failed. It runs again
+  only when it becomes stale.
+- `REMOVED`: it left the workspace; its key goes to a later computation.
+"""
+@enum State::UInt8 MISSING STALE COMPUTED ERRORED REMOVED
+
+"""
+How far the work for a computation is, and so for each item whose latest version it gives. See
+[`readiness`](@ref).
+
+- `CURRENT`: its latest version is current.
+- `WORKING`: a result that is not current is wanted or requested, or its job runs.
+- `UNPROCESSED`: its latest version is not current and nothing wants or requests it.
+- `FAILED`: a computation failed, or one that it needs failed.
+"""
+@enum Readiness::UInt8 CURRENT WORKING UNPROCESSED FAILED
+
+# The kinds of computations: the read of a source item, or of the source (the source group), the
+# three calls of `process` (see [`Pipeline.jl`](Pipeline.md)), and a computation given to `evaluate`.
+const READ, PROCESS, GROUP, MEMBER, EVALUATE = 0x00, 0x01, 0x02, 0x03, 0x04
+
+# The priorities of computations, highest last. A computation that a window shows or a script
+# reads comes first, then the reads of source items, then the background work.
+const BACKGROUND_ITEM = 0x01
+const SOURCES_FIRST = 0x02
+const VIEWED_ITEM = 0x03
+
+"""
+The code that the computations of one signature run: the function and its name, the roots that
+[`code_roots`](@ref) gives, the world they were read in, and their code revision.
+"""
+mutable struct Code
+    const f::Any
+    const name::String
+    const roots::Vector
+    const world::UInt
+    const revision::CodeRevision
+end
+
+"""
+    ProcessMethods(project, T)
+
+What the methods of `process` of `project` say about the values of the type `T`: whether one takes
+a `T` alone (`alone`); the type of the member values that one takes after a `T`, as a group, or
+`nothing` (`member_type`); whether one may take a `T` and a group (`with_group`); and, for each
+type of group asked about, whether one takes a `T` and a group of that type (`groups`, see
+[`takes`](@ref)). The workspace asks once for each type, and again after a code change (see
+[`check_code!`](@ref)). It looks at the latest methods, also when the caller runs in an older world,
+as code that defines the methods of a project and opens its workspace in one function.
+"""
+mutable struct ProcessMethods
+    const project::Any
+    const T::Type
+    const alone::Bool
+    const member_type::Union{Nothing,Type}
+    const with_group::Bool
+    const groups::IdDict{Type,Bool}
+end
+ProcessMethods(project, T::Type) = Base.invokelatest() do
+    P = typeof(project)
+    ProcessMethods(project, T, hasmethod(process, Tuple{P,T}), member_type(process, P, T),
+        !isempty(methods(process, Tuple{P,T,Any})), IdDict{Type,Bool}())
+end
+ProcessMethods(project, ::Type{NoResult}) = ProcessMethods(project, NoResult, false, nothing, false, IdDict{Type,Bool}())
+Base.:(==)(a::ProcessMethods, b::ProcessMethods) = a.T === b.T && a.alone == b.alone &&
+    a.member_type === b.member_type && a.with_group == b.with_group && a.groups == b.groups
+
+"""
+    takes(found::ProcessMethods, G) -> Bool
+
+Whether a method of `process` takes a value of the type of `found` and a group of type `G`.
+"""
+takes(found::ProcessMethods, G::Type)::Bool = found.with_group && get!(found.groups, G) do
+    Base.invokelatest(hasmethod, process, Tuple{typeof(found.project),found.T,G})
+end
+takes(::ProcessMethods, ::Type{NoResult}) = false
+
+"""
+The member values that a group process takes: the values of type `T` of the ids `root`, by their
+numbers, and for a group without one, those of its members, and so on below them. For each id that
+it reaches, `versions` holds the computation of the version that it takes, or 0 when it takes none
+or takes the members of the group in its place; the revision of the value that it takes; and the
+number of ids above that lead to it. `revision` is the sum of these revisions, so that it follows
+the change of one member value at once, whatever the number of members.
+"""
+mutable struct Taken
+    T::Type
+    root::Vector{Int32}
+    versions::Dict{Int32,@NamedTuple{version::Int32, term::UInt64, paths::Int32}}
+    revision::UInt64
+end
+
+# ## The bookkeeper and the workers
+
+"""
+A number that one task writes and another reads, alone on its cache line, with the writer's last
+view of the other side's number in `seen`.
+"""
+mutable struct Counter
+    @atomic value::Int
+    seen::Int
+    const pad::NTuple{14,Int}
+end
+Counter() = Counter(0, 0, ntuple(_ -> 0, 14))
+
+"""
+    Ring{T}(capacity)
+
+A queue of fixed `capacity`, a power of two, with one task that pushes and one task that pops:
+neither takes a lock. `trypush!` gives `false` when it is full, and `trypop!` gives `nothing` when
+it is empty. The entries sit in the memory of the queue, so a push allocates nothing.
+"""
+struct Ring{T}
+    buffer::Memory{T}
+    mask::Int
+    head::Counter
+    tail::Counter
+end
+Ring{T}(capacity::Int, empty::T) where {T} = (@assert ispow2(capacity);
+    Ring{T}(fill!(Memory{T}(undef, capacity), empty), capacity - 1, Counter(), Counter()))
+
+"""
+One job that the bookkeeper gives a worker: the computation `computation`, its kind, and the call
+to make, `f(arguments...; settings...)`, with each argument that the workspace holds as a value or
+as a [`Stored`](@ref) to read from the stores. `previous` is the last result of the computation as a
+`Stored`, for the `isequal` cutoff, or `nothing`. A job of kind `DESCRIBE` only describes the
+values of `previous` again.
+"""
+struct Job
+    computation::Int32
+    kind::UInt8
+    f::Any
+    arguments::Any
+    settings::Any
+    previous::Any
+end
+const NO_JOB = Job(0, 0x00, nothing, (), (;), nothing)
+
+# A job that only computes the labels, ids, members and metadata of values again.
+const DESCRIBE = 0x05
+
+"""
+One value that a job gave, as the worker describes it: the value, its id, label and members, and
+its metadata.
+"""
+struct Out
+    value::Any
+    id::String
+    label::String
+    members::Union{Nothing,Vector{String}}
+    metadata::Dict{Symbol,Any}
+end
+const NO_OUT = Out(nothing, "", "", nothing, Dict{Symbol,Any}())
+
+"""
+The end of a job, as the worker gives it back: the job, whether it failed, how many values it gave
+(in the ring `outs` of the worker), its result (for a computation of the pipeline, the type of its
+result), the error and backtrace of a failure, whether the result is `isequal` to the last result,
+and the execution of its function.
+"""
+struct Done
+    job::Job
+    failed::Bool
+    outputs::Int32
+    result::Any
+    error::Any
+    backtrace::Any
+    same::Bool
+    execution::Union{Nothing,ComputationExecution}
+end
+const NO_DONE = Done(NO_JOB, false, 0, nothing, nothing, nothing, false, nothing)
+
+"""
+One worker task, with the jobs that the bookkeeper gives it and the jobs it gives back, each in a
+[`Ring`](@ref), and the values of these jobs in `outs`. The worker sleeps on `wake` while it has no
+job. `started` is the `time_ns` at the start of its current job, 0 between jobs.
+"""
+mutable struct Worker
+    const jobs::Ring{Job}
+    const done::Ring{Done}
+    const outs::Ring{Out}
+    const wake::Base.Event
+    @atomic sleeping::Bool
+    @atomic stop::Bool
+    @atomic started::UInt64
+    ## Whether the job in each slot of `jobs` waits, was taken by the worker or taken back by the
+    ## bookkeeper.
+    const claims::AtomicMemory{UInt8}
+    ## Owned by the bookkeeper: the number of jobs given and not given back, and these jobs with
+    ## their slots, in their order.
+    out::Int
+    const sent::Vector{Tuple{Int,Job}}
+    task::Union{Nothing,Task}
+end
+
+"""
+The tables of a workspace, which the bookkeeper alone writes: the items by their numbers, the
+computations by their keys and the values by their keys, each as [`Column`](@ref)s, and what
+belongs to them. See the page [`Engine.jl`](Engine.md).
+"""
+mutable struct Engine
+    ## The number of each id: the bookkeeper adds a number under `index_lock`, and a reader takes
+    ## `index_lock` alone. An id keeps its number until the workspace closes.
+    const index::Dict{String,Int32}
+    const index_lock::ReentrantLock
+    ## For each number: its id; the computation of its latest version, or 0 when it is no item; the
+    ## key of its latest value that has a result; the label and the type of that value; the number
+    ## of the source item that it comes from; the read of a source item, its source item and the hash
+    ## of its fingerprint; the first value of the id among the values of the computations, the others
+    ## following through `next_claim`.
+    const id::Column{String}
+    const latest::Column{Int32}
+    const value::Column{Int32}
+    const label::Column{String}
+    const type::Column{Type}
+    const source::Column{Int32}
+    const read::Column{Int32}
+    const source_item::Column{Any}
+    const fingerprint::Column{UInt64}
+    const claims::Column{Int32}
+    ## The groups of each value, the groups whose members name each id, the group processes that
+    ## take each value, and the members of each group (see [`Pipeline.jl`](Pipeline.md)).
+    const groups::Links
+    const parents::Links
+    const takers::Links
+    const members::Dict{Int32,Vector{Int32}}
+
+    ## For each computation: its kind; the number of the value whose version it takes (for a read,
+    ## of its source item); the computation whose version it takes; the key of the value that it
+    ## takes, and for a member process, the number of the group and the key of the group value that
+    ## it takes; its depth, -1 outside the
+    ## pipeline; the number of the source item that its values come from.
+    const kind::Column{UInt8}
+    const x::Column{Int32}
+    const input::Column{Int32}
+    const argument::Column{Int32}
+    const group::Column{Int32}
+    const group_value::Column{Int32}
+    const depth::Column{Int32}
+    const origin::Column{Int32}
+    ## Its state; whether a job runs for it, and whether it became stale while it ran; its
+    ## priority, the priority of its background want and of a request; the priority of the bucket in
+    ## which it waits, 0 for none; the number of its changes, which rises at each change of what it
+    ## computes.
+    const state::Column{State}
+    const running::Column{Bool}
+    const again::Column{Bool}
+    const priority::Column{UInt8}
+    const want::Column{UInt8}
+    const request::Column{UInt8}
+    const queued::Column{UInt8}
+    const changes::Column{UInt32}
+    ## Its revision, computed before it ran; the revision and the type of its result; the code
+    ## revision of the description of its values (see `revision`).
+    const revision::Column{UInt64}
+    const result::Column{UInt64}
+    const result_type::Column{Type}
+    const described::Column{UInt64}
+    ## Its values, the first one and the others through `next_value`, and how many, -1 when it has
+    ## no result; the calls that take its versions, the first one and the others through
+    ## `next_call`.
+    const first_value::Column{Int32}
+    const outputs::Column{Int32}
+    const first_call::Column{Int32}
+    const next_call::Column{Int32}
+    const execution::Column{Union{Nothing,ComputationExecution}}
+    ## The keys of removed computations, which later computations take, and the highest key.
+    const free_computations::Vector{Int32}
+    computations::Int32
+    ## The numbers of the ids in conflict of each computation (see `given!`), and the member values
+    ## that each group process takes.
+    const conflicts::Dict{Int32,Vector{Int32}}
+    const taken::Dict{Int32,Taken}
+    ## For each number, the computations of the versions before its latest, in the order of their
+    ## depth; with `latest`, these are its versions (see `versions`).
+    const older::Dict{Int32,Vector{Int32}}
+    ## The computations given to `evaluate`, with their inputs, and the computations that read each
+    ## computation besides the calls of the pipeline.
+    const evaluated::Dict{Computation,Int32}
+    const computation::Dict{Int32,Computation}
+    const inputs::Dict{Int32,Vector{Int32}}
+    const readers::Links
+
+    ## For each value: the number of its id; the computation that gave it; its type and the number
+    ## of the type; its label; the ids of its members when it is a group; its revision, under which
+    ## the store of its type keeps it; the value itself while a job may take it; the next value of
+    ## its computation and of its id; how many computations given to `evaluate` take it.
+    const number::Column{Int32}
+    const maker::Column{Int32}
+    const value_type::Column{Type}
+    const type_number::Column{Int32}
+    const value_label::Column{String}
+    const value_members::Column{Union{Nothing,Vector{String}}}
+    const value_revision::Column{UInt64}
+    const held::Column{Any}
+    const next_value::Column{Int32}
+    const next_claim::Column{Int32}
+    const uses::Column{Int32}
+    const free_values::Vector{Int32}
+    values::Int32
+    ## The metadata of each value, one column for each metadata name.
+    metadata::Dict{Symbol,Column}
+
+    ## The number of each type of value, and what the methods of `process` say about each; the code
+    ## of each signature; the code of the read or the process of each kind and type number.
+    const type_numbers::IdDict{Type,Int32}
+    process_methods::Vector{ProcessMethods}
+    const code::IdDict{Type,Code}
+    const signatures::Dict{Tuple{UInt8,Int32},Type}
+    ## The subject and the message of each failed computation; see `subject`.
+    errors::Base.PersistentDict{Int32,Pair{String,String}}
+    ## The computations that can run, by priority, the last one first; one that moved stays and is
+    ## skipped (see `pop!`).
+    const buckets::Vector{Vector{Int32}}
+    queued_count::Int
+    ## The number of computations of each kind in each state.
+    const counts::Matrix{Int}
+    items_count::Int
+end

@@ -9,7 +9,6 @@ using DataBrowserSources
 using DataBrowserAPI: @timed_dbg
 import DataBrowserAPI: Computation, computation, inputs, evaluate, last_execution
 
-include("Catalogs.jl")
 include("Computation.jl")
 include("CodeRevisions.jl")
 include("Workspace.jl")

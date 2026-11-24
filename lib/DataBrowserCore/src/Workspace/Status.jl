@@ -87,19 +87,19 @@ function build_status(workspace::Workspace, previous::WorkspaceStatus, counts::W
 end
 
 """
-What a failed row computes, for a reader: the source item it reads, or the source for the source
-group, the value its `process` takes, or else its computation, with the ids of the values among its
-arguments, as in `fit("a/1")`. The caller holds the catalog lock.
+What a failed computation computes, for a reader: the source item it reads, or the source for the
+source group, the value its `process` takes, or else its computation, with the ids of the values
+among its arguments, as in `fit("a/1")`.
 """
-function subject(workspace::Workspace, row::ComputationKey)::String
-    workspace.items.computations.depth[row] === nothing && return id(readable(workspace, row))
-    return workspace.items.columns.id[version_of(workspace, row)]
+function subject(workspace::Workspace, c::Integer)::String
+    engine = workspace.engine
+    return engine.kind[c] == EVALUATE ? id(readable(workspace, engine.computation[c])) : engine.id[engine.x[c]]
 end
 
-# A computation as people read it: the key of a row among its arguments becomes the computation of
-# that row, and the `ItemKey` of a value becomes its id.
-readable(workspace::Workspace, x::ComputationKey) = readable(workspace, workspace.catalog[x])
-readable(workspace::Workspace, x::ItemKey) = workspace.items.values.id[x]
+# A computation as people read it: the key of a computation among its arguments becomes that
+# computation, and the `ItemKey` of a value becomes its id.
+readable(workspace::Workspace, x::ComputationKey) = readable(workspace, public(workspace, x))
+readable(workspace::Workspace, x::ItemKey) = workspace.engine.id[workspace.engine.number[x]]
 readable(workspace::Workspace, x::Computation) = Computation(x.f, map(v -> readable(workspace, v), x.args), x.settings)
 readable(workspace::Workspace, x::Tuple) = map(v -> readable(workspace, v), x)
 readable(workspace::Workspace, x::AbstractVector) = holds_keys(x) ? map(v -> readable(workspace, v), x) : x

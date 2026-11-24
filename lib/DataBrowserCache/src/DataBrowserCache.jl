@@ -21,6 +21,7 @@ include("cache_buffer.jl")
 include("MemoryStore.jl")
 include("DuckDBStore.jl")
 include("project_cache_domain.jl")
+include("query.jl")
 
 export BuildMetrics,
     MemoryStore,

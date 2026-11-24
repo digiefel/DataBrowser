@@ -18,8 +18,8 @@ function workspace_memory_snapshot(workspace::Workspace)::WorkspaceMemorySnapsho
     gc_live_bytes = Int64(Base.gc_live_bytes())
     _completed, _total, active = work_counts(workspace)
     processing = (jobs=Int64(active), selected_queue=Int64(0), background_waiting=Int64(0))
-    ## Writes live in the cache buffers, not in the catalog.
-    staged = cache_pending_counts(workspace.cache.db)
+    ## The values that wait to go to their stores.
+    staged = length(workspace.writes)
     return WorkspaceMemorySnapshot(
         time_ns(),
         gc_live_bytes,
@@ -27,8 +27,8 @@ function workspace_memory_snapshot(workspace::Workspace)::WorkspaceMemorySnapsho
         Int64((@atomic workspace.items.version).counts.items),
         Int64(length((@atomic workspace.items.version).errors)),
         processing.jobs,
-        Int64(staged.items),
-        Int64(staged.rows),
+        Int64(staged),
+        Int64(staged),
         processing.selected_queue,
         processing.background_waiting,
     )

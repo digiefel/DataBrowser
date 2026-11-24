@@ -129,7 +129,7 @@ share(ws, x) = get(W.metadata(ws, x), :share, nothing)
     end
 end
 
-@testset "a failing member is left out of its groups until it is repaired" begin
+@testset "a failing member fails its groups until it is repaired" begin
     # The failing read is expected: its error log is hidden.
     Base.CoreLogging.with_logger(Base.CoreLogging.NullLogger()) do; mktempdir() do dir
         root, depot = mkpath(joinpath(dir, "files")), mkpath(joinpath(dir, "depot"))
@@ -137,7 +137,7 @@ end
         write(joinpath(root, "c.dat"), "c x")
         in_workspace(root, depot) do ws
             @test timedwait(() -> !isempty(workspace_status(ws).errors), 20) === :ok
-            @test total(ws, whole(ws)) == 4
+            @test W.readiness(ws, whole(ws)) == W.FAILED
 
             write(joinpath(root, "c.dat"), "c 4")
             @test timedwait(() -> share(ws, "c") == 0.5, 20) === :ok

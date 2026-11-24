@@ -1,0 +1,119 @@
+# When a workspace closes, it saves the tables of its engine ([`Tables.jl`](Tables.md)) in one file,
+# the *catalog*, `catalog.jls` in the folder `databrowser/<project name>` of the first Julia depot.
+# The next session on the same source loads it: each computation is stale, and computes its
+# revision before it runs (see [`Evaluate.jl`](Evaluate.md)). When the revision is the one that the
+# catalog saved, the computation is computed, or failed, again without running, and its values come
+# from their stores when something needs them. So a source item that did not change is not read
+# again, and its items are not processed again, as long as their stores keep them, as a
+# `DuckDBStore` does.
+#
+# The catalog holds only what the engine computes again at a loss: a catalog that cannot be read,
+# as after an update of DataBrowser, is deleted, and every computation runs again. The computations
+# given to `evaluate` are saved apart: when one of them cannot be read, as when its function is not
+# defined in the next session, all of them are left out.
+
+# The file of the catalog of a project.
+catalog_path(identity::ProjectCacheIdentity)::String = joinpath(dirname(identity.cache_path), "catalog.jls")
+
+# The fields of the engine that a new session computes again: the values that it holds, what the
+# methods and the code of the project say, the priorities and the queues.
+const UNSAVED = (:index_lock, :held, :process_methods, :code, :signatures, :running, :again, :priority, :want, :request,
+    :queued, :buckets, :evaluated, :computation)
+
+"""
+    save(workspace)
+
+Save the tables of the engine of `workspace` in its catalog, for the next session. The workspace
+has stopped. A failure leaves no catalog, with a warning.
+"""
+function save(workspace::Workspace)::Nothing
+    engine, path = workspace.engine, catalog_path(workspace.cache.identity)
+    try
+        mkpath(dirname(path))
+        fields = Any[name in UNSAVED ? nothing : getfield(engine, name) for name in fieldnames(Engine)]
+        ## A computation given to `evaluate` whose function cannot be written leaves them all out.
+        evaluated = try
+            io = IOBuffer()
+            Serialization.serialize(io, collect(engine.computation))
+            take!(io)
+        catch
+            UInt8[]
+        end
+        open(path * ".tmp", "w") do io
+            Serialization.serialize(io, (; source=id(workspace.source), fields, evaluated))
+        end
+        mv(path * ".tmp", path; force=true)
+    catch error
+        rm(path * ".tmp"; force=true)
+        rm(path; force=true)
+        @warn "The catalog of the workspace could not be saved: the next session computes everything again" exception=(error, catch_backtrace())
+    end
+    return nothing
+end
+
+"""
+    loaded(path, project, source) -> Engine
+
+The engine that the catalog at `path` saved for `source`, with every computation stale and nothing
+asked for; a new engine when there is no catalog for `source`, or when it cannot be read.
+"""
+function loaded(path::AbstractString, project::AbstractProject, source::AbstractDataSource)::Engine
+    fresh = Engine()
+    push!(fresh.process_methods, ProcessMethods(project, NoResult))
+    isfile(path) || return fresh
+    saved = try
+        open(Serialization.deserialize, path)
+    catch error
+        @warn "The catalog of the workspace could not be read: everything is computed again" exception=error
+        rm(path; force=true)
+        return fresh
+    end
+    saved.source == id(source) || return fresh
+    engine = Engine(Any[name in UNSAVED ? getfield(fresh, name) : field for (name, field) in zip(fieldnames(Engine), saved.fields)]...)
+    for T in sort!(collect(keys(engine.type_numbers)); by=T -> engine.type_numbers[T])[2:end]
+        push!(engine.process_methods, ProcessMethods(project, T))
+    end
+    evaluated = try
+        isempty(saved.evaluated) ? Pair{Int32,Computation}[] : Serialization.deserialize(IOBuffer(saved.evaluated))
+    catch
+        Pair{Int32,Computation}[]
+    end
+    for (c, value) in evaluated
+        engine.computation[c], engine.evaluated[value] = value, c
+    end
+    ## Each computation is stale, and the computations given to `evaluate` that were not read leave.
+    fill!(engine.counts, 0)
+    for c in 1:engine.computations
+        state = engine.state[c]
+        state == REMOVED && continue
+        if engine.kind[c] == EVALUATE && !haskey(engine.computation, c)
+            engine.state[c] = REMOVED
+            push!(engine.free_computations, c)
+            continue
+        end
+        engine.state[c] = STALE
+        engine.counts[engine.kind[c] + 1, Int(STALE) + 1] += 1
+    end
+    return engine
+end
+
+"""
+    query_items(workspace, predicate) -> Vector{String}
+
+The ids of the items whose metadata satisfy `predicate`, a SQL condition on the columns `id`, `label`
+and one column for each metadata name, such as `"temperature > 300 AND sample = 'a'"`. A metadata
+value is in the column as `StructUtils.lower` gives it: numbers, strings and dates as they are,
+vectors element by element, and other values as the named tuple of their fields. A metadata name
+whose values have several types, such as an `Int` and a `String`, is a column of text. The query
+reads the items as the workspace last published them.
+"""
+function query_items(workspace::Workspace, predicate::AbstractString)::Vector{String}
+    version = @atomic workspace.items.version
+    numbers = [n for n in 1:length(version.columns.id) if version.columns.version[n] != 0]
+    keys = [version.columns.value[n] for n in numbers]
+    metadata = [name => Any[column[k] for k in keys] for (name, column) in sort!(collect(version.metadata); by=first)]
+    return query_items(String[version.columns.id[n] for n in numbers], String[version.columns.label[n] for n in numbers], metadata, predicate)
+end
+
+"""Return the stable IDs of all values currently published in a workspace, sorted."""
+query_items(workspace::Workspace)::Vector{String} = sort!(items(workspace))

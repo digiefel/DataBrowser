@@ -373,37 +373,35 @@ function tell!(views::Views, workspace::Workspace)::Nothing
         ## its result, and the next run takes the latest value. A `Computed` input that a function
         ## subscribes to is asked from the workers when one of its inputs changed, and when its
         ## row has no result and nothing asks for it, as after a change of its code.
-        catalog = workspace.catalog
+        engine = workspace.engine
         union!(intersect!(waiting, keys(taken)), filter(in(moved), keys(taken)))
         asked = filter(subscribed) do input
-            found = row(workspace, version, input.computation)
-            found == Catalogs.NOWHERE || version.computations.readiness[found] == UNPROCESSED
+            found = key(workspace, input.computation, nothing)
+            found == 0 || readiness(engine, found) == UNPROCESSED
         end
-        isempty(waiting) && isempty(asked) || @lock catalog.lock begin
+        isempty(waiting) && isempty(asked) || onbookkeeper(workspace) do
             workspace.closed && return nothing
             for input in collect(waiting)
-                found = findfirst(isequal(Computation(identity, input)), catalog)
-                ## The rows that read the value of the input, and the rows that read these.
-                reading = found === nothing ? ComputationKey[] : copy(Catalogs.readers(catalog, found))
+                ## The computations that take the input, and the computations that read these.
+                reading = Int32[key(workspace, taking.computation, nothing) for taking in subscribed if input in view_inputs(taking)]
+                filter!(!=(0), reading)
                 for reader in reading
-                    append!(reading, Catalogs.readers(catalog, reader))
+                    append!(reading, readers(workspace, reader))
                 end
-                any(reader -> Catalogs.running(catalog, reader), reading) && continue
-                found === nothing || Catalogs.invalidate!(catalog, found)
+                any(reader -> engine.running[reader], reading) && continue
+                foreach(c -> stale!(workspace, c), reading)
                 delete!(waiting, input)
                 union!(asked, filter(taking -> input in view_inputs(taking), subscribed))
             end
             for input in asked
                 try
-                    found = add!(catalog, bound(workspace, input.computation))
-                    found in workspace.evaluated || (hold!(catalog, found); push!(workspace.evaluated, found))
-                    restore!(workspace, found)
-                    request!(catalog, found, VIEWED_ITEM)
+                    found = evaluated!(workspace, input.computation)
+                    request!(engine, found, VIEWED_ITEM)
+                    verified!(workspace, found)
                 catch error
                     @error "The computation of an input could not be added to the workspace" input exception = (error, catch_backtrace())
                 end
             end
-            publish!(workspace)
         end
         ## The last result of each subscribed `Computed` input follows its row: `working` while
         ## the row has no result, the failure of a failed row, and the result of a current row,
@@ -413,23 +411,22 @@ function tell!(views::Views, workspace::Workspace)::Nothing
         @lock views.lock begin
             filter!(found -> haskey(every, found.first), views.computed)
             for input in subscribed
-                found = row(workspace, version, input.computation)
-                at = revision(version, found)
-                readiness = found == Catalogs.NOWHERE ? UNPROCESSED : version.computations.readiness[found]
+                found = key(workspace, input.computation, nothing)
+                at = revision(engine, found)
+                ready = readiness(engine, found)
                 had = get(views.computed, input, (; value=nothing, ids=String[], failure="", working=true, asked=UInt(0)))
-                next = if !(readiness in (CURRENT, FAILED))
+                next = if !(ready in (CURRENT, FAILED))
                     merge(had, (; working=true))
                 elseif had.asked == at
                     had
-                elseif readiness == FAILED
-                    merge(had, (; failure=version.computations.failure[found], working=false, asked=at))
+                elseif ready == FAILED
+                    merge(had, (; failure=last(get(engine.errors, found, "" => "")), working=false, asked=at))
                 else
                     ## A later result is on its way when an input of the computation changed.
-                    later = any(in(waiting), view_inputs(input)) || revision((@atomic workspace.items.version), found) != at
+                    later = any(in(waiting), view_inputs(input)) || revision(engine, found) != at
                     Threads.@spawn begin
                         result = try
-                            kept_value = only(kept(workspace, version, [found]))
-                            value = kept_value === nothing ? computed!(workspace, found) : something(kept_value)
+                            value = fetched(workspace, onbookkeeper(() -> Stored(workspace, found), workspace); copy=true)
                             ids = value isa Selection ? collect(String, value.id) :
                                 value isa AbstractVector && all(x -> x isa AbstractString, value) ? collect(String, value) : nothing
                             (; value, ids, failure="", working=later, asked=at)
@@ -532,7 +529,7 @@ end
 
 # The revision of an input among the arguments of `identity(input)`: the number of writes of the
 # output that a `Link` names, which `databrowser.toml` keeps, and for any other input, its ids with the
-# revision of the latest version of each. The caller holds the catalog lock.
+# revision of the latest version of each. The bookkeeper runs it.
 function argument_revision(workspace::Workspace, input::Link)::UInt64
     views, address = workspace.views, "view/$(input.view)/output/$(input.output)"
     return hash(address, hash(@lock views.lock get(views.revisions, address, 0)))
@@ -540,8 +537,8 @@ end
 function argument_revision(workspace::Workspace, input::ViewInput)::UInt64
     seed = hash(:items)
     for x in items(workspace, input)
-        versions = get(workspace.versions, number(workspace, x), nothing)
-        seed = hash(versions === nothing ? UInt64(0) : Catalogs.revision(workspace.catalog, versions[end]), hash(x, seed))
+        n = number(workspace, x)
+        seed = hash(n == 0 ? UInt64(0) : workspace.engine.result[workspace.engine.latest[n]], hash(x, seed))
     end
     return seed
 end
@@ -603,10 +600,9 @@ function loaded(workspace::Workspace, address::AbstractString, id::AbstractStrin
     views = workspace.views
     haskey(workspace, id) || error("The workspace has no item with the id '$id'")
     processed(workspace, [id]) || return nothing
-    version = @atomic workspace.items.version
-    row = cell(version, id, :version, Catalogs.NOWHERE)
-    version.computations.readiness[row] == FAILED && return Some(Failure(version.computations.failure[row]))
-    at = revision(version, [id])
+    c = cell(workspace, id, :version, Int32(0))
+    readiness(workspace.engine, c) == FAILED && return Some(Failure(last(get(workspace.engine.errors, c, "" => ""))))
+    at = revision(workspace, [id])
     @lock views.lock begin
         found = findfirst(kept -> kept.id == id && kept.at == at, views.loaded)
         if found === nothing

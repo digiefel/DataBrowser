@@ -83,6 +83,8 @@ DataBrowserAPI.kind(::Type{TreeView}) = :tree
 #   workspace, which is the order of the source for the items read from it. A member that names a
 #   source item stands for the values that it gives, so these are values of the workspace.
 #   `numbers` holds the number of each member in the table `items`, which gives that order.
+#   `moved` holds, for each group, the values that joined or left it since the last read, with
+#   their numbers; a read applies them, so that a value takes no time to join or leave.
 # - `roots`, the items that are in no group: the first level of a tree of every item. `sorted`
 #   holds them in the order of `sort!`, with the sort key of each in `ranks`, as the last read of a
 #   tree sorted them with the order `order`. `stale` holds the items that joined or left `roots`
@@ -91,13 +93,14 @@ DataBrowserAPI.kind(::Type{TreeView}) = :tree
 struct Trees
     members::Dict{String,Vector{String}}
     numbers::Dict{String,Vector{Int32}}
+    moved::Dict{String,Vector{Tuple{String,Int32,Bool}}}
     roots::Set{String}
     sorted::Vector{String}
     ranks::Vector{Any}
     order::Base.RefValue{Any}
     stale::Set{String}
 end
-Trees() = Trees(Dict{String,Vector{String}}(), Dict{String,Vector{Int32}}(), Set{String}(), String[], Any[], Ref{Any}(nothing), Set{String}())
+Trees() = Trees(Dict{String,Vector{String}}(), Dict{String,Vector{Int32}}(), Dict{String,Vector{Tuple{String,Int32,Bool}}}(), Set{String}(), String[], Any[], Ref{Any}(nothing), Set{String}())
 
 # TODO: make this a field of the workspace.
 const TREES = Base.Lockable(WeakKeyDict{Workspace,Trees}())
@@ -107,25 +110,12 @@ const NO_IDS = String[]
     recount!(workspace, group, x, holds)
 
 Internal. Make the value `x` a member of `group` in the trees of `workspace`, or with
-`holds = false` no longer one. `membership!` calls it, under the catalog lock, each time a value
-joins or leaves a group. A value that joins takes the time of a search in the members of `group`,
-and of the members that come after it; a value that leaves takes the time of all the members.
+`holds = false` no longer one. `membership!` calls it, on the bookkeeper, each time a value
+joins or leaves a group. The next read of a tree applies the change.
 """
 function recount!(workspace::Workspace, group::String, x::String, holds::Bool)::Nothing
-    @lock TREES begin
-        trees = get!(Trees, TREES[], workspace)
-        held, numbers = get!(Vector{String}, trees.members, group), get!(Vector{Int32}, trees.numbers, group)
-        if holds
-            n = get(workspace.items.index, x, Int32(0))
-            at = searchsortedlast(numbers, n) + 1
-            insert!(held, at, x)
-            insert!(numbers, at, n)
-        else
-            at = findfirst(==(x), held)
-            at === nothing || (deleteat!(held, at); deleteat!(numbers, at))
-        end
-        isempty(held) && (delete!(trees.members, group); delete!(trees.numbers, group))
-    end
+    n = get(workspace.engine.index, x, Int32(0))
+    @lock TREES push!(get!(Vector{Tuple{String,Int32,Bool}}, get!(Trees, TREES[], workspace).moved, group), (x, n, holds))
     return nothing
 end
 
@@ -133,12 +123,13 @@ end
     rooted!(workspace, x)
 
 Internal. Make the trees of `workspace` show the item with the number `x` at their first level when the workspace
-has it and it is in no group, and not otherwise. `write!` calls it, under the catalog lock, each
-time it writes the cells of an item.
+has it and it is in no group, and not otherwise. `write!` and `membership!` call it, on the
+bookkeeper, each time the versions or the groups of an item change.
 """
 function rooted!(workspace::Workspace, number::Int32)::Nothing
-    root = haskey(workspace.versions, number) && !haskey(workspace.groups, number)
-    x = workspace.items.columns.id[number]
+    engine = workspace.engine
+    root = engine.latest[number] != 0 && isempty(engine.groups[number])
+    x = engine.id[number]
     @lock TREES begin
         trees = get!(Trees, TREES[], workspace)
         root == (x in trees.roots) && return nothing
@@ -183,6 +174,18 @@ function lines(workspace::Workspace, view::TreeView, id::AbstractString, rows)
     ## them. A worker waits for it only when a value joins or leaves a group meanwhile.
     total = @lock TREES begin
         trees = get!(Trees, TREES[], workspace)
+        ## The members of each group, with the values that joined it and without those that left
+        ## since the last read, in the order of their numbers.
+        for (group, moved) in trees.moved
+            last = Dict(x => (n, holds) for (x, n, holds) in moved)
+            held, numbers = get(trees.members, group, String[]), get(trees.numbers, group, Int32[])
+            kept = [n for n in eachindex(held) if !haskey(last, held[n])]
+            held, numbers = [held[kept]; [x for (x, (_, holds)) in last if holds]], [numbers[kept]; [n for (n, holds) in values(last) if holds]]
+            order = sortperm(numbers)
+            isempty(held) ? (delete!(trees.members, group); delete!(trees.numbers, group)) :
+                (trees.members[group] = held[order]; trees.numbers[group] = numbers[order])
+        end
+        empty!(trees.moved)
         ## The items in no group, in the order of `sort!`: the items that joined them since the
         ## last read are sorted, and merged with the others. Another order sorts all of them.
         ## TODO(scale): a change of their labels or metadata leaves them in the order they had.

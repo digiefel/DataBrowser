@@ -132,39 +132,6 @@ end
     end
 end
 
-@testset "reading and writing the workspace do not wait for a task that holds the catalog lock" begin
-    ws = W.open_workspace(EngineProject("held", 0), EngineSource("engine", 1, false); cache=false, background_processing=true)
-    try
-        settled(ws)
-        value = W.computation(ws, "1")
-        held, release = Base.Event(), Base.Event()
-        holder = Threads.@spawn @lock ws.catalog.lock (notify(held); wait(release))
-        wait(held)
-        # A change since the last status makes the next call compute the status again.
-        Threads.atomic_add!(ws.generation, 1)
-        reader = Threads.@spawn (W.workspace_status(ws), W.work_counts(ws), W.revision(ws, value),
-            W.cache_info(ws, value), W.last_execution(ws, value), W.readiness(ws, "1"),
-            W.computation(ws, "1"), inputs(value), W.id(value), W.calls(ws, ["1"]))
-        @test timedwait(() -> istaskdone(reader), 1.0) === :ok
-        @test fetch(reader)[4].cached
-        writer = Threads.@spawn begin
-            W.select!(ws, ["1"])
-            tag!(ws, Tag("held"))
-            tag!(ws, "1", "held")
-            sort!(ws; by=row -> row.id)
-            # A script reads its own writes at once.
-            W.select(ws, row -> "held" in row.tags).id
-        end
-        @test timedwait(() -> istaskdone(writer), 5.0) === :ok
-        notify(release)
-        wait(holder)
-        @test fetch(writer) == ["1"]
-        @test W.selection(ws).tags == [["held"]]
-    finally
-        W.close_workspace!(ws)
-    end
-end
-
 @testset "rebuild availability follows scan state and outcome" begin
     source = ControlledSource(Channel{Nothing}(1))
     project = EngineProject("controlled", 0)
