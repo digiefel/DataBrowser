@@ -574,6 +574,38 @@ end
     end
 end
 
+struct ManyGatedSource <: AbstractDataSource end
+DataBrowserAPI.id(::ManyGatedSource) = "many gated"
+DataBrowserAPI.label(::ManyGatedSource) = "many gated"
+DataBrowserAPI.items(::ManyGatedSource; kwargs...) = GatedSourceItem.(string.("item", 1:40))
+DataBrowserAPI.read(p::GatedProject, ::ManyGatedSource, s::GatedSourceItem) = DataBrowserAPI.read(p, GatedSource(), s)
+
+@testset "the reads that had not run when the workspace closed run after it opens again" begin
+    mktempdir() do depot
+        pushfirst!(DEPOT_PATH, depot)
+        try
+            project = GatedProject(Base.Event())
+            ws = W.open_workspace(project, ManyGatedSource())
+            @test timedwait(() -> length(items_of(ws)) == 40, 20) === :ok
+            # The workers hold the reads that wait at the gate, and close after the one that runs.
+            closing = Threads.@spawn W.close_workspace!(ws)
+            sleep(0.5)
+            notify(project.gate)
+            wait(closing)
+            ws = W.open_workspace(project, ManyGatedSource())
+            try
+                settled(ws)
+                @test sort(items_of(ws)) == sort(string.("item", 1:40, "/1"))
+                @test isempty(W.workspace_status(ws).errors)
+            finally
+                W.close_workspace!(ws)
+            end
+        finally
+            popfirst!(DEPOT_PATH)
+        end
+    end
+end
+
 # The tags file is in the folder of the active environment: under `Pkg.test`, a temporary folder.
 @testset "tags apply to items and are kept in tags.txt" begin
     names(found) = [tag.name for tag in found]

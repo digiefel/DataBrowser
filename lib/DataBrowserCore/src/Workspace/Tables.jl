@@ -309,8 +309,9 @@ struct Job
     arguments::Any
     settings::Any
     previous::Any
+    revision::UInt64
 end
-const NO_JOB = Job(0, 0x00, nothing, (), (;), nothing)
+const NO_JOB = Job(0, 0x00, nothing, (), (;), nothing, 0)
 
 # A job that only computes the labels, ids, members and metadata of values again.
 const DESCRIBE = 0x05

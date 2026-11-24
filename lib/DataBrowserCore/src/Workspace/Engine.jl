@@ -762,6 +762,9 @@ function applied!(workspace::Workspace, worker::Worker, done::Done, reports::Vec
         return nothing
     end
     done.execution === nothing || (engine.execution[c] = done.execution)
+    ## The computation takes the revision of the job only now: one whose job did not end before the
+    ## workspace closed keeps the revision of its last result.
+    engine.revision[c] = job.revision
     if done.failed
         failed!(workspace, c, done.error, done.backtrace, reports)
     elseif job.kind == EVALUATE

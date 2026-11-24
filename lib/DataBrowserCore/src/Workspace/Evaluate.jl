@@ -222,32 +222,31 @@ function job!(workspace::Workspace, c::Integer)::Job
     engine = workspace.engine
     at = revision(workspace, c)
     describe = at == engine.revision[c] && engine.kind[c] != EVALUATE && engine.outputs[c] >= 0
-    engine.revision[c] = at
-    return Job(workspace, c, describe ? DESCRIBE : engine.kind[c], engine.outputs[c] >= 0 ? Stored(workspace, c) : nothing)
+    return Job(workspace, c, describe ? DESCRIBE : engine.kind[c], engine.outputs[c] >= 0 ? Stored(workspace, c) : nothing, at)
 end
 
 """
-    Job(workspace, c, kind, previous)
+    Job(workspace, c, kind, previous, revision=revision of c)
 
-The job that runs the computation `c`, with its arguments as a worker reads them: each value that
+The job that runs the computation `c` with `revision`, with its arguments as a worker reads them: each value that
 the engine holds, and a [`Stored`](@ref) for each other. A group process takes the values of its
 members as a [`Members`](@ref) vector.
 """
-function Job(workspace::Workspace, c::Integer, kind::UInt8, previous)::Job
+function Job(workspace::Workspace, c::Integer, kind::UInt8, previous, at::UInt64=workspace.engine.revision[c])::Job
     engine, project = workspace.engine, workspace.project
     if engine.kind[c] == EVALUATE
         value = engine.computation[c]
-        return Job(c, kind, value.f, map(x -> prepared(workspace, x), value.args), value.settings, previous)
+        return Job(c, kind, value.f, map(x -> prepared(workspace, x), value.args), value.settings, previous, at)
     elseif engine.kind[c] == READ
         x = engine.x[c]
         item = engine.source_item[x]
-        return item isa Vector{String} ? Job(c, kind, SourceGroup, (id(workspace.source), label(workspace.source), item), (;), previous) :
-            Job(c, kind, read, (project, workspace.source, item), (;), previous)
+        return item isa Vector{String} ? Job(c, kind, SourceGroup, (id(workspace.source), label(workspace.source), item), (;), previous, at) :
+            Job(c, kind, read, (project, workspace.source, item), (;), previous, at)
     end
     value = prepared(workspace, ItemKey(engine.argument[c]))
     arguments = engine.kind[c] == PROCESS ? (project, value) : engine.kind[c] == MEMBER ?
         (project, value, prepared(workspace, ItemKey(engine.group_value[c]))) : (project, value, Members(workspace, c))
-    return Job(c, kind, process, arguments, (;), previous)
+    return Job(c, kind, process, arguments, (;), previous, at)
 end
 
 # ## Arguments and results
