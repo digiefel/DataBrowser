@@ -2,7 +2,7 @@
 # 100 000 rows and 10 columns of numbers. It serves the workspace of the folder given as its
 # argument. For each number N on its standard input, it writes a state N times, 5 ms apart, and
 # prints the revision before the first write and the time of each write, in seconds.
-using DataBrowser, CSV
+using DataBrowser, DataBrowserAPI, DataBrowserCore, CSV
 using DataFrames: DataFrame
 
 wide(_) = NamedTuple{Tuple(Symbol("c$i") for i in 1:10)}(Tuple(rand(100_000) for _ in 1:10))
@@ -15,7 +15,7 @@ workspace = open_workspace(project, joinpath(@__DIR__, "..", "..", "..", "..", "
 wait_workspace_idle!(workspace)
 visualize!(workspace, TableView(); id="table")
 visualize!(workspace, TableView(; rows=Computed(wide, Link("table", :selection))); id="wide")
-server = serve(workspace)
+server = DataBrowser.serve(workspace)
 println("ready")
 for line in eachline(stdin)
     times = Float64[]

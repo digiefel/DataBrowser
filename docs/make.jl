@@ -10,7 +10,7 @@ const ROOT = dirname(@__DIR__)
 pushfirst!(LOAD_PATH, joinpath(ROOT, "bench"))
 pushfirst!(LOAD_PATH, ROOT)
 import DataBrowser
-import DataBrowserAPI, DataBrowserSources, DataBrowserRecipes, DataBrowserCore, DataBrowserPlots,
+import DataBrowserAPI, DataBrowserSources, DataBrowserRecipes, DataBrowserCore, DataBrowserPlots, Grafico,
     DataBrowserCache, DataBrowserAnnotations, DataBrowserProfiling
 include("codemap.jl")
 const GENERATED = joinpath(@__DIR__, "generated")

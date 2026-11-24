@@ -297,8 +297,9 @@ DataBrowserPlots   → API, Core, Grafico : plot registration, high-level plot A
                    Registering a plot needs no Makie backend
 Grafico            (+ NonlinearSolve) : the grammar of `@plot` and the least-squares solver of `fit`
 DataBrowserCLI     → API, Core : a command-line frontend over the same commands (may come later)
-DataBrowser        → the packages above : umbrella / install target; re-exports the API
-                   and the recipes dialect, and offers a workspace to clients with `serve`,
+DataBrowser        → the packages above : umbrella / install target for projects of the recipes
+                   dialect; exports that dialect, opening a workspace and the browser, and plot
+                   registration, and offers a workspace to clients with `serve`,
                    the runtime interface on a Unix domain socket
 DataBrowserLive    the Tauri desktop client: a window manager, commands and key bindings, and
                    renderers that draw the views declared in Julia

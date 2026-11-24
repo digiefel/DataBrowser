@@ -22,7 +22,9 @@ The examples of this page continue the script `examples/live.jl` of the reposito
 workspace on a folder of CSV files and selects them:
 
 ```julia
-using DataBrowser
+using DataBrowser                       # the project, the workspace and the browser
+using DataBrowserAPI, DataBrowserCore   # the view types, and the functions that read and write views
+using DataBrowserPlots: PlotView
 using CSV
 using DataFrames: DataFrame
 
@@ -81,7 +83,7 @@ struct NoteView <: AbstractView
     items::ViewInput
     text::String
 end
-DataBrowser.kind(::Type{NoteView}) = :note
+DataBrowserAPI.kind(::Type{NoteView}) = :note
 ```
 
 A client shows a `NoteView` once it has a renderer for the kind `note`;

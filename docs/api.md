@@ -29,7 +29,12 @@ Two packages are built on these surfaces and add functions of their own:
 | [DataBrowserRecipes](#Recipes)    | Type API    | Functions that describe a project with plain functions of data and metadata, without defining types |
 | [DataBrowserPlots](#Plots)        | Workspace, Views | Functions that define plots in Grafico syntax, drawn with Makie, and the view that shows them |
 
-`using DataBrowser` loads every package of this page and exports the names that each of them exports.
+`using DataBrowser` loads every package of this page, and exports the names that a project script
+of DataBrowserRecipes calls: `define_project`, `register_item!`, `register_collection!`,
+`register_csv!`, `open_workspace`, `close_workspace!`, `open_browser`, `register_plot!`,
+`Computation`, `computation` and `evaluate`. For the other names, load their package by name, as in
+`using DataBrowser, DataBrowserCore`, or write the name with its package, as in
+`DataBrowserAPI.data`.
 
 ## Provider surfaces
 
@@ -230,10 +235,13 @@ DataBrowserRecipes.register_csv!
 
 ### Plots
 
+`register_plot!` adds a plot drawn with Makie. A plot declaration of Grafico, which `@plot` writes
+and `figure` draws, also takes the selected items of a workspace as its data, after `using Grafico`.
+
 ```@docs
-DataBrowserPlots.figure
-DataBrowserPlots.@plot
-DataBrowserPlots.@invisible
+Grafico.figure
+Grafico.@plot
+Grafico.@invisible
 DataBrowserPlots.register_plot!
 DataBrowserPlots.PlotView
 DataBrowserPlots.serve_plots
