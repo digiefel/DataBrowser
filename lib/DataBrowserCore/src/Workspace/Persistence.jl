@@ -27,9 +27,10 @@ function catalog_path(name::AbstractString)::String
 end
 
 # The fields of the engine that a new session computes again: the values that it holds, what the
-# methods and the code of the project say, the runs of this session, the priorities and the queues.
-const UNSAVED = (:index_lock, :held, :process_methods, :code, :signatures, :codes, :execution, :running, :again, :priority, :want, :request,
-    :queued, :buckets, :evaluated, :computation)
+# methods and the code of the project say, the runs of this session, the waits, the priorities and
+# the queues.
+const UNSAVED = (:index_lock, :held, :process_methods, :code, :signatures, :codes, :execution, :running, :again, :waiting, :changed, :priority, :want, :request,
+    :queued, :pending, :buckets, :marks, :settles, :ready, :demanded, :evaluated, :computation)
 
 """
     save(workspace)
@@ -84,7 +85,9 @@ function loaded(path::AbstractString, project::AbstractProject, source::Abstract
     saved = try
         catalogs = open(Serialization.deserialize, path)::Dict{String,Vector{UInt8}}
         haskey(catalogs, id(source)) || return fresh
-        Serialization.deserialize(IOBuffer(catalogs[id(source)]))
+        found = Serialization.deserialize(IOBuffer(catalogs[id(source)]))
+        length(found.fields) == fieldcount(Engine) || error("the catalog has the tables of another version of DataBrowser")
+        found
     catch error
         @warn "The catalog of the workspace could not be read: everything is computed again" exception=error
         rm(path; force=true)
@@ -102,7 +105,8 @@ function loaded(path::AbstractString, project::AbstractProject, source::Abstract
     for (c, value) in evaluated
         engine.computation[c], engine.evaluated[value] = value, c
     end
-    ## Each computation is stale, and the computations given to `evaluate` that were not read leave.
+    ## Each computation is stale, and waits for its inputs, and the computations given to `evaluate`
+    ## that were not read leave.
     fill!(engine.counts, 0)
     for c in 1:engine.computations
         state = engine.state[c]
@@ -114,8 +118,14 @@ function loaded(path::AbstractString, project::AbstractProject, source::Abstract
             foreach(e -> unlink!(engine, e), reader_edges(engine, c))
             continue
         end
-        engine.state[c] = STALE
+        engine.state[c], engine.changed[c] = STALE, true
         engine.counts[engine.kind[c] + 1, Int(STALE) + 1] += 1
+    end
+    ## A group process waits for no member version: none has a priority yet.
+    for e in 1:engine.edges
+        (engine.edge_reader[e] == 0 || engine.weak[e]) && continue
+        engine.pending[e] = true
+        engine.waiting[engine.edge_reader[e]] += 1
     end
     return engine
 end

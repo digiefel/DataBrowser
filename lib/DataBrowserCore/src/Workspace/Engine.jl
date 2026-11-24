@@ -109,6 +109,7 @@ it failed, `post!` throws: the error of the bookkeeper, or an error that says th
 function post!(f, workspace::Workspace)::Nothing
     if workspace.bookkeeper === nothing
         f()
+        propagate!(workspace)
         return nothing
     end
     @lock workspace.inbox_lock begin
@@ -126,7 +127,12 @@ Run `f()` on the bookkeeper, between two of its passes, and return its result, o
 The tables do not change while `f` runs.
 """
 function onbookkeeper(f, workspace::Workspace)
-    (workspace.bookkeeper === nothing || current_task() === workspace.bookkeeper) && return f()
+    current_task() === workspace.bookkeeper && return f()
+    if workspace.bookkeeper === nothing
+        result = f()
+        propagate!(workspace)
+        return result
+    end
     result = Ref{Any}(nothing)
     done = Base.Event()
     post!(workspace) do
@@ -363,7 +369,8 @@ end
     pass!(workspace; dispatch=true) -> Bool
 
 One pass of the bookkeeper: run the functions of the inbox, apply the results that the workers
-gave back, give the jobs that wait behind a long job to another worker, and fill the queue of each
+gave back, follow the changes through the computations that read them (see [`propagate!`](@ref)),
+give the jobs that wait behind a long job to another worker, and fill the queue of each
 worker with the jobs of highest priority that can run. Then hand the results to keep to a `write!`
 task, and publish a version when something changed. Return whether anything happened.
 """
@@ -392,6 +399,7 @@ function pass!(workspace::Workspace; dispatch::Bool=true)::Bool
             busy = true
         end
     end
+    propagate!(workspace)
     if dispatch
         busy |= revoke!(workspace)
         for worker in workspace.workers
@@ -429,6 +437,8 @@ function pass!(workspace::Workspace; dispatch::Bool=true)::Bool
             given && (wake!(worker); busy = true)
             drained && break
         end
+        ## A computation that failed as it started is followed in the next pass.
+        busy |= propagate!(workspace)
     end
     flush!(workspace)
     if busy || !isempty(workspace.changed)
@@ -512,7 +522,10 @@ function written!(workspace::Workspace, writes::Vector{Write}, refused)::Nothing
         engine.value_revision[key] == at && engine.held[key] === value && (delete!(workspace.unwritten, key); let_go!(workspace, key))
     end
     for (c, _, error, backtrace) in refused
-        engine.state[c] == REMOVED || failed!(workspace, c, error, backtrace, reports; saved=false)
+        engine.state[c] == REMOVED && continue
+        failed!(workspace, c, error, backtrace, reports; saved=false)
+        ## A computation whose job runs follows when its job ends.
+        engine.running[c] || settle!(workspace, c, true)
     end
     foreach(report -> DataBrowserAPI.report_error(report...), reports)
     return nothing
@@ -540,31 +553,38 @@ input_edges(engine::Engine, c::Integer) = Chain(engine.next_input, engine.first_
 reader_edges(engine::Engine, c::Integer) = Chain(engine.next_reader, engine.first_reader[c])
 
 """
-    edge!(engine, input, reader) -> Int32
+    edge!(engine, input, reader; weak=false) -> Int32
 
-A new edge: the computation `reader` reads the result of the computation `input`.
+A new edge: the computation `reader` reads the result of the computation `input`. A weak edge goes
+from a member version to a group process. The reader waits for the input when the input may give
+another result (see [`waits!`](@ref)).
 """
-function edge!(engine::Engine, input::Integer, reader::Integer)::Int32
+function edge!(engine::Engine, input::Integer, reader::Integer; weak::Bool=false)::Int32
     e = isempty(engine.free_edges) ? (engine.edges += Int32(1)) : pop!(engine.free_edges)
-    engine.edge_input[e], engine.edge_reader[e] = input, reader
+    engine.edge_input[e], engine.edge_reader[e], engine.weak[e] = input, reader, weak
     link!(engine.first_input, engine.next_input, engine.prev_input, reader, e)
     link!(engine.first_reader, engine.next_reader, engine.prev_reader, input, e)
+    waits!(engine, e)
     return e
 end
 
 # The edge `e` now goes from the computation `input`.
 function retarget!(engine::Engine, e::Integer, input::Integer)::Nothing
+    unwaits!(engine, e)
     unlink!(engine.first_reader, engine.next_reader, engine.prev_reader, engine.edge_input[e], e)
     engine.edge_input[e] = input
     link!(engine.first_reader, engine.next_reader, engine.prev_reader, input, e)
+    waits!(engine, e)
     return nothing
 end
 
 # The edge `e` leaves, and its key goes to a later edge.
 function unlink!(engine::Engine, e::Integer)::Nothing
+    unwaits!(engine, e)
     unlink!(engine.first_input, engine.next_input, engine.prev_input, engine.edge_reader[e], e)
     unlink!(engine.first_reader, engine.next_reader, engine.prev_reader, engine.edge_input[e], e)
     engine.edge_input[e] = engine.edge_reader[e] = 0
+    engine.weak[e] = false
     push!(engine.free_edges, e)
     return nothing
 end
@@ -580,6 +600,40 @@ function unlink!(first::Column{Int32}, next::Column{Int32}, prev::Column{Int32},
     prev[e] == 0 ? (first[c] = next[e]) : (next[prev[e]] = next[e])
     next[e] == 0 || (prev[next[e]] = prev[e])
     next[e] = prev[e] = 0
+    return nothing
+end
+
+"""
+    waits!(engine, e) -> Bool
+
+Make the reader of the edge `e` wait for its input, when the input may give another result: it is
+missing or stale, or its job runs. A group process waits for a member version only when the
+version will run: it has a priority, or its job runs. The input runs with the priority of its
+reader. Return whether the reader waits for it now and did not before.
+
+TODO: a group process whose members keep getting new work, with no gap, waits without end. It could
+wait only for the member versions that will run when it became stale, and run once more for the
+later ones.
+"""
+function waits!(engine::Engine, e::Integer)::Bool
+    input, reader = engine.edge_input[e], engine.edge_reader[e]
+    engine.pending[e] && return false
+    engine.running[input] || engine.state[input] in (MISSING, STALE) || return false
+    engine.weak[e] && !engine.running[input] && engine.priority[input] == 0 && return false
+    engine.pending[e] = true
+    engine.waiting[reader] += Int32(1)
+    !engine.weak[e] && engine.priority[reader] > engine.priority[input] && request!(engine, input, engine.priority[reader])
+    return true
+end
+
+# The reader of the edge `e` waits no more for its input, and may be decided when it waits for no
+# other input.
+function unwaits!(engine::Engine, e::Integer)::Nothing
+    engine.pending[e] || return nothing
+    reader = engine.edge_reader[e]
+    engine.pending[e] = false
+    engine.waiting[reader] -= Int32(1)
+    engine.waiting[reader] == 0 && push!(engine.ready, reader)
     return nothing
 end
 
@@ -626,19 +680,39 @@ end
 
 Want the computation `c` with `priority`, as background work wants it, or request it, as a window
 or a script does. A want lasts; a request ends when the computation is current or failed. The
-computation runs at the highest of the two.
+computation runs at the highest of the two, and so do the inputs that it waits for, except the
+member versions that a group process waits for.
 """
 function want!(engine::Engine, c::Integer, p::UInt8)::Nothing
     engine.want[c] = max(engine.want[c], p)
-    engine.priority[c] = max(engine.want[c], engine.request[c])
-    queue!(engine, c)
+    demand!(engine, c)
     return nothing
 end
 function request!(engine::Engine, c::Integer, p::UInt8)::Nothing
     engine.state[c] in (COMPUTED, ERRORED, REMOVED) && return nothing
     engine.request[c] = max(engine.request[c], p)
-    engine.priority[c] = max(engine.want[c], engine.request[c])
-    queue!(engine, c)
+    demand!(engine, c)
+    return nothing
+end
+
+# Give `c` the priority of its want and request, and the inputs that it waits for the same priority:
+# a computation that waits for nothing is decided (see `decide!`).
+function demand!(engine::Engine, c::Integer)::Nothing
+    demanded = push!(engine.demanded, c)
+    while !isempty(demanded)
+        c = pop!(demanded)
+        p = engine.priority[c] = max(engine.want[c], engine.request[c])
+        if engine.waiting[c] == 0
+            push!(engine.ready, c)
+            continue
+        end
+        for e in input_edges(engine, c)
+            input = engine.edge_input[e]
+            (engine.pending[e] && !engine.weak[e] && engine.priority[input] < p) || continue
+            engine.request[input] = max(engine.request[input], p)
+            push!(demanded, input)
+        end
+    end
     return nothing
 end
 
@@ -667,67 +741,129 @@ end
 """
     stale!(workspace, c; below=true)
 
-Make the computation `c` stale, and with `below`, every computation that reads its result,
-directly or through others: before it runs, each computes its revision, and becomes current
-without a job when its inputs did not change after all. A computation whose job runs gets one
-more job after it. A computation that is stale already keeps the computations below it as they
-are.
+Make the computation `c` stale, because what it reads may have changed: before it runs, it computes
+its revision, and becomes current without a job when its inputs did not change after all. With
+`below`, every computation that reads its result waits for it. A computation whose job runs gets
+one more job after it.
 """
 function stale!(workspace::Workspace, c::Integer; below::Bool=true)::Nothing
     engine = workspace.engine
-    next = Int32[c]
-    while !isempty(next)
-        c = pop!(next)
-        state = engine.state[c]
-        state == REMOVED && continue
-        engine.changes[c] += UInt32(1)
-        if engine.running[c]
-            engine.again[c] = true
-        elseif state in (COMPUTED, ERRORED)
-            state!(workspace, c, STALE)
-            engine.priority[c] = max(engine.want[c], engine.request[c])
-            queue!(engine, c)
-        elseif state == STALE || state == MISSING
-            continue
-        end
-        below || continue
-        foreach(e -> push!(next, engine.edge_reader[e]), reader_edges(engine, c))
+    engine.state[c] == REMOVED && return nothing
+    engine.changed[c] = true
+    dirty!(workspace, c; below)
+    engine.waiting[c] == 0 && push!(engine.ready, c)
+    return nothing
+end
+
+# The computation `c` may give another result: a current or failed one becomes stale, and with
+# `below`, its readers wait for it (see `propagate!`); one whose job runs gets one more job.
+function dirty!(workspace::Workspace, c::Integer; below::Bool=true)::Nothing
+    engine = workspace.engine
+    state = engine.state[c]
+    state == REMOVED && return nothing
+    engine.changes[c] += UInt32(1)
+    if engine.running[c]
+        engine.again[c] = true
+    elseif state in (COMPUTED, ERRORED)
+        state!(workspace, c, STALE)
+        engine.priority[c] = max(engine.want[c], engine.request[c])
+        below && push!(engine.marks, c)
     end
+    return nothing
+end
+
+"""
+    propagate!(workspace) -> Bool
+
+Follow the changes of this pass through the computations, in this order, until none is left:
+
+1. *marks*: the readers of each computation that became stale wait for it, and become stale too;
+2. *settles*: the readers of each computation that is current or failed now wait for it no more,
+   and when its result changed, they compute their revision before they run;
+3. *ready*: each computation that waits for no input is decided (see [`decide!`](@ref)).
+
+The marks come before the settles, so that a computation that waits for no input waits for none
+until the next pass. Return whether anything happened.
+"""
+function propagate!(workspace::Workspace)::Bool
+    engine = workspace.engine
+    busy = false
+    while true
+        if !isempty(engine.marks)
+            c = pop!(engine.marks)
+            for e in reader_edges(engine, c)
+                waits!(engine, e) && dirty!(workspace, engine.edge_reader[e])
+            end
+        elseif !isempty(engine.settles)
+            c, change = pop!(engine.settles)
+            for e in reader_edges(engine, c)
+                reader = engine.edge_reader[e]
+                unwaits!(engine, e)
+                change || continue
+                ## A reader that did not wait for `c`, as a group process for a member version that
+                ## got a priority after the group process became stale, runs once more.
+                engine.changed[reader] = true
+                dirty!(workspace, reader)
+                engine.waiting[reader] == 0 && push!(engine.ready, reader)
+            end
+        elseif !isempty(engine.ready)
+            decide!(workspace, pop!(engine.ready))
+        else
+            return busy
+        end
+        busy = true
+    end
+end
+
+"""
+    decide!(workspace, c)
+
+Decide the computation `c`, missing or stale, which waits for no input: it becomes current, or
+failed, again without a job when its revision is the one of its last run (see `verified!`); it fails
+with an input that failed; or it goes to the bucket of its priority, when it has one, to run.
+"""
+function decide!(workspace::Workspace, c::Integer)::Nothing
+    engine = workspace.engine
+    (engine.state[c] in (MISSING, STALE) && engine.waiting[c] == 0 && !engine.running[c]) || return nothing
+    verified!(workspace, c) && return nothing
+    for e in input_edges(engine, c)
+        input = engine.edge_input[e]
+        if engine.state[input] == ERRORED
+            failed!(workspace, c, nothing, nothing, Any[]; from=input)
+            settle!(workspace, c, true)
+            return nothing
+        end
+    end
+    queue!(engine, c)
+    return nothing
+end
+
+# The computation `c` is current or failed now: its request ends, and its readers wait for it no
+# more. `change` says whether its result changed.
+function settle!(workspace::Workspace, c::Integer, change::Bool)::Nothing
+    engine = workspace.engine
+    engine.changed[c] = false
+    engine.request[c] = 0x00
+    engine.priority[c] = engine.want[c]
+    engine.queued[c] == 0 || (engine.queued_count -= 1; engine.queued[c] = 0x00)
+    push!(engine.settles, (Int32(c), change))
     return nothing
 end
 
 """
     started!(workspace, c, reports) -> Job
 
-Start the computation `c`, which waited in a bucket: the job for a worker, or `NO_JOB` when it
-needs none. A computation whose input is not current requests it, and waits until it is. One whose
-input failed fails with it. One whose revision is the one of its last run becomes current, or
-failed, again, without a job.
+Start the computation `c`, which waited in a bucket: the job for a worker, or `NO_JOB` when it no
+longer needs one, as when an input became stale since.
 """
 function started!(workspace::Workspace, c::Int32, reports::Vector{Any})::Job
     engine = workspace.engine
-    (engine.state[c] in (MISSING, STALE) && !engine.running[c]) || return NO_JOB
-    ## A group waits only for the members that are queued or run: it takes the others as they are.
-    for e in input_edges(engine, c)
-        input = engine.edge_input[e]
-        state = engine.state[input]
-        state == COMPUTED && continue
-        if state == ERRORED
-            failed!(workspace, c, nothing, nothing, reports; from=input)
-            return NO_JOB
-        end
-        haskey(engine.taken, c) && !(engine.running[input] || engine.queued[input] != 0) && continue
-        state == REMOVED && continue
-        ## The input runs first, with the priority of `c`.
-        request!(engine, input, engine.priority[c])
-        c in engine.readers[input] || push!(engine.readers, input, c)
-        return NO_JOB
-    end
+    (engine.state[c] in (MISSING, STALE) && !engine.running[c] && engine.waiting[c] == 0) || return NO_JOB
     job = try
-        verified!(workspace, c) && return NO_JOB
         job!(workspace, c)
     catch error
         failed!(workspace, c, error, catch_backtrace(), reports; saved=false)
+        settle!(workspace, c, true)
         return NO_JOB
     end
     job === NO_JOB && return NO_JOB
@@ -741,7 +877,8 @@ end
 
 Apply the end of a job: the computation becomes current with the revision of its result, its values
 take their places in the pipeline, and its results go to the stores; or it fails. A computation
-that became stale while the job ran keeps the result, and runs once more.
+that became stale while the job ran keeps the result, and runs once more: its readers wait until
+then.
 """
 function applied!(workspace::Workspace, worker::Worker, done::Done, reports::Vector{Any})::Nothing
     engine, job = workspace.engine, done.job
@@ -775,25 +912,13 @@ function applied!(workspace::Workspace, worker::Worker, done::Done, reports::Vec
     end
     ## The value that the job took leaves the memory of the engine once no other job waits for it.
     job.kind in (PROCESS, GROUP, MEMBER) && let_go!(workspace, engine.argument[c])
-    ## The readers that waited for it may run now.
-    waited!(workspace, c)
     if again
-        stale!(workspace, c)
-    end
-    return nothing
-end
-
-# The computations that waited for `c`, which is current or failed now, may run.
-function waited!(workspace::Workspace, c::Integer)::Nothing
-    engine = workspace.engine
-    engine.state[c] in (COMPUTED, ERRORED) || return nothing
-    engine.request[c] = 0x00
-    engine.priority[c] = engine.want[c]
-    haskey(engine.readers, c) || return nothing
-    for reader in collect(engine.readers[c])
-        delete!(engine.readers, c, reader)
-        queue!(engine, reader)
-        verified!(workspace, reader)
+        state!(workspace, c, STALE)
+        engine.changed[c] = true
+        engine.priority[c] = max(engine.want[c], engine.request[c])
+        engine.waiting[c] == 0 && push!(engine.ready, c)
+    else
+        settle!(workspace, c, done.failed || !(job.kind == DESCRIBE || done.same))
     end
     return nothing
 end
@@ -832,8 +957,6 @@ function failed!(workspace::Workspace, c::Integer, error, backtrace, reports::Ve
     else
         finished!(workspace, c, nothing, false)
     end
-    foreach(e -> stale!(workspace, engine.edge_reader[e]), reader_edges(engine, c))
-    waited!(workspace, c)
     return nothing
 end
 
@@ -851,7 +974,6 @@ function result!(workspace::Workspace, c::Integer, result, same::Bool)::Nothing
     engine.computation[c].f in (view, pick) ? (engine.value_revision[v] = engine.revision[c]) :
         place!(workspace, c, v, result, engine.revision[c])
     engine.value_type[v] = typeof(result)
-    foreach(e -> stale!(workspace, engine.edge_reader[e]), reader_edges(engine, c))
     return nothing
 end
 
@@ -899,6 +1021,7 @@ function computation!(workspace::Workspace, kind::UInt8, x::Integer)::Int32
     engine.state[c] = REMOVED
     state!(workspace, c, MISSING)
     engine.changes[c] += UInt32(1)
+    engine.changed[c] = true
     return c
 end
 
@@ -912,18 +1035,10 @@ function remove!(workspace::Workspace, c::Integer)::Nothing
     engine = workspace.engine
     engine.queued[c] == 0 || (engine.queued_count -= 1; engine.queued[c] = 0x00)
     engine.changes[c] += UInt32(1)
-    ## The computations that waited for it wait no more.
-    if haskey(engine.readers, c)
-        for reader in collect(engine.readers[c])
-            delete!(engine.readers, c, reader)
-            queue!(engine, reader)
-        end
-    end
     while engine.first_input[c] != 0
-        e = engine.first_input[c]
-        delete!(engine.readers, engine.edge_input[e], c)
-        unlink!(engine, e)
+        unlink!(engine, engine.first_input[c])
     end
+    ## The computations that waited for it wait no more.
     while engine.first_reader[c] != 0
         e = engine.first_reader[c]
         ## A group process that still takes a version from `c` takes none from it now.

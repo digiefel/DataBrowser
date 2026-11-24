@@ -397,7 +397,6 @@ function tell!(views::Views, workspace::Workspace)::Nothing
                 try
                     found = evaluated!(workspace, input.computation)
                     request!(engine, found, VIEWED_ITEM)
-                    verified!(workspace, found)
                 catch error
                     @error "The computation of an input could not be added to the workspace" input exception = (error, catch_backtrace())
                 end

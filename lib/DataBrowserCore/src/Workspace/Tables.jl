@@ -431,13 +431,17 @@ mutable struct Engine
     const group_value::Column{Int32}
     const depth::Column{Int32}
     const origin::Column{Int32}
-    ## Its state; whether a job runs for it, and whether it became stale while it ran; its
+    ## Its state; whether a job runs for it, and whether it became stale while it ran; the number
+    ## of its inputs that it waits for, and whether what it reads may have changed since it last
+    ## ran (see [`propagate!`](@ref)); its
     ## priority, the priority of its background want and of a request; the priority of the bucket in
     ## which it waits, 0 for none; the number of its changes, which rises at each change of what it
     ## computes.
     const state::Column{State}
     const running::Column{Bool}
     const again::Column{Bool}
+    const waiting::Column{Int32}
+    const changed::Column{Bool}
     const priority::Column{UInt8}
     const want::Column{UInt8}
     const request::Column{UInt8}
@@ -467,14 +471,14 @@ mutable struct Engine
     ## For each number, the computations of the versions before its latest, in the order of their
     ## depth; with `latest`, these are its versions (see `versions`).
     const older::Dict{Int32,Vector{Int32}}
-    ## The computations given to `evaluate`, and the computations that wait for each computation.
+    ## The computations given to `evaluate`.
     const evaluated::Dict{Computation,Int32}
     const computation::Dict{Int32,Computation}
-    const readers::Links
     ## The *edges*: each says that a computation, the reader, reads the result of another, the input.
     ## For each computation, the first of the edges of its inputs and the first of the edges of its
     ## readers; for each edge, its input and its reader, and the next and the previous edge of the
-    ## same reader and of the same input. The keys of removed edges, and the highest key.
+    ## same reader and of the same input; whether it is *weak*, from a member version to a group
+    ## process, and whether its reader waits for it. The keys of removed edges, and the highest key.
     const first_input::Column{Int32}
     const first_reader::Column{Int32}
     const edge_input::Column{Int32}
@@ -483,6 +487,8 @@ mutable struct Engine
     const prev_input::Column{Int32}
     const next_reader::Column{Int32}
     const prev_reader::Column{Int32}
+    const weak::Column{Bool}
+    const pending::Column{Bool}
     const free_edges::Vector{Int32}
     edges::Int32
 
@@ -520,6 +526,13 @@ mutable struct Engine
     ## skipped (see `pop!`).
     const buckets::Vector{Vector{Int32}}
     queued_count::Int
+    ## The work of [`propagate!`](@ref): the computations whose readers start to wait for them, the
+    ## computations that are current or failed now, with whether their result changed, and the
+    ## computations whose inputs are all current or failed; and the computations that a request reaches.
+    const marks::Vector{Int32}
+    const settles::Vector{Tuple{Int32,Bool}}
+    const ready::Vector{Int32}
+    const demanded::Vector{Int32}
     ## The number of computations of each kind in each state.
     const counts::Matrix{Int}
     items_count::Int

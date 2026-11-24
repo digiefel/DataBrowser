@@ -58,9 +58,17 @@ API.metadata(total::Total) = Dict{Symbol,Any}(:total => total.total)
 
 total_scale() = 1
 const GROUP_PROCESSES = Threads.Atomic{Int}(0)
+# The process of a folder as read starts, and waits until `FOLDER_GATE` opens.
+const FOLDER_RUNS = Threads.Atomic{Int}(0)
+const FOLDER_GATE = Ref(Base.Event())
+notify(FOLDER_GATE[])
 sum_of(readings) = total_scale() * sum(only(API.data(r).value) for r in readings; init=0.0)
 function API.process(::GroupProject, folder::Folder, readings::AbstractVector{Reading})
     Threads.atomic_add!(GROUP_PROCESSES, 1)
+    if folder.total === nothing
+        Threads.atomic_add!(FOLDER_RUNS, 1)
+        wait(FOLDER_GATE[])
+    end
     return Folder(folder.name, folder.members, sum_of(readings))
 end
 function API.process(::GroupProject, source::API.SourceGroup, readings::AbstractVector{Reading})
@@ -125,6 +133,32 @@ share(ws, x) = get(W.metadata(ws, x), :share, nothing)
             rm(joinpath(root, "run", "a.dat"))
             @test timedwait(() -> total(ws, "run") == 5, 20) === :ok
             @test total(ws, whole(ws)) == 9
+        end
+    end
+end
+
+@testset "a group process whose members change while it runs runs once more after it" begin
+    mktempdir() do dir
+        root, depot = mkpath(joinpath(dir, "files")), mkpath(joinpath(dir, "depot"))
+        write_files(root)
+        in_workspace(root, depot) do ws
+            FOLDER_GATE[] = Base.Event()
+            runs = FOLDER_RUNS[]
+            try
+                write(joinpath(root, "run", "a.dat"), "a 2")
+                @test timedwait(() -> FOLDER_RUNS[] == runs + 1, 20) === :ok
+                # Three changes of its members while it runs.
+                for (file, line) in (("b.dat", "b 6"), ("a.dat", "a 7"), ("b.dat", "b 8"))
+                    write(joinpath(root, "run", file), line)
+                    sleep(0.3)
+                end
+                @test timedwait(() -> share(ws, "a") == 7 / 19 && share(ws, "b") == 8 / 19, 20) === :ok
+            finally
+                notify(FOLDER_GATE[])
+            end
+            wait_workspace_idle!(ws; timeout=20)
+            @test FOLDER_RUNS[] == runs + 2
+            @test total(ws, "run") == 15 * total_scale()
         end
     end
 end

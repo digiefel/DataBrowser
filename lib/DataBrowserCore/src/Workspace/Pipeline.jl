@@ -124,7 +124,6 @@ function source!(workspace::Workspace, source_item::AbstractDataSourceItem)::Not
     want!(engine, c, SOURCES_FIRST)
     ## Before its read has a result, a source item has the label that the source gives it.
     engine.latest[x] == c && engine.value[x] == 0 && (engine.label[x] = label(source_item); push!(workspace.changed, x))
-    verified!(workspace, c)
     return nothing
 end
 
@@ -151,7 +150,6 @@ function source_group!(workspace::Workspace, ids::Vector{String})::Nothing
     at, engine.fingerprint[x] = engine.fingerprint[x], hash(ids)
     engine.read[x] == 0 ? read!(workspace, x) : at == engine.fingerprint[x] || stale!(workspace, engine.read[x])
     want!(engine, engine.read[x], SOURCES_FIRST)
-    verified!(workspace, engine.read[x])
     return nothing
 end
 
@@ -244,8 +242,6 @@ function finished!(workspace::Workspace, c::Integer, outs::Union{Nothing,Vector{
             input!(workspace, group, x, holds ? 1 : -1)
         end
     end
-    ## The calls whose inputs did not change are current again without a job.
-    foreach(call -> verified!(workspace, call), calls_of(engine, c))
     ## A value that no store keeps and no call waits for leaves the memory at once.
     foreach(v -> let_go!(workspace, v), values_of(engine, c))
     return nothing
@@ -623,7 +619,6 @@ function call!(workspace::Workspace, kind::UInt8, x::Int32, c::Integer, argument
     workspace.background_processing && !source_scan_running(workspace) && want!(engine, found, BACKGROUND_ITEM)
     kind == GROUP && members!(workspace, found, Int32[number!(workspace, m) for m in something(engine.value_members[argument], ())])
     given!(workspace, found, nothing)
-    verified!(workspace, found)
     return nothing
 end
 
@@ -844,7 +839,7 @@ function input!(workspace::Workspace, group::Integer, x::Int32, change::Int=0)::
     if after == 0
         edge == 0 || (unlink!(engine, edge); edge = Int32(0))
     elseif edge == 0
-        edge = edge!(engine, after, group)
+        edge = edge!(engine, after, group; weak=true)
     elseif taken_before != after
         retarget!(engine, edge, after)
     end

@@ -190,25 +190,23 @@ end
 """
     verified!(workspace, c) -> Bool
 
-Make the computation `c`, stale or missing, computed or errored again without running, when its
-inputs are computed and its revision is the one of its last run, and the code that describes its
-values did not change. Then its calls and readers may be the same too: each verifies itself in turn.
+Make the computation `c`, stale or missing, which waits for no input, computed or errored again
+without running, when its revision is the one of its last run, and the code that describes its
+values did not change. When nothing that it reads changed, its revision is not computed again.
 Return whether it did.
 """
 function verified!(workspace::Workspace, c::Integer)::Bool
     engine = workspace.engine
     (engine.state[c] in (MISSING, STALE) && !engine.running[c] && engine.revision[c] != 0) || return false
-    all(e -> engine.state[engine.edge_input[e]] == COMPUTED, input_edges(engine, c)) || return false
-    revision(workspace, c) == engine.revision[c] || return false
     ## A computation of the pipeline keeps its values while it is stale, and one given to `evaluate`
     ## its one value.
-    pipeline = engine.kind[c] != EVALUATE
     failed = engine.outputs[c] < 0
-    failed || !pipeline || described(workspace, c) == engine.described[c] || return false
+    if engine.changed[c]
+        revision(workspace, c) == engine.revision[c] || return false
+        failed || engine.kind[c] == EVALUATE || described(workspace, c) == engine.described[c] || return false
+    end
     state!(workspace, c, failed ? ERRORED : COMPUTED)
-    engine.queued[c] == 0 || (engine.queued_count -= 1; engine.queued[c] = 0x00)
-    waited!(workspace, c)
-    foreach(e -> verified!(workspace, engine.edge_reader[e]), reader_edges(engine, c))
+    settle!(workspace, c, false)
     return true
 end
 
@@ -752,7 +750,6 @@ function evaluate(workspace::Workspace, value::Computation)
         c = onbookkeeper(workspace) do
             c = evaluated!(workspace, value)
             request!(engine, c, VIEWED_ITEM)
-            verified!(workspace, c)
             c
         end
         waited(() -> !asked(engine, c) || done(engine, c), workspace)
@@ -924,7 +921,6 @@ function requested!(workspace::Workspace, ids)::Bool
         engine.state[c] == ERRORED && error(last(engine.errors[c]))
         done(engine, c) && continue
         request!(engine, c, VIEWED_ITEM)
-        verified!(workspace, c)
         waiting = true
     end
     return waiting

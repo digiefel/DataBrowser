@@ -157,19 +157,19 @@ function Engine()
         column(String, ""), ints(), ints(), column(String, ""), column(Type, Any), ints(), ints(), column(Any, nothing),
         column(UInt64, UInt64(0)), ints(), Links(), Links(), Links(), Dict{Int32,Vector{Int32}}(),
         column(UInt8, 0x00), ints(), ints(), ints(), ints(), ints(), column(Int32, Int32(-1)), ints(),
-        column(State, REMOVED), column(Bool, false), column(Bool, false), column(UInt8, 0x00), column(UInt8, 0x00),
+        column(State, REMOVED), column(Bool, false), column(Bool, false), ints(), column(Bool, false), column(UInt8, 0x00), column(UInt8, 0x00),
         column(UInt8, 0x00), column(UInt8, 0x00), column(UInt32, UInt32(0)),
         column(UInt64, UInt64(0)), column(UInt64, UInt64(0)), column(Type, Nothing), column(UInt64, UInt64(0)),
         ints(), column(Int32, Int32(-1)), ints(), ints(), column(Union{Nothing,ComputationExecution}, nothing),
         Int32[], Int32(0), Dict{Int32,Vector{Int32}}(), Dict{Int32,Taken}(), Dict{Int32,Vector{Int32}}(),
-        Dict{Computation,Int32}(), Dict{Int32,Computation}(), Links(),
-        ints(), ints(), ints(), ints(), ints(), ints(), ints(), ints(), Int32[], Int32(0),
+        Dict{Computation,Int32}(), Dict{Int32,Computation}(),
+        ints(), ints(), ints(), ints(), ints(), ints(), ints(), ints(), column(Bool, false), column(Bool, false), Int32[], Int32(0),
         ints(), ints(), column(Type, NoResult), column(Int32, Int32(1)), column(String, ""),
         column(Union{Nothing,Vector{String}}, nothing), column(UInt64, UInt64(0)), column(Any, nothing), ints(), ints(), ints(),
         Int32[], Int32(0), Dict{Symbol,Column}(),
         IdDict{Type,Int32}(NoResult => Int32(1)), ProcessMethods[], IdDict{Type,Code}(), Dict{Tuple{UInt8,Int32},Type}(), Dict{Tuple{UInt8,Int32},Code}(),
         Base.PersistentDict{Int32,Pair{String,String}}(),
-        [Int32[] for _ in 1:VIEWED_ITEM], 0, zeros(Int, 5, 5), 0)
+        [Int32[] for _ in 1:VIEWED_ITEM], 0, Int32[], Tuple{Int32,Bool}[], Int32[], Int32[], zeros(Int, 5, 5), 0)
 end
 
 """
