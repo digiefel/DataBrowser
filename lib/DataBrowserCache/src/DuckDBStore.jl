@@ -92,10 +92,10 @@ Julia's `Serialization`. Reading an item rebuilds it with `reconstruct` from its
 metadata. The store serializes the whole value when it is not an item, such as a number, or when
 `reconstruct` gives `nothing` for it, as for a `SourceGroup`.
 
-`write` only adds the value to a queue of at most $(WRITE_QUEUE_LENGTH) values, and waits while the
-queue is full. A task of the store takes the values from the queue: it splits each item into its
-metadata and its data, serializes the data or measures the table, and adds them to the queues of the
-file. Until then, `read` gives a copy of the value from the queue. Another task, the writer of the
+`write` only adds the value to a queue, and never waits: when the store saves more slowly than the
+workspace computes, saving only ends later. A task of the store takes the values from the queue: it
+splits each item into its metadata and its data, serializes the data or measures the table, and adds
+them to the queues of the file. Until then, `read` gives a copy of the value from the queue. Another task, the writer of the
 file, writes the queues to the file in batches of limited size. When a write fails, as when DuckDB
 runs out of memory, the store logs the error once and writes nothing more to the file until the
 workspace opens again: the values it lacks are then computed again.

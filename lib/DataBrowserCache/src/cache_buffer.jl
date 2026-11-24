@@ -805,16 +805,14 @@ end
 
 # The queue of the values given to `write`
 
-# The length of the queue of the values given to `write`: it holds what the workers give while the
-# task of the store prepares one value, and bounds the values that wait in memory.
-const WRITE_QUEUE_LENGTH = 256
-
 """
 The values given to `write` of a store that the store has not prepared yet. `put!` only adds the
-value to a channel of at most $(WRITE_QUEUE_LENGTH) values, and waits while the channel is full, so
-a worker never does work that grows with the size of the value, such as measuring or serializing it.
-A task of the queue, started by `start!`, calls `prepare!(store, key, value)` for each value, in the
-order of `put!`. Until the store has prepared a value, `pending` keeps it under its type and key: a
+value to a channel and never waits, so a worker never does work that grows with the size of the
+value, such as measuring or serializing it, and a store slower than the workers only takes longer to
+save. The channel has no length limit: the workspace holds each value until `write` returns, so a
+limit would only move the waiting values from the channel to the workspace, and make the workspace
+wait for the store. A task of the queue, started by `start!`, calls `prepare!(store, key, value)`
+for each value, in the order of `put!`. Until the store has prepared a value, `pending` keeps it under its type and key: a
 `read_hit` of the key gives a copy of it, and a later `put!` or `delete!` of the key replaces or
 removes it, so that `prepare!` skips the value it then takes from the channel.
 """
@@ -823,11 +821,11 @@ mutable struct WriteQueue
     ## removes it from `pending` at once.
     lock::ReentrantLock
     pending::Dict{Tuple{Type,UInt64},Any}
-    ## The values in the order of `put!`; its length bounds `pending`.
+    ## The values in the order of `put!`.
     inbox::Channel{Tuple{UInt64,Any}}
     task::Task
     WriteQueue(lock::ReentrantLock) =
-        new(lock, Dict{Tuple{Type,UInt64},Any}(), Channel{Tuple{UInt64,Any}}(WRITE_QUEUE_LENGTH))
+        new(lock, Dict{Tuple{Type,UInt64},Any}(), Channel{Tuple{UInt64,Any}}(Inf))
 end
 
 function prepare! end
