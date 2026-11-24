@@ -42,7 +42,8 @@ level. Without collection callbacks, the project has no group `process` of a col
 When no registration has a `collection` callback, a source item with members, such as a folder, is
 a [`SourceItemGroup`](@ref). Otherwise the collections are the only groups below the group of the
 source: a source item with members gives nothing, and the read of the whole source gives a
-[`SourceGroup`](@ref) of the source items that no `collection` callback puts in a collection.
+[`SourceGroup`](@ref) of the source items without members that no `collection` callback puts in
+a collection.
 """
 function define!(project::Project{N}, mod::Module, line::LineNumberNode) where {N}
     P, C, V = Project{N}, NamedCollection{<:Any,:made}, AbstractVector{RegisteredDataItem{<:Any,:made}}
@@ -56,11 +57,13 @@ function define!(project::Project{N}, mod::Module, line::LineNumberNode) where {
         :($SourceItemGroup(item, map($id, $members(source, item))))))
     define(mod, line, :read, [:(::$P), :(source::$AbstractDataSource), :(item::$AbstractDataSourceItem)],
         Expr(:block, group, asks..., :(return $AbstractDataItem[])))
-    ## Each source item is read by the first registration whose `detect` accepts it.
+    ## Each source item is read by the first registration whose `detect` accepts it. A source item
+    ## with members, such as a folder, gives no item and goes to no `detect`, as in its own `read`.
     detects = Tuple((r.detect, r.collection !== nothing) for r in project.recipes)
     S = AbstractVector{<:AbstractDataSourceItem}
     collected ? define(mod, line, :read, [:(::$P), :(source::$AbstractDataSource), :(source_items::$S)],
-        :($SourceGroup($id(source), $label(source), String[$id(x) for x in source_items if !$_collected(x, $detects)]))) :
+        :($SourceGroup($id(source), $label(source), String[$id(x) for x in source_items
+            if isempty($members(source, x)) && !$_collected(x, $detects)]))) :
         forget(read, P, AbstractDataSource, S)
     levels = [:(($(QuoteNode(c.level)), $(QuoteNode(c.members)), $(c.process), $(c.analyze)))
         for c in project.collections]

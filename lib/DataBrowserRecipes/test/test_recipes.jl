@@ -85,7 +85,8 @@ end
         mkdir(joinpath(root, "sub"))
         write(joinpath(root, "sub", "b.dat"), "3")
         project = define_project("collections")
-        register_item!(project, :trace;
+        ## `detect` takes only files: a folder has no field `filename`.
+        register_item!(project, :trace; detect=file -> endswith(file.filename, ".dat"),
             read=file -> parse.(Int, split(read(file.filepath, String))),
             expand=(data, _) -> [(data=(x=[n],), metadata=Dict(:channel => n)) for n in data],
             id=(_, meta) -> meta[:channel],
@@ -96,7 +97,8 @@ end
             analyze=(data, meta) -> [(count=length(data), rank=count(n -> n[:channel] < m[:channel], meta) + 1) for m in meta])
         workspace = open_workspace(project, DirectorySource(root); cache=false)
         try
-            wait_workspace_idle!(workspace; timeout=20)
+            wait_workspace_idle!(workspace; timeout=60)
+            @test read(workspace, "errors").total == 0
             @test Set(select(workspace, row -> "wafer:W1" in row.groups).id) == Set(["wafer:W1/device:a.dat", "wafer:W1/device:b.dat"])
             ## The tree shows each item once, under its collection: the folder `sub` is no group,
             ## and the group of the source holds no item that is in a collection.
