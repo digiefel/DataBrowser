@@ -44,8 +44,9 @@
 # same group gave: each would give a later version of the other without end. To fix any of these,
 # change the type or the id that one of the methods returns.
 #
-# Besides the reads of the source items, the workspace reads the source itself: the *source group*,
-# the [`SourceGroup`](@ref) of the whole source, whose members are all the source items.
+# Besides the reads of the source items, the workspace reads the source itself, with all its source
+# items: by default, this read gives the *source group*, the [`SourceGroup`](@ref) of the whole
+# source, whose members are all the source items.
 #
 # A computation fails when it gives one id twice. Like any failure, a failed computation gives no
 # values, and the status panel of the browser shows the error next to it.
@@ -139,14 +140,15 @@ end
 """
     source_group!(workspace, ids)
 
-Make the [`SourceGroup`](@ref) of the source hold the source items `ids`, in their order.
+Make the read of the source take the source items `ids`, in their order: it runs again when they
+change.
 """
 function source_group!(workspace::Workspace, ids::Vector{String})::Nothing
     engine = workspace.engine
     x = number!(workspace, id(workspace.source))
+    ## The ids, which the catalog saves without their source items, are the fingerprint.
     engine.source_item[x] = ids
     engine.label[x] = label(workspace.source)
-    ## The ids are the fingerprint of the source group.
     at, engine.fingerprint[x] = engine.fingerprint[x], hash(ids)
     engine.read[x] == 0 ? read!(workspace, x) : at == engine.fingerprint[x] || stale!(workspace, engine.read[x])
     want!(engine, engine.read[x], SOURCES_FIRST)
@@ -455,6 +457,13 @@ function conflicted!(workspace::Workspace, c::Integer)::Bool
         engine.errors = Base.delete(engine.errors, c)
     end
     return changed
+end
+
+# What the read of `x` takes: its source item, or for the source, the vector of its source items.
+function read_item(workspace::Workspace, x::Integer)
+    item = workspace.engine.source_item[x]
+    item isa Vector{String} || return item
+    return AbstractDataSourceItem[workspace.engine.source_item[number(workspace, y)] for y in item]
 end
 
 # The numbers of the ids of which `c` gives a version: those of its values that are in no

@@ -118,8 +118,7 @@ function signature(workspace::Workspace, c::Integer)::Type
     T = kind == READ ? type_number!(workspace, typeof(item)) : engine.type_number[engine.argument[c]]
     return get!(engine.signatures, (kind, T)) do
         P, V = typeof(workspace.project), engine.process_methods[T].T
-        kind == READ && return item isa Vector{String} ? Tuple{Type{SourceGroup},String,String,Vector{String}} :
-            Tuple{typeof(read),P,typeof(workspace.source),V}
+        kind == READ && return Tuple{typeof(read),P,typeof(workspace.source),item isa Vector{String} ? Vector{AbstractDataSourceItem} : V}
         kind == PROCESS ? Tuple{typeof(process),P,V} : kind == GROUP ? Tuple{typeof(process),P,V,Members{engine.process_methods[T].member_type}} :
             Tuple{typeof(process),P,V,Any}
     end
@@ -134,7 +133,7 @@ function code!(workspace::Workspace, c::Integer)::Code
     T = kind == READ ? type_number!(workspace, typeof(item)) : engine.type_number[engine.argument[c]]
     found = get(engine.codes, (kind, T), nothing)
     found === nothing || return found
-    return engine.codes[(kind, T)] = code!(workspace, signature(workspace, c), kind != READ ? process : item isa Vector{String} ? SourceGroup : read)
+    return engine.codes[(kind, T)] = code!(workspace, signature(workspace, c), kind == READ ? read : process)
 end
 
 """
@@ -161,7 +160,7 @@ group count as their type. For the signature `Tuple{typeof(label),P,T}`, which d
 of type `T`, these are `T` and its `label`, `id`, `members`, `metadata` and `eager` methods. Else the root is
 the function. A callable object that is not a function, such as a fit, runs the methods that make
 its type callable, whose parameters include the types of the functions it holds. A type, such as
-`SourceGroup`, runs its constructors.
+`MyFit`, runs its constructors.
 """
 function code_roots(project::AbstractProject, signature::Type, f)::Vector
     if f === read || f === process
@@ -237,10 +236,7 @@ function Job(workspace::Workspace, c::Integer, kind::UInt8, previous, at::UInt64
         value = engine.computation[c]
         return Job(c, kind, value.f, map(x -> prepared(workspace, x), value.args), value.settings, previous, at)
     elseif engine.kind[c] == READ
-        x = engine.x[c]
-        item = engine.source_item[x]
-        return item isa Vector{String} ? Job(c, kind, SourceGroup, (id(workspace.source), label(workspace.source), item), (;), previous, at) :
-            Job(c, kind, read, (project, workspace.source, item), (;), previous, at)
+        return Job(c, kind, read, (project, workspace.source, read_item(workspace, engine.x[c])), (;), previous, at)
     end
     value = prepared(workspace, ItemKey(engine.argument[c]))
     arguments = engine.kind[c] == PROCESS ? (project, value) : engine.kind[c] == MEMBER ?
@@ -631,7 +627,7 @@ function key(workspace::Workspace, value::Computation)::Int32
     found == 0 || return found
     if value.f === read && length(args) == 3 && args[3] isa AbstractDataSourceItem
         return engine.read[number(workspace, id(args[3]))]
-    elseif value.f === SourceGroup
+    elseif value.f === read && length(args) == 3 && args[3] isa AbstractVector{<:AbstractDataSourceItem}
         return engine.read[number(workspace, id(workspace.source))]
     elseif value.f === process && length(args) >= 2 && args[2] isa ItemKey
         v = args[2].index
@@ -702,11 +698,7 @@ function public(workspace::Workspace, c::Integer)::Computation
     engine, project = workspace.engine, workspace.project
     kind, x = engine.kind[c], engine.x[c]
     kind == EVALUATE && return public(workspace, engine.computation[c])
-    if kind == READ
-        item = engine.source_item[x]
-        return item isa Vector{String} ? Computation(SourceGroup, id(workspace.source), label(workspace.source), item) :
-            Computation(read, project, workspace.source, item)
-    end
+    kind == READ && return Computation(read, project, workspace.source, read_item(workspace, x))
     value = public(workspace, ItemKey(engine.argument[c]))
     kind == PROCESS && return Computation(process, project, value)
     kind == GROUP && return Computation(process, project, value, MemberValues{engine.taken[c].T}(engine.id[x]))

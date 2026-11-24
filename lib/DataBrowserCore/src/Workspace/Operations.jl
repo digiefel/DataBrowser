@@ -230,8 +230,7 @@ end
 Scan the source once. The walk lists the source items, and after it each gets its read: a source
 item that is unchanged since the last session is read at once, with the values it gave then, and so
 are the calls of `process` whose inputs did not change. The reads of the source items that the walk
-no longer finds leave, with their values. The [`SourceGroup`](@ref) of the source holds the source
-items found. `rebuild=true` means the catalog was just emptied.
+no longer finds leave, with their values. The read of the source takes the source items found. `rebuild=true` means the catalog was just emptied.
 """
 function scan_source!(workspace::Workspace; rebuild::Bool=false)::Nothing
     scan, engine = workspace.scan, workspace.engine

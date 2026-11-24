@@ -33,12 +33,26 @@ There is no default: the workspace reads only the source items that a method of 
 read(::AbstractProject, ::AbstractDataSource, ::AbstractDataSourceItem)
 
 """
+    read(project, source, source_items::AbstractVector) -> AbstractDataItem or AbstractVector{<:AbstractDataItem}
+
+Read the whole source: `source_items` holds every source item of `source`, in the order of the
+source. The workspace calls it once when it opens, and again when source items are added or
+removed, so it has to be quick: it may look at the source items, but not read them.
+
+The default gives the [`SourceGroup`](@ref) of the source. A project can define it to give more
+groups, such as groups of the source items that share a name pattern, along with the `SourceGroup`
+or a group of its own with the id of the source.
+"""
+read(::AbstractProject, source::AbstractDataSource, source_items::AbstractVector{<:AbstractDataSourceItem}) =
+    SourceGroup(id(source), label(source), String[id(x) for x in source_items])
+
+"""
     SourceGroup(id, label, members)
 
-The group of a source: the workspace makes one for its source, with the `id` and the `label` of the
-source, and its members are the ids of every source item of the source, which stand for the values
-that they give. Its `data` is `nothing`. A group `process` method on `SourceGroup` works on every
-item of a source, whatever the structure of the source.
+The group of a source: the read of the whole source gives it by default, with the `id` and the
+`label` of the source, and its members are the ids of every source item of the source, which stand
+for the values that they give. Its `data` is `nothing`. A group `process` method on `SourceGroup`
+works on every item of a source, whatever the structure of the source.
 """
 struct SourceGroup <: AbstractGroup
     id::String

@@ -137,8 +137,9 @@ project that stays the same across sessions. A *group* is an item with *members*
 `AbstractGroup` where `members(g)` returns the member ids of group `g`. When a member id names a
 source item, that member stands for the items produced by reading that source item. Thus `read` on
 a source item that holds other source items, such as a sample holding its measurements, can return a
-project group whose members are those source items. The workspace also creates one `SourceGroup`
-for the whole source, with all source items as its members.
+project group whose members are those source items. The workspace also reads the whole source,
+`read(project, source, source_items)`, which by default gives one `SourceGroup` with all source
+items as its members.
 
 A source item can carry metadata of its own via `metadata(source_item)`, such as the file name of a
 `SourceFile`. An item's own metadata holds only what `metadata(item)` returns; `DataBrowserRecipes`
@@ -181,7 +182,7 @@ value is `eager`, which runs every computation, the workspace holds these comput
     6    process(project, g, [a, b])        group process    5, 2, 4  fit, a new item
     7    process(project, a, g)             member process   2, 5     a later version of a
     8    process(project, b, g)             member process   4, 5     a later version of b
-    9    SourceGroup(id, label, [a, b, g])  read                      the source group
+    9    read(project, source, [a, b, g])   read                      the source group
 
     Each item has the id of its source item. [a, b] is the items of members a and b.
 ```

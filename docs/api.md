@@ -61,13 +61,14 @@ DataBrowserAPI.members(::DataBrowserAPI.AbstractGroup)
 
 #### Reading and processing
 
-`read` loads a source item, or makes a group of the source items that a source item holds. `process` computes
+`read` loads a source item, or makes a group of the source items that a source item holds; the read of the whole source makes the group of the source. `process` computes
 values from an item, from a group with the values of its members, or from a member with its group.
 DataBrowser calls `process` again for each value that it gives, so a chain of calls ends at a value
 that no method takes.
 
 ```@docs
 Base.read(::DataBrowserAPI.AbstractProject, ::DataBrowserAPI.AbstractDataSource, ::DataBrowserAPI.AbstractDataSourceItem)
+Base.read(::DataBrowserAPI.AbstractProject, ::DataBrowserAPI.AbstractDataSource, ::AbstractVector{<:DataBrowserAPI.AbstractDataSourceItem})
 DataBrowserAPI.SourceGroup
 DataBrowserAPI.process
 DataBrowserAPI.eager
