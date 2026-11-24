@@ -289,3 +289,188 @@ db-picker b {
   flex: 1;
   border: 0;
 }
+
+/* The status window: above the status bar, at its left, while the windows stay usable. */
+db-status {
+  position: fixed;
+  left: 8px;
+  bottom: 30px;
+  z-index: 9;
+  display: flex;
+  flex-direction: column;
+  width: min(620px, calc(100vw - 16px));
+  max-height: calc(100vh - 60px);
+  background: var(--bar);
+  border: 1px solid var(--line);
+  border-radius: 8px;
+  box-shadow: 0 16px 48px rgb(0 0 0 / 0.35);
+  outline: none;
+  font-variant-numeric: tabular-nums;
+}
+
+db-status header {
+  display: flex;
+  justify-content: space-between;
+  padding: 8px 12px;
+  border-bottom: 1px solid var(--line);
+  font-weight: 600;
+}
+
+db-status .close {
+  color: var(--dim);
+  padding: 0 4px;
+}
+
+db-status .status-body {
+  overflow: auto;
+  padding: 4px 12px 12px;
+}
+
+db-status h3 {
+  margin: 12px 0 4px;
+  color: var(--dim);
+  font-size: 11px;
+  font-weight: 600;
+}
+
+db-status .status-activity {
+  display: grid;
+  grid-template-columns: 80px 140px 1fr 70px;
+  align-items: center;
+  gap: 4px 10px;
+  margin-top: 8px;
+}
+
+db-status .status-activity progress {
+  width: 100%;
+  height: 6px;
+}
+
+db-status .numbers,
+db-status .rate,
+db-status td:not(:first-child),
+db-status th:not(:first-child) {
+  text-align: right;
+}
+
+db-status .rate {
+  color: var(--dim);
+}
+
+db-status table {
+  width: 100%;
+  border-collapse: collapse;
+  table-layout: fixed;
+}
+
+db-status th {
+  color: var(--dim);
+  font-weight: normal;
+}
+
+db-status th:first-child {
+  width: 40%;
+  text-align: left;
+}
+
+db-status td {
+  padding: 2px 0;
+  border-top: 1px solid var(--line);
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+db-status .failed,
+db-status .count {
+  color: light-dark(#d1343f, #f0616d);
+}
+
+db-status input {
+  box-sizing: border-box;
+  width: 100%;
+  padding: 4px 8px;
+  border: 1px solid var(--line);
+  border-radius: 4px;
+  outline: none;
+  background: var(--background);
+  color: var(--text);
+  font: inherit;
+}
+
+/* The error lines: every line is 22px high, as LINE_HEIGHT in status.ts. */
+db-status .status-list {
+  position: relative;
+  height: 154px;
+  margin-top: 4px;
+  overflow: auto;
+}
+
+db-status .status-spacer {
+  position: relative;
+}
+
+db-status .status-lines {
+  position: absolute;
+  left: 0;
+  right: 0;
+}
+
+db-status .status-line {
+  display: flex;
+  gap: 8px;
+  height: 22px;
+  line-height: 22px;
+  padding: 0 4px;
+  white-space: nowrap;
+}
+
+db-status .status-line:hover {
+  background: var(--hover);
+}
+
+db-status .status-line.cursor {
+  background: var(--selected);
+}
+
+db-status .twisty {
+  color: var(--dim);
+}
+
+db-status .status-line.expanded .twisty {
+  transform: rotate(90deg);
+}
+
+/* A long id, such as the path of a folder, leaves room for the summary. */
+db-status .id {
+  flex: none;
+  max-width: 45%;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  font-family: var(--mono);
+}
+
+db-status .id b {
+  color: var(--accent);
+}
+
+db-status .call {
+  color: var(--dim);
+}
+
+db-status .summary {
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+
+db-status .status-message {
+  max-height: 200px;
+  margin: 4px 0 0;
+  padding: 8px;
+  overflow: auto;
+  background: var(--background);
+  border: 1px solid var(--line);
+  border-radius: 4px;
+  font: 11px var(--mono);
+  white-space: pre-wrap;
+}

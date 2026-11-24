@@ -13,6 +13,7 @@ import { connect, whole, type Runtime } from './runtime'
 import { renderers, type View } from './renderer'
 import { commands, keyOf, run } from './commands'
 import { pick } from './picker'
+import { toggleStatus } from './status'
 import { ancestors, leaves, neighbor, place, replace, tile, type Direction, type Layout, type Leaf, type Rect, type Split } from './layout'
 
 // Whether two JSON values are equal, whatever the order of their keys.
@@ -95,8 +96,8 @@ class DBTiling extends HTMLElement {
   echo: unknown = undefined
   screen = document.createElement('div')
   status = document.createElement('footer')
-  // How far the workspace has got: a word, counts and a bar while it works.
-  work = document.createElement('span')
+  // How far the workspace has got: a word, counts and a bar while it works. A click opens the status window.
+  work = document.createElement('button')
 
   connectedCallback() {
     this.screen.className = 'screen'
@@ -133,6 +134,9 @@ class DBTiling extends HTMLElement {
 
     // Follow the status of the workspace.
     this.work.className = 'work'
+    this.work.title = 'Status'
+    this.work.onclick = () => toggleStatus(rt, this.work.classList.contains('failed'))
+    commands.set('status.open', { title: 'Status', run: () => toggleStatus(rt) })
     rt.subscribe('status', async () => {
       const text = await rt.read('status').then(whole, () => null)
       if (typeof text !== 'string') return

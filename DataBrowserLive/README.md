@@ -73,6 +73,21 @@ With the mouse: click a window to focus it, use the buttons of its title bar to 
 close it, click the view's id to open another view, drag a border to resize, and drag a title bar
 onto another window to swap the two. The status bar opens the list of views and the command palette.
 
+Between its two buttons, the status bar shows what the workspace does: `Finding` while the source
+lists its source items, `Reading` and `Processing` with the items done and in all, then `Errors`
+or `Ready`. A click there opens the status window, which shows:
+
+- the activity: the source items found, read and processed, with a bar and the items per second
+  of the last 5 seconds;
+- one line for each type of value: the reads and the calls of `process` done and in all, the
+  failures, and the mean time of a job;
+- the host: the workers that have a job, and the memory in use in the Julia heap;
+- the errors, one line each, with the item, `read` or `process`, and the first line of the
+  message. A click on a line, or Enter, selects the item. The right arrow shows the whole
+  message, and the field at the top filters the lines.
+
+When the status bar shows `Errors`, a click opens the window at its errors. Escape closes it.
+
 In a table: click a row to select it, click with Cmd or Ctrl to add a row to the selection or
 remove it, click with Shift to select every row from the last one clicked, and press Up or Down to
 move the selection. Click a header to sort the rows by its column, again to reverse the order, and
