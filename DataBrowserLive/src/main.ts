@@ -95,6 +95,8 @@ class DBTiling extends HTMLElement {
   echo: unknown = undefined
   screen = document.createElement('div')
   status = document.createElement('footer')
+  // How far the workspace has got: a word, counts and a bar while it works.
+  work = document.createElement('span')
 
   connectedCallback() {
     this.screen.className = 'screen'
@@ -128,6 +130,22 @@ class DBTiling extends HTMLElement {
     }
     read()
     rt.subscribe('layout', read)
+
+    // Follow the status of the workspace.
+    this.work.className = 'work'
+    rt.subscribe('status', async () => {
+      const text = await rt.read('status').then(whole, () => null)
+      if (typeof text !== 'string') return
+      const s = JSON.parse(text)
+      const [word, done, all] =
+        s.finding ? ['Finding', s.sources, 0] :
+        s.busy && s.read < s.sources ? ['Reading', s.read, s.sources] :
+        s.busy ? ['Processing', s.completed, s.total] :
+        s.errors ? ['Errors', s.errors, 0] : ['Ready', s.items, 0]
+      this.work.textContent = all ? `${word} ${done}/${all}` : `${word} ${done}`
+      if (all) this.work.append(Object.assign(document.createElement('progress'), { max: all, value: done }))
+      this.work.classList.toggle('failed', !s.busy && s.errors > 0)
+    })
 
     // Change the layout around the focused window, show it, and store it in the workspace.
     const change = (f: (root: Layout, leaf: Leaf) => Layout) => {
@@ -365,6 +383,7 @@ class DBTiling extends HTMLElement {
       button.title = [commands.get(name)?.title, keyOf(name)].filter(Boolean).join(' · ')
     }
     this.status.lastElementChild!.append(Object.assign(document.createElement('kbd'), { textContent: keyOf('palette.open') ?? '' }))
+    this.status.firstElementChild!.after(this.work)
 
     // The focused window holds the keyboard focus, unless the picker has it.
     const window = this.windows.get(this.focused)

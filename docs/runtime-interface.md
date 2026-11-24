@@ -181,6 +181,7 @@ there.
 | --- | --- | --- |
 | `views` | `views` | one row for each view, with the columns `id`; `kind`; and `inputs`, `outputs` and `state`, each the JSON text of an object from the name of a field to its address |
 | `layout` | `text` | the layout as JSON text; a scalar null before the first write |
+| `status` | `text` | how far the workspace has got, as the JSON text of an object: `label`, the word of `workspace_status`; `busy`; `finding`, true while the source lists its source items; `sources` and `read`, the source items found and read; `items`; `completed` and `total`, the calls done and asked for; `errors`, the number of failures |
 | an input, such as `view/table/input/rows` | `items` | one row for each item, with the columns `id`, `label`, `groups`, `tags`, one for each metadata key of the workspace, and `readiness` |
 | the input of a tree view | `items` | one row for each line of the tree, with the columns `id`, `label`, `depth`, `group`, `expanded`, `count`, `readiness` |
 | an input with a `path` | the kind of the value that the path reaches | an item, its data or its metadata |

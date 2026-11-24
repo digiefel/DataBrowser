@@ -5,13 +5,15 @@
 #
 # Each input, output and state of a view is a value with an *address*, a string that names it, and a
 # *revision*, a number that increases each time the value changes. The list of the views has the
-# address `views`, and the address `layout` holds one value that a client writes to keep which
-# windows it shows, and where. For a `TableView` added under the id `table1`:
+# address `views`, the address `layout` holds one value that a client writes to keep which
+# windows it shows, and where, and the address `status` holds the [`workspace_status`](@ref) of
+# the workspace. For a `TableView` added under the id `table1`:
 #
 # ```text
 #     address                         value                                   new revision
 #     views                           the views                               visualize!
 #     layout                          what a client wrote last                write!
+#     status                          how far the workspace has got           a read, a process, the scan
 #     view/table1/input/rows          the selected items                      select!, tags, new results
 #     view/table1/output/selection    what the view wrote last                write!
 #     view/table1/state/scrollTop     what the view wrote last                write!
@@ -234,6 +236,7 @@ The revision of the value at `address`: a number that increases each time the va
 
 - `views` counts the views added.
 - `layout`, an output or a state counts its writes.
+- `status` counts the changes of the workspace: a read, a `process` or a step of the scan.
 - An input counts its changes: other ids, as after `select!` for a `LiveSelection` or after a write
   to the output that a `Link` names, and a new result, label, tags, metadata or readiness of one
   of its items. A `Computed` input also counts each time its computation starts, and each time its
@@ -243,7 +246,7 @@ function revision(workspace::Workspace, address::AbstractString)::Int
     views = workspace.views
     @lock views.lock begin
         ## An address without a value throws here.
-        address in ("views", "layout") || located(views, address)
+        address in ("views", "layout", "status") || located(views, address)
         return get(views.revisions, address, 0)
     end
 end
@@ -445,6 +448,7 @@ function tell!(views::Views, workspace::Workspace)::Nothing
         ## The next pass gives these inputs their new revisions.
         again && notify(views.event)
         @lock views.lock begin
+            views.revisions["status"] = generation(workspace)
             for (address, input, _) in declared
                 input in moved && (views.revisions[address] = get(views.revisions, address, 0) + 1)
             end
@@ -646,6 +650,7 @@ whether a later value is on its way.
 | an output or a state | what was written last, or `missing` for an output that was never written | the kind of that value |
 | `views` | the views of the workspace | `:views` |
 | `layout` | what was written last, as JSON text, or `missing` before the first write | `:text` |
+| `status` | the [`workspace_status`](@ref) of the workspace, as JSON text | `:text` |
 
 **The kinds of value.** The kind comes from the type of the value. Every range counts from 1, and
 a request without a range asks for the whole value.
@@ -750,6 +755,13 @@ function read(workspace::Workspace, address::AbstractString; path=(), rows=nothi
     elseif address == "layout"
         value = @lock views.lock get(views.values, address, missing)
         found = part(value === missing ? missing : JSON.json(value); asked...)
+    elseif address == "status"
+        status = workspace_status(workspace)
+        completed, total, _ = work_counts(workspace)
+        ## The counts of the source items found and read, of the items, and of the calls done and asked for.
+        found = part(JSON.json((; status.label, status.busy, finding=workspace.scan.state === :discovering,
+            status.counts.sources, status.counts.read, status.counts.items, completed, total,
+            errors=length(status.errors))); asked...)
     else
         view, name = @lock views.lock located(views, address)
         input = getfield(view, name)

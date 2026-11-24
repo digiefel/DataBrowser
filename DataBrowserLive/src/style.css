@@ -175,6 +175,23 @@ footer button {
   padding: 0 6px;
 }
 
+/* How far the workspace has got, between the two buttons. */
+footer .work {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  font-variant-numeric: tabular-nums;
+}
+
+footer .work.failed {
+  color: light-dark(#d1343f, #f0616d);
+}
+
+footer .work progress {
+  width: 80px;
+  height: 6px;
+}
+
 /* The picker: a text field over a list, above the windows. */
 db-picker {
   position: fixed;

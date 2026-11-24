@@ -431,10 +431,11 @@ generation(workspace::Workspace)::Int = workspace.generation[]
     changed!(workspace)
 
 Record that the workspace changed, for `generation` and `workspace_status`, and wake the
-bookkeeper, which publishes the change.
+bookkeeper, which publishes the change, and the task that tells the subscribers of `status`.
 """
 function changed!(workspace::Workspace)::Nothing
     Base.Threads.atomic_add!(workspace.generation, 1)
     wake_bookkeeper!(workspace)
+    notify(workspace.views.event)
     return nothing
 end
