@@ -437,6 +437,9 @@ memory, and the workspace keeps the error, so that the browser offers a rebuild.
 """
 function Base.getindex(stores::Stores, type::Type)::Union{Nothing,AbstractStore}
     type <: Union{Nothing,Selection} && return nothing
+    ## The store of a type asked before, without the closure below.
+    found = @lock stores.lock get(stores.by_type, type, missing)
+    found === missing || return found
     return @lock stores.lock get!(stores.by_type, type) do
         try
             try

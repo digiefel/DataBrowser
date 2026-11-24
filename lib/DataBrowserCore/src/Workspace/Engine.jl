@@ -164,7 +164,7 @@ function start_workers!(workspace::Workspace)::Nothing
     interactive || @warn("Julia runs without an interactive thread: a client waits while a computation runs. Start Julia with `--threads=auto,1`.", maxlog=1)
     for _ in 1:max(1, Threads.nthreads(:default) - !interactive)
         worker = Worker(Ring{Job}(2DEPTH, NO_JOB), Ring{Done}(4DEPTH, NO_DONE), Ring{Out}(OUTS, NO_OUT),
-            Base.Event(true), false, false, 0, AtomicMemory{UInt8}(undef, 2DEPTH), 0, Tuple{Int,Job}[], Out[], nothing)
+            Base.Event(true), false, false, 0, NO_JOB, AtomicMemory{UInt8}(undef, 2DEPTH), 0, Tuple{Int,Job}[], Out[], nothing)
         worker.task = Threads.@spawn work!(workspace, worker)
         push!(workspace.workers, worker)
     end
@@ -234,18 +234,20 @@ function work!(workspace::Workspace, worker::Worker)::Nothing
         job, slot = found
         (@atomicreplace worker.claims[slot] QUEUED => CLAIMED).success || continue
         @atomic worker.started = time_ns()
-        ## The latest world, so that a job runs the code defined after the worker started.
+        ## The latest world, so that a job runs the code defined after the worker started. The job
+        ## goes in the worker, since an argument of `invokelatest` would be allocated on the heap.
         ## Fewer than `DEPTH` jobs of the worker are out, so its queue of jobs given back has room.
-        Base.invokelatest(run!, workspace, worker, job) == 0 && error("The queue of a worker is full")
+        worker.job = job
+        Base.invokelatest(run!, workspace, worker) == 0 && error("The queue of a worker is full")
         @atomic worker.started = UInt64(0)
         wake_bookkeeper!(workspace)
     end
 end
 
-# Run `job` and give its end back to the bookkeeper, in the queue `done` of the worker: the slot, or
-# 0 when the queue is full. The `Done` is pushed here, since a `Done` that `invokelatest` returned
-# would be allocated on the heap.
-run!(workspace::Workspace, worker::Worker, job::Job)::Int = trypush!(worker.done, run_job!(workspace, worker, job))
+# Run the job of the worker and give its end back to the bookkeeper, in the queue `done` of the
+# worker: the slot, or 0 when the queue is full. The `Done` is pushed here, since a `Done` that
+# `invokelatest` returned would be allocated on the heap.
+run!(workspace::Workspace, worker::Worker)::Int = trypush!(worker.done, run_job!(workspace, worker, worker.job))
 
 """
     run_job!(workspace, worker, job) -> Done
@@ -264,14 +266,16 @@ function run_job!(workspace::Workspace, worker::Worker, job::Job)::Done
     previous = job.previous === nothing ? nothing : only(read_stored(workspace, [job.previous]))
     output = try
         ## A job that only describes the values again calls the function when they left their stores.
-        job.kind == DESCRIBE && previous !== nothing ? something(previous) :
-            Base.invokelatest(job.f, arguments...; job.settings...)
+        ## A call without keywords skips the allocation of the keyword call.
+        job.kind == DESCRIBE && previous !== nothing ? something(previous) : isempty(job.settings) ?
+            Base.invokelatest(job.f, arguments...) : Base.invokelatest(job.f, arguments...; job.settings...)
     catch error
         return Done(job, true, 0, nothing, nothing, error, catch_backtrace(), false,
             ComputationExecution((time_ns() - started) / 1.0e9, now(), false))
     end
     execution = job.kind == DESCRIBE ? nothing : ComputationExecution((time_ns() - started) / 1.0e9, now(), true)
-    same = previous !== nothing && try Base.invokelatest(isequal, something(previous), output) catch; false end
+    ## A `Bool`, so that the `Done` below is built without a dynamic call.
+    same = previous !== nothing && try Base.invokelatest(isequal, something(previous), output) === true catch; false end
     job.kind == EVALUATE && return Done(job, false, 0, nothing, output, nothing, nothing, same, execution)
     given = output isa AbstractVector ? output : (output,)
     ## The value whose version a `process` takes, for the end of the chain of its id.
@@ -285,7 +289,7 @@ function run_job!(workspace::Workspace, worker::Worker, job::Job)::Done
             seen === nothing || (value_id in seen ? error("it gives the id \"$value_id\" twice") : push!(seen, value_id))
             taken !== nothing && value_id == id(taken) && Base.invokelatest(isequal, x, taken) && continue
             out = Out(x, value_id, String(label(workspace.project, x)), x isa AbstractGroup ? collect(String, members(x)) : nothing,
-                metadata_dict(metadata(x)), eager(workspace.project, x)::Bool)
+                metadata_dict(metadata(x))::Dict{Symbol,Any}, eager(workspace.project, x)::Bool)
             ## Once the queue is full, the values go with the end of the job: the bookkeeper takes
             ## them out of the queue only then.
             if more !== nothing || trypush!(worker.outs, out) == 0
@@ -479,8 +483,9 @@ it takes them all, and the next pass hands what came meanwhile.
 function flush!(workspace::Workspace)::Nothing
     isempty(workspace.writes) && return nothing
     (@atomic workspace.writing) == 0 || return nothing
-    writes = workspace.writes
-    workspace.writes = Write[]
+    ## A copy, so that the vector of the bookkeeper keeps its room for the next results.
+    writes = copy(workspace.writes)
+    empty!(workspace.writes)
     @atomic workspace.writing = 1
     Threads.@spawn try
         write_to_stores!(workspace, writes)

@@ -568,6 +568,8 @@ mutable struct Worker
     @atomic sleeping::Bool
     @atomic stop::Bool
     @atomic started::UInt64
+    ## Owned by the worker: the job that it runs.
+    job::Job
     ## Whether the job in each slot of `jobs` waits, was taken by the worker or taken back by the
     ## bookkeeper.
     const claims::AtomicMemory{UInt8}

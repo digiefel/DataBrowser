@@ -836,8 +836,12 @@ function member_type(f, types...)::Union{Nothing,Type}
 end
 
 # The number of the type `T` of a value, a new number for a type seen first, with what the methods
-# of `process` say about it.
-type_number!(workspace::Workspace, T::Type)::Int32 = get!(workspace.engine.type_numbers, T) do
-    push!(workspace.engine.process_methods, ProcessMethods(workspace.project, T))
-    Int32(length(workspace.engine.process_methods))
+# of `process` say about it. The types are few, and a loop finds one faster than a hash of it.
+function type_number!(workspace::Workspace, T::Type)::Int32
+    engine = workspace.engine
+    for (n, found) in enumerate(engine.process_methods)
+        found.T === T && return Int32(n)
+    end
+    push!(engine.process_methods, ProcessMethods(workspace.project, T))
+    return engine.type_numbers[T] = Int32(length(engine.process_methods))
 end
