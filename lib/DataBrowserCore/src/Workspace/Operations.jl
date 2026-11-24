@@ -381,9 +381,11 @@ a save, such as a method defined in the REPL.
 """
 function watch_code(workspace::Workspace)::Task
     token = get_token(workspace.cancel_source)
+    ## One timer for every look: an idle workspace then allocates nothing between two checks.
+    ticks = Timer(0; interval=0.02)
     return Threads.@spawn try
         loads, checked, world = -1, -Inf, Base.get_world_counter()
-        while true
+        while !is_cancellation_requested(token)
             try
                 ## Revise's file watchers add each saved file to this queue. The task reads the
                 ## queue because `Revise.revision_event` wakes only one of the tasks that wait for
@@ -411,10 +413,10 @@ function watch_code(workspace::Workspace)::Task
             catch error
                 @error "Could not check the project code for changes" exception=(error, catch_backtrace()) maxlog=1
             end
-            sleep(0.02, token)
+            wait(ticks)
         end
-    catch error
-        error isa OperationCanceledException || rethrow()
+    finally
+        close(ticks)
     end
 end
 

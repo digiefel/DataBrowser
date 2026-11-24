@@ -514,8 +514,13 @@ function check_code!(workspace::Workspace)::Nothing
     world = Base.get_world_counter()
     ## The roots and the methods that apply change only with a method definition, which changes the
     ## world counter.
-    known, asked = onbookkeeper(() -> (copy(workspace.engine.code), copy(workspace.engine.process_methods)), workspace)
-    all(code -> code.world == world, values(known)) && return nothing
+    ## Most checks find no new method, and copy nothing.
+    found = onbookkeeper(workspace) do
+        all(code -> code.world == world, values(workspace.engine.code)) ? nothing :
+            (copy(workspace.engine.code), copy(workspace.engine.process_methods))
+    end
+    found === nothing && return nothing
+    known, asked = found
     current = IdDict{Type,Code}()
     for (signature, code) in known
         roots = code_roots(workspace.project, signature, code.f)
