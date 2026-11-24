@@ -776,13 +776,15 @@ function read(workspace::Workspace, address::AbstractString; path=(), rows=nothi
         value = @lock views.lock get(views.values, address, missing)
         found = part(value === missing ? missing : JSON.json(value); asked...)
     elseif address == "status"
-        status = workspace_status(workspace)
+        ## The errors are counted, not listed: the address `errors` lists them.
+        version = @atomic workspace.items.version
+        _, label, _, busy, _ = activity(workspace, version.counts, !isempty(version.errors))
         completed, total, _ = work_counts(workspace)
         ## The counts of the source items found and read, of the items, and of the calls done and
         ## asked for; the workers, and those with a job now.
-        found = part(JSON.json((; status.label, status.busy, finding=!workspace.listed,
-            status.counts.sources, status.counts.read, status.counts.items, completed, total,
-            errors=length(status.errors), workers=length(workspace.workers),
+        found = part(JSON.json((; label, busy, finding=!workspace.listed,
+            version.counts.sources, version.counts.read, version.counts.items, completed, total,
+            errors=length(version.errors), workers=length(workspace.workers),
             working=count(worker -> (@atomic worker.started) != 0, workspace.workers), heap=Base.gc_live_bytes())); asked...)
     elseif address == "types"
         types = (@atomic workspace.items.version).types

@@ -11,27 +11,30 @@ function workspace_status(workspace::Workspace)::WorkspaceStatus
     seen, previous = @atomic workspace.status
     current == seen && return previous
     version = @atomic workspace.items.version
-    status = build_status(workspace, version.counts, sort!(collect(values(version.errors)); by=first))
+    status = WorkspaceStatus(activity(workspace, version.counts, !isempty(version.errors))..., version.counts,
+        sort!(collect(values(version.errors)); by=first))
     ## If another caller stored an older pair meanwhile, the next call sees the mismatch and recomputes.
     @atomic workspace.status = current => status
     return status
 end
 
-"""Fold the work of a workspace, the failure of its source and its `errors` into a status."""
-function build_status(workspace::Workspace, counts::WorkspaceCounts, errors::Vector{Pair{String,String}})::WorkspaceStatus
+"""
+Fold the work of a workspace, the failure of its source and whether some work `failed` into the
+`level`, `label`, `detail`, `busy` and `progress` of a [`WorkspaceStatus`](@ref). It takes no time
+that grows with the work or the errors.
+"""
+function activity(workspace::Workspace, counts::WorkspaceCounts, failed::Bool)::Tuple{Symbol,String,String,Bool,Union{Nothing,Float32}}
     ## A bookkeeper that failed leaves the work unfinished for good.
-    workspace.failure isa CapturedException && return WorkspaceStatus(
-        :error, "Engine Error", "The workspace stopped. See the console for full details.", false, nothing, counts, errors)
+    workspace.failure isa CapturedException &&
+        return (:error, "Engine Error", "The workspace stopped. See the console for full details.", false, nothing)
     completed, total, active = work_counts(workspace)
-    active > 0 && return WorkspaceStatus(:busy, "Working", @sprintf("Processing %d/%d tasks", completed, total),
-        true, total > 0 ? Float32(clamp(completed / total, 0, 1)) : nothing, counts, errors)
+    active > 0 && return (:busy, "Working", @sprintf("Processing %d/%d tasks", completed, total),
+        true, total > 0 ? Float32(clamp(completed / total, 0, 1)) : nothing)
     ## The source reports its source items until it sends a complete batch.
-    workspace.listed || return WorkspaceStatus(
-        :busy, "Working", @sprintf("Finding source items… (%d found)", counts.sources), true, nothing, counts, errors)
-    isempty(workspace.source_error) || return WorkspaceStatus(
-        :error, "Source Error", workspace.source_error, false, nothing, counts, errors)
-    isempty(errors) || return WorkspaceStatus(:error, "Errors", "Some work failed.", false, nothing, counts, errors)
-    return WorkspaceStatus(:fresh, "Ready", "Every item is up to date.", false, nothing, counts, errors)
+    workspace.listed || return (:busy, "Working", @sprintf("Finding source items… (%d found)", counts.sources), true, nothing)
+    isempty(workspace.source_error) || return (:error, "Source Error", workspace.source_error, false, nothing)
+    failed && return (:error, "Errors", "Some work failed.", false, nothing)
+    return (:fresh, "Ready", "Every item is up to date.", false, nothing)
 end
 
 """

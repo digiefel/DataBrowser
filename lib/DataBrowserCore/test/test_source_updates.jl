@@ -114,6 +114,9 @@ end
             wait_workspace_idle!(ws; timeout=20)
             # The tree shows each file in place of the item in conflict.
             @test Set(first.(workspace_status(ws).errors)) == Set(["a.dat", "b.dat"])
+            # A client reads the count of the errors in the status.
+            status = DataBrowserCore.Workspace.JSON.parse(read(ws, "status").text)
+            @test (status["label"], status["errors"]) == ("Errors", 2)
             @test items_of(ws) == ["a.dat", "b.dat"]
             rm(b)
             write(a, "sample 16")
