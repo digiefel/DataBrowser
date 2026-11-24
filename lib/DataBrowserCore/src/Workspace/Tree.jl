@@ -64,8 +64,8 @@ read(workspace, "view/tree/input/items"; rows=1:40)
 
 The members of a group show in the order in which their items came to the workspace, which is the
 order of the source for the items read from it. A read never waits for the work of the
-workspace. It takes the time of the lines that it returns, and of a search for each expanded group
-in the lists that hold it.
+workspace. It takes the time of the lines that it returns, and of a pass through the first level
+and through the members of each expanded group.
 """
 struct TreeView <: AbstractView
     items::ViewInput
@@ -195,14 +195,14 @@ function lines(workspace::Workspace, view::TreeView, id::AbstractString, rows)
         end
         roots = given === nothing ? trees.sorted : unique(given)
         ## The members of each expanded group, and the expanded groups in each list with their
-        ## positions in it.
+        ## positions in it, from one pass through each list.
+        ## TODO(scale): keep the positions between reads, so that a read takes the time of its lines alone.
         inside = Dict{String,Vector{String}}(group => trees.members[group] for group in expanded if haskey(trees.members, group))
         open = IdDict{Vector{String},Vector{Pair{Int,String}}}()
-        for group in keys(inside), list in Any[roots, (inside[x] for x in cell(version, group, :groups, NO_IDS) if haskey(inside, x))...]
-            position = findfirst(==(group), list)
-            position === nothing || push!(get!(Vector{Pair{Int,String}}, open, list), position => group)
+        for list in Any[roots, values(inside)...]
+            found = [n => list[n] for n in eachindex(list) if haskey(inside, list[n])]
+            isempty(found) || (open[list] = found)
         end
-        foreach(sort!, values(open))
         ## The number of lines of `list`, whose groups in `path` hold it: those show collapsed.
         height(list, path) = length(list) +
             sum(height(inside[group], [path; group]) for (_, group) in get(open, list, ()) if !(group in path); init=0)
