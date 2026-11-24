@@ -62,17 +62,23 @@ held(cell) = JSON.json(cell)
 # The name of the file, in the folder of the workspace, that holds the path of the socket.
 const SOCKET_FILENAME = "databrowser.socket"
 
-# Bytes that MessagePack writes as one binary field. A `Vector{UInt8}` would become a list of numbers.
-struct Binary
-    bytes::Vector{UInt8}
+# Bytes that MessagePack writes as one binary field: a vector, or the bytes of an `IOBuffer` from its
+# start, which a frame takes with no copy. A `Vector{UInt8}` alone would become a list of numbers.
+struct Binary{T<:Union{Vector{UInt8},IOBuffer}}
+    bytes::T
 end
-MsgPack.msgpack_type(::Type{Binary}) = MsgPack.BinaryType()
-MsgPack.to_msgpack(::MsgPack.BinaryType, binary::Binary) = binary.bytes
+MsgPack.msgpack_type(::Type{<:Binary}) = MsgPack.BinaryType()
+MsgPack.to_msgpack(::MsgPack.BinaryType, binary::Binary) = binary
+Base.length(binary::Binary{Vector{UInt8}}) = length(binary.bytes)
+Base.length(binary::Binary{IOBuffer}) = position(seekend(binary.bytes))
+Base.write(io::IO, binary::Binary{Vector{UInt8}}) = write(io, binary.bytes)
+Base.write(io::IO, binary::Binary{IOBuffer}) = write(io, seekstart(binary.bytes))
 
-# The columns of `table`, a named tuple of vectors, as the bytes of an Arrow IPC stream. A column
-# whose cells have several types, such as numbers and strings, becomes the JSON text of each cell,
-# and the stream marks it with the metadata `json` so that a client reads each cell as JSON.
-function batch(table::NamedTuple)::Binary
+# The columns of `table`, a named tuple of vectors, as the bytes of an Arrow IPC stream, written into
+# `stream` in place of its earlier bytes. A column whose cells have several types, such as numbers
+# and strings, becomes the JSON text of each cell, and the stream marks it with the metadata `json`
+# so that a client reads each cell as JSON.
+function batch(table::NamedTuple, stream::IOBuffer=IOBuffer())::Binary
     ## A column of numbers or of strings is written as it is, with no copy.
     cells = map(column -> eltype(column) <: Union{Missing,Real,AbstractString} ? column : map(held, column), table)
     mixed = map(column -> !isconcretetype(nonmissingtype(eltype(column))), cells)
@@ -83,7 +89,11 @@ function batch(table::NamedTuple)::Binary
     ## dictionary-encoded column, the rows, and the end. `Arrow.write` gives each message to a
     ## second task, and waking the thread of that task takes longer than writing a small table.
     ## TODO: these functions are internal to Arrow.jl; ask Arrow.jl for a writer on the calling task.
-    stream, encodings, blocks = IOBuffer(), Dict{Int64,Any}(), (Arrow.Block[], Arrow.Block[])
+    ## TODO: Arrow.jl allocates about 8 KB for each stream, and copies of the columns: about 40 KB
+    ## for 200 lines of a tree. A writer of our own for columns of strings, numbers and booleans
+    ## would write them with no copy.
+    encodings, blocks = Dict{Int64,Any}(), (Arrow.Block[], Arrow.Block[])
+    truncate(stream, 0)
     rows = Arrow.toarrowtable(columns, encodings, false, nothing, true, false, false, Arrow.DEFAULT_MAX_DEPTH, nothing,
         Arrow._normalizecolmeta(isempty(marked) ? nothing : marked))
     schema = Ref(Arrow.Tables.schema(rows))
@@ -94,7 +104,7 @@ function batch(table::NamedTuple)::Binary
     end
     write(stream, Arrow.makerecordbatchmsg(schema[], rows, 8), blocks, schema, 8)
     write(stream, Arrow.Message(UInt8[], nothing, 0, true, false, Arrow.Meta.Schema), blocks, schema, 8)
-    return Binary(take!(stream))
+    return Binary(stream)
 end
 
 # The range that a read request gives as `[first, last]` or `[first, last, step]`, where `first`
@@ -186,17 +196,22 @@ end
 function answer(workspace, socket)::Nothing
     subscriptions = Dict{String,Any}()
     sending = ReentrantLock()
-    ## One frame: the length of the map, then the map. A client that left takes no frame.
+    ## One frame: the length of the map, then the map. A client that left takes no frame. Each frame
+    ## and each Arrow stream of a read is written into the same buffer as the one before, so that
+    ## a reply allocates little beyond its bytes.
+    frame, stream = IOBuffer(), IOBuffer()
     function send(message)
-        frame = IOBuffer()
-        write(frame, htol(UInt32(0)))
-        MsgPack.pack(frame, message)
-        bytes = take!(frame)
-        bytes[1:4] .= reinterpret(UInt8, [htol(UInt32(length(bytes) - 4))])
-        try
-            @lock sending write(socket, bytes)
-        catch error
-            error isa Base.IOError || rethrow()
+        @lock sending begin
+            truncate(frame, 0)
+            write(frame, htol(UInt32(0)))
+            MsgPack.pack(frame, message)
+            mapsize = position(frame) - 4
+            write(seekstart(frame), htol(UInt32(mapsize)))
+            try
+                write(socket, seekstart(frame))
+            catch error
+                error isa Base.IOError || rethrow()
+            end
         end
     end
     try
@@ -221,7 +236,7 @@ function answer(workspace, socket)::Nothing
                         for (name, value) in message if !(name in ("op", "request", "address")))
                     found = read(workspace, address; asked...)
                     reply = wire(Base.structdiff(found, (; table=0, values=0)))
-                    haskey(found, :table) && (reply["table"] = batch(found.table))
+                    haskey(found, :table) && (reply["table"] = batch(found.table, stream))
                     haskey(found, :values) && merge!(reply, Dict("values" => batch((; values=vec(found.values))), "shape" => collect(size(found.values))))
                     send(merge!(reply, Dict("op" => "read", "request" => message["request"], "address" => address)))
                 elseif op == "write"
