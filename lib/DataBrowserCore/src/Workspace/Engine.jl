@@ -399,6 +399,9 @@ function pass!(workspace::Workspace; dispatch::Bool=true)::Bool
             started = @atomic worker.started
             ## A worker whose job runs for long gets no other job.
             started != 0 && time_ns() - started > REVOKE_SECONDS * 1e9 && continue
+            ## A worker that ran every job of its queue keeps up: the next workers get jobs only
+            ## while the ones before them do not, and the others sleep.
+            drained = isempty(worker.jobs)
             while worker.out < DEPTH
                 c = pop!(engine)
                 ## A job taken back runs first when its priority is as high.
@@ -424,6 +427,7 @@ function pass!(workspace::Workspace; dispatch::Bool=true)::Bool
                 given = true
             end
             given && (wake!(worker); busy = true)
+            drained && break
         end
     end
     flush!(workspace)
