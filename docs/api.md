@@ -57,6 +57,7 @@ DataBrowserAPI.data
 DataBrowserAPI.metadata
 Base.isequal(::DataBrowserAPI.AbstractDataItem, ::DataBrowserAPI.AbstractDataItem)
 DataBrowserAPI.members(::DataBrowserAPI.AbstractGroup)
+DataBrowserAPI.groups(::DataBrowserAPI.AbstractDataItem)
 ```
 
 #### Reading and processing

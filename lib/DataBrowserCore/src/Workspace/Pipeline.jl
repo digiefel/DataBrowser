@@ -4,9 +4,10 @@
 #
 # Each value has an *id*, a string that the project chooses and that stays the same from one session
 # to the next. A call that takes a value and gives a value with the same id gives a later *version*
-# of it. The *depth* of a version is the number of calls of `process` between it and the read of
-# its source item, and the windows show the *latest version*: the deepest one. A value with another
-# id is a new value. One rule makes every call of `process`, for each version `v`:
+# of it, and *replaces* the version that it took; a call that has not run yet, or that failed,
+# counts as a version without a result, which replaces the version that it takes too. The windows
+# show the *latest version*: the version that no call replaced. A value with another id is a new
+# value. One rule makes every call of `process`, for each version `v`:
 #
 # | Call                           | When                                                               |
 # | ------------------------------ | ------------------------------------------------------------------ |
@@ -14,25 +15,30 @@
 # | `process(project, v, members)` | `v` is a group, and a method of the project takes it               |
 # | `process(project, v, group)`   | `v` is a member of `group`, and a method of the project takes both |
 #
-# A version without a result, because its computation did not run yet or failed, has the value
-# `NO_RESULT`, of type [`NoResult`](@ref), which no method takes. Each value that a call gives is a
-# version with calls of its own, so a chain of calls has any length, and each call runs as soon as
-# its inputs have results. A call that gives a value `isequal` to the version that it took gives no
-# new version: the chain of that id ends there. This also ends a `process` method that returns the
-# type that it takes, once its result stops changing. After `MAX_VERSIONS` calls in a chain from its
-# source item, the next call fails instead.
+# A version without a result has the value `NO_RESULT`, of type [`NoResult`](@ref), which no method
+# takes. Each value that a call gives is a version with calls of its own, so a chain of calls has any
+# length, and each call runs as soon as its inputs have results. A call that gives a value
+# `isequal` to the version that it took gives no new version and replaces nothing: the chain of that
+# id ends there. This also ends a `process` method that returns the type that it takes, once its
+# result stops changing.
 #
 # A call takes the version that it is for, and its other inputs at their latest version that does
 # not come from the call itself: the group of a member `process`, and the members of a group
 # `process`. So when a member `process` gives a later version of a member, the group process keeps
 # the version that it took.
 #
+# Several computations can give a value with one id when none of them takes a version of it, as
+# the reads of two measurements that each give the group of their device. When their values are
+# `isequal`, they are one value, *shared* by these computations: the first of them stands for it,
+# the calls that take it hang from that one, and when it leaves, they move to the next one. The
+# worker gives the `hash` of each such value, and equal hashes count as `isequal`.
+#
 # The workspace gives the same values whatever the order in which the calls finish. So when two
 # results claim one id and any choice between them would depend on that order, neither counts:
 #
-# - Two calls give a value with one id, and neither takes a version of it: for example, two files
-#   hold an item with the same id.
-# - Two calls give versions of one id at the same depth: for example, `process(project, v)` and
+# - Two calls give a value with one id, neither takes a version of it, and the values are not
+#   `isequal`: for example, two files hold different items with the same id.
+# - Two versions of one id that no call replaced: for example, `process(project, v)` and
 #   `process(project, v, group)` on the same `v`.
 #
 # Each call keeps its result, but gives no version of that id; a call whose values are all in such
@@ -44,21 +50,30 @@
 # same group gave: each would give a later version of the other without end. To fix any of these,
 # change the type or the id that one of the methods returns.
 #
-# The reads of the source items hang from the read of the whole source, which takes every source
-# item that the source reported: by default, it gives the *source group*, the [`SourceGroup`](@ref)
-# of the whole source, whose members are all the source items. The reads of the source items start
-# as soon as the source reports them, and the read of the source runs again after each batch.
-#
 # A computation fails when it gives one id twice. Like any failure, a failed computation gives no
 # values, and the status panel of the browser shows the error next to it.
 #
-# A group is a value with members: [`members`](@ref) gives their ids. Each of these ids names a
-# value, or a source item, which stands for the values that it gives: a group that a source item
-# gives can name the source items that it holds, and holds the items read from them. A group process
-# takes the values of its members of the type `T` that its method takes: for each member, its latest
-# version of type `T`, in the order of the members. A member that is a group with no value of type
-# `T` gives the values of type `T` of its own members instead, and so on below them. The workspace
-# reads `T` from the signature of the method, and asks again when the code changes.
+# ## Groups and members
+#
+# A *membership* is a pair of a member and a group, both ids. A value states memberships from
+# either side: a group lists its members with [`members`](@ref), and an item names its groups with
+# [`groups`](@ref). The workspace counts, for each membership, the values that state it: the member
+# joins the group when the count leaves 0, and leaves it when the count comes back to 0. An id
+# states its memberships through its latest value that has a result, and when a shared value is the
+# latest value, through every computation that gives it, so that the members of a group are those
+# of every group that the reads give.
+#
+# A membership in a group `G` is read from the last version of the member that does not come from a
+# member process of `G`: a member process that names other groups does not take its member out of
+# `G`, which would take the member process away with it.
+#
+# A member that names a source item stands for the items that it gives: a folder that lists its
+# files holds the items read from them. A group that a source item gives shows only under its own
+# groups. A group process takes the values of its members of the type `T` that its method takes:
+# for each member, its latest version of type `T`, in the order of their ids. A member that is a
+# group with no value of type `T` gives the values of type `T` of its own members instead, and so
+# on below them. The workspace reads `T` from the signature of the method, and asks again when the
+# code changes.
 #
 # A group process reads the computations of the versions that it takes, and runs again when one of
 # them gives a later version. It also takes a later version that did not run yet but will: one that
@@ -79,6 +94,7 @@
 
 # The number of versions after which the next call of an id fails, because its results keep
 # changing.
+# TODO: no call fails after `MAX_VERSIONS` versions yet.
 const MAX_VERSIONS = 100
 
 # ## Source items
@@ -245,71 +261,118 @@ clear_outputs!(workspace::Workspace, c::Integer)::Nothing = replace_outputs!(wor
 """
     replace_outputs!(workspace, c, outs; follow=false)
 
-Make `outs` the values of `c`, each a version of its id at the depth of `c`, unless it conflicts
-with the value of another computation. Two computations conflict on an id that they both give when
-neither takes a version of it, as two reads that give one id, or when they give versions of it at
-the same depth. Each of them keeps its results, but gives no version of the ids in conflict, and
-the status of the workspace shows the conflict next to it; a computation that gives only such ids
-counts as a computation without a result. The conflict is a property of the results, so it does
-not depend on the order in which the computations finish, and it ends when one of them no longer
-gives the id.
+Make `outs` the values of `c`. Each is a version of its id, unless it conflicts with the value of
+another computation or is shared (see [`update_conflicts!`](@ref) and [`resolve!`](@ref)): a
+computation that gives only ids in conflict counts as a computation without a result.
 
 With `outs = nothing`, for a computation without a result, `c` is a version of the value whose
 version it takes: for a read, the source item itself, with its id. A value that `c` gave before
 keeps its key when `c` gives its id again, and its cells follow the new value; the stores forget
 the values that `c` no longer gives with the same revision.
 
-The versions of the other computations that give these ids follow their conflicts, and so do the
-calls of these versions, in [`propagate!`](@ref). With `follow`, the calls of the versions that
-`c` gives follow too, unless `c` gives values of the same ids, types and members as before; and the
-group processes that take a source item take each value that it gives now.
+The other computations that give these ids follow, and so do the calls of their versions, in
+[`propagate!`](@ref). With `follow`, the calls of the versions that `c` gives follow too, unless `c`
+gives values of the same ids and types as before; and the group processes that take a source item
+take each value that it gives now.
 """
 function replace_outputs!(workspace::Workspace, c::Integer, outs::Union{Nothing,Vector{Out}}; follow::Bool=false)::Nothing
     engine = workspace.engine
     before, ids = append!(empty!(engine.old_values), values_of(engine, c)), empty!(engine.output_ids)
     same = engine.outputs[c] >= 0 && outs !== nothing && length(before) == length(outs) &&
         all(((v, out),) -> engine.ids[engine.number[v]] == out.id && engine.value_type[v] === typeof(out.value) &&
-            isequal(engine.value_members[v], out.members) && engine.value_eager[v] == out.eager, zip(before, outs))
-    ## Each value that `c` gives again keeps its key, found among the claims of its id, and joins
-    ## the chain of the values of `c` again; the values still marked -1 leave.
+            engine.value_eager[v] == out.eager, zip(before, outs))
+    ## Each value that `c` gives again keeps its key, and joins the chain of the values of `c`
+    ## again; the values still marked -1 leave.
     foreach(v -> engine.next_value[v] = -1, before)
     engine.first_value[c], last = 0, Int32(0)
     for out in something(outs, ())
         ## The ids that a worker describes are distinct.
         x = get!(engine.ids, out.id)
         push!(ids, x)
-        v = engine.claims[x]
-        while v != 0 && engine.maker[v] != c
-            v = engine.next_claim[v]
-        end
-        v == 0 && (v = alloc_value!(workspace, c, x))
+        at = findfirst(v -> engine.number[v] == x, before)
+        v = at === nothing ? alloc_value!(workspace, c, x) : before[at]
         revision = hash(hash(out.id), engine.result[c])
-        revision == engine.value_revision[v] || hold_value!(workspace, c, v, out.value, revision)
+        ## A value whose members changed keeps its revision, since `isequal` leaves members out,
+        ## but the store gets the new value.
+        (revision == engine.value_revision[v] && isequal(engine.value_members[v], out.members) && engine.value_groups[v] == out.groups) ||
+            hold_value!(workspace, c, v, out.value, revision)
         engine.value_type[v] = typeof(out.value)
         engine.type_number[v] = type_number!(workspace, typeof(out.value))
         engine.value_label[v] = out.label
         engine.value_members[v] = out.members
+        engine.value_groups[v] = out.groups
         engine.value_eager[v] = out.eager
         engine.metadata[ItemKey(v)] = out.metadata
+        if at === nothing || engine.value_hash[v] != out.hash
+            at === nothing || count_root!(workspace, v, false)
+            engine.value_hash[v] = out.hash
+            count_root!(workspace, v, true)
+        end
         last == 0 ? (engine.first_value[c] = v) : (engine.next_value[last] = v)
         engine.next_value[v], last = 0, v
     end
     for v in before
-        engine.next_value[v] == -1 && (push!(ids, engine.number[v]); free_value!(workspace, v))
+        engine.next_value[v] == -1 || continue
+        push!(ids, engine.number[v])
+        free_value!(workspace, v)
     end
     engine.target[c] in ids || push!(ids, engine.target[c])
     engine.outputs[c] = outs === nothing ? -1 : length(outs)
-    ## The conflicts of each other computation that gives one of these ids follow from the results
-    ## now; when they change, so do its versions and their calls.
-    for x in ids, other in claimers(engine, x)
-        (other != c && update_conflicts!(workspace, other)) || continue
+    ## The other computations that give these ids follow from the results now.
+    foreach(x -> resolve!(workspace, x, c, follow), ids)
+    update_conflicts!(workspace, c)
+    given = versions_given!(workspace, c)
+    foreach(x -> sync_versions!(workspace, c, x, given, follow, follow && !same), ids)
+    ## A value that `c` shares with the computation that stands for it states its memberships when
+    ## the shared value is the latest value of its id.
+    for v in values_of(engine, c)
+        x = engine.number[v]
+        is_root(engine, v) && engine.rep[x] != c && restate_value!(workspace, v, engine.shared_on[x] && !root_conflict(engine, x))
+    end
+    return nothing
+end
+
+"""
+    resolve!(workspace, x, c, follow)
+
+Make the other computations that give the id with the number `x` follow the results of `c`: the
+computation that stands for a shared value of `x`, to which the calls of the last one move; the
+conflicts of the computations that take no version of `x`, when they started or stopped to
+conflict; and the conflicts of the versions of `x`. Its time is that of the versions of `x`, and
+that of the computations that give `x` when their conflict starts or ends.
+"""
+function resolve!(workspace::Workspace, x::Int32, c::Integer, follow::Bool)::Nothing
+    engine = workspace.engine
+    ## Follow the conflicts and the versions of `other`, for each id that it gives.
+    function sync_other!(other)
+        (other == c || engine.state[other] == REMOVED) && return
+        update_conflicts!(workspace, other)
         given = versions_given!(workspace, other)
         foreach(v -> sync_versions!(workspace, other, engine.number[v], given, follow, true), values_of(engine, other))
         sync_versions!(workspace, other, engine.target[other], given, follow, true)
     end
-    update_conflicts!(workspace, c)
-    given = versions_given!(workspace, c)
-    foreach(x -> sync_versions!(workspace, c, x, given, follow, follow && !same), ids)
+    conflicted = root_conflict(engine, x)
+    if conflicted != engine.conflicted[x]
+        engine.conflicted[x] = conflicted
+        for v in collect(claims_of(engine, x))
+            is_root(engine, v) || continue
+            sync_other!(engine.maker[v])
+            restate_value!(workspace, v, !conflicted && engine.shared_on[x] && engine.rep[x] != engine.maker[v])
+        end
+    end
+    ## The computation that stands for the shared value: the one before, as long as it gives it.
+    old = engine.rep[x]
+    rep = conflicted ? Int32(0) : old != 0 && find_raw(engine, old, x) != 0 && engine.target[old] != x ? old : first_root(engine, x)
+    if rep != old
+        old != 0 && rep != 0 && move_calls!(workspace, old, rep, x)
+        engine.rep[x] = rep
+        old != 0 && sync_other!(old)
+        rep != 0 && sync_other!(rep)
+    end
+    ## The versions of `x` that no call replaced conflict.
+    for other in collect(engine.versions[x])
+        engine.target[other] == x && other != c && update_conflicts!(workspace, other) && sync_other!(other)
+    end
     return nothing
 end
 
@@ -318,10 +381,9 @@ end
 
 Make `c` a version of the id with the number `x` when `x` is among `given`, the sorted ids of which
 `c` gives a version, and else no version of it. The cells of `x` and the group processes that take
-`x` follow. When `x` gets its first version or loses its last, the groups that name its source
-item hold it from now on, or no longer (in [`propagate!`](@ref)); with `follow`, the group
-processes that take its source item take it too, or no longer. With `refresh`, the calls of the
-version follow it (in `propagate!`).
+`x` follow. When `x` gets its first version or loses its last, the groups that hold it follow (in
+[`propagate!`](@ref)); with `follow`, the group processes that take its source item take it too, or
+no longer. With `refresh`, the calls of the version follow it (in `propagate!`).
 """
 function sync_versions!(workspace::Workspace, c::Integer, x::Int32, given::Vector{Int32}, follow::Bool, refresh::Bool)::Nothing
     engine = workspace.engine
@@ -330,7 +392,7 @@ function sync_versions!(workspace::Workspace, c::Integer, x::Int32, given::Vecto
     gives == (c in engine.versions[x]) || (gives ? push!(engine.versions, x, c, engine.depth) : delete!(engine.versions, x, c))
     if had != (engine.versions.latest[x] != 0)
         origin = engine.origin[c]
-        push!(engine.joins, (x, origin))
+        push!(engine.joins, x)
         follow && x != origin && !isempty(engine.group_calls[origin]) &&
             foreach(group -> sync_group_call_member!(workspace, group, x, had ? -1 : 1), collect(engine.group_calls[origin]))
     end
@@ -341,12 +403,122 @@ function sync_versions!(workspace::Workspace, c::Integer, x::Int32, given::Vecto
     return nothing
 end
 
-# The computations whose values have the id with the number `x`.
+# The computations whose values have the id with the number `x`, and these values.
 claimers(engine::Engine, x::Integer) = (engine.maker[v] for v in Chain(engine.next_claim, engine.claims[x]))
+claims_of(engine::Engine, x::Integer) = Chain(engine.next_claim, engine.claims[x])
 
 # The keys of the values of the computation `c`, and the calls that take them.
 values_of(engine::Engine, c::Integer) = Chain(engine.next_value, engine.first_value[c])
 calls_of(engine::Engine, c::Integer) = Chain(engine.next_call, engine.first_call[c])
+
+# Whether the computation that gave the value `v` takes no version of its id: a read, or a call
+# whose value has a new id. Only such values are shared.
+is_root(engine::Engine, v::Integer)::Bool = engine.target[engine.maker[v]] != engine.number[v]
+
+# Whether the computations that take no version of the id `x` give values that are not all equal.
+root_conflict(engine::Engine, x::Integer)::Bool = engine.roots[x] != engine.matching[x]
+
+# The first computation that gives `x` and takes no version of it, or 0.
+function first_root(engine::Engine, x::Integer)::Int32
+    for v in claims_of(engine, x)
+        is_root(engine, v) && return engine.maker[v]
+    end
+    return Int32(0)
+end
+
+"""
+    count_root!(workspace, v, on)
+
+Count the value `v` among the values of its id that come from computations that take no version of
+it, by its hash, or with `on = false`, no longer: `roots` counts them, and `matching` those with
+the hash `root_hash`. When the last of these leaves while others remain, the others are counted
+again by the hash of the first.
+"""
+function count_root!(workspace::Workspace, v::Int32, on::Bool)::Nothing
+    engine = workspace.engine
+    x = engine.number[v]
+    (x == 0 || !is_root(engine, v)) && return nothing
+    h = engine.value_hash[v]
+    if on
+        engine.roots[x] += Int32(1)
+        engine.roots[x] == 1 ? (engine.root_hash[x] = h; engine.matching[x] = 1) : h == engine.root_hash[x] && (engine.matching[x] += Int32(1))
+        return nothing
+    end
+    engine.roots[x] -= Int32(1)
+    h == engine.root_hash[x] && (engine.matching[x] -= Int32(1))
+    if engine.roots[x] > 0 && engine.matching[x] == 0
+        others = [w for w in claims_of(engine, x) if w != v && is_root(engine, w)]
+        engine.root_hash[x] = engine.value_hash[first(others)]
+        engine.matching[x] = count(w -> engine.value_hash[w] == engine.root_hash[x], others)
+    end
+    return nothing
+end
+
+"""
+    move_calls!(workspace, old, new, x)
+
+Move the calls that take the value with the number `x` from the computation `old`, which no longer
+stands for that shared value, to `new`, which gives an equal value. The calls keep their
+computations, with the values that they gave, and take the value of `new`; they run again when
+their revision changed.
+"""
+function move_calls!(workspace::Workspace, old::Integer, new::Integer, x::Int32)::Nothing
+    engine = workspace.engine
+    for call in collect(calls_of(engine, old))
+        engine.target[call] == x || continue
+        unlink_call!(engine, old, call)
+        engine.next_call[call], engine.first_call[new] = engine.first_call[new], call
+        engine.input[call], engine.argument[call] = new, find_raw(engine, new, x)
+        foreach(e -> engine.edge_input[e] == old && retarget_edge!(engine, e, new), collect(input_edges(engine, call)))
+        ## The calls below it come from the source item of `new` now.
+        pending = Int32[call]
+        while !isempty(pending)
+            at = pop!(pending)
+            engine.origin[at] = engine.origin[new]
+            foreach(v -> push!(engine.joins, engine.number[v]), values_of(engine, at))
+            append!(pending, calls_of(engine, at))
+        end
+        mark_stale!(workspace, call)
+    end
+    return nothing
+end
+
+# The call `call` leaves the calls of the computation `input`.
+function unlink_call!(engine::Engine, input::Integer, call::Integer)::Nothing
+    if engine.first_call[input] == call
+        engine.first_call[input] = engine.next_call[call]
+    else
+        before = engine.first_call[input]
+        while engine.next_call[before] != call
+            before = engine.next_call[before]
+        end
+        engine.next_call[before] = engine.next_call[call]
+    end
+    engine.next_call[call] = 0
+    return nothing
+end
+
+# Before the computation `c` leaves, each shared value for which it stands passes, with its calls,
+# to another computation that gives it.
+function hand_over!(workspace::Workspace, c::Integer)::Nothing
+    engine = workspace.engine
+    for v in values_of(engine, c)
+        x = engine.number[v]
+        engine.rep[x] == c || continue
+        other = Int32(0)
+        for w in claims_of(engine, x)
+            engine.maker[w] != c && is_root(engine, w) && (other = engine.maker[w]; break)
+        end
+        (other == 0 || root_conflict(engine, x)) && continue
+        move_calls!(workspace, c, other, x)
+        engine.rep[x] = other
+        for at in (other, c)
+            given = versions_given!(workspace, at)
+            sync_versions!(workspace, at, x, given, true, true)
+        end
+    end
+    return nothing
+end
 
 # A new value of `c` with the number `x`, among the claims of its id.
 function alloc_value!(workspace::Workspace, c::Integer, x::Int32)::Int32
@@ -360,26 +532,32 @@ function alloc_value!(workspace::Workspace, c::Integer, x::Int32)::Int32
     return v
 end
 
-# The value `v` leaves: its cells, its claim and its result in its store. A computation given to
+# The value `v` leaves: its memberships, its claim and its result in its store. When it stood for a
+# shared value, its calls pass to another computation that gives the value. A computation given to
 # `evaluate` that takes it keeps its key until it leaves too.
 function free_value!(workspace::Workspace, v::Int32)::Nothing
     engine = workspace.engine
     x = engine.number[v]
-    if x == 0
-    elseif engine.claims[x] == v
-        engine.claims[x] = engine.next_claim[v]
-    else
-        at = engine.claims[x]
-        while engine.next_claim[at] != v
-            at = engine.next_claim[at]
+    if x != 0
+        engine.rep[x] == engine.maker[v] && hand_over!(workspace, engine.maker[v])
+        restate_value!(workspace, v, false)
+        engine.stating[x] == v && (engine.stating[x] = 0)
+        count_root!(workspace, v, false)
+        if engine.claims[x] == v
+            engine.claims[x] = engine.next_claim[v]
+        else
+            at = engine.claims[x]
+            while engine.next_claim[at] != v
+                at = engine.next_claim[at]
+            end
+            engine.next_claim[at] = engine.next_claim[v]
         end
-        engine.next_claim[at] = engine.next_claim[v]
     end
     forget!(workspace, engine.value_type[v], engine.value_revision[v], engine.maker[v])
     delete!(workspace.unwritten, v)
     delete!(engine.metadata, ItemKey(v))
-    for column in (engine.maker, engine.value_type, engine.type_number, engine.value_label, engine.value_members, engine.value_eager,
-            engine.value_revision, engine.held, engine.next_value, engine.next_claim)
+    for column in (engine.maker, engine.value_type, engine.type_number, engine.value_label, engine.value_members, engine.value_groups,
+            engine.value_eager, engine.value_hash, engine.value_revision, engine.held, engine.next_value, engine.next_claim)
         column[v] = column.default
     end
     ## TODO: a key that a computation given to `evaluate` takes stays taken until the workspace closes.
@@ -402,26 +580,28 @@ end
 """
     update_conflicts!(workspace, c) -> Bool
 
-Make the conflicts of `c` follow the results of the computations that give its ids (see
-[`replace_outputs!`](@ref)), with their message in the errors of the workspace. Returns whether
-they changed.
+Make the conflicts of `c` follow the results of the computations that give its ids, with their
+message in the errors of the workspace. A value of `c` conflicts when `c` takes no version of its
+id and the values of the other computations that take none are not all equal, or when `c` gives a
+version that no call replaced, and so does another computation. Returns whether they changed.
 """
 function update_conflicts!(workspace::Workspace, c::Integer)::Bool
     engine = workspace.engine
-    conflict(x, other) = other != c &&
-        (engine.target[c] != x && engine.target[other] != x || engine.depth[other] == engine.depth[c])
     ## Without a conflict, which is the usual case, nothing is allocated.
     found, messages = nothing, nothing
     for v in values_of(engine, c)
         x = engine.number[v]
-        for other in claimers(engine, x)
-            conflict(x, other) || continue
-            found = push!(something(found, Int32[]), x)
-            messages = push!(something(messages, String[]), engine.target[other] == x ?
-                "two calls of process give a version of \"$(engine.ids[x])\" at the same depth: change the id or the type of the result of one of them" :
-                "the item \"$(engine.ids[x])\" also comes from \"$(subject(workspace, other))\"")
-            break
+        message = if is_root(engine, v)
+            root_conflict(engine, x) || continue
+            other = first(engine.maker[w] for w in claims_of(engine, x) if is_root(engine, w) && engine.maker[w] != c)
+            "the item \"$(engine.ids[x])\" also comes from \"$(subject(workspace, other))\", with a value that is not isequal"
+        else
+            (unreplaced(engine, c, x) && any(other -> other != c && engine.target[other] == x && find_raw(engine, other, x) != 0 &&
+                unreplaced(engine, other, x), engine.versions[x])) || continue
+            "two calls of process give a version of \"$(engine.ids[x])\" that no call replaced: change the id or the type of the result of one of them"
         end
+        found = push!(something(found, Int32[]), x)
+        messages = push!(something(messages, String[]), message)
     end
     changed = found === nothing ? haskey(engine.conflicts, c) : get(engine.conflicts, c, nothing) != found
     found === nothing ? delete!(engine.conflicts, c) : (engine.conflicts[c] = found)
@@ -434,6 +614,14 @@ function update_conflicts!(workspace::Workspace, c::Integer)::Bool
     return changed
 end
 
+# Whether no call replaced the version of `x` that `c` gives: no call of `c` gives `x`, or will.
+function unreplaced(engine::Engine, c::Integer, x::Integer)::Bool
+    for call in calls_of(engine, c)
+        engine.target[call] == x && (engine.outputs[call] < 0 || find_raw(engine, call, x) != 0) && return false
+    end
+    return true
+end
+
 # What the read of `x` takes: its source item, or for the source, the vector of its source items.
 function read_item(workspace::Workspace, x::Integer)
     item = workspace.engine.source_item[x]
@@ -441,15 +629,19 @@ function read_item(workspace::Workspace, x::Integer)
     return AbstractDataSourceItem[workspace.engine.source_item[workspace.engine.ids[y]] for y in item]
 end
 
-# The numbers of the ids of which `c` gives a version: those of its values that are in no
-# conflict, or, for a computation without a result or with only values in conflict, the value whose
-# version it takes; sorted, in a vector that the next call reuses.
+# The numbers of the ids of which `c` gives a version: those of its values that are in no conflict
+# and that it does not share with another computation that stands for them, or, for a computation
+# without a result or with only values in conflict, the value whose version it takes; sorted, in a
+# vector that the next call reuses.
 function versions_given!(workspace::Workspace, c::Integer)::Vector{Int32}
     engine = workspace.engine
     given = empty!(engine.given_ids)
     engine.outputs[c] < 0 && return push!(given, engine.target[c])
     conflicts = get(engine.conflicts, c, ())
-    foreach(v -> engine.number[v] in conflicts || push!(given, engine.number[v]), values_of(engine, c))
+    for v in values_of(engine, c)
+        x = engine.number[v]
+        (x in conflicts || is_root(engine, v) && engine.rep[x] != c) || push!(given, x)
+    end
     isempty(given) && !isempty(conflicts) && push!(given, engine.target[c])
     return sort!(given)
 end
@@ -458,8 +650,8 @@ end
     sync_item_row!(workspace, x)
 
 Make the cells of the item with the number `x` follow its versions: the key of its latest value that
-has a result, its label, type and source item. Windows and scripts see the item change at the next
-publish.
+has a result, its label, type and source item. Its memberships follow too (in [`propagate!`](@ref)).
+Windows and scripts see the item change at the next publish.
 """
 function sync_item_row!(workspace::Workspace, x::Int32)::Nothing
     engine = workspace.engine
@@ -470,10 +662,12 @@ function sync_item_row!(workspace::Workspace, x::Int32)::Nothing
     ## gives it.
     item = engine.source_item[x]
     engine.label[x] = v != 0 ? engine.value_label[v] : item isa AbstractDataSourceItem ? label(item) :
-        item isa Vector{String} ? label(workspace.source) : engine.ids[x]
+        item isa AbstractDataSource ? label(item) : engine.ids[x]
     engine.type[x] = v == 0 ? Any : engine.value_type[v]
-    engine.source[x] = version == 0 ? 0 : engine.origin[last(engine.versions[x])]
+    source = version == 0 ? Int32(0) : engine.origin[last(engine.versions[x])]
+    source == engine.source[x] || (engine.source[x] = source; push!(engine.joins, x))
     push!(workspace.changed, x)
+    push!(engine.restates, x)
     rooted!(workspace, x)
     return nothing
 end
@@ -482,33 +676,169 @@ end
     sync_downstream!(workspace, c, x)
 
 Add, change or delete the calls of the version of the value with the number `x` that `c` gives,
-after its versions changed (see [`sync_process_calls!`](@ref)). Also make the value, when its
-latest version is a group, hold the members of that version, and a member that names a source item
-stands for the values that it gives.
+after its versions changed (see [`sync_process_calls!`](@ref)). When `x` is a group, the member
+processes of its members take its latest version: this takes the time of the number of its members.
 """
 function sync_downstream!(workspace::Workspace, c::Integer, x::Int32)::Nothing
     engine = workspace.engine
     sync_process_calls!(workspace, x, c)
-    named = engine.value_members[latest_value(workspace, x)]
-    ## A value that is not a group, and was not one, has no members to follow.
-    (named === nothing || isempty(named)) && !haskey(engine.members, x) && return nothing
-    held = named === nothing ? Int32[] : Int32[get!(engine.ids, m) for m in named]
-    before = get(engine.members, x, Int32[])
-    ## A member that names a source item stands for the values that it gives.
-    values_of(ids) = Int32[v for m in ids for v in (engine.read[m] != 0 ? values(workspace, m) : (m,))]
-    foreach(v -> set_group_membership!(workspace, v, x, false), setdiff(values_of(before), values_of(held)))
-    foreach(m -> delete!(engine.parents, m, x), setdiff(before, held))
-    ## An id that names no source item yet may name one later, when the source reports it.
-    foreach(m -> x in engine.parents[m] || push!(engine.parents, m, x), held)
-    isempty(held) ? delete!(engine.members, x) : (engine.members[x] = held)
-    ## A group process that takes the members of `x` in its place takes its members now.
-    for group in collect(engine.group_calls[x])
-        engine.group_members[group].versions[x].edge == 0 || continue
-        foreach(member -> sync_group_call_member!(workspace, group, member, 1), setdiff(held, before))
-        foreach(member -> sync_group_call_member!(workspace, group, member, -1), setdiff(before, held))
+    for m in collect(get(engine.members, x, ())), v in each_value(workspace, m)
+        x in engine.groups[v] || continue
+        foreach(version -> sync_member_call!(workspace, v, version, x), collect(engine.versions[v]))
     end
-    ## The member calls in `x` take its latest version.
-    foreach(v -> set_group_membership!(workspace, v, x, true), values_of(held))
+    return nothing
+end
+
+# ## Memberships
+
+"""
+    restate!(workspace, x)
+
+Make the memberships of the id with the number `x` follow its latest value that has a result: that
+value states its memberships now, and the value that stated them before no longer does, unless it
+is a value that the latest one shares. When the latest value is a shared value, every computation
+that gives it states the memberships of its own value; this changes in the time of their number.
+"""
+function restate!(workspace::Workspace, x::Int32)::Nothing
+    engine = workspace.engine
+    w = latest_value(workspace, x)
+    on = w != 0 && engine.rep[x] == engine.maker[w] && is_root(engine, w)
+    before = engine.stating[x]
+    before != 0 && before != w && restate_value!(workspace, before, on && is_root(engine, before) && !root_conflict(engine, x))
+    engine.stating[x] = w
+    w == 0 || restate_value!(workspace, w, true)
+    if on != engine.shared_on[x]
+        engine.shared_on[x] = on
+        for v in claims_of(engine, x)
+            v != w && is_root(engine, v) && !root_conflict(engine, x) && restate_value!(workspace, v, on)
+        end
+    end
+    return nothing
+end
+
+"""
+    restate_value!(workspace, v, on)
+
+Count the memberships that the value `v` states (see [`statements`](@ref)), or with `on = false`,
+no longer: only the memberships that changed since its last count change their counts. It takes the
+time of the memberships of `v`.
+"""
+function restate_value!(workspace::Workspace, v::Int32, on::Bool)::Nothing
+    engine = workspace.engine
+    before = get(engine.stated, v, nothing)
+    after = on ? statements(workspace, v) : nothing
+    before === nothing && after === nothing && return nothing
+    before == after && return nothing
+    ## Both lists are sorted: one walk finds the memberships of one and not the other.
+    old, new = something(before, ()), something(after, ())
+    i, j = 1, 1
+    while i <= length(old) || j <= length(new)
+        if j > length(new) || i <= length(old) && old[i] < new[j]
+            count_membership!(workspace, old[i]..., -1); i += 1
+        elseif i > length(old) || new[j] < old[i]
+            count_membership!(workspace, new[j]..., 1); j += 1
+        else
+            i += 1; j += 1
+        end
+    end
+    after === nothing ? delete!(engine.stated, v) : (engine.stated[v] = after)
+    return nothing
+end
+
+"""
+    statements(workspace, v) -> Union{Nothing,Vector{Tuple{Int32,Int32}}}
+
+The memberships that the value `v` of the id `x` states, sorted, as pairs of numbers: `(m, x)` for
+each member `m` that its `members` gives, and `(x, g)` for each group `g` that its `groups` gives.
+When `v` comes from a member process of `g`, or from a later call, the membership of `x` in `g` is
+the one that the version taken by the first such member process states. `nothing` when it states
+none. It takes the time of the memberships of `v` and of the calls of its chain of versions.
+"""
+function statements(workspace::Workspace, v::Int32)::Union{Nothing,Vector{Tuple{Int32,Int32}}}
+    engine = workspace.engine
+    x, listed, named = engine.number[v], engine.value_members[v], engine.value_groups[v]
+    found = Tuple{Int32,Int32}[(get!(engine.ids, m), x) for m in something(listed, NO_IDS)]
+    foreach(g -> push!(found, (x, get!(engine.ids, g))), named)
+    ## The member processes along the versions of `x`, back from `v`: for each group, the first
+    ## one decides, from the groups of the version that it took.
+    at = engine.maker[v]
+    while engine.target[at] == x && engine.kind[at] in (PROCESS, GROUP, MEMBER)
+        if engine.kind[at] == MEMBER
+            group = engine.group[at]
+            filter!(!=((x, group)), found)
+            taken = find_value(workspace, engine.input[at], x)
+            taken != 0 && engine.ids[group] in engine.value_groups[taken] && push!(found, (x, group))
+        end
+        at = engine.input[at]
+    end
+    return isempty(found) ? nothing : unique!(sort!(found))
+end
+
+"""
+    count_membership!(workspace, m, g, change)
+
+Add `change`, 1 or -1, to the count of the membership of `m` in the group `g`, both by their
+numbers. When the count leaves 0 or comes back to 0, `m` joins or leaves `g` (in
+[`propagate!`](@ref), see [`join!`](@ref)).
+"""
+function count_membership!(workspace::Workspace, m::Int32, g::Int32, change::Int)::Nothing
+    engine = workspace.engine
+    n = get(engine.memberships, (m, g), Int32(0)) + Int32(change)
+    n == 0 ? delete!(engine.memberships, (m, g)) : (engine.memberships[(m, g)] = n)
+    (n == 0 || n == 1 && change > 0) && push!(engine.moves, (m, g))
+    return nothing
+end
+
+"""
+    join!(workspace, m, g)
+
+Make the membership of `m` in the group `g` follow its count, by their numbers: `m` joins `g` when
+some value states it, and leaves it when none does. The values that `m` stands for, and the group
+processes of `g`, follow.
+"""
+function join!(workspace::Workspace, m::Int32, g::Int32)::Nothing
+    engine = workspace.engine
+    held = haskey(engine.memberships, (m, g))
+    held == (g in engine.parents[m]) && return nothing
+    members = get!(Set{Int32}, engine.members, g)
+    had = !isempty(members)
+    held ? (push!(engine.parents, m, g); push!(members, m)) : (delete!(engine.parents, m, g); delete!(members, m))
+    isempty(members) && delete!(engine.members, g)
+    foreach(v -> set_group_membership!(workspace, v, g, holds(engine, v, g)), each_value(workspace, m))
+    for version in collect(engine.versions[g])
+        call = find_call(engine, GROUP, g, version)
+        call == 0 || sync_group_call_member!(workspace, call, m, held ? 1 : -1)
+    end
+    ## A group that no call gives shows while it has members.
+    had == haskey(engine.members, g) || (sync_item_row!(workspace, g); push!(engine.joins, g))
+    return nothing
+end
+
+# The values that the member `m` stands for: those that its source item gives, or else `m` itself.
+each_value(workspace::Workspace, m::Int32) = workspace.engine.read[m] != 0 ? values(workspace, m) : (m,)
+
+# Whether the value `v` is in the group `g`, by their numbers: `v` exists, as a value or as a group
+# with members, and a value states the membership of `v` in `g`, or of the source item of `v`,
+# unless `v` is a group that a source item gives.
+function holds(engine::Engine, v::Int32, g::Int32)::Bool
+    (engine.versions.latest[v] != 0 || haskey(engine.members, v)) || return false
+    g in engine.parents[v] && return true
+    source = engine.source[v]
+    return source != 0 && source != v && !(engine.type[v] <: AbstractGroup) && g in engine.parents[source]
+end
+
+"""
+    rejoin!(workspace, x)
+
+Make the id with the number `x` a member of each group that holds it now, and of no other, after it
+got its first version, lost its last, or changed its source item.
+"""
+function rejoin!(workspace::Workspace, x::Int32)::Nothing
+    engine = workspace.engine
+    for links in (engine.groups[x], engine.parents[x], engine.parents[engine.source[x]]), g in collect(links)
+        set_group_membership!(workspace, x, g, holds(engine, x, g))
+    end
+    rooted!(workspace, x)
     return nothing
 end
 
@@ -527,16 +857,15 @@ function set_group_membership!(workspace::Workspace, x::Int32, group::Int32, hol
         shown!(workspace, x)
         rooted!(workspace, x)
         ## The members of `x` that `group` also holds show under `group` only through `x` now.
-        for m in get(engine.members, x, ()), v in (engine.read[m] != 0 ? values(workspace, m) : (m,))
+        for m in get(engine.members, x, ()), v in each_value(workspace, m)
             group in engine.groups[v] && shown!(workspace, v)
         end
     end
-    for version in engine.versions[x]
+    for version in collect(engine.versions[x])
         holds ? sync_member_call!(workspace, x, version, group) : delete_pipeline_tree!(workspace, find_call(engine, MEMBER, x, version, group))
     end
     return nothing
 end
-
 # The call of `kind` that takes the version of `x` that `c` gives, for the group `group`, or 0.
 function find_call(engine::Engine, kind::UInt8, x::Integer, c::Integer, group::Integer=0)::Int32
     for call in calls_of(engine, c)
@@ -562,7 +891,6 @@ function upsert_process_call!(workspace::Workspace, kind::UInt8, x::Int32, c::In
         ## A group process takes the members that its group has now, and a member process reads
         ## the computation of the group value that it takes: the edge of its inputs that is not
         ## the one to `c`.
-        kind == GROUP && set_group_call_members!(workspace, found, Int32[get!(engine.ids, m) for m in something(engine.value_members[argument], ())])
         if kind == MEMBER
             skipped = false
             for e in input_edges(engine, found)
@@ -582,7 +910,7 @@ function upsert_process_call!(workspace::Workspace, kind::UInt8, x::Int32, c::In
     add_edge!(engine, c, found)
     kind == MEMBER && add_edge!(engine, engine.maker[group_value], found)
     wanted == 0 || want!(engine, found, wanted)
-    kind == GROUP && set_group_call_members!(workspace, found, Int32[get!(engine.ids, m) for m in something(engine.value_members[argument], ())])
+    kind == GROUP && set_group_call_members!(workspace, found, true)
     replace_outputs!(workspace, found, nothing)
     return nothing
 end
@@ -597,27 +925,20 @@ function delete_pipeline_tree!(workspace::Workspace, c::Integer)::Nothing
     c == 0 && return nothing
     engine = workspace.engine
     ## Each step deletes a computation without calls: the first one found down the first calls.
+    ## Before that, each computation on the way hands the shared values for which it stands, with
+    ## their calls, to another computation that gives them.
     while true
         at = c
+        hand_over!(workspace, at)
         while engine.first_call[at] != 0
             at = engine.first_call[at]
+            hand_over!(workspace, at)
         end
         ## Without values, it is no version of any id, and in no conflict.
         replace_outputs!(workspace, at, Out[])
-        haskey(engine.group_members, at) && set_group_call_members!(workspace, at, nothing)
+        haskey(engine.group_members, at) && set_group_call_members!(workspace, at, false)
         ## The call leaves the calls of its input.
-        input = engine.input[at]
-        if input != 0
-            if engine.first_call[input] == at
-                engine.first_call[input] = engine.next_call[at]
-            else
-                before = engine.first_call[input]
-                while engine.next_call[before] != at
-                    before = engine.next_call[before]
-                end
-                engine.next_call[before] = engine.next_call[at]
-            end
-        end
+        engine.input[at] == 0 || unlink_call!(engine, engine.input[at], at)
         delete_computation!(workspace, at)
         at == c && return nothing
     end
@@ -633,10 +954,12 @@ takes the types of its arguments.
 """
 function sync_process_calls!(workspace::Workspace, x::Int32, c::Integer)::Nothing
     engine = workspace.engine
-    v = find_value(workspace, c, x)
+    ## A computation that gives no version of `x`, such as one that shares its value with the
+    ## computation that stands for it, has no calls for it.
+    v = c in engine.versions[x] ? find_value(workspace, c, x) : Int32(0)
     found = engine.process_methods[engine.type_number[v]]
     found.alone ? upsert_process_call!(workspace, PROCESS, x, c, v) : delete_pipeline_tree!(workspace, find_call(engine, PROCESS, x, c))
-    found.member_type !== nothing && engine.value_members[v] !== nothing ? upsert_process_call!(workspace, GROUP, x, c, v) :
+    found.member_type !== nothing && engine.value_type[v] <: AbstractGroup ? upsert_process_call!(workspace, GROUP, x, c, v) :
         delete_pipeline_tree!(workspace, find_call(engine, GROUP, x, c))
     foreach(group -> sync_member_call!(workspace, x, c, group), engine.groups[x])
     return nothing
@@ -653,7 +976,7 @@ the two are not `isequal`.
 """
 function sync_member_call!(workspace::Workspace, x::Int32, c::Integer, group::Int32)::Nothing
     engine = workspace.engine
-    v = find_value(workspace, c, x)
+    v = c in engine.versions[x] ? find_value(workspace, c, x) : Int32(0)
     found = engine.process_methods[engine.type_number[v]]
     existing = find_call(engine, MEMBER, x, c, group)
     engine.kind[c] == MEMBER && engine.group[c] == group && return delete_pipeline_tree!(workspace, existing)
@@ -708,8 +1031,14 @@ function find_value(workspace::Workspace, c::Integer, x::Integer)::Int32
     engine = workspace.engine
     c == 0 && return Int32(0)
     haskey(engine.conflicts, c) && x in engine.conflicts[c] && return Int32(0)
-    ## The values with the id are few; the value of a computation given to `evaluate` has none.
-    for v in (x == 0 ? values_of(engine, c) : Chain(engine.next_claim, engine.claims[x]))
+    return find_raw(engine, c, x)
+end
+
+# The key of the value with the number `x` that `c` gave, or 0, whether it conflicts or not. The
+# values with the id are few; the value of a computation given to `evaluate` has none.
+function find_raw(engine::Engine, c::Integer, x::Integer)::Int32
+    c == 0 && return Int32(0)
+    for v in (x == 0 ? values_of(engine, c) : claims_of(engine, x))
         engine.number[v] == x && engine.maker[v] == c && return v
     end
     return Int32(0)
@@ -719,29 +1048,29 @@ end
 latest_value(workspace::Workspace, x::Integer)::Int32 = find_value(workspace, latest(workspace, Int32(x); T=Any), x)
 
 """
-    set_group_call_members!(workspace, c, ids)
+    set_group_call_members!(workspace, c, on)
 
-Make a group process take the values of the members `ids`, by their numbers, in their order, of the
-type `T` of its member values. `nothing` takes none, for a group process that leaves. It changes
-nothing when the group process takes these members already, and else takes the time of the number
-of members.
+Make a group process take the values of the members of its group, of the type `T` of its member
+values, or with `on = false`, take none, for a group process that leaves. It changes nothing when
+the group process takes them already with the same `T`, and else takes the time of the number of
+members. The members that join or leave the group later follow one by one (see [`join!`](@ref)).
 """
-function set_group_call_members!(workspace::Workspace, c::Integer, ids::Union{Nothing,Vector{Int32}})::Nothing
+function set_group_call_members!(workspace::Workspace, c::Integer, on::Bool)::Nothing
     engine = workspace.engine
     before = get(engine.group_members, c, nothing)
-    T = ids === nothing ? nothing : engine.process_methods[engine.type_number[engine.argument[c]]].member_type
-    before !== nothing && before.T == T && isequal(before.root, ids) && return nothing
+    T = on ? engine.process_methods[engine.type_number[engine.argument[c]]].member_type : nothing
+    before !== nothing && before.T == T && return nothing
     ## Leave every value that it takes, also those that it took after it got its members.
     for (x, taken) in something(before, (; versions=Dict())).versions
         delete!(engine.group_calls, x, c)
         taken.edge == 0 || remove_edge!(engine, taken.edge)
     end
     delete!(engine.group_members, c)
-    ids === nothing && return nothing
-    ## The order of the members counts in the revision, as the values do; the ids, which stay the
-    ## same in the next session, make it.
-    engine.group_members[c] = GroupCallMembers(T, ids, Dict(), hash(String[engine.ids[x] for x in ids]))
-    foreach(x -> sync_group_call_member!(workspace, c, x, 1), ids)
+    on || return nothing
+    ## The revision sums a term for each value taken, so it does not depend on the order in which
+    ## the members join.
+    engine.group_members[c] = GroupCallMembers(T, Dict(), UInt64(0))
+    foreach(x -> sync_group_call_member!(workspace, c, x, 1), collect(get(engine.members, engine.target[c], ())))
     mark_stale!(workspace, c)
     return nothing
 end
@@ -750,9 +1079,9 @@ end
     member_values(workspace, c) -> Vector{Pair{Int32,Int32}}
 
 The numbers of the values that a group process takes, each with the computation of the version that
-it takes, in the order of the members: each member, then the values that it gives when it is a
-source item, and the members of a group that stands for its members. It takes the time of the
-number of members, as the call that reads these values does.
+it takes, in the order of their ids: each member, the values that it gives when it is a source
+item, and the members of a group that stands for its members. It takes the time of the number of
+members and of sorting them, as the call that reads these values does.
 """
 function member_values(workspace::Workspace, c::Integer)::Vector{Pair{Int32,Int32}}
     engine = workspace.engine
@@ -760,11 +1089,11 @@ function member_values(workspace::Workspace, c::Integer)::Vector{Pair{Int32,Int3
     function visit(x)
         (x in seen || !haskey(versions, x)) && return
         push!(seen, x)
-        versions[x].edge == 0 ? foreach(visit, get(engine.members, x, Int32[])) : push!(found, x => engine.edge_input[versions[x].edge])
+        versions[x].edge == 0 ? foreach(visit, get(engine.members, x, ())) : push!(found, x => engine.edge_input[versions[x].edge])
         foreach(visit, values(workspace, x))
     end
-    foreach(visit, engine.group_members[c].root)
-    return found
+    foreach(visit, get(engine.members, engine.target[c], ()))
+    return sort!(found; by=((x, _),) -> engine.ids[x])
 end
 
 """
@@ -827,7 +1156,7 @@ function sync_group_call_member!(workspace::Workspace, group::Integer, x::Int32,
             foreach(v -> v == x || push!(followed, (v, paths > 0 ? 1 : -1)), Iterators.reverse(values(workspace, x)))
         end
         if stands(taken_before, before.paths) != stands(after, paths)
-            foreach(m -> push!(followed, (m, stands(after, paths) ? 1 : -1)), Iterators.reverse(get(engine.members, x, Int32[])))
+            foreach(m -> push!(followed, (m, stands(after, paths) ? 1 : -1)), get(engine.members, x, ()))
         end
     end
     return nothing

@@ -30,7 +30,7 @@ end
 # methods and the code of the project say, the runs of this session, the waits, the priorities and
 # the queues.
 const UNSAVED = (:held, :process_methods, :code, :signatures, :codes, :execution, :running, :again, :waiting, :changed, :priority, :want, :request,
-    :queue, :pending, :marks, :settles, :ready, :demanded, :refreshes, :joins, :followed, :old_values, :output_ids, :given_ids,
+    :queue, :pending, :marks, :settles, :ready, :demanded, :refreshes, :restates, :moves, :joins, :followed, :old_values, :output_ids, :given_ids,
     :evaluated, :computation, :type_counts)
 
 """

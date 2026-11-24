@@ -284,17 +284,16 @@ end
 takes(::ProcessMethods, ::Type{NoResult}) = false
 
 """
-The member values that a group process takes: the values of type `T` of the ids `root`, by their
-numbers, and for a group without one, those of its members, and so on below them. For each id that
-it reaches, `versions` holds the edge to the computation of the version that it takes (see
+The member values that a group process takes: the values of type `T` of the members of its group,
+and for a member that is a group without one, those of its members, and so on below them. For each
+id that it reaches, `versions` holds the edge to the computation of the version that it takes (see
 [`add_edge!`](@ref)), or 0 when it takes none or takes the members of the group in its place; the
 revision of the value that it takes; and the number of ids above that lead to it. `revision` is the
 sum of these revisions, so that it follows the change of one member value at once, whatever the
-number of members.
+number of members, and whatever their order.
 """
 mutable struct GroupCallMembers
     T::Type
-    root::Vector{Int32}
     versions::Dict{Int32,@NamedTuple{edge::Int32, term::UInt64, paths::Int32}}
     revision::UInt64
 end
@@ -524,18 +523,24 @@ const NO_JOB = Job(0, 0x00, nothing, (), (;), nothing, 0)
 const DESCRIBE = 0x05
 
 """
-One value that a job gave, as the worker describes it: the value, its id, label and members, its
-metadata, and whether it is [`eager`](@ref).
+One value that a job gave, as the worker describes it: the value, its id and label; the ids that
+[`members`](@ref) gives, or `nothing` for a value without a `members` method, and the ids that
+[`groups`](@ref) gives, each sorted without repeats; its metadata, and whether it is
+[`eager`](@ref).
 """
 struct Out
     value::Any
     id::String
     label::String
     members::Union{Nothing,Vector{String}}
+    groups::Vector{String}
+    hash::UInt64
     metadata::Dict{Symbol,Any}
     eager::Bool
 end
-const NO_OUT = Out(nothing, "", "", nothing, Dict{Symbol,Any}(), false)
+# The ids of no groups, shared by the values that name none.
+const NO_IDS = String[]
+const NO_OUT = Out(nothing, "", "", nothing, NO_IDS, UInt64(0), Dict{Symbol,Any}(), false)
 
 """
 The end of a job, as the worker gives it back: the job, whether it failed, how many values it gave
@@ -619,12 +624,30 @@ mutable struct Engine
     const source_item::Column{Any}
     const fingerprint::Column{UInt64}
     const claims::Column{Int32}
-    ## The groups of each value, the groups whose members name each id, the group processes that
-    ## take each value, and the members of each group (see [`Pipeline.jl`](Pipeline.md)).
-    const groups::Links
+    ## For each number, the values of the id that come from computations that take no version of
+    ## it (see `count_root!`): how many there are, how many have the hash `root_hash`, the hash of
+    ## the first one, the computation that stands for them when they are one shared value, and
+    ## whether they conflict. Whether the shared value is the latest value, so that every
+    ## computation that gives it states its memberships, and the value that states the memberships
+    ## of the id (see `restate!`).
+    const roots::Column{Int32}
+    const matching::Column{Int32}
+    const root_hash::Column{UInt64}
+    const rep::Column{Int32}
+    const conflicted::Column{Bool}
+    const shared_on::Column{Bool}
+    const stating::Column{Int32}
+    ## The *memberships*, pairs of a member and a group, both by their numbers (see
+    ## [`Pipeline.jl`](Pipeline.md)): for each one, how many values state it; for each value, the
+    ## memberships that it states, sorted. For each id, the groups in which it has a
+    ## membership, and for each group, its members. For each value, the groups that hold it, also
+    ## through its source item, and the group processes that take it.
+    const memberships::Dict{Tuple{Int32,Int32},Int32}
+    const stated::Dict{Int32,Vector{Tuple{Int32,Int32}}}
     const parents::Links
+    const members::Dict{Int32,Set{Int32}}
+    const groups::Links
     const group_calls::Links
-    const members::Dict{Int32,Vector{Int32}}
 
     ## For each computation: its kind; the number of the value whose version it takes (for a read,
     ## of its source item); the computation whose version it takes; the key of the value that it
@@ -698,7 +721,7 @@ mutable struct Engine
     edges::Int32
 
     ## For each value: the number of its id; the computation that gave it; its type and the number
-    ## of the type; its label; the ids of its members when it is a group; whether the calls of
+    ## of the type; its label; the ids that its `members` and its `groups` give; whether the calls of
     ## `process` that take it run without being asked (see `eager`); its revision, under which
     ## the store of its type keeps it; the value itself while a job may take it; the next value of
     ## its computation and of its id; how many computations given to `evaluate` take it.
@@ -708,7 +731,9 @@ mutable struct Engine
     const type_number::Column{Int32}
     const value_label::Column{String}
     const value_members::Column{Union{Nothing,Vector{String}}}
+    const value_groups::Column{Vector{String}}
     const value_eager::Column{Bool}
+    const value_hash::Column{UInt64}
     const value_revision::Column{UInt64}
     const held::Column{Any}
     const next_value::Column{Int32}
@@ -739,13 +764,17 @@ mutable struct Engine
     const ready::Vector{Int32}
     const demanded::Vector{Int32}
     ## The work of the pipeline that `propagate!` does first: the versions whose calls follow their
-    ## values again, each a computation and the number of an id (see `sync_downstream!`), and the
-    ## ids that got their first version or lost their last, each with its source item (see
-    ## `sync_versions!`). The ids that a group process follows next, each with its change (see
-    ## `sync_group_call_member!`). The values of a computation before its new result, the ids that
-    ## it gives, and the ids of which it gives a version (see `replace_outputs!`).
+    ## values again, each a computation and the number of an id (see `sync_downstream!`); the ids
+    ## whose memberships follow their latest value again (see `restate!`); and the ids that got
+    ## their first version, lost their last or changed their source item (see `rejoin!`); the
+    ## memberships whose count left 0 or came back to 0 (see `join!`). The ids
+    ## that a group process follows next, each with its change (see `sync_group_call_member!`). The
+    ## values of a computation before its new result, the ids that it gives, and the ids of which it
+    ## gives a version (see `replace_outputs!`).
     const refreshes::Vector{Tuple{Int32,Int32}}
-    const joins::Vector{Tuple{Int32,Int32}}
+    const restates::Vector{Int32}
+    const joins::Vector{Int32}
+    const moves::Vector{Tuple{Int32,Int32}}
     const followed::Vector{Tuple{Int32,Int32}}
     const old_values::Vector{Int32}
     const output_ids::Vector{Int32}

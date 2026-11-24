@@ -79,8 +79,6 @@ TreeView(; items::ViewInput=AllItems(), expanded::Vector{String}=String[], scrol
     TreeView(items, ViewOutput(LiveSelection()), expanded, scrollTop)
 DataBrowserAPI.kind(::Type{TreeView}) = :tree
 
-const NO_IDS = String[]
-
 """
     recount!(workspace, group, x, holds)
 
@@ -115,17 +113,21 @@ end
     rooted!(workspace, x)
 
 Internal. Make the trees of `workspace` show the item with the number `x` at their first level when the workspace
-has it and it is in no group, and not otherwise. `sync_item_row!` and `set_group_membership!` call
-it, on the bookkeeper, each time the versions or the groups of an item change.
+has it, as a value or as a group with members, and it is in no group, and not otherwise. The groups
+without a value come first, in the order of their ids. `sync_item_row!` and `set_group_membership!`
+call it, on the bookkeeper, each time the versions or the groups of an item change.
 """
 function rooted!(workspace::Workspace, number::Int32)::Nothing
     engine = workspace.engine
-    root = engine.versions.latest[number] != 0 && isempty(engine.groups[number])
+    valued = engine.versions.latest[number] != 0
+    root = (valued || haskey(engine.members, number)) && isempty(engine.groups[number])
+    bare = root && !valued
     x = engine.ids[number]
     @lock workspace.trees begin
         trees = workspace.trees[]
-        root == (x in trees.roots) && return nothing
+        root == (x in trees.roots) && bare == (x in trees.bare) && return nothing
         root ? push!(trees.roots, x) : delete!(trees.roots, x)
+        bare ? push!(trees.bare, x) : delete!(trees.bare, x)
         push!(trees.stale, x)
     end
     return nothing
@@ -191,13 +193,15 @@ function lines(workspace::Workspace, view::TreeView, id::AbstractString, rows)
                 union!(trees.stale, trees.roots, trees.sorted)
                 trees.order[] = shared.order
             end
-            kept = [n for n in eachindex(trees.sorted) if !(trees.sorted[n] in trees.stale)]
-            joined = String[x for x in trees.stale if x in trees.roots]
+            ## The groups without a value have no row to sort by: they come first.
+            kept = [n for n in eachindex(trees.sorted) if !(trees.sorted[n] in trees.stale) && !(trees.sorted[n] in trees.bare)]
+            joined = String[x for x in trees.stale if x in trees.roots && !(x in trees.bare)]
             found = Selection(workspace, version, shared, Int32[number(version, x) for x in joined]; every=true)
             ranks = Any[Base.invokelatest(shared.order.by, row) for row in found]
             ids, ranks = Base.invokelatest(merged, shared.order.order, trees.sorted[kept], trees.ranks[kept], joined, ranks)
-            copy!(trees.sorted, ids)
-            copy!(trees.ranks, ranks)
+            bare = sort!(collect(trees.bare))
+            copy!(trees.sorted, [bare; ids])
+            copy!(trees.ranks, [fill(nothing, length(bare)); ranks])
             empty!(trees.stale)
             trees.changes[] += 1
         end

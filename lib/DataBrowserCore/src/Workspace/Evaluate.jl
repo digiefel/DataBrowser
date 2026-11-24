@@ -168,13 +168,13 @@ function code_roots(project::AbstractProject, signature::Type, f)::Vector
     return f isa Function ? Any[f] : Any[f isa Type ? f : typeof(f); collect(methods(f))]
 end
 function code_roots(project::AbstractProject, ::Type{<:Tuple{typeof(label),Any,T}}, f)::Vector where {T}
-    signatures = [(label, Tuple{typeof(project),T}), (label, Tuple{T}), (id, Tuple{T}), (members, Tuple{T}), (metadata, Tuple{T}),
+    signatures = [(label, Tuple{typeof(project),T}), (label, Tuple{T}), (id, Tuple{T}), (members, Tuple{T}), (groups, Tuple{T}), (hash, Tuple{T,UInt}), (metadata, Tuple{T}),
         (eager, Tuple{typeof(project),T})]
     return Any[T; [method for (g, types) in signatures for method in methods(g, types)]]
 end
 
 # The code revision of the description of the values of the computation `c`: the `label`, `id`,
-# `members`, `metadata` and `eager` methods of their types, which it finds by their type numbers.
+# `members`, `groups`, `hash`, `metadata` and `eager` methods of their types, which it finds by their type numbers.
 description_revision(workspace::Workspace, c::Integer)::UInt64 = foldl(values_of(workspace.engine, c); init=UInt64(0)) do seed, v
     engine, T = workspace.engine, workspace.engine.type_number[v]
     found = get(engine.codes, (DESCRIBE, T), nothing)

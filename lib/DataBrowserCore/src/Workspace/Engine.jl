@@ -253,7 +253,7 @@ run!(workspace::Workspace, worker::Worker)::Int = trypush!(worker.done, run_job!
     run_job!(workspace, worker, job) -> Done
 
 Run `job` on a worker: call its function, describe the values that it gives (their ids, labels,
-members, metadata and `eager`, which are the project's code too) into the queue `outs` of the worker, and
+members, groups, metadata and `eager`, which are the project's code too) into the queue `outs` of the worker, and
 give its end. A value `isequal` to the version that a `process` takes is no new version: the chain
 of versions of its id ends there. A result of the wrong type fails the job: a `read` or a `process`
 must return an `AbstractDataItem`, or a vector of them. So does a result that gives one id twice.
@@ -288,7 +288,12 @@ function run_job!(workspace::Workspace, worker::Worker, job::Job)::Done
             value_id = String(id(x))::String
             seen === nothing || (value_id in seen ? error("it gives the id \"$value_id\" twice") : push!(seen, value_id))
             taken !== nothing && value_id == id(taken) && Base.invokelatest(isequal, x, taken) && continue
-            out = Out(x, value_id, String(label(workspace.project, x)), x isa AbstractGroup ? collect(String, members(x)) : nothing,
+            ## A group type without a method of `members` gets its members only from `groups`.
+            listed = x isa AbstractGroup && applicable(members, x) ? distinct_ids(members(x)) : nothing
+            ## Values that several computations may give, with an id that is not that of the value
+            ## that the call takes, are one value when their hashes are equal.
+            shared = taken === nothing || value_id != id(taken) ? Base.invokelatest(hash, x)::UInt64 : UInt64(0)
+            out = Out(x, value_id, String(label(workspace.project, x)), listed, distinct_ids(groups(x)), shared,
                 metadata_dict(metadata(x))::Dict{Symbol,Any}, eager(workspace.project, x)::Bool)
             ## Once the queue is full, the values go with the end of the job: the bookkeeper takes
             ## them out of the queue only then.
@@ -304,6 +309,9 @@ function run_job!(workspace::Workspace, worker::Worker, job::Job)::Done
     end
     return Done(job, false, count, more, typeof(output), nothing, nothing, same, execution)
 end
+
+# The ids of a collection that `members` or `groups` gave, each once.
+distinct_ids(found)::Vector{String} = isempty(found) ? NO_IDS : unique!(collect(String, found))
 
 # ## The bookkeeper
 
@@ -794,8 +802,9 @@ Follow the changes of this pass through the pipeline and the computations, in th
 none is left:
 
 1. *the pipeline*: the calls of each version whose values changed follow them (see
-   [`sync_downstream!`](@ref)), and the groups that name a source item hold each value that it
-   gives now, or no longer;
+   [`sync_downstream!`](@ref)), the memberships of each id follow its latest value (see
+   [`restate!`](@ref)), and the groups hold each value that they name, directly or through its
+   source item, or no longer (see [`rejoin!`](@ref));
 2. *marks*: the readers of each computation that became stale wait for it, and become stale too;
 3. *settles*: the readers of each computation that is current or failed now wait for it no more,
    and when its result changed, they compute their revision before they run;
@@ -811,11 +820,12 @@ function propagate!(workspace::Workspace)::Bool
         if !isempty(engine.refreshes)
             c, x = pop!(engine.refreshes)
             engine.state[c] == REMOVED || sync_downstream!(workspace, c, x)
+        elseif !isempty(engine.restates)
+            restate!(workspace, pop!(engine.restates))
+        elseif !isempty(engine.moves)
+            join!(workspace, pop!(engine.moves)...)
         elseif !isempty(engine.joins)
-            x, origin = pop!(engine.joins)
-            for group in engine.parents[origin]
-                set_group_membership!(workspace, x, group, engine.versions.latest[x] != 0)
-            end
+            rejoin!(workspace, pop!(engine.joins))
         elseif !isempty(engine.marks)
             c = pop!(engine.marks)
             for e in reader_edges(engine, c)

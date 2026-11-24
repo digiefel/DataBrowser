@@ -13,7 +13,8 @@ The item type of a registered project: one item of a registration, made by its c
 
 It holds the id, the data and the metadata. `K` is the kind of the registration, such as `:trace`.
 The label of the item comes from the `label` callback of the registration, or is its id without
-one, and its collections come from the `collection` callback. `S` says how far the item got, so
+one. Its collection is the lowest collection that the `collection` callback names, and its id is
+the metadata `collection` of the item. `S` says how far the item got, so
 that each `process` takes it once: `:read` for the item that `read` and `expand` give when the
 registration also has a `process` or `analyze` callback, `:made` once these ran, or from the start
 without them, and `:collected` for its later version, with the new data and metadata that its
@@ -33,6 +34,7 @@ label(::Type{<:RegisteredDataItem{K}}) where {K} = K
 
 metadata(item::RegisteredDataItem)::Dict{Symbol,Any} = item.metadata
 data(item::RegisteredDataItem) = item.data
+groups(item::RegisteredDataItem) = haskey(item.metadata, :collection) ? (string(item.metadata[:collection]),) : ()
 
 """
 Rebuild a value of a registered project from the data and the metadata kept in the cache. The kind
@@ -60,32 +62,37 @@ data(::SourceItemGroup) = nothing
 
 """
 One collection that a `collection` callback names, as a group. `Level` is the name the callback
-gives the level, such as `:wafer`, and `name` is the value at that level, such as `"W1"`. Its
-members are the collections and the items directly below it. `data` holds the new data of items
+gives the level, such as `:wafer`, and `name` is the value at that level, such as `"W1"`. Its id
+names its levels from the top down, as `wafer:W1/device:A`, and the collection is a member of the
+collection above it, whose id is the same without its last level. The items directly below it
+name it in their metadata `collection`. The read of each item returns the collections above it,
+and these are one value for all the items, since they are `isequal`. `data` holds the new data of items
 below it, by id, that the collection `process` callbacks returned, and `member_metadata` the
 metadata of items below it, by id, that the collection `analyze` callbacks returned. Once the
 collection above it gives it its values, both also hold those, and where both collections have a
 value for an item, the one above wins. The collection has no metadata of its own.
 
 `S` says how far the collection got, so that each `process` takes it once: `:made` for the
-collection that the `process` of the `SourceGroup` makes, when its level has callbacks;
+collection that `read` gives, when its level has callbacks;
 `:processed` once its own group `process` ran them, or from the start for a level without
 callbacks; and `:collected` once the collection above it gave it its values.
 """
 struct NamedCollection{Level,S} <: AbstractGroup
     id::String
     name::String
-    members::Vector{String}
     data::Dict{String,Any}
     member_metadata::Dict{String,Dict{Symbol,Any}}
 end
 
-NamedCollection{Level,S}(id::AbstractString, name::AbstractString, members::Vector{String}) where {Level,S} =
-    NamedCollection{Level,S}(String(id), String(name), members, Dict{String,Any}(), Dict{String,Dict{Symbol,Any}}())
+NamedCollection{Level,S}(id::AbstractString, name::AbstractString) where {Level,S} =
+    NamedCollection{Level,S}(String(id), String(name), Dict{String,Any}(), Dict{String,Dict{Symbol,Any}}())
 
 id(collection::NamedCollection)::String = collection.id
 label(collection::NamedCollection)::String = collection.name
 label(::Type{<:NamedCollection{Level}}) where {Level} = Level
-members(collection::NamedCollection)::Vector{String} = collection.members
+function groups(collection::NamedCollection)
+    at = findlast('/', collection.id)
+    return at === nothing ? () : (collection.id[1:prevind(collection.id, at)],)
+end
 metadata(::NamedCollection)::Dict{Symbol,Any} = Dict{Symbol,Any}()
 data(collection::NamedCollection) = isempty(collection.data) ? nothing : collection.data

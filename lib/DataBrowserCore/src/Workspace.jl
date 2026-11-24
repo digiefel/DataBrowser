@@ -49,6 +49,7 @@ import DataBrowserAPI:
     data,
     label,
     members,
+    groups,
     metadata,
     process,
     eager,
@@ -143,7 +144,9 @@ function Engine()
     ints() = Column{Int32}(Int32(0))
     return Engine(IdTable(), VersionTable(),
         ints(), column(String, ""), column(Type, Any), ints(), ints(), column(Any, nothing),
-        column(UInt64, UInt64(0)), ints(), Links(), Links(), Links(), Dict{Int32,Vector{Int32}}(),
+        column(UInt64, UInt64(0)), ints(),
+        ints(), ints(), column(UInt64, UInt64(0)), ints(), column(Bool, false), column(Bool, false), ints(),
+        Dict{Tuple{Int32,Int32},Int32}(), Dict{Int32,Vector{Tuple{Int32,Int32}}}(), Links(), Dict{Int32,Set{Int32}}(), Links(), Links(),
         column(UInt8, 0x00), ints(), ints(), ints(), ints(), ints(), column(Int32, Int32(-1)), ints(), ints(),
         column(State, REMOVED), column(Bool, false), column(Bool, false), ints(), column(Bool, false), column(UInt8, 0x00), column(UInt8, 0x00),
         column(UInt8, 0x00), column(UInt32, UInt32(0)),
@@ -153,12 +156,12 @@ function Engine()
         Dict{Computation,Int32}(), Dict{Int32,Computation}(),
         ints(), ints(), ints(), ints(), ints(), ints(), ints(), ints(), column(Bool, false), column(Bool, false), Int32[], Int32(0),
         ints(), ints(), column(Type, NoResult), column(Int32, Int32(1)), column(String, ""),
-        column(Union{Nothing,Vector{String}}, nothing), column(Bool, false), column(UInt64, UInt64(0)), column(Any, nothing), ints(), ints(), ints(),
+        column(Union{Nothing,Vector{String}}, nothing), column(Vector{String}, NO_IDS), column(Bool, false), column(UInt64, UInt64(0)), column(UInt64, UInt64(0)), column(Any, nothing), ints(), ints(), ints(),
         Int32[], Int32(0), MetadataTable(),
         IdDict{Type,Int32}(NoResult => Int32(1)), ProcessMethods[], IdDict{Type,Code}(), Dict{Tuple{UInt8,Int32},Type}(), Dict{Tuple{UInt8,Int32},Code}(),
         Base.PersistentDict{Int32,Pair{String,String}}(),
         PriorityQueue(VIEWED_ITEM), Int32[], Tuple{Int32,Bool}[], Int32[], Int32[],
-        Tuple{Int32,Int32}[], Tuple{Int32,Int32}[], Tuple{Int32,Int32}[], Int32[], Int32[], Int32[], zeros(Int, 5, 5), TypeCounts[])
+        Tuple{Int32,Int32}[], Int32[], Int32[], Tuple{Int32,Int32}[], Tuple{Int32,Int32}[], Int32[], Int32[], Int32[], zeros(Int, 5, 5), TypeCounts[])
 end
 
 """
@@ -328,12 +331,13 @@ struct Trees
     roots::Set{String}
     sorted::Vector{String}
     ranks::Vector{Any}
+    bare::Set{String}
     order::Base.RefValue{Any}
     stale::Set{String}
     changes::Base.RefValue{Int}
     shapes::Dict{String,Tuple{Int,Vector{String},Vector{String},Int,Shown}}
 end
-Trees() = Trees(Dict{String,Vector{String}}(), Dict{String,Vector{Int32}}(), Dict{String,Vector{Tuple{String,Int32,Bool}}}(), Set{String}(), String[], Any[], Ref{Any}(nothing), Set{String}(),
+Trees() = Trees(Dict{String,Vector{String}}(), Dict{String,Vector{Int32}}(), Dict{String,Vector{Tuple{String,Int32,Bool}}}(), Set{String}(), String[], Any[], Set{String}(), Ref{Any}(nothing), Set{String}(),
     Ref(0), Dict{String,Tuple{Int,Vector{String},Vector{String},Int,Shown}}())
 
 """

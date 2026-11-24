@@ -95,8 +95,7 @@ end
         workspace = open_workspace(project, DirectorySource(root); cache=false)
         try
             wait_workspace_idle!(workspace; timeout=20)
-            wafer = only(items(select(workspace, ["wafer:W1"])))
-            @test Set(members(wafer)) == Set(["wafer:W1/device:a.dat", "wafer:W1/device:b.dat"])
+            @test Set(select(workspace, row -> "wafer:W1" in row.groups).id) == Set(["wafer:W1/device:a.dat", "wafer:W1/device:b.dat"])
             entries = items(select(workspace, ["a.dat#trace:1", "a.dat#trace:2", "b.dat#trace:3"]))
             @test [data(entry).x for entry in entries] == [[3], [4], [4]]
             @test [metadata(entry)[:count] for entry in entries] == [2, 2, 1]
