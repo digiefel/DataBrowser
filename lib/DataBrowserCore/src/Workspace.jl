@@ -295,6 +295,31 @@ mutable struct Views
     @atomic closed::Bool
 end
 
+# What the tree views of one workspace keep, as values join and leave groups:
+#
+# - `members`, the members of each group, in the order in which their items first came to the
+#   workspace, which is the order of the source for the items read from it. A member that names a
+#   source item stands for the values that it gives, so these are values of the workspace.
+#   `numbers` holds the number of each member in the table `items`, which gives that order.
+#   `moved` holds, for each group, the values that joined or left it since the last read, with
+#   their numbers; a read applies them, so that a value takes no time to join or leave.
+# - `roots`, the items that are in no group: the first level of a tree of every item. `sorted`
+#   holds them in the order of `sort!`, with the sort key of each in `ranks`, as the last read of a
+#   tree sorted them with the order `order`. `stale` holds the items that joined or left `roots`
+#   since then.
+# TODO: the members of a group show in the order of the source, and not in the order of `sort!`.
+struct Trees
+    members::Dict{String,Vector{String}}
+    numbers::Dict{String,Vector{Int32}}
+    moved::Dict{String,Vector{Tuple{String,Int32,Bool}}}
+    roots::Set{String}
+    sorted::Vector{String}
+    ranks::Vector{Any}
+    order::Base.RefValue{Any}
+    stale::Set{String}
+end
+Trees() = Trees(Dict{String,Vector{String}}(), Dict{String,Vector{Int32}}(), Dict{String,Vector{Tuple{String,Int32,Bool}}}(), Set{String}(), String[], Any[], Ref{Any}(nothing), Set{String}())
+
 """
 One open project/source pair and all package-managed state belonging to it.
 
@@ -344,6 +369,8 @@ mutable struct Workspace
     @atomic shared::Shared
     shared_lock::ReentrantLock
     views::Views
+    ## What the tree views keep, under its lock; `recount!` and `rooted!` change it.
+    trees::Base.Lockable{Trees,ReentrantLock}
     cache::WorkspaceCache
     scan::WorkspaceScan
     ## The cache is the persistence side of the scan, not a separately cancellable job, so it needs
@@ -398,6 +425,7 @@ function Workspace(
         end, generation=0),
         ReentrantLock(),
         Views(project, folder),
+        Base.Lockable(Trees()),
         WorkspaceCache(catalog, cache, nothing, :load),
         WorkspaceScan(),
         :idle, "", "",
