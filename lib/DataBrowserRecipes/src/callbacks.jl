@@ -81,6 +81,18 @@ function _read(::Val{K}, ::Val{S}, read, expand, id_callback, collection, levels
 end
 
 """
+Whether the items of `source_item` are in collections: whether the first registration whose
+`detect` accepts it has a `collection` callback. `detects` holds the `detect` callback of each
+registration, in the order of registration, with whether it has a `collection` callback.
+"""
+function _collected(source_item::AbstractDataSourceItem, detects::Tuple)::Bool
+    for (detect, collected) in detects
+        detect(source_item)::Bool && return collected
+    end
+    return false
+end
+
+"""
 Put each of `items` in the collection that the `collection` callback names for it, through its
 metadata `collection`, and return the collections that they name, each once, with those above them.
 A collection of one of the `levels` waits for the callbacks of its level. The id of a collection

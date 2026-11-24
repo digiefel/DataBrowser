@@ -82,7 +82,8 @@ data and the metadata of an item.
 - `collection(data, metadata)` returns a named tuple that names the collections of the item from the
   top level down, such as `(wafer = metadata[:wafer], device = metadata[:device])`.
   [`register_collection!`](@ref) registers the callbacks that run in the collections of a level.
-  Without `collection`, the item is in no collection.
+  Without `collection`, the item is in no collection. When any registration of the project has a
+  `collection` callback, the collections are the groups of the tree, and folders are no groups.
 
 With `eager=true`, the `process` and `analyze` callbacks run as soon as the item is read, and the
 items take the results of their collections at once. Otherwise they run when the browser shows an

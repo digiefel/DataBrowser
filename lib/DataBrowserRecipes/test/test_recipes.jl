@@ -2,7 +2,7 @@ using DataBrowserAPI: AbstractDataSource, AbstractDataSourceItem, process, recon
 using Test, DataBrowserRecipes, DataBrowserAPI
 import DataBrowserSources
 using DataBrowserSources: DirectorySource
-using DataBrowserCore: open_workspace, close_workspace!, wait_workspace_idle!, select
+using DataBrowserCore: open_workspace, close_workspace!, wait_workspace_idle!, select, visualize!, write!, TreeView
 
 struct RecipeSource <: AbstractDataSource end
 struct RecipeFile <: AbstractDataSourceItem
@@ -81,7 +81,8 @@ end
 @testset "collection callbacks give the items below them new data and metadata" begin
     mktempdir() do root
         write(joinpath(root, "a.dat"), "1 2")
-        write(joinpath(root, "b.dat"), "3")
+        mkdir(joinpath(root, "sub"))
+        write(joinpath(root, "sub", "b.dat"), "3")
         project = define_project("collections")
         register_item!(project, :trace;
             read=file -> parse.(Int, split(read(file.filepath, String))),
@@ -96,13 +97,24 @@ end
         try
             wait_workspace_idle!(workspace; timeout=20)
             @test Set(select(workspace, row -> "wafer:W1" in row.groups).id) == Set(["wafer:W1/device:a.dat", "wafer:W1/device:b.dat"])
-            entries = items(select(workspace, ["a.dat#trace:1", "a.dat#trace:2", "b.dat#trace:3"]))
+            ## The tree shows each item once, under its collection: the folder `sub` is no group,
+            ## and the group of the source holds no item that is in a collection.
+            source = DataBrowserAPI.id(DirectorySource(root))
+            visualize!(workspace, TreeView(); id="tree")
+            write!(workspace, "view/tree/state/expanded",
+                [source, "wafer:W1", "wafer:W1/device:a.dat", "wafer:W1/device:b.dat", "sub"])
+            tree = read(workspace, "view/tree/input/items").table
+            @test sort(tree.id) == sort([source, "wafer:W1", "wafer:W1/device:a.dat", "a.dat#trace:1",
+                "a.dat#trace:2", "wafer:W1/device:b.dat", "sub/b.dat#trace:3"])
+            @test tree.depth[tree.id .== "sub/b.dat#trace:3"] == [2]
+            entries = items(select(workspace, ["a.dat#trace:1", "a.dat#trace:2", "sub/b.dat#trace:3"]))
             @test [data(entry).x for entry in entries] == [[3], [4], [4]]
             @test [metadata(entry)[:count] for entry in entries] == [2, 2, 1]
             @test [metadata(entry)[:rank] for entry in entries] == [1, 2, 1]
             @test all(metadata(entry)[:wafer_count] == 3 for entry in entries)
         finally
             close_workspace!(workspace)
+            rm(joinpath(dirname(Base.active_project()), "databrowser.toml"); force=true)
         end
     end
 end

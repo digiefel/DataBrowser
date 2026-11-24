@@ -34,11 +34,15 @@ function define!(project::Project{N}, r::ItemRecipe) where {N}
 end
 
 """
-Define the methods of the whole project: its `read`, which makes a [`SourceItemGroup`](@ref) of a
-source item with members and asks the `detect` callback of each item registration, in the order of
-registration, for any other source item, whose read also gives the collections of its items; and
-the group `process` of a collection, which runs the callbacks of its level. Without collection
-callbacks, the project has no group `process` of a collection.
+Define the methods of the whole project: the `read` of a source item, which asks the `detect`
+callback of each item registration, in the order of registration, and whose read also gives the
+collections of its items; and the group `process` of a collection, which runs the callbacks of its
+level. Without collection callbacks, the project has no group `process` of a collection.
+
+When no registration has a `collection` callback, a source item with members, such as a folder, is
+a [`SourceItemGroup`](@ref). Otherwise the collections are the only groups below the group of the
+source: a source item with members gives nothing, and the read of the whole source gives a
+[`SourceGroup`](@ref) of the source items that no `collection` callback puts in a collection.
 """
 function define!(project::Project{N}, mod::Module, line::LineNumberNode) where {N}
     P, C, V = Project{N}, NamedCollection{<:Any,:made}, AbstractVector{RegisteredDataItem{<:Any,:made}}
@@ -47,10 +51,17 @@ function define!(project::Project{N}, mod::Module, line::LineNumberNode) where {
     asks = [Expr(:block, r.registered, :($(r.detect)(item)::Bool && return $_read(
         $(Val(r.kind)), $(Val(r.process === r.analyze === nothing ? :made : :read)),
         $(r.read), $(r.expand), $(r.id), $(r.collection), $waiting, item))) for r in project.recipes]
-    group = :(isempty($members(source, item)) ||
-        return $SourceItemGroup(item, map($id, $members(source, item))))
+    collected = any(r -> r.collection !== nothing, project.recipes)
+    group = :(isempty($members(source, item)) || return $(collected ? :($AbstractDataItem[]) :
+        :($SourceItemGroup(item, map($id, $members(source, item))))))
     define(mod, line, :read, [:(::$P), :(source::$AbstractDataSource), :(item::$AbstractDataSourceItem)],
         Expr(:block, group, asks..., :(return $AbstractDataItem[])))
+    ## Each source item is read by the first registration whose `detect` accepts it.
+    detects = Tuple((r.detect, r.collection !== nothing) for r in project.recipes)
+    S = AbstractVector{<:AbstractDataSourceItem}
+    collected ? define(mod, line, :read, [:(::$P), :(source::$AbstractDataSource), :(source_items::$S)],
+        :($SourceGroup($id(source), $label(source), String[$id(x) for x in source_items if !$_collected(x, $detects)]))) :
+        forget(read, P, AbstractDataSource, S)
     levels = [:(($(QuoteNode(c.level)), $(QuoteNode(c.members)), $(c.process), $(c.analyze)))
         for c in project.collections]
     isempty(waiting) ? forget(process, P, C, V) : define(mod, line, :process,
