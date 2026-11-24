@@ -170,10 +170,12 @@ function code_roots(project::AbstractProject, ::Type{<:Tuple{typeof(label),Any,T
     return Any[T; [method for (g, types) in signatures for method in methods(g, types)]]
 end
 
-# The code revision of the description of values of `types`: their `label`, `id`, `members` and
-# `metadata` methods.
-described(workspace::Workspace, types)::UInt64 = foldl(types; init=UInt64(0)) do seed, T
-    hash(code!(workspace, Tuple{typeof(label),typeof(workspace.project),T}, label).revision.hash, seed)
+# The code revision of the description of the values of the computation `c`: the `label`, `id`,
+# `members` and `metadata` methods of their types, which it finds by their type numbers.
+described(workspace::Workspace, c::Integer)::UInt64 = foldl(values_of(workspace.engine, c); init=UInt64(0)) do seed, v
+    engine, T = workspace.engine, workspace.engine.type_number[v]
+    signature = get!(() -> Tuple{typeof(label),typeof(workspace.project),engine.process_methods[T].T}, engine.signatures, (DESCRIBE, T))
+    hash(code!(workspace, signature, label).revision.hash, seed)
 end
 
 """
@@ -193,7 +195,7 @@ function verified!(workspace::Workspace, c::Integer)::Bool
     ## its one value.
     pipeline = engine.kind[c] != EVALUATE
     failed = engine.outputs[c] < 0
-    failed || !pipeline || described(workspace, (engine.value_type[v] for v in values_of(engine, c))) == engine.described[c] || return false
+    failed || !pipeline || described(workspace, c) == engine.described[c] || return false
     state!(workspace, c, failed ? ERRORED : COMPUTED)
     engine.queued[c] == 0 || (engine.queued_count -= 1; engine.queued[c] = 0x00)
     waited!(workspace, c)

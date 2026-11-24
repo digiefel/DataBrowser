@@ -229,9 +229,9 @@ function finished!(workspace::Workspace, c::Integer, outs::Union{Nothing,Vector{
         haskey(engine.errors, c) && (engine.errors = Base.delete(engine.errors, c))
         state!(workspace, c, COMPUTED)
         same || (engine.result[c] = engine.revision[c])
-        engine.described[c] = described(workspace, (typeof(out.value) for out in outs))
     end
     ids, joined = given!(workspace, c, outs)
+    outs === nothing || (engine.described[c] = described(workspace, c))
     refresh!(workspace, c, ids)
     ## The groups that name a source item hold the values that it gives now, and so do the group
     ## processes that take it.
@@ -410,16 +410,20 @@ function metadata!(workspace::Workspace, v::Integer, values::Union{Nothing,Abstr
     for (name, value) in something(values, ())
         value === missing && continue
         column = get(engine.metadata, name, nothing)
-        if column === nothing
-            engine.metadata[name] = column = Column{Union{Missing,typeof(value)}}(missing)
-        elseif !(value isa eltype(column))
-            engine.metadata[name] = column = convert(Column{Union{eltype(column),typeof(value)}}, column)
-        end
-        column[v] = value isa Vector ? copy(value) : value
+        column === nothing && (engine.metadata[name] = column = Column{Union{Missing,typeof(value)}}(missing))
+        metadata!(engine, name, column, v, value)
     end
     for (name, column) in engine.metadata
         (values === nothing || !haskey(values, name)) && column[v] !== missing && (column[v] = missing)
     end
+    return nothing
+end
+
+# The value `value` of the metadata `name` of `v` goes to its column, which takes a wider type when
+# `value` does not fit. A method of its own, so that the type of the column is known in it.
+function metadata!(engine::Engine, name::Symbol, column::Column{T}, v::Integer, value)::Nothing where {T}
+    value isa T || (engine.metadata[name] = column = convert(Column{Union{T,typeof(value)}}, column))
+    column[v] = value isa Vector ? copy(value) : value
     return nothing
 end
 
