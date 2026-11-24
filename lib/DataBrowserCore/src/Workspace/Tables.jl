@@ -255,16 +255,193 @@ takes(::ProcessMethods, ::Type{NoResult}) = false
 The member values that a group process takes: the values of type `T` of the ids `root`, by their
 numbers, and for a group without one, those of its members, and so on below them. For each id that
 it reaches, `versions` holds the edge to the computation of the version that it takes (see
-[`edge!`](@ref)), or 0 when it takes none or takes the members of the group in its place; the revision of the value that it takes; and the
-number of ids above that lead to it. `revision` is the sum of these revisions, so that it follows
-the change of one member value at once, whatever the number of members.
+[`add_edge!`](@ref)), or 0 when it takes none or takes the members of the group in its place; the
+revision of the value that it takes; and the number of ids above that lead to it. `revision` is the
+sum of these revisions, so that it follows the change of one member value at once, whatever the
+number of members.
 """
-mutable struct Taken
+mutable struct GroupCallMembers
     T::Type
     root::Vector{Int32}
     versions::Dict{Int32,@NamedTuple{edge::Int32, term::UInt64, paths::Int32}}
     revision::UInt64
 end
+
+"""
+    IdTable()
+
+The table of ids of a workspace: maps each string id to its positive `Int32` number and back.
+`ids[id]` gives the number of `id`, or 0 when the workspace never saw it; `ids[n]` gives the id
+at number `n` without a lock; `get!(ids, id)` assigns the next number to a new id.
+"""
+struct IdTable
+    to_number::Dict{String,Int32}
+    to_id::Column{String}
+    lock::ReentrantLock
+end
+IdTable() = IdTable(Dict{String,Int32}(), Column{String}(""), ReentrantLock())
+
+Base.length(ids::IdTable) = length(ids.to_id)
+Base.eachindex(ids::IdTable) = eachindex(ids.to_id)
+Base.getindex(ids::IdTable, n::Integer)::String = ids.to_id[n]
+Base.getindex(ids::IdTable, x::AbstractString)::Int32 = @lock ids.lock get(ids.to_number, x, Int32(0))
+function Base.get!(ids::IdTable, x::AbstractString)::Int32
+    found = get(ids.to_number, x, Int32(0))
+    found == 0 || return found
+    s = String(x)
+    found = @lock ids.lock (ids.to_number[s] = Int32(length(ids.to_number) + 1))
+    ids.to_id[found] = s
+    return found
+end
+
+"""
+    MetadataTable()
+
+The metadata columns of all values of a workspace, one [`Column`](@ref) per metadata name.
+`table[name]` gives the column; `table[ItemKey(v)] = dict` writes the metadata of value `v`,
+widening a column's element type when a value of another type arrives; `delete!(table, ItemKey(v))`
+clears all metadata cells of value `v`.
+"""
+struct MetadataTable
+    columns::Dict{Symbol,Column}
+end
+MetadataTable() = MetadataTable(Dict{Symbol,Column}())
+
+Base.getindex(table::MetadataTable, name::Symbol) = table.columns[name]
+Base.copy(table::MetadataTable) = copy(table.columns)
+
+function _set_metadata_cell!(table::MetadataTable, name::Symbol, column::Column{T}, v::Integer, value)::Nothing where {T}
+    value isa T || (table.columns[name] = column = convert(Column{Union{T,typeof(value)}}, column))
+    column[v] = value isa Vector ? copy(value) : value
+    return nothing
+end
+
+function Base.setindex!(table::MetadataTable, values::AbstractDict{Symbol}, key::ItemKey)
+    v = key.index
+    for (name, value) in values
+        value === missing && continue
+        column = get(table.columns, name, nothing)
+        column === nothing && (table.columns[name] = column = Column{Union{Missing,typeof(value)}}(missing))
+        _set_metadata_cell!(table, name, column, v, value)
+    end
+    for (name, column) in table.columns
+        !haskey(values, name) && column[v] !== missing && (column[v] = missing)
+    end
+    return values
+end
+
+function Base.delete!(table::MetadataTable, key::ItemKey)::MetadataTable
+    v = key.index
+    for (_, column) in table.columns
+        column[v] !== missing && (column[v] = missing)
+    end
+    return table
+end
+
+"""
+    VersionTable()
+
+The versions of each item, ordered from deepest to shallowest: the latest version in `latest`,
+earlier versions in `older`, and the count of items with at least one version in `items_count`.
+`versions[x]` lists the version computations of item `x`; `push!(versions, x, c, depth)` inserts
+`c` by its depth; `delete!(versions, x, c)` removes it.
+"""
+mutable struct VersionTable
+    const latest::Column{Int32}
+    const older::Dict{Int32,Vector{Int32}}
+    items_count::Int
+end
+VersionTable() = VersionTable(Column{Int32}(Int32(0)), Dict{Int32,Vector{Int32}}(), 0)
+
+Base.length(table::VersionTable) = table.items_count
+Base.getindex(table::VersionTable, x::Integer) = Links(table.latest, table.older)[x]
+
+function Base.push!(table::VersionTable, x::Integer, c::Integer, depth::Column{Int32})::VersionTable
+    found = table[x]
+    at = length(found) + 1
+    for (n, v) in enumerate(found)
+        depth[v] <= depth[c] && (at = n; break)
+    end
+    isempty(found) && (table.items_count += 1)
+    if at == 1
+        isempty(found) || pushfirst!(get!(Vector{Int32}, table.older, Int32(x)), table.latest[x])
+        table.latest[x] = Int32(c)
+    else
+        insert!(get!(Vector{Int32}, table.older, Int32(x)), at - 1, Int32(c))
+    end
+    return table
+end
+
+function Base.delete!(table::VersionTable, x::Integer, c::Integer)::VersionTable
+    c in table[x] || return table
+    delete!(Links(table.latest, table.older), x, c)
+    table.latest[x] == 0 && (table.items_count -= 1)
+    return table
+end
+
+"""
+    PriorityQueue(levels)
+
+Computations waiting to run, grouped into priority buckets from 1 to `levels`, highest first.
+`push!(queue, c, priority)` places `c` in `priority` (or removes it when `priority == 0`);
+`pop!(queue)` returns the highest-priority computation, skipping stale entries; `delete!(queue, c)`
+removes `c`; `c in queue` reports whether `c` is queued.
+"""
+mutable struct PriorityQueue
+    const buckets::Vector{Vector{Int32}}
+    const level::Column{UInt8}
+    count::Int
+end
+PriorityQueue(levels::Integer) = PriorityQueue([Int32[] for _ in 1:levels], Column{UInt8}(0x00), 0)
+
+Base.length(queue::PriorityQueue) = queue.count
+Base.isempty(queue::PriorityQueue) = queue.count == 0
+Base.in(c::Integer, queue::PriorityQueue)::Bool = queue.level[c] != 0
+
+function Base.push!(queue::PriorityQueue, c::Integer, p::UInt8)::PriorityQueue
+    queue.level[c] == p && return queue
+    (queue.level[c] == 0) == (p == 0) || (queue.count += p == 0 ? -1 : 1)
+    queue.level[c] = p
+    p == 0 || push!(queue.buckets[p], Int32(c))
+    return queue
+end
+
+function Base.delete!(queue::PriorityQueue, c::Integer)::PriorityQueue
+    queue.level[c] == 0 && return queue
+    queue.count -= 1
+    queue.level[c] = 0x00
+    return queue
+end
+
+function Base.pop!(queue::PriorityQueue)::Int32
+    for level in length(queue.buckets):-1:1
+        bucket = queue.buckets[level]
+        while !isempty(bucket)
+            c = pop!(bucket)
+            queue.level[c] == level || continue
+            queue.level[c] = 0x00
+            queue.count -= 1
+            return c
+        end
+    end
+    return Int32(0)
+end
+
+"""
+    Stores(project, cache)
+
+The stores chosen by `project` for each value type, opened lazily under a lock.
+`stores[T]` returns the store for values of type `T`, or `nothing` when values of `T` are not
+stored; `close(stores)` closes all opened stores.
+"""
+struct Stores
+    project::AbstractProject
+    cache::WorkspaceCache
+    by_type::IdDict{Type,Union{Nothing,AbstractStore}}
+    lock::ReentrantLock
+end
+Stores(project::AbstractProject, cache::WorkspaceCache) =
+    Stores(project, cache, IdDict{Type,Union{Nothing,AbstractStore}}(), ReentrantLock())
 
 # ## The bookkeeper and the workers
 
@@ -380,10 +557,10 @@ mutable struct Worker
     ## bookkeeper.
     const claims::AtomicMemory{UInt8}
     ## Owned by the bookkeeper: the number of jobs given and not given back, these jobs with their
-    ## slots, in their order, and the values of the job given back last, taken from `outs`.
+    ## slots, in their order, and the values of the job given back last, popped from `outs`.
     out::Int
     const sent::Vector{Tuple{Int,Job}}
-    const taken::Vector{Out}
+    const popped_outs::Vector{Out}
     task::Union{Nothing,Task}
 end
 
@@ -393,17 +570,15 @@ computations by their keys and the values by their keys, each as [`Column`](@ref
 belongs to them. See the page [`Engine.jl`](Engine.md).
 """
 mutable struct Engine
-    ## The number of each id: the bookkeeper adds a number under `index_lock`, and a reader takes
-    ## `index_lock` alone. An id keeps its number until the workspace closes.
-    const index::Dict{String,Int32}
-    const index_lock::ReentrantLock
-    ## For each number: its id; the computation of its latest version, or 0 when it is no item; the
-    ## key of its latest value that has a result; the label and the type of that value; the number
-    ## of the source item that it comes from; the read of a source item, its source item and the hash
-    ## of its fingerprint; the first value of the id among the values of the computations, the others
-    ## following through `next_claim`.
-    const id::Column{String}
-    const latest::Column{Int32}
+    ## The number of each id, and the id of each number. An id keeps its number until the workspace
+    ## closes.
+    const ids::IdTable
+    ## The versions of each item, latest first, and the count of items with at least one version.
+    const versions::VersionTable
+    ## For each number: the key of its latest value that has a result; the label and the type of
+    ## that value; the number of the source item that it comes from; the read of a source item, its
+    ## source item and the hash of its fingerprint; the first value of the id among the values of
+    ## the computations, the others following through `next_claim`.
     const value::Column{Int32}
     const label::Column{String}
     const type::Column{Type}
@@ -416,17 +591,16 @@ mutable struct Engine
     ## take each value, and the members of each group (see [`Pipeline.jl`](Pipeline.md)).
     const groups::Links
     const parents::Links
-    const takers::Links
+    const group_calls::Links
     const members::Dict{Int32,Vector{Int32}}
 
     ## For each computation: its kind; the number of the value whose version it takes (for a read,
     ## of its source item); the computation whose version it takes; the key of the value that it
     ## takes, and for a member process, the number of the group and the key of the group value that
-    ## it takes; its depth, -1 outside the
-    ## pipeline; the number of the source item that its values come from; its height, above the
-    ## height of each computation that it reads (see `reads`).
+    ## it takes; its depth, -1 outside the pipeline; the number of the source item that its values
+    ## come from; its height, above the height of each computation that it reads (see `reads`).
     const kind::Column{UInt8}
-    const x::Column{Int32}
+    const target::Column{Int32}
     const input::Column{Int32}
     const argument::Column{Int32}
     const group::Column{Int32}
@@ -436,10 +610,8 @@ mutable struct Engine
     const height::Column{Int32}
     ## Its state; whether a job runs for it, and whether it became stale while it ran; the number
     ## of its inputs that it waits for, and whether what it reads may have changed since it last
-    ## ran (see [`propagate!`](@ref)); its
-    ## priority, the priority of its background want and of a request; the priority of the bucket in
-    ## which it waits, 0 for none; the number of its changes, which rises at each change of what it
-    ## computes.
+    ## ran (see [`propagate!`](@ref)); its priority, the priority of its background want and of a
+    ## request; the number of its changes, which rises at each change of what it computes.
     const state::Column{State}
     const running::Column{Bool}
     const again::Column{Bool}
@@ -448,9 +620,8 @@ mutable struct Engine
     const priority::Column{UInt8}
     const want::Column{UInt8}
     const request::Column{UInt8}
-    const queued::Column{UInt8}
     const changes::Column{UInt32}
-    ## Its revision, computed before it ran; the revision and the type of its result; the code
+    ## Its revision, written when its job ends; the revision and the type of its result; the code
     ## revision of the description of its values (see `revision`).
     const revision::Column{UInt64}
     const result::Column{UInt64}
@@ -467,13 +638,10 @@ mutable struct Engine
     ## The keys of removed computations, which later computations take, and the highest key.
     const free_computations::Vector{Int32}
     computations::Int32
-    ## The numbers of the ids in conflict of each computation (see `given!`), and the member values
-    ## that each group process takes.
+    ## The numbers of the ids in conflict of each computation (see `replace_outputs!`), and the
+    ## member values that each group process takes.
     const conflicts::Dict{Int32,Vector{Int32}}
-    const taken::Dict{Int32,Taken}
-    ## For each number, the computations of the versions before its latest, in the order of their
-    ## depth; with `latest`, these are its versions (see `versions`).
-    const older::Dict{Int32,Vector{Int32}}
+    const group_members::Dict{Int32,GroupCallMembers}
     ## The computations given to `evaluate`.
     const evaluated::Dict{Computation,Int32}
     const computation::Dict{Int32,Computation}
@@ -515,7 +683,7 @@ mutable struct Engine
     const free_values::Vector{Int32}
     values::Int32
     ## The metadata of each value, one column for each metadata name.
-    metadata::Dict{Symbol,Column}
+    const metadata::MetadataTable
 
     ## The number of each type of value, and what the methods of `process` say about each; the code
     ## of each signature; the signature, and the code, of the read or the process of each kind and
@@ -527,10 +695,8 @@ mutable struct Engine
     const codes::Dict{Tuple{UInt8,Int32},Code}
     ## The subject and the message of each failed computation; see `subject`.
     errors::Base.PersistentDict{Int32,Pair{String,String}}
-    ## The computations that can run, by priority, the last one first; one that moved stays and is
-    ## skipped (see `pop!`).
-    const buckets::Vector{Vector{Int32}}
-    queued_count::Int
+    ## The computations that can run, by priority, the last one first.
+    const queue::PriorityQueue
     ## The work of [`propagate!`](@ref): the computations whose readers start to wait for them, the
     ## computations that are current or failed now, with whether their result changed, and the
     ## computations whose inputs are all current or failed; and the computations that a request reaches.
@@ -540,5 +706,4 @@ mutable struct Engine
     const demanded::Vector{Int32}
     ## The number of computations of each kind in each state.
     const counts::Matrix{Int}
-    items_count::Int
 end

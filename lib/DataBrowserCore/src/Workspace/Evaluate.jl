@@ -56,7 +56,7 @@
 # The engine also holds each new value in memory until the jobs that take it have started, so that
 # the `process` of a value takes it as the project's code returned it, without a copy from its
 # store. A computed computation whose store lost its value runs again when something needs the value
-# (see [`computed!`](@ref)).
+# (see [`recompute_unstored!`](@ref)).
 
 # ## Revisions and code
 
@@ -73,14 +73,14 @@ function revision(workspace::Workspace, c::Integer)::UInt64
     seed = hash(code.revision.hash, hash(code.name))
     ## A read depends on its project too, whose name is in the path of the catalog: projects that
     ## share a store keep their values apart.
-    kind == READ && return hash(engine.fingerprint[engine.x[c]], hash(engine.id[engine.x[c]], hash(workspace.cache.catalog, seed)))
+    kind == READ && return hash(engine.fingerprint[engine.target[c]], hash(engine.ids[engine.target[c]], hash(workspace.cache.catalog, seed)))
     if kind == EVALUATE
         value = engine.computation[c]
         seed = foldl((seed, x) -> hash(argument_revision(workspace, x), seed), value.args; init=seed)
         return isempty(value.settings) ? seed : hash(repr(value.settings), seed)
     end
     seed = hash(engine.value_revision[engine.argument[c]], seed)
-    kind == GROUP && return hash(engine.taken[c].revision, seed)
+    kind == GROUP && return hash(engine.group_members[c].revision, seed)
     kind == MEMBER && return hash(engine.value_revision[engine.group_value[c]], seed)
     return seed
 end
@@ -114,7 +114,7 @@ function signature(workspace::Workspace, c::Integer)::Type
         value = engine.computation[c]
         return engine.signatures[(EVALUATE, Int32(c))] = Tuple{typeof(value.f),map(x -> argument_type(workspace, x), value.args)...}
     end
-    item = engine.source_item[engine.x[c]]
+    item = engine.source_item[engine.target[c]]
     T = kind == READ ? type_number!(workspace, typeof(item)) : engine.type_number[engine.argument[c]]
     return get!(engine.signatures, (kind, T)) do
         P, V = typeof(workspace.project), engine.process_methods[T].T
@@ -129,7 +129,7 @@ end
 function code!(workspace::Workspace, c::Integer)::Code
     engine, kind = workspace.engine, workspace.engine.kind[c]
     kind == EVALUATE && return code!(workspace, signature(workspace, c), engine.computation[c].f)
-    item = engine.source_item[engine.x[c]]
+    item = engine.source_item[engine.target[c]]
     T = kind == READ ? type_number!(workspace, typeof(item)) : engine.type_number[engine.argument[c]]
     found = get(engine.codes, (kind, T), nothing)
     found === nothing || return found
@@ -177,7 +177,7 @@ end
 
 # The code revision of the description of the values of the computation `c`: the `label`, `id`,
 # `members`, `metadata` and `eager` methods of their types, which it finds by their type numbers.
-described(workspace::Workspace, c::Integer)::UInt64 = foldl(values_of(workspace.engine, c); init=UInt64(0)) do seed, v
+description_revision(workspace::Workspace, c::Integer)::UInt64 = foldl(values_of(workspace.engine, c); init=UInt64(0)) do seed, v
     engine, T = workspace.engine, workspace.engine.type_number[v]
     found = get(engine.codes, (DESCRIBE, T), nothing)
     if found === nothing
@@ -188,14 +188,14 @@ described(workspace::Workspace, c::Integer)::UInt64 = foldl(values_of(workspace.
 end
 
 """
-    verified!(workspace, c) -> Bool
+    reuse_if_unchanged!(workspace, c) -> Bool
 
 Make the computation `c`, stale or missing, which waits for no input, computed or errored again
 without running, when its revision is the one of its last run, and the code that describes its
 values did not change. When nothing that it reads changed, its revision is not computed again.
 Return whether it did.
 """
-function verified!(workspace::Workspace, c::Integer)::Bool
+function reuse_if_unchanged!(workspace::Workspace, c::Integer)::Bool
     engine = workspace.engine
     (engine.state[c] in (MISSING, STALE) && !engine.running[c] && engine.revision[c] != 0) || return false
     ## A computation of the pipeline keeps its values while it is stale, and one given to `evaluate`
@@ -203,20 +203,20 @@ function verified!(workspace::Workspace, c::Integer)::Bool
     failed = engine.outputs[c] < 0
     if engine.changed[c]
         revision(workspace, c) == engine.revision[c] || return false
-        failed || engine.kind[c] == EVALUATE || described(workspace, c) == engine.described[c] || return false
+        failed || engine.kind[c] == EVALUATE || description_revision(workspace, c) == engine.described[c] || return false
     end
-    state!(workspace, c, failed ? ERRORED : COMPUTED)
+    set_state!(workspace, c, failed ? ERRORED : COMPUTED)
     settle!(workspace, c, false)
     return true
 end
 
 """
-    job!(workspace, c) -> Job
+    build_job(workspace, c) -> Job
 
 The job of the computation `c`, which starts now with its new revision: a job that only describes
 its values again when its revision did not change, but the code that describes them did.
 """
-function job!(workspace::Workspace, c::Integer)::Job
+function build_job(workspace::Workspace, c::Integer)::Job
     engine = workspace.engine
     at = revision(workspace, c)
     describe = at == engine.revision[c] && engine.kind[c] != EVALUATE && engine.outputs[c] >= 0
@@ -234,13 +234,13 @@ function Job(workspace::Workspace, c::Integer, kind::UInt8, previous, at::UInt64
     engine, project = workspace.engine, workspace.project
     if engine.kind[c] == EVALUATE
         value = engine.computation[c]
-        return Job(c, kind, value.f, map(x -> prepared(workspace, x), value.args), value.settings, previous, at)
+        return Job(c, kind, value.f, map(x -> prepare_argument(workspace, x), value.args), value.settings, previous, at)
     elseif engine.kind[c] == READ
-        return Job(c, kind, read, (project, workspace.source, read_item(workspace, engine.x[c])), (;), previous, at)
+        return Job(c, kind, read, (project, workspace.source, read_item(workspace, engine.target[c])), (;), previous, at)
     end
-    value = prepared(workspace, ItemKey(engine.argument[c]))
+    value = prepare_argument(workspace, ItemKey(engine.argument[c]))
     arguments = engine.kind[c] == PROCESS ? (project, value) : engine.kind[c] == MEMBER ?
-        (project, value, prepared(workspace, ItemKey(engine.group_value[c]))) : (project, value, Members(workspace, c))
+        (project, value, prepare_argument(workspace, ItemKey(engine.group_value[c]))) : (project, value, Members(workspace, c))
     return Job(c, kind, process, arguments, (;), previous, at)
 end
 
@@ -251,7 +251,8 @@ end
 
 The result of the computation `c`, or with `v` its value `v`, as a worker reads it without the
 tables: the type and the revision of each value in its store, and the values that the engine still
-holds. [`fetched`](@ref) gives the result, and [`kept`](@ref) gives it when the stores have it.
+holds. [`fetch_argument`](@ref) gives the result, and [`read_stored`](@ref) gives it when the
+stores have it.
 """
 struct Stored
     computation::Int32
@@ -263,36 +264,36 @@ end
 function Stored(workspace::Workspace, c::Integer, v::Integer=0)
     engine = workspace.engine
     keys = v == 0 ? collect(values_of(engine, c)) : Int32[v]
-    return Stored(c, v == 0 ? "" : engine.id[engine.number[v]], Tuple{Type,UInt64}[(engine.value_type[k], engine.value_revision[k]) for k in keys],
+    return Stored(c, v == 0 ? "" : engine.ids[engine.number[v]], Tuple{Type,UInt64}[(engine.value_type[k], engine.value_revision[k]) for k in keys],
         ## The result of `evaluate` is one value, also when it is a vector.
         Any[engine.held[k] for k in keys], v == 0 && engine.kind[c] != EVALUATE && engine.result_type[c] <: AbstractVector)
 end
 
 # An argument as a worker reads it: a value that the engine holds, or else a `Stored`.
-function prepared(workspace::Workspace, x::ItemKey)
+function prepare_argument(workspace::Workspace, x::ItemKey)
     held = workspace.engine.held[x]
     return held === nothing ? Stored(workspace, workspace.engine.maker[x], x.index) : held
 end
-function prepared(workspace::Workspace, x::ComputationKey)
+function prepare_argument(workspace::Workspace, x::ComputationKey)
     engine = workspace.engine
-    engine.kind[x] == EVALUATE && engine.first_value[x] != 0 && return prepared(workspace, ItemKey(engine.first_value[x]))
+    engine.kind[x] == EVALUATE && engine.first_value[x] != 0 && return prepare_argument(workspace, ItemKey(engine.first_value[x]))
     return Stored(workspace, x.index)
 end
-prepared(workspace::Workspace, x::Tuple) = map(v -> prepared(workspace, v), x)
-prepared(workspace::Workspace, x::AbstractVector) =
-    any(v -> v isa Union{ComputationKey,ItemKey,Tuple,AbstractVector}, x) ? map(v -> prepared(workspace, v), x) : x
-prepared(::Workspace, x) = x
-prepared(::Workspace, x::Selection) = x
+prepare_argument(workspace::Workspace, x::Tuple) = map(v -> prepare_argument(workspace, v), x)
+prepare_argument(workspace::Workspace, x::AbstractVector) =
+    any(v -> v isa Union{ComputationKey,ItemKey,Tuple,AbstractVector}, x) ? map(v -> prepare_argument(workspace, v), x) : x
+prepare_argument(::Workspace, x) = x
+prepare_argument(::Workspace, x::Selection) = x
 
 """
-    kept(workspace, stored::Vector{Stored}; copy=false) -> Vector{Union{Nothing,Some}}
+    read_stored(workspace, stored::Vector{Stored}; copy=false) -> Vector{Union{Nothing,Some}}
 
 The result that each of `stored` stands for, from the values that the engine holds and from the
 stores, or `nothing` when a store lost one of its values. The values of one type are read together,
 in one call of its store. With `copy`, a value that the engine holds is a copy, as a store gives, so
 that a script can change it.
 """
-function kept(workspace::Workspace, stored::Vector{Stored}; copy::Bool=false)::Vector{Union{Nothing,Some}}
+function read_stored(workspace::Workspace, stored::Vector{Stored}; copy::Bool=false)::Vector{Union{Nothing,Some}}
     found = [Vector{Any}(nothing, length(x.parts)) for x in stored]
     lost = falses(length(stored))
     ## The place of each value to read, in `found`, by its type.
@@ -306,7 +307,7 @@ function kept(workspace::Workspace, stored::Vector{Stored}; copy::Bool=false)::V
         end
     end
     for (type, places) in by_type
-        place = store(workspace, type)
+        place = workspace.stores[type]
         values = place === nothing ? nothing : try
             read(place, type, [stored[i].parts[n][2] for (i, n) in places])
         catch error
@@ -323,23 +324,23 @@ function kept(workspace::Workspace, stored::Vector{Stored}; copy::Bool=false)::V
 end
 
 """
-    fetched(workspace, argument)
+    fetch_argument(workspace, argument)
 
-The value that a function receives for an argument that [`prepared`](@ref) gave: for a `Stored`,
-the result of a computation or one of its values, from the engine or the stores, or computed again
-with [`computed!`](@ref) when a store lost it. For a vector of `Stored`, the values of one type are
-read together.
+The value that a function receives for an argument that [`prepare_argument`](@ref) gave: for a
+`Stored`, the result of a computation or one of its values, from the engine or the stores, or
+computed again with [`recompute_unstored!`](@ref) when a store lost it. For a vector of `Stored`,
+the values of one type are read together.
 """
-fetched(workspace::Workspace, x::Stored; copy::Bool=false) = only(fetched(workspace, [x]; copy))
-fetched(workspace::Workspace, xs::Vector{Stored}; copy::Bool=false) =
-    Any[found !== nothing ? something(found) : let result = computed!(workspace, x.computation)
+fetch_argument(workspace::Workspace, x::Stored; copy::Bool=false) = only(fetch_argument(workspace, [x]; copy))
+fetch_argument(workspace::Workspace, xs::Vector{Stored}; copy::Bool=false) =
+    Any[found !== nothing ? something(found) : let result = recompute_unstored!(workspace, x.computation)
         x.id == "" ? result : pick(result, x.id)
-    end for (found, x) in zip(kept(workspace, xs; copy), xs)]
-fetched(workspace::Workspace, x::Tuple) = map(v -> fetched(workspace, v), x)
-fetched(workspace::Workspace, x::AbstractVector) =
-    any(v -> v isa Union{Stored,Tuple,AbstractVector}, x) ? map(v -> fetched(workspace, v), x) : x
-fetched(::Workspace, x) = x
-fetched(::Workspace, x::Selection) = x
+    end for (found, x) in zip(read_stored(workspace, xs; copy), xs)]
+fetch_argument(workspace::Workspace, x::Tuple) = map(v -> fetch_argument(workspace, v), x)
+fetch_argument(workspace::Workspace, x::AbstractVector) =
+    any(v -> v isa Union{Stored,Tuple,AbstractVector}, x) ? map(v -> fetch_argument(workspace, v), x) : x
+fetch_argument(::Workspace, x) = x
+fetch_argument(::Workspace, x::Selection) = x
 
 """
     Members{T}
@@ -366,17 +367,17 @@ function Members(workspace::Workspace, c::Integer)
     engine = workspace.engine
     values = Stored[]
     for (x, at) in member_values(workspace, c)
-        v = output(workspace, at, x)
+        v = find_value(workspace, at, x)
         v == 0 && continue
         version = at
         while engine.kind[version] in (PROCESS, GROUP, MEMBER)
-            engine.kind[version] == MEMBER && engine.group[version] == engine.x[c] &&
-                error("the member process of \"$(engine.id[x])\" in \"$(engine.id[engine.x[c]])\" gives the version of \"$(engine.id[x])\" that this group process takes, so each gives a later version of the other without end: change the type that one of them returns")
+            engine.kind[version] == MEMBER && engine.group[version] == engine.target[c] &&
+                error("the member process of \"$(engine.ids[x])\" in \"$(engine.ids[engine.target[c]])\" gives the version of \"$(engine.ids[x])\" that this group process takes, so each gives a later version of the other without end: change the type that one of them returns")
             version = engine.input[version]
         end
         push!(values, Stored(workspace, at, v))
     end
-    return Members{engine.taken[c].T}(workspace, values, ReentrantLock(), 0, Any[])
+    return Members{engine.group_members[c].T}(workspace, values, ReentrantLock(), 0, Any[])
 end
 
 Base.size(members::Members) = (length(members.values),)
@@ -387,7 +388,7 @@ function Base.getindex(members::Members{T}, index::Int)::T where {T}
     @lock members.lock begin
         if members.batch != batch
             numbers = (batch - 1) * MEMBER_BATCH + 1:min(batch * MEMBER_BATCH, length(members))
-            members.found = fetched(members.workspace, members.values[numbers])
+            members.found = fetch_argument(members.workspace, members.values[numbers])
             members.batch = batch
         end
         return members.found[index - (batch - 1) * MEMBER_BATCH]
@@ -395,20 +396,20 @@ function Base.getindex(members::Members{T}, index::Int)::T where {T}
 end
 
 """
-    computed!(workspace, c)
+    recompute_unstored!(workspace, c)
 
 Compute the result of the computation `c` again, when its store lost it, and keep it in its stores.
 The computation stays computed: it ran before with the same revision. Its last execution is this
 one.
 """
-function computed!(workspace::Workspace, c::Integer)
+function recompute_unstored!(workspace::Workspace, c::Integer)
     job, at, places = onbookkeeper(workspace) do
         engine = workspace.engine
         ## The values of the result, by their ids, as the computation gave them.
         Job(workspace, c, engine.kind[c], nothing), engine.result[c],
-            Dict(engine.id[engine.number[v]] => (engine.value_type[v], engine.value_revision[v]) for v in values_of(engine, c))
+            Dict(engine.ids[engine.number[v]] => (engine.value_type[v], engine.value_revision[v]) for v in values_of(engine, c))
     end
-    arguments = map(x -> fetched(workspace, x), job.arguments)
+    arguments = map(x -> fetch_argument(workspace, x), job.arguments)
     started = time_ns()
     output = Base.invokelatest(job.f, arguments...; job.settings...)
     execution = ComputationExecution((time_ns() - started) / 1.0e9, now(), true)
@@ -417,14 +418,14 @@ function computed!(workspace::Workspace, c::Integer)
     ## The result of `evaluate` is one value, also a vector; a `read` or a `process` gives its items.
     for x in (job.kind != EVALUATE && output isa AbstractVector ? output : (output,))
         type, revision = job.kind == EVALUATE ? (typeof(x), at) : get(places, id(x), (Nothing, UInt64(0)))
-        place = store(workspace, type)
+        place = workspace.stores[type]
         place === nothing || write(place, revision, x)
     end
     return output
 end
 
 """
-    store(workspace, type) -> Union{Nothing,AbstractStore}
+    stores[type] -> Union{Nothing,AbstractStore}
 
 The store that the project chooses for values of `type`, asked once for each type. It is `nothing`
 for the types of values that never go to a store, `Nothing` and `Selection`, and when `storage`
@@ -434,20 +435,20 @@ A store file written by an older version of DataBrowser is handled as an old cac
 cache rebuilds, its file is deleted and the store starts over; otherwise, the values stay in
 memory, and the workspace keeps the error, so that the browser offers a rebuild.
 """
-function store(workspace::Workspace, type::Type)::Union{Nothing,AbstractStore}
+function Base.getindex(stores::Stores, type::Type)::Union{Nothing,AbstractStore}
     type <: Union{Nothing,Selection} && return nothing
-    return @lock workspace.stores_lock get!(workspace.stores, type) do
+    return @lock stores.lock get!(stores.by_type, type) do
         try
             try
-                Base.invokelatest(DataBrowserAPI.storage, workspace.project, type)
+                Base.invokelatest(DataBrowserAPI.storage, stores.project, type)
             catch error
-                error isa ProjectCacheSchemaError && workspace.cache.operation === :rebuild || rethrow()
+                error isa ProjectCacheSchemaError && stores.cache.operation === :rebuild || rethrow()
                 DataBrowserCache._remove_cache_files!(error.path)
-                Base.invokelatest(DataBrowserAPI.storage, workspace.project, type)
+                Base.invokelatest(DataBrowserAPI.storage, stores.project, type)
             end
         catch error
             if error isa ProjectCacheSchemaError
-                @atomicreplace workspace.cache.disk_error nothing => error
+                @atomicreplace stores.cache.disk_error nothing => error
                 @warn("A store file is out of date: its results are kept in memory until the cache rebuilds",
                     store=error.path, maxlog=1)
             else
@@ -459,11 +460,17 @@ function store(workspace::Workspace, type::Type)::Union{Nothing,AbstractStore}
     end
 end
 
+function Base.close(stores::Stores)::Nothing
+    opened = @lock stores.lock unique(values(stores.by_type))
+    foreach(place -> place === nothing || close(place), opened)
+    return nothing
+end
+
 # Delete the value of type `type` and revision `at`, which the computation `c` gave, from its store,
 # after the values written before.
 function forget!(workspace::Workspace, type::Type, at::UInt64, c::Integer)::Nothing
     (at == 0 || type === NoResult) && return nothing
-    place = store(workspace, type)
+    place = workspace.stores[type]
     place === nothing || push!(workspace.writes, Write(place, type, at, nothing, c, 0))
     return nothing
 end
@@ -532,8 +539,8 @@ function check_code!(workspace::Workspace)::Nothing
         if answers != engine.process_methods
             engine.process_methods = answers
             ## The calls of every version follow the methods that apply now.
-            for x in 1:length(engine.id), version in collect(versions(engine, x))
-                calls!(workspace, Int32(x), version)
+            for x in 1:length(engine.ids), version in collect(engine.versions[x])
+                sync_process_calls!(workspace, Int32(x), version)
             end
         end
         isempty(changed) && return nothing
@@ -541,10 +548,10 @@ function check_code!(workspace::Workspace)::Nothing
         for c in 1:engine.computations
             engine.state[c] == REMOVED && continue
             if signature(workspace, c) in changed
-                stale!(workspace, c)
+                mark_stale!(workspace, c)
             elseif engine.kind[c] != EVALUATE && (engine.state[c] == ERRORED || any(v -> engine.value_type[v] in described_by, values_of(engine, c)))
                 ## The values are described again; their ids and members follow in their calls.
-                stale!(workspace, c; below=false)
+                mark_stale!(workspace, c; downstream=false)
             end
         end
         ## The views ask again for the inputs whose computations are stale now.
@@ -606,7 +613,7 @@ the workspace does not have it. The bookkeeper runs it.
 bound(workspace::Workspace, value::Computation)::Computation =
     Computation(value.f, map(x -> bound(workspace, x), value.args), value.settings)
 function bound(workspace::Workspace, x::AbstractDataItem)
-    n = number(workspace, id(x))
+    n = workspace.engine.ids[id(x)]
     return n == 0 || workspace.engine.value[n] == 0 ? x : ItemKey(workspace.engine.value[n])
 end
 bound(workspace::Workspace, x::Tuple) = map(v -> bound(workspace, v), x)
@@ -626,41 +633,41 @@ function key(workspace::Workspace, value::Computation)::Int32
     found = get(engine.evaluated, value, Int32(0))
     found == 0 || return found
     if value.f === read && length(args) == 3 && args[3] isa AbstractDataSourceItem
-        return engine.read[number(workspace, id(args[3]))]
+        return engine.read[engine.ids[id(args[3])]]
     elseif value.f === read && length(args) == 3 && args[3] isa AbstractVector{<:AbstractDataSourceItem}
-        return engine.read[number(workspace, id(workspace.source))]
+        return engine.read[engine.ids[id(workspace.source)]]
     elseif value.f === process && length(args) >= 2 && args[2] isa ItemKey
         v = args[2].index
         kind, group = length(args) == 2 ? (PROCESS, 0) : args[3] isa MemberValues ? (GROUP, 0) :
             args[3] isa ItemKey ? (MEMBER, engine.number[args[3]]) : (EVALUATE, 0)
-        kind == EVALUATE || return call(engine, kind, engine.number[v], engine.maker[v], group)
+        kind == EVALUATE || return find_call(engine, kind, engine.number[v], engine.maker[v], group)
     end
     return Int32(0)
 end
 
 """
-    evaluated!(workspace, computation) -> Int32
+    intern_evaluated!(workspace, computation) -> Int32
 
 The key of `computation`, given to `evaluate`: the computation that the workspace has, or a new
 one, which the workspace keeps until it closes. A computation among the arguments is added too.
 The bookkeeper runs it.
 """
-function evaluated!(workspace::Workspace, value::Computation)::Int32
+function intern_evaluated!(workspace::Workspace, value::Computation)::Int32
     engine = workspace.engine
     ## Each computation among the arguments gets its key first.
     arguments(x::Computation) = (x.f === pick && length(x.args) == 2 && x.args[1] isa Computation && x.args[2] isa AbstractString) ?
-        let c = evaluated!(workspace, x.args[1]), v = output(workspace, c, number(workspace, x.args[2]))
-            v == 0 ? ComputationKey(evaluated!(workspace, Computation(pick, (ComputationKey(c), x.args[2]), x.settings))) : ItemKey(v)
-        end : ComputationKey(evaluated!(workspace, x))
+        let c = intern_evaluated!(workspace, x.args[1]), v = find_value(workspace, c, engine.ids[x.args[2]])
+            v == 0 ? ComputationKey(intern_evaluated!(workspace, Computation(pick, (ComputationKey(c), x.args[2]), x.settings))) : ItemKey(v)
+        end : ComputationKey(intern_evaluated!(workspace, x))
     arguments(x::Tuple) = map(arguments, x)
     arguments(x::AbstractVector) = any(v -> v isa Union{Computation,Tuple,AbstractVector}, x) ? map(arguments, x) : x
     arguments(x) = x
     b = bound(workspace, Computation(value.f, map(arguments, value.args), value.settings))
     c = key(workspace, b)
     c == 0 || return c
-    c = computation!(workspace, EVALUATE, 0)
+    c = alloc_computation!(workspace, EVALUATE, 0)
     engine.computation[c], engine.evaluated[b] = b, c
-    foreach(input -> edge!(engine, input, c), input_keys(workspace, b.args))
+    foreach(input -> add_edge!(engine, input, c), input_keys(workspace, b.args))
     foreach(x -> x isa ItemKey && (engine.uses[x.index] += 1), b.args)
     return c
 end
@@ -679,7 +686,7 @@ function inputs(workspace::Workspace, selection::Selection)::Vector{Int32}
     data = selection.data::ItemData
     found = Int32[]
     for x in getfield(data, :items)
-        c = x isa String ? (n = number(workspace, x); n == 0 ? Int32(0) : workspace.engine.latest[n]) : key(workspace, bound(workspace, x))
+        c = x isa String ? (n = workspace.engine.ids[x]; n == 0 ? Int32(0) : workspace.engine.versions.latest[n]) : key(workspace, bound(workspace, x))
         c == 0 || push!(found, c)
     end
     return found
@@ -696,16 +703,16 @@ among its arguments as `Computation(pick, c, id)`, where `c` is the computation 
 """
 function public(workspace::Workspace, c::Integer)::Computation
     engine, project = workspace.engine, workspace.project
-    kind, x = engine.kind[c], engine.x[c]
+    kind, x = engine.kind[c], engine.target[c]
     kind == EVALUATE && return public(workspace, engine.computation[c])
     kind == READ && return Computation(read, project, workspace.source, read_item(workspace, x))
     value = public(workspace, ItemKey(engine.argument[c]))
     kind == PROCESS && return Computation(process, project, value)
-    kind == GROUP && return Computation(process, project, value, MemberValues{engine.taken[c].T}(engine.id[x]))
+    kind == GROUP && return Computation(process, project, value, MemberValues{engine.group_members[c].T}(engine.ids[x]))
     return Computation(process, project, value, public(workspace, ItemKey(engine.group_value[c])))
 end
 public(workspace::Workspace, x::ItemKey) =
-    Computation(pick, public(workspace, workspace.engine.maker[x]), workspace.engine.id[workspace.engine.number[x]])
+    Computation(pick, public(workspace, workspace.engine.maker[x]), workspace.engine.ids[workspace.engine.number[x]])
 public(workspace::Workspace, x::ComputationKey) = public(workspace, x.index)
 public(workspace::Workspace, value::Computation) = Computation(value.f, map(x -> public(workspace, x), value.args), value.settings)
 public(workspace::Workspace, x::Tuple) = map(v -> public(workspace, v), x)
@@ -741,14 +748,14 @@ function evaluate(workspace::Workspace, value::Computation)
     engine = workspace.engine
     while true
         c = onbookkeeper(workspace) do
-            c = evaluated!(workspace, value)
+            c = intern_evaluated!(workspace, value)
             request!(engine, c, VIEWED_ITEM)
             c
         end
         waited(() -> !asked(engine, c) || done(engine, c), workspace)
         state, message, stored = onbookkeeper(() -> (engine.state[c], last(get(engine.errors, c, "" => "")), Stored(workspace, c)), workspace)
         state == ERRORED && error(message)
-        state == COMPUTED && return fetched(workspace, stored; copy=true)
+        state == COMPUTED && return fetch_argument(workspace, stored; copy=true)
     end
 end
 
@@ -763,9 +770,9 @@ computation without running it.
 function computation(workspace::Workspace, value::Union{AbstractString,AbstractDataItem})::Computation
     x = value isa AbstractDataItem ? id(value) : String(value)
     return onbookkeeper(workspace) do
-        n = number(workspace, x)
-        (n == 0 || workspace.engine.latest[n] == 0) && error("The workspace has no value with the id \"$x\"")
-        public(workspace, workspace.engine.latest[n])
+        n = workspace.engine.ids[x]
+        (n == 0 || workspace.engine.versions.latest[n] == 0) && error("The workspace has no value with the id \"$x\"")
+        public(workspace, workspace.engine.versions.latest[n])
     end
 end
 
@@ -784,11 +791,11 @@ end
 
 # The key of a computation that the workspace has, or 0, without adding it.
 key(workspace::Workspace, value::Computation, ::Nothing) = onbookkeeper(workspace) do
-    ## As `evaluated!` finds the keys of the arguments, without adding computations.
+    ## As `intern_evaluated!` finds the keys of the arguments, without adding computations.
     function found(x::Computation)
         if x.f === pick && length(x.args) == 2 && x.args[1] isa Computation && x.args[2] isa AbstractString
             c = found(x.args[1])
-            v = c isa ComputationKey ? output(workspace, c.index, number(workspace, x.args[2])) : Int32(0)
+            v = c isa ComputationKey ? find_value(workspace, c.index, workspace.engine.ids[x.args[2]]) : Int32(0)
             v == 0 || return ItemKey(v)
         end
         c = key(workspace, bound(workspace, Computation(x.f, map(found, x.args), x.settings)))
@@ -814,7 +821,7 @@ function cache_info(workspace::Workspace, value::Computation)
     (c != 0 && workspace.engine.state[c] == COMPUTED) || return (cached=false, bytes=nothing)
     bytes = 0
     for (type, at) in onbookkeeper(() -> Stored(workspace, c).parts, workspace)
-        place = store(workspace, type)
+        place = workspace.stores[type]
         (place !== nothing && haskey(place, type, at)) || return (cached=false, bytes=nothing)
         bytes += DataBrowserAPI.stored_size(place, type, at)
     end
@@ -878,12 +885,12 @@ function materialize_items(workspace::Workspace, ids::AbstractVector{<:AbstractS
         at = revision(workspace, ids)
         stored = onbookkeeper(workspace) do
             engine = workspace.engine
-            [let v = engine.value[number(workspace, x)]
+            [let v = engine.value[engine.ids[x]]
                 v == 0 && error("The workspace has no value with the id \"$x\"")
                 Stored(workspace, engine.maker[v], v)
             end for x in ids]
         end
-        delivered = Vector{AbstractDataItem}(fetched(workspace, stored; copy=true))
+        delivered = Vector{AbstractDataItem}(fetch_argument(workspace, stored; copy=true))
         revision(workspace, ids) == at && return delivered
     end
 end
@@ -897,20 +904,20 @@ showing what it showed until the values are ready.
 """
 function processed(workspace::Workspace, ids::AbstractVector{<:AbstractString})::Bool
     engine = workspace.engine
-    numbers = [number(workspace, x) for x in ids]
-    all(n -> n != 0 && engine.latest[n] != 0 && done(engine, engine.latest[n]), numbers) && return true
-    post!(() -> requested!(workspace, ids), workspace)
+    numbers = [engine.ids[x] for x in ids]
+    all(n -> n != 0 && engine.versions.latest[n] != 0 && done(engine, engine.versions.latest[n]), numbers) && return true
+    post!(() -> request_items!(workspace, ids), workspace)
     return false
 end
 
 # Request the latest version of each of `ids` that is not computed, and return whether one is not;
 # throw the error of one that failed, and for an id that the workspace does not have.
-function requested!(workspace::Workspace, ids)::Bool
+function request_items!(workspace::Workspace, ids)::Bool
     engine, waiting = workspace.engine, false
     for x in ids
-        n = number(workspace, x)
-        (n == 0 || engine.latest[n] == 0) && error("The workspace has no value with the id \"$x\"")
-        c = engine.latest[n]
+        n = engine.ids[x]
+        (n == 0 || engine.versions.latest[n] == 0) && error("The workspace has no value with the id \"$x\"")
+        c = engine.versions.latest[n]
         engine.state[c] == ERRORED && error(last(engine.errors[c]))
         done(engine, c) && continue
         request!(engine, c, VIEWED_ITEM)
@@ -929,10 +936,10 @@ function wait_processed(workspace::Workspace, ids::AbstractVector{<:AbstractStri
     check_code!(workspace)
     engine = workspace.engine
     numbers = Int32[]
-    while onbookkeeper(() -> requested!(workspace, ids), workspace)
-        isempty(numbers) && (numbers = Int32[number(workspace, x) for x in ids])
+    while onbookkeeper(() -> request_items!(workspace, ids), workspace)
+        isempty(numbers) && (numbers = Int32[engine.ids[x] for x in ids])
         ## A later version that nothing asks for yet, as a `process` that a `read` added, is asked for.
-        waited(() -> all(n -> done(engine, engine.latest[n]), numbers) || !all(n -> asked(engine, engine.latest[n]), numbers), workspace)
+        waited(() -> all(n -> done(engine, engine.versions.latest[n]), numbers) || !all(n -> asked(engine, engine.versions.latest[n]), numbers), workspace)
     end
     return @atomic workspace.items.version
 end
@@ -945,8 +952,8 @@ later version, or its latest version was computed again. A visualizer keeps the 
 its value with, and computes the value again when it differs.
 """
 revision(workspace::Workspace, ids::AbstractVector{<:AbstractString})::UInt = foldl(ids; init=UInt(0)) do seed, x
-    n = number(workspace, x)
-    hash(revision(workspace.engine, n == 0 ? 0 : workspace.engine.latest[n]), hash(x, seed))
+    n = workspace.engine.ids[x]
+    hash(revision(workspace.engine, n == 0 ? 0 : workspace.engine.versions.latest[n]), hash(x, seed))
 end
 
 """

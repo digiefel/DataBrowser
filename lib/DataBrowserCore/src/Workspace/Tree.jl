@@ -83,11 +83,11 @@ const NO_IDS = String[]
     recount!(workspace, group, x, holds)
 
 Internal. Make the value `x` a member of `group` in the trees of `workspace`, or with
-`holds = false` no longer one. `membership!` calls it, on the bookkeeper, each time a value
+`holds = false` no longer one. `set_group_membership!` calls it, on the bookkeeper, each time a value
 joins or leaves a group. The next read of a tree applies the change.
 """
 function recount!(workspace::Workspace, group::String, x::String, holds::Bool)::Nothing
-    n = get(workspace.engine.index, x, Int32(0))
+    n = workspace.engine.ids[x]
     @lock workspace.trees push!(get!(Vector{Tuple{String,Int32,Bool}}, workspace.trees[].moved, group), (x, n, holds))
     return nothing
 end
@@ -97,14 +97,14 @@ end
 
 Internal. Make the trees of `workspace` show the value with the number `x` under each of its
 groups, except under a group that also holds another group of `x`: there, `x` shows only under that
-other group. `membership!` calls it, on the bookkeeper, each time the groups of `x` or of one of its
-groups change.
+other group. `set_group_membership!` calls it, on the bookkeeper, each time the groups of `x` or of
+one of its groups change.
 """
 function shown!(workspace::Workspace, x::Int32)::Nothing
     groups = workspace.engine.groups
     ## TODO: two groups that hold each other and `x` hide `x` under both.
     for g in groups[x]
-        recount!(workspace, workspace.engine.id[g], workspace.engine.id[x], !any(h -> h != g && g in groups[h], groups[x]))
+        recount!(workspace, workspace.engine.ids[g], workspace.engine.ids[x], !any(h -> h != g && g in groups[h], groups[x]))
     end
     return nothing
 end
@@ -113,13 +113,13 @@ end
     rooted!(workspace, x)
 
 Internal. Make the trees of `workspace` show the item with the number `x` at their first level when the workspace
-has it and it is in no group, and not otherwise. `write!` and `membership!` call it, on the
-bookkeeper, each time the versions or the groups of an item change.
+has it and it is in no group, and not otherwise. `sync_item_row!` and `set_group_membership!` call
+it, on the bookkeeper, each time the versions or the groups of an item change.
 """
 function rooted!(workspace::Workspace, number::Int32)::Nothing
     engine = workspace.engine
-    root = engine.latest[number] != 0 && isempty(engine.groups[number])
-    x = engine.id[number]
+    root = engine.versions.latest[number] != 0 && isempty(engine.groups[number])
+    x = engine.ids[number]
     @lock workspace.trees begin
         trees = workspace.trees[]
         root == (x in trees.roots) && return nothing

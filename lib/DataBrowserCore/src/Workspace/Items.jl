@@ -49,13 +49,13 @@ Publish a new [`Version`](@ref) of the items, with the next generation, when an 
 """
 function publish!(workspace::Workspace)::Nothing
     engine, items = workspace.engine, workspace.items
-    working = workspace.running > 0 || engine.queued_count > 0 || source_scan_running(workspace)
+    working = workspace.running > 0 || !isempty(engine.queue) || source_scan_running(workspace)
     ## The status of the workspace follows the start and the end of the work.
     changed = !isempty(workspace.changed) || engine.errors !== (@atomic items.version).errors || working != items.working
     (changed && (!(working && items.working) || time() - items.published_at >= PUBLISH_INTERVAL)) || return nothing
     count(kinds, states) = sum(engine.counts[k + 1, s + 1] for k in kinds for s in states)
     computed, errored = Int(COMPUTED), Int(ERRORED)
-    counts = WorkspaceCounts(count((READ,), 0:3), count((READ,), (computed, errored)), engine.items_count,
+    counts = WorkspaceCounts(count((READ,), 0:3), count((READ,), (computed, errored)), length(engine.versions),
         count((PROCESS, GROUP, MEMBER), (computed,)))
     @lock items.lock begin
         @atomic items.version = Version(engine, engine.errors, counts, Threads.atomic_add!(workspace.generation, 1) + 1)
@@ -268,7 +268,7 @@ end
 # The *number* of the item `x` in `version` is the position of its row in that version of the
 # table, or 0 when `version` does not have the item.
 function number(version::Version, x::AbstractString)::Int32
-    n = @lock version.engine.index_lock get(version.engine.index, x, Int32(0))
+    n = version.engine.ids[x]
     return n != 0 && version.columns.version[n] != 0 ? n : Int32(0)
 end
 

@@ -29,23 +29,23 @@ end
 # The fields of the engine that a new session computes again: the values that it holds, what the
 # methods and the code of the project say, the runs of this session, the waits, the priorities and
 # the queues.
-const UNSAVED = (:index_lock, :held, :process_methods, :code, :signatures, :codes, :execution, :running, :again, :waiting, :changed, :priority, :want, :request,
-    :queued, :pending, :buckets, :marks, :settles, :ready, :demanded, :evaluated, :computation)
+const UNSAVED = (:held, :process_methods, :code, :signatures, :codes, :execution, :running, :again, :waiting, :changed, :priority, :want, :request,
+    :queue, :pending, :marks, :settles, :ready, :demanded, :evaluated, :computation)
 
 """
-    save(workspace)
+    save_catalog(workspace)
 
 Save the tables of the engine of `workspace` in its catalog, for the next session on its source,
 in place of the tables saved for that source before. The workspace has stopped. A failure keeps
 the catalog as it was, with a warning.
 """
-function save(workspace::Workspace)::Nothing
+function save_catalog(workspace::Workspace)::Nothing
     ## TODO(perf): closing should cost O(1). Today it writes every table of the engine, about 7 µs
     ## per item: helpers should save what changed while the workspace runs.
     engine, path = workspace.engine, workspace.cache.catalog
     try
         mkpath(dirname(path))
-        fields = Any[name in UNSAVED ? nothing : getfield(engine, name) for name in fieldnames(Engine)]
+        fields = Any[name in UNSAVED ? nothing : name === :ids ? (engine.ids.to_number, engine.ids.to_id) : getfield(engine, name) for name in fieldnames(Engine)]
         ## A computation given to `evaluate` whose function cannot be written leaves them all out.
         evaluated = try
             io = IOBuffer()
@@ -73,12 +73,12 @@ function save(workspace::Workspace)::Nothing
 end
 
 """
-    loaded(path, project, source) -> Engine
+    load_catalog(path, project, source) -> Engine
 
 The engine that the catalog at `path` saved for `source`, with every computation stale and nothing
 asked for; a new engine when there is no catalog for `source`, or when it cannot be read.
 """
-function loaded(path::AbstractString, project::AbstractProject, source::AbstractDataSource)::Engine
+function load_catalog(path::AbstractString, project::AbstractProject, source::AbstractDataSource)::Engine
     fresh = Engine()
     push!(fresh.process_methods, ProcessMethods(project, NoResult))
     isfile(path) || return fresh
@@ -93,7 +93,7 @@ function loaded(path::AbstractString, project::AbstractProject, source::Abstract
         rm(path; force=true)
         return fresh
     end
-    engine = Engine(Any[name in UNSAVED ? getfield(fresh, name) : field for (name, field) in zip(fieldnames(Engine), saved.fields)]...)
+    engine = Engine(Any[name in UNSAVED ? getfield(fresh, name) : name === :ids ? IdTable(field[1], field[2], ReentrantLock()) : field for (name, field) in zip(fieldnames(Engine), saved.fields)]...)
     for T in sort!(collect(keys(engine.type_numbers)); by=T -> engine.type_numbers[T])[2:end]
         push!(engine.process_methods, ProcessMethods(project, T))
     end
@@ -114,8 +114,8 @@ function loaded(path::AbstractString, project::AbstractProject, source::Abstract
         ## Its key is not given again: a new computation would keep its other cells.
         if engine.kind[c] == EVALUATE && !haskey(engine.computation, c)
             engine.state[c] = REMOVED
-            foreach(e -> unlink!(engine, e), input_edges(engine, c))
-            foreach(e -> unlink!(engine, e), reader_edges(engine, c))
+            foreach(e -> remove_edge!(engine, e), input_edges(engine, c))
+            foreach(e -> remove_edge!(engine, e), reader_edges(engine, c))
             continue
         end
         engine.state[c], engine.changed[c] = STALE, true

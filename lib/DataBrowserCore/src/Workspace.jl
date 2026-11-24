@@ -154,23 +154,23 @@ include("Workspace/Tables.jl")
 function Engine()
     column(T, default) = Column{T}(default)
     ints() = Column{Int32}(Int32(0))
-    return Engine(Dict{String,Int32}(), ReentrantLock(),
-        column(String, ""), ints(), ints(), column(String, ""), column(Type, Any), ints(), ints(), column(Any, nothing),
+    return Engine(IdTable(), VersionTable(),
+        ints(), column(String, ""), column(Type, Any), ints(), ints(), column(Any, nothing),
         column(UInt64, UInt64(0)), ints(), Links(), Links(), Links(), Dict{Int32,Vector{Int32}}(),
         column(UInt8, 0x00), ints(), ints(), ints(), ints(), ints(), column(Int32, Int32(-1)), ints(), ints(),
         column(State, REMOVED), column(Bool, false), column(Bool, false), ints(), column(Bool, false), column(UInt8, 0x00), column(UInt8, 0x00),
-        column(UInt8, 0x00), column(UInt8, 0x00), column(UInt32, UInt32(0)),
+        column(UInt8, 0x00), column(UInt32, UInt32(0)),
         column(UInt64, UInt64(0)), column(UInt64, UInt64(0)), column(Type, Nothing), column(UInt64, UInt64(0)),
         ints(), column(Int32, Int32(-1)), ints(), ints(), column(Union{Nothing,ComputationExecution}, nothing),
-        Int32[], Int32(0), Dict{Int32,Vector{Int32}}(), Dict{Int32,Taken}(), Dict{Int32,Vector{Int32}}(),
+        Int32[], Int32(0), Dict{Int32,Vector{Int32}}(), Dict{Int32,GroupCallMembers}(),
         Dict{Computation,Int32}(), Dict{Int32,Computation}(),
         ints(), ints(), ints(), ints(), ints(), ints(), ints(), ints(), column(Bool, false), column(Bool, false), Int32[], Int32(0),
         ints(), ints(), column(Type, NoResult), column(Int32, Int32(1)), column(String, ""),
         column(Union{Nothing,Vector{String}}, nothing), column(Bool, false), column(UInt64, UInt64(0)), column(Any, nothing), ints(), ints(), ints(),
-        Int32[], Int32(0), Dict{Symbol,Column}(),
+        Int32[], Int32(0), MetadataTable(),
         IdDict{Type,Int32}(NoResult => Int32(1)), ProcessMethods[], IdDict{Type,Code}(), Dict{Tuple{UInt8,Int32},Type}(), Dict{Tuple{UInt8,Int32},Code}(),
         Base.PersistentDict{Int32,Pair{String,String}}(),
-        [Int32[] for _ in 1:VIEWED_ITEM], 0, Int32[], Tuple{Int32,Bool}[], Int32[], Int32[], zeros(Int, 5, 5), 0)
+        PriorityQueue(VIEWED_ITEM), Int32[], Tuple{Int32,Bool}[], Int32[], Int32[], zeros(Int, 5, 5))
 end
 
 """
@@ -179,10 +179,10 @@ The ids of the groups of each item, as a column of `Vector{String}`: each cell i
 struct GroupIds <: AbstractVector{Vector{String}}
     engine::Engine
 end
-Base.size(groups::GroupIds) = size(groups.engine.id)
+Base.size(groups::GroupIds) = size(groups.engine.ids.to_id)
 Base.getindex(groups::GroupIds, n::Integer) = let engine = groups.engine
     found = engine.groups.first[n]
-    found == 0 ? String[] : String[engine.id[g] for g in engine.groups[n]]
+    found == 0 ? String[] : String[engine.ids[g] for g in engine.groups[n]]
 end
 
 """
@@ -191,9 +191,9 @@ The id of the source item of each item, as a column of `String`, or `""`.
 struct SourceIds <: AbstractVector{String}
     engine::Engine
 end
-Base.size(sources::SourceIds) = size(sources.engine.id)
+Base.size(sources::SourceIds) = size(sources.engine.ids.to_id)
 Base.getindex(sources::SourceIds, n::Integer) = let engine = sources.engine
-    engine.latest[n] == 0 ? "" : engine.id[engine.source[n]]
+    engine.versions.latest[n] == 0 ? "" : engine.ids[engine.source[n]]
 end
 
 """
@@ -215,7 +215,7 @@ struct Version
     generation::Int
 end
 Version(engine::Engine, errors, counts::WorkspaceCounts, generation::Int) = Version(engine,
-    (; engine.id, version=engine.latest, engine.label, engine.type, engine.value, groups=GroupIds(engine), source=SourceIds(engine)),
+    (; id=engine.ids.to_id, version=engine.versions.latest, engine.label, engine.type, engine.value, groups=GroupIds(engine), source=SourceIds(engine)),
     copy(engine.metadata), errors, counts, generation)
 
 """
@@ -364,8 +364,7 @@ mutable struct Workspace
     unwritten::Set{Int32}
     ## The store that the project chooses for each result type, or a `MemoryStore` when `storage`
     ## throws.
-    stores::IdDict{Type,Union{Nothing,AbstractStore}}
-    stores_lock::ReentrantLock
+    stores::Stores
     items::Items
     ## The shared state, and the lock that its writers take; see `share!`.
     @atomic shared::Shared
@@ -412,12 +411,13 @@ function Workspace(
     catalog = catalog_path(project_name(project))
     folder = dirname(Base.active_project())
     ## A rebuild starts from no catalog; closing then replaces the tables saved for this source.
-    engine = loaded(cache && !rebuild ? catalog : "", project, source)
+    engine = load_catalog(cache && !rebuild ? catalog : "", project, source)
+    cache_state = WorkspaceCache(catalog, cache, nothing, :load)
     workspace = Workspace(
         project, source, folder, engine,
         Worker[], nothing, false, Base.Event(true), Any[], Threads.SpinLock(), false, nothing, Job[], Int32[], 0, 0, (0, 0, 0),
         Write[], 0, Set{Int32}(),
-        IdDict{Type,Union{Nothing,AbstractStore}}(), ReentrantLock(),
+        Stores(project, cache_state),
         Items(engine),
         ## The items sort by their labels until a call to `sort!`.
         (; selection=String[], tags(project, folder)..., order=let labels = SortKeys([:label => false])
@@ -426,7 +426,7 @@ function Workspace(
         ReentrantLock(),
         Views(project, folder),
         Base.Lockable(Trees()),
-        WorkspaceCache(catalog, cache, nothing, :load),
+        cache_state,
         WorkspaceScan(),
         :idle, "", "",
         cache,
@@ -435,7 +435,7 @@ function Workspace(
         CancellationTokenSource(), false,
     )
     ## The trees show the items of the catalog at once.
-    for x in Int32(1):Int32(length(engine.id))
+    for x in Int32(1):Int32(length(engine.ids))
         shown!(workspace, x)
         rooted!(workspace, x)
     end

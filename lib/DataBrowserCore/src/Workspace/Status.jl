@@ -96,13 +96,13 @@ among its arguments, as in `fit("a/1")`.
 """
 function subject(workspace::Workspace, c::Integer)::String
     engine = workspace.engine
-    return engine.kind[c] == EVALUATE ? id(readable(workspace, engine.computation[c])) : engine.id[engine.x[c]]
+    return engine.kind[c] == EVALUATE ? id(readable(workspace, engine.computation[c])) : engine.ids[engine.target[c]]
 end
 
 # A computation as people read it: the key of a computation among its arguments becomes that
 # computation, and the `ItemKey` of a value becomes its id.
 readable(workspace::Workspace, x::ComputationKey) = readable(workspace, public(workspace, x))
-readable(workspace::Workspace, x::ItemKey) = workspace.engine.id[workspace.engine.number[x]]
+readable(workspace::Workspace, x::ItemKey) = workspace.engine.ids[workspace.engine.number[x]]
 readable(workspace::Workspace, x::Computation) = Computation(x.f, map(v -> readable(workspace, v), x.args), x.settings)
 readable(workspace::Workspace, x::Tuple) = map(v -> readable(workspace, v), x)
 readable(workspace::Workspace, x::AbstractVector) = holds_keys(x) ? map(v -> readable(workspace, v), x) : x

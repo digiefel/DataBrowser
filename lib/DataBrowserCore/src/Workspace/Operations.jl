@@ -144,9 +144,8 @@ function stop!(workspace::Workspace)::Nothing
     save(workspace.views, workspace)
     stop_workers!(workspace)
     try
-        workspace.cache.persistent && save(workspace)
-        stores = @lock workspace.stores_lock unique(values(workspace.stores))
-        foreach(store -> store === nothing || close(store), stores)
+        workspace.cache.persistent && save_catalog(workspace)
+        close(workspace.stores)
     finally
         close_source!(workspace.source)
     end
@@ -261,8 +260,8 @@ function scan_source!(workspace::Workspace; rebuild::Bool=false)::Nothing
             canceled()
             read_again += onbookkeeper(workspace) do
                 count(batch) do source_item
-                    source!(workspace, source_item)
-                    engine.state[engine.read[number(workspace, id(source_item))]] in (MISSING, STALE)
+                    upsert_source_item!(workspace, source_item)
+                    engine.state[engine.read[engine.ids[id(source_item)]]] in (MISSING, STALE)
                 end
             end
         end
@@ -271,9 +270,9 @@ function scan_source!(workspace::Workspace; rebuild::Bool=false)::Nothing
             ## The reads of the source items that the source no longer has leave.
             found = Set{String}(id(x) for x in walked)
             gone = 0
-            for x in 1:length(engine.id)
-                engine.read[x] != 0 && engine.source_item[x] isa AbstractDataSourceItem && !(engine.id[x] in found) || continue
-                remove_source_item!(workspace, engine.id[x])
+            for x in 1:length(engine.ids)
+                engine.read[x] != 0 && engine.source_item[x] isa AbstractDataSourceItem && !(engine.ids[x] in found) || continue
+                remove_source_item!(workspace, engine.ids[x])
                 gone += 1
             end
             ## The source group comes after the reads of its members, so that its group `process`

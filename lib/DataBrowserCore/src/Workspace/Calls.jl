@@ -56,7 +56,7 @@ function calls(workspace::Workspace, definitions::AbstractVector{<:Computation})
             kind = at == 0 ? EVALUATE : engine.kind[at]
             ## The source item that a read reads, or the value that a `process` takes, or the
             ## computation.
-            ran_for = kind == READ ? (engine.id[engine.x[at]], label(workspace, engine.id[engine.x[at]])) :
+            ran_for = kind == READ ? (engine.ids[engine.target[at]], label(workspace, engine.ids[engine.target[at]])) :
                 kind != EVALUATE ? (value.args[2].args[2], label(workspace, value.args[2].args[2])) : (id(value), id(value))
             given === value || (ran_for = (given.args[2], label(workspace, given.args[2])))
             failure = at == 0 ? nothing : last(get(engine.errors, at, nothing => nothing))

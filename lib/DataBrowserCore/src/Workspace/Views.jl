@@ -389,13 +389,13 @@ function tell!(views::Views, workspace::Workspace)::Nothing
                     append!(reading, (engine.edge_reader[e] for e in reader_edges(engine, reader)))
                 end
                 any(reader -> engine.running[reader], reading) && continue
-                foreach(c -> stale!(workspace, c), reading)
+                foreach(c -> mark_stale!(workspace, c), reading)
                 delete!(waiting, input)
                 union!(asked, filter(taking -> input in view_inputs(taking), subscribed))
             end
             for input in asked
                 try
-                    found = evaluated!(workspace, input.computation)
+                    found = intern_evaluated!(workspace, input.computation)
                     request!(engine, found, VIEWED_ITEM)
                 catch error
                     @error "The computation of an input could not be added to the workspace" input exception = (error, catch_backtrace())
@@ -425,7 +425,7 @@ function tell!(views::Views, workspace::Workspace)::Nothing
                     later = any(in(waiting), view_inputs(input)) || revision(engine, found) != at
                     Threads.@spawn begin
                         result = try
-                            value = fetched(workspace, onbookkeeper(() -> Stored(workspace, found), workspace); copy=true)
+                            value = fetch_argument(workspace, onbookkeeper(() -> Stored(workspace, found), workspace); copy=true)
                             ids = value isa Selection ? collect(String, value.id) :
                                 value isa AbstractVector && all(x -> x isa AbstractString, value) ? collect(String, value) : nothing
                             (; value, ids, failure="", working=later, asked=at)
@@ -516,11 +516,11 @@ bound_argument(::Workspace, x::ViewInput, _, _) = Computation(identity, x)
 # The value of an input, as `identity(input)` receives it when it runs: the value written to the
 # output that a `Link` names, or `missing` before the first write, and the items of any other input
 # that the workspace has, as a `Selection`.
-function fetched(workspace::Workspace, input::Link)
+function fetch_argument(workspace::Workspace, input::Link)
     views = workspace.views
     return @lock views.lock get(views.values, "view/$(input.view)/output/$(input.output)", missing)
 end
-function fetched(workspace::Workspace, input::ViewInput)
+function fetch_argument(workspace::Workspace, input::ViewInput)
     version = @atomic workspace.items.version
     numbers = filter!(!iszero, Int32[number(version, x) for x in items(workspace, input)])
     return Selection(workspace, version, (@atomic workspace.shared), numbers)
@@ -536,8 +536,8 @@ end
 function argument_revision(workspace::Workspace, input::ViewInput)::UInt64
     seed = hash(:items)
     for x in items(workspace, input)
-        n = number(workspace, x)
-        seed = hash(n == 0 ? UInt64(0) : workspace.engine.result[workspace.engine.latest[n]], hash(x, seed))
+        n = workspace.engine.ids[x]
+        seed = hash(n == 0 ? UInt64(0) : workspace.engine.result[workspace.engine.versions.latest[n]], hash(x, seed))
     end
     return seed
 end
