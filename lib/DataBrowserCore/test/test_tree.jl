@@ -35,21 +35,21 @@ API.read(::TreeProject, ::TreeSource, file::TreeFile) = file.name == "run" ? Run
         lines(; rows=nothing) = read(workspace, "view/tree/input/items"; rows)
 
         # Only the group of the source is in no group.
-        @test lines().table == (id=["samples"], label=["samples"], depth=[0], group=[true], expanded=[false], count=[4],
+        @test lines().table == (id=["samples"], label=["samples"], depth=[0], group=[true], expanded=[false], count=[2],
             readiness=["CURRENT"])
 
-        # An item in two groups has a line under each.
+        # The group of the source also holds `a` and `b`, which show only under `run`.
         W.write!(workspace, "view/tree/state/expanded", ["samples", "run"])
         shown = lines()
-        @test shown.table.id == ["samples", "a", "b", "c", "run", "a", "b"]
-        @test shown.table.depth == [0, 1, 1, 1, 1, 2, 2]
-        @test shown.table.expanded == [true, false, false, false, true, false, false]
-        @test shown.table.count == [4, 0, 0, 0, 2, 0, 0]
-        part = lines(; rows=5:6)
-        @test part.table.id == ["run", "a"] && part.total == 7
+        @test shown.table.id == ["samples", "c", "run", "a", "b"]
+        @test shown.table.depth == [0, 1, 1, 2, 2]
+        @test shown.table.expanded == [true, false, true, false, false]
+        @test shown.table.count == [2, 0, 2, 0, 0]
+        part = lines(; rows=3:4)
+        @test part.table.id == ["run", "a"] && part.total == 5
 
         W.write!(workspace, "view/tree/state/expanded", ["samples"])
-        @test lines().table.id == ["samples", "a", "b", "c", "run"]
+        @test lines().table.id == ["samples", "c", "run"]
 
         # The output selects in the workspace.
         W.write!(workspace, "view/tree/output/selection", ["b", "c"])
@@ -69,7 +69,7 @@ end
                 try
                     W.wait_workspace_idle!(workspace; timeout=20)
                     W.visualize!(workspace, W.TreeView(); id="tree")
-                    @test read(workspace, "view/tree/input/items").table.count == [4]
+                    @test read(workspace, "view/tree/input/items").table.count == [2]
                 finally
                     W.close_workspace!(workspace)
                 end

@@ -436,7 +436,7 @@ function Workspace(
     )
     ## The trees show the items of the catalog at once.
     for x in Int32(1):Int32(length(engine.id))
-        foreach(group -> recount!(workspace, engine.id[group], engine.id[x], true), engine.groups[x])
+        shown!(workspace, x)
         rooted!(workspace, x)
     end
     return workspace

@@ -575,8 +575,13 @@ function membership!(workspace::Workspace, x::Int32, group::Int32, holds::Bool):
     if holds != (group in engine.groups[x])
         holds ? push!(engine.groups, x, group) : delete!(engine.groups, x, group)
         push!(workspace.changed, x)
-        recount!(workspace, engine.id[group], engine.id[x], holds)
+        holds || recount!(workspace, engine.id[group], engine.id[x], false)
+        shown!(workspace, x)
         rooted!(workspace, x)
+        ## The members of `x` that `group` also holds show under `group` only through `x` now.
+        for m in get(engine.members, x, ()), v in (engine.read[m] != 0 ? values(workspace, m) : (m,))
+            group in engine.groups[v] && shown!(workspace, v)
+        end
     end
     for version in versions(engine, x)
         holds ? member!(workspace, x, version, group) : release!(workspace, call(engine, MEMBER, x, version, group))

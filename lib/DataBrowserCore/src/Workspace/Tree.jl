@@ -1,17 +1,16 @@
 # The *tree view* shows items as a tree in which a group is the parent of its members. A client
 # draws the tree line by line: `read` of the input of a `TreeView` gives one row for each *line*,
 # an item at one place of the tree. An item that is a member of two groups has a line under each
-# of them. For a folder `run` with two files, beside a third file, all in the folder `data`:
+# of them, except when one of the two groups holds the other: then the item shows only under the
+# inner group. For a folder `run` with two files, beside a third file, all in the folder `data`:
 #
 # ```text
 #     line  id       depth  group  expanded  count
-#     1     data     0      true   true      4       ▾ data        the group of the source holds
-#     2     a        1      false  false     0           a         every item read from it,
-#     3     b        1      false  false     0           b         so `a` and `b` show under
-#     4     run      1      true   true      2         ▾ run       `data` and under `run`
-#     5     a        2      false  false     0             a
-#     6     b        2      false  false     0             b
-#     7     c        1      false  false     0           c
+#     1     data     0      true   true      2       ▾ data        the group of the source holds
+#     2     run      1      true   true      2         ▾ run       every item read from it, but
+#     3     a        2      false  false     0             a       `a` and `b` show only under
+#     4     b        2      false  false     0             b       `run`, which `data` holds too
+#     5     c        1      false  false     0           c
 # ```
 #
 # The state `expanded` of the view holds the ids of the expanded groups: a client expands or
@@ -39,8 +38,9 @@ items(workspace::Workspace, ::AllItems)::Vector{String} = items(workspace)
     TreeView(; items=AllItems(), expanded=String[], scrollTop=0.0)
 
 A view of kind `:tree`: a tree of the items of its input `items`, in which each group holds its
-members. An item that is a member of several groups shows under each of them, and a group that is
-a member of itself, directly or through other groups, shows collapsed inside itself.
+members. An item that is a member of several groups shows under each of them, except under a group
+that also holds another of these groups: there, it shows only under that other group. A group that
+is a member of itself, directly or through other groups, shows collapsed inside itself.
 
 - The input `items` gives the items at the first level of the tree. With [`AllItems`](@ref), they
   are the items of the workspace that are in no group, so that every other item shows under its
@@ -52,7 +52,7 @@ a member of itself, directly or through other groups, shows collapsed inside its
 
 `read` of the input gives one row for each *line* of the tree, an item at one place of it, from the
 top down. Its columns are `id`; `label`; `depth`, which is 0 at the first level; `group`, whether
-the item is a group; `expanded`; `count`, the number of members of a group; and `readiness`, one of
+the item is a group; `expanded`; `count`, the number of members that show under a group; and `readiness`, one of
 `"CURRENT"`, `"WORKING"`, `"UNPROCESSED"` and `"FAILED"`. `total` is the number of lines, which
 counts the members of the expanded groups only.
 
@@ -89,6 +89,23 @@ joins or leaves a group. The next read of a tree applies the change.
 function recount!(workspace::Workspace, group::String, x::String, holds::Bool)::Nothing
     n = get(workspace.engine.index, x, Int32(0))
     @lock workspace.trees push!(get!(Vector{Tuple{String,Int32,Bool}}, workspace.trees[].moved, group), (x, n, holds))
+    return nothing
+end
+
+"""
+    shown!(workspace, x)
+
+Internal. Make the trees of `workspace` show the value with the number `x` under each of its
+groups, except under a group that also holds another group of `x`: there, `x` shows only under that
+other group. `membership!` calls it, on the bookkeeper, each time the groups of `x` or of one of its
+groups change.
+"""
+function shown!(workspace::Workspace, x::Int32)::Nothing
+    groups = workspace.engine.groups
+    ## TODO: two groups that hold each other and `x` hide `x` under both.
+    for g in groups[x]
+        recount!(workspace, workspace.engine.id[g], workspace.engine.id[x], !any(h -> h != g && g in groups[h], groups[x]))
+    end
     return nothing
 end
 
