@@ -291,8 +291,11 @@ function run_job!(workspace::Workspace, worker::Worker, job::Job)::Done
             ## A group type without a method of `members` gets its members only from `groups`.
             listed = x isa AbstractGroup && applicable(members, x) ? distinct_ids(members(x)) : nothing
             ## Values that several computations may give, with an id that is not that of the value
-            ## that the call takes, are one value when their hashes are equal.
-            shared = taken === nothing || value_id != id(taken) ? Base.invokelatest(hash, x)::UInt64 : UInt64(0)
+            ## that the call takes, are one value when their hashes are equal. Only groups, which
+            ## reads often share, get their hash at once: the bookkeeper asks for the hash of
+            ## another value by describing it again (see `count_root!`). 0 is no hash.
+            shared = (x isa AbstractGroup || job.kind == DESCRIBE) && (taken === nothing || value_id != id(taken)) ?
+                Base.invokelatest(hash, x)::UInt64 : UInt64(0)
             out = Out(x, value_id, String(label(workspace.project, x)), listed, distinct_ids(groups(x)), shared,
                 metadata_dict(metadata(x))::Dict{Symbol,Any}, eager(workspace.project, x)::Bool)
             ## Once the queue is full, the values go with the end of the job: the bookkeeper takes

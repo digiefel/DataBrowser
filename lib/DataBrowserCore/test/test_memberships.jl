@@ -129,13 +129,17 @@ settles(f) = timedwait(f, 20) === :ok
     end
 end
 
-@testset "bags with one id that are not equal conflict until one of them changes" begin
+@testset "values with one id that are not equal conflict until one of them changes" begin
     memberships() do ws, write_file
         write_file("x.dat", "point a 1\nbag B 1 a")
         write_file("y.dat", "point b 2\nbag B 2 b")
         @test settles(() -> !isempty(workspace_status(ws).errors) && !haskey(ws, "B"))
         write_file("y.dat", "point b 2\nbag B 1 b")
         @test settles(() -> isempty(workspace_status(ws).errors) && held(ws, "B") == ["a", "b"])
+        # Points too: equal ones are one point, and different ones conflict.
+        write_file("x.dat", "point a 1\npoint p 5\npoint q 1")
+        write_file("y.dat", "point b 2\npoint p 5\npoint q 2")
+        @test settles(() -> value(ws, "p") == 5 && !haskey(ws, "q") && !isempty(workspace_status(ws).errors))
     end
 end
 

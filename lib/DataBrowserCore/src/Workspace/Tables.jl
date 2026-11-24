@@ -299,6 +299,22 @@ mutable struct GroupCallMembers
 end
 
 """
+The values of one id that come from computations that take no version of it, when there are two or
+more: how many there are, how many have the hash `hash` (0 when no hash is known yet), the
+computation that stands for them when they are one shared value, whether they conflict, and whether
+the shared value is the latest value of the id, so that every computation that gives it states its
+memberships.
+"""
+mutable struct SharedRoots
+    count::Int32
+    matching::Int32
+    hash::UInt64
+    rep::Int32
+    conflicted::Bool
+    shared_on::Bool
+end
+
+"""
     IdTable()
 
 The table of ids of a workspace: maps each string id to its positive `Int32` number and back.
@@ -624,23 +640,10 @@ mutable struct Engine
     const source_item::Column{Any}
     const fingerprint::Column{UInt64}
     const claims::Column{Int32}
-    ## For each number, the values of the id that come from computations that take no version of
-    ## it (see `count_root!`): how many there are, how many have the hash `root_hash`, the hash of
-    ## the first one, the computation that stands for them when they are one shared value, and
-    ## whether they conflict. Whether the shared value is the latest value, so that every
-    ## computation that gives it states its memberships, and the value that states the memberships
-    ## of the id (see `restate!`).
-    const roots::Column{Int32}
-    const matching::Column{Int32}
-    const root_hash::Column{UInt64}
-    const rep::Column{Int32}
-    const conflicted::Column{Bool}
-    const shared_on::Column{Bool}
-    const stating::Column{Int32}
     ## The *memberships*, pairs of a member and a group, both by their numbers (see
-    ## [`Pipeline.jl`](Pipeline.md)): for each one, how many values state it; for each value, the
-    ## memberships that it states, sorted. For each id, the groups in which it has a
-    ## membership, and for each group, its members. For each value, the groups that hold it, also
+    ## [`Pipeline.jl`](Pipeline.md)): for each one that more than one value states, how many do;
+    ## for each value, the memberships that it states, sorted. For each id, the groups in which it
+    ## has a membership, and for each group, its members as they joined in `propagate!`. For each value, the groups that hold it, also
     ## through its source item, and the group processes that take it.
     const memberships::Dict{Tuple{Int32,Int32},Int32}
     const stated::Dict{Int32,Vector{Tuple{Int32,Int32}}}
@@ -648,6 +651,12 @@ mutable struct Engine
     const members::Dict{Int32,Set{Int32}}
     const groups::Links
     const group_calls::Links
+    ## For each id that several computations give without taking a version of it, their counts
+    ## (see `count_root!`); for each id whose latest value states memberships, that value (see
+    ## `restate!`); and the hash of each value that has one, a group or a value described again.
+    const shared::Dict{Int32,SharedRoots}
+    const stating::Dict{Int32,Int32}
+    const value_hash::Dict{Int32,UInt64}
 
     ## For each computation: its kind; the number of the value whose version it takes (for a read,
     ## of its source item); the computation whose version it takes; the key of the value that it
@@ -733,7 +742,6 @@ mutable struct Engine
     const value_members::Column{Union{Nothing,Vector{String}}}
     const value_groups::Column{Vector{String}}
     const value_eager::Column{Bool}
-    const value_hash::Column{UInt64}
     const value_revision::Column{UInt64}
     const held::Column{Any}
     const next_value::Column{Int32}
