@@ -13,6 +13,7 @@ struct ItemRecipe
     label
     collection
     id
+    eager::Bool
     ## The module and the line of the project's code that registered the recipe.
     mod::Module
     registered::LineNumberNode
@@ -27,6 +28,7 @@ struct CollectionRecipe
     members::Union{Nothing,Symbol}
     process
     analyze
+    eager::Bool
 end
 
 """

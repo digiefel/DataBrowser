@@ -112,7 +112,7 @@ numerical analysis or parsing is profiled. Measurements are medians of three run
 
 A scaling sweep checks that the time to open a workspace grows in proportion to its number of
 items. It opens workspaces of 2,500, 10,000 and 40,000 items of one row each, each in a new cache,
-with `background_processing=true`, so that each item is read and processed; `read` and `process`
+with a project whose items are `eager`, so that each item is read and processed; `read` and `process`
 only return prepared values, so the sweep measures the overhead of the workspace. The sweep runs
 twice: once with the items kept in the default `MemoryStore`, and once in a `DuckDBStore` file,
 with the same limits. The name of each measurement of the sweep ends with its store, as in

@@ -7,22 +7,21 @@ is closed then.
 
 Saved edits to code tracked by Revise, including files loaded with `Revise.includet`, are loaded
 automatically while the workspace is open. The workspace then reads the affected source items
-again, in the background. It processes the affected items again when a window shows them or a
-script reads them, or in the background with `background_processing=true`, and computes a
-computation given to `evaluate` again at its next call.
+again, in the background. It processes the affected items again when a window shows them, a
+script reads them, or the project makes them [`eager`](@ref), and computes a computation given to
+`evaluate` again at its next call.
 """
 function open_workspace(
     project::AbstractProject,
     source::AbstractDataSource;
     rebuild::Bool=false,
     cache::Bool=true,
-    background_processing::Bool=false,
 )::Workspace
     ## The first opening logs a line, so that a script run from a shell shows that it goes on.
     @info "Opening workspace" maxlog=1
     opened_source = open_source(source)
     workspace = try
-        Workspace(project, opened_source; rebuild, cache, background_processing)
+        Workspace(project, opened_source; rebuild, cache)
     catch
         close_source!(opened_source)
         rethrow()
@@ -40,8 +39,8 @@ function open_workspace(
 end
 
 """
-Rebuild `workspace` in place. The project cannot change. Omitted `source`, `cache` and
-`background_processing` stay as they are. Omitted `source` is a `copy` of the current source so the
+Rebuild `workspace` in place. The project cannot change. Omitted `source` and `cache` stay as they
+are. Omitted `source` is a `copy` of the current source so the
 closed source's watchers are not reused. `rebuild=true` empties the cache
 first; it is not a stored setting. The selection, the tags and the order set by `sort!` stay.
 
@@ -53,7 +52,6 @@ function modify_workspace!(
     source::Union{Nothing,AbstractDataSource}=nothing,
     rebuild::Bool=false,
     cache::Union{Nothing,Bool}=nothing,
-    background_processing::Union{Nothing,Bool}=nothing,
 )::Nothing
     lock(workspace.lifecycle_lock) do
         workspace.closed && error("Cannot modify a closed workspace")
@@ -61,8 +59,7 @@ function modify_workspace!(
         stop!(workspace)
         try
             fresh = Workspace(workspace.project, opened_source; rebuild,
-                cache=something(cache, workspace.disk_cache),
-                background_processing=something(background_processing, workspace.background_processing))
+                cache=something(cache, workspace.disk_cache))
             ## What a browser keeps of the workspace stays: its lock, its shared state, its views, its
             ## generation. The table `items` comes last, with its catalog: a frame that finds it open
             ## reads the other fields of the rebuilt workspace.
@@ -283,11 +280,10 @@ function scan_source!(workspace::Workspace; rebuild::Bool=false)::Nothing
             ## The source group comes after the reads of its members, so that its group `process`
             ## finds their versions.
             source_group!(workspace, unique(String[id(x) for x in walked]))
-            ## The calls of `process` that are not computed run now.
-            if workspace.background_processing
-                for c in 1:engine.computations
-                    engine.kind[c] in (PROCESS, GROUP, MEMBER) && engine.state[c] != REMOVED && want!(engine, c, BACKGROUND_ITEM)
-                end
+            ## The eager calls of `process` run now.
+            for c in 1:engine.computations
+                engine.kind[c] in (PROCESS, GROUP, MEMBER) && engine.state[c] != REMOVED &&
+                    engine.value_eager[engine.argument[c]] && want!(engine, c, BACKGROUND_ITEM)
             end
             scan.state = read_again == 0 && gone == 0 ? :unchanged : :done
             workspace.cache_state = :ready

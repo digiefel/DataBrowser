@@ -7,6 +7,7 @@ struct ComputationProject <: AbstractProject
     processes::Base.RefValue{Int}
     store_types::Vector{Type}
 end
+DataBrowserAPI.eager(::ComputationProject, ::DataBrowserAPI.AbstractDataItem) = true
 ComputationProject() = ComputationProject(Ref(0), Type[])
 
 # A project store can accept only the type it was configured for.
@@ -70,6 +71,7 @@ end
 struct UncachedComputationProject <: AbstractProject
     project::ComputationProject
 end
+DataBrowserAPI.eager(::UncachedComputationProject, ::DataBrowserAPI.AbstractDataItem) = true
 DataBrowserAPI.project_name(::UncachedComputationProject) = "uncached-computation-graph"
 DataBrowserAPI.storage(::UncachedComputationProject, ::Type{<:ComputationItem}) = nothing
 DataBrowserAPI.storage(project::UncachedComputationProject, ::Type{T}) where {T} =
@@ -83,7 +85,7 @@ DataBrowserAPI.process(project::UncachedComputationProject, value::ComputationIt
     for cached in (true, false)
         counter = ComputationProject()
         project = cached ? counter : UncachedComputationProject(counter)
-        workspace = CW.open_workspace(project, ComputationSource(); cache=false, background_processing=true)
+        workspace = CW.open_workspace(project, ComputationSource(); cache=false)
         try
             CW.wait_workspace_idle!(workspace)
             step = computation(workspace, "sample")
@@ -122,6 +124,7 @@ struct PolicyProject <: AbstractProject
     project::ComputationProject
     retain::Base.RefValue{Bool}
 end
+DataBrowserAPI.eager(::PolicyProject, ::DataBrowserAPI.AbstractDataItem) = true
 struct PolicySource <: AbstractDataSource
     scans::Base.RefValue{Int}
 end
@@ -143,7 +146,7 @@ DataBrowserAPI.process(project::PolicyProject, value::ComputationItem{:read}) = 
             for retain in (true, false)
                 project.retain[] = retain
                 before = project.project.processes[]
-                workspace = CW.open_workspace(project, source; background_processing=true)
+                workspace = CW.open_workspace(project, source)
                 try
                     CW.wait_workspace_idle!(workspace)
                     @test only(items(select(workspace, ["sample"]))).data.signal == [2, 4, 6]
@@ -162,6 +165,7 @@ DataBrowserAPI.process(project::PolicyProject, value::ComputationItem{:read}) = 
 end
 
 struct VectorValueProject <: AbstractProject end
+DataBrowserAPI.eager(::VectorValueProject, ::DataBrowserAPI.AbstractDataItem) = true
 # `S` is `:read` for what `read` gives, and `:processed` for what `process` gives, so that `process`
 # takes only what `read` gives.
 struct VectorValueItem{S} <: AbstractDataItem
@@ -176,7 +180,7 @@ DataBrowserAPI.read(::VectorValueProject, ::ComputationSource, ::ComputationFile
     VectorValueItem([1.0, 2.0, 3.0], 2.5)
 
 @testset "native vectors do not require a table payload encoding or reconstruction" begin
-    workspace = CW.open_workspace(VectorValueProject(), ComputationSource(); cache=false, background_processing=true)
+    workspace = CW.open_workspace(VectorValueProject(), ComputationSource(); cache=false)
     try
         CW.wait_workspace_idle!(workspace)
         value = only(items(select(workspace, ["vector"])))
@@ -190,7 +194,7 @@ DataBrowserAPI.read(::VectorValueProject, ::ComputationSource, ::ComputationFile
 end
 
 @testset "project and interactive work share traversable computations" begin
-    workspace = CW.open_workspace(ComputationProject(), ComputationSource(); cache=false, background_processing=true)
+    workspace = CW.open_workspace(ComputationProject(), ComputationSource(); cache=false)
     try
         CW.wait_workspace_idle!(workspace)
         processed = computation(workspace, "sample")
@@ -226,7 +230,7 @@ end
 failing_fit(item) = error("deliberate fit failure of $(id(item))")
 
 @testset "execution information includes failures without replaying them" begin
-    workspace = CW.open_workspace(ComputationProject(), ComputationSource(); cache=false, background_processing=true)
+    workspace = CW.open_workspace(ComputationProject(), ComputationSource(); cache=false)
     try
         CW.wait_workspace_idle!(workspace)
         value = Computation(error, "deliberate execution failure")
@@ -248,7 +252,7 @@ end
 
 @testset "pipeline computations compose without replaying retained inputs" begin
     project = ComputationProject()
-    workspace = CW.open_workspace(project, ComputationSource(); cache=false, background_processing=true)
+    workspace = CW.open_workspace(project, ComputationSource(); cache=false)
     try
         CW.wait_workspace_idle!(workspace)
         process_step = computation(workspace, "sample")
@@ -270,6 +274,7 @@ end
 
 using DataBrowserSources: DirectorySource, SourceFile
 struct ReplayProject <: AbstractProject end
+DataBrowserAPI.eager(::ReplayProject, ::DataBrowserAPI.AbstractDataItem) = true
 DataBrowserAPI.project_name(::ReplayProject) = "earlier-call-updates"
 DataBrowserAPI.read(::ReplayProject, ::DirectorySource, file::SourceFile) =
     VectorValueItem(parse.(Float64, split(read(file.filepath, String))), 2.5)
@@ -279,7 +284,7 @@ DataBrowserAPI.process(::ReplayProject, value::VectorValueItem{:read}) = VectorV
     mktempdir() do root
         path = joinpath(root, "signal.dat")
         write(path, "1 2")
-        workspace = CW.open_workspace(ReplayProject(), DirectorySource(root); cache=false, background_processing=true)
+        workspace = CW.open_workspace(ReplayProject(), DirectorySource(root); cache=false)
         try
             CW.wait_workspace_idle!(workspace)
             history = CW.calls(workspace, ["vector"])
@@ -304,7 +309,7 @@ DataBrowserAPI.process(::ReplayProject, value::VectorValueItem{:read}) = VectorV
 end
 
 @testset "evaluating a new computation caches its result" begin
-    workspace = CW.open_workspace(ComputationProject(), ComputationSource(); cache=false, background_processing=true)
+    workspace = CW.open_workspace(ComputationProject(), ComputationSource(); cache=false)
     try
         CW.wait_workspace_idle!(workspace)
         count = Ref(0)
@@ -325,7 +330,7 @@ end
     mktempdir() do root
         path = joinpath(root, "signal.dat")
         write(path, "1 2")
-        workspace = CW.open_workspace(ReplayProject(), DirectorySource(root); cache=false, background_processing=true)
+        workspace = CW.open_workspace(ReplayProject(), DirectorySource(root); cache=false)
         try
             CW.wait_workspace_idle!(workspace)
             source = computation(workspace, "vector")
@@ -347,7 +352,7 @@ end
 const code_calls = Ref(0)
 code_increment(value) = (code_calls[] += 1; value + 1)
 @testset "a computation is computed again when its code changes, and only then" begin
-    workspace = CW.open_workspace(ComputationProject(), ComputationSource(); cache=false, background_processing=true)
+    workspace = CW.open_workspace(ComputationProject(), ComputationSource(); cache=false)
     try
         CW.wait_workspace_idle!(workspace)
         value = Computation(code_increment, 4)
@@ -365,6 +370,7 @@ end
 struct KeptProject <: AbstractProject
     values::String
 end
+DataBrowserAPI.eager(::KeptProject, ::DataBrowserAPI.AbstractDataItem) = true
 DataBrowserAPI.project_name(::KeptProject) = "kept-computations"
 DataBrowserAPI.read(::KeptProject, source::ComputationSource, file::ComputationFile) =
     read(ComputationProject(), source, file)
@@ -379,7 +385,7 @@ kept_total(value) = (Threads.atomic_add!(KEPT_CALLS, 1); sum(data(value).signal)
         try
             project = KeptProject(joinpath(depot, "values.duckdb"))
             for _ in 1:2
-                workspace = CW.open_workspace(project, ComputationSource(); background_processing=true)
+                workspace = CW.open_workspace(project, ComputationSource())
                 try
                     CW.wait_workspace_idle!(workspace)
                     @test evaluate(workspace, Computation(kept_total, computation(workspace, "sample"))) == 12
@@ -434,7 +440,7 @@ equal_reader(value) = (Threads.atomic_add!(EQUAL_READERS, 1); 2value)
         try
             project = KeptProject(joinpath(depot, "values.duckdb"))
             for _ in 1:2
-                workspace = CW.open_workspace(project, ComputationSource(); background_processing=true)
+                workspace = CW.open_workspace(project, ComputationSource())
                 try
                     CW.wait_workspace_idle!(workspace)
                     value = Computation(equal_reader, Computation(equal_input, 4))

@@ -19,6 +19,7 @@ DataBrowserAPI.reconstruct(::Type{FitTestDevice}, name::AbstractString, data, me
 
 # A workspace of the devices.
 struct FitTestProject <: DataBrowserAPI.AbstractProject end
+DataBrowserAPI.eager(::FitTestProject, ::DataBrowserAPI.AbstractDataItem) = true
 struct FitTestSource <: DataBrowserAPI.AbstractDataSource
     devices::Vector{FitTestDevice}
 end
@@ -39,7 +40,7 @@ const W = DataBrowserCore.Workspace
 
 # `f(workspace, selection)` for a workspace of `devices`, with all of them selected.
 function in_workspace(f, devices)
-    workspace = W.open_workspace(FitTestProject(), FitTestSource(devices); cache=false, background_processing=true)
+    workspace = W.open_workspace(FitTestProject(), FitTestSource(devices); cache=false)
     try
         W.wait_workspace_idle!(workspace)
         return f(workspace, W.select(workspace, [device.name for device in devices]))

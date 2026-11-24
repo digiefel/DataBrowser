@@ -101,6 +101,29 @@ There is no default: the workspace calls `process` only for a value that a metho
 """
 process(::AbstractProject, ::AbstractDataItem, ::AbstractGroup)
 
+"""
+    eager(project, value) -> Bool
+
+Whether the workspace calls `process` on `value` as soon as `value` exists, before a window shows
+its result or a script asks for it. The default is `false`: the workspace reads every source item
+at once, and makes the groups that the reads give, but calls `process` on a value only when its
+result is needed.
+
+`value` is the value that the call takes first after the project: the item of
+`process(project, item)`, the group of `process(project, group, members)` and the member of
+`process(project, member, group)`. A method for a type makes every value of that type eager:
+
+```julia
+DataBrowserAPI.eager(::MyProject, ::RawTrace) = true
+```
+
+Like `label`, `eager` describes a value, so it runs once for each new value, and it has to be
+quick. When the code of `eager` changes, the workspace asks it again for every value of the types
+that it applies to: a call that becomes eager runs, and a call that stops being eager keeps its
+result, but runs again only when its result is needed.
+"""
+eager(::AbstractProject, ::AbstractDataItem)::Bool = false
+
 # ---------------------------------------------------------------------------
 # reconstruct
 # ---------------------------------------------------------------------------

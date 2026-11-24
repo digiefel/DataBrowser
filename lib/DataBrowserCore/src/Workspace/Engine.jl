@@ -31,8 +31,8 @@
 #
 # 1. what a window shows and what a script asks for (`VIEWED_ITEM`);
 # 2. the reads of source items (`SOURCES_FIRST`);
-# 3. the calls of `process`, in the background (`BACKGROUND_ITEM`), only with
-#    `background_processing=true`.
+# 3. the calls of `process` on the values that the project makes [`eager`](@ref), in the background
+#    (`BACKGROUND_ITEM`).
 #
 # A computation whose input is not current yet requests it with its own priority, and waits for it.
 # A group process waits only for the member computations that are queued or run already: it takes
@@ -251,7 +251,7 @@ run!(workspace::Workspace, worker::Worker, job::Job)::Int = trypush!(worker.done
     Done(workspace, worker, job)
 
 Run `job` on a worker: call its function, describe the values that it gives (their ids, labels,
-members and metadata, which are the project's code too) into the queue `outs` of the worker, and
+members, metadata and `eager`, which are the project's code too) into the queue `outs` of the worker, and
 give its end. A value `isequal` to the version that a `process` takes is no new version: the chain
 of versions of its id ends there. A result of the wrong type fails the job: a `read` or a `process`
 must return an `AbstractDataItem`, or a vector of them. So does a result that gives one id twice.
@@ -285,7 +285,7 @@ function Done(workspace::Workspace, worker::Worker, job::Job)::Done
             seen === nothing || (value_id in seen ? error("it gives the id \"$value_id\" twice") : push!(seen, value_id))
             taken !== nothing && value_id == id(taken) && Base.invokelatest(isequal, x, taken) && continue
             out = Out(x, value_id, String(label(workspace.project, x)), x isa AbstractGroup ? collect(String, members(x)) : nothing,
-                metadata_dict(metadata(x)))
+                metadata_dict(metadata(x)), eager(workspace.project, x)::Bool)
             ## Once the queue is full, the values go with the end of the job: the bookkeeper takes
             ## them out of the queue only then.
             if more !== nothing || trypush!(worker.outs, out) == 0
@@ -684,14 +684,14 @@ end
     queue!(engine, c)
 
 Put the computation `c` in the bucket of its priority, when it is missing or stale, has a
-priority, and no job runs for it.
+priority, and no job runs for it; take it out of its bucket when it has no priority now.
 """
 function queue!(engine::Engine, c::Integer)::Nothing
     p = engine.priority[c]
-    (p == 0 || engine.running[c] || !(engine.state[c] in (MISSING, STALE)) || engine.queued[c] == p) && return nothing
-    engine.queued[c] == 0 && (engine.queued_count += 1)
+    (engine.running[c] || !(engine.state[c] in (MISSING, STALE)) || engine.queued[c] == p) && return nothing
+    (engine.queued[c] == 0) == (p == 0) || (engine.queued_count += p == 0 ? -1 : 1)
     engine.queued[c] = p
-    push!(engine.buckets[p], c)
+    p == 0 || push!(engine.buckets[p], c)
     return nothing
 end
 
@@ -699,13 +699,14 @@ end
     want!(engine, c, priority)
     request!(engine, c, priority)
 
-Want the computation `c` with `priority`, as background work wants it, or request it, as a window
-or a script does. A want lasts; a request ends when the computation is current or failed. The
+Want the computation `c` with `priority`, as background work wants it, or with 0 no longer, or
+request it, as a window or a script does. A want lasts; a request ends when the computation is
+current or failed. The
 computation runs at the highest of the two, and so do the inputs that it waits for, except the
 member versions that a group process waits for.
 """
 function want!(engine::Engine, c::Integer, p::UInt8)::Nothing
-    engine.want[c] = max(engine.want[c], p)
+    engine.want[c] = p
     demand!(engine, c)
     return nothing
 end

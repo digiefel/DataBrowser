@@ -26,9 +26,9 @@
 # `process` method changes nothing in what it returns, the computations that read its values do not
 # run again.
 #
-# The code that describes the values of a computation, the `label`, `id`, `members` and `metadata`
-# methods of their types, has a revision too: when only that code changes, the computation takes its
-# values from their stores and describes them again, without calling its function.
+# The code that describes the values of a computation, the `label`, `id`, `members`, `metadata` and
+# `eager` methods of their types, has a revision too: when only that code changes, the computation
+# takes its values from their stores and describes them again, without calling its function.
 #
 # ## Results
 #
@@ -158,7 +158,7 @@ The functions, methods and types whose code runs when a function is called with 
 types of `signature`. For `read` and `process`, these are the types of the arguments after the
 project, and the methods of the project that can apply to them; the values of the members of a
 group count as their type. For the signature `Tuple{typeof(label),P,T}`, which describes the values
-of type `T`, these are `T` and its `label`, `id`, `members` and `metadata` methods. Else the root is
+of type `T`, these are `T` and its `label`, `id`, `members`, `metadata` and `eager` methods. Else the root is
 the function. A callable object that is not a function, such as a fit, runs the methods that make
 its type callable, whose parameters include the types of the functions it holds. A type, such as
 `SourceGroup`, runs its constructors.
@@ -171,12 +171,13 @@ function code_roots(project::AbstractProject, signature::Type, f)::Vector
     return f isa Function ? Any[f] : Any[f isa Type ? f : typeof(f); collect(methods(f))]
 end
 function code_roots(project::AbstractProject, ::Type{<:Tuple{typeof(label),Any,T}}, f)::Vector where {T}
-    signatures = [(label, Tuple{typeof(project),T}), (label, Tuple{T}), (id, Tuple{T}), (members, Tuple{T}), (metadata, Tuple{T})]
+    signatures = [(label, Tuple{typeof(project),T}), (label, Tuple{T}), (id, Tuple{T}), (members, Tuple{T}), (metadata, Tuple{T}),
+        (eager, Tuple{typeof(project),T})]
     return Any[T; [method for (g, types) in signatures for method in methods(g, types)]]
 end
 
 # The code revision of the description of the values of the computation `c`: the `label`, `id`,
-# `members` and `metadata` methods of their types, which it finds by their type numbers.
+# `members`, `metadata` and `eager` methods of their types, which it finds by their type numbers.
 described(workspace::Workspace, c::Integer)::UInt64 = foldl(values_of(workspace.engine, c); init=UInt64(0)) do seed, v
     engine, T = workspace.engine, workspace.engine.type_number[v]
     found = get(engine.codes, (DESCRIBE, T), nothing)
@@ -488,8 +489,8 @@ end
 # otherwise; `evaluate`, `select(workspace, ids)` and `materialize_items` do the same check first
 # when a method was defined since the last check. When the code revision of a signature changed, its
 # computations become stale, and with them every computation that reads them: source items are read
-# again, as if the source had changed them, and items are processed again when a window shows them or
-# a script reads them, or in the background with `background_processing=true`. The same code defined
+# again, as if the source had changed them, and items are processed again when a window shows them, a
+# script reads them, or the project makes them `eager`. The same code defined
 # again, as when a script runs again, changes nothing.
 #
 # The code revision does not see a mutable value changed in place, nor a change to a macro: the

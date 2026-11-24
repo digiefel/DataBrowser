@@ -26,6 +26,7 @@ using DataBrowserAPI:
 import DataBrowserAPI:
     id,
     data,
+    eager,
     label,
     members,
     metadata,

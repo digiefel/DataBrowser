@@ -28,6 +28,8 @@ function define!(project::Project{N}, r::ItemRecipe) where {N}
         :process, [:(::$P), :(value::$D)], :($_items(value, $(r.expand), $(r.id), $(r.process), $(r.analyze))))
     r.label === nothing ? forget(label, P, R) : define(r.mod, r.registered, :label,
         [:(::$P), :(item::$R)], :(String($(r.label)(item.data, item.metadata))))
+    E = Union{R,D}
+    r.eager ? define(r.mod, r.registered, :eager, [:(::$P), :(::$E)], true) : forget(eager, P, E)
     return nothing
 end
 
@@ -58,5 +60,13 @@ function define!(project::Project{N}, mod::Module, line::LineNumberNode) where {
         [:(::$P), :(::$SourceGroup), :(items::$V)], :($_collections(items, ($(paths...),), $waiting)))
     isempty(waiting) ? forget(process, P, C, V) : define(mod, line, :process,
         [:(::$P), :(collection::$C), :(items::$V)], :($_processed(collection, items, ($(levels...),))))
+    for c in project.collections
+        L = NamedCollection{c.level}
+        any(r -> r.level === c.level && r.eager, project.collections) ?
+            define(mod, line, :eager, [:(::$P), :(::$L)], true) : forget(eager, P, L)
+    end
+    ## TODO: the collections come from the read of the source in the next step; until then, the
+    ## process of the source group that makes them is eager.
+    isempty(paths) ? forget(eager, P, SourceGroup) : define(mod, line, :eager, [:(::$P), :(::$SourceGroup)], true)
     return nothing
 end

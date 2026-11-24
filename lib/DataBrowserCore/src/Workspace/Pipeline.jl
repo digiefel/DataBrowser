@@ -276,7 +276,7 @@ function given!(workspace::Workspace, c::Integer, outs::Union{Nothing,Vector{Out
     ids = outs === nothing ? Int32[] : Int32[number!(workspace, out.id) for out in outs]
     same = had && outs !== nothing && length(before) == length(outs) &&
         all(((v, out),) -> engine.id[engine.number[v]] == out.id && engine.value_type[v] === typeof(out.value) &&
-            isequal(engine.value_members[v], out.members), zip(before, outs))
+            isequal(engine.value_members[v], out.members) && engine.value_eager[v] == out.eager, zip(before, outs))
     ## Each value that `c` gives again keeps its key, found among the claims of its id, and joins
     ## the chain of the values of `c` again; the values still marked -1 leave.
     foreach(v -> engine.next_value[v] = -1, before)
@@ -293,6 +293,7 @@ function given!(workspace::Workspace, c::Integer, outs::Union{Nothing,Vector{Out
         engine.type_number[v] = type_number!(workspace, typeof(out.value))
         engine.value_label[v] = out.label
         engine.value_members[v] = out.members
+        engine.value_eager[v] = out.eager
         metadata!(workspace, v, out.metadata)
         last == 0 ? (engine.first_value[c] = v) : (engine.next_value[last] = v)
         engine.next_value[v], last = 0, v
@@ -372,7 +373,7 @@ function released!(workspace::Workspace, v::Int32)::Nothing
     forget!(workspace, engine.value_type[v], engine.value_revision[v], engine.maker[v])
     delete!(workspace.unwritten, v)
     metadata!(workspace, v, nothing)
-    for column in (engine.maker, engine.value_type, engine.type_number, engine.value_label, engine.value_members,
+    for column in (engine.maker, engine.value_type, engine.type_number, engine.value_label, engine.value_members, engine.value_eager,
             engine.value_revision, engine.held, engine.next_value, engine.next_claim)
         column[v] = column.default
     end
@@ -587,13 +588,15 @@ end
 
 The call of `kind` that takes the value `argument`, the version of `x` that `c` gives: a new
 computation, or the one that exists, stale when it takes another value now. A new call is a version
-of `x` one deeper than `c`, without a result. Calls of `process` run in the background only with
-`background_processing`, and after the scan.
+of `x` one deeper than `c`, without a result. A call runs without being asked when the value that it
+takes is [`eager`](@ref); the calls made during the scan wait for its end.
 """
 function call!(workspace::Workspace, kind::UInt8, x::Int32, c::Integer, argument::Integer, group::Integer=0, group_value::Integer=0)::Nothing
     engine = workspace.engine
     found = call(engine, kind, x, c, group)
+    wanted = engine.value_eager[argument] ? BACKGROUND_ITEM : 0x00
     if found != 0
+        source_scan_running(workspace) || engine.want[found] == wanted || want!(engine, found, wanted)
         ## A group process takes the members that its group has now, and a member process reads
         ## the computation of the group value that it takes: the edge of its inputs that is not
         ## the one to `c`.
@@ -616,7 +619,7 @@ function call!(workspace::Workspace, kind::UInt8, x::Int32, c::Integer, argument
     engine.next_call[found], engine.first_call[c] = engine.first_call[c], found
     edge!(engine, c, found)
     kind == MEMBER && edge!(engine, engine.maker[group_value], found)
-    workspace.background_processing && !source_scan_running(workspace) && want!(engine, found, BACKGROUND_ITEM)
+    wanted == 0 || source_scan_running(workspace) || want!(engine, found, wanted)
     kind == GROUP && members!(workspace, found, Int32[number!(workspace, m) for m in something(engine.value_members[argument], ())])
     given!(workspace, found, nothing)
     return nothing

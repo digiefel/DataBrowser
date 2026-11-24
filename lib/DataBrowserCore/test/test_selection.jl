@@ -6,6 +6,7 @@ import DataBrowserCore.Workspace as W
 
 
 struct ChipsProject <: AbstractProject end
+DataBrowserAPI.eager(::ChipsProject, ::DataBrowserAPI.AbstractDataItem) = true
 DataBrowserAPI.project_name(::ChipsProject) = "chips"
 struct ChipsSource <: AbstractDataSource end
 struct ChipsFile <: AbstractDataSourceItem end
@@ -37,7 +38,7 @@ DataBrowserAPI.process(::ChipsProject, ::Sweep{:read}) = [
 ]
 
 @testset "select gives the items as a table" begin
-    workspace = W.open_workspace(ChipsProject(), ChipsSource(); cache=false, background_processing=true)
+    workspace = W.open_workspace(ChipsProject(), ChipsSource(); cache=false)
     try
         W.wait_workspace_idle!(workspace; timeout=20)
         selection = W.select(workspace, ["IV_A", "IV_B"])
@@ -69,7 +70,7 @@ DataBrowserAPI.process(::ChipsProject, ::Sweep{:read}) = [
 end
 
 @testset "select(workspace, f) follows the items and the order of sort!" begin
-    workspace = W.open_workspace(ChipsProject(), ChipsSource(); cache=false, background_processing=true)
+    workspace = W.open_workspace(ChipsProject(), ChipsSource(); cache=false)
     try
         W.wait_workspace_idle!(workspace; timeout=20)
         sweeps() = W.select(workspace, row -> startswith(row.id, "IV") && !("bad" in row.tags)).id
@@ -101,7 +102,7 @@ end
 end
 
 @testset "a computation reads items of the workspace" begin
-    workspace = W.open_workspace(ChipsProject(), ChipsSource(); cache=false, background_processing=true)
+    workspace = W.open_workspace(ChipsProject(), ChipsSource(); cache=false)
     try
         W.wait_workspace_idle!(workspace; timeout=20)
         sweeps = W.materialize_items(workspace, ["IV_A", "IV_B"])

@@ -168,8 +168,8 @@ results it reads. For example, suppose a source lists source items `a` and `b` p
 source item `g` whose members are `a` and `b`. Its project defines `read` returning `Item` for `a`
 and `b` and `Group` for `g`, `process(project, x::Item)` returning `ProcessedItem`,
 `process(project, g::Group, members::AbstractVector{ProcessedItem})`, and
-`process(project, x::ProcessedItem, g::Group)` returning a fourth type. Opened with
-`background_processing=true`, which runs every computation, the workspace holds these computations:
+`process(project, x::ProcessedItem, g::Group)` returning a fourth type. When every
+value is `eager`, which runs every computation, the workspace holds these computations:
 
 ```text
     #    function call                      kind             inputs   returns
@@ -202,7 +202,7 @@ while a member that is itself a group without that type expands into the matchin
 own members, so a method on the top group reaches everything below it. When a member's latest
 version failed, the group `process` fails with it, until the member is repaired. A member `process`
 does not run on a version that a member `process` of the same group gave. By default
-`background_processing` is off: the workspace runs reads automatically, and runs a `process`
+no value is `eager`: the workspace runs reads automatically, and runs a `process`
 computation only when a script asks for its item, so computations 7 and 8 appear only after
 computations 2 and 4 run. A group `process` then takes each member at the latest matching version among versions that
 already have a result or are scheduled to run.
@@ -311,7 +311,7 @@ until the next session, which runs it again.
     A computation calls its function only when its revision is not the one of its last result.
 ```
 
-The workspace *wants* every `read` (and every other computation when `background_processing=true`)
+The workspace *wants* every `read` (and every call of `process` on an `eager` value)
 to run in the background. A script *requests* the computations it needs, which run ahead of wanted
 ones. A computation runs only when something wants or requests it, or a computation that reads it.
 One task, the *bookkeeper*, takes the missing or stale computations that are wanted or requested,

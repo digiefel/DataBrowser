@@ -89,12 +89,12 @@ end
             read=file -> parse.(Int, split(read(file.filepath, String))),
             expand=(data, _) -> [(data=(x=[n],), metadata=Dict(:channel => n)) for n in data],
             id=(_, meta) -> meta[:channel],
-            collection=(_, meta) -> (wafer="W1", device=meta[:filename]))
-        register_collection!(project, :wafer; analyze=(data, _) -> [Dict(:wafer_count => length(data)) for _ in data])
-        register_collection!(project, :device; members=:trace,
+            collection=(_, meta) -> (wafer="W1", device=meta[:filename]), eager=true)
+        register_collection!(project, :wafer; analyze=(data, _) -> [Dict(:wafer_count => length(data)) for _ in data], eager=true)
+        register_collection!(project, :device; members=:trace, eager=true,
             process=(data, _) -> [(x=d.x .+ length(data),) for d in data],
             analyze=(data, meta) -> [(count=length(data), rank=count(n -> n[:channel] < m[:channel], meta) + 1) for m in meta])
-        workspace = open_workspace(project, DirectorySource(root); cache=false, background_processing=true)
+        workspace = open_workspace(project, DirectorySource(root); cache=false)
         try
             wait_workspace_idle!(workspace; timeout=20)
             wafer = only(items(select(workspace, ["wafer:W1"])))

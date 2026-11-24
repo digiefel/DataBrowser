@@ -5,6 +5,7 @@ import DataBrowserAPI as API
 items_of(ws) = setdiff(query_items(ws), [API.id(ws.source)])
 
 struct FileProject <: API.AbstractProject end
+API.eager(::FileProject, ::API.AbstractDataItem) = true
 API.project_name(::FileProject) = "file updates"
 
 # `S` is `:read` for what `read` gives, and `:processed` for what `process` gives, so that `process`
@@ -41,7 +42,7 @@ end
         a, b = joinpath(root, "a.dat"), joinpath(root, "b.dat")
         write(a, "a 4")
         write(b, "b 9")
-        ws = open_workspace(FileProject(), DirectorySource(root); cache=false, background_processing=true)
+        ws = open_workspace(FileProject(), DirectorySource(root); cache=false)
         try
             wait_workspace_idle!(ws; timeout=20)
             @test [API.data(item).value for item in API.items(select(ws, ["a", "b"]))] == [[2.0], [3.0]]
@@ -70,7 +71,7 @@ end
     mktempdir() do root
         path = joinpath(root, "sample.dat")
         write(path, "sample -1")
-        ws = open_workspace(FileProject(), DirectorySource(root); cache=false, background_processing=true)
+        ws = open_workspace(FileProject(), DirectorySource(root); cache=false)
         try
             wait_workspace_idle!(ws; timeout=20)
             @test !isempty(workspace_status(ws).errors)
@@ -108,7 +109,7 @@ end
         a, b = joinpath(root, "a.dat"), joinpath(root, "b.dat")
         write(a, "sample 4")
         write(b, "sample 9")
-        ws = open_workspace(FileProject(), DirectorySource(root); cache=false, background_processing=true)
+        ws = open_workspace(FileProject(), DirectorySource(root); cache=false)
         try
             wait_workspace_idle!(ws; timeout=20)
             # The tree shows each file in place of the item in conflict.

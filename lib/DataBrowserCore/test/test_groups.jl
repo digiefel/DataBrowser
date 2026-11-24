@@ -7,6 +7,7 @@ struct GroupProject <: API.AbstractProject
     # The file that keeps the readings across openings.
     values::String
 end
+API.eager(::GroupProject, ::API.AbstractDataItem) = true
 API.project_name(::GroupProject) = "groups"
 
 # A file holds a name and one number on each line.
@@ -96,7 +97,7 @@ end
 # `f(workspace)` for a workspace of the files in `root`, with its cache and readings in `depot`.
 function in_workspace(f, root, depot)
     pushfirst!(DEPOT_PATH, depot)
-    ws = open_workspace(GroupProject(joinpath(depot, "values.duckdb")), DirectorySource(root); background_processing=true)
+    ws = open_workspace(GroupProject(joinpath(depot, "values.duckdb")), DirectorySource(root))
     try
         wait_workspace_idle!(ws; timeout=20)
         f(ws)
@@ -216,6 +217,7 @@ end
 struct ConflictProject <: API.AbstractProject
     values::String
 end
+API.eager(::ConflictProject, ::API.AbstractDataItem) = true
 API.project_name(::ConflictProject) = "conflicts"
 API.storage(project::ConflictProject, ::Type{Reading}) = DuckDBStore(project.values)
 API.read(::ConflictProject, ::DirectorySource, file::SourceFile) =
@@ -252,7 +254,7 @@ function conflict_workspace(f, round)
         root, depot = mkpath(joinpath(dir, "files", "run")), mkpath(joinpath(dir, "depot"))
         write(joinpath(root, "a.dat"), "1")
         pushfirst!(DEPOT_PATH, depot)
-        ws = open_workspace(ConflictProject(joinpath(depot, "values.duckdb")), DirectorySource(dirname(root)); background_processing=true)
+        ws = open_workspace(ConflictProject(joinpath(depot, "values.duckdb")), DirectorySource(dirname(root)))
         try
             wait_workspace_idle!(ws; timeout=20)
             f(ws)

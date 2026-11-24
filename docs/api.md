@@ -70,6 +70,7 @@ that no method takes.
 Base.read(::DataBrowserAPI.AbstractProject, ::DataBrowserAPI.AbstractDataSource, ::DataBrowserAPI.AbstractDataSourceItem)
 DataBrowserAPI.SourceGroup
 DataBrowserAPI.process
+DataBrowserAPI.eager
 DataBrowserAPI.reconstruct
 ```
 

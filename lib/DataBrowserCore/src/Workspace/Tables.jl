@@ -313,12 +313,12 @@ struct Job
 end
 const NO_JOB = Job(0, 0x00, nothing, (), (;), nothing, 0)
 
-# A job that only computes the labels, ids, members and metadata of values again.
+# A job that only describes values again: their labels, ids, members, metadata and `eager`.
 const DESCRIBE = 0x05
 
 """
-One value that a job gave, as the worker describes it: the value, its id, label and members, and
-its metadata.
+One value that a job gave, as the worker describes it: the value, its id, label and members, its
+metadata, and whether it is [`eager`](@ref).
 """
 struct Out
     value::Any
@@ -326,8 +326,9 @@ struct Out
     label::String
     members::Union{Nothing,Vector{String}}
     metadata::Dict{Symbol,Any}
+    eager::Bool
 end
-const NO_OUT = Out(nothing, "", "", nothing, Dict{Symbol,Any}())
+const NO_OUT = Out(nothing, "", "", nothing, Dict{Symbol,Any}(), false)
 
 """
 The end of a job, as the worker gives it back: the job, whether it failed, how many values it gave
@@ -495,7 +496,8 @@ mutable struct Engine
     edges::Int32
 
     ## For each value: the number of its id; the computation that gave it; its type and the number
-    ## of the type; its label; the ids of its members when it is a group; its revision, under which
+    ## of the type; its label; the ids of its members when it is a group; whether the calls of
+    ## `process` that take it run without being asked (see `eager`); its revision, under which
     ## the store of its type keeps it; the value itself while a job may take it; the next value of
     ## its computation and of its id; how many computations given to `evaluate` take it.
     const number::Column{Int32}
@@ -504,6 +506,7 @@ mutable struct Engine
     const type_number::Column{Int32}
     const value_label::Column{String}
     const value_members::Column{Union{Nothing,Vector{String}}}
+    const value_eager::Column{Bool}
     const value_revision::Column{UInt64}
     const held::Column{Any}
     const next_value::Column{Int32}

@@ -22,8 +22,9 @@ API.fingerprint(::SourceItem) = 1
             read = _ -> (x=[2],),
             process = (data, _) -> saved_process(data),
             analyze = (data, _) -> Dict(:total => sum(data.x)),
+            eager = true,
         )
-        workspace = open_workspace(project, Source(); cache=false, background_processing=true)
+        workspace = open_workspace(project, Source(); cache=false)
         try
             wait_workspace_idle!(workspace; timeout=20)
             ids = setdiff(query_items(workspace), [API.id(workspace.source)])

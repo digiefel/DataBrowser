@@ -59,13 +59,16 @@ API.items(source::PreparedSource; kwargs...) = source.items
 
 """
 Callback counts are correctness checks, not performance measurements. With `values`, the items are
-kept in a DuckDB file at that path, so that they remain after a reopen.
+kept in a DuckDB file at that path, so that they remain after a reopen. With `eager`, every item is
+processed as soon as it is read.
 """
 Base.@kwdef struct BenchProject <: API.AbstractProject
     reads::Threads.Atomic{Int} = Threads.Atomic{Int}(0)
     processes::Threads.Atomic{Int} = Threads.Atomic{Int}(0)
     values::Union{Nothing,String} = nothing
+    eager::Bool = false
 end
+API.eager(project::BenchProject, ::BenchItem) = project.eager
 # The 64 MiB of tables of the cache workload fit in memory with their metadata.
 API.storage(project::BenchProject, ::Type{<:BenchItem}) = project.values === nothing ?
     MemoryStore() : DuckDBStore(project.values)
@@ -147,20 +150,20 @@ function measure_scaling(sources, store::Symbol)
             ws = nothing
             file = store === :duckdb ? joinpath(first(DEPOT_PATH), "values.duckdb") : nothing
             try
-                project = BenchProject(; values=file)
+                project = BenchProject(; values=file, eager=true)
                 allocated = Base.gc_bytes()
                 scan = @elapsed begin
-                    ws = Workspace.open_workspace(project, source; background_processing=true)
+                    ws = Workspace.open_workspace(project, source)
                     settle!(ws)
                 end
                 sort(setdiff(Workspace.query_items(ws), [id(ws.source)])) == ids || error("Incorrect indexed items")
                 push!(scan_s, scan + @elapsed(Workspace.close_workspace!(ws)))
                 push!(scan_bytes, Base.gc_bytes() - allocated)
                 callback_counts(project) == (length(ids), length(ids)) || error("Unexpected scan callbacks")
-                project = BenchProject(; values=file)
+                project = BenchProject(; values=file, eager=true)
                 allocated = Base.gc_bytes()
                 reopen = @elapsed begin
-                    ws = Workspace.open_workspace(project, source; background_processing=true)
+                    ws = Workspace.open_workspace(project, source)
                     settle!(ws)
                 end
                 push!(reopen_s, reopen)

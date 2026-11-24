@@ -51,6 +51,7 @@ import DataBrowserAPI:
     members,
     metadata,
     process,
+    eager,
     read,
     reconstruct,
     open_source,
@@ -165,7 +166,7 @@ function Engine()
         Dict{Computation,Int32}(), Dict{Int32,Computation}(),
         ints(), ints(), ints(), ints(), ints(), ints(), ints(), ints(), column(Bool, false), column(Bool, false), Int32[], Int32(0),
         ints(), ints(), column(Type, NoResult), column(Int32, Int32(1)), column(String, ""),
-        column(Union{Nothing,Vector{String}}, nothing), column(UInt64, UInt64(0)), column(Any, nothing), ints(), ints(), ints(),
+        column(Union{Nothing,Vector{String}}, nothing), column(Bool, false), column(UInt64, UInt64(0)), column(Any, nothing), ints(), ints(), ints(),
         Int32[], Int32(0), Dict{Symbol,Column}(),
         IdDict{Type,Int32}(NoResult => Int32(1)), ProcessMethods[], IdDict{Type,Code}(), Dict{Tuple{UInt8,Int32},Type}(), Dict{Tuple{UInt8,Int32},Code}(),
         Base.PersistentDict{Int32,Pair{String,String}}(),
@@ -380,7 +381,6 @@ mutable struct Workspace
     cache_error::String
     ## Last recoverable failure reported by the source watcher; cleared by the next good update.
     source_error::String
-    background_processing::Bool
     ## Requested disk cache. Kept even when a schema error falls back to a memory cache, so a
     ## rebuild can open a real disk cache again.
     disk_cache::Bool
@@ -408,7 +408,6 @@ function Workspace(
     source::AbstractDataSource;
     rebuild::Bool=false,
     cache::Bool=true,
-    background_processing::Bool=false,
 )::Workspace
     catalog = catalog_path(project_name(project))
     folder = dirname(Base.active_project())
@@ -430,7 +429,7 @@ function Workspace(
         WorkspaceCache(catalog, cache, nothing, :load),
         WorkspaceScan(),
         :idle, "", "",
-        background_processing, cache,
+        cache,
         Base.Lockable(Task[]), ReentrantLock(),
         Base.Threads.Atomic{Int}(0), -1 => WorkspaceStatus(),
         CancellationTokenSource(), false,
@@ -486,15 +485,8 @@ function open_workspace(
     recursive::Bool=true,
     rebuild::Bool=false,
     cache::Bool=true,
-    background_processing::Bool=false,
 )::Workspace
-    return open_workspace(
-        project,
-        DataBrowserSources.DirectorySource(root_path; recursive);
-        rebuild,
-        cache,
-        background_processing,
-    )
+    return open_workspace(project, DataBrowserSources.DirectorySource(root_path; recursive); rebuild, cache)
 end
 
 end
