@@ -411,8 +411,8 @@ function Workspace(
 )::Workspace
     catalog = catalog_path(project_name(project))
     folder = dirname(Base.active_project())
-    rebuild && rm(catalog; force=true)
-    engine = loaded(cache ? catalog : "", project, source)
+    ## A rebuild starts from no catalog; closing then replaces the tables saved for this source.
+    engine = loaded(cache && !rebuild ? catalog : "", project, source)
     workspace = Workspace(
         project, source, folder, engine,
         Worker[], nothing, false, Base.Event(true), Any[], Threads.SpinLock(), false, nothing, Job[], Int32[], 0, 0, (0, 0, 0),
@@ -434,6 +434,11 @@ function Workspace(
         Base.Threads.Atomic{Int}(0), -1 => WorkspaceStatus(),
         CancellationTokenSource(), false,
     )
+    ## The trees show the items of the catalog at once.
+    for x in Int32(1):Int32(length(engine.id))
+        foreach(group -> recount!(workspace, engine.id[group], engine.id[x], true), engine.groups[x])
+        rooted!(workspace, x)
+    end
     return workspace
 end
 

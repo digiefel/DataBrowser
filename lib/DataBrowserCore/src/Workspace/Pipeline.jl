@@ -313,7 +313,7 @@ function given!(workspace::Workspace, c::Integer, outs::Union{Nothing,Vector{Out
     moved = Pair{Int32,Vector{Int32}}[Int32(c) => ids]
     for x in ids
         for other in claimers(engine, x)
-            other == c || any(m -> m.first == other, moved) && continue
+            (other == c || any(m -> m.first == other, moved)) && continue
             conflicted!(workspace, other) || continue
             push!(moved, other => unique!(Int32[[engine.number[v] for v in values_of(engine, other)]; engine.x[other]]))
         end

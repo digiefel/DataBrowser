@@ -478,6 +478,28 @@ end
     end
 end
 
+@testset "the catalog keeps the results of each source of a project" begin
+    mktempdir() do depot
+        pushfirst!(DEPOT_PATH, depot)
+        try
+            project = EngineProject("sources", 0, joinpath(depot, "values.duckdb"))
+            # Each source is read once: opening the other source keeps the results of the first.
+            for (name, reads) in (("a", 1), ("b", 2), ("a", 2), ("b", 2))
+                ws = W.open_workspace(project, EngineSource(name, 1, false); background_processing=true)
+                try
+                    settled(ws)
+                    @test items_of(ws) == ["1", "source"]
+                    @test project.reads == reads
+                finally
+                    W.close_workspace!(ws)
+                end
+            end
+        finally
+            popfirst!(DEPOT_PATH)
+        end
+    end
+end
+
 @testset "failure reuse and recovery (cache=$cache)" for cache in (true, false)
     # The failing read is expected: its error log is hidden.
     Base.CoreLogging.with_logger(Base.CoreLogging.NullLogger()) do; mktempdir() do depot
@@ -584,6 +606,20 @@ end
         untag!(ws, "bad")
         @test names(tags(ws)) == ["leaky"]
         @test isempty(tags(ws, "b"))
+    finally
+        W.close_workspace!(ws)
+    end
+end
+
+struct ManyProject <: AbstractProject end
+DataBrowserAPI.project_name(::ManyProject) = "many"
+DataBrowserAPI.read(::ManyProject, ::EngineSource, ::EngineSourceItem) = [EngineItem("item-$n", (x=[n],), Dict()) for n in 1:5000]
+
+@testset "a read may give more items than the queue of a worker holds" begin
+    ws = W.open_workspace(ManyProject(), EngineSource("engine", 1, false); cache=false)
+    try
+        settled(ws)
+        @test issubset(["item-1", "item-5000"], W.items(ws))
     finally
         W.close_workspace!(ws)
     end

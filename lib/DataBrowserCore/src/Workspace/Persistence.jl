@@ -1,6 +1,7 @@
 # When a workspace closes, it saves the tables of its engine ([`Tables.jl`](Tables.md)) in one file,
 # the *catalog*, `catalog.jls` in the folder `databrowser/<project name>` of the first Julia depot.
-# The next session on the same source loads it: each computation is stale, and computes its
+# The catalog keeps the tables of each source that the project opened, and the next session on a
+# source loads its own: each computation is stale, and computes its
 # revision before it runs (see [`Evaluate.jl`](Evaluate.md)). When the revision is the one that the
 # catalog saved, the computation is computed, or failed, again without running, and its values come
 # from their stores when something needs them. So a source item that did not change is not read
@@ -33,8 +34,9 @@ const UNSAVED = (:index_lock, :held, :process_methods, :code, :signatures, :exec
 """
     save(workspace)
 
-Save the tables of the engine of `workspace` in its catalog, for the next session. The workspace
-has stopped. A failure leaves no catalog, with a warning.
+Save the tables of the engine of `workspace` in its catalog, for the next session on its source,
+in place of the tables saved for that source before. The workspace has stopped. A failure keeps
+the catalog as it was, with a warning.
 """
 function save(workspace::Workspace)::Nothing
     ## TODO(perf): closing should cost O(1). Today it writes every table of the engine, about 7 µs
@@ -51,14 +53,20 @@ function save(workspace::Workspace)::Nothing
         catch
             UInt8[]
         end
-        open(path * ".tmp", "w") do io
-            Serialization.serialize(io, (; source=id(workspace.source), fields, evaluated))
+        ## The tables of each source stay serialized, so that saving one source reads no other.
+        catalogs = try
+            isfile(path) ? open(Serialization.deserialize, path)::Dict{String,Vector{UInt8}} : Dict{String,Vector{UInt8}}()
+        catch
+            Dict{String,Vector{UInt8}}()
         end
+        io = IOBuffer()
+        Serialization.serialize(io, (; fields, evaluated))
+        catalogs[id(workspace.source)] = take!(io)
+        open(io -> Serialization.serialize(io, catalogs), path * ".tmp", "w")
         mv(path * ".tmp", path; force=true)
     catch error
         rm(path * ".tmp"; force=true)
-        rm(path; force=true)
-        @warn "The catalog of the workspace could not be saved: the next session computes everything again" exception=(error, catch_backtrace())
+        @warn "The catalog of the workspace could not be saved: the next session starts from the one saved before" exception=(error, catch_backtrace())
     end
     return nothing
 end
@@ -74,13 +82,14 @@ function loaded(path::AbstractString, project::AbstractProject, source::Abstract
     push!(fresh.process_methods, ProcessMethods(project, NoResult))
     isfile(path) || return fresh
     saved = try
-        open(Serialization.deserialize, path)
+        catalogs = open(Serialization.deserialize, path)::Dict{String,Vector{UInt8}}
+        haskey(catalogs, id(source)) || return fresh
+        Serialization.deserialize(IOBuffer(catalogs[id(source)]))
     catch error
         @warn "The catalog of the workspace could not be read: everything is computed again" exception=error
         rm(path; force=true)
         return fresh
     end
-    saved.source == id(source) || return fresh
     engine = Engine(Any[name in UNSAVED ? getfield(fresh, name) : field for (name, field) in zip(fieldnames(Engine), saved.fields)]...)
     for T in sort!(collect(keys(engine.type_numbers)); by=T -> engine.type_numbers[T])[2:end]
         push!(engine.process_methods, ProcessMethods(project, T))
@@ -98,9 +107,9 @@ function loaded(path::AbstractString, project::AbstractProject, source::Abstract
     for c in 1:engine.computations
         state = engine.state[c]
         state == REMOVED && continue
+        ## Its key is not given again: a new computation would keep its other cells.
         if engine.kind[c] == EVALUATE && !haskey(engine.computation, c)
             engine.state[c] = REMOVED
-            push!(engine.free_computations, c)
             continue
         end
         engine.state[c] = STALE

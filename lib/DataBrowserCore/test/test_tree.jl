@@ -59,3 +59,23 @@ API.read(::TreeProject, ::TreeSource, file::TreeFile) = file.name == "run" ? Run
         rm(joinpath(dirname(Base.active_project()), "databrowser.toml"); force=true)
     end
 end
+
+@testset "the tree shows the same items after a reopen" begin
+    mktempdir() do depot
+        pushfirst!(DEPOT_PATH, depot)
+        try
+            for _ in 1:2
+                workspace = W.open_workspace(TreeProject(), TreeSource())
+                try
+                    W.wait_workspace_idle!(workspace; timeout=20)
+                    W.visualize!(workspace, W.TreeView(); id="tree")
+                    @test read(workspace, "view/tree/input/items").table.count == [4]
+                finally
+                    W.close_workspace!(workspace)
+                end
+            end
+        finally
+            popfirst!(DEPOT_PATH)
+        end
+    end
+end

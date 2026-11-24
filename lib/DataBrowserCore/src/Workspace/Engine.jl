@@ -56,7 +56,7 @@
 # The jobs in the queue of a worker, at most.
 const DEPTH = 32
 # How long a job runs before the bookkeeper gives the jobs that wait behind it to another worker.
-const REVOKE_SECONDS = 0.001
+const REVOKE_SECONDS = 0.05
 # How long a task that finds no work looks again before it sleeps.
 const SPIN_NS = 50_000
 # The values that the queue `outs` of a worker holds.
@@ -261,16 +261,16 @@ function Done(workspace::Workspace, worker::Worker, job::Job)::Done
         job.kind == DESCRIBE && previous !== nothing ? something(previous) :
             Base.invokelatest(job.f, arguments...; job.settings...)
     catch error
-        return Done(job, true, 0, nothing, error, catch_backtrace(), false,
+        return Done(job, true, 0, nothing, nothing, error, catch_backtrace(), false,
             ComputationExecution((time_ns() - started) / 1.0e9, now(), false))
     end
     execution = job.kind == DESCRIBE ? nothing : ComputationExecution((time_ns() - started) / 1.0e9, now(), true)
     same = previous !== nothing && try Base.invokelatest(isequal, something(previous), output) catch; false end
-    job.kind == EVALUATE && return Done(job, false, 0, output, nothing, nothing, same, execution)
+    job.kind == EVALUATE && return Done(job, false, 0, nothing, output, nothing, nothing, same, execution)
     given = output isa AbstractVector ? output : (output,)
     ## The value whose version a `process` takes, for the end of the chain of its id.
     taken = job.kind in (PROCESS, GROUP, MEMBER) ? arguments[2] : nothing
-    count, seen = 0, length(given) > 1 ? Set{String}() : nothing
+    count, seen, more = 0, length(given) > 1 ? Set{String}() : nothing, nothing
     try
         all(x -> x isa AbstractDataItem, given) ||
             error("$(function_name(job.f)) returned a $(typeof(output)), not an item or a vector of items")
@@ -280,18 +280,19 @@ function Done(workspace::Workspace, worker::Worker, job::Job)::Done
             taken !== nothing && value_id == id(taken) && Base.invokelatest(isequal, x, taken) && continue
             out = Out(x, value_id, String(label(workspace.project, x)), x isa AbstractGroup ? collect(String, members(x)) : nothing,
                 metadata_dict(metadata(x)))
-            while trypush!(worker.outs, out) == 0
-                ## The bookkeeper empties the queue as it applies the results.
-                wake_bookkeeper!(workspace)
-                yield()
+            ## Once the queue is full, the values go with the end of the job: the bookkeeper takes
+            ## them out of the queue only then.
+            if more !== nothing || trypush!(worker.outs, out) == 0
+                more === nothing && (more = Out[])
+                push!(more, out)
             end
             count += 1
         end
     catch error
         ## The values pushed already stay in the queue: the bookkeeper takes them out.
-        return Done(job, true, count, nothing, error, catch_backtrace(), false, execution)
+        return Done(job, true, count, more, nothing, error, catch_backtrace(), false, execution)
     end
-    return Done(job, false, count, typeof(output), nothing, nothing, same, execution)
+    return Done(job, false, count, more, typeof(output), nothing, nothing, same, execution)
 end
 
 # ## The bookkeeper
@@ -317,9 +318,10 @@ function bookkeep!(workspace::Workspace)::Nothing
             @atomic workspace.sleeping = true
             Threads.atomic_fence()
             if all(worker -> isempty(worker.done), workspace.workers) && isempty(workspace.inbox) && !(@atomic workspace.stopping)
-                ## A job that waits behind a long one goes to another worker after `REVOKE_SECONDS`.
-                timer = any(worker -> worker.out > 1, workspace.workers) ?
-                    Timer(_ -> notify(workspace.wake), REVOKE_SECONDS) : nothing
+                ## Items that changed are published after `PUBLISH_INTERVAL`, and a job that waits behind
+                ## a long one goes to another worker after `REVOKE_SECONDS`.
+                delay = !isempty(workspace.changed) ? PUBLISH_INTERVAL : any(worker -> worker.out > 1, workspace.workers) ? REVOKE_SECONDS : 0.0
+                timer = delay > 0 ? Timer(_ -> notify(workspace.wake), delay) : nothing
                 wait(workspace.wake)
                 timer === nothing || close(timer)
             end
@@ -329,29 +331,30 @@ function bookkeep!(workspace::Workspace)::Nothing
         @error "The bookkeeper of the workspace stopped" exception=(error, catch_backtrace())
         failure = CapturedException(error, catch_backtrace())
     finally
-        ## The functions given from now on throw, and the passes below run the ones given before.
-        @lock workspace.inbox_lock workspace.failure = failure
-        failure isa CapturedException && changed!(workspace)
         for worker in workspace.workers
             @atomic worker.stop = true
             notify(worker.wake)
         end
-        foreach(worker -> worker.task === nothing || wait(worker.task), workspace.workers)
-        ## The jobs that ended before the workers stopped keep their results, and the functions
-        ## given meanwhile run.
+        ## Until the workers stop and the results reach their stores, the bookkeeper applies the jobs
+        ## that end and runs the functions given meanwhile, also by the jobs and the `write!` tasks.
         try
-            pass!(workspace; dispatch=false)
+            while !all(worker -> worker.task === nothing || istaskdone(worker.task), workspace.workers) ||
+                    (@atomic workspace.writing) > 0 || !isempty(workspace.writes) || !isempty(workspace.inbox)
+                pass!(workspace; dispatch=false) || sleep(0.001)
+            end
+        catch error
+            @error "The bookkeeper of the workspace stopped" exception=(error, catch_backtrace())
+            failure isa CapturedException || (failure = CapturedException(error, catch_backtrace()))
+        end
+        ## The functions given from now on throw, and the pass below runs the ones given before.
+        @lock workspace.inbox_lock workspace.failure = failure
+        failure isa CapturedException && changed!(workspace)
+        try
             pass!(workspace; dispatch=false)
         catch error
             @error "The bookkeeper of the workspace stopped" exception=(error, catch_backtrace())
         end
-        while (@atomic workspace.writing) > 0
-            sleep(0.001)
-        end
-        flush!(workspace)
-        while (@atomic workspace.writing) > 0
-            sleep(0.001)
-        end
+        foreach(worker -> worker.task === nothing || wait(worker.task), workspace.workers)
     end
     return nothing
 end
@@ -397,7 +400,12 @@ function pass!(workspace::Workspace; dispatch::Bool=true)::Bool
             ## A worker whose job runs for long gets no other job.
             started != 0 && time_ns() - started > REVOKE_SECONDS * 1e9 && continue
             while worker.out < DEPTH
-                c = isempty(workspace.revoked) ? pop!(engine) : pop!(workspace.revoked)
+                c = pop!(engine)
+                ## A job taken back runs first when its priority is as high.
+                if !isempty(workspace.revoked) && (c == 0 || engine.priority[last(workspace.revoked).computation] >= engine.priority[c])
+                    c == 0 || queue!(engine, c)
+                    c = pop!(workspace.revoked)
+                end
                 c isa Job || c == 0 && break
                 job = c isa Job ? c : started!(workspace, c, reports)
                 job === NO_JOB && continue
@@ -419,7 +427,7 @@ function pass!(workspace::Workspace; dispatch::Bool=true)::Bool
         end
     end
     flush!(workspace)
-    if busy
+    if busy || !isempty(workspace.changed)
         @atomic workspace.work = (workspace.completed, workspace.completed + workspace.running + engine.queued_count, workspace.running)
         publish!(workspace)
     end
@@ -437,12 +445,14 @@ function revoke!(workspace::Workspace)::Bool
         (started != 0 && worker.out > 1 && time_ns() - started > REVOKE_SECONDS * 1e9) || continue
         filter!(worker.sent) do (slot, job)
             (@atomicreplace worker.claims[slot] QUEUED => REVOKED).success || return true
-            push!(workspace.revoked, job)
+            pushfirst!(workspace.revoked, job)
             worker.out -= 1
             revoked = true
             return false
         end
     end
+    ## The last job runs first: the one of highest priority, and the first taken back among equals.
+    sort!(workspace.revoked; by=job -> workspace.engine.priority[job.computation], alg=Base.Sort.DEFAULT_STABLE)
     return revoked
 end
 
@@ -731,9 +741,10 @@ function applied!(workspace::Workspace, worker::Worker, done::Done, reports::Vec
     c = job.computation
     ## The values of the job, which leave the queue in any case.
     outs = empty!(worker.taken)
-    for _ in 1:done.outputs
+    for _ in 1:done.outputs - (done.more === nothing ? 0 : length(done.more))
         push!(outs, first(something(trypop!(worker.outs, NO_OUT))))
     end
+    done.more === nothing || append!(outs, done.more)
     workspace.running -= 1
     workspace.completed += 1
     engine.running[c] = false

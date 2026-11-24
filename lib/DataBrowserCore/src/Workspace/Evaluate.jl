@@ -400,21 +400,23 @@ The computation stays computed: it ran before with the same revision. Its last e
 one.
 """
 function computed!(workspace::Workspace, c::Integer)
-    job = onbookkeeper(() -> Job(workspace, c, workspace.engine.kind[c], nothing), workspace)
+    job, at, places = onbookkeeper(workspace) do
+        engine = workspace.engine
+        ## The values of the result, by their ids, as the computation gave them.
+        Job(workspace, c, engine.kind[c], nothing), engine.result[c],
+            Dict(engine.id[engine.number[v]] => (engine.value_type[v], engine.value_revision[v]) for v in values_of(engine, c))
+    end
     arguments = map(x -> fetched(workspace, x), job.arguments)
     started = time_ns()
     output = Base.invokelatest(job.f, arguments...; job.settings...)
     execution = ComputationExecution((time_ns() - started) / 1.0e9, now(), true)
-    places = onbookkeeper(workspace) do
-        engine = workspace.engine
-        engine.execution[c] = execution
-        ## The values of the result, by their ids, as the computation gave them.
-        Dict(engine.id[engine.number[v]] => (engine.value_type[v], engine.value_revision[v]) for v in values_of(engine, c))
-    end
-    for x in (output isa AbstractVector ? output : (output,))
-        type, at = get(places, x isa AbstractDataItem ? id(x) : "", (typeof(x), workspace.engine.result[c]))
+    ## A later run of the computation may have given another result meanwhile: this one is not kept.
+    onbookkeeper(() -> workspace.engine.result[c] == at && (workspace.engine.execution[c] = execution; true), workspace) || return output
+    ## The result of `evaluate` is one value, also a vector; a `read` or a `process` gives its items.
+    for x in (job.kind != EVALUATE && output isa AbstractVector ? output : (output,))
+        type, revision = job.kind == EVALUATE ? (typeof(x), at) : get(places, id(x), (Nothing, UInt64(0)))
         place = store(workspace, type)
-        place === nothing || write(place, at, x)
+        place === nothing || write(place, revision, x)
     end
     return output
 end
@@ -879,7 +881,10 @@ function materialize_items(workspace::Workspace, ids::AbstractVector{<:AbstractS
         at = revision(workspace, ids)
         stored = onbookkeeper(workspace) do
             engine = workspace.engine
-            [let v = engine.value[number(workspace, x)]; Stored(workspace, engine.maker[v], v) end for x in ids]
+            [let v = engine.value[number(workspace, x)]
+                v == 0 && error("The workspace has no value with the id \"$x\"")
+                Stored(workspace, engine.maker[v], v)
+            end for x in ids]
         end
         delivered = Vector{AbstractDataItem}(fetched(workspace, stored; copy=true))
         revision(workspace, ids) == at && return delivered
