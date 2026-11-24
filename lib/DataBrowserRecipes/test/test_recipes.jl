@@ -21,9 +21,9 @@ DataBrowserAPI.label(f::RecipeFile) = basename(f.filepath)
             expand=(data, _) -> [(; data, metadata=result)],
             analyze=(_, _) -> result)
         # A registration defines methods, which a running function calls with `@invokelatest`.
-        value = @invokelatest read(project, RecipeSource(), RecipeFile("trace.dat"))
+        value = only(@invokelatest read(project, RecipeSource(), RecipeFile("trace.dat")))
         @test metadata(value)[:length] == 5
-        @test metadata(only(@invokelatest process(project, value)))[:length] == 5
+        @test metadata(@invokelatest process(project, value))[:length] == 5
     end
 end
 
@@ -35,7 +35,7 @@ end
         id=(_, meta) -> meta[:channel],
         process=(data, meta) -> (x=data.x .* meta[:scale],),
         analyze=(data, _) -> Dict(:total => sum(data.x)))
-    items = process(project, read(project, RecipeSource(), RecipeFile("trace.dat")))
+    items = [process(project, item) for item in read(project, RecipeSource(), RecipeFile("trace.dat"))]
     @test length(unique(id.(items))) == 2
     for item in items
         @test data(item).x == [3, 6]

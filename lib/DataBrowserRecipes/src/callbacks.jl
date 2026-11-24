@@ -1,7 +1,7 @@
 """
 The functions that the methods of a registration call, with the callbacks of the registration as
-arguments. The `process` of what `read` gave runs the `expand`, `process` and `analyze` callbacks
-of the registration. The `process` of the group of the source makes the collections, the group
+arguments. `read` runs the `detect`, `read` and `expand` callbacks of a registration, and the
+`process` of its items runs its `process` and `analyze` callbacks. The `process` of the group of the source makes the collections, the group
 `process` of each collection runs the callbacks of its level, and the member `process` of each
 collection gives the items and the collections directly below it their new data and metadata.
 """
@@ -26,6 +26,7 @@ there is no `id` callback or it returns `nothing` or `""`.
 """
 function _registered_item(
     kind::Symbol,
+    state::Symbol,
     id,
     value,
     inherited_metadata::Dict{Symbol,Any},
@@ -38,7 +39,7 @@ function _registered_item(
     key = supplied_key === nothing || supplied_key == "" ?
         string(position) : string(supplied_key)
     item_id = "$(source_item_id)#$(kind):$(key)"
-    return RegisteredDataItem{kind,:made}(item_id, data, local_metadata)
+    return RegisteredDataItem{kind,state}(item_id, data, local_metadata)
 end
 
 
@@ -49,7 +50,7 @@ project_description(project::Project)::String = project.description
 Process one item of a registration with its `process` callback, then its `analyze` callback, whose
 metadata the processed item gets. A callback that is `nothing` is left out.
 """
-function _processed_item(item::RegisteredDataItem{K,:made}, process, analyze) where {K}
+function _processed_item(item::RegisteredDataItem{K,:read}, process, analyze) where {K}
     data = process === nothing ? item.data : process(item.data, item.metadata)
     analyze === nothing && return RegisteredDataItem{K,:made}(item.id, data, item.metadata)
     analysis = @timed_dbg "recipe.analyze" metadata_dict(analyze(data, item.metadata))
@@ -57,31 +58,20 @@ function _processed_item(item::RegisteredDataItem{K,:made}, process, analyze) wh
 end
 
 """
-Make the items of a registration from what its `read` callback gave, and process each of them as
-`_processed_item` does. Without an `expand` callback, the one item has the data, the metadata and
-the id of what `read` gave; with one, `expand` and `id` make the items.
+Run the `read` callback of the registration of kind `K` on a source item, and make its items in the
+state `S`. Without an `expand` callback, the one item has the id of the source item, and the data
+and the metadata of what `read` gave; with one, `expand` and `id` make the items. The metadata of
+each item also holds the metadata of the source item.
 """
-function _items(value::ReadData{K}, expand, id, process, analyze) where {K}
-    expand === nothing && return _processed_item(
-        RegisteredDataItem{K,:made}(value.id, value.data, value.metadata), process, analyze)
-    entries = @timed_dbg "expand" expand(value.data, value.metadata)
+function _read(::Val{K}, ::Val{S}, read, expand, id_callback, source_item::AbstractDataSourceItem) where {K,S}
+    data, read_metadata = _data_and_metadata(@timed_dbg "read" read(source_item))
+    item_metadata = merge(metadata_dict(metadata(source_item)), read_metadata)
+    expand === nothing && return RegisteredDataItem{K,S}(id(source_item), data, item_metadata)
+    entries = @timed_dbg "expand" expand(data, item_metadata)
     entries isa AbstractVector || error(
         "expand callback for registration $K must return a vector; got $(typeof(entries))")
-    return RegisteredDataItem{K,:made}[_processed_item(
-        _registered_item(K, id, entry, value.metadata, value.id, position), process, analyze)
+    return RegisteredDataItem{K,S}[_registered_item(K, S, id_callback, entry, item_metadata, id(source_item), position)
         for (position, entry) in pairs(entries)]
-end
-
-"""
-Run the `read` callback of a registration on a source item, and make a value of type `carrier` from
-what it gave: the item of the registration, or the `ReadData` from which `process` makes the
-items. The value has the id of the source item, and its metadata also holds the metadata of the
-source item.
-"""
-function _read(carrier::Type, read, source_item::AbstractDataSourceItem)
-    data, read_metadata = _data_and_metadata(@timed_dbg "read" read(source_item))
-    return carrier(id(source_item), data,
-        merge(metadata_dict(metadata(source_item)), read_metadata))
 end
 
 """

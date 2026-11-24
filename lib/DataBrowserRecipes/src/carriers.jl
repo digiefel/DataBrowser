@@ -1,5 +1,5 @@
 """
-The types of the values of a registered project: its items, what `read` gives, and its groups.
+The types of the values of a registered project: its items and its groups.
 
 The kind of a registration is a type parameter of its items, `K` in `RegisteredDataItem{K}`. So each
 `process` method selects the callbacks of its registration by dispatch, and Julia compiles the call
@@ -13,10 +13,11 @@ The item type of a registered project: one item of a registration, made by its c
 
 It holds the id, the data and the metadata. `K` is the kind of the registration, such as `:trace`.
 The label of the item comes from the `label` callback of the registration, or is its id without
-one, and its collections come from the `collection` callback. `S` is `:made` for the item that the
-callbacks of the registration make, and `:collected` for its later version, with the new data and
-metadata that its collection gives it. The member `process` of a collection takes only `:made`
-items, so it never takes its own results again.
+one, and its collections come from the `collection` callback. `S` says how far the item got, so
+that each `process` takes it once: `:read` for the item that `read` and `expand` give when the
+registration also has a `process` or `analyze` callback, `:made` once these ran, or from the start
+without them, and `:collected` for its later version, with the new data and metadata that its
+collection gives it. The member `process` of a collection takes only `:made` items.
 """
 struct RegisteredDataItem{K,S,D} <: AbstractDataItem
     id::String
@@ -27,27 +28,11 @@ end
 RegisteredDataItem{K,S}(id::AbstractString, data::D, metadata::Dict{Symbol,Any}) where {K,S,D} =
     RegisteredDataItem{K,S,D}(String(id), data, metadata)
 
-"""
-What the `read` callback of a registration gives when the registration also has an `expand`,
-`process` or `analyze` callback: the data and the metadata from which `process` makes the items of
-the registration. A `ReadData` is not an item of the registration, so the collections and the plots
-of the registration leave it out. Also, the items have another type, so that the `process` method
-of `ReadData` does not take them again.
-"""
-struct ReadData{K,D} <: AbstractDataItem
-    id::String
-    data::D
-    metadata::Dict{Symbol,Any}
-end
-
-ReadData{K}(id::AbstractString, data::D, metadata::Dict{Symbol,Any}) where {K,D} =
-    ReadData{K,D}(String(id), data, metadata)
-
-id(item::Union{RegisteredDataItem,ReadData})::String = item.id
+id(item::RegisteredDataItem)::String = item.id
 label(::Type{<:RegisteredDataItem{K}}) where {K} = K
 
-metadata(item::Union{RegisteredDataItem,ReadData})::Dict{Symbol,Any} = item.metadata
-data(item::Union{RegisteredDataItem,ReadData}) = item.data
+metadata(item::RegisteredDataItem)::Dict{Symbol,Any} = item.metadata
+data(item::RegisteredDataItem) = item.data
 
 """
 Rebuild a value of a registered project from the data and the metadata kept in the cache. The kind
@@ -56,8 +41,6 @@ type.
 """
 reconstruct(::Type{<:RegisteredDataItem{K,S}}, id::AbstractString, data, metadata::Dict) where {K,S} =
     RegisteredDataItem{K,S}(String(id), data, metadata_dict(metadata))
-reconstruct(::Type{<:ReadData{K}}, id::AbstractString, data, metadata::Dict) where {K} =
-    ReadData{K}(String(id), data, metadata_dict(metadata))
 
 """
 The group of a source item with members: its members are the ids of the source items that it

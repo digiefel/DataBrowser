@@ -20,16 +20,16 @@ forget(f, types::Type...) = foreach(Base.delete_method,
 
 """
 Define the methods of one item registration, and delete those it no longer has: the `process` of
-what its `read` gives, when it has `expand`, `process` or `analyze`, and the `label` of its items.
+the items that `read` gives, when it has `process` or `analyze`, the `label` of its items, and
+`eager`.
 """
 function define!(project::Project{N}, r::ItemRecipe) where {N}
-    P, R, D = Project{N}, RegisteredDataItem{r.kind}, ReadData{r.kind}
-    r.expand === r.process === r.analyze === nothing ? forget(process, P, D) : define(r.mod, r.registered,
-        :process, [:(::$P), :(value::$D)], :($_items(value, $(r.expand), $(r.id), $(r.process), $(r.analyze))))
+    P, R, D = Project{N}, RegisteredDataItem{r.kind}, RegisteredDataItem{r.kind,:read}
+    r.process === r.analyze === nothing ? forget(process, P, D) : define(r.mod, r.registered,
+        :process, [:(::$P), :(item::$D)], :($_processed_item(item, $(r.process), $(r.analyze))))
     r.label === nothing ? forget(label, P, R) : define(r.mod, r.registered, :label,
         [:(::$P), :(item::$R)], :(String($(r.label)(item.data, item.metadata))))
-    E = Union{R,D}
-    r.eager ? define(r.mod, r.registered, :eager, [:(::$P), :(::$E)], true) : forget(eager, P, E)
+    r.eager ? define(r.mod, r.registered, :eager, [:(::$P), :(::$R)], true) : forget(eager, P, R)
     return nothing
 end
 
@@ -43,10 +43,10 @@ and without collection callbacks, it has no group `process` of a collection.
 """
 function define!(project::Project{N}, mod::Module, line::LineNumberNode) where {N}
     P, C, V = Project{N}, NamedCollection{<:Any,:made}, AbstractVector{RegisteredDataItem{<:Any,:made}}
-    ## What `read` gives is the item, unless the item needs one of its callbacks.
+    ## The items that `read` gives are made, unless their `process` or `analyze` callbacks remain.
     asks = [Expr(:block, r.registered, :($(r.detect)(item)::Bool && return $_read(
-        $(r.expand === r.process === r.analyze === nothing ? RegisteredDataItem{r.kind,:made} : ReadData{r.kind}),
-        $(r.read), item))) for r in project.recipes]
+        $(Val(r.kind)), $(Val(r.process === r.analyze === nothing ? :made : :read)),
+        $(r.read), $(r.expand), $(r.id), item))) for r in project.recipes]
     group = :(isempty($members(source, item)) ||
         return $SourceItemGroup(item, map($id, $members(source, item))))
     define(mod, line, :read, [:(::$P), :(source::$AbstractDataSource), :(item::$AbstractDataSourceItem)],
