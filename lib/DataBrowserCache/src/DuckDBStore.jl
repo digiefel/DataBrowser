@@ -268,8 +268,9 @@ function prepare!(store::DuckDBStore, key::UInt64, value)::Nothing
             end
             delete!(store.queue, typeof(value), key)
         end
-        ## `maxlog` limits the messages of each `_id`, so each type gives one warning.
-        table || @warn("DuckDBStore keeps the data of $(typeof(value)) values with Julia's " *
+        ## `maxlog` limits the messages of each `_id`, so each type gives one warning. An item
+        ## without data has nothing that another Julia version could fail to read.
+        table || (item && data === nothing) || @warn("DuckDBStore keeps the data of $(typeof(value)) values with Julia's " *
             "Serialization: another Julia version may fail to read it back, and DuckDB queries " *
             "cannot read it", maxlog=1, _id=(DuckDBStore, typeof(value)))
     catch error

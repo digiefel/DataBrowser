@@ -1,6 +1,7 @@
 using DataBrowserAPI: AbstractDataSource, AbstractDataSourceItem, process, reconstruct, id, label, data, metadata, members
 using Test, DataBrowserRecipes, DataBrowserAPI
 import DataBrowserSources
+import DataBrowserCache
 using DataBrowserSources: DirectorySource
 using DataBrowserCore: open_workspace, close_workspace!, wait_workspace_idle!, select, visualize!, write!, TreeView
 
@@ -115,6 +116,32 @@ end
         finally
             close_workspace!(workspace)
             rm(joinpath(dirname(Base.active_project()), "databrowser.toml"); force=true)
+        end
+    end
+end
+
+@testset "a DuckDBStore keeps collections and the results of their callbacks" begin
+    mktempdir() do root
+        C = DataBrowserRecipes.NamedCollection{:device,:processed}
+        empty, full = C("wafer:W1/device:A", "A"), C("wafer:W1/device:B", "B")
+        full.data["a.dat"], full.member_metadata["a.dat"] = [1, 2], Dict{Symbol,Any}(:count => 2)
+        ## A collection without results has nothing to serialize, so the store warns of nothing.
+        logs, _ = Test.collect_test_logs() do
+            store = DataBrowserCache.DuckDBStore(joinpath(root, "values.duckdb"))
+            write(store, 1, empty)
+            close(store)
+        end
+        @test all(log -> log._module !== DataBrowserCache, logs)
+        store = DataBrowserCache.DuckDBStore(joinpath(root, "values.duckdb"))
+        try
+            write(store, 2, full)
+            close(store)
+            store = DataBrowserCache.DuckDBStore(joinpath(root, "values.duckdb"))
+            a, b = read(store, C, [1, 2])
+            @test (id(a), label(a), data(a)) == ("wafer:W1/device:A", "A", nothing)
+            @test (label(b), data(b)) == ("B", data(full))
+        finally
+            close(store)
         end
     end
 end

@@ -70,7 +70,9 @@ and these are one value for all the items, since they are `isequal`. `data` hold
 below it, by id, that the collection `process` callbacks returned, and `member_metadata` the
 metadata of items below it, by id, that the collection `analyze` callbacks returned. Once the
 collection above it gives it its values, both also hold those, and where both collections have a
-value for an item, the one above wins. The collection has no metadata of its own.
+value for an item, the one above wins. The data of the collection holds both, as
+`(data = ..., member_metadata = ...)`, or is `nothing` while both are empty. The collection has no
+metadata of its own.
 
 `S` says how far the collection got, so that each `process` takes it once: `:made` for the
 collection that `read` gives, when its level has callbacks;
@@ -95,4 +97,16 @@ function groups(collection::NamedCollection)
     return at === nothing ? () : (collection.id[1:prevind(collection.id, at)],)
 end
 metadata(::NamedCollection)::Dict{Symbol,Any} = Dict{Symbol,Any}()
-data(collection::NamedCollection) = isempty(collection.data) ? nothing : collection.data
+data(collection::NamedCollection) = isempty(collection.data) && isempty(collection.member_metadata) ?
+    nothing : (data=collection.data, member_metadata=collection.member_metadata)
+
+"""
+Rebuild a collection from its id and its data. Its name is the value of the last level in its id,
+as `A` in `wafer:W1/device:A`. So a store keeps only the results of the callbacks of a collection,
+and nothing for a collection without any.
+"""
+function reconstruct(::Type{NamedCollection{L,S}}, id::AbstractString, data, ::Dict) where {L,S}
+    name = chopprefix(id[nextind(id, something(findlast('/', id), 0)):end], "$L:")
+    data === nothing && return NamedCollection{L,S}(id, name)
+    return NamedCollection{L,S}(String(id), String(name), data.data, data.member_metadata)
+end
