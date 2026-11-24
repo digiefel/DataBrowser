@@ -23,21 +23,28 @@ const PROJECT_PLOTS = Dict{AbstractProject,Dict{Symbol,Dict{String,RegisteredPlo
 
 Add a plot definition for items of `kind`, shown in the browser as `label`.
 
-`setup(selection)` creates the figure, and `draw(selection, figure)` draws into it.
-Both receive a [`Selection`](@ref) containing the items to plot.
+`setup(data, metadata)` creates the figure, and `draw(data, metadata, figure)` draws into it. As in
+the callbacks of `register_collection!`, `data` and `metadata` are vectors with one entry for each
+item to plot, in the order of the selection. `metadata[i]` is the metadata of the item as a
+`Dict{Symbol,Any}`. `data` reads the data of an item only when code uses `data[i]`, or goes
+through the vector, so a plot that only reads metadata loads no data.
 
-This example draws one line per item, using the `x` and `y` columns of its data:
+This example draws one line per item, using the `x` and `y` columns of its data and the metadata
+`device` of each item:
 
 ```julia
 register_plot!(project, :series; label="X–Y",
-    setup = selection -> Figure(),
-    draw = function (selection, figure)
+    setup = (data, metadata) -> Figure(),
+    draw = function (data, metadata, figure)
         axis = Axis(figure[1, 1])
-        for entry in selection
-            lines!(axis, entry.data.x, entry.data.y; label=entry.label)
+        for (d, m) in zip(data, metadata)
+            lines!(axis, d.x, d.y; label=m[:device])
         end
     end)
 ```
+
+A plot that shows the label of an item calls the project's own label function, such as the `label`
+callback given to `register_item!`, with the data and the metadata of the item.
 
 Registering the same `kind` and `label` again replaces the existing plot definition. A window that
 shows the plot draws it again when the code of `setup` or `draw` changes, or the code of the project
@@ -59,13 +66,12 @@ end
 """
     registered_plots(project, kind) -> Vector{RegisteredPlot}
 
-The plots that [`register_plot!`](@ref) added for items of `kind`, sorted by label. A plot draws a
-selection without the browser:
+The plots that [`register_plot!`](@ref) added for items of `kind`, sorted by label. `figure` draws
+one of them without the browser, after `using Grafico`:
 
 ```julia
 plot = only(registered_plots(project, :series))
-figure = plot.setup(selection)
-plot.draw(selection, figure)
+Grafico.figure(plot, workspace, ["a.csv", "b.csv"])
 ```
 """
 function registered_plots(project::AbstractProject, kind::Symbol)::Vector{RegisteredPlot}
@@ -73,4 +79,20 @@ function registered_plots(project::AbstractProject, kind::Symbol)::Vector{Regist
     by_kind === nothing && return RegisteredPlot[]
     by_label = get(by_kind, kind, Dict{String,RegisteredPlot}())
     return sort!(collect(values(by_label)); by=plot -> plot.label)
+end
+
+"""
+    figure(plot::RegisteredPlot, workspace, ids) -> Makie.Figure
+
+The figure of a plot that [`register_plot!`](@ref) added, for the items `ids` of `workspace`: the
+figure that `setup` creates, after `draw` drew into it. Both get the data and the metadata of the
+items. As `select(workspace, ids)` does, `figure` waits for the items that are not computed yet,
+and throws the error of an item that failed.
+"""
+function Grafico.figure(plot::RegisteredPlot, workspace::Workspace.Workspace, ids::AbstractVector{<:AbstractString})
+    data = Workspace.select(workspace, ids).data
+    metadata = [DataBrowserAPI.metadata(workspace, x) for x in ids]
+    figure = plot.setup(data, metadata)
+    plot.draw(data, metadata, figure)
+    return figure
 end

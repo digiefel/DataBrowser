@@ -31,8 +31,8 @@ Two packages are built on these surfaces and add functions of their own:
 
 `using DataBrowser` loads every package of this page, and exports the names that a project script
 of DataBrowserRecipes calls: `define_project`, `register_item!`, `register_collection!`,
-`register_csv!`, `open_workspace`, `close_workspace!`, `open_browser`, `register_plot!`,
-`Computation`, `computation` and `evaluate`. For the other names, load their package by name, as in
+`register_csv!`, `open_workspace`, `close_workspace!`, `open_browser` and `register_plot!`. For the
+other names, load their package by name, as in
 `using DataBrowser, DataBrowserCore`, or write the name with its package, as in
 `DataBrowserAPI.data`.
 

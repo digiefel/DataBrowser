@@ -7,9 +7,7 @@ DataBrowser and all its parts, for a project described with the functions of Dat
 - `open_workspace` and `close_workspace!` of DataBrowserCore, which open the project on a source
   and close it, and [`open_browser`](@ref), which shows a workspace in the desktop application
   DataBrowserLive;
-- `register_plot!` of DataBrowserPlots, which adds a plot for a kind of item, and `Computation`,
-  `computation` and `evaluate`, with which the `draw` function of a plot asks the workspace for a
-  result that it keeps.
+- `register_plot!` of DataBrowserPlots, which adds a plot for a kind of item.
 
 The other packages export the rest of the API: the types and methods of a project
 (DataBrowserAPI), the selection and the views of a workspace (DataBrowserCore), and the plot
@@ -43,7 +41,7 @@ include("Precompile.jl")
 export define_project, register_item!, register_collection!, register_csv!
 # The workspace and the desktop application
 export open_workspace, close_workspace!, open_browser
-# Plots, and the results that their `draw` functions ask the workspace for
-export register_plot!, Computation, computation, evaluate
+# Plots
+export register_plot!
 
 end

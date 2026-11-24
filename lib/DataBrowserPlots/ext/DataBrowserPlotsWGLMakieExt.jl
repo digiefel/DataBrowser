@@ -6,7 +6,7 @@ module DataBrowserPlotsWGLMakieExt
 import Bonito, WGLMakie
 import DataBrowserPlots
 using Bonito: App, DOM, Observable, @js_str
-using DataBrowserCore: select, subscribe, write!
+using DataBrowserCore: subscribe, write!
 using DataBrowserCore.CodeRevisions: code_revision
 using DataBrowserCore.Workspace: CODE_CHANGED, label, processed, revision
 using DataBrowserPlots: fitting
@@ -81,10 +81,7 @@ function DataBrowserPlots.serve_plots(workspace; host::AbstractString="127.0.0.1
             key == drawn && return
             drawn === nothing && (shown[] = "Loading")
             figure = try
-                selection = select(workspace, found.drawn)
-                figure = found.plot.setup(selection)
-                found.plot.draw(selection, figure)
-                figure
+                DataBrowserPlots.Grafico.figure(found.plot, workspace, found.drawn)
             catch error
                 @error "The plot '$(found.plot.label)' of the plot view '$id' failed" exception = (error, catch_backtrace())
                 drawn = nothing

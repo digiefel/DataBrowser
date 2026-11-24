@@ -90,14 +90,14 @@ try {
 
   // New code of the plot, defined in Julia, reaches the plot without a request from the client.
   const lines = await picture()
-  julia.stdin.write(`register_plot!(project, :iv; label="I–V", setup=selection -> Figure(), draw=(selection, figure) -> scatter!(Axis(figure[1, 1]), only(selection).data.Current_A, only(selection).data.VoltageHigh_V))\n`)
+  julia.stdin.write(`register_plot!(project, :iv; label="I–V", setup=(data, metadata) -> Figure(), draw=(data, metadata, figure) -> scatter!(Axis(figure[1, 1]), only(data).Current_A, only(data).VoltageHigh_V))\n`)
   const points = await changed(lines)
 
   // The window names the plot that it draws. A second plot registered for the items joins the
   // picker of plots, and the plot picked there is the one drawn.
   const named = label => page.waitForFunction(label => document.querySelector('.plot > button')?.textContent === label, label)
   await named('I–V')
-  julia.stdin.write(`register_plot!(project, :iv; label="Swapped", setup=selection -> Figure(), draw=(selection, figure) -> lines!(Axis(figure[1, 1]), only(selection).data.VoltageHigh_V, only(selection).data.Current_A))\n`)
+  julia.stdin.write(`register_plot!(project, :iv; label="Swapped", setup=(data, metadata) -> Figure(), draw=(data, metadata, figure) -> lines!(Axis(figure[1, 1]), only(data).VoltageHigh_V, only(data).Current_A))\n`)
   for (let tries = 0; ; tries++) {
     assert(tries < 100, 'the picker does not list the second plot')
     await page.locator('.plot > button').click()
