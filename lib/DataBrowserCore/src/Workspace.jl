@@ -310,7 +310,25 @@ end
 #   holds them in the order of `sort!`, with the sort key of each in `ranks`, as the last read of a
 #   tree sorted them with the order `order`. `stale` holds the items that joined or left `roots`
 #   since then.
+# - `shapes`, for each tree view, the lists that its last read showed (see `Shown`), with what they
+#   were made from: the number `changes`, which counts the changes of `members` and `sorted`, the
+#   vector of the first level, and the expanded groups with their revision. A read that finds
+#   all four the same reuses them.
 # TODO: the members of a group show in the order of the source, and not in the order of `sort!`.
+
+# One list of ids as a tree view shows it, at one place of the tree: the first level, or the
+# members of an expanded group. `positions` holds the positions in `list` of the expanded groups
+# that open there, `inner` the lists shown under each of them, and `after` the number of lines of
+# this list up to the last line under each of them. `height` is the number of lines of the list.
+struct Shown
+    list::Vector{String}
+    depth::Int
+    positions::Vector{Int}
+    inner::Vector{Shown}
+    after::Vector{Int}
+    height::Int
+end
+
 struct Trees
     members::Dict{String,Vector{String}}
     numbers::Dict{String,Vector{Int32}}
@@ -320,8 +338,11 @@ struct Trees
     ranks::Vector{Any}
     order::Base.RefValue{Any}
     stale::Set{String}
+    changes::Base.RefValue{Int}
+    shapes::Dict{String,Tuple{Int,Vector{String},Vector{String},Int,Shown}}
 end
-Trees() = Trees(Dict{String,Vector{String}}(), Dict{String,Vector{Int32}}(), Dict{String,Vector{Tuple{String,Int32,Bool}}}(), Set{String}(), String[], Any[], Ref{Any}(nothing), Set{String}())
+Trees() = Trees(Dict{String,Vector{String}}(), Dict{String,Vector{Int32}}(), Dict{String,Vector{Tuple{String,Int32,Bool}}}(), Set{String}(), String[], Any[], Ref{Any}(nothing), Set{String}(),
+    Ref(0), Dict{String,Tuple{Int,Vector{String},Vector{String},Int,Shown}}())
 
 """
 One open project/source pair and all package-managed state belonging to it.

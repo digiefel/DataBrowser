@@ -19,9 +19,10 @@
 # holds itself, directly or through other groups, shows collapsed inside itself.
 #
 # The workspace keeps the members of each group, in the order of the source, and the items that
-# are in no group, as values join and leave groups. A read finds the lines that it returns from the
-# positions of the expanded groups in these lists and from the number of lines under each expanded
-# group, so it reads only the items of the lines that it returns. A read never waits for the work
+# are in no group, as values join and leave groups. For each tree view, it also keeps the positions
+# of the expanded groups in these lists and the number of lines under each expanded group, until
+# the groups or the expanded groups change. A read finds the lines that it returns from these
+# numbers, so it reads only the items of the lines that it returns. A read never waits for the work
 # of the workspace.
 
 """
@@ -64,8 +65,9 @@ read(workspace, "view/tree/input/items"; rows=1:40)
 
 The members of a group show in the order in which their items came to the workspace, which is the
 order of the source for the items read from it. A read never waits for the work of the
-workspace. It takes the time of the lines that it returns, and of a pass through the first level
-and through the members of each expanded group.
+workspace. It takes the time of the lines that it returns. After a change of the groups, of the
+first level or of the expanded groups, the next read also goes once through the first level and
+through the members of each expanded group.
 """
 struct TreeView <: AbstractView
     items::ViewInput
@@ -155,7 +157,11 @@ the columns and for the time that it takes.
 """
 function lines(workspace::Workspace, view::TreeView, id::AbstractString, rows)
     version, views = (@atomic workspace.items.version), workspace.views
-    expanded = @lock views.lock convert(Vector{String}, views.values["view/$id/state/expanded"])
+    ## The revision of `expanded` tells a write that gives the same vector again.
+    expanded, revision = @lock views.lock begin
+        address = "view/$id/state/expanded"
+        convert(Vector{String}, views.values[address]), get(views.revisions, address, 0)
+    end
     shared = @atomic workspace.shared
     ## TODO(scale): a `Link` gives a new vector at each read, so its first level is listed each time.
     given = view.items isa AllItems ? nothing : items(workspace, view.items)
@@ -175,6 +181,7 @@ function lines(workspace::Workspace, view::TreeView, id::AbstractString, rows)
             isempty(held) ? (delete!(trees.members, group); delete!(trees.numbers, group)) :
                 (trees.members[group] = held[order]; trees.numbers[group] = numbers[order])
         end
+        isempty(trees.moved) || (trees.changes[] += 1)
         empty!(trees.moved)
         ## The items in no group, in the order of `sort!`: the items that joined them since the
         ## last read are sorted, and merged with the others. Another order sorts all of them.
@@ -192,52 +199,82 @@ function lines(workspace::Workspace, view::TreeView, id::AbstractString, rows)
             copy!(trees.sorted, ids)
             copy!(trees.ranks, ranks)
             empty!(trees.stale)
+            trees.changes[] += 1
         end
         roots = given === nothing ? trees.sorted : unique(given)
-        ## The members of each expanded group, and the expanded groups in each list with their
-        ## positions in it, from one pass through each list.
-        ## TODO(scale): keep the positions between reads, so that a read takes the time of its lines alone.
-        inside = Dict{String,Vector{String}}(group => trees.members[group] for group in expanded if haskey(trees.members, group))
-        open = IdDict{Vector{String},Vector{Pair{Int,String}}}()
-        for list in Any[roots, values(inside)...]
-            found = [n => list[n] for n in eachindex(list) if haskey(inside, list[n])]
-            isempty(found) || (open[list] = found)
+        ## The lists that the tree shows, as the last read found them, or found again after a
+        ## change of the groups, of the first level or of the expanded groups.
+        ## TODO(scale): a change finds them again in a pass through the members of each expanded
+        ## group; change only the lists that hold the groups that changed.
+        cached = get(trees.shapes, id, nothing)
+        shape = if cached !== nothing && cached[1] == trees.changes[] && cached[2] === roots && cached[3] === expanded && cached[4] == revision
+            cached[5]
+        else
+            inside = Dict{String,Vector{String}}(group => trees.members[group] for group in expanded if haskey(trees.members, group))
+            found = shown(roots, 0, inside, String[])
+            trees.shapes[String(id)] = (trees.changes[], roots, expanded, revision, found)
+            found
         end
-        ## The number of lines of `list`, whose groups in `path` hold it: those show collapsed.
-        height(list, path) = length(list) +
-            sum(height(inside[group], [path; group]) for (_, group) in get(open, list, ()) if !(group in path); init=0)
-        total = height(roots, String[])
-        range = rows === nothing ? (1:total) : intersect(rows, 1:total)
-        ## Add to the table the lines of `list` that are in `range`, where `at` is the number of
-        ## the line of its first id. The ids between two expanded groups take one line each.
-        function walk(list, depth, at, path)
-            next = 1
-            function plain(through, opened)
-                for n in max(next, next + first(range) - at):min(through, next + last(range) - at)
-                    x = list[n]
-                    push!(table.id, x)
-                    push!(table.label, cell(version, x, :label, x))
-                    push!(table.depth, depth)
-                    held = get(trees.members, x, NO_IDS)
-                    push!(table.group, !isempty(held) || cell(version, x, :type, Any) <: AbstractGroup)
-                    push!(table.expanded, opened && n == through)
-                    push!(table.count, length(held))
-                    push!(table.readiness, string(readiness(version, x)))
-                end
-                at += through - next + 1
-                next = through + 1
-            end
-            for (position, group) in get(open, list, ())
-                (group in path || at > last(range)) && continue
-                plain(position, true)
-                under = height(inside[group], [path; group])
-                at + under > first(range) && at <= last(range) && walk(inside[group], depth + 1, at, [path; group])
-                at += under
-            end
-            plain(length(list), false)
-        end
-        isempty(range) || walk(roots, 0, 1, String[])
-        total
+        range = rows === nothing ? (1:shape.height) : intersect(rows, 1:shape.height)
+        sizehint!.(values(table), length(range))
+        isempty(range) || add!(table, shape, 1, range, version, trees.members)
+        shape.height
     end
     return total, table
+end
+
+# The list `list` at the depth `depth` as the tree shows it, where `inside` holds the members of
+# each expanded group and `path` the groups that hold `list`: these show collapsed in it.
+function shown(list::Vector{String}, depth::Int, inside::Dict{String,Vector{String}}, path::Vector{String})::Shown
+    positions, inner, after = Int[], Shown[], Int[]
+    lines = length(list)
+    for (n, group) in enumerate(list)
+        (haskey(inside, group) && !(group in path)) || continue
+        push!(path, group)
+        under = shown(inside[group], depth + 1, inside, path)
+        pop!(path)
+        push!(positions, n)
+        push!(inner, under)
+        push!(after, n + lines - length(list) + under.height)
+        lines += under.height
+    end
+    return Shown(list, depth, positions, inner, after, lines)
+end
+
+# The text of each readiness, so that a line takes no new string for it.
+const READINESS_TEXT = Tuple(string(r) for r in instances(Readiness))
+
+# Add to `table` the lines of `shape` that are in `range`, where `at` is the number of the line of
+# its first id. The ids between two expanded groups take one line each, so the first group that
+# ends in `range` is found by a binary search, and the read goes through the lines of `range` alone.
+function add!(table, shape::Shown, at::Int, range::AbstractRange{Int}, version::Version, members::Dict{String,Vector{String}})::Nothing
+    (; list, positions, inner, after) = shape
+    k = searchsortedfirst(after, first(range) - at + 1)
+    ## `extra` counts the lines under the expanded groups before the `k`-th, and `next` is the
+    ## position of the first id after them.
+    extra = k == 1 ? 0 : after[k-1] - positions[k-1]
+    next = k == 1 ? 1 : positions[k-1] + 1
+    while true
+        through = k <= length(positions) ? positions[k] : length(list)
+        for n in max(next, first(range) - at + 1 - extra):min(through, last(range) - at + 1 - extra)
+            x = list[n]
+            row = number(version, x)
+            held = get(members, x, NO_IDS)
+            push!(table.id, x)
+            push!(table.label, row == 0 ? x : version.columns.label[row])
+            push!(table.depth, shape.depth)
+            push!(table.group, !isempty(held) || row != 0 && version.columns.type[row] <: AbstractGroup)
+            push!(table.expanded, k <= length(positions) && n == through)
+            push!(table.count, length(held))
+            push!(table.readiness, READINESS_TEXT[Integer(readiness(version.engine, row == 0 ? Int32(0) : version.columns.version[row]))+1])
+        end
+        k > length(positions) && return nothing
+        ## The lines under the `k`-th expanded group start after the line of the group.
+        start = at + through + extra
+        start > last(range) && return nothing
+        start + inner[k].height > first(range) && add!(table, inner[k], start, range, version, members)
+        extra += inner[k].height
+        next = through + 1
+        k += 1
+    end
 end
