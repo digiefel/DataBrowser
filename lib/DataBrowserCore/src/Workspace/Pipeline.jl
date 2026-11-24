@@ -210,9 +210,10 @@ function set_outputs!(workspace::Workspace, c::Integer, outs::Vector{Out}; same:
     haskey(engine.errors, c) && (engine.errors = Base.delete(engine.errors, c))
     set_state!(workspace, c, COMPUTED)
     same || (engine.result[c] = engine.revision[c])
-    ids, joined = replace_outputs!(workspace, c, outs)
+    replace_outputs!(workspace, c, outs; follow=true)
     engine.described[c] = description_revision(workspace, c)
-    _finish_outputs!(workspace, c, ids, joined)
+    ## A value that no store keeps and no call waits for leaves the memory at once.
+    foreach(v -> release_held!(workspace, v), values_of(engine, c))
     return nothing
 end
 
@@ -222,33 +223,10 @@ end
 Clear the values of the computation `c` of the pipeline, for a computation that did not run yet or
 failed, and update the calls and groups that depend on it.
 """
-function clear_outputs!(workspace::Workspace, c::Integer)::Nothing
-    ids, joined = replace_outputs!(workspace, c, nothing)
-    _finish_outputs!(workspace, c, ids, joined)
-    return nothing
-end
-
-function _finish_outputs!(workspace::Workspace, c::Integer, ids::Vector{Int32}, joined::Vector{Tuple{Int32,Int32,Bool}})::Nothing
-    engine = workspace.engine
-    sync_downstream!(workspace, c, ids)
-    ## The groups that name a source item hold the values that it gives now, and so do the group
-    ## processes that take it.
-    for (x, read_id, holds) in joined
-        for group in collect(engine.parents[read_id])
-            set_group_membership!(workspace, x, group, holds)
-        end
-        x == read_id && continue
-        for group in collect(engine.group_calls[read_id])
-            sync_group_call_member!(workspace, group, x, holds ? 1 : -1)
-        end
-    end
-    ## A value that no store keeps and no call waits for leaves the memory at once.
-    foreach(v -> release_held!(workspace, v), values_of(engine, c))
-    return nothing
-end
+clear_outputs!(workspace::Workspace, c::Integer)::Nothing = replace_outputs!(workspace, c, nothing; follow=true)
 
 """
-    replace_outputs!(workspace, c, outs) -> (ids, joined)
+    replace_outputs!(workspace, c, outs; follow=false)
 
 Make `outs` the values of `c`, each a version of its id at the depth of `c`, unless it conflicts
 with the value of another computation. Two computations conflict on an id that they both give when
@@ -262,26 +240,27 @@ gives the id.
 With `outs = nothing`, for a computation without a result, `c` is a version of the value whose
 version it takes: for a read, the source item itself, with its id. A value that `c` gave before
 keeps its key when `c` gives its id again, and its cells follow the new value; the stores forget
-the values that `c` no longer gives with the same revision. Returns the numbers of the values whose
-versions changed, or none when `c` gives values of the same ids, types and members as before; and
-`joined`, for each value that got its first version or lost its last, its number, the number of
-its source item and whether it has a version now.
+the values that `c` no longer gives with the same revision.
+
+The versions of the other computations that give these ids follow their conflicts, and so do the
+calls of these versions, in [`propagate!`](@ref). With `follow`, the calls of the versions that
+`c` gives follow too, unless `c` gives values of the same ids, types and members as before; and the
+group processes that take a source item take each value that it gives now.
 """
-function replace_outputs!(workspace::Workspace, c::Integer, outs::Union{Nothing,Vector{Out}})
+function replace_outputs!(workspace::Workspace, c::Integer, outs::Union{Nothing,Vector{Out}}; follow::Bool=false)::Nothing
     engine = workspace.engine
-    joined = Tuple{Int32,Int32,Bool}[]
-    before = collect(values_of(engine, c))
-    had = engine.outputs[c] >= 0
-    ## The ids that a worker describes are distinct.
-    ids = outs === nothing ? Int32[] : Int32[get!(engine.ids, out.id) for out in outs]
-    same = had && outs !== nothing && length(before) == length(outs) &&
+    before, ids = append!(empty!(engine.old_values), values_of(engine, c)), empty!(engine.output_ids)
+    same = engine.outputs[c] >= 0 && outs !== nothing && length(before) == length(outs) &&
         all(((v, out),) -> engine.ids[engine.number[v]] == out.id && engine.value_type[v] === typeof(out.value) &&
             isequal(engine.value_members[v], out.members) && engine.value_eager[v] == out.eager, zip(before, outs))
     ## Each value that `c` gives again keeps its key, found among the claims of its id, and joins
     ## the chain of the values of `c` again; the values still marked -1 leave.
     foreach(v -> engine.next_value[v] = -1, before)
     engine.first_value[c], last = 0, Int32(0)
-    for (x, out) in zip(ids, something(outs, ()))
+    for out in something(outs, ())
+        ## The ids that a worker describes are distinct.
+        x = get!(engine.ids, out.id)
+        push!(ids, x)
         v = engine.claims[x]
         while v != 0 && engine.maker[v] != c
             v = engine.next_claim[v]
@@ -303,37 +282,46 @@ function replace_outputs!(workspace::Workspace, c::Integer, outs::Union{Nothing,
     end
     engine.target[c] in ids || push!(ids, engine.target[c])
     engine.outputs[c] = outs === nothing ? -1 : length(outs)
-    ## The conflicts of `c`, and of each other computation that gives one of these ids, follow from
-    ## their results now. `c` itself gives versions of `ids`; another changes only when its
-    ## conflicts do.
-    moved = Pair{Int32,Vector{Int32}}[Int32(c) => ids]
-    for x in ids
-        for other in claimers(engine, x)
-            (other == c || any(m -> m.first == other, moved)) && continue
-            update_conflicts!(workspace, other) || continue
-            push!(moved, other => unique!(Int32[[engine.number[v] for v in values_of(engine, other)]; engine.target[other]]))
-        end
+    ## The conflicts of each other computation that gives one of these ids follow from the results
+    ## now; when they change, so do its versions and their calls.
+    for x in ids, other in claimers(engine, x)
+        (other != c && update_conflicts!(workspace, other)) || continue
+        given = versions_given!(workspace, other)
+        foreach(v -> sync_versions!(workspace, other, engine.number[v], given, follow, true), values_of(engine, other))
+        sync_versions!(workspace, other, engine.target[other], given, follow, true)
     end
     update_conflicts!(workspace, c)
-    for (k, xs) in moved
-        given = sort!(versions_given(workspace, k))
-        for x in xs
-            had = engine.versions.latest[x] != 0
-            delete!(engine.versions, x, k)
-            insorted(x, given) && push!(engine.versions, x, k, engine.depth)
-            if had != (engine.versions.latest[x] != 0)
-                push!(joined, (x, engine.origin[k], engine.versions.latest[x] != 0))
-            end
-            sync_item_row!(workspace, x)
-            ## The group processes that take this value take its latest version now.
-            foreach(group -> sync_group_call_member!(workspace, group, x), collect(engine.group_calls[x]))
-        end
+    given = versions_given!(workspace, c)
+    foreach(x -> sync_versions!(workspace, c, x, given, follow, follow && !same), ids)
+    return nothing
+end
+
+"""
+    sync_versions!(workspace, c, x, given, follow, refresh)
+
+Make `c` a version of the id with the number `x` when `x` is among `given`, the sorted ids of which
+`c` gives a version, and else no version of it. The cells of `x` and the group processes that take
+`x` follow. When `x` gets its first version or loses its last, the groups that name its source
+item hold it from now on, or no longer (in [`propagate!`](@ref)); with `follow`, the group
+processes that take its source item take it too, or no longer. With `refresh`, the calls of the
+version follow it (in `propagate!`).
+"""
+function sync_versions!(workspace::Workspace, c::Integer, x::Int32, given::Vector{Int32}, follow::Bool, refresh::Bool)::Nothing
+    engine = workspace.engine
+    had = engine.versions.latest[x] != 0
+    gives = insorted(x, given)
+    gives == (c in engine.versions[x]) || (gives ? push!(engine.versions, x, c, engine.depth) : delete!(engine.versions, x, c))
+    if had != (engine.versions.latest[x] != 0)
+        origin = engine.origin[c]
+        push!(engine.joins, (x, origin))
+        follow && x != origin && !isempty(engine.group_calls[origin]) &&
+            foreach(group -> sync_group_call_member!(workspace, group, x, had ? -1 : 1), collect(engine.group_calls[origin]))
     end
-    ## The calls of the versions of another computation follow its conflicts.
-    for (k, xs) in Iterators.drop(moved, 1)
-        sync_downstream!(workspace, k, xs)
-    end
-    return same ? Int32[] : ids, joined
+    sync_item_row!(workspace, x)
+    ## The group processes that take this value take its latest version now.
+    isempty(engine.group_calls[x]) || foreach(group -> sync_group_call_member!(workspace, group, x), collect(engine.group_calls[x]))
+    refresh && push!(engine.refreshes, (Int32(c), x))
+    return nothing
 end
 
 # The computations whose values have the id with the number `x`.
@@ -384,7 +372,7 @@ end
 
 # The value `value` of `c` under the key `v` gets the revision `revision`, and goes to the store of its
 # type; the store forgets the last value under that key.
-function hold_value!(workspace::Workspace, c::Integer, v::Int32, value, revision::UInt64)::Nothing
+function hold_value!(workspace::Workspace, c::Integer, v::Int32, @nospecialize(value), revision::UInt64)::Nothing
     engine = workspace.engine
     engine.value_revision[v] == 0 || forget!(workspace, engine.value_type[v], engine.value_revision[v], c)
     engine.value_revision[v] = revision
@@ -438,13 +426,15 @@ end
 
 # The numbers of the ids of which `c` gives a version: those of its values that are in no
 # conflict, or, for a computation without a result or with only values in conflict, the value whose
-# version it takes.
-function versions_given(workspace::Workspace, c::Integer)::Vector{Int32}
+# version it takes; sorted, in a vector that the next call reuses.
+function versions_given!(workspace::Workspace, c::Integer)::Vector{Int32}
     engine = workspace.engine
-    engine.outputs[c] < 0 && return Int32[engine.target[c]]
+    given = empty!(engine.given_ids)
+    engine.outputs[c] < 0 && return push!(given, engine.target[c])
     conflicts = get(engine.conflicts, c, ())
-    kept = Int32[engine.number[v] for v in values_of(engine, c) if !(engine.number[v] in conflicts)]
-    return isempty(kept) && !isempty(conflicts) ? Int32[engine.target[c]] : kept
+    foreach(v -> engine.number[v] in conflicts || push!(given, engine.number[v]), values_of(engine, c))
+    isempty(given) && !isempty(conflicts) && push!(given, engine.target[c])
+    return sort!(given)
 end
 
 """
@@ -472,38 +462,36 @@ function sync_item_row!(workspace::Workspace, x::Int32)::Nothing
 end
 
 """
-    sync_downstream!(workspace, c, ids)
+    sync_downstream!(workspace, c, x)
 
-Add, change or delete the calls of the versions of the values `ids`, by their numbers, that `c`
-gives, after their versions changed (see [`sync_process_calls!`](@ref)). Also make each value whose
-latest version is a group hold the members of that version, and a member that names a source item
+Add, change or delete the calls of the version of the value with the number `x` that `c` gives,
+after its versions changed (see [`sync_process_calls!`](@ref)). Also make the value, when its
+latest version is a group, hold the members of that version, and a member that names a source item
 stands for the values that it gives.
 """
-function sync_downstream!(workspace::Workspace, c::Integer, ids::Vector{Int32})::Nothing
+function sync_downstream!(workspace::Workspace, c::Integer, x::Int32)::Nothing
     engine = workspace.engine
-    for x in ids
-        sync_process_calls!(workspace, x, c)
-        named = engine.value_members[latest_value(workspace, x)]
-        ## A value that is not a group, and was not one, has no members to follow.
-        (named === nothing || isempty(named)) && !haskey(engine.members, x) && continue
-        held = named === nothing ? Int32[] : Int32[get!(engine.ids, m) for m in named]
-        before = get(engine.members, x, Int32[])
-        ## A member that names a source item stands for the values that it gives.
-        values_of(ids) = Int32[v for m in ids for v in (engine.read[m] != 0 ? values(workspace, m) : (m,))]
-        foreach(v -> set_group_membership!(workspace, v, x, false), setdiff(values_of(before), values_of(held)))
-        foreach(m -> delete!(engine.parents, m, x), setdiff(before, held))
-        ## An id that names no source item yet may name one later, when the source reports it.
-        foreach(m -> x in engine.parents[m] || push!(engine.parents, m, x), held)
-        isempty(held) ? delete!(engine.members, x) : (engine.members[x] = held)
-        ## A group process that takes the members of `x` in its place takes its members now.
-        for group in collect(engine.group_calls[x])
-            engine.group_members[group].versions[x].edge == 0 || continue
-            foreach(member -> sync_group_call_member!(workspace, group, member, 1), setdiff(held, before))
-            foreach(member -> sync_group_call_member!(workspace, group, member, -1), setdiff(before, held))
-        end
-        ## The member calls in `x` take its latest version.
-        foreach(v -> set_group_membership!(workspace, v, x, true), values_of(held))
+    sync_process_calls!(workspace, x, c)
+    named = engine.value_members[latest_value(workspace, x)]
+    ## A value that is not a group, and was not one, has no members to follow.
+    (named === nothing || isempty(named)) && !haskey(engine.members, x) && return nothing
+    held = named === nothing ? Int32[] : Int32[get!(engine.ids, m) for m in named]
+    before = get(engine.members, x, Int32[])
+    ## A member that names a source item stands for the values that it gives.
+    values_of(ids) = Int32[v for m in ids for v in (engine.read[m] != 0 ? values(workspace, m) : (m,))]
+    foreach(v -> set_group_membership!(workspace, v, x, false), setdiff(values_of(before), values_of(held)))
+    foreach(m -> delete!(engine.parents, m, x), setdiff(before, held))
+    ## An id that names no source item yet may name one later, when the source reports it.
+    foreach(m -> x in engine.parents[m] || push!(engine.parents, m, x), held)
+    isempty(held) ? delete!(engine.members, x) : (engine.members[x] = held)
+    ## A group process that takes the members of `x` in its place takes its members now.
+    for group in collect(engine.group_calls[x])
+        engine.group_members[group].versions[x].edge == 0 || continue
+        foreach(member -> sync_group_call_member!(workspace, group, member, 1), setdiff(held, before))
+        foreach(member -> sync_group_call_member!(workspace, group, member, -1), setdiff(before, held))
     end
+    ## The member calls in `x` take its latest version.
+    foreach(v -> set_group_membership!(workspace, v, x, true), values_of(held))
     return nothing
 end
 
@@ -591,36 +579,31 @@ workspace, and the stores forget them.
 function delete_pipeline_tree!(workspace::Workspace, c::Integer)::Nothing
     c == 0 && return nothing
     engine = workspace.engine
-    while engine.first_call[c] != 0
-        delete_pipeline_tree!(workspace, engine.first_call[c])
-    end
-    ids, joined = replace_outputs!(workspace, c, Out[])
-    for (x, read_id, holds) in joined, group in collect(engine.parents[read_id])
-        set_group_membership!(workspace, x, group, holds)
-    end
-    for x in versions_given(workspace, c)
-        delete!(engine.versions, x, c)
-        sync_item_row!(workspace, x)
-    end
-    delete!(engine.versions, engine.target[c], c)
-    sync_item_row!(workspace, engine.target[c])
-    haskey(engine.group_members, c) && set_group_call_members!(workspace, c, nothing)
-    delete!(engine.conflicts, c)
-    ## The call leaves the calls of its input.
-    input = engine.input[c]
-    if input != 0
-        if engine.first_call[input] == c
-            engine.first_call[input] = engine.next_call[c]
-        else
-            at = engine.first_call[input]
-            while engine.next_call[at] != c
-                at = engine.next_call[at]
-            end
-            engine.next_call[at] = engine.next_call[c]
+    ## Each step deletes a computation without calls: the first one found down the first calls.
+    while true
+        at = c
+        while engine.first_call[at] != 0
+            at = engine.first_call[at]
         end
+        ## Without values, it is no version of any id, and in no conflict.
+        replace_outputs!(workspace, at, Out[])
+        haskey(engine.group_members, at) && set_group_call_members!(workspace, at, nothing)
+        ## The call leaves the calls of its input.
+        input = engine.input[at]
+        if input != 0
+            if engine.first_call[input] == at
+                engine.first_call[input] = engine.next_call[at]
+            else
+                before = engine.first_call[input]
+                while engine.next_call[before] != at
+                    before = engine.next_call[before]
+                end
+                engine.next_call[before] = engine.next_call[at]
+            end
+        end
+        delete_computation!(workspace, at)
+        at == c && return nothing
     end
-    delete_computation!(workspace, c)
-    return nothing
 end
 
 """
@@ -638,7 +621,7 @@ function sync_process_calls!(workspace::Workspace, x::Int32, c::Integer)::Nothin
     found.alone ? upsert_process_call!(workspace, PROCESS, x, c, v) : delete_pipeline_tree!(workspace, find_call(engine, PROCESS, x, c))
     found.member_type !== nothing && engine.value_members[v] !== nothing ? upsert_process_call!(workspace, GROUP, x, c, v) :
         delete_pipeline_tree!(workspace, find_call(engine, GROUP, x, c))
-    foreach(group -> sync_member_call!(workspace, x, c, group), collect(engine.groups[x]))
+    foreach(group -> sync_member_call!(workspace, x, c, group), engine.groups[x])
     return nothing
 end
 
@@ -782,46 +765,54 @@ when it changes, the group process is stale.
 function sync_group_call_member!(workspace::Workspace, group::Integer, x::Int32, change::Int=0)::Nothing
     engine = workspace.engine
     taken = engine.group_members[group]
-    before = get(taken.versions, x, (edge=Int32(0), term=UInt64(0), paths=Int32(0)))
-    taken_before = before.edge == 0 ? Int32(0) : engine.edge_input[before.edge]
-    paths, after = before.paths + change, Int32(0)
     runs(other) = engine.state[other] == ERRORED || engine.state[other] in (MISSING, STALE) && (engine.running[other] || other in engine.queue)
-    read = engine.read[x]
-    if paths > 0
-        for version in engine.versions[x]
-            if !reads(workspace, version, group)
-                v = find_value(workspace, version, x)
-                (v == 0 ? runs(version) : engine.value_type[v] <: taken.T) && (after = version; break)
-            end
-        end
-        after == 0 && read != 0 && runs(read) && (after = read)
-    end
-    ## The id, which stays the same in the next session, makes the revision.
-    term = after == 0 ? UInt64(0) : hash(hash(engine.ids[x]), engine.result[after])
-    taken.revision += term - before.term
-    ## The edge of the group process follows the version that it takes.
-    edge = before.edge
-    if after == 0
-        edge == 0 || (remove_edge!(engine, edge); edge = Int32(0))
-    elseif edge == 0
-        edge = add_edge!(engine, after, group; weak=true)
-    elseif taken_before != after
-        retarget_edge!(engine, edge, after)
-    end
-    if paths > 0
-        taken.versions[x] = (edge, term, paths)
-        before.paths > 0 || push!(engine.group_calls, x, group)
-    else
-        delete!(taken.versions, x)
-        delete!(engine.group_calls, x, group)
-    end
-    term == before.term && after == taken_before || mark_stale!(workspace, group)
     ## A group without a version to take stands for its members.
     stands(found, count) = count > 0 && found == 0
-    stands(taken_before, before.paths) == stands(after, paths) ||
-        foreach(member -> sync_group_call_member!(workspace, group, member, stands(after, paths) ? 1 : -1), get(engine.members, x, Int32[]))
-    read != 0 && (before.paths > 0) != (paths > 0) &&
-        foreach(v -> v == x || sync_group_call_member!(workspace, group, v, paths > 0 ? 1 : -1), values(workspace, x))
+    ## The ids that the change reaches next wait in `followed`, the first one last.
+    followed = push!(engine.followed, (x, Int32(change)))
+    while !isempty(followed)
+        x, delta = pop!(followed)
+        before = get(taken.versions, x, (edge=Int32(0), term=UInt64(0), paths=Int32(0)))
+        taken_before = before.edge == 0 ? Int32(0) : engine.edge_input[before.edge]
+        paths, after = before.paths + delta, Int32(0)
+        read = engine.read[x]
+        if paths > 0
+            for version in engine.versions[x]
+                if !reads(workspace, version, group)
+                    v = find_value(workspace, version, x)
+                    (v == 0 ? runs(version) : engine.value_type[v] <: taken.T) && (after = version; break)
+                end
+            end
+            after == 0 && read != 0 && runs(read) && (after = read)
+        end
+        ## The id, which stays the same in the next session, makes the revision.
+        term = after == 0 ? UInt64(0) : hash(hash(engine.ids[x]), engine.result[after])
+        taken.revision += term - before.term
+        ## The edge of the group process follows the version that it takes.
+        edge = before.edge
+        if after == 0
+            edge == 0 || (remove_edge!(engine, edge); edge = Int32(0))
+        elseif edge == 0
+            edge = add_edge!(engine, after, group; weak=true)
+        elseif taken_before != after
+            retarget_edge!(engine, edge, after)
+        end
+        if paths > 0
+            taken.versions[x] = (edge, term, paths)
+            before.paths > 0 || push!(engine.group_calls, x, group)
+        else
+            delete!(taken.versions, x)
+            delete!(engine.group_calls, x, group)
+        end
+        term == before.term && after == taken_before || mark_stale!(workspace, group)
+        ## The members of `x` come next, then the values of a source item, each in its order.
+        if read != 0 && (before.paths > 0) != (paths > 0)
+            foreach(v -> v == x || push!(followed, (v, paths > 0 ? 1 : -1)), Iterators.reverse(values(workspace, x)))
+        end
+        if stands(taken_before, before.paths) != stands(after, paths)
+            foreach(m -> push!(followed, (m, stands(after, paths) ? 1 : -1)), Iterators.reverse(get(engine.members, x, Int32[])))
+        end
+    end
     return nothing
 end
 

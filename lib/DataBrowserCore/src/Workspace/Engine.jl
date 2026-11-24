@@ -774,12 +774,16 @@ end
 """
     propagate!(workspace) -> Bool
 
-Follow the changes of this pass through the computations, in this order, until none is left:
+Follow the changes of this pass through the pipeline and the computations, in this order, until
+none is left:
 
-1. *marks*: the readers of each computation that became stale wait for it, and become stale too;
-2. *settles*: the readers of each computation that is current or failed now wait for it no more,
+1. *the pipeline*: the calls of each version whose values changed follow them (see
+   [`sync_downstream!`](@ref)), and the groups that name a source item hold each value that it
+   gives now, or no longer;
+2. *marks*: the readers of each computation that became stale wait for it, and become stale too;
+3. *settles*: the readers of each computation that is current or failed now wait for it no more,
    and when its result changed, they compute their revision before they run;
-3. *ready*: each computation that waits for no input is decided (see [`decide!`](@ref)).
+4. *ready*: each computation that waits for no input is decided (see [`decide!`](@ref)).
 
 The marks come before the settles, so that a computation that waits for no input waits for none
 until the next pass. Return whether anything happened.
@@ -788,7 +792,15 @@ function propagate!(workspace::Workspace)::Bool
     engine = workspace.engine
     busy = false
     while true
-        if !isempty(engine.marks)
+        if !isempty(engine.refreshes)
+            c, x = pop!(engine.refreshes)
+            engine.state[c] == REMOVED || sync_downstream!(workspace, c, x)
+        elseif !isempty(engine.joins)
+            x, origin = pop!(engine.joins)
+            for group in engine.parents[origin]
+                set_group_membership!(workspace, x, group, engine.versions.latest[x] != 0)
+            end
+        elseif !isempty(engine.marks)
             c = pop!(engine.marks)
             for e in reader_edges(engine, c)
                 mark_edge_pending!(engine, e) && mark_dirty!(workspace, engine.edge_reader[e])

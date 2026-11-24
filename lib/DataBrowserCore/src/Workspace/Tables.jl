@@ -72,44 +72,61 @@ function Base.convert(::Type{Column{T}}, column::Column) where {T}
 end
 
 """
-    Links(column)
+    Links(first=Column{Int32}(0))
 
-For each key of a table, a list of numbers that is usually empty or holds one number, as the
-groups of an item: the first number in a [`Column`](@ref), and the others, in the rare case that
-there are more, in a dictionary. `links[key]` gives the list, `push!(links, key, n)` adds a number
-and `delete!(links, key, n)` removes it. Only the bookkeeper reads and writes it, except the first
-number, which any task can read.
+For each key of a table, a list of numbers that is usually empty or holds one or two numbers, as
+the groups of an item: the first two numbers in [`Column`](@ref)s, and the others, in the rare case
+that there are more, in a dictionary. `links[key]` gives the list, `push!(links, key, n)` adds a
+number at its end and `delete!(links, key, n)` removes it. Only the bookkeeper reads and writes it,
+except the column `first`, which any task can read.
 """
 struct Links
     first::Column{Int32}
+    second::Column{Int32}
     more::Dict{Int32,Vector{Int32}}
 end
-Links() = Links(Column{Int32}(Int32(0)), Dict{Int32,Vector{Int32}}())
+Links(first::Column{Int32}=Column{Int32}(Int32(0))) = Links(first, Column{Int32}(Int32(0)), Dict{Int32,Vector{Int32}}())
 
-"""The numbers of one key of [`Links`](@ref), first the one in the column."""
+"""The numbers of one key of [`Links`](@ref), first the two in the columns."""
 struct Linked <: AbstractVector{Int32}
     links::Links
     key::Int32
 end
 Base.getindex(links::Links, key::Integer) = Linked(links, Int32(key))
-Base.size(found::Linked) = (found.links.first[found.key] == 0 ? 0 : 1 + length(get(found.links.more, found.key, ())),)
-Base.getindex(found::Linked, n::Int) = n == 1 ? found.links.first[found.key] : found.links.more[found.key][n - 1]
+Base.size(found::Linked) = (found.links.first[found.key] == 0 ? 0 : found.links.second[found.key] == 0 ? 1 :
+    2 + length(get(found.links.more, found.key, ())),)
+Base.getindex(found::Linked, n::Int) = n == 1 ? found.links.first[found.key] : n == 2 ? found.links.second[found.key] :
+    found.links.more[found.key][n - 2]
+Base.setindex!(found::Linked, value, n::Int) = n == 1 ? (found.links.first[found.key] = value) :
+    n == 2 ? (found.links.second[found.key] = value) : (found.links.more[found.key][n - 2] = value)
 Base.isempty(found::Linked) = found.links.first[found.key] == 0
 Base.haskey(links::Links, key::Integer) = links.first[key] != 0
 
 function Base.push!(links::Links, key::Integer, n::Integer)::Links
-    links.first[key] == 0 ? (links.first[key] = n) : push!(get!(Vector{Int32}, links.more, key), n)
+    if links.first[key] == 0
+        links.first[key] = n
+    elseif links.second[key] == 0
+        links.second[key] = n
+    else
+        push!(get!(Vector{Int32}, links.more, key), n)
+    end
     return links
 end
 function Base.delete!(links::Links, key::Integer, n::Integer)::Links
-    more = get(links.more, key, nothing)
-    if links.first[key] == n
-        links.first[key] = more === nothing ? Int32(0) : popfirst!(more)
-    elseif more !== nothing
-        at = findfirst(==(n), more)
-        at === nothing || deleteat!(more, at)
+    found = links[key]
+    at = findfirst(==(n), found)
+    at === nothing && return links
+    ## Each later number moves up one place, and the last place empties.
+    last = length(found)
+    for m in at:last-1
+        found[m] = found[m + 1]
     end
-    more !== nothing && isempty(more) && delete!(links.more, key)
+    if last <= 2
+        found[last] = 0
+    else
+        pop!(links.more[key])
+        isempty(links.more[key]) && delete!(links.more, key)
+    end
     return links
 end
 
@@ -342,39 +359,37 @@ end
     VersionTable()
 
 The versions of each item, ordered from deepest to shallowest: the latest version in `latest`,
-earlier versions in `older`, and the count of items with at least one version in `items_count`.
+earlier versions after it in `links`, and the count of items with at least one version in `items_count`.
 `versions[x]` lists the version computations of item `x`; `push!(versions, x, c, depth)` inserts
 `c` by its depth; `delete!(versions, x, c)` removes it.
 """
 mutable struct VersionTable
     const latest::Column{Int32}
-    const older::Dict{Int32,Vector{Int32}}
+    const links::Links
     items_count::Int
 end
-VersionTable() = VersionTable(Column{Int32}(Int32(0)), Dict{Int32,Vector{Int32}}(), 0)
+VersionTable(links::Links=Links()) = VersionTable(links.first, links, 0)
 
 Base.length(table::VersionTable) = table.items_count
-Base.getindex(table::VersionTable, x::Integer) = Links(table.latest, table.older)[x]
+Base.getindex(table::VersionTable, x::Integer) = table.links[x]
 
 function Base.push!(table::VersionTable, x::Integer, c::Integer, depth::Column{Int32})::VersionTable
     found = table[x]
-    at = length(found) + 1
-    for (n, v) in enumerate(found)
-        depth[v] <= depth[c] && (at = n; break)
-    end
     isempty(found) && (table.items_count += 1)
-    if at == 1
-        isempty(found) || pushfirst!(get!(Vector{Int32}, table.older, Int32(x)), table.latest[x])
-        table.latest[x] = Int32(c)
-    else
-        insert!(get!(Vector{Int32}, table.older, Int32(x)), at - 1, Int32(c))
+    push!(table.links, x, c)
+    ## `c` moves up before the versions that are not deeper.
+    at = length(found)
+    while at > 1 && depth[found[at - 1]] <= depth[c]
+        found[at] = found[at - 1]
+        at -= 1
     end
+    found[at] = c
     return table
 end
 
 function Base.delete!(table::VersionTable, x::Integer, c::Integer)::VersionTable
     c in table[x] || return table
-    delete!(Links(table.latest, table.older), x, c)
+    delete!(table.links, x, c)
     table.latest[x] == 0 && (table.items_count -= 1)
     return table
 end
@@ -704,6 +719,18 @@ mutable struct Engine
     const settles::Vector{Tuple{Int32,Bool}}
     const ready::Vector{Int32}
     const demanded::Vector{Int32}
+    ## The work of the pipeline that `propagate!` does first: the versions whose calls follow their
+    ## values again, each a computation and the number of an id (see `sync_downstream!`), and the
+    ## ids that got their first version or lost their last, each with its source item (see
+    ## `sync_versions!`). The ids that a group process follows next, each with its change (see
+    ## `sync_group_call_member!`). The values of a computation before its new result, the ids that
+    ## it gives, and the ids of which it gives a version (see `replace_outputs!`).
+    const refreshes::Vector{Tuple{Int32,Int32}}
+    const joins::Vector{Tuple{Int32,Int32}}
+    const followed::Vector{Tuple{Int32,Int32}}
+    const old_values::Vector{Int32}
+    const output_ids::Vector{Int32}
+    const given_ids::Vector{Int32}
     ## The number of computations of each kind in each state.
     const counts::Matrix{Int}
 end
