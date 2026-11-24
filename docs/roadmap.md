@@ -97,8 +97,8 @@ baseline.
 
 Decisions taken during the audit of September 2026:
 
-- The memory-only cache backend (`MemoryCacheDB`, `AbstractCacheDB`) is removed. `cache=false`
-  opens an in-memory DuckDB through the one remaining code path. Granular caching (per computation,
+- The memory-only cache backend (`MemoryCacheDB`, `AbstractCacheDB`) is removed. With `cache=false`,
+  the workspace keeps its tables in memory only and writes no catalog. Granular caching (per computation,
   per kind), non-replayable source retention, and disk-budget control are payload *policies* consulted
   by that one backend. Establish recovery/retention requirements during 0.2.2/0.2.6; complete policy
   controls, production streaming, and pipeline inspection can follow. Do not assume every missing
@@ -159,9 +159,6 @@ Decisions taken during the audit of September 2026:
 - [x] Keep the selection when the source changes: items that still exist stay selected, with a
   disk cache and with a memory cache. Selected ids without an item are left out when the
   selection is read.
-- [x] Fix four concurrency issues: the query view is replaced in one statement under a lock;
-  `cache_pending_counts` reads every store at the same moment; `open_cache_db` closes the stores
-  that already started when opening fails; `close_cache_db!` reports every exception.
 
 Target interface for the remaining cache work: lifecycle/flush and storage diagnostics; bulk restore;
 exact-reference payload reads/checks; source identity, removal and output
@@ -189,19 +186,23 @@ workloads, completed disk writes, cache reads and process memory measurements.
   collection edge cases. The outcome is a redesign: the workspace runs on one catalog of source
   items, items and collections that also holds stage status and the job queue.
 - [x] Collections become groups: a group is an item of a subtype of `AbstractGroup`, and
-  `members(g)` gives the ids of its members. Each `read` and `process` is a row of the catalog, and
-  each row has one integer key in the catalog, the cache and the stores. Users hold only ids. A
-  later item with an id that the workspace has is a new version of that id; when the new version
-  is `isequal` to the earlier one, the rows that take it do not run again
+  `members(g)` gives the ids of its members. Each `read` and `process` is a computation with one
+  integer key in the tables of the workspace and in the catalog. Users hold only ids. A later item
+  with an id that the workspace has is a new version of that id; when the new version is `isequal`
+  to the earlier one, the computations that take it do not run again
   ([Architecture](ARCHITECTURE.md)).
 - [x] Keep one live workspace index. Derive source-check status from scan completion and rebuild
   availability from workspace lifecycle. `SourceScan` remains the Cache load result only.
 - [x] Name item metadata layers after the pipeline stages, so each item's own, process and analyze
   layers live in one place: the catalog.
 
+- [x] Run the workspace on one bookkeeper task, the only writer of its tables, with workers that
+  take jobs through queues without a lock; save the tables in the catalog when the workspace closes.
+  The cache records of each computation (`CacheDB`) are gone.
 - [ ] Open a workspace with no work per item: the tree, the selection and the values come from the
-  cache when they are shown. The check for source items and code that changed while the workspace
-  was closed runs after the open, in the background, and only the rows that take them run again.
+  catalog when they are shown. The check for source items and code that changed while the workspace
+  was closed runs after the open, in the background, and only the computations that take them run
+  again.
   Delayed; the [catalog plan](plans/catalog.md) has the steps.
 - [ ] One status model: `scan.state`, `cache_state` and `cache.operation` collapse into one enum and
   one `busy` derivation, and `source_scan_running` and `cache_work_running` become one function.
@@ -278,9 +279,6 @@ workloads, completed disk writes, cache reads and process memory measurements.
 
 - [ ] A `with_connection(db) do … end` helper in place of the hand-written connect/try/finally
   blocks.
-- [ ] Group the fields of `CacheDB` by what they hold: the records, the metadata and the runtime
-  state.
-- [ ] Settle on one of `cache`/`cachedb`/`cache_db` during the interface changes.
 - [ ] Notice code that code revisions cannot follow: values changed in place, non-constant globals,
   `eval`/`invokelatest`. Show the "not tracked" warning in the client, and check the walk against
   a tracing run (`research_notes/code-change-detection/design.md`, step 7).

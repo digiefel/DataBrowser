@@ -150,7 +150,7 @@ end
     start_workers!(workspace)
 
 Start the bookkeeper and the workers of the workspace: one worker for each Julia thread that runs
-project code, and at least two. The bookkeeper runs on the interactive thread when Julia has one,
+project code, and at least one. The bookkeeper runs on the interactive thread when Julia has one,
 where no project code runs, so that a long job never holds up the results of the others.
 """
 function start_workers!(workspace::Workspace)::Nothing

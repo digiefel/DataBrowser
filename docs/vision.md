@@ -112,7 +112,7 @@ open.
   `process` method updates at once, prioritized by what clients show.
 - **Scale with what is visible.** Opening a workspace takes constant time regardless of item count,
   and memory stays bounded even at millions of items. Frame work and queries scale with what is
-  shown, while per-row engine overhead stays small compared to the cheapest `read` or `process`.
+  shown, while the engine overhead per item stays small compared to the cheapest `read` or `process`.
 - **Responsive default views.** Common scientific values stay fast to explore without custom
   acceleration code; built-ins own bounded loading, reusable preparation, and rendering reduction.
   Cold loading, warm presentation, and interaction latency are measured separately.

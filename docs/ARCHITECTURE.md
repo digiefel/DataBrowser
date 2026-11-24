@@ -116,9 +116,9 @@ or the REPL:
                               scripts, and clients through the runtime interface
                                          │ ask for items, their results and the views
                                          ▼
-    the source ── source items ──▶ the workspace, with its catalog ─ reads, writes ─▶ the cache
-                                         │       ▲                                    and the stores
-                          function calls │       │ results                            of the project
+    the source ── source items ──▶ the workspace, with its tables ─ reads, writes ─▶ the catalog
+                                         │       ▲                                   and the stores
+                          function calls │       │ results                           of the project
                                          ▼       │
                                    the project: read and process
 ```
@@ -162,17 +162,17 @@ project can define its own methods for another rule, such as a tolerance. A chai
 `MAX_VERSIONS` (100) versions of the same id, and a call also fails if it returns the same id
 twice.
 
-The workspace keeps every function call as a row in its *catalog*, a table with one row per
-*computation* (a function call before or after it runs). A row's *inputs* are the earlier rows
-whose results it reads. For example, suppose a source lists source items `a` and `b` plus a group
+The workspace keeps every function call in its tables as a *computation*, a function call before or
+after it runs, with a number. The *inputs* of a computation are the earlier computations whose
+results it reads. For example, suppose a source lists source items `a` and `b` plus a group
 source item `g` whose members are `a` and `b`. Its project defines `read` returning `Item` for `a`
 and `b` and `Group` for `g`, `process(project, x::Item)` returning `ProcessedItem`,
 `process(project, g::Group, members::AbstractVector{ProcessedItem})`, and
 `process(project, x::ProcessedItem, g::Group)` returning a fourth type. Opened with
-`background_processing=true`, which runs every row, the catalog holds these rows:
+`background_processing=true`, which runs every computation, the workspace holds these computations:
 
 ```text
-    row  function call                      kind             inputs   returns
+    #    function call                      kind             inputs   returns
     1    read(project, source, a)           read                      a, an Item
     2    process(project, a)                process          1        a later version of a
     3    read(project, source, b)           read                      b, an Item
@@ -186,102 +186,90 @@ and `b` and `Group` for `g`, `process(project, x::Item)` returning `ProcessedIte
     Each item has the id of its source item. [a, b] is the items of members a and b.
 ```
 
-The workspace adds a `read` row when the source lists a source item, and adds a `process` row once
-the input version it needs has a result. Each row runs after its inputs: row 2 calls `process` on
-the item returned by row 1. A row that takes an item and returns one with the same id creates a
-later *version* of it: rows 1, 2, and 7 produce three versions of `a`. The *depth* of a version is
-the number of `process` calls between it and `read`: 0 for row 1, 1 for row 2, and 2 for row 7.
+The workspace adds a `read` computation when the source lists a source item, and adds a `process`
+computation once the input version it needs has a result. Each computation runs after its inputs:
+computation 2 calls `process` on the item returned by computation 1. A computation that takes an
+item and returns one with the same id creates a later *version* of it: computations 1, 2, and 7
+produce three versions of `a`. The *depth* of a version is the number of `process` calls between it
+and `read`: 0 for computation 1, 1 for computation 2, and 2 for computation 7.
 
-The *latest version* of each item is its deepest version: here `a` from row 7, `b` from
-row 8, `g` from row 5, and `fit` (a new item) from row 6. A call receives each other input at its
+The *latest version* of each item is its deepest version: here `a` from computation 7, `b` from
+computation 8, `g` from computation 5, and `fit` (a new item) from computation 6. A call receives each other input at its
 latest version that does not depend on the call's own result. Thus a group `process` receives, for
-each member, its latest version matching the method's parameter type — here from rows 2 and 4,
-because rows 7 and 8 produce a different type. A member with no version of that type is omitted,
+each member, its latest version matching the method's parameter type — here from computations 2
+and 4, because computations 7 and 8 produce a different type. A member with no version of that type is omitted,
 while a member that is itself a group without that type expands into the matching versions of its
 own members, so a method on the top group reaches everything below it. When a member's latest
-version failed, the group `process` falls back to its previous version. By default
-`background_processing` is off: the workspace runs reads automatically, and runs a `process` row only
-when a script asks for its item, so rows 7 and 8 appear only after rows 2 and
-4 run. A group `process` then takes each member at the latest matching version among versions that
+version failed, the group `process` fails with it, until the member is repaired. A member `process`
+does not run on a version that a member `process` of the same group gave. By default
+`background_processing` is off: the workspace runs reads automatically, and runs a `process`
+computation only when a script asks for its item, so computations 7 and 8 appear only after
+computations 2 and 4 run. A group `process` then takes each member at the latest matching version among versions that
 already have a result or are scheduled to run.
 
-Results never depend on the order in which rows finish. When two rows return versions of the same
-item at the same depth, or when two rows that take no earlier version of an item both return it,
-neither result counts as a version and the status of the workspace shows the conflict next to both
-rows. Once
-one of those rows stops returning that id, the other supplies its version again without rerunning.
+Results never depend on the order in which computations finish. When two computations return
+versions of the same item at the same depth, or when two computations that take no earlier version
+of an item both return it, neither result counts as a version and the status of the workspace shows
+the conflict next to both. Once one of them stops returning that id, the other supplies its version
+again without running again.
 Also, a group `process` fails if it takes a member version produced by a member `process` of the
-same group, because each would endlessly trigger a later version of the other (for example, row 6
-would fail if row 7 returned a `ProcessedItem`). The
+same group, because each would endlessly trigger a later version of the other (for example,
+computation 6 would fail if computation 7 returned a `ProcessedItem`). The
 [`Pipeline.jl`](code/lib/DataBrowserCore/src/Workspace/Pipeline.md) page covers these rules.
 
 ### Keys and revisions
 
-The *cache* is a DuckDB file kept per project at `databrowser/<project_name>/cache.duckdb` in the
-first Julia depot. It stores the id of its source, so opening the project on another source fails
-until the cache is rebuilt. It gives each row a `ComputationKey`, a number, and saves the row's
-computation under it: the number of its function, and its arguments and settings written with
-Julia's `Serialization`. A `process` call can return several items, so the cache also gives each
-value that a row returns an `ItemKey`, one per row and id. In a saved computation, an argument that
-is the result of another row is that row's key, and an argument that is one value of another row is
-its `ItemKey`, as in `process(myproject, #1)`, so a saved computation stays short whatever the number
-of rows that it reads. The cache file belongs to one project and one source, so the saved arguments
-name them only as "the project" and "the source". The next session finds a saved computation by
-integers: the number of its function, the number of the source item that it reads, which the cache
-finds by the item's id, and its first `ItemKey` and `ComputationKey`. For `read(myproject, folder, a)`
-and `process(myproject, #1)` these integers say everything; for other computations, such as a fit,
-the cache reads their saved arguments back when it opens, and compares them with `isequal`. A
-task of the cache writes the arguments of new computations, so the bookkeeper only queues them. A computation that
-cannot be saved or read back, such as one of an anonymous function, is not found, and runs again.
-When the workspace closes, the cache keeps only the computations that this session gave a key to,
-so nothing in the file grows from one session to the next. Because the same computation receives the same key in the next
-session, the catalog places each row at the index of its key. The workspace uses ids only where
-people see them; inside, it keeps the facts of each value, such as its id, type and label, in
-columns indexed by its `ItemKey`. Under these keys, the cache keeps what the next session needs: its
-`item_metadata` table stores each item's metadata under its `ItemKey`, and an opening workspace
-fills its `items` table from `item_metadata` so restored items display their metadata before their
-data loads. The catalog counts, for each `ItemKey`, the rows whose computation takes that value.
-When no row takes a value and no row returns it any more, as after its source item changed, the
-cache deletes its rows and frees its key. The key goes to another value once every call that
-started before has ended, since such a call may still read the value.
+The workspace gives each computation a `ComputationKey`, its number in the tables, and each value
+that a computation returns an `ItemKey`, one for each computation and id, since a `process` call can
+return several items. The tables keep the facts of each computation, such as its function, its
+state and its inputs, and the facts of each value, such as its id, type, label and metadata, in
+columns indexed by these keys, as in a spreadsheet. The workspace uses ids only where people see
+them. When a value leaves, as after its source item changed, its key goes to a later value.
+
+When the workspace closes, it saves its tables in one file, the *catalog*, at
+`databrowser/<project_name>/catalog.jls` in the first Julia depot, written with Julia's
+`Serialization`. The next session on the same source loads it, so each computation and each value
+keeps its key, and restored items show their labels and metadata before their data loads. The
+catalog holds only what the workspace can compute again: a catalog of another source, or one that
+cannot be read, as after an update of DataBrowser, is left out, and every computation runs again.
+The computations given to `evaluate` are saved apart: when one of them cannot be read back, as when
+its function is not defined in the next session, all of them are left out.
 
 A *store* holds computed values. It keeps each call's result under its *revision*, a hash
-identifying that result (see "When a row runs"), and stores each item returned by a project row
-under its own revision: a hash of the hash of the item's id, which the cache keeps with its
-`ItemKey`, and the row's result revision. The same revision
+identifying that result (see "When a computation runs"), and stores each item returned by a `read`
+or `process` under its own revision: a hash of the item's id and the revision of the result of its
+computation. The same revision
 always stands for the same result across workspaces and sessions, so several workspaces can share a
 store and a store can keep results across sessions:
 
 ```text
-    part                    under                  what it holds, for row 2: process(project, a)
-    catalog, in memory      key 2                  the computation, its state, its inputs, the
-                                                   rows that have it as an input, and its priority
-    cache, a DuckDB file    key 2                  the record of the row: its computation, the
-                                                   revision of its result or its
-                                                   error, and the items it returns
-                            item key 12            the item a returned by row 2: its id, label, type
-                                                   and metadata
+    part                    under                  what it holds, for computation 2: process(project, a)
+    the tables, in memory   key 2                  the computation, its state, its inputs, the
+                                                   computations that read it, its priority, the
+                                                   revision of its result or its error
+                            item key 12            the item a returned by computation 2: its id,
+                                                   label, type and metadata
+    the catalog, a file     the same keys          the tables, saved when the workspace closes
     store of its type       the revision of a      the item a
 ```
 
 A computation evaluated by a script returns one result, stored under its result revision;
-when a row gets a result with a new revision, its previous result leaves the store.
+when a computation gets a result with a new revision, its previous result leaves the store.
 `storage(project, T)` chooses the store for results of type `T`:
 
 | Part | Where it lives | After Julia exits |
 | --- | --- | --- |
-| the cache | a DuckDB file per project in the Julia depot, or in memory with `open_workspace(...; cache=false)` | kept, unless `cache=false` |
-| a `MemoryStore`, the default store | Julia memory | lost: rows rerun when their results are needed |
+| the catalog | a file per project in the Julia depot, written when the workspace closes; none with `open_workspace(...; cache=false)` | kept, unless `cache=false` |
+| a `MemoryStore`, the default store | Julia memory | lost: computations run again when their results are needed |
 | a `DuckDBStore`, the store of a `DataBrowserRecipes` project | `values.duckdb` in the active Julia environment folder, shared by its projects | kept |
 
-The cache and a `DuckDBStore` keep their changes in memory, in a queue for each table, and each
+A task of the workspace hands the results to their stores, so neither the bookkeeper nor a worker
+waits for a store. A `DuckDBStore` keeps its changes in memory, in a queue for each table, and each
 DuckDB file has one *writer*, a task that writes the queues of the file every 2 seconds, or sooner
-when one is full. The bookkeeper or a worker waits for the writer only while the queue it adds to is
-full. Each
-store, a `MemoryStore` as well as a `DuckDBStore`, also has a queue of the values given to `write`,
-so the worker hands over a result without measuring or serializing it. A task of a `MemoryStore`
+when one is full. Each store, a `MemoryStore` as well as a `DuckDBStore`, also has a queue of the
+values given to `write`, so a result is handed over without measuring or serializing it. A task of a `MemoryStore`
 measures each value, so its limit of bytes may lag behind the writes by the length of the queue,
-while a task of a `DuckDBStore` splits each item into rows of metadata and data and adds them to
+while a task of a `DuckDBStore` splits each item into its metadata and its data and adds them to
 the queues of its tables. Besides,
 the writer leaves each commit to DuckDB's own threads, so its Julia thread runs other tasks
 meanwhile. When a
@@ -290,26 +278,28 @@ what it lacks. Closing the workspace writes what is queued and moves DuckDB's lo
 
 By default, each result type has its own `MemoryStore`. When the process holds more memory than
 Julia's heap size hint, or half the machine's memory without one, the stores in memory drop their
-least recently used results after a garbage collection, so rows may rerun within a session. When `storage` returns `nothing`, the
+least recently used results after a garbage collection, so computations may run again within a
+session. When `storage` returns `nothing`, the
 workspace stores no results of that type; when `storage` throws, it warns and falls back to a
 `MemoryStore`. The workspace writes each result to its store as the project's code returned it,
 and stores return copies, so a reader that changes its copy never changes the stored result. Any result a store
-cannot read counts as lost, so its row runs again. A `DuckDBStore` saves an item's data and
+cannot read counts as lost, so its computation runs again. A `DuckDBStore` saves an item's data and
 metadata separately and rebuilds it with `reconstruct(T, id, data, metadata)`; when `reconstruct`
 returns `nothing` (as for `SourceGroup`), it stores the whole item serialized.
 `view(item, selection)` and `item[selection]` also use `reconstruct` to build an item holding only
 part of its data.
 
-### When a row runs
+### When a computation runs
 
-A row is *missing* until it first runs, then becomes *current* with a result or *failed* with the
-error thrown by its function. A failure depends on code and inputs just like a value: a failed row
-reruns only when it becomes *stale*. A row turns stale when its function's code changes, when an
-input turns stale, or when a source item it reads changes. A `read` or `process` call fails its row
-if it returns anything other than an item or a vector of items, or if it returns metadata the cache
-cannot store. When a `read` fails, its values leave the workspace until a later `read` succeeds; a
-failed `process` stays the latest version of its input item. When a store's `write` throws, the row
-fails without caching the error, so the next session runs the row again.
+A computation is *missing* until it first runs, then becomes *current* with a result or *failed* with
+the error thrown by its function. A failure depends on code and inputs just like a value: a failed
+computation runs again only when it becomes *stale*. A computation turns stale when its function's
+code changes, when an input turns stale, or when a source item it reads changes. A `read` or
+`process` call fails if it returns anything other than an item or a vector of items, or if its store
+refuses the metadata it returns. When a `read` fails, its values leave the workspace until a later
+`read` succeeds; a failed `process` stays the latest version of its input item, and fails the
+computations that take it, groups included. When a store's `write` throws, the computation fails
+until the next session, which runs it again.
 
 ```text
     missing ──┐                    ┌──▶ current ──┐
@@ -318,85 +308,87 @@ fails without caching the error, so the next session runs the row again.
       ▲                                           │
       └── its code, an input or its source item changes
 
-    A row calls its function only when the cache did not save its revision.
+    A computation calls its function only when its revision is not the one of its last result.
 ```
 
-The workspace *wants* every `read` row (and every other row when `background_processing=true`) to run
-in the background. A script *requests* the rows it needs, which run ahead of wanted rows.
-One task, the *bookkeeper*, takes the missing or stale rows that are wanted or requested, and gives
-each to a *worker*, a task that runs project code: at least two, and one per Julia thread. The
-*revision of a result* is a hash identifying that result across sessions. Before
-running a row, the workspace computes the *revision of the row* that its result will receive:
+The workspace *wants* every `read` (and every other computation when `background_processing=true`)
+to run in the background. A script *requests* the computations it needs, which run ahead of wanted
+ones. A computation runs only when something wants or requests it, or a computation that reads it.
+One task, the *bookkeeper*, takes the missing or stale computations that are wanted or requested,
+and gives each to a *worker*, a task that runs project code: one per Julia thread that runs project
+code. The *revision of a result* is a hash identifying that result across sessions. Before running a
+computation, the workspace computes the *revision of the computation* that its result will receive:
 
 ```text
-    the revision of the row, a hash of:
+    the revision of the computation, a hash of:
         the code revision of its function   a hash of the code reachable from the function
         the revisions of the results of its inputs
         its other arguments                 such as a source item, with its fingerprint
         its settings                        the keyword arguments of its computation
         │
         ▼
-    did the cache save this revision? ── yes ─▶ current, or failed with the saved error,
-        │ no                                     without calling the function
+    is it the revision of its last result? ── yes ─▶ current, or failed with the same error,
+        │ no                                          without calling the function
         ▼
-    call the function ── throws ─▶ failed: the cache saves the error with the revision
+    call the function ── throws ─▶ failed: the tables keep the error with the revision
         │ returns
         ▼
-    current: the result gets the revision of the row, or the revision of the last result when the
-    two results are isequal, and the cache saves it
+    current: the result gets the revision of the computation, or the revision of the last result
+    when the two results are isequal
 ```
 
-When source item `a` is saved again with identical content, row 1 turns stale because `a`'s
-*fingerprint* (a change token such as a file's size and modification time) changed. Rows 2, 6, and
-7 depend on row 1 directly or through other rows, so they turn stale too. Row 1 then runs and
-returns an item `isequal` to the previous one, keeping its earlier result revision. Rows 2, 6, and 7
-compute the same revisions they ran with last time, find them in the cache, and turn current
-without calling their functions — only `read` ran. An edit to a function that still returns
+When source item `a` is saved again with identical content, computation 1 turns stale because `a`'s
+*fingerprint* (a change token such as a file's size and modification time) changed. Computations 2,
+6, and 7 depend on computation 1 directly or through other computations, so they turn stale too.
+Computation 1 then runs and returns an item `isequal` to the previous one, keeping its earlier result
+revision. Computations 2, 6, and 7 compute the same revisions they ran with last time, and turn
+current without calling their functions — only `read` ran. An edit to a function that still returns
 `isequal` results ends the same way.
 
-When a workspace reopens, each row computes its revision in the same way. Any row whose revision is
-already in the cache becomes current or failed without running: it reads its result from its store
-when needed, or reruns if the store lost the result (as a `MemoryStore` does when Julia exits). A
-`read` row whose source item kept its fingerprint becomes current without calling `read`. To rerun
-failed rows without changing code or data, open the workspace with `rebuild=true`, which empties
-the cache so every row calls its function again.
+When a workspace reopens, each computation of the catalog computes its revision in the same way. Any
+computation whose revision is the one that the catalog saved becomes current or failed without
+running: it reads its result from its store when needed, or runs again if the store lost the result
+(as a `MemoryStore` does when Julia exits). A `read` whose source item kept its fingerprint becomes
+current without calling `read`. To run failed computations again without changing code or data,
+open the workspace with `rebuild=true`, which deletes the catalog so every computation calls its
+function again.
 
-The cache also saves each row's *item revision*: the combined code revision of `label`, `id`,
-`members`, and `metadata` for the item types returned by that row. When only the item revision
-changed (for example, after editing a `label` method), the row reads its items from their stores
-without calling `read` or `process`, and recomputes their labels, ids, members, and metadata; any
-row whose store lost an item calls its function.
+The tables also keep each computation's *item revision*: the combined code revision of `label`,
+`id`, `members`, and `metadata` for the item types returned by that computation. When only the item
+revision changed (for example, after editing a `label` method), the computation reads its items from
+their stores without calling `read` or `process`, and recomputes their labels, ids, members, and
+metadata; any computation whose store lost an item calls its function.
 
 While a workspace is open, a background task checks 50 times a second for saved edits noticed by
 Revise and updates the project's code revisions. The workspace tracks code only in `Main` and in
 packages added with `Pkg.develop`; for other packages, only the Julia version and Manifest enter the
-revision. It warns about code it cannot track, such as values modified in place. If a row turns
-stale while its function is running, the workspace lets that call finish, discards its result, and
-runs the row again.
+revision. It warns about code it cannot track, such as values modified in place. If a computation
+turns stale while its function is running, the workspace lets that call finish, keeps its result as
+stale, and runs the computation once more.
 
 These pages of `DataBrowserCore` explain the details:
 
 | Page | What it explains |
 | --- | --- |
-| [`Catalogs.jl`](code/lib/DataBrowserCore/src/Catalogs.md) | rows, their states, and the rules deciding what runs and what stays |
-| [`Pipeline.jl`](code/lib/DataBrowserCore/src/Workspace/Pipeline.md) | the rows of project calls, item versions, groups and members, and when rows are added |
-| [`Evaluate.jl`](code/lib/DataBrowserCore/src/Workspace/Evaluate.md) | how rows run, computation ids, result revisions, stores, and code changes |
+| [`Engine.jl`](code/lib/DataBrowserCore/src/Workspace/Engine.md) | the bookkeeper and the workers, their queues, and how a result is applied |
+| [`Tables.jl`](code/lib/DataBrowserCore/src/Workspace/Tables.md) | the tables of computations and values, their columns, and the keys |
+| [`Pipeline.jl`](code/lib/DataBrowserCore/src/Workspace/Pipeline.md) | the calls of `read` and `process`, item versions, groups and members, and when calls are added |
+| [`Evaluate.jl`](code/lib/DataBrowserCore/src/Workspace/Evaluate.md) | how computations run, result revisions, stores, and code changes |
+| [`Persistence.jl`](code/lib/DataBrowserCore/src/Workspace/Persistence.md) | the catalog, which saves the tables for the next session |
 | [`CodeRevisions.jl`](code/lib/DataBrowserCore/src/CodeRevisions.md) | function code revisions: what Revise tracks and what it misses |
 
 ### How scripts read the workspace
 
-Workers execute project code without any lock, and never read or change the catalog: each has two
+Workers execute project code without any lock, and never read or change the tables: each has two
 queues of fixed size that need no lock, one for the jobs that the bookkeeper gives it and one for
-the results it gives back. The bookkeeper changes the catalog under the *catalog lock*, so one task
-modifies the catalog at a time. Scripts never wait for that lock.
-Instead, they read two snapshots *published* by
-the workspace — each snapshot is replaced whole and never mutated, so reading needs no lock:
+the results it gives back. The bookkeeper is the only task that changes the tables. Another task
+changes them by giving the bookkeeper a function to run between two of its passes, as `evaluate`
+does to add its computation. Scripts read two things without waiting for the bookkeeper:
 
-- The *table `items`*, with one row per item (including groups): its id, label, type, readiness,
-  groups, metadata, and where its latest version lives. A background *publishing task* builds a new
-  version of `items` from the catalog whenever items change — at once while a script
-  waits for an item or when no work remains, and otherwise at most every 0.05 s. It also inserts rows
-  for new computations passed to `evaluate` into the catalog.
+- The *table `items`*, with one entry per item (including groups): its id, label, type, readiness,
+  groups, metadata, and where its latest version lives. The bookkeeper writes its columns in place,
+  and *publishes* a version of it whenever items change — at once when no work remains, and
+  otherwise at most every 0.05 s.
 - The *shared state*: the workspace selection, tags, and item order. `select!`,
   `tag!`, `untag!`, and `sort!` replace it whole, one update at a time. Before
   installing the new state, `tag!` saves tags to `tags.txt` in the active Julia environment folder
@@ -406,20 +398,17 @@ the workspace — each snapshot is replaced whole and never mutated, so reading 
 flowchart LR
     workers["the workers:<br/>read and process"]
     bookkeeper["the bookkeeper"]
-    catalog["the catalog"]
-    task["the publishing task"]
-    subgraph published["published, read without a lock"]
-        table["the latest version<br/>of the table items"]
+    tables["the tables"]
+    subgraph published["read without a lock"]
+        table["the table items,<br/>and its published version"]
         shared["the shared state:<br/>selection, tags, order"]
     end
     clients["scripts"]
     bookkeeper -- "jobs" --> workers
     workers -- "results" --> bookkeeper
-    bookkeeper -- "results, under<br/>the lock of the catalog" --> catalog
-    catalog -- "the rows that changed" --> task
-    task -- "publishes" --> table
-    clients -- "evaluate" --> task
-    task -- "adds their rows" --> catalog
+    bookkeeper -- "writes" --> tables
+    bookkeeper -- "writes, publishes" --> table
+    clients -- "evaluate: a function<br/>for the bookkeeper" --> bookkeeper
     clients -- "select!, tag!, sort!:<br/>replace it" --> shared
     published -- "read" --> clients
 ```
@@ -427,7 +416,7 @@ flowchart LR
 Each time the workspace publishes `items` or the shared state, it advances a counter called its
 *generation*. `select(workspace, f)` returns the items passing filter function `f`, such as items with a tag.
 Another background task maintains each filter's answer: it runs `f` only on items that changed
-since its last pass, outside the catalog lock, and stamps the answer with the generation it
+since its last pass, and stamps the answer with the generation it
 reflects. `select(workspace, f)` returns an answer only once it reaches at least the latest
 generation at call time, so a script always sees its own updates right away:
 
@@ -460,21 +449,21 @@ schedule the requested items or computation ahead of background work and wait fo
 while `wait_workspace_idle!` waits until no scan and no job remain. Each call waits in its own task
 for a table version showing what it requested, so multiple callers can wait concurrently.
 
-Also, `modify_workspace!` replaces the catalog and the `items` table together so a reader never sees
+Also, `modify_workspace!` replaces the tables and the `items` table together so a reader never sees
 one out of sync with the other.
 
-Only one read path acquires the catalog lock: fetching a result whose store no longer holds it,
-which the caller recomputes in its own task. The caller holds the lock briefly to read the row and
-its inputs, then runs the function unlocked. A `MemoryStore` loses every result when Julia exits.
+When a script fetches a result whose store no longer holds it, the script's own task computes it
+again: it asks the bookkeeper for the computation and its inputs, then runs the function. A
+`MemoryStore` loses every result when Julia exits.
 Four other kinds of results never enter a store: `nothing`; a `Selection`, which queries the
 workspace whenever read; the part of an item given by `view(item, selection)`, such as some rows of
 a table; and
-one item extracted from another row's result (such as an item from a `process` call returning a
-vector), which the producing row's store already holds.
+one item extracted from another computation's result (such as an item from a `process` call
+returning a vector), which the store of that computation already holds.
 
 | Page | What it explains |
 | --- | --- |
-| [`Items.jl`](code/lib/DataBrowserCore/src/Workspace/Items.md) | the publishing task, the task answering `select(workspace, f)`, and reads by id |
+| [`Items.jl`](code/lib/DataBrowserCore/src/Workspace/Items.md) | the table `items`, its published versions, the task answering `select(workspace, f)`, and reads by id |
 | [`Selection.jl`](code/lib/DataBrowserCore/src/Workspace/Selection.md) | `select`, the `Selection` it returns, and reading item data |
 | [`Operations.jl`](code/lib/DataBrowserCore/src/Workspace/Operations.md) | opening, rebuilding, and closing a workspace, `select!`, and shared state |
 
@@ -538,16 +527,15 @@ next to `tags.txt`, so a workspace that opens again has the same views with the 
 
 Scripts also compute results outside any project `process` method because a user picks
 their inputs directly, such as the items in a plot fit. `evaluate(workspace, c)` runs a computation
-`c = Computation(f, args...; settings...)`: the workspace inserts its row into the catalog, runs it
-ahead of background work, waits for its result, and keeps the row until the workspace closes. In
-subsequent sessions, the same computation receives the same key and loads its result from its store
-if kept. Any workspace item passed among `args` refers to its latest version, so the next `evaluate`
+`c = Computation(f, args...; settings...)`: the workspace adds it to its tables, runs it ahead of
+background work, waits for its result, and keeps it until the workspace closes. In subsequent
+sessions, the same computation keeps its key and loads its result from its store if kept. Any workspace item passed among `args` refers to its latest version, so the next `evaluate`
 reruns after that item changes.
 
 `computation(workspace, id)` returns the computation for an item's latest version, and `inputs(c)`
 returns the computations among `c`'s arguments without loading results or running project code.
 `last_execution(workspace, c)` returns the duration and end time of the run that produced `c`'s
-current result in this session (or `nothing` if restored from cache), while `cache_info` reports
+current result in this session (or `nothing` if restored from the catalog), while `cache_info` reports
 whether the store keeps its result and its byte size. Calling `evaluate(c)` without a workspace
 calls `f` directly.
 

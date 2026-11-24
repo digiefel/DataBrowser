@@ -3,8 +3,8 @@
 
 The ids among `ids` whose item satisfies `predicate`, a SQL condition on the columns `id`, `label`
 and one column for each `name => values` pair of `metadata`, such as
-`"temperature > 300 AND sample = 'a'"`. Each value is in its column as `StructUtils.lower` gives it
-(see [`_saved`](@ref)), and `missing` is SQL `NULL`. A metadata name whose values have several
+`"temperature > 300 AND sample = 'a'"`. Each value is in its column as `StructUtils.lower` gives it,
+and `missing` is SQL `NULL`. A metadata name whose values have several
 types, such as an `Int` and a `String`, is a column of text. The query runs on a DuckDB table in
 memory, made for it.
 """
