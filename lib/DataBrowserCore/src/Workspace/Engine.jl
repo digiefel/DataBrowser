@@ -255,7 +255,7 @@ revision of its last result.
 function Done(workspace::Workspace, worker::Worker, job::Job)::Done
     started = time_ns()
     arguments = map(x -> fetched(workspace, x), job.arguments)
-    previous = job.previous === nothing ? nothing : kept(workspace, job.previous)
+    previous = job.previous === nothing ? nothing : only(kept(workspace, [job.previous]))
     output = try
         ## A job that only describes the values again calls the function when they left their stores.
         job.kind == DESCRIBE && previous !== nothing ? something(previous) :

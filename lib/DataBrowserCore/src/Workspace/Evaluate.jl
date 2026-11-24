@@ -283,32 +283,41 @@ prepared(::Workspace, x) = x
 prepared(::Workspace, x::Selection) = x
 
 """
-    kept(workspace, stored::Stored; copy=false) -> Union{Nothing,Some}
+    kept(workspace, stored::Vector{Stored}; copy=false) -> Vector{Union{Nothing,Some}}
 
-The result that `stored` stands for, from the values that the engine holds and from the stores, or
-`nothing` when a store lost one of them. With `copy`, a value that the engine holds is a copy, as a
-store gives, so that a script can change it.
+The result that each of `stored` stands for, from the values that the engine holds and from the
+stores, or `nothing` when a store lost one of its values. The values of one type are read together,
+in one call of its store. With `copy`, a value that the engine holds is a copy, as a store gives, so
+that a script can change it.
 """
-function kept(workspace::Workspace, stored::Stored; copy::Bool=false)::Union{Nothing,Some}
-    found = Vector{Any}(undef, length(stored.parts))
-    for (n, (type, at)) in enumerate(stored.parts)
-        held = stored.held[n]
+function kept(workspace::Workspace, stored::Vector{Stored}; copy::Bool=false)::Vector{Union{Nothing,Some}}
+    found = [Vector{Any}(nothing, length(x.parts)) for x in stored]
+    lost = falses(length(stored))
+    ## The place of each value to read, in `found`, by its type.
+    by_type = IdDict{Type,Vector{Tuple{Int,Int}}}()
+    for (i, x) in enumerate(stored), (n, (type, _)) in enumerate(x.parts)
+        held = x.held[n]
         if held !== nothing
-            found[n] = copy ? Base.invokelatest(deepcopy, held) : held
-            continue
+            found[i][n] = copy ? Base.invokelatest(deepcopy, held) : held
+        elseif type !== Nothing
+            push!(get!(Vector{Tuple{Int,Int}}, by_type, type), (i, n))
         end
-        type === Nothing && (found[n] = nothing; continue)
+    end
+    for (type, places) in by_type
         place = store(workspace, type)
-        value = place === nothing ? nothing : try
-            only(read(place, type, [at]))
+        values = place === nothing ? nothing : try
+            read(place, type, [stored[i].parts[n][2] for (i, n) in places])
         catch error
             @warn("A store could not read results: they are computed again", type, exception=(error, catch_backtrace()), maxlog=1)
             nothing
         end
-        value === nothing && return nothing
-        found[n] = value
+        for (k, (i, n)) in enumerate(places)
+            value = values === nothing ? nothing : values[k]
+            value === nothing ? (lost[i] = true) : (found[i][n] = value)
+        end
     end
-    return Some(stored.vector ? identity.(found) : stored.id != "" || length(found) == 1 ? only(found) : identity.(found))
+    return Union{Nothing,Some}[lost[i] ? nothing :
+        Some(x.vector || x.id == "" && length(found[i]) != 1 ? identity.(found[i]) : only(found[i])) for (i, x) in enumerate(stored)]
 end
 
 """
@@ -316,14 +325,14 @@ end
 
 The value that a function receives for an argument that [`prepared`](@ref) gave: for a `Stored`,
 the result of a computation or one of its values, from the engine or the stores, or computed again
-with [`computed!`](@ref) when a store lost it.
+with [`computed!`](@ref) when a store lost it. For a vector of `Stored`, the values of one type are
+read together.
 """
-function fetched(workspace::Workspace, x::Stored; copy::Bool=false)
-    found = kept(workspace, x; copy)
-    found === nothing || return something(found)
-    result = computed!(workspace, x.computation)
-    return x.id == "" ? result : pick(result, x.id)
-end
+fetched(workspace::Workspace, x::Stored; copy::Bool=false) = only(fetched(workspace, [x]; copy))
+fetched(workspace::Workspace, xs::Vector{Stored}; copy::Bool=false) =
+    Any[found !== nothing ? something(found) : let result = computed!(workspace, x.computation)
+        x.id == "" ? result : pick(result, x.id)
+    end for (found, x) in zip(kept(workspace, xs; copy), xs)]
 fetched(workspace::Workspace, x::Tuple) = map(v -> fetched(workspace, v), x)
 fetched(workspace::Workspace, x::AbstractVector) =
     any(v -> v isa Union{Stored,Tuple,AbstractVector}, x) ? map(v -> fetched(workspace, v), x) : x
@@ -376,7 +385,7 @@ function Base.getindex(members::Members{T}, index::Int)::T where {T}
     @lock members.lock begin
         if members.batch != batch
             numbers = (batch - 1) * MEMBER_BATCH + 1:min(batch * MEMBER_BATCH, length(members))
-            members.found = Any[fetched(members.workspace, members.values[n]) for n in numbers]
+            members.found = fetched(members.workspace, members.values[numbers])
             members.batch = batch
         end
         return members.found[index - (batch - 1) * MEMBER_BATCH]
@@ -872,7 +881,7 @@ function materialize_items(workspace::Workspace, ids::AbstractVector{<:AbstractS
             engine = workspace.engine
             [let v = engine.value[number(workspace, x)]; Stored(workspace, engine.maker[v], v) end for x in ids]
         end
-        delivered = AbstractDataItem[fetched(workspace, x; copy=true) for x in stored]
+        delivered = Vector{AbstractDataItem}(fetched(workspace, stored; copy=true))
         revision(workspace, ids) == at && return delivered
     end
 end
