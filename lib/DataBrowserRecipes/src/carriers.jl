@@ -13,7 +13,7 @@ The item type of a registered project: one item of a registration, made by its c
 
 It holds the id, the data and the metadata. `K` is the kind of the registration, such as `:trace`.
 The label of the item comes from the `label` callback of the registration, or is its id without
-one, and its collections come from the `collection` callback. `S` says how far the item got, so
+one, and its collections come from the `collection` callback of its source item. `S` says how far the item got, so
 that each `process` takes it once: `:read` for the item that `read` and `expand` give when the
 registration also has a `process` or `analyze` callback, `:made` once these ran, or from the start
 without them, and `:collected` for its later version, with the new data and metadata that its
@@ -61,14 +61,15 @@ data(::SourceItemGroup) = nothing
 """
 One collection that a `collection` callback names, as a group. `Level` is the name the callback
 gives the level, such as `:wafer`, and `name` is the value at that level, such as `"W1"`. Its
-members are the collections and the items directly below it. `data` holds the new data of items
+members are the collections directly below it, or at the lowest level, the source items whose items
+it holds. `data` holds the new data of items
 below it, by id, that the collection `process` callbacks returned, and `member_metadata` the
 metadata of items below it, by id, that the collection `analyze` callbacks returned. Once the
 collection above it gives it its values, both also hold those, and where both collections have a
 value for an item, the one above wins. The collection has no metadata of its own.
 
 `S` says how far the collection got, so that each `process` takes it once: `:made` for the
-collection that the `process` of the `SourceGroup` makes, when its level has callbacks;
+collection that the `read` of the source makes, when its level has callbacks;
 `:processed` once its own group `process` ran them, or from the start for a level without
 callbacks; and `:collected` once the collection above it gave it its values.
 """

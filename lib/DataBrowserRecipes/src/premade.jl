@@ -34,7 +34,7 @@ item id. Every other keyword goes to `register_item!` as it is, so the call belo
 register_csv!(project, :sweep;
     extensions=[".csv", ".txt"],
     read_options=(; delim='\\t', comment="#"),
-    collection=(data, metadata) -> (measurement = "sweeps", device = metadata[:device]),
+    collection=file -> (measurement = "sweeps", device = splitext(file.filename)[1]),
     analyze=(data, _metadata) -> Dict(:rows => nrow(data)),
 )
 ```

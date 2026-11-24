@@ -1,7 +1,11 @@
 """
-The calls of a project: `read` for each source item, and `process` for the values that they give.
+The calls of a project: `read` for the source and for each of its source items, and `process` for
+the values that they give.
 
-`read` makes a value from a source item: the only call that sees the source. `process` makes
+A scan of the source starts from the read of the whole source, `read(project, source,
+source_items)`, which takes every source item that the source lists; the read of each source item,
+`read(project, source, item)`, follows from it. `read` is the only function that sees the
+source. `process` makes
 values from values. Each value that a call gives can go through `process` again, as long as a
 method of the project takes it. A project defines only the methods that it needs: a value that no
 method takes stays as it is.
@@ -35,13 +39,15 @@ read(::AbstractProject, ::AbstractDataSource, ::AbstractDataSourceItem)
 """
     read(project, source, source_items::AbstractVector) -> AbstractDataItem or AbstractVector{<:AbstractDataItem}
 
-Read the whole source: `source_items` holds every source item of `source`, in the order of the
-source. The workspace calls it once when it opens, and again when source items are added or
-removed, so it has to be quick: it may look at the source items, but not read them.
+Read the whole source, the start of every scan: `source_items` holds every source item that
+`source` lists, in its order, and the read of each of them follows. The workspace calls it when it
+opens, and again when source items are added or removed, so it has to be quick: it may look at the
+source items, such as their paths, but not read them.
 
-The default gives the [`SourceGroup`](@ref) of the source. A project can define it to give more
-groups, such as groups of the source items that share a name pattern, along with the `SourceGroup`
-or a group of its own with the id of the source.
+The default gives the [`SourceGroup`](@ref) of the source. A project can define it to give the
+groups that make the structure of the source, such as a group for the files of each device named in
+their paths, along with the `SourceGroup` or a group of its own with the id of the source. These
+groups exist before any `process` runs.
 """
 read(::AbstractProject, source::AbstractDataSource, source_items::AbstractVector{<:AbstractDataSourceItem}) =
     SourceGroup(id(source), label(source), String[id(x) for x in source_items])

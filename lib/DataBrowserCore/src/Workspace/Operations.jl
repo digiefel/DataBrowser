@@ -278,7 +278,7 @@ function scan_source!(workspace::Workspace; rebuild::Bool=false)::Nothing
             end
             ## The source group comes after the reads of its members, so that its group `process`
             ## finds their versions.
-            source_group!(workspace, unique(String[id(x) for x in walked]))
+            read_source!(workspace, unique(String[id(x) for x in walked]))
             ## The eager calls of `process` run now.
             for c in 1:engine.computations
                 engine.kind[c] in (PROCESS, GROUP, MEMBER) && engine.state[c] != REMOVED &&

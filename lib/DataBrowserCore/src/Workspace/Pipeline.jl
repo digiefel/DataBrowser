@@ -44,9 +44,10 @@
 # same group gave: each would give a later version of the other without end. To fix any of these,
 # change the type or the id that one of the methods returns.
 #
-# Besides the reads of the source items, the workspace reads the source itself, with all its source
-# items: by default, this read gives the *source group*, the [`SourceGroup`](@ref) of the whole
-# source, whose members are all the source items.
+# The reads of the source items hang from the read of the whole source, which takes every source
+# item that the source lists: by default, it gives the *source group*, the [`SourceGroup`](@ref)
+# of the whole source, whose members are all the source items. The reads of the source items start
+# as soon as the source lists them, and the read of the source runs once the list is complete.
 #
 # A computation fails when it gives one id twice. Like any failure, a failed computation gives no
 # values, and the status panel of the browser shows the error next to it.
@@ -138,12 +139,12 @@ function read!(workspace::Workspace, x::Int32)::Int32
 end
 
 """
-    source_group!(workspace, ids)
+    read_source!(workspace, ids)
 
-Make the read of the source take the source items `ids`, in their order: it runs again when they
-change.
+Make the read of the whole source take the source items `ids`, in their order: it runs again when
+they change.
 """
-function source_group!(workspace::Workspace, ids::Vector{String})::Nothing
+function read_source!(workspace::Workspace, ids::Vector{String})::Nothing
     engine = workspace.engine
     x = number!(workspace, id(workspace.source))
     ## The ids, which the catalog saves without their source items, are the fingerprint.
@@ -178,15 +179,17 @@ end
     apply!(workspace, changes::SourceChanges)
 
 Apply one batch of changes that the source watcher reported: the source items that were removed,
-and the source items that are new or changed (the field `upserts`). The source group follows them.
+and the source items that are new or changed (the field `upserts`). The read of the whole source
+follows them.
 """
 function apply!(workspace::Workspace, changes::SourceChanges)::Nothing
     foreach(source -> remove_source_item!(workspace, source), changes.removals)
     foreach(source_item -> source!(workspace, source_item), changes.upserts)
-    ## TODO: this takes the time of the number of source items, for each batch of changes.
+    ## TODO(scale): the read of the source runs again over every source item for each batch of
+    ## changes, so each added file costs the time of all of them; this needs an incremental design.
     ids = workspace.engine.source_item[number(workspace, id(workspace.source))]
     ids isa Vector{String} &&
-        source_group!(workspace, union(setdiff(ids, changes.removals), String[id(x) for x in changes.upserts]))
+        read_source!(workspace, union(setdiff(ids, changes.removals), String[id(x) for x in changes.upserts]))
     return nothing
 end
 

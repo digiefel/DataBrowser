@@ -2,6 +2,7 @@ using DataBrowserAPI: AbstractDataSource, AbstractDataSourceItem, process, recon
 using Test, DataBrowserRecipes, DataBrowserAPI
 import DataBrowserSources
 using DataBrowserSources: DirectorySource
+import DataBrowserCore
 using DataBrowserCore: open_workspace, close_workspace!, wait_workspace_idle!, select
 using CancellationTokens: CancellationTokenSource, get_token
 
@@ -89,7 +90,7 @@ end
             read=file -> parse.(Int, split(read(file.filepath, String))),
             expand=(data, _) -> [(data=(x=[n],), metadata=Dict(:channel => n)) for n in data],
             id=(_, meta) -> meta[:channel],
-            collection=(_, meta) -> (wafer="W1", device=meta[:filename]), eager=true)
+            collection=file -> (wafer="W1", device=file.filename), eager=true)
         register_collection!(project, :wafer; analyze=(data, _) -> [Dict(:wafer_count => length(data)) for _ in data], eager=true)
         register_collection!(project, :device; members=:trace, eager=true,
             process=(data, _) -> [(x=d.x .+ length(data),) for d in data],
@@ -104,6 +105,28 @@ end
             @test [metadata(entry)[:count] for entry in entries] == [2, 2, 1]
             @test [metadata(entry)[:rank] for entry in entries] == [1, 2, 1]
             @test all(metadata(entry)[:wafer_count] == 3 for entry in entries)
+        finally
+            close_workspace!(workspace)
+        end
+    end
+end
+
+@testset "the collections and the items exist before any process" begin
+    mktempdir() do root
+        mkpath(joinpath(root, "W1"))
+        write(joinpath(root, "W1", "a.dat"), "1 2")
+        project = define_project("lazy collections")
+        register_item!(project, :trace;
+            read=file -> parse.(Int, split(read(file.filepath, String))),
+            expand=(data, _) -> [(x=[n],) for n in data],
+            process=(data, _) -> error("not asked"),
+            collection=file -> (wafer=dirname(file.relative_path),))
+        workspace = open_workspace(project, DirectorySource(root); cache=false)
+        try
+            wait_workspace_idle!(workspace; timeout=20)
+            @test members(only(items(select(workspace, ["wafer:W1"])))) == [joinpath("W1", "a.dat")]
+            @test isempty(DataBrowserCore.workspace_status(workspace).errors)
+            @test joinpath("W1", "a.dat#trace:2") in DataBrowserCore.query_items(workspace)
         finally
             close_workspace!(workspace)
         end
