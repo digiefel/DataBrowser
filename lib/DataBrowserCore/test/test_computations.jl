@@ -504,3 +504,61 @@ DataBrowserAPI.storage(project::RefusingProject, ::Type) = project.store
         end
     end
 end
+
+# A store that saves each value in 1 ms, much more slowly than the source items are read.
+struct SlowStore <: AbstractStore
+    written::Threads.Atomic{Int}
+    values::typeof(MemoryStore())
+end
+function Base.write(store::SlowStore, key::Integer, value)
+    sleep(0.001)
+    write(store.values, key, value)
+    Threads.atomic_add!(store.written, 1)
+    return nothing
+end
+Base.haskey(store::SlowStore, ::Type{T}, key::Integer) where {T} = haskey(store.values, T, key)
+Base.read(store::SlowStore, ::Type{T}, keys::AbstractVector) where {T} = read(store.values, T, keys)
+Base.delete!(store::SlowStore, ::Type{T}, key::Integer) where {T} = delete!(store.values, T, key)
+struct SlowStoreProject <: AbstractProject
+    store::SlowStore
+    reads::Threads.Atomic{Int}
+    # The most values that were read and not yet saved at once.
+    ahead::Threads.Atomic{Int}
+end
+struct ManyFiles <: AbstractDataSource end
+struct ManyFile <: AbstractDataSourceItem
+    n::Int
+end
+DataBrowserAPI.project_name(::SlowStoreProject) = "slow-store"
+DataBrowserAPI.id(::ManyFiles) = "many-files"
+DataBrowserAPI.label(::ManyFiles) = "many-files"
+DataBrowserAPI.watch_source(::ManyFiles, on_change; cancel_token) =
+    on_change(DataBrowserAPI.SourceChanges([ManyFile(n) for n in 1:2000]; complete=true))
+DataBrowserAPI.id(file::ManyFile) = "f$(file.n)"
+DataBrowserAPI.label(file::ManyFile) = "f$(file.n)"
+DataBrowserAPI.fingerprint(::ManyFile) = 1
+function DataBrowserAPI.read(project::SlowStoreProject, ::ManyFiles, file::ManyFile)
+    read = Threads.atomic_add!(project.reads, 1) + 1
+    Threads.atomic_max!(project.ahead, read - project.store.written[])
+    return ComputationItem("f$(file.n)", (signal=[file.n],), Dict{Symbol,Any}())
+end
+DataBrowserAPI.storage(project::SlowStoreProject, ::Type) = project.store
+
+@testset "a store that saves slowly holds back the reads, so that few values wait for it" begin
+    mktempdir() do depot
+        pushfirst!(DEPOT_PATH, depot)
+        try
+            project = SlowStoreProject(SlowStore(Threads.Atomic{Int}(0), MemoryStore()), Threads.Atomic{Int}(0), Threads.Atomic{Int}(0))
+            workspace = CW.open_workspace(project, ManyFiles())
+            try
+                CW.wait_workspace_idle!(workspace; timeout=60)
+                @test only(items(select(workspace, ["f2000"]))).data.signal == [2000]
+                @test project.ahead[] < 1000
+            finally
+                CW.close_workspace!(workspace)
+            end
+        finally
+            popfirst!(DEPOT_PATH)
+        end
+    end
+end

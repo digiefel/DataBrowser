@@ -48,6 +48,11 @@
 # stale again, and one more job follows. So a group process whose members keep changing runs once
 # more after each run, never once for each change, and takes the latest members when it starts.
 #
+# The results go to their stores in the background, and a store can save more slowly than the
+# workers compute, as a `DuckDBStore` does with large tables. While more than `UNWRITTEN` results
+# wait to go to their stores, the bookkeeper gives the workers only the jobs of what a window shows
+# or a script asks for, so that the values that wait take bounded memory.
+#
 # When a job of a worker runs for more than `REVOKE_SECONDS`, the bookkeeper takes back the jobs
 # that wait behind it and gives them to another worker, so that a long computation holds up no
 # other one: a computation that waits for another one, as a visualizer that reads items, finds it run
@@ -55,6 +60,8 @@
 
 # The jobs in the queue of a worker, at most.
 const DEPTH = 32
+# The results that wait to go to their stores, above which only the jobs of `VIEWED_ITEM` run.
+const UNWRITTEN = 256
 # How long a job runs before the bookkeeper gives the jobs that wait behind it to another worker.
 const REVOKE_SECONDS = 0.05
 # How long a task that finds no work looks again before it sleeps.
@@ -417,6 +424,8 @@ function pass!(workspace::Workspace; dispatch::Bool=true)::Bool
     propagate!(workspace)
     if dispatch
         busy |= revoke!(workspace)
+        ## While many results wait for their stores, only the jobs of what is viewed or asked for run.
+        floor = length(workspace.unwritten) > UNWRITTEN ? VIEWED_ITEM : 0x00
         for worker in workspace.workers
             given = false
             started = @atomic worker.started
@@ -433,6 +442,10 @@ function pass!(workspace::Workspace; dispatch::Bool=true)::Bool
                     c = pop!(workspace.revoked)
                 end
                 c isa Job || c == 0 && break
+                if c isa Integer && engine.priority[c] < floor
+                    enqueue!(engine, c)
+                    break
+                end
                 job = c isa Job ? c : prepare_job!(workspace, c, reports)
                 job === NO_JOB && continue
                 ## The slot that the job takes waits before the worker can see the job.
