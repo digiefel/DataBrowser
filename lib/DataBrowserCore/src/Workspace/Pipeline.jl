@@ -276,22 +276,21 @@ function given!(workspace::Workspace, c::Integer, outs::Union{Nothing,Vector{Out
     joined = Tuple{Int32,Int32,Bool}[]
     before = collect(values_of(engine, c))
     had = engine.outputs[c] >= 0
-    numbers = outs === nothing ? Int32[] : Int32[number!(workspace, out.id) for out in outs]
-    ids = Int32[engine.x[c]]
-    for x in numbers
-        x in ids || push!(ids, x)
-    end
-    for v in before
-        engine.number[v] in ids || push!(ids, engine.number[v])
-    end
+    ## The ids that a worker describes are distinct.
+    ids = outs === nothing ? Int32[] : Int32[number!(workspace, out.id) for out in outs]
     same = had && outs !== nothing && length(before) == length(outs) &&
         all(((v, out),) -> engine.id[engine.number[v]] == out.id && engine.value_type[v] === typeof(out.value) &&
             isequal(engine.value_members[v], out.members), zip(before, outs))
-    ## Each value that `c` gives again keeps its key; the others leave.
-    keys = Int32[]
-    for (x, out) in zip(numbers, something(outs, ()))
-        at = findfirst(v -> engine.number[v] == x, before)
-        v = at === nothing ? value!(workspace, c, x) : popat!(before, at)
+    ## Each value that `c` gives again keeps its key, found among the claims of its id, and joins
+    ## the chain of the values of `c` again; the values still marked -1 leave.
+    foreach(v -> engine.next_value[v] = -1, before)
+    engine.first_value[c], last = 0, Int32(0)
+    for (x, out) in zip(ids, something(outs, ()))
+        v = engine.claims[x]
+        while v != 0 && engine.maker[v] != c
+            v = engine.next_claim[v]
+        end
+        v == 0 && (v = value!(workspace, c, x))
         revision = hash(hash(out.id), engine.result[c])
         revision == engine.value_revision[v] || place!(workspace, c, v, out.value, revision)
         engine.value_type[v] = typeof(out.value)
@@ -299,14 +298,14 @@ function given!(workspace::Workspace, c::Integer, outs::Union{Nothing,Vector{Out
         engine.value_label[v] = out.label
         engine.value_members[v] = out.members
         metadata!(workspace, v, out.metadata)
-        push!(keys, v)
+        last == 0 ? (engine.first_value[c] = v) : (engine.next_value[last] = v)
+        engine.next_value[v], last = 0, v
     end
-    foreach(v -> released!(workspace, v), before)
-    for (n, v) in enumerate(keys)
-        engine.next_value[v] = get(keys, n + 1, Int32(0))
+    for v in before
+        engine.next_value[v] == -1 && (push!(ids, engine.number[v]); released!(workspace, v))
     end
-    engine.first_value[c] = isempty(keys) ? 0 : keys[1]
-    engine.outputs[c] = outs === nothing ? -1 : length(keys)
+    engine.x[c] in ids || push!(ids, engine.x[c])
+    engine.outputs[c] = outs === nothing ? -1 : length(outs)
     ## The conflicts of `c`, and of each other computation that gives one of these ids, follow from
     ## their results now. `c` itself gives versions of `ids`; another changes only when its
     ## conflicts do.
@@ -320,11 +319,11 @@ function given!(workspace::Workspace, c::Integer, outs::Union{Nothing,Vector{Out
     end
     conflicted!(workspace, c)
     for (k, xs) in moved
-        given = versions_given(workspace, k)
+        given = sort!(versions_given(workspace, k))
         for x in xs
             had = engine.latest[x] != 0
             unversion!(engine, x, k)
-            x in given && version!(engine, x, k)
+            insorted(x, given) && version!(engine, x, k)
             if had != (engine.latest[x] != 0)
                 push!(joined, (x, engine.origin[k], engine.latest[x] != 0))
             end
@@ -394,7 +393,7 @@ function place!(workspace::Workspace, c::Integer, v::Int32, value, revision::UIn
     engine.value_revision[v] = revision
     engine.held[v] = value
     place = store(workspace, typeof(value))
-    place === nothing || (push!(workspace.writes, Write(place, typeof(value), revision, value, c)); push!(workspace.unwritten, v))
+    place === nothing || (push!(workspace.writes, Write(place, typeof(value), revision, value, c, v)); push!(workspace.unwritten, v))
     return nothing
 end
 
@@ -738,8 +737,9 @@ function output(workspace::Workspace, c::Integer, x::Integer)::Int32
     engine = workspace.engine
     c == 0 && return Int32(0)
     haskey(engine.conflicts, c) && x in engine.conflicts[c] && return Int32(0)
-    for v in values_of(engine, c)
-        engine.number[v] == x && return v
+    ## The values with the id are few; the value of a computation given to `evaluate` has none.
+    for v in (x == 0 ? values_of(engine, c) : Chain(engine.next_claim, engine.claims[x]))
+        engine.number[v] == x && engine.maker[v] == c && return v
     end
     return Int32(0)
 end

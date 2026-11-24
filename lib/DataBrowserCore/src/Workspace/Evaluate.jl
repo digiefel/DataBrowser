@@ -462,7 +462,7 @@ end
 function forget!(workspace::Workspace, type::Type, at::UInt64, c::Integer)::Nothing
     (at == 0 || type === NoResult) && return nothing
     place = store(workspace, type)
-    place === nothing || push!(workspace.writes, Write(place, type, at, nothing, c))
+    place === nothing || push!(workspace.writes, Write(place, type, at, nothing, c, 0))
     return nothing
 end
 

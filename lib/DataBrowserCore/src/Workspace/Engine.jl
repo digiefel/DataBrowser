@@ -506,11 +506,10 @@ end
 # waits for, and the computations whose result a store refused fail.
 function written!(workspace::Workspace, writes::Vector{Write}, refused)::Nothing
     engine, reports = workspace.engine, Any[]
-    for (; at, value, computation) in writes
+    ## The key may hold another value by now.
+    for (; at, value, key) in writes
         value === nothing && continue
-        for v in values_of(engine, computation)
-            engine.value_revision[v] == at && engine.held[v] === value && (delete!(workspace.unwritten, v); let_go!(workspace, v))
-        end
+        engine.value_revision[key] == at && engine.held[key] === value && (delete!(workspace.unwritten, key); let_go!(workspace, key))
     end
     for (c, _, error, backtrace) in refused
         engine.state[c] == REMOVED || failed!(workspace, c, error, backtrace, reports; saved=false)

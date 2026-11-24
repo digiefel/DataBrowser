@@ -349,7 +349,8 @@ const NO_DONE = Done(NO_JOB, false, 0, nothing, nothing, nothing, nothing, false
 
 """
 A result that goes to its store, or leaves it when `value` is `nothing`: the store, the type of
-the value, its revision `at`, under which the store keeps it, and the computation that gave it.
+the value, its revision `at`, under which the store keeps it, the computation that gave it and the
+key of the value, 0 when it leaves.
 """
 struct Write
     place::AbstractStore
@@ -357,6 +358,7 @@ struct Write
     at::UInt64
     value::Any
     computation::Int32
+    key::Int32
 end
 
 """
