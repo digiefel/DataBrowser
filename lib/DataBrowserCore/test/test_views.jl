@@ -155,6 +155,35 @@ slow_count(picked) = (sleep(0.3); (; count=[length(picked)]))
     end
 end
 
+# A project whose `process` fails on `w2`, and runs without being asked.
+struct FlakyProject <: AbstractProject end
+DataBrowserAPI.project_name(::FlakyProject) = "flaky"
+DataBrowserAPI.read(::FlakyProject, ::WafersSource, file::WaferFile) = Wafer(file.name)
+DataBrowserAPI.eager(::FlakyProject, ::Wafer) = true
+DataBrowserAPI.process(::FlakyProject, wafer::Wafer) = wafer.name == "w2" ? error("w2 cracked") : MeasuredWafer(wafer.name)
+
+@testset "views: the work by type, the errors and the selection" begin
+    workspace = W.open_workspace(FlakyProject(), WafersSource(); cache=false)
+    try
+        W.wait_workspace_idle!(workspace; timeout=20)
+        # One row for each type that a computation takes: the source, its files and their items.
+        types = read(workspace, "types").table
+        rows = Dict(zip(types.type, zip(types.read, types.reads, types.processed, types.processes, types.failed, types.jobs)))
+        @test rows == Dict("WafersSource" => (1, 1, 0, 0, 0, 1), "WaferFile" => (2, 2, 0, 0, 0, 2), "Wafer" => (0, 0, 2, 2, 1, 2))
+
+        errors = read(workspace, "errors"; rows=1:1, columns=["id", "call", "summary"])
+        @test errors.total == 1
+        @test errors.table.id == ["w2"]
+        @test errors.table.call == ["process"]
+        @test occursin("w2 cracked", only(errors.table.summary))
+
+        W.write!(workspace, "selection", ["w2", "unknown"])
+        @test JSON.parse(read(workspace, "selection").text) == ["w2"]
+    finally
+        W.close_workspace!(workspace)
+    end
+end
+
 @testset "views: a workspace that opens again has its views and their values" begin
     workspace = W.open_workspace(WafersProject(), WafersSource(); cache=false)
     try

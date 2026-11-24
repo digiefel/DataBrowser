@@ -279,6 +279,9 @@ mutable struct Views
     const loaded::Vector{Any}
     const lost::Vector{Pair{String,Any}}
     unsaved::Bool
+    ## The errors that a read of `errors` last listed, with their computations in the order of the
+    ## list; see `read`.
+    failures::Pair{Any,Vector{Int32}}
     ## Notified when the revision of an address may have changed, and when the workspace stops: it
     ## wakes `tell!`.
     const event::Base.Event

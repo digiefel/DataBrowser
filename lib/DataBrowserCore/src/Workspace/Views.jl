@@ -236,7 +236,8 @@ The revision of the value at `address`: a number that increases each time the va
 
 - `views` counts the views added.
 - `layout`, an output or a state counts its writes.
-- `status` counts the changes of the workspace: a read, a `process` or a batch of source items.
+- `status`, `types`, `errors` and `selection` count the changes of the workspace: a read, a
+  `process`, a batch of source items or a change of the selection.
 - An input counts its changes: other ids, as after `select!` for a `LiveSelection` or after a write
   to the output that a `Link` names, and a new result, label, tags, metadata or readiness of one
   of its items. A `Computed` input also counts each time its computation starts, and each time its
@@ -246,7 +247,7 @@ function revision(workspace::Workspace, address::AbstractString)::Int
     views = workspace.views
     @lock views.lock begin
         ## An address without a value throws here.
-        address in ("views", "layout", "status") || located(views, address)
+        address in ("views", "layout", "status", "types", "errors", "selection") || located(views, address)
         return get(views.revisions, address, 0)
     end
 end
@@ -448,7 +449,9 @@ function tell!(views::Views, workspace::Workspace)::Nothing
         ## The next pass gives these inputs their new revisions.
         again && notify(views.event)
         @lock views.lock begin
-            views.revisions["status"] = generation(workspace)
+            for address in ("status", "types", "errors", "selection")
+                views.revisions[address] = generation(workspace)
+            end
             for (address, input, _) in declared
                 input in moved && (views.revisions[address] = get(views.revisions, address, 0) + 1)
             end
@@ -650,7 +653,10 @@ whether a later value is on its way.
 | an output or a state | what was written last, or `missing` for an output that was never written | the kind of that value |
 | `views` | the views of the workspace | `:views` |
 | `layout` | what was written last, as JSON text, or `missing` before the first write | `:text` |
-| `status` | the [`workspace_status`](@ref) of the workspace, as JSON text | `:text` |
+| `status` | the [`workspace_status`](@ref) of the workspace, with its workers and the bytes of its Julia heap, as JSON text | `:text` |
+| `types` | one row for each type of value that a computation of the pipeline takes | `:table` |
+| `errors` | one row for each computation that failed | `:table` |
+| `selection` | the ids of the items selected in the workspace, as JSON text | `:text` |
 
 **The kinds of value.** The kind comes from the type of the value. Every range counts from 1, and
 a request without a range asks for the whole value.
@@ -721,6 +727,20 @@ value that it is. Before the first result, the input has no items. When the comp
 `read` throws its error. The workspace computes the input only while a function subscribes to its
 address.
 
+**The work by type.** The table at `types` counts the computations of the pipeline by the type
+of the value that each takes: a read takes a source item, and a call of `process` takes an item.
+Its columns are `type`, the name of the type; `read` and `reads`, the reads that are done, as
+current or failed, and all the reads; `processed` and `processes`, the same for the calls of
+`process`; `failed`, the computations that failed; and `seconds` and `jobs`, the time that the jobs
+of these computations took in this session, and their number. The workspace keeps these counts as
+the computations change, so a read takes the time of the number of types.
+
+**The errors.** The table at `errors` has one row for each computation that failed, ordered by
+`id`, the id of the item that it gives, or of the source item that it reads. Its other columns
+are `call`, `"read"`, `"process"` or `"evaluate"`; `summary`,
+the first line of the message; and `message`, the whole message, with the stack trace. A read
+of a range of rows takes the time of these rows, after a change of the errors orders them again.
+
 **The views.** A reply of the kind `:views` holds `table`, with one row for each view in the order
 in which they were added: its `id`, its `kind`, and `inputs`, `outputs` and `state`, each a
 dictionary from the name of a field to its address; and `total`, the number of views.
@@ -758,10 +778,37 @@ function read(workspace::Workspace, address::AbstractString; path=(), rows=nothi
     elseif address == "status"
         status = workspace_status(workspace)
         completed, total, _ = work_counts(workspace)
-        ## The counts of the source items found and read, of the items, and of the calls done and asked for.
+        ## The counts of the source items found and read, of the items, and of the calls done and
+        ## asked for; the workers, and those with a job now.
         found = part(JSON.json((; status.label, status.busy, finding=!workspace.listed,
             status.counts.sources, status.counts.read, status.counts.items, completed, total,
-            errors=length(status.errors))); asked...)
+            errors=length(status.errors), workers=length(workspace.workers),
+            working=count(worker -> (@atomic worker.started) != 0, workspace.workers), heap=Base.gc_live_bytes())); asked...)
+    elseif address == "types"
+        types = (@atomic workspace.items.version).types
+        settled(states) = states[Int(COMPUTED) + 1] + states[Int(ERRORED) + 1]
+        found = part((; type=String[type_name(workspace, T) for (T, _) in types],
+            read=Int[settled(x.reads) for (_, x) in types], reads=Int[sum(x.reads) for (_, x) in types],
+            processed=Int[settled(x.processes) for (_, x) in types], processes=Int[sum(x.processes) for (_, x) in types],
+            failed=Int[x.reads[Int(ERRORED) + 1] + x.processes[Int(ERRORED) + 1] for (_, x) in types],
+            seconds=Float64[x.seconds for (_, x) in types], jobs=Int[x.jobs for (_, x) in types]); rows, columns)
+    elseif address == "errors"
+        errors = (@atomic workspace.items.version).errors
+        ## The list is ordered again only after the errors changed.
+        order = @lock views.lock begin
+            views.failures.first === errors ||
+                (views.failures = errors => last.(sort!([(first(x), c) for (c, x) in errors])))
+            last(views.failures)
+        end
+        shown = order[within(rows, length(order))]
+        kinds = workspace.engine.kind
+        cells = (; id=String[first(errors[c]) for c in shown],
+            call=String[kinds[c] == READ ? "read" : kinds[c] == EVALUATE ? "evaluate" : "process" for c in shown],
+            summary=String[first(eachsplit(last(errors[c]), '\n')) for c in shown], message=String[last(errors[c]) for c in shown])
+        table = columns === nothing ? cells : NamedTuple{Tuple(Symbol.(columns))}(cells)
+        found = (; kind=:table, table, total=length(order), columns=String.(collect(keys(cells))))
+    elseif address == "selection"
+        found = part(JSON.json((@atomic workspace.shared).selection); asked...)
     else
         view, name = @lock views.lock located(views, address)
         input = getfield(view, name)
@@ -801,6 +848,14 @@ function read(workspace::Workspace, address::AbstractString; path=(), rows=nothi
     return merge(found, (; revision=at, working))
 end
 
+# The name of the type `T` that a computation of the pipeline takes, as `types` shows it: as Julia
+# writes it, without the names of modules, such as `RegisteredDataItem{:pund, :read, DataFrame}`.
+# The read of the whole source takes the ids of its source items, and shows the type of the source.
+# TODO: a name that the author of a type gives it. `label(T)` names a kind of item for plots, and
+# DataBrowserRecipes gives the same label to every stage of a registration.
+type_name(workspace::Workspace, T::Type)::String =
+    replace(string(T === Vector{String} ? typeof(workspace.source) : T), r"\b(?:[A-Za-z_][A-Za-z0-9_!]*\.)+(?=[A-Za-z_])" => "")
+
 """
     write!(workspace, address, value)
 
@@ -810,6 +865,10 @@ afterwards, and the value reaches the file `databrowser.toml` within about a sec
 `value` converted to the type of its field. A write to an output declared with
 `ViewOutput(LiveSelection())` also selects in the workspace the items that the workspace has
 among `value`, as `select!` does.
+
+    write!(workspace, "selection", ids)
+
+Select the items `ids` that the workspace has, as `select!` does.
 
     write!(workspace, "layout", value)
 
@@ -824,6 +883,8 @@ write!(workspace, "layout", Dict("split" => "row", "windows" => ["table1", "plot
 """
 function write!(workspace::Workspace, address::AbstractString, value)::Nothing
     views = workspace.views
+    ## The selection gets its revision from the change of the workspace.
+    address == "selection" && return select!(workspace, filter(x -> haskey(workspace, x), convert(Vector{String}, value)))
     @lock views.lock begin
         if address == "layout"
             views.values[address] = value
@@ -940,7 +1001,7 @@ end
 # warning, and stays in the file as it is until a view with its id replaces it.
 function Views(project::AbstractProject, folder::String)
     views = Views(ReentrantLock(), Dict{String,AbstractView}(), String[], Dict{String,Any}(), Dict{String,Int}(),
-        Dict{String,Vector{Subscription}}(), Dict{Computed,Any}(), Any[], Pair{String,Any}[], false, Base.Event(true), Base.Event(true), false)
+        Dict{String,Vector{Subscription}}(), Dict{Computed,Any}(), Any[], Pair{String,Any}[], false, nothing => Int32[], Base.Event(true), Base.Event(true), false)
     path = joinpath(folder, SETTINGS_FILENAME)
     kept = isfile(path) ? get(TOML.parsefile(path), project_name(project), nothing) : nothing
     kept === nothing && return views
