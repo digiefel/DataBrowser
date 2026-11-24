@@ -494,11 +494,13 @@ mutable struct Engine
     metadata::Dict{Symbol,Column}
 
     ## The number of each type of value, and what the methods of `process` say about each; the code
-    ## of each signature; the code of the read or the process of each kind and type number.
+    ## of each signature; the signature, and the code, of the read or the process of each kind and
+    ## type number, so that a computation finds its code without a method lookup.
     const type_numbers::IdDict{Type,Int32}
     process_methods::Vector{ProcessMethods}
     const code::IdDict{Type,Code}
     const signatures::Dict{Tuple{UInt8,Int32},Type}
+    const codes::Dict{Tuple{UInt8,Int32},Code}
     ## The subject and the message of each failed computation; see `subject`.
     errors::Base.PersistentDict{Int32,Pair{String,String}}
     ## The computations that can run, by priority, the last one first; one that moved stays and is

@@ -166,7 +166,7 @@ function Engine()
         ints(), ints(), column(Type, NoResult), column(Int32, Int32(1)), column(String, ""),
         column(Union{Nothing,Vector{String}}, nothing), column(UInt64, UInt64(0)), column(Any, nothing), ints(), ints(), ints(),
         Int32[], Int32(0), Dict{Symbol,Column}(),
-        IdDict{Type,Int32}(NoResult => Int32(1)), ProcessMethods[], IdDict{Type,Code}(), Dict{Tuple{UInt8,Int32},Type}(),
+        IdDict{Type,Int32}(NoResult => Int32(1)), ProcessMethods[], IdDict{Type,Code}(), Dict{Tuple{UInt8,Int32},Type}(), Dict{Tuple{UInt8,Int32},Code}(),
         Base.PersistentDict{Int32,Pair{String,String}}(),
         [Int32[] for _ in 1:VIEWED_ITEM], 0, zeros(Int, 5, 5), 0)
 end

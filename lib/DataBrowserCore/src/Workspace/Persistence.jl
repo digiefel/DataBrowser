@@ -28,7 +28,7 @@ end
 
 # The fields of the engine that a new session computes again: the values that it holds, what the
 # methods and the code of the project say, the runs of this session, the priorities and the queues.
-const UNSAVED = (:index_lock, :held, :process_methods, :code, :signatures, :execution, :running, :again, :priority, :want, :request,
+const UNSAVED = (:index_lock, :held, :process_methods, :code, :signatures, :codes, :execution, :running, :again, :priority, :want, :request,
     :queued, :buckets, :evaluated, :computation)
 
 """

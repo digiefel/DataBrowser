@@ -125,11 +125,16 @@ function signature(workspace::Workspace, c::Integer)::Type
     end
 end
 
-# The code that the computation `c` runs.
+# The code that the computation `c` runs. A read or a process finds it by its kind and the type
+# number of the value that it takes.
 function code!(workspace::Workspace, c::Integer)::Code
     engine, kind = workspace.engine, workspace.engine.kind[c]
-    f = kind == EVALUATE ? engine.computation[c].f : kind == READ ? (engine.source_item[engine.x[c]] isa Vector{String} ? SourceGroup : read) : process
-    return code!(workspace, signature(workspace, c), f)
+    kind == EVALUATE && return code!(workspace, signature(workspace, c), engine.computation[c].f)
+    item = engine.source_item[engine.x[c]]
+    T = kind == READ ? type_number!(workspace, typeof(item)) : engine.type_number[engine.argument[c]]
+    found = get(engine.codes, (kind, T), nothing)
+    found === nothing || return found
+    return engine.codes[(kind, T)] = code!(workspace, signature(workspace, c), kind != READ ? process : item isa Vector{String} ? SourceGroup : read)
 end
 
 """
@@ -174,8 +179,12 @@ end
 # `members` and `metadata` methods of their types, which it finds by their type numbers.
 described(workspace::Workspace, c::Integer)::UInt64 = foldl(values_of(workspace.engine, c); init=UInt64(0)) do seed, v
     engine, T = workspace.engine, workspace.engine.type_number[v]
-    signature = get!(() -> Tuple{typeof(label),typeof(workspace.project),engine.process_methods[T].T}, engine.signatures, (DESCRIBE, T))
-    hash(code!(workspace, signature, label).revision.hash, seed)
+    found = get(engine.codes, (DESCRIBE, T), nothing)
+    if found === nothing
+        signature = get!(() -> Tuple{typeof(label),typeof(workspace.project),engine.process_methods[T].T}, engine.signatures, (DESCRIBE, T))
+        found = engine.codes[(DESCRIBE, T)] = code!(workspace, signature, label)
+    end
+    hash(found.revision.hash, seed)
 end
 
 """
@@ -524,6 +533,7 @@ function check_code!(workspace::Workspace)::Nothing
                 signature, changes=sort!(unique!(first.(symdiff(before, after)))))
         end
         merge!(engine.code, current)
+        empty!(engine.codes)
         ## Types first seen while the answers were computed keep theirs.
         append!(answers, engine.process_methods[length(answers)+1:end])
         if answers != engine.process_methods
