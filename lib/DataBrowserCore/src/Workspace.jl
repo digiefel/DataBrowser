@@ -145,7 +145,7 @@ function Engine()
     return Engine(IdTable(), VersionTable(),
         ints(), column(String, ""), column(Type, Any), ints(), ints(), column(Any, nothing),
         column(UInt64, UInt64(0)), ints(),
-        Dict{Tuple{Int32,Int32},Int32}(), Dict{Int32,Vector{Tuple{Int32,Int32}}}(), Links(), Dict{Int32,Set{Int32}}(), Links(), Links(), Dict{Int32,SharedRoots}(), Dict{Int32,Int32}(), Dict{Int32,UInt64}(),
+        Dict{Tuple{Int32,Int32},Int32}(), Dict{Int32,Vector{Tuple{Int32,Int32}}}(), Links(), Dict{Int32,Set{Int32}}(), Links(), Links(), Dict{Int32,SharedRoots}(), Dict{Int32,Int32}(), Dict{Int32,UInt64}(), Set{Int32}(),
         column(UInt8, 0x00), ints(), ints(), ints(), ints(), ints(), column(Int32, Int32(-1)), ints(), ints(),
         column(State, REMOVED), column(Bool, false), column(Bool, false), ints(), column(Bool, false), column(UInt8, 0x00), column(UInt8, 0x00),
         column(UInt8, 0x00), column(UInt32, UInt32(0)),

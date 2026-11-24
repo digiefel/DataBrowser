@@ -31,7 +31,7 @@ end
 # the queues.
 const UNSAVED = (:held, :process_methods, :code, :signatures, :codes, :execution, :running, :again, :waiting, :changed, :priority, :want, :request,
     :queue, :pending, :marks, :settles, :ready, :demanded, :refreshes, :restates, :moves, :joins, :followed, :old_values, :output_ids, :given_ids,
-    :evaluated, :computation, :type_counts)
+    :evaluated, :computation, :type_counts, :earlier_hash)
 
 """
     save_catalog(workspace)
@@ -106,6 +106,9 @@ function load_catalog(path::AbstractString, project::AbstractProject, source::Ab
     for (c, value) in evaluated
         engine.computation[c], engine.evaluated[value] = value, c
     end
+    ## `hash` can differ from one session to the next, so the hashes of the catalog compare only
+    ## with each other (see `count_root!`).
+    union!(engine.earlier_hash, keys(engine.value_hash))
     ## Each computation is stale, and waits for its inputs, and the computations given to `evaluate`
     ## that were not read leave.
     fill!(engine.counts, 0)

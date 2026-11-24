@@ -169,3 +169,56 @@ end
         @test CALLS[] == calls
     end
 end
+
+# A project whose groups hash differently in each Julia process, as a type does once its package is
+# compiled again. Each file gives an item in the part `P/1`, and the parts `P` and `P/1` above it.
+# Each session runs in a Julia process of its own, from one file, so that the second one finds the
+# reads of the first in the catalog.
+const SESSION_PROJECT = """
+    module EarlierSession
+    using DataBrowserCore, DataBrowserSources
+    import DataBrowserAPI as API
+    struct SessionProject <: API.AbstractProject end
+    API.project_name(::SessionProject) = "earlier session"
+    struct Part <: API.AbstractGroup
+        name::String
+    end
+    API.id(part::Part) = part.name
+    API.data(::Part) = nothing
+    API.groups(part::Part) = part.name == "P" ? () : ("P",)
+    Base.hash(part::Part, h::UInt) = hash(part.name, hash(getpid(), h))
+    struct Entry <: API.AbstractDataItem
+        name::String
+    end
+    API.id(entry::Entry) = entry.name
+    API.data(::Entry) = nothing
+    API.groups(::Entry) = ("P/1",)
+    API.read(::SessionProject, ::DirectorySource, file::SourceFile) = API.AbstractDataItem[Entry(file.filename), Part("P"), Part("P/1")]
+    # The members of `P` and of `P/1` in the workspace of the files in `root`, with its catalog in `depot`.
+    function members(depot, root)
+        pushfirst!(DEPOT_PATH, depot)
+        workspace = open_workspace(SessionProject(), DirectorySource(root))
+        try
+            wait_workspace_idle!(workspace; timeout=120)
+            return [sort(DataBrowserCore.Workspace.select(workspace, row -> group in row.groups).id) for group in ("P", "P/1")]
+        finally
+            close_workspace!(workspace)
+        end
+    end
+    end
+    """
+
+@testset "groups that an earlier session read keep their place when a new file gives them too" begin
+    mktempdir() do depot
+        root = mkpath(joinpath(depot, "files"))
+        write(joinpath(root, "a.dat"), "")
+        write(joinpath(root, "b.dat"), "")
+        script = joinpath(depot, "project.jl")
+        write(script, SESSION_PROJECT)
+        session = "include(ARGS[1])\nprint(repr(EarlierSession.members(ARGS[2], ARGS[3])))"
+        held_in_session() = readchomp(`$(Base.julia_cmd()) --startup-file=no --project=$(Base.active_project()) -e $session $script $depot $root`)
+        held_in_session()
+        write(joinpath(root, "c.dat"), "")
+        @test held_in_session() == repr([["P/1"], ["a.dat", "b.dat", "c.dat"]])
+    end
+end

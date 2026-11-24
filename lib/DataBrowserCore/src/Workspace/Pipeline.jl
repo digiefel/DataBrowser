@@ -32,7 +32,11 @@
 # `isequal`, they are one value, *shared* by these computations: the first of them stands for it,
 # the calls that take it hang from that one, and when it leaves, they move to the next one. The
 # worker gives the `hash` of each such group at once, and of any other such value when a second one
-# arrives, by describing it again. Equal hashes count as `isequal`.
+# arrives, by describing it again. Equal hashes count as `isequal`. However, `hash` can differ from
+# one session to the next, as the hash of a type does once its package is compiled again. So a
+# hash that the catalog kept compares only with the other hashes of its session: values that were
+# equal there stay one value with the first value of this session that meets them, until they are
+# described again.
 #
 # The workspace gives the same values whatever the order in which the calls finish. So when two
 # results claim one id and any choice between them would depend on that order, neither counts:
@@ -304,6 +308,7 @@ function replace_outputs!(workspace::Workspace, c::Integer, outs::Union{Nothing,
         engine.value_groups[v] = out.groups
         engine.value_eager[v] = out.eager
         engine.metadata[ItemKey(v)] = out.metadata
+        delete!(engine.earlier_hash, v)
         if at === nothing || get(engine.value_hash, v, UInt64(0)) != out.hash
             at === nothing || count_root!(workspace, v, false)
             out.hash == 0 ? delete!(engine.value_hash, v) : (engine.value_hash[v] = out.hash)
@@ -445,9 +450,12 @@ it, by its hash, or with `on = false`, no longer. Most ids have one such value, 
 count: the counts start in `engine.shared` when a second one arrives, as a [`SharedRoots`](@ref),
 and [`resolve!`](@ref) ends them when one is left. A hash of 0 is not known yet: the worker hashes
 only groups, and the values that a job describes again. So when a value without its hash meets
-another, the computations of the values without one describe them again. Each step takes a
-constant time, but the first count, a value that leaves while no other has its hash, and a
-conflict take the time of the values of the id.
+another, the computations of the values without one describe them again. A value with a hash of an
+earlier session counts as equal to the values of that session with the same hash, and to the
+first value of this session that meets them, until it is described again. Each step takes a
+constant time, but the first count, a value that leaves while no other has its hash, a value of
+this session that meets those of an earlier one, and a conflict take the time of the values of the
+id.
 """
 function count_root!(workspace::Workspace, v::Int32, on::Bool)::Nothing
     engine = workspace.engine
@@ -467,12 +475,25 @@ function count_root!(workspace::Workspace, v::Int32, on::Bool)::Nothing
     end
     h = get(engine.value_hash, v, UInt64(0))
     if on
+        ## Values of an earlier session with the hash `r.hash` were equal in that session. When no
+        ## value of this session has that hash, `v` takes their place, with its hash, and they are
+        ## described again, which tells whether they equal `v`.
+        if h != 0 && r.hash != 0 && h != r.hash && !any(w -> is_root(engine, w) && !(w in engine.earlier_hash) &&
+                get(engine.value_hash, w, UInt64(0)) == r.hash, claims_of(engine, x))
+            for w in claims_of(engine, x)
+                (is_root(engine, w) && w in engine.earlier_hash && get(engine.value_hash, w, UInt64(0)) == r.hash) || continue
+                engine.value_hash[w] = h
+                c = engine.maker[w]
+                engine.described[c] == 0 || (engine.described[c] = 0; mark_stale!(workspace, c))
+            end
+            r.hash = h
+        end
         add_root!(r, h)
-        ## Values without their hash are described again, once, to get it.
+        ## Values without their hash in this session are described again, once, to get it.
         if root_conflict(engine, x)
             for w in claims_of(engine, x)
                 c = engine.maker[w]
-                (is_root(engine, w) && !haskey(engine.value_hash, w) && engine.described[c] != 0) || continue
+                (is_root(engine, w) && (!haskey(engine.value_hash, w) || w in engine.earlier_hash) && engine.described[c] != 0) || continue
                 engine.described[c] = 0
                 mark_stale!(workspace, c)
             end
@@ -604,6 +625,7 @@ function free_value!(workspace::Workspace, v::Int32)::Nothing
     delete!(workspace.unwritten, v)
     delete!(engine.metadata, ItemKey(v))
     delete!(engine.value_hash, v)
+    delete!(engine.earlier_hash, v)
     for column in (engine.maker, engine.value_type, engine.type_number, engine.value_label, engine.value_members, engine.value_groups,
             engine.value_eager, engine.value_revision, engine.held, engine.next_value, engine.next_claim)
         column[v] = column.default

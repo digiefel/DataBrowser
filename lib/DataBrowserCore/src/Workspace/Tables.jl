@@ -653,10 +653,13 @@ mutable struct Engine
     const group_calls::Links
     ## For each id that several computations give without taking a version of it, their counts
     ## (see `count_root!`); for each id whose latest value states memberships, that value (see
-    ## `restate!`); and the hash of each value that has one, a group or a value described again.
+    ## `restate!`); the hash of each value that has one, a group or a value described again; and
+    ## the values whose hash an earlier session gave, which compares only with the hashes of that
+    ## session, as `hash` can differ from one session to the next.
     const shared::Dict{Int32,SharedRoots}
     const stating::Dict{Int32,Int32}
     const value_hash::Dict{Int32,UInt64}
+    const earlier_hash::Set{Int32}
 
     ## For each computation: its kind; the number of the value whose version it takes (for a read,
     ## of its source item); the computation whose version it takes; the key of the value that it
