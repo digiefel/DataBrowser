@@ -63,8 +63,9 @@ data(::SourceItemGroup) = nothing
 """
 One collection that a `collection` callback names, as a group. `Level` is the name the callback
 gives the level, such as `:wafer`, and `name` is the value at that level, such as `"W1"`. Its id
-names its levels from the top down, as `wafer:W1/device:A`, and the collection is a member of the
-collection above it, whose id is the same without its last level. The items directly below it
+names its levels from the top down, as `wafer:W1/device:A`, and the collection is a member of
+`group`: the collection above it, whose id is the same without its last level, or at the top level
+the group of the source. The items directly below it
 name it in their metadata `collection`. The read of each item returns the collections above it,
 and these are one value for all the items, since they are `isequal`. `data` holds the new data of items
 below it, by id, that the collection `process` callbacks returned, and `member_metadata` the
@@ -82,31 +83,33 @@ callbacks; and `:collected` once the collection above it gave it its values.
 struct NamedCollection{Level,S} <: AbstractGroup
     id::String
     name::String
+    group::String
     data::Dict{String,Any}
     member_metadata::Dict{String,Dict{Symbol,Any}}
 end
 
-NamedCollection{Level,S}(id::AbstractString, name::AbstractString) where {Level,S} =
-    NamedCollection{Level,S}(String(id), String(name), Dict{String,Any}(), Dict{String,Dict{Symbol,Any}}())
+NamedCollection{Level,S}(id::AbstractString, name::AbstractString, group::AbstractString) where {Level,S} =
+    NamedCollection{Level,S}(String(id), String(name), String(group), Dict{String,Any}(), Dict{String,Dict{Symbol,Any}}())
 
 id(collection::NamedCollection)::String = collection.id
 label(collection::NamedCollection)::String = collection.name
 label(::Type{<:NamedCollection{Level}}) where {Level} = Level
-function groups(collection::NamedCollection)
-    at = findlast('/', collection.id)
-    return at === nothing ? () : (collection.id[1:prevind(collection.id, at)],)
-end
+groups(collection::NamedCollection) = (collection.group,)
 metadata(::NamedCollection)::Dict{Symbol,Any} = Dict{Symbol,Any}()
 data(collection::NamedCollection) = isempty(collection.data) && isempty(collection.member_metadata) ?
     nothing : (data=collection.data, member_metadata=collection.member_metadata)
 
 """
-Rebuild a collection from its id and its data. Its name is the value of the last level in its id,
-as `A` in `wafer:W1/device:A`. So a store keeps only the results of the callbacks of a collection,
-and nothing for a collection without any.
+Rebuild a collection below the top level from its id and its data. Its name is the value of the
+last level in its id, as `A` in `wafer:W1/device:A`, and its group the id without that level. So a
+store keeps only the results of the callbacks of such a collection, and nothing for a collection
+without any. A collection at the top level cannot be rebuilt, since its id does not name the
+source, so a store keeps it whole.
 """
 function reconstruct(::Type{NamedCollection{L,S}}, id::AbstractString, data, ::Dict) where {L,S}
-    name = chopprefix(id[nextind(id, something(findlast('/', id), 0)):end], "$L:")
-    data === nothing && return NamedCollection{L,S}(id, name)
-    return NamedCollection{L,S}(String(id), String(name), data.data, data.member_metadata)
+    at = findlast('/', id)
+    at === nothing && return nothing
+    name, group = chopprefix(id[nextind(id, at):end], "$L:"), id[1:prevind(id, at)]
+    data === nothing && return NamedCollection{L,S}(id, name, group)
+    return NamedCollection{L,S}(String(id), String(name), group, data.data, data.member_metadata)
 end

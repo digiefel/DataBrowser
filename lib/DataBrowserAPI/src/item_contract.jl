@@ -48,7 +48,9 @@ abstract type AbstractGroup <: AbstractDataItem end
     members(group::AbstractGroup) -> collection of ids
 
 The ids of the members that `group` lists. Each id names an item, or a source item, which stands
-for the items read from it. The members of a group are these ids together with the ids of the items
+for the items read from it that belong to no group of their own: a group that lists a file holds
+the file until it is read, and then the items of the file, except those that name a group with
+`groups`. The members of a group are these ids together with the ids of the items
 whose [`groups`](@ref) name the group; neither their order nor repeats count. `members` and
 `groups` state the same fact, that an item belongs to a group, from its two sides.
 

@@ -90,9 +90,11 @@ Run the `read` callback of the registration of kind `K` on a source item, and ma
 state `S`. Without an `expand` callback, the one item has the id of the source item, and the data
 and the metadata of what `read` gave; with one, `expand` and `id` make the items. The metadata of
 each item also holds the metadata of the source item. With a `collection` callback, each item also
-names its collection, and the collections above it come with the items (see [`_collections!`](@ref)).
+names its collection, and the collections above it come with the items (see [`_collections!`](@ref)),
+under the group of `source`.
 """
-function _read(::Val{K}, ::Val{S}, read, expand, id_callback, collection, levels::Tuple, source_item::AbstractDataSourceItem) where {K,S}
+function _read(::Val{K}, ::Val{S}, read, expand, id_callback, collection, levels::Tuple, source::AbstractDataSource,
+        source_item::AbstractDataSourceItem) where {K,S}
     data, read_metadata = _data_and_metadata(@timed_dbg "read" _call(read, CallbackError(:read, K), source_item))
     item_metadata = merge(metadata_dict(metadata(source_item)), read_metadata)
     items = if expand === nothing
@@ -105,28 +107,17 @@ function _read(::Val{K}, ::Val{S}, read, expand, id_callback, collection, levels
             for (position, entry) in pairs(entries)]
     end
     collection === nothing && return expand === nothing ? only(items) : items
-    return AbstractDataItem[items; _collections!(items, collection, levels)]
-end
-
-"""
-Whether the items of `source_item` are in collections: whether the first registration whose
-`detect` accepts it has a `collection` callback. `detects` holds the `detect` callback of each
-registration, in the order of registration, with whether it has a `collection` callback.
-"""
-function _collected(source_item::AbstractDataSourceItem, detects::Tuple)::Bool
-    for (detect, collected) in detects
-        detect(source_item)::Bool && return collected
-    end
-    return false
+    return AbstractDataItem[items; _collections!(items, collection, levels, id(source))]
 end
 
 """
 Put each of `items` in the collection that the `collection` callback names for it, through its
 metadata `collection`, and return the collections that they name, each once, with those above them.
 A collection of one of the `levels` waits for the callbacks of its level. The id of a collection
-names its levels from the top down, as `wafer:W1/device:A`.
+names its levels from the top down, as `wafer:W1/device:A`, and the collections at the top level
+are in the group `source`.
 """
-function _collections!(items::AbstractVector, collection, levels::Tuple)::Vector{NamedCollection}
+function _collections!(items::AbstractVector, collection, levels::Tuple, source::String)::Vector{NamedCollection}
     found = Dict{String,NamedCollection}()
     for item in items
         path = _call(collection, CallbackError(:collection, label(typeof(item))), item.data, item.metadata)
@@ -135,8 +126,9 @@ function _collections!(items::AbstractVector, collection, levels::Tuple)::Vector
             "such as (wafer = \"W1\", device = \"A\"); got $(repr(path))"))
         x = ""
         for (level, name) in pairs(path)
+            above = isempty(x) ? source : x
             x = (isempty(x) ? "" : x * "/") * "$level:$name"
-            haskey(found, x) || (found[x] = NamedCollection{level,level in levels ? :made : :processed}(x, string(name)))
+            haskey(found, x) || (found[x] = NamedCollection{level,level in levels ? :made : :processed}(x, string(name), above))
         end
         isempty(x) || (item.metadata[:collection] = x)
     end
@@ -149,7 +141,7 @@ the `:processed` version of the collection, which holds their results. `levels` 
 the members, and the `process` and `analyze` callbacks of each collection registration.
 """
 function _processed(collection::NamedCollection{L}, items::AbstractVector, levels::Tuple) where {L}
-    processed = NamedCollection{L,:processed}(collection.id, collection.name)
+    processed = NamedCollection{L,:processed}(collection.id, collection.name, collection.group)
     for (level, members, process, analyze) in levels
         level === L || continue
         group = members === nothing ? collect(items) : filter(item -> label(typeof(item)) === members, items)
@@ -190,5 +182,5 @@ A collection gets the new data and the metadata that the collection above it has
 below it. Where both have a value, the one above wins.
 """
 process(::Project, member::NamedCollection{L,:processed}, collection::Processed) where {L} =
-    NamedCollection{L,:collected}(member.id, member.name,
+    NamedCollection{L,:collected}(member.id, member.name, member.group,
         merge(member.data, collection.data), mergewith(merge, member.member_metadata, collection.member_metadata))

@@ -84,6 +84,10 @@ end
         write(joinpath(root, "a.dat"), "1 2")
         mkdir(joinpath(root, "sub"))
         write(joinpath(root, "sub", "b.dat"), "3")
+        ## A file whose read fails has no collection.
+        write(joinpath(root, "bad.dat"), "x")
+        ## A file read as one item, whose id is the id of the file.
+        write(joinpath(root, "c.one"), "5")
         project = define_project("collections")
         ## `detect` takes only files: a folder has no field `filename`.
         register_item!(project, :trace; detect=file -> endswith(file.filename, ".dat"),
@@ -91,6 +95,8 @@ end
             expand=(data, _) -> [(data=(x=[n],), metadata=Dict(:channel => n)) for n in data],
             id=(_, meta) -> meta[:channel],
             collection=(_, meta) -> (wafer="W1", device=meta[:filename]), eager=true)
+        register_item!(project, :single; detect=file -> endswith(file.filename, ".one"),
+            read=file -> parse(Int, read(file.filepath, String)), collection=(_, meta) -> (wafer="W1", device=meta[:filename]))
         register_collection!(project, :wafer; analyze=(data, _) -> [Dict(:wafer_count => length(data)) for _ in data], eager=true)
         register_collection!(project, :device; members=:trace, eager=true,
             process=(data, _) -> [(x=d.x .+ length(data),) for d in data],
@@ -98,23 +104,25 @@ end
         workspace = open_workspace(project, DirectorySource(root); cache=false)
         try
             wait_workspace_idle!(workspace; timeout=60)
-            @test read(workspace, "errors").total == 0
-            @test Set(select(workspace, row -> "wafer:W1" in row.groups).id) == Set(["wafer:W1/device:a.dat", "wafer:W1/device:b.dat"])
-            ## The tree shows each item once, under its collection: the folder `sub` is no group,
-            ## and the group of the source holds no item that is in a collection.
+            @test read(workspace, "errors").total == 1
+            @test Set(select(workspace, row -> "wafer:W1" in row.groups).id) == Set(["wafer:W1/device:a.dat", "wafer:W1/device:b.dat", "wafer:W1/device:c.one"])
+            ## The tree shows each item once, under its collection, and the collections under the
+            ## group of the source, beside the file that failed: the folder `sub` is no group.
             source = DataBrowserAPI.id(DirectorySource(root))
             visualize!(workspace, TreeView(); id="tree")
+            @test read(workspace, "view/tree/input/items").table.id == [source]
             write!(workspace, "view/tree/state/expanded",
-                [source, "wafer:W1", "wafer:W1/device:a.dat", "wafer:W1/device:b.dat", "sub"])
+                [source, "wafer:W1", "wafer:W1/device:a.dat", "wafer:W1/device:b.dat", "wafer:W1/device:c.one", "sub"])
             tree = read(workspace, "view/tree/input/items").table
-            @test sort(tree.id) == sort([source, "wafer:W1", "wafer:W1/device:a.dat", "a.dat#trace:1",
-                "a.dat#trace:2", "wafer:W1/device:b.dat", "sub/b.dat#trace:3"])
-            @test tree.depth[tree.id .== "sub/b.dat#trace:3"] == [2]
+            @test Dict(zip(tree.id, tree.depth)) == Dict(source => 0, "wafer:W1" => 1, "bad.dat" => 1,
+                "wafer:W1/device:a.dat" => 2, "a.dat#trace:1" => 3, "a.dat#trace:2" => 3,
+                "wafer:W1/device:b.dat" => 2, "sub/b.dat#trace:3" => 3, "wafer:W1/device:c.one" => 2, "c.one" => 3)
+            @test length(tree.id) == 10
             entries = items(select(workspace, ["a.dat#trace:1", "a.dat#trace:2", "sub/b.dat#trace:3"]))
             @test [data(entry).x for entry in entries] == [[3], [4], [4]]
             @test [metadata(entry)[:count] for entry in entries] == [2, 2, 1]
             @test [metadata(entry)[:rank] for entry in entries] == [1, 2, 1]
-            @test all(metadata(entry)[:wafer_count] == 3 for entry in entries)
+            @test all(metadata(entry)[:wafer_count] == 4 for entry in entries)
         finally
             close_workspace!(workspace)
             rm(joinpath(dirname(Base.active_project()), "databrowser.toml"); force=true)
@@ -125,7 +133,7 @@ end
 @testset "a DuckDBStore keeps collections and the results of their callbacks" begin
     mktempdir() do root
         C = DataBrowserRecipes.NamedCollection{:device,:processed}
-        empty, full = C("wafer:W1/device:A", "A"), C("wafer:W1/device:B", "B")
+        empty, full = C("wafer:W1/device:A", "A", "wafer:W1"), C("wafer:W1/device:B", "B", "wafer:W1")
         full.data["a.dat"], full.member_metadata["a.dat"] = [1, 2], Dict{Symbol,Any}(:count => 2)
         ## A collection without results has nothing to serialize, so the store warns of nothing.
         logs, _ = Test.collect_test_logs() do

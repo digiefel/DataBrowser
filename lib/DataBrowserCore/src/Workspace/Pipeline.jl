@@ -72,10 +72,13 @@
 # member process of `G`: a member process that names other groups does not take its member out of
 # `G`, which would take the member process away with it.
 #
-# A member that names a source item stands for the items that it gives: a folder that lists its
-# files holds the items read from them. A group that a source item gives shows only under its own
-# groups. A group process takes the values of its members of the type `T` that its method takes:
-# for each member, its latest version of type `T`, in the order of their ids. A member that is a
+# A member that names a source item stands for the items that it gives that are in no group of
+# their own: a folder that lists its files holds the items read from them, and the group of the
+# source that lists every file holds the files not read yet, but not the items that a read puts in
+# a device. A group that a source item gives shows only under its own groups.
+#
+# A group process takes the values of its members of the type `T` that its method takes: for each
+# member, its latest version of type `T`, in the order of their ids. A member that is a
 # group with no value of type `T` gives the values of type `T` of its own members instead, and so
 # on below them. The workspace reads `T` from the signature of the method, and asks again when the
 # code changes.
@@ -899,6 +902,8 @@ function join!(workspace::Workspace, m::Int32, g::Int32)::Nothing
     end
     ## A group that no call gives shows while it has members.
     had == haskey(engine.members, g) || (sync_item_row!(workspace, g); push!(engine.joins, g))
+    ## A group of `m` can decide whether its other memberships hold (see `holds`).
+    (engine.read[m] != 0 || engine.source[m] != 0 && engine.source[m] != m) && rejoin!(workspace, m)
     return nothing
 end
 
@@ -906,13 +911,21 @@ end
 each_value(workspace::Workspace, m::Int32) = workspace.engine.read[m] != 0 ? values(workspace, m) : (m,)
 
 # Whether the value `v` is in the group `g`, by their numbers: `v` exists, as a value or as a group
-# with members, and a value states the membership of `v` in `g`, or of the source item of `v`,
-# unless `v` is a group that a source item gives.
+# with members, and a value states the membership of `v` in `g`, or, when no value states a group of
+# `v` and `v` is no group that a source item gives, of the source item of `v`. A source item stands
+# only for the items in no group of their own, so when `v` has the id of a source item and its own
+# value names groups, `v` is in those groups only, whatever group lists the source item.
 function holds(engine::Engine, v::Int32, g::Int32)::Bool
     (engine.versions.latest[v] != 0 || haskey(engine.members, v)) || return false
-    g in engine.parents[v] && return true
+    if g in engine.parents[v]
+        engine.read[v] == 0 && return true
+        w = get(engine.stating, v, Int32(0))
+        own = w == 0 ? () : engine.stated[w]
+        return !any(((m, _),) -> m == v, own) || (v, g) in own
+    end
     source = engine.source[v]
-    return source != 0 && source != v && !(engine.type[v] <: AbstractGroup) && g in engine.parents[source]
+    return source != 0 && source != v && isempty(engine.parents[v]) && !(engine.type[v] <: AbstractGroup) &&
+        g in engine.parents[source]
 end
 
 """
