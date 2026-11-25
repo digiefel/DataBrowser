@@ -294,20 +294,26 @@ end
 
 # What the tree views of one workspace keep, as values join and leave groups:
 #
-# - `members`, the members of each group, in the order in which their items first came to the
-#   workspace, which is the order of the source for the items read from it. A member that names a
-#   source item stands for the values that it gives, so these are values of the workspace.
-#   `numbers` holds the number of each member in the table `items`, which gives that order.
-#   `moved` holds, for each group, the values that joined or left it since the last read, with
-#   their numbers; a read applies them, so that a value takes no time to join or leave.
+# - `members`, the lists of ids that a tree shows, in the order in which their items first came to
+#   the workspace, which is the order of the source for the items read from it. Under the id of a
+#   group, the list holds its members, and under `(:failed, id)`, its members that are source items
+#   whose read failed. Under `:inbox`, the list holds the source items whose read has given no
+#   result yet, and under `:failed`, those whose read failed: these show in no other list, except
+#   their own list of each group. A member that names a source item stands for the values that it
+#   gives, so these are values of the workspace. `numbers` holds the number of each id in the
+#   table `items`, which gives that order. `moved` holds, for each list, the values that joined or
+#   left it since the last read, with their numbers; a read applies them, so that a value takes no
+#   time to join or leave.
+# - `filed`, the list of each source item, by its number, that shows in the inbox (`:inbox`) or with
+#   the failed reads (`:failed`); every other value shows in the tree. Only the bookkeeper uses it.
 # - `roots`, the items that are in no group: the first level of a tree of every item. `sorted`
 #   holds them in the order of `sort!`, with the sort key of each in `ranks`, as the last read of a
 #   tree sorted them with the order `order`. `stale` holds the items that joined or left `roots`
-#   since then.
+#   since then. `failed_roots` holds the failed reads that are in no group.
 # - `shapes`, for each tree view, the lists that its last read showed (see `Shown`), with what they
 #   were made from: the number `changes`, which counts the changes of `members` and `sorted`, the
-#   vector of the first level, and the expanded groups with their revision. A read that finds
-#   all four the same reuses them.
+#   vector of the first level, the expanded groups with their revision, and the failed reads that
+#   it shows. A read that finds all five the same reuses them.
 # TODO: the members of a group show in the order of the source, and not in the order of `sort!`.
 
 # One list of ids as a tree view shows it, at one place of the tree: the first level, or the
@@ -324,20 +330,23 @@ struct Shown
 end
 
 struct Trees
-    members::Dict{String,Vector{String}}
-    numbers::Dict{String,Vector{Int32}}
-    moved::Dict{String,Vector{Tuple{String,Int32,Bool}}}
+    members::Dict{Any,Vector{String}}
+    numbers::Dict{Any,Vector{Int32}}
+    moved::Dict{Any,Vector{Tuple{String,Int32,Bool}}}
+    filed::Dict{Int32,Symbol}
     roots::Set{String}
     sorted::Vector{String}
     ranks::Vector{Any}
     bare::Set{String}
+    failed_roots::Set{String}
     order::Base.RefValue{Any}
     stale::Set{String}
     changes::Base.RefValue{Int}
-    shapes::Dict{String,Tuple{Int,Vector{String},Vector{String},Int,Shown}}
+    shapes::Dict{String,Tuple{Int,Vector{String},Vector{String},Int,String,Shown}}
 end
-Trees() = Trees(Dict{String,Vector{String}}(), Dict{String,Vector{Int32}}(), Dict{String,Vector{Tuple{String,Int32,Bool}}}(), Set{String}(), String[], Any[], Set{String}(), Ref{Any}(nothing), Set{String}(),
-    Ref(0), Dict{String,Tuple{Int,Vector{String},Vector{String},Int,Shown}}())
+Trees() = Trees(Dict{Any,Vector{String}}(), Dict{Any,Vector{Int32}}(), Dict{Any,Vector{Tuple{String,Int32,Bool}}}(), Dict{Int32,Symbol}(),
+    Set{String}(), String[], Any[], Set{String}(), Set{String}(), Ref{Any}(nothing), Set{String}(),
+    Ref(0), Dict{String,Tuple{Int,Vector{String},Vector{String},Int,String,Shown}}())
 
 """
 One open project/source pair and all package-managed state belonging to it.
@@ -451,6 +460,7 @@ function Workspace(
     )
     ## The trees show the items of the catalog at once.
     for x in Int32(1):Int32(length(engine.ids))
+        filed!(workspace, x)
         shown!(workspace, x)
         rooted!(workspace, x)
     end

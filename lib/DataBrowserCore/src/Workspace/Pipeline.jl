@@ -178,6 +178,7 @@ function remove_source_item!(workspace::Workspace, read_id::AbstractString)::Not
     delete_pipeline_tree!(workspace, c)
     engine.read[x] = 0
     engine.source_item[x] = nothing
+    filed!(workspace, x)
     ## The group processes that take it no longer take its read.
     foreach(group -> sync_group_call_member!(workspace, group, x), collect(engine.group_calls[x]))
     return nothing
@@ -741,6 +742,7 @@ function sync_item_row!(workspace::Workspace, x::Int32)::Nothing
     source == engine.source[x] || (engine.source[x] = source; push!(engine.joins, x))
     push!(workspace.changed, x)
     push!(engine.restates, x)
+    filed!(workspace, x)
     rooted!(workspace, x)
     return nothing
 end

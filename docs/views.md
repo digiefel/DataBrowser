@@ -94,13 +94,16 @@ DataBrowser provides five view types:
 | View type | Kind | Input | Output | State |
 | --- | --- | --- | --- | --- |
 | `TableView` | `:table` | `rows` | `selection` | `scrollTop`, `widths`, `order`, `hidden`, `sortBy`, `descending` |
-| `TreeView` | `:tree` | `items` | `selection` | `expanded`, `scrollTop` |
+| `TreeView` | `:tree` | `items` | `selection` | `expanded`, `failed`, `scrollTop` |
 | `PlotView` | `:plot` | `items` | | `plot`, `url` |
 | `ValueView` | `:value` | `items` | | `image`, `expanded` |
 | `TerminalView` | `:terminal` | | | `command`, `args`, `folder`, `env`, `limit`, `scrollBack` |
 
 A `TableView` shows one row for each item of its input, with the metadata of the item in the
-columns. A `TreeView` shows items as a tree in which each group holds its members. A `PlotView`
+columns. A `TreeView` shows items as a tree in which each group holds its members. A source item
+whose read has given no result yet shows in no tree, but in the list at the address `inbox`;
+one whose read failed shows in the list at `failed`, and in the tree when its state `failed` is
+`"show"` or `"only"`. A `PlotView`
 shows a plot that `register_plot!` added for the type of its items. A `ValueView` shows the data
 of each item, which is a value of any type: a table, an array, a text, a struct, or a function.
 A `TerminalView` shows a process, such as a shell; [Terminals](#Terminals) describes it.

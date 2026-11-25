@@ -184,9 +184,11 @@ there.
 | `status` | `text` | how far the workspace has got, as the JSON text of an object: `label`, the word of `workspace_status`; `busy`; `finding`, true while the source lists its source items; `sources` and `read`, the source items found and read; `items`; `completed` and `total`, the calls done and asked for; `errors`, the number of failures; `workers` and `working`, the workers and those with a job now; `heap`, the bytes in use in the Julia heap of the host |
 | `types` | `table` | one row for each type of value that a computation takes: a read takes a source item, a call of `process` takes an item. The columns are `type`, the name of the type: for an item type, its `label`, and types of one name share a row; `read` and `reads`, the reads done (current or failed) and all of them; `processed` and `processes`, the same for the calls of `process`; `failed`; and `seconds` and `jobs`, the time of the jobs of this session and their number |
 | `errors` | `table` | one row for each computation that failed, ordered by `id`, the item that it gives or the source item that it reads; the other columns are `call`, `read`, `process` or `evaluate`; `summary`, the error: the second line of the message, after the line that names the call, as in `Failed to read a.csv from DirectorySource("data")`; and `message`, with the stack trace |
+| `inbox` | `items` | one row for each source item whose read has given no result yet, in the order of the source, with the columns of the lines of a tree view |
+| `failed` | `items` | one row for each source item whose read failed, in the same form |
 | `selection` | `text` | the ids of the items selected in the workspace, as JSON text |
 | an input, such as `view/table/input/rows` | `items` | one row for each item, with the columns `id`, `label`, `groups`, `tags`, one for each metadata key of the workspace, and `readiness` |
-| the input of a tree view | `items` | one row for each line of the tree, with the columns `id`, `label`, `depth`, `group`, `expanded`, `count`, `readiness` |
+| the input of a tree view | `items` | one row for each line of the tree, with the columns `id`, `label`, `depth`, `group`, `expanded`, `count`, `readiness`; the source items of `inbox` show in no tree, and those of `failed` only as the state `failed` of the view says |
 | an input with a `path` | the kind of the value that the path reaches | an item, its data or its metadata |
 | an input with a `path` that starts with the id of an item that failed | `failure` | `message`, the text of the error |
 | an output or a state | the kind of what was written | a scalar null for an output that was never written |
@@ -198,7 +200,7 @@ For example, the row of a tree view with the id `tree` in a read of `views` hold
     kind      tree
     inputs    {"items":"view/tree/input/items"}
     outputs   {"selection":"view/tree/output/selection"}
-    state     {"expanded":"view/tree/state/expanded","scrollTop":"view/tree/state/scrollTop"}
+    state     {"expanded":"view/tree/state/expanded","failed":"view/tree/state/failed","scrollTop":"view/tree/state/scrollTop"}
 ```
 
 ### Writing
@@ -213,8 +215,8 @@ and where. The host keeps this value as the client wrote it and returns it in a 
 text. DataBrowserLive writes a tree of splits there, which `DataBrowserLive/README.md` describes.
 
 A write of a list of ids to `selection` selects the items of the workspace among them, as
-`select!` does. `status`, `types`, `errors` and `selection` get a new revision at each change of
-the workspace.
+`select!` does. `status`, `types`, `errors`, `inbox`, `failed` and `selection` get a new revision
+at each change of the workspace.
 
 ### Requesting
 

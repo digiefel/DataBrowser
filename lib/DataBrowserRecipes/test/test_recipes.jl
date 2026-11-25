@@ -108,17 +108,18 @@ end
             @test read(workspace, "errors").total == 1
             @test Set(select(workspace, row -> "wafer:W1" in row.groups).id) == Set(["wafer:W1/device:a.dat", "wafer:W1/device:b.dat", "wafer:W1/device:c.one"])
             ## The tree shows each item once, under its collection, and the collections under the
-            ## group of the source, beside the file that failed: the folder `sub` is no group.
+            ## group of the source; the file that failed is a failed read: the folder `sub` is no group.
             source = DataBrowserAPI.id(DirectorySource(root))
             visualize!(workspace, TreeView(); id="tree")
             @test read(workspace, "view/tree/input/items").table.id == [source]
             write!(workspace, "view/tree/state/expanded",
                 [source, "wafer:W1", "wafer:W1/device:a.dat", "wafer:W1/device:b.dat", "wafer:W1/device:c.one", "sub"])
             tree = read(workspace, "view/tree/input/items").table
-            @test Dict(zip(tree.id, tree.depth)) == Dict(source => 0, "wafer:W1" => 1, "bad.dat" => 1,
+            @test Dict(zip(tree.id, tree.depth)) == Dict(source => 0, "wafer:W1" => 1,
                 "wafer:W1/device:a.dat" => 2, "a.dat#trace:1" => 3, "a.dat#trace:2" => 3,
                 "wafer:W1/device:b.dat" => 2, "sub/b.dat#trace:3" => 3, "wafer:W1/device:c.one" => 2, "c.one" => 3)
-            @test length(tree.id) == 10
+            @test length(tree.id) == 9
+            @test read(workspace, "failed").table.id == ["bad.dat"] && read(workspace, "inbox").total == 0
             entries = items(select(workspace, ["a.dat#trace:1", "a.dat#trace:2", "sub/b.dat#trace:3"]))
             @test [data(entry).x for entry in entries] == [[3], [4], [4]]
             @test [metadata(entry)[:count] for entry in entries] == [2, 2, 1]

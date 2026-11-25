@@ -114,3 +114,59 @@ API.read(project::TreeProject, ::LiveTreeSource, file::TreeFile) = API.read(proj
         rm(joinpath(dirname(Base.active_project()), "databrowser.toml"); force=true)
     end
 end
+
+# A project whose read of `bad` fails, and whose reads of the other files wait for `opened`.
+struct InboxProject <: API.AbstractProject
+    opened::Base.Event
+end
+API.project_name(::InboxProject) = "inbox"
+struct Measured <: API.AbstractDataItem
+    name::String
+    done::Bool
+end
+API.id(x::Measured) = x.name
+API.data(x::Measured) = x.done
+struct InboxSource <: API.AbstractDataSource end
+API.id(::InboxSource) = "samples"
+API.label(::InboxSource) = "samples"
+API.watch_source(::InboxSource, on_change; cancel_token) = on_change(API.SourceChanges(TreeFile.(["a", "b", "bad", "c"]); complete=true))
+function API.read(project::InboxProject, ::InboxSource, file::TreeFile)
+    file.name == "bad" && error("unreadable")
+    wait(project.opened)
+    return Measured(file.name, false)
+end
+API.process(::InboxProject, x::Measured) = x.done ? x : Measured(x.name, true)
+
+@testset "the inbox, the failed reads and the place of an item" begin
+    project = InboxProject(Base.Event())
+    workspace = W.open_workspace(project, InboxSource(); cache=false)
+    try
+        W.visualize!(workspace, W.TreeView(; expanded=["samples"]); id="tree")
+        tree() = read(workspace, "view/tree/input/items").table
+        # The files wait in the inbox until their reads give items, and the failed read leaves it.
+        @test timedwait(() -> read(workspace, "failed").table.id == ["bad"], 20) === :ok
+        inbox = read(workspace, "inbox")
+        @test inbox.total == 3 && Set(inbox.table.id) == Set(["a", "b", "c"])
+        @test tree().id == ["samples"]
+        notify(project.opened)
+        W.wait_workspace_idle!(workspace; timeout=20)
+        @test timedwait(() -> read(workspace, "inbox").total == 0, 20) === :ok
+        @test tree().id == ["samples", "a", "b", "c"]
+
+        # The failed read shows in its place, or alone.
+        W.write!(workspace, "view/tree/state/failed", "show")
+        @test tree().id == ["samples", "a", "b", "bad", "c"] && tree().count[1] == 4
+        W.write!(workspace, "view/tree/state/failed", "only")
+        @test tree().id == ["bad"] && tree().readiness == ["FAILED"]
+        W.write!(workspace, "view/tree/state/failed", "hide")
+
+        # An item keeps its line when its `process` runs.
+        before = tree()
+        W.select(workspace, ["b"])
+        @test timedwait(() -> tree().readiness[3] == "CURRENT", 20) === :ok
+        @test tree().id == before.id
+    finally
+        W.close_workspace!(workspace)
+        rm(joinpath(dirname(Base.active_project()), "databrowser.toml"); force=true)
+    end
+end

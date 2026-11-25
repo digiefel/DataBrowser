@@ -774,6 +774,9 @@ function set_state!(workspace::Workspace, c::Integer, state::State)::Nothing
         engine.tally[c] = t
     end
     engine.state[c] = state
+    ## A source item whose read fails, or runs again after it failed, moves between the inbox and
+    ## the failed reads.
+    engine.kind[c] == READ && filed!(workspace, engine.target[c])
     return nothing
 end
 

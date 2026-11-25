@@ -236,8 +236,8 @@ The revision of the value at `address`: a number that increases each time the va
 
 - `views` counts the views added.
 - `layout`, an output or a state counts its writes.
-- `status`, `types`, `errors` and `selection` count the changes of the workspace: a read, a
-  `process`, a batch of source items or a change of the selection.
+- `status`, `types`, `errors`, `inbox`, `failed` and `selection` count the changes of the
+  workspace: a read, a `process`, a batch of source items or a change of the selection.
 - An input counts its changes: other ids, as after `select!` for a `LiveSelection` or after a write
   to the output that a `Link` names, and a new result, label, tags, metadata or readiness of one
   of its items. A `Computed` input also counts each time its computation starts, and each time its
@@ -247,7 +247,7 @@ function revision(workspace::Workspace, address::AbstractString)::Int
     views = workspace.views
     @lock views.lock begin
         ## An address without a value throws here.
-        address in ("views", "layout", "status", "types", "errors", "selection") || located(views, address)
+        address in ("views", "layout", "status", "types", "errors", "inbox", "failed", "selection") || located(views, address)
         return get(views.revisions, address, 0)
     end
 end
@@ -449,7 +449,7 @@ function tell!(views::Views, workspace::Workspace)::Nothing
         ## The next pass gives these inputs their new revisions.
         again && notify(views.event)
         @lock views.lock begin
-            for address in ("status", "types", "errors", "selection")
+            for address in ("status", "types", "errors", "inbox", "failed", "selection")
                 views.revisions[address] = generation(workspace)
             end
             for (address, input, _) in declared
@@ -742,6 +742,12 @@ are `call`, `"read"`, `"process"` or `"evaluate"`; `summary`, the error: the sec
 message, after the line that names the call; and `message`, the whole message, with the stack trace. A read
 of a range of rows takes the time of these rows, after a change of the errors orders them again.
 
+**The inbox and the failed reads.** The address `inbox` gives the source items whose read has
+given no result yet, and the address `failed` those whose read failed, as lines of the kind
+`:items`, with the columns of the lines of a [`TreeView`](@ref), in the order of the source. A
+tree shows neither (see [`TreeView`](@ref)). A read takes the time of its rows, and after a change
+of the list, of the length of the list.
+
 **The views.** A reply of the kind `:views` holds `table`, with one row for each view in the order
 in which they were added: its `id`, its `kind`, and `inputs`, `outputs` and `state`, each a
 dictionary from the name of a field to its address; and `total`, the number of views.
@@ -821,6 +827,9 @@ function read(workspace::Workspace, address::AbstractString; path=(), rows=nothi
             summary=String[split(last(errors[c]), '\n'; limit=3)[2] for c in shown], message=String[last(errors[c]) for c in shown])
         table = columns === nothing ? cells : NamedTuple{Tuple(Symbol.(columns))}(cells)
         found = (; kind=:table, table, total=length(order), columns=String.(collect(keys(cells))))
+    elseif address in ("inbox", "failed")
+        total, table = shelf_lines(workspace, Symbol(address), rows)
+        found = (; kind=:items, table, total)
     elseif address == "selection"
         found = part(JSON.json((@atomic workspace.shared).selection); asked...)
     else
