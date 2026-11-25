@@ -156,7 +156,7 @@ item with part of the data of `item`.
 
 The default returns `data` when it is already a `T`, as for an item type whose `data` is the item
 itself, and `nothing` otherwise. When `reconstruct` returns `nothing`, `DuckDBStore` saves the whole
-item as one serialized value, and `view` and `getindex` throw an error.
+item as one value, and `view` and `getindex` throw an error.
 
 The result depends only on `id`, `data` and `metadata`, so an item type keeps in these three
 everything that it needs to be made again.

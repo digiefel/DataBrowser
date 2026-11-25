@@ -729,7 +729,8 @@ address.
 
 **The work by type.** The table at `types` counts the computations of the pipeline by the type
 of the value that each takes: a read takes a source item, and a call of `process` takes an item.
-Its columns are `type`, the name of the type; `read` and `reads`, the reads that are done, as
+Its columns are `type`, the name of the type: for an item type, its `label`, and types of one name
+share a row; `read` and `reads`, the reads that are done, as
 current or failed, and all the reads; `processed` and `processes`, the same for the calls of
 `process`; `failed`, the computations that failed; and `seconds` and `jobs`, the time that the jobs
 of these computations took in this session, and their number. The workspace keeps these counts as
@@ -787,9 +788,20 @@ function read(workspace::Workspace, address::AbstractString; path=(), rows=nothi
             errors=length(version.errors), workers=length(workspace.workers),
             working=count(worker -> (@atomic worker.started) != 0, workspace.workers), heap=Base.gc_live_bytes())); asked...)
     elseif address == "types"
-        types = (@atomic workspace.items.version).types
+        ## The types of one name, as the stages of a registration of DataBrowserRecipes, share a row.
+        types = Pair{String,TypeCounts}[]
+        for (T, x) in (@atomic workspace.items.version).types
+            name = type_name(workspace, T)
+            at = findfirst(row -> first(row) == name, types)
+            at === nothing && (push!(types, name => TypeCounts()); at = length(types))
+            row = last(types[at])
+            row.reads .+= x.reads
+            row.processes .+= x.processes
+            row.seconds += x.seconds
+            row.jobs += x.jobs
+        end
         settled(states) = states[Int(COMPUTED) + 1] + states[Int(ERRORED) + 1]
-        found = part((; type=String[type_name(workspace, T) for (T, _) in types],
+        found = part((; type=String[name for (name, _) in types],
             read=Int[settled(x.reads) for (_, x) in types], reads=Int[sum(x.reads) for (_, x) in types],
             processed=Int[settled(x.processes) for (_, x) in types], processes=Int[sum(x.processes) for (_, x) in types],
             failed=Int[x.reads[Int(ERRORED) + 1] + x.processes[Int(ERRORED) + 1] for (_, x) in types],
@@ -850,12 +862,11 @@ function read(workspace::Workspace, address::AbstractString; path=(), rows=nothi
     return merge(found, (; revision=at, working))
 end
 
-# The name of the type `T` that a computation of the pipeline takes, as `types` shows it: as Julia
-# writes it, without the names of modules, such as `RegisteredDataItem{:pund, :read, DataFrame}`.
-# The read of the whole source takes the ids of its source items, and shows the type of the source.
-# TODO: a name that the author of a type gives it. `label(T)` names a kind of item for plots, and
-# DataBrowserRecipes gives the same label to every stage of a registration.
-type_name(workspace::Workspace, T::Type)::String =
+# The name of the type `T` that a computation of the pipeline takes, as `types` shows it: the
+# `label` of an item type, which DataBrowserRecipes makes the name of a registration, such as
+# `trace`; any other type as Julia writes it, without the names of modules. The read of the whole
+# source takes the ids of its source items, and shows the type of the source.
+type_name(workspace::Workspace, T::Type)::String = T <: AbstractDataItem ? String(label(T)) :
     replace(string(T === Vector{String} ? typeof(workspace.source) : T), r"\b(?:[A-Za-z_][A-Za-z0-9_!]*\.)+(?=[A-Za-z_])" => "")
 
 """

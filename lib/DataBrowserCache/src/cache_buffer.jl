@@ -364,8 +364,9 @@ function _saved_sql(saved)::String
     saved isa Date && return "DATE"
     saved isa DateTime && return "TIMESTAMP"
     if saved isa AbstractVector
-        isempty(saved) && error("an empty vector has no column type")
-        types = unique(_saved_sql.(saved))
+        ## A missing element is a `NULL` of any type.
+        types = unique(_saved_sql.(Iterators.filter(!ismissing, saved)))
+        isempty(types) && error("an empty vector has no column type")
         length(types) == 1 || error("a vector holds values of different column types: $(join(types, ", "))")
         return only(types) * "[]"
     end
@@ -418,6 +419,7 @@ parameters written the same way. When a parameter is a value that cannot be writ
 named without its parameters, and `StructUtils.make` must build the value from that.
 """
 function _type_name(T)::String
+    T isa Union && return "Core.Union{" * join(_type_name.(Base.uniontypes(T)), ", ") * "}"
     name = Base.typename(Base.unwrap_unionall(T))
     base = join([string.(fullname(name.module))...; string(name.name)], ".")
     T isa DataType && !isempty(T.parameters) || return base
@@ -479,12 +481,14 @@ mutable struct WideRowStore{K} <: AbstractDatabaseStore{K,Dict{Symbol,Any}}
     pending_columns::Vector{Symbol}
 end
 
-_weight(::Dict{Symbol,Any})::Int = 1
+# A row weighs its bytes in memory.
+_weight(row::Dict{Symbol,Any})::Int = Base.summarysize(row)
 
 function WideRowStore{K}(
     writer::Writer,
     table::AbstractString,
-    key_columns::Tuple{Vararg{AbstractString}},
+    key_columns::Tuple{Vararg{AbstractString}};
+    weight_limit::Union{Nothing,Int}=nothing,
 ) where {K<:Tuple}
     key_symbols = Tuple(Symbol(String(column)) for column in key_columns)
     quoted_table = _quote_identifier(table)
@@ -520,7 +524,7 @@ function WideRowStore{K}(
         Dict{K,BufferMutation{Dict{Symbol,Any}}}(),
         0,
         0,
-        nothing,
+        weight_limit,
         columns,
         typed,
         column_order,
@@ -557,6 +561,11 @@ deleting them from the table first.
 function edit!(store::WideRowStore{K}, rows::AbstractVector{<:Pair{K}}; fresh=())::Nothing where {K}
     lock(store.writer.condition) do
         _writable(store) || return
+        ## A store with a limit waits while its queue is at the limit, which is also when a flush is due.
+        while store.weight_limit !== nothing && store.queued_weight >= store.weight_limit
+            wait(store.writer.condition)
+            _writable(store) || return
+        end
         ## Every value is checked before anything changes, in one hold of the lock, so that another
         ## writer cannot add the same column in between.
         new = nothing
@@ -596,8 +605,19 @@ function edit!(store::WideRowStore{K}, rows::AbstractVector{<:Pair{K}}; fresh=()
     return nothing
 end
 
+"""
+The DuckDB column type of the column that holds the values of type `T` under the metadata name
+`name`, or `nothing` while there is no such column.
+"""
+column_sql(store::WideRowStore, name::Symbol, T::Type)::Union{Nothing,String} = lock(store.writer.condition) do
+    column = get(store.typed, (name, T), nothing)
+    column === nothing ? nothing : store.columns[column].sql
+end
+
+# The rows of the table, or with `condition`, a SQL `WHERE` clause with the `parameters` it takes,
+# only the rows that it selects; `wanted` then selects the same keys among the rows not written yet.
 # A column whose type is not loaded is left out of the rows read.
-function Base.read(store::WideRowStore{K})::Dict{K,Dict{Symbol,Any}} where {K}
+function Base.read(store::WideRowStore{K}, condition::String="", parameters=(); wanted=Returns(true))::Dict{K,Dict{Symbol,Any}} where {K}
     while true
         writing, queued, columns, stored_columns = lock(store.writer.condition) do
             _require_open(store)
@@ -614,7 +634,7 @@ function Base.read(store::WideRowStore{K})::Dict{K,Dict{Symbol,Any}} where {K}
         lock(store.read_lock) do
             ## Column by column: a vector of each column holds its values with their own type.
             table = Tables.columntable(_execute_on_duckdb_threads(
-                store.read_connection, "SELECT * FROM $(store.quoted_table)"))
+                store.read_connection, "SELECT * FROM $(store.quoted_table) $condition", parameters))
             keys = [convert(K, key) for key in zip((getproperty(table, column) for column in store.key_columns)...)]
             dicts = [rows[key] = Dict{Symbol,Any}() for key in keys]
             for name in stored_columns
@@ -624,8 +644,8 @@ function Base.read(store::WideRowStore{K})::Dict{K,Dict{Symbol,Any}} where {K}
         stable = lock(store.writer.condition) do
             _require_open(store)
             store.writing === writing && store.queued === queued || return false
-            _overlay!(rows, store.writing)
-            _overlay!(rows, store.queued)
+            _overlay!(rows, store.writing, wanted)
+            _overlay!(rows, store.queued, wanted)
             true
         end
         stable && return rows
@@ -1280,8 +1300,10 @@ end
 function _overlay!(
     rows::Dict{K,R},
     mutations::Dict{K,BufferMutation{R}},
+    wanted=Returns(true),
 )::Nothing where {K,R}
     for (key, mutation) in mutations
+        wanted(key) || continue
         if mutation.kind === BUFFER_DELETE
             delete!(rows, key)
         else

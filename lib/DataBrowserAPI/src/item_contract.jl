@@ -34,7 +34,7 @@ label(project::AbstractProject, item::AbstractDataItem)::String = label(item)
 
 label(item::AbstractDataItem)::String = id(item)
 
-"""Display name for one item type."""
+"""Display name for one item type, as plots, the status of the workspace and the messages of stores show it."""
 label(T::Type{<:AbstractDataItem})::Symbol = nameof(T)
 
 """

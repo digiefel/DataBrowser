@@ -44,8 +44,7 @@ end
         path = joinpath(dir, "values.duckdb")
         store = DuckDBStore(path)
         write(store, 4, TableItem("table", (x=[1.0, 2.0], y=[3, 4]), Dict{Symbol,Any}(:n => 2)))
-        # Data that is not a table is serialized. A group that `reconstruct` cannot rebuild is
-        # serialized whole.
+        # A group that `reconstruct` cannot rebuild is kept whole.
         write(store, 1, TextItem("one", "kept", Dict(:words => 1)))
         write(store, 2, TextItem("two", "removed", Dict()))
         write(store, 3, API.SourceGroup("group", "group", ["one"]))

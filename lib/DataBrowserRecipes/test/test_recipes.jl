@@ -1,5 +1,6 @@
 using DataBrowserAPI: AbstractDataSource, AbstractDataSourceItem, process, reconstruct, id, label, data, metadata, members
 using Test, DataBrowserRecipes, DataBrowserAPI
+using DataFrames: DataFrame
 import DataBrowserSources
 import DataBrowserCache
 using DataBrowserSources: DirectorySource
@@ -130,26 +131,31 @@ end
     end
 end
 
-@testset "a DuckDBStore keeps collections and the results of their callbacks" begin
+@testset "a DuckDBStore keeps items and collections in columns, as they were" begin
     mktempdir() do root
+        project = define_project("stored")
+        ## The data of an item: a table and numbers.
+        register_item!(project, :sweep; read=_ -> (data=DataFrame(V=[0.0, 0.5], I=[1.0, missing]), vstart=0.0, vend=0.5))
+        item = @invokelatest read(project, RecipeSource(), RecipeFile("sweep.dat"))
         C = DataBrowserRecipes.NamedCollection{:device,:processed}
         empty, full = C("wafer:W1/device:A", "A", "wafer:W1"), C("wafer:W1/device:B", "B", "wafer:W1")
-        full.data["a.dat"], full.member_metadata["a.dat"] = [1, 2], Dict{Symbol,Any}(:count => 2)
-        ## A collection without results has nothing to serialize, so the store warns of nothing.
+        full.data["a.dat"], full.data["b.dat"] = [1, 2], (x=[3.0],)
+        full.member_metadata["a.dat"] = Dict{Symbol,Any}(:count => 2, :name => "a")
+        ## The store saves every value without Julia's Serialization, so it warns of nothing.
         logs, _ = Test.collect_test_logs() do
             store = DataBrowserCache.DuckDBStore(joinpath(root, "values.duckdb"))
             write(store, 1, empty)
+            write(store, 2, full)
+            write(store, 3, item)
             close(store)
         end
         @test all(log -> log._module !== DataBrowserCache, logs)
         store = DataBrowserCache.DuckDBStore(joinpath(root, "values.duckdb"))
         try
-            write(store, 2, full)
-            close(store)
-            store = DataBrowserCache.DuckDBStore(joinpath(root, "values.duckdb"))
             a, b = read(store, C, [1, 2])
             @test (id(a), label(a), data(a)) == ("wafer:W1/device:A", "A", nothing)
             @test (label(b), data(b)) == ("B", data(full))
+            @test isequal(data(read(store, typeof(item), 3)), data(item))
         finally
             close(store)
         end
