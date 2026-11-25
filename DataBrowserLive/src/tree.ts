@@ -1,6 +1,13 @@
-// The declaration is in Julia: kind :tree, input items, output selection, state expanded and scrollTop.
-// This client draws every view of kind :tree with this renderer. The host gives the tree as lines,
-// one for each item at one place of the tree, so the renderer holds only the lines on screen.
+// The declaration is in Julia: kind :tree, input items, output selection, state expanded, failed and
+// scrollTop. This client draws every view of kind :tree with this renderer. The host gives the tree
+// as lines, one for each item at one place of the tree, so the renderer holds only the lines on screen.
+//
+//     ▾ samples              4
+//         a                  ●
+//         b                  ●
+//                  [failed 2 ✕]   ← the failed reads: hidden ✕, alone ✓, or shown; a click moves on
+//     ─── Inbox (1,480) ───       ← the source items not read yet, from the address `inbox`
+//       c.csv                ○
 
 import './tree.css'
 import { around, renderer } from './renderer'
@@ -15,16 +22,59 @@ type Line = { id: string; label: string; depth: number; group: boolean; expanded
 // The list of ids that a state or an output holds; an output that was never written holds none.
 const ids = (reply: Reply): string[] => ((whole(reply) as unknown[] | null) ?? []).map(String)
 
+// The element of one line, at the number `at` of its list.
+const element = (line: Line, at: number) => {
+  const div = document.createElement('div')
+  div.className = 'tree-line'
+  div.classList.toggle('group', line.group)
+  div.classList.toggle('expanded', line.expanded)
+  div.dataset.line = String(at)
+  div.dataset.id = line.id
+  div.style.paddingLeft = `${4 + line.depth * INDENT}px`
+  div.innerHTML = `<span class="tree-twisty">${line.group ? TRIANGLE : ''}</span><span class="tree-label"></span><span class="tree-count"></span><span class="tree-mark ${line.readiness}" title="${line.readiness}"></span>`
+  div.children[1].textContent = line.label
+  if (line.group) div.children[2].textContent = String(line.count)
+  return div
+}
+
+const toLine = (row: any): Line => ({
+  id: String(row.id),
+  label: String(row.label),
+  depth: Number(row.depth),
+  group: Boolean(row.group),
+  expanded: Boolean(row.expanded),
+  count: Number(row.count),
+  readiness: String(row.readiness),
+})
+
+// What the tree does with the failed reads, and the next choice that a click on the badge makes.
+const NEXT: Record<string, string> = { hide: 'only', only: 'show', show: 'hide' }
+const MARK: Record<string, string> = { hide: '✕', only: '✓', show: '' }
+
 export default renderer('tree', (el, rt, view) => {
   // The spacer has the height of the whole tree, and holds only the visible lines.
   // TODO: a tree of several million lines is taller than a browser allows an element to be.
+  const main = document.createElement('div')
   const spacer = document.createElement('div')
   const lines = document.createElement('div')
+  main.className = 'tree-main'
   spacer.className = 'tree-spacer'
   lines.className = 'tree-lines'
   spacer.append(lines)
+  main.append(spacer)
+  // The badge of the failed reads, and the inbox below a separator, which shows while it holds source items.
+  const bar = document.createElement('div')
+  const badge = document.createElement('button')
+  const inbox = document.createElement('div')
+  bar.className = 'tree-bar'
+  badge.className = 'tree-badge'
+  bar.append(badge)
+  inbox.className = 'tree-inbox'
+  inbox.hidden = true
+  inbox.innerHTML = '<div class="tree-separator"></div><div class="tree-inbox-list"><div class="tree-spacer"><div class="tree-lines"></div></div></div>'
+  const inboxList = inbox.querySelector<HTMLElement>('.tree-inbox-list')!
   el.classList.add('tree')
-  el.append(spacer)
+  el.append(main, bar, inbox)
 
   let top = 0 // the scroll position to draw
   let written = 0 // the scroll position last written to the view's state
@@ -49,43 +99,26 @@ export default renderer('tree', (el, rt, view) => {
     try {
       while (again) {
         again = false
-        const rows = around(el, top, LINE_HEIGHT)
+        const rows = around(main, top, LINE_HEIGHT)
         const batch = await rt.read(view.inputs.items, { rows })
         if (batch.kind !== 'items') continue
         total = batch.total
         first = rows[0]
-        shown = batch.table.toArray().map(row => ({
-          id: String(row.id),
-          label: String(row.label),
-          depth: Number(row.depth),
-          group: Boolean(row.group),
-          expanded: Boolean(row.expanded),
-          count: Number(row.count),
-          readiness: String(row.readiness),
-        }))
+        shown = batch.table.toArray().map(toLine)
         const chosen = new Set(selected)
         spacer.style.height = `${total * LINE_HEIGHT}px`
         lines.style.top = `${first * LINE_HEIGHT}px`
         // TODO: reuse the line elements.
         lines.replaceChildren(
           ...shown.map((line, i) => {
-            const div = document.createElement('div')
-            div.className = 'tree-line'
-            div.classList.toggle('group', line.group)
-            div.classList.toggle('expanded', line.expanded)
+            const div = element(line, first + i)
             div.classList.toggle('selected', chosen.has(line.id))
             div.classList.toggle('cursor', first + i === cursor)
-            div.dataset.line = String(first + i)
-            div.dataset.id = line.id
-            div.style.paddingLeft = `${4 + line.depth * INDENT}px`
-            div.innerHTML = `<span class="tree-twisty">${line.group ? TRIANGLE : ''}</span><span class="tree-label"></span><span class="tree-count"></span><span class="tree-mark ${line.readiness}" title="${line.readiness}"></span>`
-            div.children[1].textContent = line.label
-            if (line.group) div.children[2].textContent = String(line.count)
             return div
           }),
         )
         // The element can scroll only now that the spacer has its height.
-        if (el.scrollTop !== top) el.scrollTop = top
+        if (main.scrollTop !== top) main.scrollTop = top
       }
     } finally {
       drawing = false
@@ -112,7 +145,7 @@ export default renderer('tree', (el, rt, view) => {
     else selected = selected.includes(found[0]) ? selected.filter(x => x !== found[0]) : [...selected, found[0]]
     rt.write(view.outputs.selection, selected)
     // Keep the line of the cursor on screen.
-    top = Math.max(Math.min(top, line * LINE_HEIGHT), (line + 1) * LINE_HEIGHT - el.clientHeight)
+    top = Math.max(Math.min(top, line * LINE_HEIGHT), (line + 1) * LINE_HEIGHT - main.clientHeight)
     draw()
   }
 
@@ -134,15 +167,57 @@ export default renderer('tree', (el, rt, view) => {
   }
 
   // A scroll reads more lines only when the lines drawn no longer cover the screen and a screen around it.
-  el.onscroll = () => {
-    top = el.scrollTop
+  main.onscroll = () => {
+    top = main.scrollTop
     // The view's state gets the scroll position once the scroll stops: a write at each scroll
     // event would reach the host 60 times a second, and delay its answers to the reads.
     clearTimeout(settling)
     settling = window.setTimeout(() => top !== written && rt.write(view.state.scrollTop, (written = top)), 300)
     const drawn: [number, number] = [first, first + shown.length]
-    if (around(el, top, LINE_HEIGHT, drawn, total) !== drawn) draw()
+    if (around(main, top, LINE_HEIGHT, drawn, total) !== drawn) draw()
   }
+
+  // The badge shows the number of failed reads and what the tree does with them.
+  let failed = 'hide'
+  let failures = 0
+  const drawBadge = () => {
+    badge.textContent = `failed ${failures.toLocaleString('en-US')} ${MARK[failed] ?? ''}`.trimEnd()
+    badge.title = failed === 'hide' ? 'Hidden' : failed === 'only' ? 'Only' : 'Shown'
+    badge.classList.toggle('on', failed !== 'hide')
+  }
+  badge.onclick = () => {
+    failed = NEXT[failed] ?? 'hide'
+    rt.write(view.state.failed, failed)
+    drawBadge()
+    draw()
+  }
+  rt.subscribe(view.state.failed, async () => {
+    failed = String(whole(await rt.read(view.state.failed)) ?? 'hide')
+    drawBadge()
+    draw()
+  })
+  rt.subscribe('failed', async () => {
+    const batch = await rt.read('failed', { rows: [0, 0] })
+    failures = batch.kind === 'items' ? batch.total : 0
+    drawBadge()
+  })
+
+  // The inbox: the lines on screen of the address `inbox`. It closes while it holds no source item.
+  // TODO: select a source item of the inbox, which reads it first.
+  const inboxLines = inbox.querySelector<HTMLElement>('.tree-lines')!
+  const inboxSpacer = inbox.querySelector<HTMLElement>('.tree-spacer')!
+  const drawInbox = async () => {
+    const rows = around(inboxList, inboxList.scrollTop, LINE_HEIGHT)
+    const batch = await rt.read('inbox', { rows })
+    if (batch.kind !== 'items') return
+    inbox.hidden = batch.total === 0
+    inbox.querySelector('.tree-separator')!.textContent = `Inbox (${batch.total.toLocaleString('en-US')})`
+    inboxSpacer.style.height = `${batch.total * LINE_HEIGHT}px`
+    inboxLines.style.top = `${rows[0] * LINE_HEIGHT}px`
+    inboxLines.replaceChildren(...batch.table.toArray().map((row, i) => element(toLine(row), rows[0] + i)))
+  }
+  inboxList.onscroll = drawInbox
+  rt.subscribe('inbox', drawInbox)
   lines.onclick = event => {
     const target = event.target as HTMLElement
     const line = target.closest<HTMLElement>('.tree-line')
@@ -173,7 +248,7 @@ export default renderer('tree', (el, rt, view) => {
     event.preventDefault()
   }
   parent?.addEventListener('keydown', keys)
-  new ResizeObserver(draw).observe(el)
+  new ResizeObserver(draw).observe(main)
 
   // The expanded groups and the selection can also change in the host or in another window.
   rt.subscribe(view.state.expanded, async () => {

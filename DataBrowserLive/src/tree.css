@@ -6,6 +6,71 @@
   font-variant-numeric: tabular-nums;
 }
 
+/* The tree scrolls above the badge of the failed reads and the inbox. */
+.tree {
+  display: flex;
+  flex-direction: column;
+  overflow: hidden;
+}
+
+.tree-main {
+  flex: 1;
+  min-height: 0;
+  overflow: auto;
+}
+
+.tree-bar {
+  display: flex;
+  justify-content: flex-end;
+  padding: 2px 8px;
+}
+
+.tree-badge {
+  font: 11px var(--mono);
+  color: var(--dim);
+  background: var(--bar);
+  border: 1px solid var(--line);
+  border-radius: 9px;
+  padding: 1px 8px;
+}
+
+.tree-badge.on {
+  color: var(--tree-failed);
+  border-color: var(--tree-failed);
+}
+
+.tree-inbox {
+  display: flex;
+  flex-direction: column;
+  max-height: 40%;
+}
+
+.tree-inbox[hidden] {
+  display: none;
+}
+
+/* The separator above the inbox, with its name and count in the middle of the line. */
+.tree-separator {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  padding: 2px 8px;
+  color: var(--dim);
+  font-size: 11px;
+}
+
+.tree-separator::before,
+.tree-separator::after {
+  content: '';
+  flex: 1;
+  border-top: 1px solid var(--line);
+}
+
+.tree-inbox-list {
+  min-height: 0;
+  overflow: auto;
+}
+
 .tree-spacer {
   position: relative;
 }
