@@ -272,17 +272,18 @@ for animation.
 
 ### Today
 
-Grafico has three separate ways to draw on a figure:
+The editor's annotate tools write marks as lines of `@plot`, such as `T(4.2, 1.6) *
+TextMark("Note")` or `VSpanMark(3, 5)`, and dragging a handle rewrites the numbers of that line.
+Besides marks, Grafico still has two other ways to draw on a figure:
 
-- `AnnotationSpec`, written by the editor's annotate tools, has nine fixed kinds: text, arrow,
-  callout, vertical and horizontal span, rectangle, vertical and horizontal line, and fit label.
+- `AnnotationSpec`, written by `annotate`, which draws the label of a fit. A mark cannot show the
+  result of a fit yet, so the editor has no button for a fit label until it can.
 - `InsetSpec` places a plot in a rectangle given as four numbers.
-- Marks: shapes, lines of `@plot` whose numbers can carry `rel` or `px`, `mark(f)` for one mark
-  per row, and `mark(plot)` for a placed plot, whose placement can be an `Observable`.
 
 Only marks can be combined and animated. The work, in order:
 
-1. The editor's annotate tools write marks, and dragging an annotation edits its `T(…)`.
+1. A mark line shows the result of a fit, such as `T(0.04rel, 0.94rel) * TextMark(f)` for the fit
+   `f` of the same plot, and `annotate` gives way to marks.
 2. `InsetSpec` gives way to `mark(plot)`.
 
 The function `mark` adds methods to `Base.mark`, which remembers a position in a stream, for
