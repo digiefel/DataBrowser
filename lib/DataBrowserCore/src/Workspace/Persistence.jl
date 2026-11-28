@@ -1,12 +1,17 @@
-# When a workspace closes, it saves the tables of its engine ([`Tables.jl`](Tables.md)) in one file,
-# the *catalog*: `catalog.jls` in the folder of the workspace, next to `databrowser.toml`. The
-# catalog keeps the tables of each project and source that opened in that folder, and the next
-# session of a project on a source loads its own: each computation is stale, and computes its
+# A workspace keeps the tables of its engine ([`Tables.jl`](Tables.md)) in one file, the *catalog*:
+# `catalog.jls` in the folder of the workspace, next to `databrowser.toml`. The catalog keeps the
+# tables of each project and source that opened in that folder, and the next session of a project on
+# a source loads its own: each computation is stale, and computes its
 # revision before it runs (see [`Evaluate.jl`](Evaluate.md)). When the revision is the one that the
 # catalog saved, the computation is computed, or failed, again without running, and its values come
 # from their stores when something needs them. So a source item that did not change is not read
 # again, and its items are not processed again, as long as their stores keep them, as a
 # `DuckDBStore` does.
+#
+# The workspace saves its catalog while it runs: a few seconds after the tables change, and again
+# when it closes. So a session that ends in any way, even when Julia is killed, loses only the work
+# of its last seconds. A result that the catalog saved before it reached its store is computed again
+# when something needs it, as a result that its store lost.
 #
 # The catalog holds only what the engine computes again at a loss: a catalog that cannot be read,
 # as after an update of DataBrowser, is deleted, and every computation runs again. The computations
@@ -22,42 +27,86 @@ const UNSAVED = (:held, :process_methods, :code, :signatures, :codes, :execution
     :queue, :pending, :marks, :settles, :ready, :demanded, :refreshes, :restates, :moves, :joins, :followed, :old_values, :output_ids, :given_ids,
     :evaluated, :computation, :type_counts, :earlier_hash)
 
+# The workspaces of one folder share its catalog: they write it one at a time.
+const CATALOG_LOCK = ReentrantLock()
+
 """
-    save_catalog(workspace)
+    save_catalog(workspace) -> Float64
 
 Save the tables of the engine of `workspace` in its catalog, for the next session of its project on
-its source, in place of the tables saved for them before. The workspace has stopped. A failure keeps
-the catalog as it was, with a warning.
+its source, in place of the tables saved for them before. The bookkeeper serializes the tables,
+which do not change meanwhile, and the task that calls `save_catalog` writes the file. Return the
+seconds that the bookkeeper took. A failure keeps the catalog as it was, with a warning.
 """
-function save_catalog(workspace::Workspace)::Nothing
-    ## TODO(perf): closing should cost O(1). Today it writes every table of the engine, about 7 µs
-    ## per item: helpers should save what changed while the workspace runs.
-    engine, path = workspace.engine, workspace.cache.catalog
+function save_catalog(workspace::Workspace)::Float64
+    path, took = workspace.cache.catalog, 0.0
     try
-        mkpath(dirname(path))
-        fields = Any[name in UNSAVED ? nothing : name === :ids ? (engine.ids.to_number, engine.ids.to_id) : getfield(engine, name) for name in fieldnames(Engine)]
-        ## A computation given to `evaluate` whose function cannot be written leaves them all out.
-        evaluated = try
+        entry = onbookkeeper(workspace) do
+            started, engine = time(), workspace.engine
+            fields = Any[name in UNSAVED ? nothing : name === :ids ? (engine.ids.to_number, engine.ids.to_id) : getfield(engine, name) for name in fieldnames(Engine)]
+            ## A computation given to `evaluate` whose function cannot be written leaves them all out.
+            evaluated = try
+                io = IOBuffer()
+                Serialization.serialize(io, collect(engine.computation))
+                take!(io)
+            catch
+                UInt8[]
+            end
             io = IOBuffer()
-            Serialization.serialize(io, collect(engine.computation))
+            Serialization.serialize(io, (; fields, evaluated))
+            took = time() - started
             take!(io)
-        catch
-            UInt8[]
         end
         ## The tables of each project and source stay serialized, so that saving one reads no other.
-        catalogs = try
-            isfile(path) ? open(Serialization.deserialize, path)::Dict{Tuple{String,String},Vector{UInt8}} : Dict{Tuple{String,String},Vector{UInt8}}()
-        catch
-            Dict{Tuple{String,String},Vector{UInt8}}()
+        @lock CATALOG_LOCK begin
+            mkpath(dirname(path))
+            catalogs = try
+                isfile(path) ? open(Serialization.deserialize, path)::Dict{Tuple{String,String},Vector{UInt8}} : Dict{Tuple{String,String},Vector{UInt8}}()
+            catch
+                Dict{Tuple{String,String},Vector{UInt8}}()
+            end
+            catalogs[(project_name(workspace.project), id(workspace.source))] = entry
+            open(io -> Serialization.serialize(io, catalogs), path * ".tmp", "w")
+            mv(path * ".tmp", path; force=true)
         end
-        io = IOBuffer()
-        Serialization.serialize(io, (; fields, evaluated))
-        catalogs[(project_name(workspace.project), id(workspace.source))] = take!(io)
-        open(io -> Serialization.serialize(io, catalogs), path * ".tmp", "w")
-        mv(path * ".tmp", path; force=true)
     catch error
         rm(path * ".tmp"; force=true)
         @warn "The catalog of the workspace could not be saved: the next session starts from the one saved before" exception=(error, catch_backtrace())
+    end
+    return took
+end
+
+# The seconds between two saves of the catalog while the tables change, at least.
+const SAVE_SECONDS = 5.0
+
+"""
+    keep_catalog!(workspace)
+
+Internal. The task that saves the catalog of `workspace` while it runs, until the workspace stops:
+`SAVE_SECONDS` after a change, at the latest. While jobs run, a large catalog takes the bookkeeper
+longer to serialize, so the next save waits for 20 times as long as the last one took, when that is
+longer: saving then holds the bookkeeper for at most 5% of its time. Once no job runs or waits, the
+next save waits only `SAVE_SECONDS`.
+
+TODO(perf): each save serializes every table, about 7 µs per item. Saving only the rows that
+changed since the last save would make a save cost what changed.
+"""
+function keep_catalog!(workspace::Workspace)::Nothing
+    token = get_token(workspace.cancel_source)
+    ## One timer for every look, so that the task notices the end of the workspace within 0.1 s.
+    ticks = Timer(0; interval=0.1)
+    try
+        saved, last, pause = workspace.generation[], time(), SAVE_SECONDS
+        while !is_cancellation_requested(token)
+            wait(ticks)
+            completed, total, _ = @atomic workspace.work
+            (workspace.generation[] == saved || time() - last < (completed == total ? SAVE_SECONDS : pause)) && continue
+            saved = workspace.generation[]
+            took = save_catalog(workspace)
+            last, pause = time(), max(SAVE_SECONDS, 20took)
+        end
+    finally
+        close(ticks)
     end
     return nothing
 end

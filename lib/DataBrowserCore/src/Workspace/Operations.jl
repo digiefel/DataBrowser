@@ -6,6 +6,11 @@ With `cache=false`, keep the cache in memory and discard it on close; the projec
 Close the workspace with [`close_workspace!`](@ref). A workspace that is still open when Julia exits
 is closed then.
 
+The workspace saves what it computed in the file `catalog.jls`, in the folder of the active Julia
+environment, a few seconds after each change, and the next opening of the project on the same
+source reuses it. So a session that ends in any way, even when Julia is killed, loses only the work
+of its last seconds.
+
 Saved edits to code tracked by Revise, including files loaded with `Revise.includet`, are loaded
 automatically while the workspace is open. The workspace then reads the affected source items
 again, in the background. It processes the affected items again when a window shows them, a
@@ -110,7 +115,7 @@ end
 
 # Start the tasks that keep the answers of `select`, that call the subscribers of the views and that
 # write the views to their file, the bookkeeper and the workers, the task that records the timeline,
-# and the watchers of the source and of the code.
+# the task that saves the catalog, and the watchers of the source and of the code.
 #
 # The workers run the code of the project on the default threads, and a job does not stop for
 # another task. So the tasks that a client waits for, `tell!` and the bookkeeper, run on the
@@ -124,13 +129,15 @@ function start!(workspace::Workspace)::Nothing
     track_task!(workspace, Threads.@spawn save!(workspace.views, workspace))
     start_workers!(workspace)
     track_task!(workspace, Threads.@spawn :interactive record!(workspace.timeline, workspace))
+    workspace.cache.persistent && track_task!(workspace, Threads.@spawn keep_catalog!(workspace))
     track_task!(workspace, Threads.@spawn watch!(workspace))
     track_task!(workspace, watch_code(workspace))
     return nothing
 end
 
 # Stop all work, write the views to their file, save the catalog, and close the stores and the
-# source. Kept results stay in their stores for the next opening.
+# source. Kept results stay in their stores for the next opening. A task that failed shows its error,
+# and the workspace still closes.
 # TODO: values of items removed while the workspace was closed stay in the stores.
 function stop!(workspace::Workspace)::Nothing
     cancel(workspace.cancel_source)
@@ -139,7 +146,13 @@ function stop!(workspace::Workspace)::Nothing
     @atomic workspace.views.closed = true
     notify(workspace.views.event)
     notify(workspace.views.changed)
-    foreach(task -> istaskdone(task) || wait(task), lock(copy, workspace.background_tasks))
+    for task in lock(copy, workspace.background_tasks)
+        try
+            wait(task)
+        catch error
+            @error "A task of the workspace failed" exception=(error, catch_backtrace())
+        end
+    end
     lock(empty!, workspace.background_tasks)
     save(workspace.views, workspace)
     stop_workers!(workspace)

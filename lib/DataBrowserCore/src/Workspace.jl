@@ -79,8 +79,8 @@ const Shared = @NamedTuple{selection::Vector{String}, tags::TagState, tags_error
 
 """
 The cache of a workspace: the file of its catalog, `catalog.jls` in the folder of the workspace
-(see [`save_catalog`](@ref)), whether it saves the tables of the engine there when the workspace
-closes (`persistent`), the error that keeps a store file from use, such
+(see [`save_catalog`](@ref)), whether it saves the tables of the engine there while it runs
+(`persistent`), the error that keeps a store file from use, such
 as an old layout, for which the browser offers a rebuild, and whether the last opening loaded the
 saved tables (`:update`) or started empty (`:rebuild`). A store sets `disk_error` when it first
 opens, from any thread.
