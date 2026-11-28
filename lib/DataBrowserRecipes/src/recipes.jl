@@ -38,8 +38,9 @@ given to `register_item!` and `register_collection!`. Plots are registered with 
 `recipes` keeps the order of registration, in which `read` asks the `detect` callbacks: the first
 that accepts a source item wins.
 
-`values` is the file of the `DuckDBStore` that keeps the results of every item type, so they stay
-available when the workspace opens again.
+`values` is the file of the `DuckDBStore` that keeps the values of the project, so they stay
+available when the workspace opens again. An item that `read` gives is not kept when its
+registration has no `process` and no `analyze`: a view that needs it reads its source item again.
 
 `Name` is the name of the project as a `Symbol`. The registrations define methods for
 `Project{Name}`, so projects with different names have methods of their own, while projects with
@@ -54,5 +55,13 @@ mutable struct Project{Name} <: AbstractProject
 end
 
 DataBrowserAPI.storage(project::Project, ::Type) = DuckDBStore(project.values)
+# The `:made` item of a registration without `process` and `analyze` comes from `read`, and is not kept.
+# TODO: neither is a `:read` item, once the engine runs the `process` that takes it while it is in
+# memory; today a scan reads every source item first, so the `process` would read it again.
+function DataBrowserAPI.storage(project::Project, ::Type{<:RegisteredDataItem{K,S}}) where {K,S}
+    at = findfirst(r -> r.kind === K, project.recipes)
+    from_read = S === :made && at !== nothing && project.recipes[at].process === project.recipes[at].analyze === nothing
+    return from_read ? nothing : DuckDBStore(project.values)
+end
 # The groups of the source and of its source items take nothing to make again.
 DataBrowserAPI.storage(::Project, ::Type{<:Union{SourceGroup,SourceItemGroup}}) = nothing

@@ -37,8 +37,9 @@
 # session to the next. `storage(project, T)` chooses the store for values of type `T`: items, or any
 # other Julia value. By default, each type has its own `MemoryStore`, which removes the least
 # recently used values first when the process holds too much memory, and loses them when Julia exits.
-# A project made with DataBrowserRecipes keeps the values of every type in one `DuckDBStore`, so they
-# stay from one session to the next. A project can choose another store:
+# A project made with DataBrowserRecipes keeps its values in one `DuckDBStore`, so they stay from one
+# session to the next, except the items that `read` gives with no `process` to follow. A project can
+# choose another store:
 #
 # ```julia
 # DataBrowserAPI.storage(::MyProject, ::Type{MyFit}) = DuckDBStore(joinpath(@__DIR__, "results.duckdb"))
