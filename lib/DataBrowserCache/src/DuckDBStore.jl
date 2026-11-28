@@ -599,6 +599,29 @@ function Base.delete!(store::DuckDBStore, stored::StoredKey)
     return store
 end
 
+"""
+    prune!(store, live)
+
+Delete from `store` the earlier versions of the items of a workspace. `live` holds, for each type,
+the revisions of the values that the workspace has now. An item in the store with the type and the
+id of such a value, but another revision, is an earlier version that no catalog refers to any more,
+as after a session that saved no catalog. The workspace calls `prune!` as it closes. A store other
+than a `DuckDBStore` keeps everything.
+"""
+prune!(::DataBrowserAPI.AbstractStore, live) = nothing
+
+# FIXME: a value that is not an item has no id in the store, so its earlier versions stay.
+function prune!(store::DuckDBStore, live::AbstractDict{Type,<:AbstractSet{UInt64}})::Nothing
+    @lock store.lock begin
+        ## The ids of the items of each type that the workspace has now, then the other versions.
+        revisions = Dict(stored_key(T, 0)[1] => keys for (T, keys) in live)
+        ids = Set((key[1], shell.id) for (key, shell) in store.shells if key[2] in get(revisions, key[1], ()))
+        earlier = [key for (key, shell) in store.shells if (key[1], shell.id) in ids && !(key[2] in revisions[key[1]])]
+        foreach(key -> delete!(store, key), earlier)
+    end
+    return nothing
+end
+
 # The size of the value in memory, as `read` gives it.
 # TODO(perf): the size in the file, which needs no read.
 function DataBrowserAPI.stored_size(store::DuckDBStore, ::Type{T}, key::Integer)::Int where {T}

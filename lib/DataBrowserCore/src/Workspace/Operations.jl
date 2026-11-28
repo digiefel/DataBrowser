@@ -136,8 +136,8 @@ function start!(workspace::Workspace)::Nothing
 end
 
 # Stop all work, write the views to their file, save the catalog, and close the stores and the
-# source. Kept results stay in their stores for the next opening. A task that failed shows its error,
-# and the workspace still closes.
+# source. Kept results stay in their stores for the next opening, and their earlier versions go. A
+# task that failed shows its error, and the workspace still closes.
 # TODO: values of items removed while the workspace was closed stay in the stores.
 function stop!(workspace::Workspace)::Nothing
     cancel(workspace.cancel_source)
@@ -157,7 +157,17 @@ function stop!(workspace::Workspace)::Nothing
     save(workspace.views, workspace)
     stop_workers!(workspace)
     try
-        workspace.cache.persistent && save_catalog(workspace)
+        if workspace.cache.persistent
+            save_catalog(workspace)
+            ## The stores delete the earlier versions of the values, which a session that saved no
+            ## catalog leaves behind. A workspace without a catalog file leaves the stores as they
+            ## are, for the catalog of the project.
+            engine, live = workspace.engine, Dict{Type,Set{UInt64}}()
+            for v in eachindex(engine.value_revision)
+                engine.value_revision[v] == 0 || push!(get!(Set{UInt64}, live, engine.value_type[v]), engine.value_revision[v])
+            end
+            foreach(place -> place === nothing || DataBrowserCache.prune!(place, live), unique(values(workspace.stores.by_type)))
+        end
         close(workspace.stores)
     finally
         close_source!(workspace.source)
