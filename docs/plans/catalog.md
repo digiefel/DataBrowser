@@ -69,10 +69,12 @@ never waits for the writer. Its keys are the engine's integers:
   group number          the numbers of its members
 ```
 
-The writer changes each entry in place, so the file always holds the current state. The tree sorts
-the members of a group by label when the group opens, and keeps that order in memory while the
-group stays open: 4 bytes per member, sorted in 22–39 µs for 50 members and 54 ms for 98,000. A
-page of the tree is then a slice of that order, and a scrollbar knows every position.
+The writer changes each entry in place, so the file always holds the current state. Neither file
+keeps an order: the order is whatever `sort!` sets, a function of the user's choice. When a group
+opens, the tree computes `by` for each of its members, sorts their numbers, and keeps that order in
+memory while the group stays open, 4 bytes per member. A page of the tree is then a slice of that
+order, and a scrollbar knows every position. With the default order, by label, sorting took 22–39 µs
+for 50 members and 54 ms for 98,000.
 
 ### `catalog.duckdb`: queries over every item
 
@@ -183,8 +185,11 @@ Each step ends with a measured change on the test project:
    is not measured either.
 5. **Where a project puts its catalog.** Proposal: a `catalog` setting in `databrowser.toml` that
    names a folder, by default the project folder.
-6. **The top level of the tree.** The tree sorts a group by label when it opens, and 98,000 members
-   took 54 ms. How the tree orders millions of items at the top level is not measured.
+6. **The top level of the tree.** The tree orders the items at the top level in the same way, and
+   how long that takes for millions of items is not measured; it depends on `by`. The orders of the
+   Sort menu (`SortKeys`) name only the label, the id and metadata keys, which are columns of
+   `catalog.duckdb`. Proposal: let DuckDB sort by them, and compute `by` in Julia only for an order
+   that a function of the user sets.
 7. **Jobs with many computations.** A job holds one computation today. A job could instead hold a
    batch of computations of one function, such as 1,000 calls to `process(project, x)` for items
    of one type: the worker runs them in a typed loop, and the bookkeeper applies the batch in one
