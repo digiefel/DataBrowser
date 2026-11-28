@@ -244,7 +244,7 @@ _default_categorical_palette(::Type{<:Union{AesX, AesY}}) = Makie.automatic
 _default_categorical_palette(::Type{AesColor}) = _default_categorical_colors
 _default_categorical_palette(::Type{AesMarker}) = to_value(Makie.current_default_theme()[:palette][:marker])
 _default_categorical_palette(::Type{AesLineStyle}) = to_value(Makie.current_default_theme()[:palette][:linestyle])
-_default_categorical_palette(::Type{AesLayout}) = wrapped()
+_default_categorical_palette(::Type{AesWrap}) = wrapped()
 _default_categorical_palette(::Type{<:Union{AesRow, AesCol}}) = Makie.automatic
 _default_categorical_palette(::Type{AesGroup}) = Makie.automatic
 _default_categorical_palette(::Type{AesDodgeX}) = Makie.automatic
@@ -477,13 +477,13 @@ function compute_grid_positions(categoricalscales, primary = NamedArguments())::
 
     rowscale = extract_single(AesRow, categoricalscales)
     colscale = extract_single(AesCol, categoricalscales)
-    layoutscale = extract_single(AesLayout, categoricalscales)
+    wrapscale = extract_single(AesWrap, categoricalscales)
 
-    return if !isnothing(layoutscale)
-        if haskey(primary, :layout)
-            [primary[:layout]]
+    return if !isnothing(wrapscale)
+        if haskey(primary, :wrap)
+            [primary[:wrap]]
         else
-            plotvalues(layoutscale)
+            plotvalues(wrapscale)
         end
     elseif !isnothing(rowscale) || !isnothing(colscale)
         rowrange = if isnothing(rowscale)
@@ -544,7 +544,7 @@ function rescale(p::ProcessedLayer, categoricalscales::MultiAesScaleDict{Categor
         aes = hardcoded_or_mapped_aes(p, key, aes_mapping)
         # we only rescale those columns early that are not used in the plot objects
         # and so will never need any special plot-dependent logic
-        if aes <: Union{AesCol, AesRow, AesGroup, AesLayout}
+        if aes <: Union{AesCol, AesRow, AesGroup, AesWrap}
             scale_id = get(p.scale_mapping, key, nothing)
             scale_dict = get(categoricalscales, aes, nothing)
             scale = scale_dict === nothing ? nothing : get(scale_dict, scale_id, nothing)
@@ -690,7 +690,7 @@ function compute_attributes(
     !isnothing(colorscale) && set!(attrs, :colorrange, colorscale.extrema)
 
     # remove unnecessary information
-    return filterkeys(!in((:col, :row, :layout, :alpha, :group)), attrs)
+    return filterkeys(!in((:col, :row, :wrap, :alpha, :group)), attrs)
 end
 
 function Base.show(_io::IO, l::Layer; indent = 0, index = nothing)

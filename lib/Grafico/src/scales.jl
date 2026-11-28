@@ -18,7 +18,7 @@ struct AesZ <: Aesthetic end
 struct AesDeltaX <: Aesthetic end
 struct AesDeltaY <: Aesthetic end
 struct AesDeltaZ <: Aesthetic end
-struct AesLayout <: Aesthetic end
+struct AesWrap <: Aesthetic end
 struct AesRow <: Aesthetic end
 struct AesCol <: Aesthetic end
 struct AesGroup <: Aesthetic end
@@ -139,7 +139,7 @@ end
 """
     wrapped(; cols = automatic, rows = automatic, by_col = false)
 
-Create an object that can be passed to the `Layout` scale `palette` which controls how many
+Create an object that can be passed to the `Wrap` scale `palette` which controls how many
 rows or columns are allowed at maximum in the wrapped layout. Only one of `cols` or `rows` may
 be set to an integer at the same time. If both are `automatic`, the wrap is *deferred*: positions
 are produced as linear indices and resolved to `(row, col)` later when the axis aspect ratio is
@@ -199,7 +199,7 @@ Encodes how to size the axes in a faceted plot:
 - `height`: a function `(n_rows, n_cols) -> Int` returning the axis height for the resulting grid
 
 When `FacetSize` is passed as `facet = (; size = FacetSize(...))`:
-- The `Layout` scale's wrap palette uses `aspect` for choosing rows/columns.
+- The `Wrap` scale's palette uses `aspect` for choosing rows/columns.
 - If the user does not supply `width` or `height` in `axis`, both are computed
   from `aspect` and `height(n_rows, n_cols)`.
 - If the user supplies only `width`, `height` is derived as `width / aspect`.
@@ -329,7 +329,7 @@ _dictcopy(dict::T) where {T <: Dictionary} = T(copy(keys(dict)), copy(values(dic
 
 function CategoricalScaleProps(aestype::Type{<:Aesthetic}, props::Dictionary)
     props_copy = _dictcopy(props)
-    if aestype <: Union{AesRow, AesCol, AesLayout}
+    if aestype <: Union{AesRow, AesCol, AesWrap}
         if haskey(props_copy, :show_labels) && haskey(props_copy, :legend)
             error("Found `show_labels` and `legend` keyword for the $aestype scale, these are aliases and may not be set at the same time. Use of `legend` is suggested for consistency with other scales.")
         elseif haskey(props_copy, :show_labels)

@@ -6,7 +6,7 @@ const ANALYSES = ["expectation()", "histogram()", "frequency()", "density()", "l
 # The plot types the menu of a new layer offers.
 const PLOT_TYPES = ["Scatter", "Lines", "ScatterLines", "BarPlot", "Errorbars", "Band", "Text"]
 # The mappings whose scale `scales(...)` sets.
-const SCALED = [:x, :y, :color, :marker, :linestyle, :markersize, :linewidth, :layout, :row, :col]
+const SCALED = [:x, :y, :color, :marker, :linestyle, :markersize, :linewidth, :wrap, :row, :col]
 # The settings the menu of a scale offers: those of an axis for x and y, and those of a scale of
 # categories, such as the markers of `marker`, for the other mappings.
 # A scale of numbers offers those of its mapping, such as the `colormap` of `color`. A scale not

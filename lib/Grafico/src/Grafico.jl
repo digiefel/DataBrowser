@@ -8,7 +8,7 @@ using PrecompileTools: @compile_workload, @setup_workload
 
 export @plot, @invisible, @manipulate, manipulate, figure, spec, ydims, fit, aggregate
 export coord, legend, plot_theme, ComposedFigure
-export annotate, inset, panel_layout, colorbar
+export annotate, inset, layout, colorbar
 export inspector, editable, to_code
 public document, editable_plot, ensure_editable!, parse_plot_document, parse_plot_code, compile_document
 public set_visual!, remove_visual!, set_layer_visible!, set_layer_plottype!, add_layer!, remove_layer!, move_layer!

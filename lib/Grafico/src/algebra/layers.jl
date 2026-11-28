@@ -387,7 +387,7 @@ end
 
 hardcoded_mapping(_::Int) = nothing
 function hardcoded_mapping(key::Symbol)
-    return key === :layout ? AesLayout :
+    return key === :wrap ? AesWrap :
         key === :row ? AesRow :
         key === :col ? AesCol :
         key === :group ? AesGroup :
@@ -406,12 +406,12 @@ function hardcoded_or_mapped_aes(processedlayer, key::Union{Int, Symbol}, aes_ma
     return aes_mapping[key]
 end
 
-# Resolve any *deferred* (linear-index) Layout scale positions into proper `(row, col)`
-# tuples using the given `aspect`. Replaces the Layout entry in `categoricalscales` with
+# Resolve any *deferred* (linear-index) Wrap scale positions into proper `(row, col)`
+# tuples using the given `aspect`. Replaces the Wrap entry in `categoricalscales` with
 # fresh `CategoricalScale`s whose `plot` field holds tuples.
 function _resolve_lazy_layout!(categoricalscales::MultiAesScaleDict{CategoricalScale}, aspect::Real)
-    haskey(categoricalscales, AesLayout) || return
-    scaledict = categoricalscales[AesLayout]
+    haskey(categoricalscales, AesWrap) || return
+    scaledict = categoricalscales[AesWrap]
     for (key, scale) in pairs(scaledict)
         plot = scale.plot
         eltype(plot) <: Integer || continue  # already resolved
@@ -476,7 +476,7 @@ function compute_axes_grid(d::AbstractDrawable, scales::Scales = scales(); axis 
         map!(fitscale, scaledict, scaledict)
     end
 
-    # Resolve any deferred (linear-index) Layout positions to (row, col) using the effective aspect:
+    # Resolve any deferred (linear-index) Wrap positions to (row, col) using the effective aspect:
     #   1. User-supplied `width` and `height` in `axis` (both required)
     #   2. `FacetSize.aspect` if `facet_size` is a `FacetSize`
     #   3. `1.0` (matches the prior squareish wrap)
@@ -666,7 +666,7 @@ function to_entry(p::ProcessedLayer, categoricalscales::Dictionary, continuoussc
     if !haskey(entry.named, :cycle) && !requests_cycle
         insert!(entry.named, :cycle, nothing)
     end
-    for key in (:group, :layout, :row, :col, :dodge_x, :dodge_y, :legend)
+    for key in (:group, :wrap, :row, :col, :dodge_x, :dodge_y, :legend)
         if haskey(entry.named, key)
             delete!(entry.named, key)
         end
@@ -685,7 +685,7 @@ function to_entry(P, p::ProcessedLayer, categoricalscales::Dictionary, continuou
         full_rescale(value, key, aes_mapping, scale_mapping, categoricalscales, continuousscales)
     end
     primary = map(pairs(p.primary)) do (key, values)
-        if key in (:group, :layout, :col, :row, :dodge_x, :dodge_y)
+        if key in (:group, :wrap, :col, :row, :dodge_x, :dodge_y)
             return values
         end
         # seems that there can be vectors here for concatenated layers, but for unconcatenated these should

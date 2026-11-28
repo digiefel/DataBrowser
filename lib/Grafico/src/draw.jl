@@ -356,13 +356,13 @@ function random_frame()
         y = randn(100),
         color = randn(100),
         marker = rand(rand('A':'Z', 3), 100),
-        layout = rand(rand(names(Base), 9), 100),
+        name = rand(rand(names(Base), 9), 100),
     )
 end
 
 df = Observable(random_frame())
 specobs = lift(df) do df
-    layer = data(df) * mapping(:x, :y, color = :color, marker = :marker, layout = :layout) *
+    layer = data(df) * mapping(:x, :y, color = :color, marker = :marker, wrap = :name) *
         visual(Scatter)
     Grafico.draw_to_spec(layer, scales(Color = (; colormap = rand(RGBf, 3))))
 end
@@ -451,7 +451,7 @@ end
 
 function facet_wrap!(specs::Vector{<:Pair}, aes::AbstractMatrix, categoricalscales; facet)
 
-    scale = extract_single(AesLayout, categoricalscales)
+    scale = extract_single(AesWrap, categoricalscales)
     isnothing(scale) && return
 
     # # Link axes and hide decorations if appropriate

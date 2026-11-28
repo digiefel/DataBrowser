@@ -41,7 +41,7 @@ end
 is_position(name) = mapping_order(name)[1] < 2
 
 # The named mappings of the layout, which every plot type takes.
-const LAYOUT = [:layout, :row, :col, :group]
+const LAYOUT = [:wrap, :row, :col, :group]
 
 # The call that holds the values of a target: `(:mapping, 0)` the header's mapping, `(:mapping, i)`
 # and `(:visual, i)` those of line `i`, `(:scales, 0)` the `scales(...)` line, `(:scale, k)` the

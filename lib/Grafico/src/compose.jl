@@ -73,7 +73,7 @@ a plot with `+`.
 plot_theme(base::Union{Nothing,Symbol}=nothing; kwargs...) = PlotTheme(base, NamedTuple(kwargs))
 const theme = plot_theme
 
-const PlotModifier = Union{Scales, CoordSpec, LegendSpec, PlotTheme, InspectorSpec, AnnotationSpec, InsetSpec, PanelLayoutSpec, ColorbarSpec}
+const PlotModifier = Union{Scales, CoordSpec, LegendSpec, PlotTheme, InspectorSpec, AnnotationSpec, InsetSpec, LayoutSpec, ColorbarSpec}
 const PlotSpecObject = Union{AbstractAlgebraic, Result, PlotLines, Scaled}
 
 function to_scaled(plot::Scaled)
@@ -131,8 +131,8 @@ function apply_modifier(plot::Scaled, ins::InsetSpec)
         plot.annotations, vcat(plot.insets, InsetSpec[ins]), plot.layout, plot.colorbar, plot.document)
 end
 
-function apply_modifier(plot::Scaled, lay::PanelLayoutSpec)
-    merged = plot.layout === nothing ? lay : PanelLayoutSpec(merge(plot.layout.settings, lay.settings))
+function apply_modifier(plot::Scaled, lay::LayoutSpec)
+    merged = plot.layout === nothing ? lay : LayoutSpec(merge(plot.layout.settings, lay.settings))
     return Scaled(plot.layers, plot.scales, plot.texts, plot.legend, plot.theme, plot.coords, plot.inspector,
         plot.annotations, plot.insets, merged, plot.colorbar, plot.document)
 end

@@ -238,15 +238,15 @@ function declare_settings(settings, header, names::Vector{Symbol}, input::Symbol
     for line in filter(line -> line.args[1] === :inset, settings)
         push!(inset_exprs, Expr(:call, GlobalRef(@__MODULE__, :inset), line.args[2:end]...))
     end
-    for line in filter(line -> line.args[1] === :panel_layout, settings)
-        layout_expr = Expr(:call, GlobalRef(@__MODULE__, :panel_layout), line.args[2:end]...)
+    for line in filter(line -> line.args[1] === :layout, settings)
+        layout_expr = Expr(:call, GlobalRef(@__MODULE__, :layout), line.args[2:end]...)
     end
     for line in filter(line -> line.args[1] === :colorbar, settings)
         for (key, value) in last(call_arguments(line))
             push!(colorbar_exprs, Expr(:kw, key, value))
         end
     end
-    for line in filter(line -> !(line.args[1] in (:theme, :plot_theme, :coord, :inspector, :annotate, :inset, :panel_layout, :colorbar)), settings), (key, value) in last(call_arguments(line))
+    for line in filter(line -> !(line.args[1] in (:theme, :plot_theme, :coord, :inspector, :annotate, :inset, :layout, :colorbar)), settings), (key, value) in last(call_arguments(line))
         line.args[1] === :scales ? push!(scales, :($(QuoteNode(key)) => $value)) :
         key in LEGEND_ROLES ? push!(templates, key => value) : push!(legend, Expr(:kw, key, value))
     end

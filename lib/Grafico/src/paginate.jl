@@ -4,7 +4,7 @@ import Accessors
 # Dispatcher type for `draw` usage.
 struct Pagination
     each::Vector{Matrix{AxisSpecEntries}}
-    layout::Union{Nothing, Int}
+    wrap::Union{Nothing, Int}
     row::Union{Nothing, Int}
     col::Union{Nothing, Int}
 end
@@ -14,7 +14,7 @@ Base.length(p::Pagination) = length(p.each)
 function Base.show(io::IO, p::Pagination)
     _info = filter(
         !isnothing ∘ last,
-        [key => getfield(p, key) for key in (:layout, :row, :col)]
+        [key => getfield(p, key) for key in (:wrap, :row, :col)]
     )
     _info_str = isempty(_info) ? "no limits set" :
         join(("$key = $value" for (key, value) in _info), ", ")
@@ -74,7 +74,7 @@ function draw(p::Pagination, ::Scales, args...; kws...)
 end
 
 """
-    paginate(l, sc = scales(); layout=nothing, row=nothing, col=nothing)
+    paginate(l, sc = scales(); wrap=nothing, row=nothing, col=nothing)
 
 Paginate `l`, the `Layer` or `Layers` object created by an `Grafico` spec, to create a
 `Pagination` object.
@@ -93,7 +93,7 @@ rather than a single figure.
 
 The keywords that limit the number of subplots on each page are the same that are used
 to specify facets in `mapping`:
-  - `layout`: Maximum number of subplots in a wrapped linear layout.
+  - `wrap`: Maximum number of subplots in a wrapped linear layout.
   - `row`: Maximum number of rows in a 2D layout.
   - `col`: Maximum number of columns in a 2D layout.
 
@@ -107,8 +107,8 @@ d = data((
     group2 = rand(string.('j':'r'), 1000),
 ))
 
-layer_1 = d * mapping(:x, :y, layout = :group1) * visual(Scatter)
-paginated_1 = paginate(layer_1, layout = 4)
+layer_1 = d * mapping(:x, :y, wrap = :group1) * visual(Scatter)
+paginated_1 = paginate(layer_1, wrap = 4)
 figuregrids = draw(paginated_1)
 
 layer_2 = d * mapping(:x, :y, row = :group1, col = :group2) * visual(Scatter)
@@ -119,34 +119,34 @@ figuregrid = draw(paginated_2, 1) # draw only the first grid
 function paginate(
         l::Union{Layer, Layers},
         sc = scales();
-        layout::Union{Int, Nothing} = nothing,
+        wrap::Union{Int, Nothing} = nothing,
         row::Union{Int, Nothing} = nothing,
         col::Union{Int, Nothing} = nothing,
     )
     axgrid = compute_axes_grid(l, sc)
-    pag_axgrids = paginate_axes_grid(axgrid; layout, row, col)
-    return Pagination(pag_axgrids, layout, row, col)
+    pag_axgrids = paginate_axes_grid(axgrid; wrap, row, col)
+    return Pagination(pag_axgrids, wrap, row, col)
 end
 
 # The idea of pagination is to take the matrix of AxisSpecEntries and split it up into multiple smaller ones
 # which are then presented to the rest of the pipeline as usual.
 # The scales will be fit using all available data, though, which means that colors etc. across facets stay
 # correct and are not computed anew with each page.
-# One slight complication is that the Layout, Row and Col scales must be sliced into shorter ones for each
+# One slight complication is that the Wrap, Row and Col scales must be sliced into shorter ones for each
 # facet that uses them, so that the facet decoration logic doesn't attempt to label 12 columns where only 3 per facet exist.
-function paginate_axes_grid(agrid::Matrix{AxisSpecEntries}; layout = nothing, row = nothing, col = nothing)
+function paginate_axes_grid(agrid::Matrix{AxisSpecEntries}; wrap = nothing, row = nothing, col = nothing)
     representative = agrid[1, 1]
     catscales = representative.categoricalscales
-    if layout !== nothing
-        scale = extract_single(AesLayout, catscales)
-        scale === nothing && error("Pagination by `layout` failed because no corresponding scale is present in the spec.")
+    if wrap !== nothing
+        scale = extract_single(AesWrap, catscales)
+        scale === nothing && error("Pagination by `wrap` failed because no corresponding scale is present in the spec.")
 
         paginated = Matrix{AxisSpecEntries}[]
         dvalues = datavalues(scale)
         pvalues = plotvalues(scale)
         dlabels = datalabels(scale)
 
-        for groupindices in Iterators.partition(eachindex(dvalues, pvalues), layout)
+        for groupindices in Iterators.partition(eachindex(dvalues, pvalues), wrap)
             palette = something(scale.props.palette, wrapped())
             raw_positions = apply_palette(palette, 1:length(groupindices))
             # The default `Wrap{Automatic}` palette returns linear indices that need to be
@@ -165,7 +165,7 @@ function paginate_axes_grid(agrid::Matrix{AxisSpecEntries}; layout = nothing, ro
                 (Accessors.@set props.categories = dvalues[groupindices] .=> dlabels[groupindices]),
                 scale.aes,
             )
-            new_catscales = merge_in_scale(catscales, AesLayout, sliced_scale)
+            new_catscales = merge_in_scale(catscales, AesWrap, sliced_scale)
 
             mat_dimensions = (maximum(first.(wrapped_positions)), maximum(last.(wrapped_positions)))
             mat = [

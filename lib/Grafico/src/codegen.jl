@@ -201,7 +201,7 @@ function to_code(
         for ins in doc.insets
             push!(body, "    $(_format_inset_line(ins))")
         end
-        isempty(doc.layout_settings) || push!(body, "    $(_format_kv_call("panel_layout", doc.layout_settings))")
+        isempty(doc.layout_settings) || push!(body, "    $(_format_kv_call("layout", doc.layout_settings))")
         isempty(doc.colorbar) || push!(body, "    $(_format_kv_call("colorbar", doc.colorbar))")
         "@plot $header_str begin\n" * join(body, "\n") * "\nend"
     end

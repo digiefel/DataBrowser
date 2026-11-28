@@ -552,7 +552,7 @@ function parse_plot_document(
             _parse_annotate_expr!(doc, line, hidden)
         elseif Meta.isexpr(line, :call) && line.args[1] === :inset
             _parse_inset_expr!(doc, line, hidden)
-        elseif Meta.isexpr(line, :call) && line.args[1] === :panel_layout
+        elseif Meta.isexpr(line, :call) && line.args[1] === :layout
             _, named = call_arguments(line)
             for (k, v) in named
                 doc.layout_settings[k] = _make_entry_value(v)
@@ -1069,10 +1069,10 @@ function _eval_insets_from_doc(doc::PlotDocument)::Vector{InsetSpec}
     return out
 end
 
-function _eval_layout_from_doc(doc::PlotDocument)::Union{Nothing,PanelLayoutSpec}
+function _eval_layout_from_doc(doc::PlotDocument)::Union{Nothing,LayoutSpec}
     isempty(doc.layout_settings) && return nothing
     pairs_list = Pair{Symbol,Any}[k => _eval_entry_value(doc, ev) for (k, ev) in pairs(doc.layout_settings)]
-    return PanelLayoutSpec((; pairs_list...))
+    return LayoutSpec((; pairs_list...))
 end
 
 function _eval_colorbar_from_doc(doc::PlotDocument)::NamedTuple
@@ -1559,7 +1559,7 @@ function _compile_from_doc_ast(ep::EditablePlot)
     end
     if !isempty(doc.layout_settings)
         lkws = [Expr(:kw, k, Meta.parse(doc.layout_settings[k].expr_text)) for k in sort!(collect(keys(doc.layout_settings)))]
-        push!(block_stmts, Expr(:call, :panel_layout, Expr(:parameters, lkws...)))
+        push!(block_stmts, Expr(:call, :layout, Expr(:parameters, lkws...)))
     end
     if !isempty(doc.colorbar)
         ckws = [Expr(:kw, k, Meta.parse(doc.colorbar[k].expr_text)) for k in sort!(collect(keys(doc.colorbar)))]
@@ -2512,7 +2512,7 @@ end
 """
     set_layout_expr!(ep::EditablePlot, key::Symbol, expr_text::AbstractString) -> EditablePlot
 
-Set a panel layout property (`:colsizes`, `:rowsizes`, `:colgaps`, `:rowgaps`, `:alignmode`)
+Set a property of the [`layout`](@ref) line (`:colsizes`, `:rowsizes`, `:colgaps`, `:rowgaps`, `:alignmode`)
 on `ep` using `expr_text`.
 """
 function set_layout_expr!(ep::EditablePlot, key::Symbol, expr_text::AbstractString)

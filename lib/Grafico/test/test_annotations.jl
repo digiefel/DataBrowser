@@ -19,7 +19,7 @@ _ann_linear_model(x; a = 1.0, b = 0.0) = a .* x .+ b
         annotate(:vline; x = 3.0, color = :gray40, linestyle = :dot)
         inset(bbox = (0.58, 0.96, 0.12, 0.46), xlimits = (2.5, 4.2), ylimits = (6.0, 9.5))
         legend(position = :inside, halign = 0.1, valign = 0.2)
-        panel_layout(colgaps = 12)
+        layout(colgaps = 12)
     end
 
     @test p isa Grafico.Scaled
@@ -105,7 +105,7 @@ end
     @test occursin("x = 0.45", code)
     @test occursin("Updated Focus", code)
     @test occursin("inset(", code)
-    @test occursin("panel_layout(colgaps = 16)", code)
+    @test occursin("layout(colgaps = 16)", code)
 
     # Parse back exported @plot expression and verify to_code idempotency
     plot_only = to_code(ep; include_imports = false, include_figure = false)

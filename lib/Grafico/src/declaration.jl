@@ -102,8 +102,8 @@ struct Scaled
     annotations::Vector{Any}
     ## Zoom inset axis specifications.
     insets::Vector{InsetSpec}
-    ## Grid panel layout overrides set by `panel_layout(...)`.
-    layout::Union{Nothing,PanelLayoutSpec}
+    ## The sizes and gaps of the grid of subplots, set by `layout(...)`.
+    layout::Union{Nothing,LayoutSpec}
     ## Colorbar guide settings set by `colorbar(...)`.
     colorbar::NamedTuple
     ## Parsed editable document metadata attached by `@plot`.
@@ -263,7 +263,7 @@ macro plot(header, block)
     lines = [hidden ? last(line.args) : line for (line, hidden) in zip(lines, invisible)]
     statements = filter(line -> Meta.isexpr(line, :(=)), lines)
     names = Symbol[first(statement.args) for statement in statements]
-    settings = filter(line -> Meta.isexpr(line, :call) && line.args[1] in (:scales, :legend, :theme, :plot_theme, :coord, :inspector, :annotate, :inset, :panel_layout, :colorbar), lines)
+    settings = filter(line -> Meta.isexpr(line, :call) && line.args[1] in (:scales, :legend, :theme, :plot_theme, :coord, :inspector, :annotate, :inset, :layout, :colorbar), lines)
     input = gensym("input")
     ## Each line, named or drawn, is a layer of the header; a name holds its line's value.
     statements = [Expr(:(=), name, declare_layers(:($inherit($header, $value)), input))

@@ -167,7 +167,7 @@ function spec(
     inspector_spec::Union{Nothing,InspectorSpec}=nothing,
     annotations::AbstractVector=Any[],
     insets::AbstractVector{InsetSpec}=InsetSpec[],
-    panel_layout::Union{Nothing,PanelLayoutSpec}=nothing,
+    layout::Union{Nothing,LayoutSpec}=nothing,
     _trace=nothing,
     options...,
 )
@@ -246,7 +246,7 @@ function spec(
                    S.GridLayout([(1,1)=>grid,(1,2)=>bars])
         end
     end
-    return panel_layout === nothing ? grid : _layout_spec(grid, panel_layout.settings)
+    return layout === nothing ? grid : _layout_spec(grid, layout.settings)
 end
 
 function _format_inspector_values(value, names::Union{Nothing,Dict}, digits::Int)::Vector{String}
@@ -502,7 +502,7 @@ end
 
 function scaled_y_spec(plot::PlotLines, yscales, args...; legend=(;), texts=Pair{Symbol,Function}[], axis=(;), facet=(;),
         inspector_spec::Union{Nothing,InspectorSpec}=nothing, annotations::AbstractVector=Any[],
-        insets::AbstractVector{InsetSpec}=InsetSpec[], panel_layout::Union{Nothing,PanelLayoutSpec}=nothing, options...)
+        insets::AbstractVector{InsetSpec}=InsetSpec[], layout::Union{Nothing,LayoutSpec}=nothing, options...)
     settings = !isempty(args) && first(args) isa Scales ? first(args) : scales()
     primarysettings = get(yscales, :y, (;))
     groups = Dict{Symbol,Vector{PlotLine}}(:y => PlotLine[])
@@ -610,12 +610,12 @@ function scaled_y_spec(plot::PlotLines, yscales, args...; legend=(;), texts=Pair
         end
     end
     grid = S.GridLayout(cells; xaxislinks=[axes_to_link])
-    return panel_layout === nothing ? grid : _layout_spec(grid, panel_layout.settings)
+    return layout === nothing ? grid : _layout_spec(grid, layout.settings)
 end
 
-# The named roles each line can show: those of its plot types, and those of the layout.
+# The named roles each line can show: those of its plot types, and those that split it into subplots.
 function mappings(plot::PlotLines)::Vector{Vector{Symbol}}
-    layout = [:layout, :row, :col, :group]
+    facets = [:wrap, :row, :col, :group]
     return map(processed_lines(plot)) do layers
         union((Symbol[key for key in keys(aesthetic_mapping(p)) if key isa Symbol] for (p, _) in layers)..., layout)
     end
@@ -813,7 +813,7 @@ end
 
 # The scale of each role that `scales(...)` can set.
 const ROLE_SCALES = Dict(:x => :X, :y => :Y, :color => :Color, :marker => :Marker, :linestyle => :LineStyle,
-    :markersize => :MarkerSize, :linewidth => :LineWidth, :layout => :Layout, :col => :Col, :row => :Row)
+    :markersize => :MarkerSize, :linewidth => :LineWidth, :wrap => :Wrap, :col => :Col, :row => :Row)
 
 # A step that runs before the analyses of a layer and removes its points outside the limits of x and
 # y, as `limits` of their scales does. `limits[i]` are those of position `i`, or `nothing`.
@@ -941,7 +941,7 @@ function spec(plot::Scaled, args...; options...)
     cb_opt = isempty(plot.colorbar) ? get(options, :colorbar, (;)) : merge(plot.colorbar, _kwdict(get(options, :colorbar, (;)), :colorbar))
     build_spec() = spec(layers, settings, args...; options..., axis=axis_kw,
         texts=plot.texts, legend, colorbar=cb_opt, inspector_spec=plot.inspector,
-        annotations=plot.annotations, insets=plot.insets, panel_layout=plot.layout,
+        annotations=plot.annotations, insets=plot.insets, layout=plot.layout,
         (layers isa PlotLines ? (; yscales) : (;))...)
     return plot.theme === nothing ? build_spec() : Makie.with_theme(build_spec, makie_theme(plot.theme))
 end

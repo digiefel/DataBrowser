@@ -94,7 +94,7 @@ gate_V   [-2.0, -1.6, …, 2.0]     bias 2    …
 One curve per gate voltage, for each map:
 
 ```julia
-@plot mapping(:bias_V, :data; color=:gate_V', layout=:Device) * visual(Lines)
+@plot mapping(:bias_V, :data; color=:gate_V', wrap=:Device) * visual(Lines)
 ```
 
 `bias_V` runs down the rows and `gate_V'` along the columns, so each entry gets its bias, its gate
@@ -103,7 +103,7 @@ and its item's device: one point per entry.
 A heatmap per map. A heatmap is a grid mark, so it takes the matrix and the two voltage lists whole:
 
 ```julia
-@plot mapping(:bias_V, :gate_V, :data; layout=:Device) * visual(Heatmap)
+@plot mapping(:bias_V, :gate_V, :data; wrap=:Device) * visual(Heatmap)
 ```
 
 The voltage lists may also be cell edges, one entry longer than the matrix side. Without voltages,

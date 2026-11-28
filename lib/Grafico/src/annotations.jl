@@ -147,20 +147,22 @@ function inset(;
 end
 
 """
-    PanelLayoutSpec
+    LayoutSpec
 
-Grid layout overrides (`colsizes`, `rowsizes`, `colgaps`, `rowgaps`) created by [`panel_layout`](@ref).
+The sizes, gaps and alignment of the grid of subplots, created by [`layout`](@ref).
 """
-struct PanelLayoutSpec
+struct LayoutSpec
     settings::NamedTuple
 end
 
 """
-    panel_layout(; kwargs...) -> PanelLayoutSpec
+    layout(; colsizes, rowsizes, colgaps, rowgaps, alignmode) -> LayoutSpec
 
-Configure panel column/row proportions and gaps inside a [`@plot`](@ref) block or figure.
+Set the sizes and gaps of the grid of subplots, as a line of a [`@plot`](@ref) block. The keywords
+are those of Makie's `GridLayout`: `layout(colsizes = [Auto(2), Auto(1)])` makes the first column
+twice as wide as the second, and a number is a size or a gap in pixels.
 """
-panel_layout(; kwargs...) = PanelLayoutSpec(NamedTuple(kwargs))
+layout(; kwargs...) = LayoutSpec(NamedTuple(kwargs))
 
 """
     ColorbarSpec
