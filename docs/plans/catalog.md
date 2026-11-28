@@ -198,12 +198,3 @@ Each step ends with a measured change on the test project:
 2. Keep only the numbers of the computations in memory, and check the code per kind and type.
    Measured: time to the first frame and memory, at 73,000 items and on a synthetic million, also
    with a million items at the top level of the tree.
-
-## Open questions
-
-1. **Jobs with many computations.** A job holds one computation today. A job could instead hold a
-   batch of computations of one function, such as 1,000 calls to `process(project, x)` for items
-   of one type: the worker runs them in a typed loop, and the bookkeeper applies the batch in one
-   pass. If one call throws, its computation fails and the rest of the batch goes on. Batches would
-   shrink while a window or a script waits for results, so that a query with interactive priority
-   never waits behind a large batch.

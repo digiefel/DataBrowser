@@ -86,6 +86,18 @@ per new function in a probe up to 80 steps, with inference adding about 4.5 ms p
 types created dynamically during a run are not cached across sessions, each session pays this cost
 on first use.
 
+### Jobs with many computations of one function
+
+A *job*, the unit of work that a worker takes from the queue, holds one computation today. A job
+could instead hold a batch of computations of one function, such as 1,000 calls of
+`process(project, x)` on values of one type: the worker runs them in one typed loop, and the
+bookkeeper applies their results in one pass. The fixed cost of a job is then paid once per batch,
+and the same code and tables stay in the processor's caches from one call to the next. If one call
+throws, its computation fails and the rest of the batch goes on. Batches shrink while a window or a
+script waits for results, so that a query with interactive priority never waits behind a large
+batch. Before choosing a batch size, measure how much of the engine's time per item the job itself
+costs, and how often the processor's caches miss.
+
 ### Code revisions from the methods a call can select
 
 Core's code revisions (`DataBrowserCore.CodeRevisions`) hash all code reachable from a function by
