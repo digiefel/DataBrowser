@@ -89,19 +89,44 @@ does not move. See [`move_mark!`](@ref).
 """
 mark_handles(layer::LayerSpec) = is_mark(layer) ? _mark_handles(Meta.parse(layer.analysis_expr)) : NamedTuple[]
 
-# The code `e` with the handle `name` moved to `x` and `y`, each in the unit of that handle.
-function _move_handle(e, name::Symbol, x, y)
+# The call `call` with the keyword `key` set to `value`, or removed when `value` is `nothing`.
+function _set_keyword(call::Expr, key::Symbol, value)
+    call = copy(call)
+    is_key(a) = Meta.isexpr(a, :kw) && a.args[1] === key
+    filter!(a -> !is_key(a), call.args)
+    params = findfirst(a -> Meta.isexpr(a, :parameters), call.args)
+    if params !== nothing
+        call.args[params] = Expr(:parameters, filter(a -> !is_key(a), call.args[params].args)...)
+    end
+    if value === nothing
+        params === nothing || isempty(call.args[params].args) && deleteat!(call.args, params)
+        return call
+    end
+    params === nothing && (insert!(call.args, 2, Expr(:parameters)); params = 2)
+    push!(call.args[params].args, Expr(:kw, key, value))
+    return call
+end
+
+# The code `e` with the handle `name` moved to `x` and `y`, each in the unit of that handle, or in
+# `unit` when given.
+function _move_handle(e, name::Symbol, x, y, unit::Union{Nothing,Symbol}=nothing)
     e = copy(e)
     handle = something(findfirst(h -> h.name === name, _mark_handles(e)), 0)
     handle == 0 && throw(ArgumentError("The mark has no handle `$name`."))
     h = _mark_handles(e)[handle]
-    write(old, new) = old === nothing || new === nothing ? nothing : _coordinate_code(new, old[2])
+    write(old, new) = old === nothing || new === nothing ? nothing : _coordinate_code(new, something(unit, old[2]))
     set_pair!(tuple, nx, ny) = (nx === nothing || (tuple.args[1] = nx); ny === nothing || (tuple.args[2] = ny))
     nx, ny = write(h.x, x), write(h.y, y)
     if name === :place
         t = e.args[2] = copy(e.args[2])
         nx === nothing || (t.args[2] = nx)
         ny === nothing || (t.args[3] = ny)
+        # A label placed in the panel grows away from its nearest edges, so it stays inside the panel;
+        # a label placed on the data takes its default alignment again.
+        if unit !== nothing && length(e.args) == 3 && _is_call(e.args[3], :TextMark)
+            align = unit === :relative ? Expr(:tuple, QuoteNode(x < 0.5 ? :left : :right), QuoteNode(y > 0.5 ? :top : :bottom)) : nothing
+            e.args[3] = _set_keyword(e.args[3], :align, align)
+        end
     elseif name === :tip
         place = (_coordinate(e.args[2].args[2]), _coordinate(e.args[2].args[3]))
         rest = e.args[3] = copy(e.args[3])
@@ -148,14 +173,19 @@ function set_mark!(ep::EditablePlot, id::Int, code::AbstractString)
 end
 
 """
-    move_mark!(ep::EditablePlot, id::Int, handle::Symbol, x, y) -> EditablePlot
+    move_mark!(ep::EditablePlot, id::Int, handle::Symbol, x, y; unit=nothing) -> EditablePlot
 
-Move the handle `handle` of the mark line `id` to `(x, y)`, each in the unit of that handle, by
-rewriting the numbers of its code. See [`mark_handles`](@ref) for the handles of a mark.
+Move the handle `handle` of the mark line `id` to `(x, y)` by rewriting the numbers of its code.
+The numbers are in the unit of that handle, or in `unit` when given: `:data` for values on the axes
+and `:relative` for fractions of the panel. See [`mark_handles`](@ref) for the handles of a mark.
+
+When `unit` is given for the place of a label, `T(x, y) * TextMark(...)`, the label also takes an
+alignment: in `:relative` units, it grows away from its nearest edges of the panel, such as
+`align = (:left, :top)` near the top-left corner; in `:data` units, it loses its `align`.
 """
-function move_mark!(ep::EditablePlot, id::Int, handle::Symbol, x, y)
+function move_mark!(ep::EditablePlot, id::Int, handle::Symbol, x, y; unit::Union{Nothing,Symbol}=nothing)
     _, _, layer = _find_layer_target(ep, id)
     layer === nothing || is_mark(layer) || throw(ArgumentError("Line $id is not a mark."))
     # TODO: move the mark in place, without compiling the plot again, as a drag of a layer's visual does.
-    return set_analysis!(ep, id, _mark_code(_move_handle(Meta.parse(layer.analysis_expr), handle, x, y)))
+    return set_analysis!(ep, id, _mark_code(_move_handle(Meta.parse(layer.analysis_expr), handle, x, y, unit)))
 end
