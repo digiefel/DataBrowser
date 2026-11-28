@@ -5,16 +5,13 @@
 #
 #     julia timeline.jl [file] [rows]
 #
-# Without `file`, the script reads the newest `timeline.tsv` in the folder `databrowser` of the
-# first Julia depot. `rows` is the number of rows of the chart, 40 by default: each row sums or
-# takes the maximum of several seconds.
+# Without `file`, the script reads `timeline.tsv` in the current folder: run it from the folder of
+# the project, where the catalog is. `rows` is the number of rows of the chart, 40 by default: each
+# row sums or takes the maximum of several seconds.
 using Printf
 
-file = length(ARGS) >= 1 ? ARGS[1] : let folder = joinpath(first(DEPOT_PATH), "databrowser")
-    found = filter(isfile, [joinpath(folder, name, "timeline.tsv") for name in readdir(folder)])
-    isempty(found) && error("No timeline.tsv in $folder")
-    found[argmax(mtime.(found))]
-end
+file = length(ARGS) >= 1 ? ARGS[1] : "timeline.tsv"
+isfile(file) || error("No $file in $(pwd()): give the file of the timeline, next to the catalog of the project")
 chart_rows = length(ARGS) >= 2 ? parse(Int, ARGS[2]) : 40
 
 lines = readlines(file)

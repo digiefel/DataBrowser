@@ -96,14 +96,14 @@ end
 
 # `f(workspace)` for a workspace of the files in `root`, with its cache and readings in `depot`.
 function in_workspace(f, root, depot)
-    pushfirst!(DEPOT_PATH, depot)
+    Base.set_active_project(joinpath(depot, "Project.toml"))
     ws = open_workspace(GroupProject(joinpath(depot, "values.duckdb")), DirectorySource(root))
     try
         wait_workspace_idle!(ws; timeout=20)
         f(ws)
     finally
         close_workspace!(ws)
-        popfirst!(DEPOT_PATH)
+        Base.set_active_project(ENVIRONMENT)
     end
 end
 
@@ -253,14 +253,14 @@ function conflict_workspace(f, round)
     Base.CoreLogging.with_logger(Base.CoreLogging.NullLogger()) do; mktempdir() do dir
         root, depot = mkpath(joinpath(dir, "files", "run")), mkpath(joinpath(dir, "depot"))
         write(joinpath(root, "a.dat"), "1")
-        pushfirst!(DEPOT_PATH, depot)
+        Base.set_active_project(joinpath(depot, "Project.toml"))
         ws = open_workspace(ConflictProject(joinpath(depot, "values.duckdb")), DirectorySource(dirname(root)))
         try
             wait_workspace_idle!(ws; timeout=20)
             f(ws)
         finally
             close_workspace!(ws)
-            popfirst!(DEPOT_PATH)
+            Base.set_active_project(ENVIRONMENT)
         end
     end; end
 end

@@ -78,8 +78,9 @@ const Shared = @NamedTuple{selection::Vector{String}, tags::TagState, tags_error
     order::@NamedTuple{by::Any, order::Base.Order.Ordering}, generation::Int}
 
 """
-The cache of a workspace: the file of its catalog (see [`catalog_path`](@ref)), whether it saves
-the tables of the engine there when the workspace closes (`persistent`), the error that keeps a store file from use, such
+The cache of a workspace: the file of its catalog, `catalog.jls` in the folder of the workspace
+(see [`save_catalog`](@ref)), whether it saves the tables of the engine there when the workspace
+closes (`persistent`), the error that keeps a store file from use, such
 as an old layout, for which the browser offers a rebuild, and whether the last opening loaded the
 saved tables (`:update`) or started empty (`:rebuild`). A store sets `disk_error` when it first
 opens, from any thread.
@@ -436,9 +437,9 @@ function Workspace(
     rebuild::Bool=false,
     cache::Bool=true,
 )::Workspace
-    catalog = catalog_path(project_name(project))
     folder = dirname(Base.active_project())
-    ## A rebuild starts from no catalog; closing then replaces the tables saved for this source.
+    catalog = joinpath(folder, CATALOG_FILENAME)
+    ## A rebuild starts from no catalog; the next save replaces the tables saved for this source.
     engine = load_catalog(cache && !rebuild ? catalog : "", project, source)
     cache_state = WorkspaceCache(catalog, cache, nothing, rebuild ? :rebuild : :update)
     workspace = Workspace(

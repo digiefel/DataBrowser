@@ -34,7 +34,6 @@ DataBrowserAPI.process(::WafersProject, wafer::Wafer) = MeasuredWafer(wafer.name
 
 # The workspace keeps its views in `databrowser.toml`, in the folder of the active environment: a
 # temporary one for these tests.
-const ENVIRONMENT = Base.active_project()
 Base.set_active_project(joinpath(mktempdir(), "Project.toml"))
 
 @testset "views: subscribe, read and write" begin

@@ -71,9 +71,9 @@ function revision(workspace::Workspace, c::Integer)::UInt64
     code = code!(workspace, c)
     ## Types and symbols hash differently in another session; their names do not.
     seed = hash(code.revision.hash, hash(code.name))
-    ## A read depends on its project too, whose name is in the path of the catalog: projects that
-    ## share a store keep their values apart.
-    kind == READ && return hash(engine.fingerprint[engine.target[c]], hash(engine.ids[engine.target[c]], hash(workspace.cache.catalog, seed)))
+    ## A read depends on its project too, by its name: projects that share a store keep their
+    ## values apart.
+    kind == READ && return hash(engine.fingerprint[engine.target[c]], hash(engine.ids[engine.target[c]], hash(project_name(workspace.project), seed)))
     if kind == EVALUATE
         value = engine.computation[c]
         seed = foldl((seed, x) -> hash(argument_revision(workspace, x), seed), value.args; init=seed)

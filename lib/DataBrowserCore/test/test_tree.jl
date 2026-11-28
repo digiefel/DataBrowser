@@ -62,7 +62,7 @@ end
 
 @testset "the tree shows the same items after a reopen" begin
     mktempdir() do depot
-        pushfirst!(DEPOT_PATH, depot)
+        Base.set_active_project(joinpath(depot, "Project.toml"))
         try
             for _ in 1:2
                 workspace = W.open_workspace(TreeProject(), TreeSource())
@@ -75,7 +75,7 @@ end
                 end
             end
         finally
-            popfirst!(DEPOT_PATH)
+            Base.set_active_project(ENVIRONMENT)
         end
     end
 end

@@ -1,7 +1,7 @@
 # When a workspace closes, it saves the tables of its engine ([`Tables.jl`](Tables.md)) in one file,
-# the *catalog*, `catalog.jls` in the folder `databrowser/<project name>` of the first Julia depot.
-# The catalog keeps the tables of each source that the project opened, and the next session on a
-# source loads its own: each computation is stale, and computes its
+# the *catalog*: `catalog.jls` in the folder of the workspace, next to `databrowser.toml`. The
+# catalog keeps the tables of each project and source that opened in that folder, and the next
+# session of a project on a source loads its own: each computation is stale, and computes its
 # revision before it runs (see [`Evaluate.jl`](Evaluate.md)). When the revision is the one that the
 # catalog saved, the computation is computed, or failed, again without running, and its values come
 # from their stores when something needs them. So a source item that did not change is not read
@@ -13,18 +13,7 @@
 # given to `evaluate` are saved apart: when one of them cannot be read, as when its function is not
 # defined in the next session, all of them are left out.
 
-"""
-    catalog_path(name) -> String
-
-The file of the catalog of the project named `name`: `databrowser/<name>/catalog.jls` in the first
-Julia depot. So the name has to be one directory name: an empty name, `.`, `..` or a name with a
-path separator is an `ArgumentError`.
-"""
-function catalog_path(name::AbstractString)::String
-    (isempty(name) || name in (".", "..") || isabspath(name) || basename(name) != name || occursin('\\', name) || occursin('\0', name)) &&
-        throw(ArgumentError("project name '$name' must be one directory name without path separators"))
-    return joinpath(isempty(DEPOT_PATH) ? homedir() : DEPOT_PATH[1], "databrowser", name, "catalog.jls")
-end
+const CATALOG_FILENAME = "catalog.jls"
 
 # The fields of the engine that a new session computes again: the values that it holds, what the
 # methods and the code of the project say, the runs of this session, the waits, the priorities and
@@ -36,8 +25,8 @@ const UNSAVED = (:held, :process_methods, :code, :signatures, :codes, :execution
 """
     save_catalog(workspace)
 
-Save the tables of the engine of `workspace` in its catalog, for the next session on its source,
-in place of the tables saved for that source before. The workspace has stopped. A failure keeps
+Save the tables of the engine of `workspace` in its catalog, for the next session of its project on
+its source, in place of the tables saved for them before. The workspace has stopped. A failure keeps
 the catalog as it was, with a warning.
 """
 function save_catalog(workspace::Workspace)::Nothing
@@ -55,15 +44,15 @@ function save_catalog(workspace::Workspace)::Nothing
         catch
             UInt8[]
         end
-        ## The tables of each source stay serialized, so that saving one source reads no other.
+        ## The tables of each project and source stay serialized, so that saving one reads no other.
         catalogs = try
-            isfile(path) ? open(Serialization.deserialize, path)::Dict{String,Vector{UInt8}} : Dict{String,Vector{UInt8}}()
+            isfile(path) ? open(Serialization.deserialize, path)::Dict{Tuple{String,String},Vector{UInt8}} : Dict{Tuple{String,String},Vector{UInt8}}()
         catch
-            Dict{String,Vector{UInt8}}()
+            Dict{Tuple{String,String},Vector{UInt8}}()
         end
         io = IOBuffer()
         Serialization.serialize(io, (; fields, evaluated))
-        catalogs[id(workspace.source)] = take!(io)
+        catalogs[(project_name(workspace.project), id(workspace.source))] = take!(io)
         open(io -> Serialization.serialize(io, catalogs), path * ".tmp", "w")
         mv(path * ".tmp", path; force=true)
     catch error
@@ -76,17 +65,18 @@ end
 """
     load_catalog(path, project, source) -> Engine
 
-The engine that the catalog at `path` saved for `source`, with every computation stale and nothing
-asked for; a new engine when there is no catalog for `source`, or when it cannot be read.
+The engine that the catalog at `path` saved for `project` on `source`, with every computation stale
+and nothing asked for; a new engine when the catalog has none for them, or cannot be read.
 """
 function load_catalog(path::AbstractString, project::AbstractProject, source::AbstractDataSource)::Engine
     fresh = Engine()
     push!(fresh.process_methods, ProcessMethods(project, NoResult))
     isfile(path) || return fresh
     saved = try
-        catalogs = open(Serialization.deserialize, path)::Dict{String,Vector{UInt8}}
-        haskey(catalogs, id(source)) || return fresh
-        found = Serialization.deserialize(IOBuffer(catalogs[id(source)]))
+        catalogs = open(Serialization.deserialize, path)::Dict{Tuple{String,String},Vector{UInt8}}
+        entry = get(catalogs, (project_name(project), id(source)), nothing)
+        entry === nothing && return fresh
+        found = Serialization.deserialize(IOBuffer(entry))
         length(found.fields) == fieldcount(Engine) || error("the catalog has the tables of another version of DataBrowser")
         found
     catch error

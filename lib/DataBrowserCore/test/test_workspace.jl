@@ -166,7 +166,7 @@ DataBrowserAPI.eager(::RetypedProject, ::EngineItem) = true
 
 @testset "metadata of two types under one name keeps every value, also after reopening" begin
     mktempdir() do depot
-        pushfirst!(DEPOT_PATH, depot)
+        Base.set_active_project(joinpath(depot, "Project.toml"))
         try
             project = RetypedProject("one")
             ws = W.open_workspace(project, EngineSource("engine", 1, false))
@@ -182,7 +182,7 @@ DataBrowserAPI.eager(::RetypedProject, ::EngineItem) = true
                 W.close_workspace!(ws)
             end
         finally
-            popfirst!(DEPOT_PATH)
+            Base.set_active_project(ENVIRONMENT)
         end
     end
 end
@@ -299,7 +299,7 @@ end
 
 @testset "labels include metadata from a later `process`, also after reopening" begin
     mktempdir() do depot
-        pushfirst!(DEPOT_PATH, depot)
+        Base.set_active_project(joinpath(depot, "Project.toml"))
         try
             for _ in 1:2
                 ws = W.open_workspace(
@@ -312,7 +312,7 @@ end
                 end
             end
         finally
-            popfirst!(DEPOT_PATH)
+            Base.set_active_project(ENVIRONMENT)
         end
     end
 end
@@ -345,7 +345,7 @@ end
 
 @testset "a label method that throws fails the read, also after reopening, without reading again" begin
     mktempdir() do depot
-        pushfirst!(DEPOT_PATH, depot)
+        Base.set_active_project(joinpath(depot, "Project.toml"))
         try
             project = LabeledProject(true, 0)
             @eval DataBrowserAPI.label(::LabeledProject, ::EngineItem) = error("no label")
@@ -360,7 +360,7 @@ end
             end
             @test project.reads == 1
         finally
-            popfirst!(DEPOT_PATH)
+            Base.set_active_project(ENVIRONMENT)
         end
     end
 end
@@ -393,14 +393,14 @@ function DataBrowserAPI.read(::ClosedProject, ::EngineSource, ::EngineSourceItem
     Threads.atomic_add!(CLOSED_READS, 1)
     return EngineItem("source", (x=[closed_count()],), Dict())
 end
-DataBrowserAPI.storage(::ClosedProject, ::Type{<:EngineItem}) = DuckDBStore(joinpath(first(DEPOT_PATH), "values.duckdb"))
+DataBrowserAPI.storage(::ClosedProject, ::Type{<:EngineItem}) = DuckDBStore(joinpath(dirname(Base.active_project()), "values.duckdb"))
 DataBrowserAPI.process(::ClosedProject, i::EngineItem{:read}) =
     [EngineItem{:processed}(string(n), (x=[n * closed_scale()],), Dict()) for n in 1:only(i.data.x)]
 DataBrowserAPI.eager(::ClosedProject, ::EngineItem) = true
 
 @testset "code changed while the workspace is closed replaces the saved results" begin
     mktempdir() do depot
-        pushfirst!(DEPOT_PATH, depot)
+        Base.set_active_project(joinpath(depot, "Project.toml"))
         function reopened(check)
             ws = W.open_workspace(ClosedProject(), EngineSource("engine", 1, false))
             try
@@ -421,14 +421,14 @@ DataBrowserAPI.eager(::ClosedProject, ::EngineItem) = true
             @eval closed_count() = 2
             reopened(ws -> @test items_of(ws) == ["1", "2", "source"])
         finally
-            popfirst!(DEPOT_PATH)
+            Base.set_active_project(ENVIRONMENT)
         end
     end
 end
 
 @testset "reconstruction, reuse and source replacement (cache=$cache)" for cache in (true, false)
     mktempdir() do depot
-        pushfirst!(DEPOT_PATH, depot)
+        Base.set_active_project(joinpath(depot, "Project.toml"))
         try
             project = EngineProject("engine", 0, joinpath(depot, "values.duckdb"))
             ws = W.open_workspace(project, EngineSource("engine", 2, false); cache)
@@ -464,14 +464,14 @@ end
                 W.close_workspace!(ws)
             end
         finally
-            popfirst!(DEPOT_PATH)
+            Base.set_active_project(ENVIRONMENT)
         end
     end
 end
 
 @testset "the catalog keeps the results of each source of a project" begin
     mktempdir() do depot
-        pushfirst!(DEPOT_PATH, depot)
+        Base.set_active_project(joinpath(depot, "Project.toml"))
         try
             project = EngineProject("sources", 0, joinpath(depot, "values.duckdb"))
             # Each source is read once: opening the other source keeps the results of the first.
@@ -486,7 +486,7 @@ end
                 end
             end
         finally
-            popfirst!(DEPOT_PATH)
+            Base.set_active_project(ENVIRONMENT)
         end
     end
 end
@@ -494,7 +494,7 @@ end
 @testset "failure reuse and recovery (cache=$cache)" for cache in (true, false)
     # The failing read is expected: its error log is hidden.
     Base.CoreLogging.with_logger(Base.CoreLogging.NullLogger()) do; mktempdir() do depot
-        pushfirst!(DEPOT_PATH, depot)
+        Base.set_active_project(joinpath(depot, "Project.toml"))
         try
             project = EngineProject("failure", 0)
             for _ in 1:2
@@ -529,7 +529,7 @@ end
                 W.close_workspace!(ws)
             end
         finally
-            popfirst!(DEPOT_PATH)
+            Base.set_active_project(ENVIRONMENT)
         end
     end end
 end
@@ -572,7 +572,7 @@ DataBrowserAPI.read(p::GatedProject, ::ManyGatedSource, s::GatedSourceItem) = Da
 
 @testset "the reads that had not run when the workspace closed run after it opens again" begin
     mktempdir() do depot
-        pushfirst!(DEPOT_PATH, depot)
+        Base.set_active_project(joinpath(depot, "Project.toml"))
         try
             project = GatedProject(Base.Event())
             ws = W.open_workspace(project, ManyGatedSource())
@@ -591,7 +591,7 @@ DataBrowserAPI.read(p::GatedProject, ::ManyGatedSource, s::GatedSourceItem) = Da
                 W.close_workspace!(ws)
             end
         finally
-            popfirst!(DEPOT_PATH)
+            Base.set_active_project(ENVIRONMENT)
         end
     end
 end

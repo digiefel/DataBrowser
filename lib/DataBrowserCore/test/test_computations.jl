@@ -139,7 +139,7 @@ DataBrowserAPI.process(project::PolicyProject, value::ComputationItem{:read}) = 
 
 @testset "disabling type storage also bypasses an earlier persisted payload" begin
     mktempdir() do depot
-        pushfirst!(DEPOT_PATH, depot)
+        Base.set_active_project(joinpath(depot, "Project.toml"))
         try
             project = PolicyProject(ComputationProject(), Ref(true))
             source = PolicySource(Ref(0))
@@ -159,7 +159,7 @@ DataBrowserAPI.process(project::PolicyProject, value::ComputationItem{:read}) = 
             end
             @test source.scans[] == 2
         finally
-            popfirst!(DEPOT_PATH)
+            Base.set_active_project(ENVIRONMENT)
         end
     end
 end
@@ -381,7 +381,7 @@ kept_total(value) = (Threads.atomic_add!(KEPT_CALLS, 1); sum(data(value).signal)
 
 @testset "a computation result kept on disk is not computed again after a reopen" begin
     mktempdir() do depot
-        pushfirst!(DEPOT_PATH, depot)
+        Base.set_active_project(joinpath(depot, "Project.toml"))
         try
             project = KeptProject(joinpath(depot, "values.duckdb"))
             for _ in 1:2
@@ -395,7 +395,7 @@ kept_total(value) = (Threads.atomic_add!(KEPT_CALLS, 1); sum(data(value).signal)
             end
             @test KEPT_CALLS[] == 1
         finally
-            popfirst!(DEPOT_PATH)
+            Base.set_active_project(ENVIRONMENT)
         end
     end
 end
@@ -412,7 +412,7 @@ DataBrowserAPI.storage(project::SharingProject, ::Type) = DuckDBStore(project.va
 
 @testset "workspaces that share the file of their results each get their own results" begin
     mktempdir() do depot
-        pushfirst!(DEPOT_PATH, depot)
+        Base.set_active_project(joinpath(depot, "Project.toml"))
         try
             for name in ("one", "three", "one")
                 workspace = CW.open_workspace(SharingProject(name, joinpath(depot, "values.duckdb")), ComputationSource())
@@ -424,7 +424,7 @@ DataBrowserAPI.storage(project::SharingProject, ::Type) = DuckDBStore(project.va
                 end
             end
         finally
-            popfirst!(DEPOT_PATH)
+            Base.set_active_project(ENVIRONMENT)
         end
     end
 end
@@ -436,7 +436,7 @@ equal_reader(value) = (Threads.atomic_add!(EQUAL_READERS, 1); 2value)
 
 @testset "a computation whose input gives an equal result after a code change is not computed again" begin
     mktempdir() do depot
-        pushfirst!(DEPOT_PATH, depot)
+        Base.set_active_project(joinpath(depot, "Project.toml"))
         try
             project = KeptProject(joinpath(depot, "values.duckdb"))
             for _ in 1:2
@@ -455,7 +455,7 @@ equal_reader(value) = (Threads.atomic_add!(EQUAL_READERS, 1); 2value)
             @test EQUAL_INPUTS[] == 2
             @test EQUAL_READERS[] == 1
         finally
-            popfirst!(DEPOT_PATH)
+            Base.set_active_project(ENVIRONMENT)
         end
     end
 end
@@ -481,7 +481,7 @@ DataBrowserAPI.storage(project::RefusingProject, ::Type) = project.store
 
 @testset "a result that its store refuses fails its item until the next opening" begin
     mktempdir() do depot
-        pushfirst!(DEPOT_PATH, depot)
+        Base.set_active_project(joinpath(depot, "Project.toml"))
         try
             project = RefusingProject(RefusingStore(Ref(true), MemoryStore()))
             workspace = CW.open_workspace(project, ComputationSource())
@@ -500,7 +500,7 @@ DataBrowserAPI.storage(project::RefusingProject, ::Type) = project.store
                 CW.close_workspace!(workspace)
             end
         finally
-            popfirst!(DEPOT_PATH)
+            Base.set_active_project(ENVIRONMENT)
         end
     end
 end
@@ -546,7 +546,7 @@ DataBrowserAPI.storage(project::SlowStoreProject, ::Type) = project.store
 
 @testset "a store that saves slowly holds back the reads, so that few values wait for it" begin
     mktempdir() do depot
-        pushfirst!(DEPOT_PATH, depot)
+        Base.set_active_project(joinpath(depot, "Project.toml"))
         try
             project = SlowStoreProject(SlowStore(Threads.Atomic{Int}(0), MemoryStore()), Threads.Atomic{Int}(0), Threads.Atomic{Int}(0))
             workspace = CW.open_workspace(project, ManyFiles())
@@ -558,7 +558,7 @@ DataBrowserAPI.storage(project::SlowStoreProject, ::Type) = project.store
                 CW.close_workspace!(workspace)
             end
         finally
-            popfirst!(DEPOT_PATH)
+            Base.set_active_project(ENVIRONMENT)
         end
     end
 end

@@ -122,14 +122,18 @@ function timed_materialize(ws, ids, rows)
     return sample.time
 end
 
-"""Give each scenario a fresh data cache without changing the package depot used for loading code."""
+"""
+Give each scenario a fresh catalog and store: a workspace keeps them in the folder of the active
+environment, so a new temporary folder is the active environment while the scenario runs.
+"""
 function with_benchmark_cache(f)
-    mktempdir() do depot
-        pushfirst!(DEPOT_PATH, depot)
+    environment = Base.active_project()
+    mktempdir() do folder
+        Base.set_active_project(joinpath(folder, "Project.toml"))
         try
             return f()
         finally
-            popfirst!(DEPOT_PATH)
+            Base.set_active_project(environment)
         end
     end
 end
@@ -148,7 +152,7 @@ function measure_scaling(sources, store::Symbol)
         ids = sort([API.id(x.item) for x in source.items])
         with_benchmark_cache() do
             ws = nothing
-            file = store === :duckdb ? joinpath(first(DEPOT_PATH), "values.duckdb") : nothing
+            file = store === :duckdb ? joinpath(dirname(Base.active_project()), "values.duckdb") : nothing
             try
                 project = BenchProject(; values=file, eager=true)
                 allocated = Base.gc_bytes()
@@ -188,7 +192,7 @@ end
 """Cache throughput and materialization latency, with identity processing."""
 function measure_cache(source)
     with_benchmark_cache() do
-        project = BenchProject(; values=joinpath(first(DEPOT_PATH), "values.duckdb"))
+        project = BenchProject(; values=joinpath(dirname(Base.active_project()), "values.duckdb"))
         ids = [API.id(x.item) for x in source.items]
         selected, remaining = ids[1:SELECTION_SIZE], ids[SELECTION_SIZE+1:end]
         ws = nothing

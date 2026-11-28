@@ -26,12 +26,13 @@ const PRECOMPILE_FIXTURES = joinpath(@__DIR__, "..", "test", "fixtures", "TASE")
 # every item; then open it again from the cache.
 function _precompile_engine()::Nothing
     project = _precompile_project()
-    # A workspace keeps its cache in the first depot, and the project keeps its results beside the
-    # active environment, which is the user's: a temporary folder keeps both away from the user's
-    # files.
-    mktempdir() do depot
-        pushfirst!(DEPOT_PATH, depot)
-        project.values = joinpath(depot, "values.duckdb")
+    # A workspace keeps its catalog and its settings beside the active environment, which is the
+    # user's, and so does the project with its results: a temporary environment keeps them away from
+    # the user's files.
+    environment = Base.active_project()
+    mktempdir() do folder
+        Base.set_active_project(joinpath(folder, "Project.toml"))
+        project.values = joinpath(folder, "values.duckdb")
         workspace = open_workspace(project, PRECOMPILE_FIXTURES)
         wait_workspace_idle!(workspace)
         workspace_status(workspace)
@@ -45,7 +46,7 @@ function _precompile_engine()::Nothing
         wait_workspace_idle!(workspace)
         items(select(workspace, query_items(workspace)))
         close_workspace!(workspace)
-        popfirst!(DEPOT_PATH)
+        Base.set_active_project(environment)
     end
     return nothing
 end

@@ -17,14 +17,15 @@ the code. This is not a sampling profiler.
 
 Every workspace records its *timeline*: one line each second of what the engine did, such as the
 reads and calls of `process` that ended, the busy workers, the time of the bookkeeper and of the
-garbage collector, and the queues. It goes to `timeline.tsv` next to the catalog,
-`~/.julia/databrowser/<project name>/timeline.tsv`, and each opening starts the file again. It is
+garbage collector, and the queues. It goes to `timeline.tsv` next to the catalog, in the folder of
+the project (the active environment, next to `databrowser.toml`), and each opening starts the file
+again. It is
 always on: its counters add no time or bytes per item that the engine benchmark can tell from its
 noise. Print it, with each pause and drop and what happened in it, while the workspace runs or
 after:
 
 ```sh
-julia .agents/skills/databrowser-profiling/timeline.jl            # the newest timeline
+julia .agents/skills/databrowser-profiling/timeline.jl            # timeline.tsv of the current folder
 julia .agents/skills/databrowser-profiling/timeline.jl <file> 60  # a file, in 60 rows
 ```
 

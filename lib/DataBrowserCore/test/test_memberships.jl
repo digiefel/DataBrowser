@@ -84,14 +84,14 @@ end
 # writes a file, and `write(name, nothing)` deletes it; with a `depot`, it keeps its catalog there.
 function memberships(f; depot=mktempdir(), root=mkpath(joinpath(depot, "files")))
     write_file(name, text) = (path = joinpath(root, name); text === nothing ? rm(path) : write(path, text))
-    pushfirst!(DEPOT_PATH, depot)
+    Base.set_active_project(joinpath(depot, "Project.toml"))
     ws = open_workspace(MembershipProject(joinpath(depot, "values.duckdb")), DirectorySource(root))
     try
         wait_workspace_idle!(ws; timeout=20)
         f(ws, write_file)
     finally
         close_workspace!(ws)
-        popfirst!(DEPOT_PATH)
+        Base.set_active_project(ENVIRONMENT)
     end
 end
 
@@ -196,7 +196,7 @@ const SESSION_PROJECT = """
     API.read(::SessionProject, ::DirectorySource, file::SourceFile) = API.AbstractDataItem[Entry(file.filename), Part("P"), Part("P/1")]
     # The members of `P` and of `P/1` in the workspace of the files in `root`, with its catalog in `depot`.
     function members(depot, root)
-        pushfirst!(DEPOT_PATH, depot)
+        Base.set_active_project(joinpath(depot, "Project.toml"))
         workspace = open_workspace(SessionProject(), DirectorySource(root))
         try
             wait_workspace_idle!(workspace; timeout=120)
