@@ -876,6 +876,8 @@ function _patch_transform(t, pt, attrs)
 end
 
 function _patch_layer_visual(layer::Layer, pt, obs_pairs)
+    # A line without its own plot type or settings, such as a mark, keeps the visual it was built with.
+    pt === nothing && isempty(obs_pairs) && return layer
     t = layer.transformation
     attrs = Dictionary{Symbol,Any}()
     for (k, v) in obs_pairs

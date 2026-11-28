@@ -10,7 +10,9 @@ import Makie.SpecApi as S
 
 _contains_plot(::AbstractMark) = false
 
-# 2D affine transformation matrix [a b tx; c d ty; 0 0 1] and style attributes.
+# 2D affine transformation matrix [a b tx; c d ty; 0 0 1] and style attributes. A *placed*
+# transform, made by `T(…; space, units)`, also holds where the mark goes: `anchor` in `space`,
+# with the matrix applied in `units`.
 struct MarkTransform
     a::Float64
     b::Float64
@@ -19,17 +21,50 @@ struct MarkTransform
     d::Float64
     ty::Float64
     style::NamedTuple
+    anchor::NTuple{2,Float64}
+    space::NTuple{2,Symbol}
+    units::NTuple{2,Symbol}
 end
 
-MarkTransform(; a=1.0, b=0.0, tx=0.0, c=0.0, d=1.0, ty=0.0, style=(;)) =
-    MarkTransform(Float64(a), Float64(b), Float64(tx), Float64(c), Float64(d), Float64(ty), style)
+MarkTransform(; a=1.0, b=0.0, tx=0.0, c=0.0, d=1.0, ty=0.0, style=(;),
+              anchor=(0.0, 0.0), space=(:data, :data), units=(:data, :data)) =
+    MarkTransform(Float64(a), Float64(b), Float64(tx), Float64(c), Float64(d), Float64(ty), style,
+                  (Float64(anchor[1]), Float64(anchor[2])), space, units)
+
+_is_placed(t::MarkTransform) = t.space != (:data, :data) || t.units != (:data, :data)
+_moves(t::MarkTransform) = (t.a, t.b, t.tx, t.c, t.d, t.ty) != (1.0, 0.0, 0.0, 0.0, 1.0, 0.0)
+
+function _per_axis(setting, allowed, name)
+    pair = setting isa Symbol ? (setting, setting) : (setting[1], setting[2])
+    all(in(allowed), pair) || throw(ArgumentError(
+        "`$name` takes $(join(repr.(allowed), ", ", " or ")), or a pair of them for x and y; got $(repr(setting))."))
+    return pair
+end
 
 """
-    T(dx, dy)
+    T(dx, dy; space = :data, units = :data)
 
-Translate a mark by `(dx, dy)` when multiplied on the left: `T(1, 2) * Circle()`.
+Translate a mark by `(dx, dy)` when multiplied on the left: `T(1, 2) * CircleMark()`.
+
+Inside a plot, `space` says what `dx` and `dy` are: values on the axes (`:data`), or fractions of
+the panel from 0 to 1 (`:relative`). `units` says what the numbers of the mark on the right of `T`
+are: values on the axes (`:data`), pixels (`:pixel`), or fractions of the panel (`:relative`). Each
+takes one symbol, or a pair for x and y. A scale bar stays in the corner of the panel and 1 s long:
+
+    T(0.85, 0.06; space = :relative) * (Segment((0, 0), (1, 0)) + T(0.5, 0.1) * TextMark("1 s"))
+
+An arrow keeps its size on screen with `T(x, y; units = :pixel) * R(θ) * arrow`, and a band covers
+the height of the panel with `T(xmin, 0; space = (:data, :relative), units = (:data, :relative))`.
+
+Only the leftmost `T` of a mark takes `space` and `units`, so a mark has one place. A mark with
+`:relative` space on an axis leaves that axis's limits alone.
 """
-T(dx::Real, dy::Real) = MarkTransform(; tx=dx, ty=dy)
+function T(dx::Real, dy::Real; space = :data, units = :data)
+    sp = _per_axis(space, (:data, :relative), "space")
+    un = _per_axis(units, (:data, :pixel, :relative), "units")
+    sp == (:data, :data) && un == (:data, :data) && return MarkTransform(; tx=dx, ty=dy)
+    return MarkTransform(; anchor=(dx, dy), space=sp, units=un)
+end
 
 """
     U(sx, [sy=sx])
@@ -57,6 +92,12 @@ Apply Makie visual attributes (such as `color`, `strokecolor`, `strokewidth`, `l
 Style(; kwargs...) = MarkTransform(; style=NamedTuple(kwargs))
 
 function Base.:*(t1::MarkTransform, t2::MarkTransform)
+    if _is_placed(t2)
+        _is_placed(t1) && throw(ArgumentError("A mark has one place: only its leftmost `T` takes `space` and `units`."))
+        _moves(t1) && throw(ArgumentError(
+            "A placed mark moves only with the `T` that places it: write `T(…; space, units)` leftmost."))
+    end
+    placed = _is_placed(t1) ? t1 : t2
     return MarkTransform(
         t1.a * t2.a + t1.b * t2.c,
         t1.a * t2.b + t1.b * t2.d,
@@ -65,6 +106,9 @@ function Base.:*(t1::MarkTransform, t2::MarkTransform)
         t1.c * t2.b + t1.d * t2.d,
         t1.c * t2.tx + t1.d * t2.ty + t1.ty,
         merge(t2.style, t1.style),
+        placed.anchor,
+        placed.space,
+        placed.units,
     )
 end
 
@@ -231,6 +275,7 @@ Base.:+(a::AbstractMark, b::AbstractMark) = CompositeMark(AbstractMark[a, b])
 function mark_plotspecs(m::AbstractMark)::Vector{Makie.PlotSpec}
     specs = Makie.PlotSpec[]
     for p in primitives(m)
+        _placed(p) && (push!(specs, Makie.PlotSpec(PlacedMark, PrimitiveMark[p])); continue)
         pts = [apply_point(p.transform, x, y) for (x, y) in p.points]
         if p.kind === :poly
             push!(specs, Makie.PlotSpec(Poly, Polygon(pts); pairs(p.transform.style)...))
@@ -247,6 +292,10 @@ end
 function mark_layers(m::AbstractMark)::Layers
     layers_vec = Layer[]
     for p in primitives(m)
+        if _placed(p)
+            push!(layers_vec, data((; mark=[verbatim(p)])) * mapping(:mark) * visual(PlacedMark))
+            continue
+        end
         pts = [apply_point(p.transform, x, y) for (x, y) in p.points]
         xs = Float64[pt[1] for pt in pts]
         ys = Float64[pt[2] for pt in pts]
@@ -261,6 +310,10 @@ function mark_layers(m::AbstractMark)::Layers
     end
     return Layers(layers_vec)
 end
+
+# A mark on its own line of a plot is drawn once, where its `T` places it: it takes neither the
+# data nor the mapping of the header.
+inherit(::Layer, line::AbstractMark) = mark_layers(line)
 
 Base.:+(plot::AbstractAlgebraic, m::AbstractMark) =
     _contains_plot(m) ? _PlotOverlay(plot, m) : plot + mark_layers(m)
@@ -392,7 +445,16 @@ function (mt::MarkTransformation)(input::ProcessedLayer)
         end
         for p in primitives(combined)
             pts = [apply_point(p.transform, x, y) for (x, y) in p.points]
-            if p.kind === :poly
+            if _placed(p)
+                push!(out_layers, ProcessedLayer(
+                    input;
+                    plottype=PlacedMark,
+                    positional=Any[[[verbatim(p)]]],
+                    primary=primary_group,
+                    named=dictionary(Pair{Symbol,Any}[]),
+                    attributes=input.attributes,
+                ))
+            elseif p.kind === :poly
                 push!(out_layers, ProcessedLayer(
                     input;
                     plottype=Poly,

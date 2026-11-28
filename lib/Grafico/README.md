@@ -196,6 +196,26 @@ glyphs = data(rows) * mapping(:V, :I; color = :Chip) *
 figure(glyphs)
 ```
 
+### Place and size inside a plot
+
+A mark can also be a line of `@plot`. It is then drawn once, in the panel, and takes neither the data nor the mapping of the header. Its leftmost `T` places it: `space` says what the place is, values on the axes (`:data`, the default) or fractions of the panel from 0 to 1 (`:relative`). Besides, `units` says what the numbers of the mark itself are: values on the axes (`:data`, the default), pixels (`:pixel`), or fractions of the panel (`:relative`). Each takes one symbol, or a pair for x and y.
+
+```julia
+scalebar = Segment((0, 0), (1, 0); linewidth = 3) + T(0.5, 4) * TextMark("1 s"; align = (:center, :bottom))
+arrow = Segment((0, 0), (14, 0); color = :gray30)
+
+@plot data(df) * mapping(:time, :signal) begin
+    visual(Lines)
+    T(4.2, 1.6) * TextMark("peak")                                                   # at a point of the data
+    T(0.8, 0.08; space = :relative, units = (:data, :pixel)) * scalebar              # in the corner of the panel
+    mapping(:time, :signal, :angle) * mark((x, y, θ) -> T(x, y; units = :pixel) * R(θ) * arrow)  # once per row
+end
+```
+
+Here, the scale bar stays in the corner of the panel and 1 s long when you zoom, and its label stays 4 px above it. Each arrow is 14 px long on screen, whatever the limits. Grafico computes the points of these marks again whenever the limits or the size of the panel change.
+
+The limits of the axes include a mark only on an axis where its place is a data value: the whole mark when its size is data too, else only its place. So the scale bar never widens the limits.
+
 ## Composing multi-panel figures
 
 Any two plots (or graphic marks) combine side by side with `a | b` (`hcat`), top to bottom with `a / b` (`vcat`), or in a grid with `[a b; c d]`:

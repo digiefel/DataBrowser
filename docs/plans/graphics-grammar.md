@@ -247,8 +247,11 @@ A mark has two settings, as a Makie marker has `space` and `markerspace`:
 
 - `space` says where the outermost `T` of a mark puts it: `:data`, the default, or `:relative`,
   for 0 to 1 of the panel. Only the outermost `T` takes it, so a mark keeps one place.
-- `units` says how big the shape is: data units, the default for shapes, or `:pixel`, the
-  default for text.
+- `units` says how big the shape is: data units, the default, `:pixel`, or `:relative`. Text keeps
+  its font size in pixels, so for a `TextMark` the units only move it.
+
+Each setting takes one symbol, or a pair for x and y: a band over the whole height of the panel
+is `T(xmin, 0; space = (:data, :relative), units = (:data, :relative)) * RectMark(…)`.
 
 The two settings are separate because a mark often needs both. A scale bar sits in the corner of
 the panel, and its bar stays 1 s long when the user zooms. Makie reads every point of one of its
@@ -257,8 +260,9 @@ time the axis limits change. With data units on two axes, such as seconds and vo
 shape or a `CircleMark` is stretched by the axis; pixel units keep arrows and glyphs at one size
 on screen.
 
-A mark in data coordinates extends the axis limits as any layer does. A mark placed with
-`space = :relative` never does.
+The axis limits include a mark only on an axis where its place is a data value: the whole mark
+when its units are data too, else only its place. A mark placed with `space = :relative` never
+changes the limits.
 
 ### Animation
 
@@ -275,15 +279,13 @@ Grafico has three separate ways to draw on a figure:
 - `AnnotationSpec`, written by the editor's annotate tools, has nine fixed kinds: text, arrow,
   callout, vertical and horizontal span, rectangle, vertical and horizontal line, and fit label.
 - `InsetSpec` places a plot in a rectangle given as four numbers.
-- Marks: shapes, `mark(f)` for one mark per row, and `mark(plot)` for a placed plot, whose
-  placement can be an `Observable`.
+- Marks: shapes, lines of `@plot` placed by `T(…; space, units)`, `mark(f)` for one mark per
+  row, and `mark(plot)` for a placed plot, whose placement can be an `Observable`.
 
 Only marks can be combined and animated. The work, in order:
 
 1. The editor's annotate tools write marks, and dragging an annotation edits its `T(…)`.
 2. `InsetSpec` gives way to `mark(plot)`.
-3. `T` takes `space` and `units`.
-4. Examples of one mark per row.
 
 The function `mark` adds methods to `Base.mark`, which remembers a position in a stream, for
 `Function` and `Makie.Observable`, two types Grafico does not own. The functions that turn a
