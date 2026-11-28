@@ -1,6 +1,7 @@
-// The status window: what the workspace does now, its work by type of value, the host, and the
-// errors. It opens above the status bar and reads the addresses `status`, `types` and `errors`
-// while it is open. Every read takes the time of the number of types and of the errors on screen.
+// The status window: what the workspace does now, its work by type of value, its last two minutes,
+// the host, and the errors. It opens above the status bar and reads the addresses `status`, `types`,
+// `timeline` and `errors` while it is open. Every read takes the time of the number of types, of the
+// seconds shown and of the errors on screen.
 
 import { whole, type Runtime } from './runtime'
 import { around } from './renderer'
@@ -10,6 +11,8 @@ import { fuzzy } from './picker'
 const LINE_HEIGHT = 22
 // Rates count the items of the last 5 seconds.
 const RATE_WINDOW = 5000
+// The seconds of the timeline that the window shows.
+const TIMELINE_SECONDS = 120
 
 /** One error of the workspace, as a row of the address `errors`. */
 type Failure = { index: number; id: string; call: string; summary: string; at?: number[] }
@@ -34,6 +37,8 @@ export function toggleStatus(rt: Runtime, errors = false) {
       <section class="status-activity"></section>
       <h3>By type</h3>
       <table class="status-types"><thead><tr><th>Type</th><th>Read</th><th>Processed</th><th>Failed</th><th>Time/item</th></tr></thead><tbody></tbody></table>
+      <h3>Last 2 minutes</h3>
+      <div class="status-timeline"></div>
       <h3>Host</h3>
       <div class="status-host"></div>
       <section class="status-errors">
@@ -84,6 +89,36 @@ export function toggleStatus(rt: Runtime, errors = false) {
         `<td>${fraction(row.processed, row.processes)}</td><td class="${row.failed ? 'failed' : ''}">${row.failed ? count(row.failed) : ''}</td>` +
         `<td>${row.jobs ? duration(row.seconds / Number(row.jobs)) : ''}</td></tr>`
     }).join('')
+  }
+
+  // One line for each measure of the timeline, a second for each point; the scale of a line goes
+  // from 0 to its largest value on screen, or to `top`. Pauses mark the seconds in which work
+  // remained and the items were not published for half a second.
+  const drawTimeline = async () => {
+    const columns = ['reads', 'processes', 'workers', 'bookkeeper', 'gc', 'unwritten', 'queued', 'gap', 'given']
+    const reply = await rt.read('timeline', { columns }).catch(() => null)
+    if (reply?.kind !== 'table') return
+    const column = (name: string) => Array.from(reply.table.getChild(name)?.toArray() ?? [], Number).slice(-TIMELINE_SECONDS)
+    const gap = column('gap'), given = column('given'), unwritten = column('unwritten'), queued = column('queued')
+    const paused = gap.map((g, i): number => (g >= 0.5 && given[i] + unwritten[i] + queued[i] > 0 ? 1 : 0))
+    const percent = (x: number) => `${Math.round(100 * x)}%`
+    const measures: [string, number[], (x: number) => string, number?][] = [
+      ['Reads', column('reads'), x => `${count(x)}/s`],
+      ['Processes', column('processes'), x => `${count(x)}/s`],
+      ['Workers', column('workers'), x => `${x.toFixed(1)} busy`, status.workers],
+      ['Bookkeeper', column('bookkeeper'), percent, 1],
+      ['GC', column('gc'), percent, 1],
+      ['Unwritten', unwritten, count],
+      ['Queued', queued, count],
+    ]
+    const points = (values: number[], top: number) => values.map((v, i) => `${i},${(1 - v / top).toFixed(3)}`).join(' ')
+    const spark = (values: number[], top: number) =>
+      `<svg viewBox="0 0 ${TIMELINE_SECONDS - 1} 1" preserveAspectRatio="none"><polyline points="${points(values, top)}"/></svg>`
+    $('.status-timeline').innerHTML = measures.map(([word, values, format, top]) =>
+      `<span>${word}</span>${spark(values, top ?? Math.max(1, ...values))}<span class="rate">${values.length ? format(values[values.length - 1]) : ''}</span>`
+    ).join('') + `<span>Pauses</span><svg viewBox="0 0 ${TIMELINE_SECONDS - 1} 1" preserveAspectRatio="none">` +
+      paused.map((p, i) => (p ? `<line class="pause" x1="${i}" x2="${i}" y1="0" y2="1"/>` : '')).join('') +
+      `</svg><span class="rate">${count(paused.reduce((a, b) => a + b, 0))}</span>`
   }
 
   // The error lines: with no filter, the lines on screen are read by their place in `errors`;
@@ -176,10 +211,11 @@ export function toggleStatus(rt: Runtime, errors = false) {
   }
   panel.addEventListener('keydown', keys)
 
-  // Follow the three addresses while the window is open; a timer keeps the rates current.
+  // Follow the four addresses while the window is open; a timer keeps the rates current.
   const stops = [
     rt.subscribe('status', drawStatus),
     rt.subscribe('types', drawTypes),
+    rt.subscribe('timeline', drawTimeline),
     rt.subscribe('errors', () => {
       everything = undefined
       return input.value ? filter() : drawErrors()
