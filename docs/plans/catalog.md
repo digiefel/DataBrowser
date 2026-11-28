@@ -26,8 +26,8 @@ item "Open a workspace with no work per item" in [0.2.3](../roadmap.md) tracks t
 - `tags.txt` keeps the tags, and the catalog keeps a copy of them for queries, so that losing the
   catalog never loses what the user wrote. Once the catalog has proven sturdy, the tags move into
   it and `tags.txt` goes away.
-- The catalog sits in the project folder, next to `databrowser.toml`, and a project can choose
-  another place.
+- The catalog sits in the folder of the project's Julia environment, next to `databrowser.toml`. A
+  `catalog` setting in the project's section of `databrowser.toml` can name another folder.
 - Saving the catalog costs the workers nothing: two writer threads save it while the workers
   compute, as fast as the workers give results.
 - Losing the catalog costs only a rerun. Until the first release, the workspace deletes a catalog
@@ -76,6 +76,11 @@ opens, the tree computes `by` for each of its members, sorts their numbers, and 
 memory while the group stays open, 4 bytes per member. A page of the tree is then a slice of that
 order, and a scrollbar knows every position. With the default order, by label, sorting took 22–39 µs
 for 50 members and 54 ms for 98,000.
+
+The top level of the tree is one more group, ordered by the same code. TODO(scale): with a million
+items at the top level, the default order reads a million labels from `catalog.lmdb`, about 2 s
+before the sort; if step 2 measures it as slow, `catalog.lmdb` saves the last order of each open
+group, so that the first frame shows it at once and the order is computed again in the background.
 
 ### What the engine keeps in memory
 
@@ -191,18 +196,12 @@ Each step ends with a measured change on the test project:
    `catalog.jls` and `keep_catalog!`. Measured: the bookkeeper's time in a full scan (catalog
    saves take 6 s of it today) and the time to reopen (20 s today).
 2. Keep only the numbers of the computations in memory, and check the code per kind and type.
-   Measured: time to the first frame and memory, at 73,000 items and on a synthetic million.
+   Measured: time to the first frame and memory, at 73,000 items and on a synthetic million, also
+   with a million items at the top level of the tree.
 
 ## Open questions
 
-1. **Where a project puts its catalog.** Proposal: a `catalog` setting in `databrowser.toml` that
-   names a folder, by default the project folder.
-2. **The top level of the tree.** The tree orders the items at the top level in the same way, and
-   how long that takes for millions of items is not measured; it depends on `by`. The orders of the
-   Sort menu (`SortKeys`) name only the label, the id and metadata keys, which are columns of
-   `catalog.duckdb`. Proposal: let DuckDB sort by them, and compute `by` in Julia only for an order
-   that a function of the user sets.
-3. **Jobs with many computations.** A job holds one computation today. A job could instead hold a
+1. **Jobs with many computations.** A job holds one computation today. A job could instead hold a
    batch of computations of one function, such as 1,000 calls to `process(project, x)` for items
    of one type: the worker runs them in a typed loop, and the bookkeeper applies the batch in one
    pass. If one call throws, its computation fails and the rest of the batch goes on. Batches would
