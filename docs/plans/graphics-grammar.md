@@ -210,6 +210,85 @@ drawn at 10⁻¹⁰; a column mapped as the half-length of `Errorbars` is a widt
 - Where `Result` belongs. It is to move out of this package into Core, as a general record of
   what a function produced from which inputs; that design is discussed separately.
 
+## Marks
+
+A *mark* is a drawing built from Grafico's shapes, such as `CircleMark`, `Segment` and
+`TextMark`: `+` puts marks on top of each other, and `T`, `U` and `R` move, scale and rotate them
+([Grafico README](../../lib/Grafico/README.md#graphic-marks)). Marks are the one way to draw on a
+figure. A figure annotation is a mark drawn once, a glyph is a mark drawn once for each row of
+data, and an inset is a whole plot placed as a mark.
+
+The place where the code writes a mark decides which part of the figure holds it:
+
+```julia
+spec = @plot data(df) * mapping(:time, :signal) begin
+    visual(Lines)
+    T(4.2, 2.5) * TextMark("peak")                                # at a point of the data
+    T(0.85, 0.06; space = :relative) * scalebar                   # in the corner of the panel
+    mapping(:time, :signal, :angle) * mark((x, y, θ) -> T(x, y; units = :pixel) * R(θ) * arrow)
+end
+
+figure(spec + T(0.6, 0.55) * U(0.35) * mark(zoomed))              # over the whole figure
+```
+
+| Where the code writes the mark | Where `T` places it | Drawn |
+|---|---|---|
+| a line of `@plot` | data coordinates | once |
+| a line of `@plot`, with `T(…; space = :relative)` | 0 to 1 of the panel | once |
+| `mapping(…) * mark(f)` | data coordinates | once for each row |
+| `figure(plot + mark)` | 0 to 1 of the figure | once |
+
+`scalebar` and `arrow` stand for marks built from shapes, such as
+`Segment((0, 0), (1, 0)) + T(0.5, 0.1) * TextMark("1 s")`.
+
+### Place and size
+
+A mark has two settings, as a Makie marker has `space` and `markerspace`:
+
+- `space` says where the outermost `T` of a mark puts it: `:data`, the default, or `:relative`,
+  for 0 to 1 of the panel. Only the outermost `T` takes it, so a mark keeps one place.
+- `units` says how big the shape is: data units, the default for shapes, or `:pixel`, the
+  default for text.
+
+The two settings are separate because a mark often needs both. A scale bar sits in the corner of
+the panel, and its bar stays 1 s long when the user zooms. Makie reads every point of one of its
+plots in the same `space`, so Grafico converts a mark's place into data coordinates itself, each
+time the axis limits change. With data units on two axes, such as seconds and volts, a rotated
+shape or a `CircleMark` is stretched by the axis; pixel units keep arrows and glyphs at one size
+on screen.
+
+A mark in data coordinates extends the axis limits as any layer does. A mark placed with
+`space = :relative` never does.
+
+### Animation
+
+The place of a mark can be an `Observable`, so the [motion grammar](../../lib/Grafico/README.md#composed-motion)
+moves it with `to`, as the [composition example](../../lib/Grafico/examples/recording/composition.jl)
+already does for an inset. Once annotations are marks, a label slides along a curve, an arrow
+grows and a region fades in with the same `to`, and no kind of annotation needs code of its own
+for animation.
+
+### Today
+
+Grafico has three separate ways to draw on a figure:
+
+- `AnnotationSpec`, written by the editor's annotate tools, has nine fixed kinds: text, arrow,
+  callout, vertical and horizontal span, rectangle, vertical and horizontal line, and fit label.
+- `InsetSpec` places a plot in a rectangle given as four numbers.
+- Marks: shapes, `mark(f)` for one mark per row, and `mark(plot)` for a placed plot, whose
+  placement can be an `Observable`.
+
+Only marks can be combined and animated. The work, in order:
+
+1. The editor's annotate tools write marks, and dragging an annotation edits its `T(…)`.
+2. `InsetSpec` gives way to `mark(plot)`.
+3. `T` takes `space` and `units`.
+4. Examples of one mark per row.
+
+The function `mark` adds methods to `Base.mark`, which remembers a position in a stream, for
+`Function` and `Makie.Observable`, two types Grafico does not own. The functions that turn a
+function or a plot into a mark still need a name of Grafico's own.
+
 ## Open design and implementation work
 
 1. Complete the grammar coverage and extension contract: custom statistics, output schemas,

@@ -538,7 +538,8 @@ Add figure annotations as `DataBrowserPlots`-owned, editable objects inside comp
 describe a figure rather than an item: arrows, text, regions, fit labels, and other axis-relative
 additions.
 
-- [ ] Define figure-annotation objects and their coordinate systems.
+- [ ] Define figure-annotation objects and their coordinate systems: figure annotations become
+  marks, as [marks](plans/graphics-grammar.md#marks) proposes.
 - [ ] Add, select, edit, move, style, and remove figure annotations through Julia and the GUI.
 - [ ] Attach annotations to axes, data coordinates, or layout coordinates as appropriate.
 - [ ] Integrate fit results and region selections without coupling them to item tags or notes.
