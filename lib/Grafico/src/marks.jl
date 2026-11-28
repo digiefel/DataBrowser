@@ -1,7 +1,6 @@
 using Dictionaries: dictionary
 using GeometryBasics: Point2f, Polygon
 using Makie: Makie, DataAspect, Figure, Lines, Poly
-import Base: mark
 import Makie: boundingbox
 import Makie.SpecApi as S
 
