@@ -1,14 +1,13 @@
 # The *timeline* of a workspace: what its engine did in each second, such as the reads that ended,
 # the time of the garbage collector and the length of the queues. A client draws it, as the status
-# window of DataBrowserLive does, and people and agents read it in a file to find out why a scan
-# slows down or pauses.
+# window of DataBrowserLive does, and people and agents read it to find out why a scan slows down or
+# pauses.
 #
 # The bookkeeper, the workers and the task that writes to the stores add to the `Counters` of the
 # workspace as they work, in place: an atomic addition, or an atomic maximum for the longest pass or
 # job and for the longest queues. Once a second, the task `record!` reads the counters and Julia's
-# own counters of the garbage collector and of the compiler, and adds one `Window` to the timeline:
-# in memory, where the address `timeline` gives the last `WINDOWS` of them, and as one line of the
-# file `timeline.tsv` next to the catalog, which each opening of the workspace starts again.
+# own counters of the garbage collector and of the compiler, and adds one `Window` to the timeline.
+# The timeline keeps the last `WINDOWS` of them in memory, and the address `timeline` gives them.
 
 # The seconds of a window, and the windows that the workspace keeps in memory: the last 10 minutes.
 const WINDOW_SECONDS = 1.0
@@ -84,18 +83,17 @@ end
 
 """
 The timeline of a workspace: its counters, and its last windows, under `lock`. `count` is the
-number of windows since the workspace opened, and `file` the file that holds them all. `wake`
-wakes `record!` before its time, when the workspace stops.
+number of windows since the workspace opened. `wake` wakes `record!` before its time, when the
+workspace stops.
 """
 mutable struct Timeline
     const counters::Counters
     const windows::Vector{Window}
     count::Int
     const lock::ReentrantLock
-    const file::String
     const wake::Base.Event
 end
-Timeline(file::AbstractString) = Timeline(Counters(), Window[], 0, ReentrantLock(), String(file), Base.Event(true))
+Timeline() = Timeline(Counters(), Window[], 0, ReentrantLock(), Base.Event(true))
 
 """The last `WINDOWS` windows of the timeline, oldest first."""
 function windows(timeline::Timeline)::Vector{Window}
@@ -108,15 +106,10 @@ end
 """
     record!(timeline, workspace)
 
-Add a window to the timeline of `workspace` each second, in memory and in its file, and a last one
-when the workspace stops. Each new window gives the address `timeline` a new revision.
+Add a window to the timeline of `workspace` each second, and a last one when the workspace stops. Each new window gives the address `timeline` a new revision.
 """
 function record!(timeline::Timeline, workspace)::Nothing
     counters, token = timeline.counters, get_token(workspace.cancel_source)
-    mkpath(dirname(timeline.file))
-    io = open(timeline.file, "w")
-    println(io, join(fieldnames(Window), '\t'))
-    flush(io)
     Base.cumulative_compile_timing(true)
     try
         opened = start = time_ns()
@@ -161,8 +154,6 @@ function record!(timeline::Timeline, workspace)::Nothing
                     (timeline.windows[timeline.count % WINDOWS + 1] = window)
                 timeline.count += 1
             end
-            println(io, join((x isa Float64 ? @sprintf("%.4g", x) : string(x) for x in (getfield(window, i) for i in 1:fieldcount(Window))), '\t'))
-            flush(io)
             views = workspace.views
             @lock views.lock views.revisions["timeline"] = get(views.revisions, "timeline", 0) + 1
             notify(views.event)
@@ -170,7 +161,6 @@ function record!(timeline::Timeline, workspace)::Nothing
         end
     finally
         Base.cumulative_compile_timing(false)
-        close(io)
     end
     return nothing
 end

@@ -461,7 +461,7 @@ function Workspace(
         Base.Lockable(Task[]), ReentrantLock(),
         Base.Threads.Atomic{Int}(0), -1 => WorkspaceStatus(),
         CancellationTokenSource(), false,
-        Timeline(joinpath(dirname(catalog), "timeline.tsv")),
+        Timeline(),
     )
     ## The trees show the items of the catalog at once.
     for x in Int32(1):Int32(length(engine.ids))

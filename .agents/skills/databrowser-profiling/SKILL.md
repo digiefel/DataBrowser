@@ -15,19 +15,22 @@ the code. This is not a sampling profiler.
 
 ## 0. Read the timeline first
 
-Every workspace records its *timeline*: one line each second of what the engine did, such as the
-reads and calls of `process` that ended, the busy workers, the time of the bookkeeper and of the
-garbage collector, and the queues. It goes to `timeline.tsv` next to the catalog, in the folder of
-the project (the active environment, next to `databrowser.toml`), and each opening starts the file
-again. It is
-always on: its counters add no time or bytes per item that the engine benchmark can tell from its
-noise. Print it, with each pause and drop and what happened in it, while the workspace runs or
-after:
+Every workspace records its *timeline*: what the engine did in each second, such as the reads and
+calls of `process` that ended, the busy workers, the time of the bookkeeper and of the garbage
+collector, and the queues. The workspace keeps the last 10 minutes of it in memory, at the address
+`timeline`, and saves no file. It is always on: its counters add no time or bytes per item that the
+engine benchmark can tell from its noise. `timeline.jl` prints it, with each pause and drop and
+what happened in it, in the session of the workspace, while the workspace runs or before it closes:
 
-```sh
-julia .agents/skills/databrowser-profiling/timeline.jl            # timeline.tsv of the current folder
-julia .agents/skills/databrowser-profiling/timeline.jl <file> 60  # a file, in 60 rows
+```julia
+include(".agents/skills/databrowser-profiling/timeline.jl")
+windows = timeline_windows(workspace)    # the seconds that the workspace keeps now
+print_timeline(windows)                  # or print_timeline(windows, 60), in 60 rows
+write_timeline("scan.tsv", windows)      # a file, to print later with `julia timeline.jl scan.tsv`
 ```
+
+For a scan longer than 10 minutes, call `timeline_windows(workspace, windows)` every few minutes:
+it adds the seconds that `windows` lacks.
 
 The columns are described on the struct `Window` in `lib/DataBrowserCore/src/Workspace/Timeline.jl`.
 The status window of DataBrowserLive draws the last two minutes of it.
