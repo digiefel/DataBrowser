@@ -39,8 +39,9 @@ given to `register_item!` and `register_collection!`. Plots are registered with 
 that accepts a source item wins.
 
 `values` is the file of the `DuckDBStore` that keeps the values of the project, so they stay
-available when the workspace opens again. An item that `read` gives is not kept when its
-registration has no `process` and no `analyze`: a view that needs it reads its source item again.
+available when the workspace opens again. An item that `read` gives is not kept, unless the
+`process` or `analyze` of an `eager` registration takes it: a view that needs it reads its source
+item again.
 
 `Name` is the name of the project as a `Symbol`. The registrations define methods for
 `Project{Name}`, so projects with different names have methods of their own, while projects with
@@ -55,12 +56,15 @@ mutable struct Project{Name} <: AbstractProject
 end
 
 DataBrowserAPI.storage(project::Project, ::Type) = DuckDBStore(project.values)
-# The `:made` item of a registration without `process` and `analyze` comes from `read`, and is not kept.
-# TODO: neither is a `:read` item, once the engine runs the `process` that takes it while it is in
-# memory; today a scan reads every source item first, so the `process` would read it again.
+# An item that `read` gives is not kept: a `:made` item of a registration without `process` and
+# `analyze`, and a `:read` item, unless an `eager` registration processes it during the scan.
+# TODO: not even that one, once the engine runs the `process` that takes it while it is in memory;
+# today a scan reads every source item first, so the `process` would read it again.
 function DataBrowserAPI.storage(project::Project, ::Type{<:RegisteredDataItem{K,S}}) where {K,S}
     at = findfirst(r -> r.kind === K, project.recipes)
-    from_read = S === :made && at !== nothing && project.recipes[at].process === project.recipes[at].analyze === nothing
+    at === nothing && return DuckDBStore(project.values)
+    recipe = project.recipes[at]
+    from_read = S === :read ? !recipe.eager : S === :made && recipe.process === recipe.analyze === nothing
     return from_read ? nothing : DuckDBStore(project.values)
 end
 # The groups of the source and of its source items take nothing to make again.

@@ -35,8 +35,8 @@ Create an empty project. Register item and collection recipes into it afterwards
 
 The values of the project are kept in the file `values.duckdb`, in the folder of the Julia
 environment that is active when the project is defined, so they stay available when the workspace
-opens again. An item that `read` gives is not kept when its registration has no `process` and no
-`analyze`: a view that needs it reads its source item again.
+opens again. An item that `read` gives is not kept, unless the `process` or `analyze` of an `eager`
+registration takes it: a view that needs it reads its source item again.
 
 Each registration defines methods of `read`, `process` and `label` for the type of the project,
 which holds the name of the project. So projects with the same name share these methods. Also, a
