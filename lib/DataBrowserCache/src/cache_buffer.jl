@@ -353,32 +353,34 @@ function _saved(value)
 end
 
 """
-The DuckDB column type that holds the saved form `saved`. An error when a part of it has no type,
-as an empty vector or dictionary, or a field that is `nothing`.
+The DuckDB column type that holds the saved form `saved`, or `nothing` when a part of it has no
+type: an empty vector or dictionary, a vector or dictionary that holds values of different column
+types, or a field that is `nothing`.
 """
-function _saved_sql(saved)::String
+function _saved_sql(saved)::Union{Nothing,String}
     saved isa Bool && return "BOOLEAN"
     saved isa Integer && return "BIGINT"
     saved isa AbstractFloat && return "DOUBLE"
     saved isa AbstractString && return "VARCHAR"
     saved isa Date && return "DATE"
     saved isa DateTime && return "TIMESTAMP"
+    ## One type for all the elements, or for all the keys and all the values; a missing element is
+    ## a `NULL` of any type.
+    one_type(parts) = (types = unique(_saved_sql(x) for x in parts if !ismissing(x)); length(types) == 1 ? only(types) : nothing)
     if saved isa AbstractVector
-        ## A missing element is a `NULL` of any type.
-        types = unique(_saved_sql.(Iterators.filter(!ismissing, saved)))
-        isempty(types) && error("an empty vector has no column type")
-        length(types) == 1 || error("a vector holds values of different column types: $(join(types, ", "))")
-        return only(types) * "[]"
+        type = one_type(saved)
+        return type === nothing ? nothing : type * "[]"
     end
     if saved isa AbstractDict
-        isempty(saved) && error("an empty dictionary has no column type")
-        types = [unique(_saved_sql.(collect(part))) for part in (keys(saved), values(saved))]
-        all(==(1) ∘ length, types) || error("a dictionary holds keys or values of different column types")
-        return "MAP($(only(types[1])), $(only(types[2])))"
+        key, value = one_type(keys(saved)), one_type(values(saved))
+        return key === nothing || value === nothing ? nothing : "MAP($key, $value)"
     end
-    saved isa NamedTuple && return "STRUCT(" *
-        join(["$(_quote_identifier(String(name))) $(_saved_sql(field))" for (name, field) in pairs(saved)], ", ") * ")"
-    error("a part of type $(typeof(saved)) has no column type")
+    if saved isa NamedTuple
+        fields = map(_saved_sql, values(saved))
+        any(isnothing, fields) && return nothing
+        return "STRUCT(" * join(["$(_quote_identifier(String(name))) $field" for (name, field) in zip(keys(saved), fields)], ", ") * ")"
+    end
+    return nothing
 end
 
 """
@@ -535,21 +537,18 @@ function WideRowStore{K}(
 end
 
 """
-The column that `value` under `name` starts. An error when the value cannot be saved: it has no
+The column that `value` under `name` starts, or the reason why the value cannot be saved: it has no
 DuckDB type, or `StructUtils.make` does not build it again from its saved form.
 """
-function _new_column(name::Symbol, value)::MetadataColumn
+function _new_column(name::Symbol, value)::Union{MetadataColumn,String}
     T = typeof(value)
-    problem = try
-        saved = _saved(value)
-        sql = _saved_sql(saved)
-        isequal(_saved(StructUtils.make(T, saved)), saved) &&
-            return MetadataColumn(name, _type_name(T), T, sql)
-        "its saved form builds a different value"
-    catch error
-        first(split(sprint(showerror, error), '\n'))
-    end
-    error("metadata :$name cannot be saved: a $T, and $problem")
+    saved = try _saved(value) catch error; return first(split(sprint(showerror, error), '\n')) end
+    sql = _saved_sql(saved)
+    sql === nothing && return "a part of it has no column type, as an empty vector or dictionary, " *
+        "values of different types in one vector or dictionary, or `nothing`"
+    built = try _saved(StructUtils.make(T, saved)) catch error; return first(split(sprint(showerror, error), '\n')) end
+    isequal(built, saved) || return "its saved form builds a different value"
+    return MetadataColumn(name, _type_name(T), T, sql)
 end
 
 """
@@ -582,7 +581,11 @@ function edit!(store::WideRowStore{K}, rows::AbstractVector{<:Pair{K}}; fresh=()
                 store.columns[column] = MetadataColumn(name, found.name, typeof(value), found.sql)
                 store.typed[(name, typeof(value))] = column
             else
-                haskey(new, column) || (new[column] = _new_column(name, value))
+                if !haskey(new, column)
+                    found = _new_column(name, value)
+                    found isa String && error("metadata :$name cannot be saved: a $(typeof(value)), and $found")
+                    new[column] = found
+                end
             end
         end
         if new !== nothing

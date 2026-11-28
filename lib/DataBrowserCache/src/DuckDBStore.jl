@@ -109,10 +109,12 @@ end
 # the same as the column of its type, or for a new type, the saved form builds the value again.
 function _cell(rows::WideRowStore, name::Symbol, value)::Bool
     _fixed_shape(typeof(value)) || return false
+    ## `_saved` fails only for a type that `StructUtils` cannot lower.
     sql = try _saved_sql(_saved(value)) catch; return false end
+    sql === nothing && return false
     known = column_sql(rows, name, typeof(value))
     known === nothing || return known == sql
-    return try (_new_column(name, value); true) catch; false end
+    return _new_column(name, value) isa MetadataColumn
 end
 
 # Add the parts of `value` to `rows`: the part `parent` holds it under `key`.

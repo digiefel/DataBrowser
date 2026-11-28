@@ -15,7 +15,7 @@ function ItemTable(ids::AbstractVector{String}, labels::AbstractVector{String}, 
     ## The column type of each metadata name: the type of all its values, or else text.
     types = map(saved) do (_, values)
         found = unique(_saved_sql(x) for x in values if x !== missing)
-        length(found) == 1 ? only(found) : issubset(found, ("BIGINT", "DOUBLE")) ? "DOUBLE" : "VARCHAR"
+        length(found) == 1 && only(found) !== nothing ? only(found) : issubset(found, ("BIGINT", "DOUBLE")) ? "DOUBLE" : "VARCHAR"
     end
     ## TODO(scale): fill the table with a DuckDB appender, without SQL text: making it takes about
     ## 9 µs per item, after each publish that a query follows.
