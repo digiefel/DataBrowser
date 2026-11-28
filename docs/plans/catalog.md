@@ -97,8 +97,10 @@ with the number of items runs afterwards, in the background, and only turns resu
   such as `process` on values of one type, and compares it with the saved one. A project has a few
   dozen of them. When one changed, its key in `catalog.lmdb` lists its computations, which turn
   stale, and their readers follow.
-- The source gives its source items again, and the workspace compares each fingerprint with the
-  saved one (open question 1).
+- The source gives its source items again, and the workspace compares the fingerprint of each one
+  with the saved one: a changed fingerprint turns the read stale. The catalog saves the fingerprint
+  as text, its `repr`. A read that must run for another reason, such as a changed `read` method,
+  runs when the source gives its source item.
 
 ### `catalog.duckdb`: queries over every item
 
@@ -133,11 +135,13 @@ On a synthetic catalog, with 4 Julia threads and 4 DuckDB threads:
 
 ## Keeping the files and the stores in step
 
-A kill can land between the commits of the two files, or between the catalog and a store, so the
-catalog follows three rules:
+A kill or a power loss can land between the commits of the two files, or between the catalog and a
+store. The user never has to repair anything: the catalog follows three rules, so that such an exit
+costs at most a rerun of the results it lost, and a catalog that fails to open is deleted and built
+again, which costs a full rerun. The rules:
 
 1. Each batch has a number that only grows, and each file saves the number of its last batch in
-   the batch's transaction. On opening, the lower of the two numbers wins: a computation whose
+   the batch's transaction. Either file can be the one ahead. On opening, the lower of the two numbers wins: a computation whose
    result in the other file is newer turns stale and runs again. With DuckDB 5,000 or 20,000
    results ahead, the repair took 65 ms, and then both files agreed.
 2. When a result replaces another, the catalog notes in the same transaction which value its store
@@ -191,22 +195,14 @@ Each step ends with a measured change on the test project:
 
 ## Open questions
 
-1. **Source items that changed while the workspace was closed.** The source gives all its source
-   items again at opening, and the workspace compares each fingerprint with the saved one in the
-   background. Before that pass ends, a read that must run either waits for it, or the source finds
-   a source item by its id.
-2. **LMDB ahead of DuckDB.** A power loss, unlike a kill, can leave LMDB ahead. The repair then
-   needs a pass over the computations in LMDB, or a short list of the last batches kept in LMDB; it
-   is not measured. The measurements also ran without a sync to disk at each LMDB commit, whose cost
-   is not measured either.
-3. **Where a project puts its catalog.** Proposal: a `catalog` setting in `databrowser.toml` that
+1. **Where a project puts its catalog.** Proposal: a `catalog` setting in `databrowser.toml` that
    names a folder, by default the project folder.
-4. **The top level of the tree.** The tree orders the items at the top level in the same way, and
+2. **The top level of the tree.** The tree orders the items at the top level in the same way, and
    how long that takes for millions of items is not measured; it depends on `by`. The orders of the
    Sort menu (`SortKeys`) name only the label, the id and metadata keys, which are columns of
    `catalog.duckdb`. Proposal: let DuckDB sort by them, and compute `by` in Julia only for an order
    that a function of the user sets.
-5. **Jobs with many computations.** A job holds one computation today. A job could instead hold a
+3. **Jobs with many computations.** A job holds one computation today. A job could instead hold a
    batch of computations of one function, such as 1,000 calls to `process(project, x)` for items
    of one type: the worker runs them in a typed loop, and the bookkeeper applies the batch in one
    pass. If one call throws, its computation fails and the rest of the batch goes on. Batches would
