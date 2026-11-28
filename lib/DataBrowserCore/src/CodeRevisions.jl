@@ -9,15 +9,12 @@ script again changes nothing, and the cache can keep a revision from one session
 revision follows only the code that can change during a session: `Main`, and the packages that an
 environment develops from a local folder (`Pkg.develop`) or is itself, except DataBrowser's own
 packages. Base, the standard library and every other package count through the Julia version and
-the versions that the Manifest gives to the packages whose code the computation reaches, with
-their dependencies.
+the Manifest instead.
 
 The revision reads the code without running it, and takes in every method that a computation may
-call: every method of a reached function is part of it, and so is every project method added to a
-library function for a type that the computation reaches, such as `Base.show` for a project type. A
-project method added to a library function for library types only, such as `Base.:+` for two
-vectors, is part of the revision of every computation. The revision lists in `untracked` the code
-that it cannot follow. See
+call: every method of a reached function is part of it, and every project method added to a library
+function (such as `Base.show` or `Base.iterate` for a project type) is part of the revision of every
+computation. The revision lists in `untracked` the code that it cannot follow. See
 `research_notes/code-change-detection/design.md`.
 """
 module CodeRevisions
@@ -49,8 +46,8 @@ const LOCK = ReentrantLock()
 """
 Whether code in `mod` can change during a session: `Main` and the modules made in it, and the
 packages that an environment of the load path develops from a local folder (`Pkg.develop`), or that
-an environment is itself. DataBrowser's own packages count as libraries (see [`databrowser`](@ref)),
-and so do packages that are in no environment, such as the one VS Code loads into the session.
+an environment is itself. DataBrowser's own packages count as libraries, and so do packages that
+are in no environment, such as the one VS Code loads into the session.
 """
 function changeable(mod::Module)::Bool
     return @lock LOCK get!(CHANGEABLE, mod) do
@@ -207,103 +204,49 @@ literal(@nospecialize(x))::Bool = x isa QuoteNode || x isa Symbol
 # Project methods on library functions
 # ---------------------------------------------------------------------------
 
-# The methods that changeable modules add to library functions, for one world age.
-const EXTENSIONS = Ref{Pair{UInt,Vector{Tuple{Method,Vector{Core.TypeName}}}}}(UInt(0) => [])
+# The walk of the methods that changeable modules add to library functions, for one world age.
+const EXTENSIONS = Ref{Any}(nothing)
 
 """
-The methods that changeable modules add to functions they do not own, such as `Base.show` for a
-project type, each with the changeable types of its signature. Library code may call any of them
-with a value of these types, so each counts for every computation that reaches one of its types,
-or for every computation when it has none. DataBrowser's own functions are left out, because the
-roots of each computation already include the project methods of the DataBrowser functions that
-it calls.
+The parts of the methods that changeable modules add to functions they do not own, such as
+`Base.show` for a project type. Library code may call any of them, so each counts for every
+computation. DataBrowser's own functions are left out, because the roots of each computation
+already include the project methods of the DataBrowser functions that it calls.
 """
-function extensions(world::UInt)::Vector{Tuple{Method,Vector{Core.TypeName}}}
+function extensions(world::UInt)
     known = @lock LOCK EXTENSIONS[]
-    first(known) == world && return last(known)
-    found = Tuple{Method,Vector{Core.TypeName}}[]
+    known !== nothing && first(known) == world && return last(known)
+    walk = Walk(world)
     Base.visit(Core.methodtable) do method
         changeable(method.module) || return
         library(method) || return
         ## A replaced method stays in the table; keep only the methods of this world.
         live = Base._methods_by_ftype(method.sig, -1, world)
-        live !== nothing && any(match -> match.method === method, live) || return
-        types = Core.TypeName[]
-        own_types!(types, method.sig)
-        push!(found, (method, unique!(types)))
+        live !== nothing && any(match -> match.method === method, live) && follow!(walk, method)
     end
+    finish!(walk)
+    found = (walk.parts, walk.untracked)
     @lock LOCK EXTENSIONS[] = world => found
     return found
 end
 
-# Add to `types` the changeable types that the type `x` names, also in its parameters.
-function own_types!(types::Vector{Core.TypeName}, @nospecialize(x))::Nothing
-    if x isa UnionAll
-        own_types!(types, Base.unwrap_unionall(x))
-    elseif x isa Union
-        own_types!(types, x.a)
-        own_types!(types, x.b)
-    elseif x isa DataType
-        changeable(parentmodule(x)) && push!(types, x.name)
-        foreach(parameter -> own_types!(types, parameter), x.parameters)
-    elseif x isa TypeVar
-        own_types!(types, x.ub)
-    end
-    return nothing
-end
-
-# The entries of the Manifest of the active environment, read once per session: the packages
-# that it describes change only between sessions.
-const MANIFEST = Ref{Union{Nothing,Dict{Base.UUID,Tuple{String,Vector{Base.UUID}}}}}(nothing)
+# Computed once per session: the packages that it describes change only between sessions.
+const ENVIRONMENT = Ref{Union{Nothing,String}}(nothing)
 
 """
-The text that stands for each package of the Manifest of the active environment, with the
-packages that it depends on. A package developed from a local folder has no text: the walk follows
-its code, or it is a package of DataBrowser.
+A hash of the Julia version and the package versions of the active environment. It stands for the
+code of the packages that the walk does not follow, which changes only between sessions, when they
+are upgraded.
 """
-function manifest()::Dict{Base.UUID,Tuple{String,Vector{Base.UUID}}}
-    known = @lock LOCK MANIFEST[]
+function environment()::String
+    known = @lock LOCK ENVIRONMENT[]
     known === nothing || return known
-    found = Dict{Base.UUID,Tuple{String,Vector{Base.UUID}}}()
     project = Base.active_project()
-    path = project === nothing ? nothing : Base.project_file_manifest_path(project)
-    packages = path === nothing || !isfile(path) ? Dict() : get(TOML.parsefile(path), "deps", Dict())
-    ## A dependency is named, or named with its uuid when two packages have its name.
-    uuid(name) = Base.UUID(only(packages[name])["uuid"])
-    for (name, entries) in packages, entry in entries
-        deps = get(entry, "deps", String[])
-        text = haskey(entry, "path") ? "" : join((name, entry["uuid"],
-            (get(entry, key, "") for key in ("version", "git-tree-sha1", "repo-url", "repo-rev"))...), ' ')
-        found[Base.UUID(entry["uuid"])] = (text, deps isa AbstractDict ? Base.UUID.(collect(values(deps))) : uuid.(deps))
-    end
-    @lock LOCK MANIFEST[] = found
+    manifest = project === nothing ? nothing : Base.project_file_manifest_path(project)
+    text = string(VERSION, '\n', manifest === nothing || !isfile(manifest) ? "" : read(manifest, String))
+    found = bytes2hex(sha1(text))
+    @lock LOCK ENVIRONMENT[] = found
     return found
-end
-
-"""
-A hash of the Julia version and of the versions of the library packages in `libraries`, with every
-package that they depend on. It stands for the code of these packages, which the walk does not
-follow, and which changes only between sessions, when they are upgraded.
-"""
-function environment(libraries::Set{Module})::String
-    entries = manifest()
-    texts = [string(VERSION)]
-    pending = Base.UUID[]
-    for mod in libraries
-        uuid = Base.PkgId(mod).uuid
-        ## A package outside the Manifest, such as one of the default environment, has its version.
-        uuid !== nothing && haskey(entries, uuid) ? push!(pending, uuid) : push!(texts, string(mod, ' ', pkgversion(mod)))
-    end
-    seen = Set{Base.UUID}()
-    while !isempty(pending)
-        uuid = pop!(pending)
-        (uuid in seen || !haskey(entries, uuid)) && continue
-        push!(seen, uuid)
-        text, deps = entries[uuid]
-        push!(texts, text)
-        append!(pending, deps)
-    end
-    return bytes2hex(sha1(join(sort!(texts), '\n')))
 end
 
 """Whether `method` adds to a function of a library, other than `read` or `process` of DataBrowser."""
@@ -326,20 +269,7 @@ function library(method::Method)::Bool
     return !changeable(owner) && !databrowser(owner)
 end
 
-# The folder of DataBrowser's packages, such as `lib/DataBrowserCore`.
-const PACKAGES = normpath(joinpath(@__DIR__, "..", ".."))
-
-"""
-Whether `mod` belongs to DataBrowser: a package whose name starts with `DataBrowser`, or another
-package of the folder of DataBrowser's packages, such as Grafico. Their code is the same for every
-computation, which they run but do not compute.
-"""
-function databrowser(mod::Module)::Bool
-    root = Base.moduleroot(mod)
-    startswith(String(nameof(root)), "DataBrowser") && return true
-    folder = pkgdir(root)
-    return folder !== nothing && normpath(dirname(folder) * "/") == PACKAGES
-end
+databrowser(mod::Module)::Bool = startswith(String(nameof(Base.moduleroot(mod))), "DataBrowser")
 
 # ---------------------------------------------------------------------------
 # The walk
@@ -355,22 +285,12 @@ mutable struct Walk
     seen::IdDict{Any,Nothing}
     parts::Vector{Pair{String,String}}
     untracked::Vector{String}
-    ## The changeable types reached, and the library packages whose code the walk reached.
-    types::Set{Core.TypeName}
-    libraries::Set{Module}
     ## Each a thing to follow and the index in `steps` of the step that reached it, 0 for a root.
     pending::Vector{Tuple{Any,Int}}
     steps::Vector{Tuple{Any,Int}}
     step::Int
 end
-Walk(world::UInt) = Walk(world, IdDict{Any,Nothing}(), Pair{String,String}[], String[], Set{Core.TypeName}(), Set{Module}(), [], [], 0)
-
-# Note that the walk reached the code of `mod`, when it is a library package.
-function library!(walk::Walk, mod::Module)::Nothing
-    root = Base.moduleroot(mod)
-    (root === Main || root === Base || root === Core || changeable(root) || databrowser(root)) || push!(walk.libraries, root)
-    return nothing
-end
+Walk(world::UInt) = Walk(world, IdDict{Any,Nothing}(), Pair{String,String}[], String[], [], [], 0)
 
 """The methods of a callable type, to follow."""
 struct MethodsOf
@@ -422,24 +342,15 @@ function code_revision(roots::AbstractVector)::CodeRevision
     try
         foreach(root -> !(root isa Method) || changeable(root.module) ? follow!(walk, root) : nothing, roots)
         finish!(walk)
-        ## The methods added to library functions for the types reached, which can reach more types.
-        added = true
-        while added
-            added = false
-            for (method, types) in extensions(walk.world)
-                haskey(walk.seen, method) && continue
-                (isempty(types) || any(in(walk.types), types)) || continue
-                follow!(walk, method)
-                added = true
-            end
-            finish!(walk)
-        end
+        parts, untracked = extensions(walk.world)
+        append!(walk.parts, parts)
+        append!(walk.untracked, untracked)
     catch error
         ## Each step catches its own errors: this is an error of the walk itself.
         @error "Could not follow the code of a computation" exception=(error, catch_backtrace()) maxlog=1
         return CodeRevision("not tracked", [], ["the code could not be followed: $(sprint(showerror, error))"])
     end
-    push!(walk.parts, "Julia and package versions" => environment(walk.libraries))
+    push!(walk.parts, "Julia and package versions" => environment())
     ## Closures, among others, share one name, so the same part can appear more than once.
     unique!(sort!(walk.parts))
     return CodeRevision(bytes2hex(sha1(join(last.(walk.parts), '\n'))), walk.parts, sort!(unique!(walk.untracked)))
@@ -469,7 +380,6 @@ function visit!(walk::Walk, @nospecialize(x))::Nothing
         catch
             x.mod
         end
-        changeable(owner) || library!(walk, owner)
         if !(value isa Union{Function,Type,Module}) && changeable(owner)
             ## TODO: a global that is reassigned, or constant data that is changed in place, changes
             ## no method, so the revision shows it only after the next method definition.
@@ -482,7 +392,6 @@ function visit!(walk::Walk, @nospecialize(x))::Nothing
         T = Base.unwrap_unionall(x)
         T isa DataType && visit_type!(walk, T)
     elseif x isa Function
-        library!(walk, parentmodule(typeof(x)))
         follow!(walk, MethodsOf(typeof(x)))
         ## A closure carries the values it captured.
         if !Base.issingletontype(typeof(x)) && !haskey(walk.seen, x)
@@ -538,8 +447,7 @@ function visit_type!(walk::Walk, T::DataType)::Nothing
     ## The methods of one function or closure. An abstract type, such as a field `::Function`, would
     ## bring in every function: the value in the field is followed instead.
     T <: Function && return isconcretetype(T) ? follow!(walk, MethodsOf(T)) : nothing
-    changeable(parentmodule(T)) || return library!(walk, parentmodule(T))
-    push!(walk.types, T.name)
+    changeable(parentmodule(T)) || return nothing
     fields = isstructtype(T) && !isabstracttype(T) ? collect(zip(fieldnames(T), fieldtypes(T))) : []
     part = @lock LOCK get(TYPES, T, nothing)
     if part === nothing
@@ -633,10 +541,8 @@ function contents!(walk::Walk, context, @nospecialize(x), seen::IdDict{Any,Nothi
         put(string(typeof(x), length(x)))
         foreach(element -> value_hash!(walk, context, element, seen, depth + 1), x)
     else
-        ## Structs, named tuples, `Ref` and the boxes of captured variables: field by field. The
-        ## methods for the type of the value count, as for a type that the code names.
+        ## Structs, named tuples, `Ref` and the boxes of captured variables: field by field.
         put(normal(typeof(x)))
-        follow!(walk, typeof(x))
         for i in 1:nfields(x)
             isdefined(x, i) ? value_hash!(walk, context, getfield(x, i), seen, depth + 1) : put("<undef>")
         end

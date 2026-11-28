@@ -391,11 +391,6 @@ DataBrowserAPI.eager(::ClosedProject, ::EngineItem) = true
             reads = CLOSED_READS[]
             reopened(ws -> @test first_value(ws) == [2])
             @test CLOSED_READS[] == reads
-            # Code that the read does not reach, also a method of a library function.
-            @eval struct ClosedPlot end
-            @eval Base.show(io::IO, ::ClosedPlot) = print(io, "plot")
-            reopened(ws -> @test first_value(ws) == [2])
-            @test CLOSED_READS[] == reads
             @eval closed_scale() = 3
             reopened(ws -> @test first_value(ws) == [3])
             @eval closed_count() = 2
