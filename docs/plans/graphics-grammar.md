@@ -224,45 +224,43 @@ The place where the code writes a mark decides which part of the figure holds it
 spec = @plot data(df) * mapping(:time, :signal) begin
     visual(Lines)
     T(4.2, 2.5) * TextMark("peak")                                # at a point of the data
-    T(0.85, 0.06; space = :relative) * scalebar                   # in the corner of the panel
-    mapping(:time, :signal, :angle) * mark((x, y, θ) -> T(x, y; units = :pixel) * R(θ) * arrow)
+    T(0.85rel, 0.06rel) * scalebar                                # in the corner of the panel
+    mapping(:time, :signal, :angle) * mark((x, y, θ) -> T(x, y) * R(θ) * Segment((0, 0), (14px, 0)))
 end
 
 figure(spec + T(0.6, 0.55) * U(0.35) * mark(zoomed))              # over the whole figure
 ```
 
-| Where the code writes the mark | Where `T` places it | Drawn |
+| Where the code writes the mark | What its numbers are | Drawn |
 |---|---|---|
-| a line of `@plot` | data coordinates | once |
-| a line of `@plot`, with `T(…; space = :relative)` | 0 to 1 of the panel | once |
-| `mapping(…) * mark(f)` | data coordinates | once for each row |
+| a line of `@plot` | values on the axes, `rel` or `px` | once |
+| `mapping(…) * mark(f)` | values on the axes, `rel` or `px` | once for each row |
 | `figure(plot + mark)` | 0 to 1 of the figure | once |
 
-`scalebar` and `arrow` stand for marks built from shapes, such as
-`Segment((0, 0), (1, 0)) + T(0.5, 0.1) * TextMark("1 s")`.
+`scalebar` stands for a mark built from shapes, such as
+`Segment((0, 0), (1, 0)) + T(0.5, 0) * T(0, 4px) * TextMark("1 s")`.
 
-### Place and size
+### Units
 
-A mark has two settings, as a Makie marker has `space` and `markerspace`:
+Each number of a mark can carry its unit, written right after it, as Unitful.jl writes `5m`:
 
-- `space` says where the outermost `T` of a mark puts it: `:data`, the default, or `:relative`,
-  for 0 to 1 of the panel. Only the outermost `T` takes it, so a mark keeps one place.
-- `units` says how big the shape is: data units, the default, `:pixel`, or `:relative`. Text keeps
-  its font size in pixels, so for a `TextMark` the units only move it.
+- a plain number is a value on the axis;
+- `0.85rel` is a fraction of the panel, from its left or bottom edge;
+- `14px` is pixels, the unit of `fontsize` and `markersize`.
 
-Each setting takes one symbol, or a pair for x and y: a band over the whole height of the panel
-is `T(xmin, 0; space = (:data, :relative), units = (:data, :relative)) * RectMark(…)`.
+The unit belongs to each number, not to the mark, because one mark often needs several. A scale
+bar sits in the corner of the panel and is 1 s long; an arrow sits on a data point and is 14 px
+long; a band can run from the edge of the panel to x = 5, as `VSpanMark(0rel, 5)`. Makie reads every
+point of one of its plots in the same `space`, so Grafico converts these numbers into values on the
+axes itself, each time the limits or the size of the panel change.
 
-The two settings are separate because a mark often needs both. A scale bar sits in the corner of
-the panel, and its bar stays 1 s long when the user zooms. Makie reads every point of one of its
-plots in the same `space`, so Grafico converts a mark's place into data coordinates itself, each
-time the axis limits change. With data units on two axes, such as seconds and volts, a rotated
-shape or a `CircleMark` is stretched by the axis; pixel units keep arrows and glyphs at one size
-on screen.
+`T` adds numbers, so a coordinate can have several units, as in `T(x, y) * T(0, 4px)`: 4 px above a
+data point. The leftmost `T` with a value on the axis or a `rel` decides where the coordinate is
+measured from, the zero of the axis or the edge of the panel. Inside `T(0.85rel, 0.06rel)`, the bar
+of the scale bar is then a length of 1 on the axis.
 
-The axis limits include a mark only on an axis where its place is a data value: the whole mark
-when its units are data too, else only its place. A mark placed with `space = :relative` never
-changes the limits.
+The axis limits include a coordinate only when it is measured from the zero of the axis, so a mark
+in a corner of the panel or a band from its edge never changes them.
 
 ### Animation
 
@@ -279,8 +277,8 @@ Grafico has three separate ways to draw on a figure:
 - `AnnotationSpec`, written by the editor's annotate tools, has nine fixed kinds: text, arrow,
   callout, vertical and horizontal span, rectangle, vertical and horizontal line, and fit label.
 - `InsetSpec` places a plot in a rectangle given as four numbers.
-- Marks: shapes, lines of `@plot` placed by `T(…; space, units)`, `mark(f)` for one mark per
-  row, and `mark(plot)` for a placed plot, whose placement can be an `Observable`.
+- Marks: shapes, lines of `@plot` whose numbers can carry `rel` or `px`, `mark(f)` for one mark
+  per row, and `mark(plot)` for a placed plot, whose placement can be an `Observable`.
 
 Only marks can be combined and animated. The work, in order:
 

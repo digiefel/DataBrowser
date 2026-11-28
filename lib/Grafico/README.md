@@ -160,6 +160,8 @@ For custom diagrams, annotations, and data-driven glyphs, `Grafico` provides *gr
 - Primitives: `CircleMark(; r, x, y)`, `RectMark(; w, h, x, y)`, `PolygonMark(points)`, `LineMark(points)`, `Segment(p1, p2)`, `TextMark(text; x, y)`, `SectorMark(r, θ1, θ2; r_inner)` (or `Wedge`), and `RibbonMark(points, widths)`
 - Spatial algebra: `boundingbox(mark)`, `anchor(mark, :bottom)` (positions: `:center`, `:bottom`, `:top`, `:left`, `:right`, `:bottom_left`, `:top_right`), `beside(a, b; spacing)`, `above(a, b; spacing)`, and `atop(a, b)`
 - Transforms: `T(dx, dy)` (translation), `U(sx, sy)` or `U(s)` (scaling), and `R(θ)` (counterclockwise rotation in radians)
+- Shapes over the whole panel: `VSpanMark(xmin, xmax)`, `HSpanMark(ymin, ymax)`, `VLineMark(x)` and `HLineMark(y)`
+- Units inside a plot: `0.5rel` for fractions of the panel and `14px` for pixels ([Units inside a plot](#units-inside-a-plot))
 - Styling: `Style(; color, strokecolor, strokewidth, linestyle, linewidth, alpha)`
 
 Multiplying a transform or `Style` on the left applies it to every primitive in a mark tree, and `+` superimposes marks:
@@ -196,25 +198,27 @@ glyphs = data(rows) * mapping(:V, :I; color = :Chip) *
 figure(glyphs)
 ```
 
-### Place and size inside a plot
+### Units inside a plot
 
-A mark can also be a line of `@plot`. It is then drawn once, in the panel, and takes neither the data nor the mapping of the header. Its leftmost `T` places it: `space` says what the place is, values on the axes (`:data`, the default) or fractions of the panel from 0 to 1 (`:relative`). Besides, `units` says what the numbers of the mark itself are: values on the axes (`:data`, the default), pixels (`:pixel`), or fractions of the panel (`:relative`). Each takes one symbol, or a pair for x and y.
+A mark can also be a line of `@plot`. It is then drawn once, in the panel, and takes neither the data nor the mapping of the header. A number of a mark is a value on the axis. Inside a plot, a number can also carry a unit, written right after it: `0.85rel` is 85 % of the panel, from its left or bottom edge, and `14px` is 14 pixels, the unit of `fontsize`. For a variable, write `w * rel` or `w * px`.
 
 ```julia
-scalebar = Segment((0, 0), (1, 0); linewidth = 3) + T(0.5, 4) * TextMark("1 s"; align = (:center, :bottom))
-arrow = Segment((0, 0), (14, 0); color = :gray30)
+scalebar = Segment((0, 0), (1, 0); linewidth = 3) + T(0.5, 0) * T(0, 4px) * TextMark("1 s"; align = (:center, :bottom))
 
 @plot data(df) * mapping(:time, :signal) begin
     visual(Lines)
-    T(4.2, 1.6) * TextMark("peak")                                                   # at a point of the data
-    T(0.8, 0.08; space = :relative, units = (:data, :pixel)) * scalebar              # in the corner of the panel
-    mapping(:time, :signal, :angle) * mark((x, y, θ) -> T(x, y; units = :pixel) * R(θ) * arrow)  # once per row
+    T(4.2, 1.6) * TextMark("peak")                       # at a point of the data
+    T(0.85rel, 0.06rel) * scalebar                       # in the corner of the panel, 1 s long
+    mapping(:time, :signal, :angle) *
+        mark((x, y, θ) -> T(x, y) * R(θ) * Segment((0, 0), (14px, 0)))   # 14 px long, once per row
+    VSpanMark(3, 5)                                      # from x = 3 to 5, over the whole height
+    VSpanMark(0rel, 1)                                   # from the left edge of the panel to x = 1
 end
 ```
 
-Here, the scale bar stays in the corner of the panel and 1 s long when you zoom, and its label stays 4 px above it. Each arrow is 14 px long on screen, whatever the limits. Grafico computes the points of these marks again whenever the limits or the size of the panel change.
+Grafico computes the points of these marks again whenever the limits or the size of the panel change, so the scale bar stays in its corner when you zoom. Within it, the bar keeps its length of 1 on the axis, and the label stays 4 px above its middle: a `T` that comes later, on the right, moves from the place set by the `T` on its left. Besides `VSpanMark`, the shapes `HSpanMark`, `VLineMark` and `HLineMark` span the whole panel, as Makie's `vspan!`, `hspan!`, `vlines!` and `hlines!` do.
 
-The limits of the axes include a mark only on an axis where its place is a data value: the whole mark when its size is data too, else only its place. So the scale bar never widens the limits.
+The limits of the axes include a coordinate of a mark only when it is a value on the axis. So the scale bar and the band from the left edge never widen the limits.
 
 ## Composing multi-panel figures
 

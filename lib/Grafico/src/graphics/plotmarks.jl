@@ -183,7 +183,9 @@ function _motion_mix(a::MarkTransform, b::MarkTransform, u)
     MarkTransform(_motion_mix(a.a, b.a, u), _motion_mix(a.b, b.b, u),
         _motion_mix(a.tx, b.tx, u), _motion_mix(a.c, b.c, u),
         _motion_mix(a.d, b.d, u), _motion_mix(a.ty, b.ty, u),
-        _motion_mix(a.style, b.style, u),
-        (_motion_mix(a.anchor[1], b.anchor[1], u), _motion_mix(a.anchor[2], b.anchor[2], u)),
-        b.space, b.units)
+        _motion_mix(a.style, b.style, u))
 end
+
+_motion_mix(a::Measure, b::Measure, u) =
+    Measure(_motion_mix(a.data, b.data, u), _motion_mix(a.pixel, b.pixel, u),
+            _motion_mix(a.relative, b.relative, u), u < 1 ? a.origin : b.origin)

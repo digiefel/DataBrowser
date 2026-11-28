@@ -31,7 +31,7 @@ frames_of(fig) = filter(block -> block isa Grafico._GraficoPlotFrame, fig.conten
         to(placement => T(.5, .5) * U(.45); duration = 1),
     ))
     Grafico.seek!(story, 1.5)
-    @test placement[].tx ≈ .25
+    @test Grafico._plain(placement[].tx) ≈ .25
     @test placement[].a ≈ .725
     @test native_axes[2].limits[][1] == (.2, .6)
     Grafico.seek!(story, 2)
