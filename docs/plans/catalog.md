@@ -1,7 +1,7 @@
 # The catalog
 
 The *catalog* is the record of a workspace's work: each computation with its state and revisions,
-the latest value of each item, the members of each group, and the tags. When a project opens
+the latest value of each item and the members of each group. When a project opens
 again, the workspace reads its catalog and runs only what changed. The values themselves stay in
 their stores; the catalog keeps what the workspace needs to find them and to tell whether they are
 current.
@@ -22,8 +22,9 @@ item "Open a workspace with no work per item" in [0.2.3](../roadmap.md) tracks t
   changed while it was closed. A failed computation stays failed, with its message, until its code
   or an input changes.
 - Anyone can query the catalog from the REPL, or open it with any DuckDB tool: the ids, labels,
-  metadata, tags, memberships, inputs, states and errors of the items.
-- Tags live in the catalog, and `tags.txt` goes away.
+  metadata, memberships, inputs, states and errors of the items.
+- Tags stay in `tags.txt`, so that losing the catalog never loses what the user wrote. They move
+  into the catalog once it has proven sturdy.
 - The catalog sits in the project folder, next to `databrowser.toml`, and a project can choose
   another place.
 - Saving the catalog costs the workers nothing: two writer threads save it while the workers
@@ -76,7 +77,7 @@ page of the tree is then a slice of that order, and a scrollbar knows every posi
 
 DuckDB keeps the facts that queries ask about: a table of items with their id, label, type, state
 and error text; their metadata in columns, as `StructUtils.lower` gives them; and tables of
-memberships, inputs and tags.
+memberships and inputs.
 
 Each result is written once. When a computation gives a new result, the writer appends it and
 deletes the result it replaces, in the same transaction. The tables therefore hold only current
@@ -157,8 +158,7 @@ Each step ends with a measured change on the test project:
 1. Write the catalog to the two files while the workspace runs, and open from them; delete
    `catalog.jls` and `keep_catalog!`. Measured: the bookkeeper's time in a full scan (catalog
    saves take 6 s of it today) and the time to reopen (20 s today).
-2. Keep the tags in the catalog, and delete `tags.txt`.
-3. Keep in memory only the computations that the session touches (open question 1). Measured: time
+2. Keep in memory only the computations that the session touches (open question 1). Measured: time
    to the first frame and memory, at 73,000 items and on a synthetic million.
 
 ## Open questions
@@ -175,19 +175,15 @@ Each step ends with a measured change on the test project:
    items again at opening, and the workspace compares each fingerprint with the saved one in the
    background. Before that pass ends, a read that must run either waits for it, or the source finds
    a source item by its id.
-4. **Tags when the catalog is lost.** The user writes the tags, while everything else in the
-   catalog can be computed again. Is keeping the tags through `rebuild=true` enough, or do they need
-   a copy outside the catalog? And the notes, which live next to `tags.txt` today: do they move into
-   the catalog too?
-5. **LMDB ahead of DuckDB.** A power loss, unlike a kill, can leave LMDB ahead. The repair then
+4. **LMDB ahead of DuckDB.** A power loss, unlike a kill, can leave LMDB ahead. The repair then
    needs a pass over the computations in LMDB, or a short list of the last batches kept in LMDB; it
    is not measured. The measurements also ran without a sync to disk at each LMDB commit, whose cost
    is not measured either.
-6. **Where a project puts its catalog.** Proposal: a `catalog` setting in `databrowser.toml` that
+5. **Where a project puts its catalog.** Proposal: a `catalog` setting in `databrowser.toml` that
    names a folder, by default the project folder.
-7. **The top level of the tree.** The tree sorts a group by label when it opens, and 98,000 members
+6. **The top level of the tree.** The tree sorts a group by label when it opens, and 98,000 members
    took 54 ms. How the tree orders millions of items at the top level is not measured.
-8. **Jobs with many computations.** A job holds one computation today. A job could instead hold a
+7. **Jobs with many computations.** A job holds one computation today. A job could instead hold a
    batch of computations of one function, such as 1,000 calls to `process(project, x)` for items
    of one type: the worker runs them in a typed loop, and the bookkeeper applies the batch in one
    pass. If one call throws, its computation fails and the rest of the batch goes on. Batches would
