@@ -36,7 +36,9 @@
 # one session to the next, as the hash of a type does once its package is compiled again. So a
 # hash that the catalog kept compares only with the other hashes of its session: values that were
 # equal there stay one value with the first value of this session that meets them, until they are
-# described again.
+# described again. Only the value of the computation that stands for a shared value goes to its
+# store: when another computation comes to stand for it, a call that needs its value computes it
+# again.
 #
 # The workspace gives the same values whatever the order in which the calls finish. So when two
 # results claim one id and any choice between them would depend on that order, neither counts:
@@ -301,10 +303,17 @@ function replace_outputs!(workspace::Workspace, c::Integer, outs::Union{Nothing,
         at = findfirst(v -> engine.number[v] == x, before)
         v = at === nothing ? alloc_value!(workspace, c, x) : before[at]
         revision = hash(hash(out.id), engine.result[c])
+        ## A value equal to a shared value that another computation stands for goes to no store:
+        ## the store keeps the value of that computation, and a call computes this one again if `c`
+        ## comes to stand for it. A hash of 0 is not known yet, and one of an earlier session
+        ## compares only with the hashes of that session.
+        r = out.hash == 0 || engine.target[c] == x ? nothing : get(engine.shared, x, nothing)
+        w = r === nothing || r.rep == 0 || r.rep == c ? Int32(0) : find_raw(engine, r.rep, x)
+        duplicate = w != 0 && !(w in engine.earlier_hash) && get(engine.value_hash, w, UInt64(0)) == out.hash
         ## A value whose members changed keeps its revision, since `isequal` leaves members out,
         ## but the store gets the new value.
         (revision == engine.value_revision[v] && isequal(engine.value_members[v], out.members) && engine.value_groups[v] == out.groups) ||
-            hold_value!(workspace, c, v, out.value, revision)
+            hold_value!(workspace, c, v, out.value, revision; store=!duplicate)
         engine.value_type[v] = typeof(out.value)
         engine.type_number[v] = type_number!(workspace, typeof(out.value))
         engine.value_label[v] = out.label
@@ -639,14 +648,14 @@ function free_value!(workspace::Workspace, v::Int32)::Nothing
     return nothing
 end
 
-# The value `value` of `c` under the key `v` gets the revision `revision`, and goes to the store of its
-# type; the store forgets the last value under that key.
-function hold_value!(workspace::Workspace, c::Integer, v::Int32, @nospecialize(value), revision::UInt64)::Nothing
+# The value `value` of `c` under the key `v` gets the revision `revision`, and with `store`, goes to
+# the store of its type; the store forgets the last value under that key.
+function hold_value!(workspace::Workspace, c::Integer, v::Int32, @nospecialize(value), revision::UInt64; store::Bool=true)::Nothing
     engine = workspace.engine
     engine.value_revision[v] == 0 || forget!(workspace, engine.value_type[v], engine.value_revision[v], c)
     engine.value_revision[v] = revision
     engine.held[v] = value
-    place = workspace.stores[typeof(value)]
+    place = store ? workspace.stores[typeof(value)] : nothing
     place === nothing || (push!(workspace.writes, Write(place, typeof(value), revision, value, c, v)); push!(workspace.unwritten, v))
     return nothing
 end
