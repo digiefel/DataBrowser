@@ -484,9 +484,10 @@ end
 # project that can apply to them. A Recipes project defines these methods from its registrations,
 # with the callbacks in them, so a changed callback is changed code too. The roots of any other
 # computation are its function. A callable object that is not a function, such as a fit, has as
-# roots its type and the methods that make the type callable. The workspace follows the code only
-# into `Main` and into packages developed from a local folder (`Pkg.develop`); for every other
-# package, the Julia version and the Manifest count instead.
+# roots its type and the methods that make the type callable. The workspace follows the code method
+# by method into `Main` and into packages developed from a local folder (`Pkg.develop`), DataBrowser
+# among them when it is developed; any other package that the code reaches counts by its version in
+# the Manifest, with the packages that it depends on, and Base by the Julia version.
 #
 # The workspace looks 50 times a second for saved files that Revise tracks, and asks Revise to load
 # them, even when the REPL is idle. It checks the code right after a load, and twice a second

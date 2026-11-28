@@ -262,6 +262,31 @@ keyword_caller(x) = keyword_helper(x; k=2)
     @test revision() != before
 end
 
+# Prints the revision of `double`, then after a change of the code that `double` cannot reach, then
+# after a change of the code that it can reach.
+const VOLT_SESSION = raw"""
+using DataBrowserCore
+struct Volt; v::Float64; end
+struct Amp; a::Float64; end
+double(x::Volt) = Volt(2x.v)
+Base.show(io::IO, x::Volt) = print(io, x.v, " V")
+Base.show(io::IO, x::Amp) = print(io, x.a, " A")
+revision() = DataBrowserCore.CodeRevisions.code_revision(collect(methods(double))).hash
+before = revision()
+Base.show(io::IO, x::Amp) = print(io, x.a, " amperes")
+off_path = revision()
+Base.show(io::IO, x::Volt) = print(io, x.v, " volts")
+print(before, ' ', off_path, ' ', revision())
+"""
+
+@testset "the revision of a function is the same in a new session, and changes only with the code it can reach" begin
+    session() = split(readchomp(`$(Base.julia_cmd()) --startup-file=no --project=$(Base.active_project()) -e $VOLT_SESSION`))
+    before, off_path, on_path = session()
+    @test first(session()) == before
+    @test off_path == before
+    @test on_path != before
+end
+
 @testset "a read may return the item itself" begin
     ws = W.open_workspace(TypedProject(), EngineSource("engine", 1, false); cache=false)
     try
