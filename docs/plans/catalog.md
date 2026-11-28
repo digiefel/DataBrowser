@@ -67,6 +67,7 @@ never waits for the writer. Its keys are the engine's integers:
   item number           its id, its label, its latest value
   id                    its item number
   group number          the numbers of its members
+  kind and type         its code revision and the numbers of its computations
 ```
 
 The writer changes each entry in place, so the file always holds the current state. Neither file
@@ -75,6 +76,29 @@ opens, the tree computes `by` for each of its members, sorts their numbers, and 
 memory while the group stays open, 4 bytes per member. A page of the tree is then a slice of that
 order, and a scrollbar knows every position. With the default order, by label, sorting took 22–39 µs
 for 50 members and 54 ms for 98,000.
+
+### What the engine keeps in memory
+
+The engine keeps the numbers of every computation in memory: its entry in `catalog.lmdb`, about 80
+bytes, or 80 MB for a million items. It loads them in the background after the first frame, which
+took 0.75–1.0 s at a million items through LMDB.jl. The ids, labels and metadata stay in the files,
+and the tree reads those of the items it shows.
+
+TODO(scale): near 100 million items, 8 GB of numbers is too much, and the engine would read entries
+from `catalog.lmdb` when needed. That pays only if a direct read of the mapped file costs about as
+much as a read from memory, which is not measured.
+
+### Opening
+
+Opening reads `catalog.lmdb` and the entries that the clients show, and the clients draw. What grows
+with the number of items runs afterwards, in the background, and only turns results stale:
+
+- The workspace computes again the code revision of each kind of computation and type of value,
+  such as `process` on values of one type, and compares it with the saved one. A project has a few
+  dozen of them. When one changed, its key in `catalog.lmdb` lists its computations, which turn
+  stale, and their readers follow.
+- The source gives its source items again, and the workspace compares each fingerprint with the
+  saved one (open question 1).
 
 ### `catalog.duckdb`: queries over every item
 
@@ -162,35 +186,27 @@ Each step ends with a measured change on the test project:
 1. Write the catalog to the two files while the workspace runs, and open from them; delete
    `catalog.jls` and `keep_catalog!`. Measured: the bookkeeper's time in a full scan (catalog
    saves take 6 s of it today) and the time to reopen (20 s today).
-2. Keep in memory only the computations that the session touches (open question 1). Measured: time
-   to the first frame and memory, at 73,000 items and on a synthetic million.
+2. Keep only the numbers of the computations in memory, and check the code per kind and type.
+   Measured: time to the first frame and memory, at 73,000 items and on a synthetic million.
 
 ## Open questions
 
-1. **Which computations the engine keeps in memory.** Today the engine keeps every computation in
-   its tables. With LMDB holding every entry, the engine can keep only the computations that this
-   session touches and read the others when needed, or load every entry in the background after the
-   first frame, which took 0.75–1.0 s at a million items through LMDB.jl. Proposal: read when
-   needed, after measuring how fast a direct read of the mapped file is.
-2. **Code that changed while the workspace was closed.** The workspace compares the saved code
-   revision of each function with the current one. Proposal: find the computations of a changed
-   function with one DuckDB query, so that the check costs one comparison per function.
-3. **Source items that changed while the workspace was closed.** The source gives all its source
+1. **Source items that changed while the workspace was closed.** The source gives all its source
    items again at opening, and the workspace compares each fingerprint with the saved one in the
    background. Before that pass ends, a read that must run either waits for it, or the source finds
    a source item by its id.
-4. **LMDB ahead of DuckDB.** A power loss, unlike a kill, can leave LMDB ahead. The repair then
+2. **LMDB ahead of DuckDB.** A power loss, unlike a kill, can leave LMDB ahead. The repair then
    needs a pass over the computations in LMDB, or a short list of the last batches kept in LMDB; it
    is not measured. The measurements also ran without a sync to disk at each LMDB commit, whose cost
    is not measured either.
-5. **Where a project puts its catalog.** Proposal: a `catalog` setting in `databrowser.toml` that
+3. **Where a project puts its catalog.** Proposal: a `catalog` setting in `databrowser.toml` that
    names a folder, by default the project folder.
-6. **The top level of the tree.** The tree orders the items at the top level in the same way, and
+4. **The top level of the tree.** The tree orders the items at the top level in the same way, and
    how long that takes for millions of items is not measured; it depends on `by`. The orders of the
    Sort menu (`SortKeys`) name only the label, the id and metadata keys, which are columns of
    `catalog.duckdb`. Proposal: let DuckDB sort by them, and compute `by` in Julia only for an order
    that a function of the user sets.
-7. **Jobs with many computations.** A job holds one computation today. A job could instead hold a
+5. **Jobs with many computations.** A job holds one computation today. A job could instead hold a
    batch of computations of one function, such as 1,000 calls to `process(project, x)` for items
    of one type: the worker runs them in a typed loop, and the bookkeeper applies the batch in one
    pass. If one call throws, its computation fails and the rest of the batch goes on. Batches would
