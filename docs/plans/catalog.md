@@ -22,9 +22,10 @@ item "Open a workspace with no work per item" in [0.2.3](../roadmap.md) tracks t
   changed while it was closed. A failed computation stays failed, with its message, until its code
   or an input changes.
 - Anyone can query the catalog from the REPL, or open it with any DuckDB tool: the ids, labels,
-  metadata, memberships, inputs, states and errors of the items.
-- Tags stay in `tags.txt`, so that losing the catalog never loses what the user wrote. They move
-  into the catalog once it has proven sturdy.
+  metadata, tags, memberships, inputs, states and errors of the items.
+- `tags.txt` keeps the tags, and the catalog keeps a copy of them for queries, so that losing the
+  catalog never loses what the user wrote. Once the catalog has proven sturdy, the tags move into
+  it and `tags.txt` goes away.
 - The catalog sits in the project folder, next to `databrowser.toml`, and a project can choose
   another place.
 - Saving the catalog costs the workers nothing: two writer threads save it while the workers
@@ -77,7 +78,8 @@ page of the tree is then a slice of that order, and a scrollbar knows every posi
 
 DuckDB keeps the facts that queries ask about: a table of items with their id, label, type, state
 and error text; their metadata in columns, as `StructUtils.lower` gives them; and tables of
-memberships and inputs.
+memberships, inputs and tags. The table of tags is a copy of `tags.txt`: each `tag!` writes
+both, and an opening with a lost catalog fills it again from `tags.txt`.
 
 Each result is written once. When a computation gives a new result, the writer appends it and
 deletes the result it replaces, in the same transaction. The tables therefore hold only current
