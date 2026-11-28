@@ -171,7 +171,7 @@ function start_workers!(workspace::Workspace)::Nothing
     interactive || @warn("Julia runs without an interactive thread: a client waits while a computation runs. Start Julia with `--threads=auto,1`.", maxlog=1)
     for _ in 1:max(1, Threads.nthreads(:default) - !interactive)
         worker = Worker(Ring{Job}(2DEPTH, NO_JOB), Ring{Done}(4DEPTH, NO_DONE), Ring{Out}(OUTS, NO_OUT),
-            Base.Event(true), false, false, 0, NO_JOB, AtomicMemory{UInt8}(undef, 2DEPTH), 0, Tuple{Int,Job}[], Out[], nothing)
+            Base.Event(true), false, false, 0, 0, NO_JOB, AtomicMemory{UInt8}(undef, 2DEPTH), 0, Tuple{Int,Job}[], Out[], nothing)
         worker.task = Threads.@spawn work!(workspace, worker)
         push!(workspace.workers, worker)
     end
@@ -240,12 +240,14 @@ function work!(workspace::Workspace, worker::Worker)::Nothing
         idle = UInt64(0)
         job, slot = found
         (@atomicreplace worker.claims[slot] QUEUED => CLAIMED).success || continue
-        @atomic worker.started = time_ns()
+        started = time_ns()
+        @atomic worker.started = started
         ## The latest world, so that a job runs the code defined after the worker started. The job
         ## goes in the worker, since an argument of `invokelatest` would be allocated on the heap.
         ## Fewer than `DEPTH` jobs of the worker are out, so its queue of jobs given back has room.
         worker.job = job
         Base.invokelatest(run!, workspace, worker) == 0 && error("The queue of a worker is full")
+        @atomic :monotonic worker.busy += time_ns() - started
         @atomic worker.started = UInt64(0)
         wake_bookkeeper!(workspace)
     end
@@ -336,8 +338,20 @@ them, and waits for the results to go to their stores.
 function bookkeep!(workspace::Workspace)::Nothing
     idle, failure = UInt64(0), ErrorException("The workspace was closed")
     try
+        counters = workspace.timeline.counters
         while !(@atomic workspace.stopping)
-            pass!(workspace) && (idle = UInt64(0); continue)
+            started = time_ns()
+            if pass!(workspace)
+                ## The time of a pass that did something, and the queues after it, for the timeline.
+                took = time_ns() - started
+                @atomic :monotonic counters.bookkeeper += took
+                @atomic :monotonic counters.pass max took
+                @atomic :monotonic counters.queued max length(workspace.engine.queue)
+                @atomic :monotonic counters.given max sum(worker -> worker.out, workspace.workers)
+                @atomic :monotonic counters.unwritten max length(workspace.unwritten)
+                idle = UInt64(0)
+                continue
+            end
             ## A worker that gives back a job wakes the bookkeeper; until it sleeps, it looks again.
             now = time_ns()
             idle == 0 && (idle = now)
@@ -444,6 +458,7 @@ function pass!(workspace::Workspace; dispatch::Bool=true)::Bool
                 c isa Job || c == 0 && break
                 if c isa Integer && engine.priority[c] < floor
                     enqueue!(engine, c)
+                    @atomic :monotonic workspace.timeline.counters.held += 1
                     break
                 end
                 job = c isa Job ? c : prepare_job!(workspace, c, reports)
@@ -529,7 +544,7 @@ the result fails, until the workspace opens again. Once written, the bookkeeper 
 results that no job waits for.
 """
 function write_to_stores!(workspace::Workspace, writes::Vector{Write})::Nothing
-    refused = Tuple{Int32,Base.ExceptionStack}[]
+    started, refused = time_ns(), Tuple{Int32,Base.ExceptionStack}[]
     for (; place, type, at, value, computation) in writes
         try
             value === nothing ? delete!(place, type, at) : write(place, at, value)
@@ -537,6 +552,9 @@ function write_to_stores!(workspace::Workspace, writes::Vector{Write})::Nothing
             value === nothing || push!(refused, (computation, current_exceptions()))
         end
     end
+    counters = workspace.timeline.counters
+    @atomic :monotonic counters.store += time_ns() - started
+    @atomic :monotonic counters.written += length(writes)
     post!(() -> finish_store_writes!(workspace, writes, refused), workspace)
     return nothing
 end
@@ -948,6 +966,10 @@ function apply_done!(workspace::Workspace, worker::Worker, done::Done, reports::
     done.more === nothing || append!(outs, done.more)
     workspace.running -= 1
     workspace.completed += 1
+    counters = workspace.timeline.counters
+    job.kind == READ ? (@atomic :monotonic counters.reads += 1) :
+        job.kind in (PROCESS, GROUP, MEMBER) && (@atomic :monotonic counters.processes += 1)
+    done.execution === nothing || @atomic :monotonic counters.job max round(UInt64, done.execution.duration * 1e9)
     engine.running[c] = false
     again = engine.again[c]
     engine.again[c] = false

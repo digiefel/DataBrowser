@@ -184,6 +184,7 @@ there.
 | `status` | `text` | how far the workspace has got, as the JSON text of an object: `label`, the word of `workspace_status`; `busy`; `finding`, true while the source lists its source items; `sources` and `read`, the source items found and read; `items`; `completed` and `total`, the calls done and asked for; `errors`, the number of failures; `workers` and `working`, the workers and those with a job now; `heap`, the bytes in use in the Julia heap of the host |
 | `types` | `table` | one row for each type of value that a computation takes: a read takes a source item, a call of `process` takes an item. The columns are `type`, the name of the type: for an item type, its `label`, and types of one name share a row; `read` and `reads`, the reads done (current or failed) and all of them; `processed` and `processes`, the same for the calls of `process`; `failed`; and `seconds` and `jobs`, the time of the jobs of this session and their number |
 | `errors` | `table` | one row for each computation that failed, ordered by `id`, the item that it gives or the source item that it reads; the other columns are `call`, `read`, `process` or `evaluate`; `summary`, the error: the second line of the message, after the line that names the call, as in `Failed to read a.csv from DirectorySource("data")`; and `message`, with the stack trace |
+| `timeline` | `table` | one row for each second of the last 10 minutes, oldest first: what the engine did in it. `time` is the end of the second, counted from the opening of the workspace; `reads` and `processes` count the reads and the calls of `process` that ended; `workers` is the number of workers that ran a job, on average; `bookkeeper` the seconds of work of the bookkeeper, and `pass` its longest pass; `gc` the seconds of the garbage collector; `queued`, `given` and `unwritten` the longest queues: computations ready to run, jobs at the workers, and results that wait for their stores; `gap` the longest time in which work remained and the items were not published. The other columns are described in `Timeline.jl` |
 | `inbox` | `items` | one row for each source item whose read has given no result yet, in the order of the source, with the columns of the lines of a tree view |
 | `failed` | `items` | one row for each source item whose read failed, in the same form |
 | `selection` | `text` | the ids of the items selected in the workspace, as JSON text |
@@ -216,7 +217,7 @@ text. DataBrowserLive writes a tree of splits there, which `DataBrowserLive/READ
 
 A write of a list of ids to `selection` selects the items of the workspace among them, as
 `select!` does. `status`, `types`, `errors`, `inbox`, `failed` and `selection` get a new revision
-at each change of the workspace.
+at each change of the workspace, and `timeline` each second.
 
 ### Requesting
 

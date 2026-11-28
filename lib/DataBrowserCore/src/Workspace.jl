@@ -138,6 +138,7 @@ WorkspaceStatus() =
         WorkspaceCounts(), Pair{String,String}[])
 
 include("Workspace/Tables.jl")
+include("Workspace/Timeline.jl")
 
 function Engine()
     column(T, default) = Column{T}(default)
@@ -421,6 +422,8 @@ mutable struct Workspace
     @atomic status::Pair{Int,WorkspaceStatus}
     cancel_source::CancellationTokenSource
     closed::Bool
+    ## What the engine did in each second; see `Timeline.jl`.
+    timeline::Timeline
 end
 
 """
@@ -457,6 +460,7 @@ function Workspace(
         Base.Lockable(Task[]), ReentrantLock(),
         Base.Threads.Atomic{Int}(0), -1 => WorkspaceStatus(),
         CancellationTokenSource(), false,
+        Timeline(joinpath(dirname(catalog), "timeline.tsv")),
     )
     ## The trees show the items of the catalog at once.
     for x in Int32(1):Int32(length(engine.ids))

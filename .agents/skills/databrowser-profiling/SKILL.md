@@ -13,6 +13,32 @@ and every result is a plain `TimerOutput` you inspect with TimerOutputs.
 You measure by driving a real workload and reading the tree — not by guessing from
 the code. This is not a sampling profiler.
 
+## 0. Read the timeline first
+
+Every workspace records its *timeline*: one line each second of what the engine did, such as the
+reads and calls of `process` that ended, the busy workers, the time of the bookkeeper and of the
+garbage collector, and the queues. It goes to `timeline.tsv` next to the catalog,
+`~/.julia/databrowser/<project name>/timeline.tsv`, and each opening starts the file again. It is
+always on: its counters add no time or bytes per item that the engine benchmark can tell from its
+noise. Print it, with each pause and drop and what happened in it, while the workspace runs or
+after:
+
+```sh
+julia .agents/skills/databrowser-profiling/timeline.jl            # the newest timeline
+julia .agents/skills/databrowser-profiling/timeline.jl <file> 60  # a file, in 60 rows
+```
+
+The columns are described on the struct `Window` in `lib/DataBrowserCore/src/Workspace/Timeline.jl`.
+The status window of DataBrowserLive draws the last two minutes of it.
+
+To tell the cost of the engine from the cost of the project's own code, run the project's code
+without a workspace, in a plain loop over the same files. `plain_loop.jl` does it for a project of
+DataBrowserRecipes; it loads the project's script without the workspace and the browser:
+
+```sh
+julia --project=<project> --threads=4 --heap-size-hint=4G .agents/skills/databrowser-profiling/plain_loop.jl <project>/browser.jl 4
+```
+
 ## 1. Start a live session
 
 Profile against the copy of the RuO2 project bundled with this skill, under

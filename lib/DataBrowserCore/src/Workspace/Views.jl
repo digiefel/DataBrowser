@@ -238,6 +238,7 @@ The revision of the value at `address`: a number that increases each time the va
 - `layout`, an output or a state counts its writes.
 - `status`, `types`, `errors`, `inbox`, `failed` and `selection` count the changes of the
   workspace: a read, a `process`, a batch of source items or a change of the selection.
+- `timeline` counts its windows, one each second.
 - An input counts its changes: other ids, as after `select!` for a `LiveSelection` or after a write
   to the output that a `Link` names, and a new result, label, tags, metadata or readiness of one
   of its items. A `Computed` input also counts each time its computation starts, and each time its
@@ -247,7 +248,7 @@ function revision(workspace::Workspace, address::AbstractString)::Int
     views = workspace.views
     @lock views.lock begin
         ## An address without a value throws here.
-        address in ("views", "layout", "status", "types", "errors", "inbox", "failed", "selection") || located(views, address)
+        address in ("views", "layout", "status", "types", "errors", "inbox", "failed", "selection", "timeline") || located(views, address)
         return get(views.revisions, address, 0)
     end
 end
@@ -656,6 +657,7 @@ whether a later value is on its way.
 | `status` | the [`workspace_status`](@ref) of the workspace, with its workers and the bytes of its Julia heap, as JSON text | `:text` |
 | `types` | one row for each type of value that a computation of the pipeline takes | `:table` |
 | `errors` | one row for each computation that failed | `:table` |
+| `timeline` | one row for each second of the last 10 minutes: what the engine did in it (see [`Window`](@ref)) | `:table` |
 | `selection` | the ids of the items selected in the workspace, as JSON text | `:text` |
 
 **The kinds of value.** The kind comes from the type of the value. Every range counts from 1, and
@@ -827,6 +829,13 @@ function read(workspace::Workspace, address::AbstractString; path=(), rows=nothi
             summary=String[split(last(errors[c]), '\n'; limit=3)[2] for c in shown], message=String[last(errors[c]) for c in shown])
         table = columns === nothing ? cells : NamedTuple{Tuple(Symbol.(columns))}(cells)
         found = (; kind=:table, table, total=length(order), columns=String.(collect(keys(cells))))
+    elseif address == "timeline"
+        ## One row for each second of the last 10 minutes, oldest first; see `Window`.
+        recorded = windows(workspace.timeline)
+        cells = NamedTuple{fieldnames(Window)}(Tuple([getfield(x, name) for x in recorded] for name in fieldnames(Window)))
+        shown = listed(1:length(recorded))
+        table = map(column -> column[shown], columns === nothing ? cells : NamedTuple{Tuple(Symbol.(columns))}(cells))
+        found = (; kind=:table, table, total=length(recorded), columns=String.(collect(fieldnames(Window))))
     elseif address in ("inbox", "failed")
         total, table = shelf_lines(workspace, Symbol(address), rows)
         found = (; kind=:items, table, total)

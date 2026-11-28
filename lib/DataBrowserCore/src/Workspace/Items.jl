@@ -53,6 +53,8 @@ function publish!(workspace::Workspace)::Nothing
     ## The status of the workspace follows the start and the end of the work.
     changed = !isempty(workspace.changed) || engine.errors !== (@atomic items.version).errors || working != items.working
     (changed && (!(working && items.working) || time() - items.published_at >= PUBLISH_INTERVAL)) || return nothing
+    ## The time since the last publish, while work remained, for the timeline.
+    items.working && @atomic :monotonic workspace.timeline.counters.gap max round(UInt64, (time() - items.published_at) * 1e9)
     count(kinds, states) = sum(engine.counts[k + 1, s + 1] for k in kinds for s in states)
     computed, errored = Int(COMPUTED), Int(ERRORED)
     counts = WorkspaceCounts(count((READ,), 0:3), count((READ,), (computed, errored)), length(engine.versions),

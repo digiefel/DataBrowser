@@ -109,8 +109,8 @@ function close_workspace!(workspace::Workspace)::Nothing
 end
 
 # Start the tasks that keep the answers of `select`, that call the subscribers of the views and that
-# write the views to their file, the bookkeeper and the workers, and the watchers of the source and
-# of the code.
+# write the views to their file, the bookkeeper and the workers, the task that records the timeline,
+# and the watchers of the source and of the code.
 #
 # The workers run the code of the project on the default threads, and a job does not stop for
 # another task. So the tasks that a client waits for, `tell!` and the bookkeeper, run on the
@@ -123,6 +123,7 @@ function start!(workspace::Workspace)::Nothing
     track_task!(workspace, Threads.@spawn :interactive tell!(workspace.views, workspace))
     track_task!(workspace, Threads.@spawn save!(workspace.views, workspace))
     start_workers!(workspace)
+    track_task!(workspace, Threads.@spawn :interactive record!(workspace.timeline, workspace))
     track_task!(workspace, Threads.@spawn watch!(workspace))
     track_task!(workspace, watch_code(workspace))
     return nothing
@@ -133,6 +134,7 @@ end
 # TODO: values of items removed while the workspace was closed stay in the stores.
 function stop!(workspace::Workspace)::Nothing
     cancel(workspace.cancel_source)
+    notify(workspace.timeline.wake)
     close(workspace.items)
     @atomic workspace.views.closed = true
     notify(workspace.views.event)

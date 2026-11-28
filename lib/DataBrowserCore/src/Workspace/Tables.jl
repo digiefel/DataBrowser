@@ -593,7 +593,8 @@ end
 """
 One worker task, with the jobs that the bookkeeper gives it and the jobs it gives back, each in a
 [`Ring`](@ref), and the values of these jobs in `outs`. The worker sleeps on `wake` while it has no
-job. `started` is the `time_ns` at the start of its current job, 0 between jobs.
+job. `started` is the `time_ns` at the start of its current job, 0 between jobs, and `busy` the
+nanoseconds of the jobs that it ran, for the timeline.
 """
 mutable struct Worker
     const jobs::Ring{Job}
@@ -603,6 +604,7 @@ mutable struct Worker
     @atomic sleeping::Bool
     @atomic stop::Bool
     @atomic started::UInt64
+    @atomic busy::UInt64
     ## Owned by the worker: the job that it runs.
     job::Job
     ## Whether the job in each slot of `jobs` waits, was taken by the worker or taken back by the
