@@ -1140,11 +1140,23 @@ function find_value(workspace::Workspace, c::Integer, x::Integer)::Int32
 end
 
 # The key of the value with the number `x` that `c` gave, or 0, whether it conflicts or not. The
-# values with the id are few; the value of a computation given to `evaluate` has none.
+# value is both among the values of `c` and among the values with the id, and either list can be
+# long: a read can give many items, and the group of a device can come from the read of each of its
+# files. So the walk takes a step in each list in turn, and ends with the shorter one. The value of
+# a computation given to `evaluate` has no id, and is only among the values of `c`.
 function find_raw(engine::Engine, c::Integer, x::Integer)::Int32
     c == 0 && return Int32(0)
-    for v in (x == 0 ? values_of(engine, c) : claims_of(engine, x))
-        engine.number[v] == x && engine.maker[v] == c && return v
+    if x == 0
+        for v in values_of(engine, c)
+            engine.number[v] == 0 && return v
+        end
+        return Int32(0)
+    end
+    mine, claim = engine.first_value[c], engine.claims[x]
+    while mine > 0 && claim > 0
+        engine.number[mine] == x && return mine
+        engine.maker[claim] == c && return claim
+        mine, claim = engine.next_value[mine], engine.next_claim[claim]
     end
     return Int32(0)
 end
