@@ -21,7 +21,8 @@ Makie.convert_arguments(::Type{<:PlacedMark}, ms::AbstractVector{<:PrimitiveMark
 
 _is_plain(m::Measure) = iszero(m.pixel) && iszero(m.relative) && m.origin !== :edge
 _placed_coordinates(p::PrimitiveMark) = [place_point(p.transform, x, y) for (x, y) in p.points]
-_placed(p::PrimitiveMark) = !all(xy -> all(_is_plain, xy), _placed_coordinates(p))
+# An arrow is always placed, because the size of its head is in pixels.
+_placed(p::PrimitiveMark) = p.kind === :arrow || !all(xy -> all(_is_plain, xy), _placed_coordinates(p))
 
 # Where each point of `p` lands in the data coordinates of `scene`, for the viewport `vp`.
 function _placed_points(scene::Makie.Scene, p::PrimitiveMark, vp)
@@ -54,25 +55,59 @@ function Makie.plot!(pm::PlacedMark)
         value = pm[key][]
         value === nothing || (layer_style[key] = value)
     end
+    common = (; visible=pm.visible, inspectable=pm.inspectable)
+    children = Makie.AbstractPlot[]
+    listeners = Makie.ObserverFunction[]
+    # Draw the marks again whenever they change, as when an editor moves one: their number and kinds
+    # may change too.
     # TODO: draw all primitives of one kind with one child plot, for marks repeated once per row.
-    for p in pm.marks[]
-        t = p.transform
-        pts = Makie.lift(pm, scene.camera.projectionview, Makie.viewport(scene)) do _, vp
-            _placed_points(scene, p, vp)
+    function draw!(marks)
+        for c in children
+            filter!(x -> x !== c, pm.plots)
+            delete!(scene, c)
         end
-        common = (; visible=pm.visible, inspectable=pm.inspectable)
-        style = merge(NamedTuple(layer_style), t.style)
-        if p.kind === :poly
-            polygon = Makie.lift(Polygon, pm, pts)
-            Makie.poly!(pm, polygon; common..., _only(style, Poly)...)
-        elseif p.kind === :lines
-            Makie.lines!(pm, pts; common..., _only(style, Lines)...)
-        elseif p.kind === :text
-            θ = atan(t.c, t.a)
-            Makie.text!(pm, Makie.lift(first, pm, pts); text=p.text, rotation=θ, common..., _only(style, Makie.Text)...)
+        foreach(Makie.off, listeners)
+        empty!(children)
+        empty!(listeners)
+        for p in marks
+            t = p.transform
+            pts = Makie.Observable(_placed_points(scene, p, Makie.viewport(scene)[]))
+            push!(listeners, Makie.onany(scene.camera.projectionview, Makie.viewport(scene)) do _, vp
+                pts[] = _placed_points(scene, p, vp)
+            end...)
+            style = merge(NamedTuple(layer_style), t.style)
+            if p.kind === :poly
+                push!(children, Makie.poly!(pm, Makie.lift(Polygon, pts); common..., _only(style, Poly)...))
+            elseif p.kind === :lines
+                push!(children, Makie.lines!(pm, pts; common..., _only(style, Lines)...))
+            elseif p.kind === :arrow
+                push!(children, Makie.lines!(pm, pts; common..., _only(style, Lines)...))
+                head = Makie.lift(pts) do (from, to)
+                    Polygon(_arrow_head(scene, from, to, get(t.style, :arrowsize, 10)))
+                end
+                push!(children, Makie.poly!(pm, head; common..., strokewidth=0, _only(style, Poly)...))
+            elseif p.kind === :text
+                θ = atan(t.c, t.a)
+                push!(children, Makie.text!(pm, Makie.lift(first, pts); text=p.text, rotation=θ, common..., _only(style, Makie.Text)...))
+            end
         end
     end
+    draw!(pm.marks[])
+    Makie.on(draw!, pm, pm.marks)
     return pm
+end
+
+# The three corners of an arrow head of `size` pixels with its tip at `to`, in data coordinates.
+function _arrow_head(scene::Makie.Scene, from, to, size)
+    tf = scene.transformation.transform_func[]
+    itf = something(Makie.inverse_transform(tf), identity)
+    px(q) = Makie.Point2d(Makie.project(scene, :data, :pixel, Makie.apply_transform(tf, q))[1:2]...)
+    tip = px(to)
+    d = tip - px(from)
+    d = iszero(d) ? Makie.Vec2d(1, 0) : d / sqrt(sum(abs2, d))
+    n = Makie.Vec2d(-d[2], d[1])
+    corners = (tip, tip - size * d + size / 2 * n, tip - size * d - size / 2 * n)
+    return [Makie.apply_transform(itf, Makie.Point2d(Makie.project(scene, :pixel, :data, Makie.Point3d(c..., 0))[1:2]...)) for c in corners]
 end
 
 # The limits of the axes include a coordinate only when it is measured from the zero of the axis,

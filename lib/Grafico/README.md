@@ -157,7 +157,7 @@ The limits and scale in `scales(x = ..., y = ...)` filter points and transform `
 
 For custom diagrams, annotations, and data-driven glyphs, `Grafico` provides *graphic marks*, geometric primitives that combine with 2D transforms and styles using `*` and `+` (inspired by `Vizagrams.jl`):
 
-- Primitives: `CircleMark(; r, x, y)`, `RectMark(; w, h, x, y)`, `PolygonMark(points)`, `LineMark(points)`, `Segment(p1, p2)`, `TextMark(text; x, y)`, `SectorMark(r, θ1, θ2; r_inner)` (or `Wedge`), and `RibbonMark(points, widths)`
+- Primitives: `CircleMark(; r, x, y)`, `RectMark(; w, h, x, y)`, `PolygonMark(points)`, `LineMark(points)`, `Segment(p1, p2)`, `ArrowMark(p1, p2)` (its head stays 10 px long), `TextMark(text; x, y)`, `SectorMark(r, θ1, θ2; r_inner)` (or `Wedge`), and `RibbonMark(points, widths)`
 - Spatial algebra: `boundingbox(mark)`, `anchor(mark, :bottom)` (positions: `:center`, `:bottom`, `:top`, `:left`, `:right`, `:bottom_left`, `:top_right`), `beside(a, b; spacing)`, `above(a, b; spacing)`, and `atop(a, b)`
 - Transforms: `T(dx, dy)` (translation), `U(sx, sy)` or `U(s)` (scaling), and `R(θ)` (counterclockwise rotation in radians)
 - Shapes over the whole panel: `VSpanMark(xmin, xmax)`, `HSpanMark(ymin, ymax)`, `VLineMark(x)` and `HLineMark(y)`

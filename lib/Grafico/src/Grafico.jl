@@ -17,8 +17,9 @@ public set_coord!, set_legend!, remove_legend!, set_theme!, set_inspector!
 public set_visual_expr!, set_coord_expr!, set_scale_expr!, set_legend_expr!, set_legend_position!, set_theme_expr!, available_columns
 public add_annotation!, set_annotation_expr!, move_annotation!, set_annotation_visible!, remove_annotation!
 public add_inset!, set_inset_expr!, move_inset!, remove_inset!, set_layout_expr!, set_colorbar_expr!
+public is_mark, mark_handles, add_mark!, set_mark!, move_mark!
 export AbstractMark, CircleMark, RectMark, PolygonMark, LineMark, Segment, TextMark, T, U, R, Style, mark, graphic_mark
-export VSpanMark, HSpanMark, VLineMark, HLineMark, rel, px
+export VSpanMark, HSpanMark, VLineMark, HLineMark, ArrowMark, rel, px
 export SectorMark, Wedge, RibbonMark
 export boundingbox, anchor, beside, above, atop
 export hideinnerdecorations!, deleteemptyaxes!
@@ -77,6 +78,7 @@ include("manipulate.jl")
 include("reactive.jl")
 include("document.jl")
 include("codegen.jl")
+include("marklines.jl")
 include("graphics/plotmarks.jl")
 include("graphics/frames.jl")
 include("motion/values.jl")

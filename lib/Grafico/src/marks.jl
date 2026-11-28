@@ -285,6 +285,13 @@ TextMark(text::AbstractString; x::_Number=0.0, y::_Number=0.0, style...) =
     PrimitiveMark(:text, [(_measure(x), _measure(y))], String(text), Style(; style...))
 
 """
+    ArrowMark(p1, p2; arrowsize=10, style...)
+
+An arrow from `p1` to `p2`, with a head of `arrowsize` pixels at `p2`, whatever the limits.
+"""
+ArrowMark(p1, p2; style...) = PrimitiveMark(:arrow, [(_measure(p1[1]), _measure(p1[2])), (_measure(p2[1]), _measure(p2[2]))], "", Style(; style...))
+
+"""
     VSpanMark(xmin, xmax; style...)
 
 A band from `xmin` to `xmax` over the whole height of the panel, as `Makie.vspan!` draws:

@@ -562,6 +562,12 @@ function parse_plot_document(
             for (k, v) in named
                 doc.colorbar[k] = _make_entry_value(v)
             end
+        elseif _is_mark_expr(line)
+            # A mark line keeps its whole code, which `_parse_layer_terms` would split at `*`.
+            id = doc.next_layer_id
+            doc.next_layer_id += 1
+            push!(doc.layers, LayerSpec(id, nothing, !hidden, nothing, MappingEntry[], _mark_code(line), "",
+                Dict{Symbol,EntryValue}(), false))
         else
             d, m, a, pt, vk = _parse_layer_terms(line)
             id = doc.next_layer_id
