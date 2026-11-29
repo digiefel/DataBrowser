@@ -496,6 +496,34 @@ the same observations. Other statistics need an observation-membership rule. The
 [derivation example](examples/recording/derivation.jl) produces both explanations
 from a separate synthetic dataset.
 
+## A figure that a document steps through
+
+A document such as a Typst presentation can hold a figure and move it from one state to the next as
+the reader steps through the document. Each state is a plot, named, and `save` writes the figure as
+one self-contained HTML file:
+
+```julia
+using Grafico, WgpuMakie, CairoMakie
+
+save("steps.html", :points => points, :fitted => fitted, :colored => colored)
+```
+
+Between two states the figure morphs, as `to(fig => plot)` does. Opened in a browser, the file shows
+the figure with buttons and arrow keys that step through the states, and it needs no Julia and no
+network. A page holds the figure as a `<grafico-figure>` element, takes the figure and its code from
+the two scripts of the file, and drives it from JavaScript:
+
+```js
+const fig = document.querySelector("grafico-figure");
+await fig.ready;
+fig.seek(1.5);        // halfway from the second state to the third
+fig.go("colored");    // move to a state at the recorded speed
+```
+
+The file also holds a vector picture of each state, in SVG, for a printed version of the document.
+The [steps example](examples/recording/steps.jl) saves three states of one plot. The figure is drawn
+by WgpuMakie's WebAssembly viewer, which `lib/WgpuMakie/web/build.sh` builds.
+
 ## Recording a motion for an offline document
 
 Makie's `record` accepts a Grafico `MotionPlan`:
