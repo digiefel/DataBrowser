@@ -24,11 +24,23 @@ The file has two scripts that a page takes as they are:
 
 The element's JavaScript API is at the top of `src/motion/figure.js`.
 
+A path that ends in `.svg` gives instead one SVG file that holds each state as a picture, drawn by
+CairoMakie, for a document that moves the parts of the figure itself. Each state is a group with
+`data-state`, its name, and each part of the figure is a group with `data-name`. A part keeps its
+name in every state: a plot takes the name of its line, such as `f` for `f * visual(Lines)`, or its
+place, such as `line 1`; the parts of an axis take Makie's names, such as `x axis/ticklabels`. A
+browser that opens the file shows the first state.
+
 WIP: the states are plots, and the motion between two of them is always a morph. Naming points in
 any Grafico motion would let a page step through `sequence`, `stagger` and `along` as well.
 """
 function Makie.save(path::AbstractString, first::Pair{Symbol,<:Graphic}, rest::Pair{Symbol,<:Graphic}...;
                     size = (600, 400), duration = 1.0, framerate = 30)
+    if lowercase(splitext(path)[2]) == ".svg"
+        Base.get_extension(@__MODULE__, :GraficoCairoMakieExt) === nothing && throw(ArgumentError(
+            "Load CairoMakie: it draws the states of a figure saved as SVG."))
+        return _write_states(path, [first; rest...]; size)
+    end
     fig = figure(last(first))
     steps = [name => () -> plan(to(fig => plot; duration, ease = identity)) for (name, plot) in rest]
     _write_page(path, fig, Base.first(first), steps; size, framerate)
@@ -88,6 +100,45 @@ function _write_page(path, fig, first, steps; size, framerate)
     runtime = drawing.script * read(joinpath(@__DIR__, "figure.js"), String)
     write(path, _page_html(states[1], _json(page), runtime, size))
     path
+end
+
+# The states of a figure as one SVG file, drawn by CairoMakie: `_write_states(path, states; size)`.
+function _write_states end
+
+# A function that gives the name of each Makie plot that `fig` draws, as a file of states names its
+# parts. A plot drawn
+# by a line of a Grafico plot takes the line's name, such as `f`, or its place, such as `line 1`; the
+# parts of an axis take Makie's names, such as `axis/xgridlines` or `x axis/ticklabels`; anything
+# else takes the name of its block, such as `legend`.
+function _part_names(fig)
+    owners = IdDict{Any,String}()
+    kinds = Dict{String,Int}()
+    for block in fig.content
+        kind = lowercase(string(nameof(typeof(block))))
+        n = kinds[kind] = get(kinds, kind, 0) + 1
+        # TODO: with several blocks of a kind, the second is `axis 2`, by the order the figure keeps.
+        name = n == 1 ? kind : "$kind $n"
+        hasproperty(block, :blockscene) && (owners[block.blockscene] = name)
+        block isa Makie.Axis || continue
+        for (key, element) in block.elements
+            owners[element] = "$name/$key"
+        end
+        for (axis, letter) in ((block.xaxis, "x"), (block.yaxis, "y")), (key, element) in axis.elements
+            owners[element] = "$letter $name/$key"
+        end
+        for p in block.scene.plots
+            line = get(DRAWN_LINES, p, nothing)
+            line === nothing || (owners[p] = string(line))
+        end
+    end
+    # A plot takes the name of the nearest of its parents, or of its scene's parents, that has one.
+    return function (p)
+        x = p
+        while x !== nothing && !haskey(owners, x)
+            x = x isa Union{Makie.AbstractPlot,Makie.Scene} ? x.parent : nothing
+        end
+        x === nothing ? "part" : owners[x]
+    end
 end
 
 # The web backends, each through its package extension: `_web_recorder(Val(:Backend), fig; size)`

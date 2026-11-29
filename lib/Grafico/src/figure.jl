@@ -119,6 +119,10 @@ function _legend_block_spec(sections, legend::NamedTuple)
         orientation=get(legend, :orientation, default_orientation(position)), kwargs...)
 end
 
+# The line of the plot that drew each Makie plot of a figure, such as `:f` or `Symbol("line 1")`, as a
+# written figure names its parts.
+const DRAWN_LINES = WeakKeyDict{Makie.AbstractPlot,Union{Nothing,Symbol}}()
+
 # The hook that links the entries of the legend `spec` to the plots they toggle. `content` is what
 # the legend shows, with the colors and sizes of the theme: two legends with equal content show the
 # same entries, which a drawn legend then keeps.
@@ -206,7 +210,9 @@ function spec(
         ax_spec = _axis_spec(ase.axis, plots)
         ax_spec.then(_InspectorHook(axis -> begin
             for (k, pl) in enumerate(axis.scene.plots)
-                k <= n_pl && (plot_slots[my_offset + k] = pl)
+                k <= n_pl || continue
+                plot_slots[my_offset + k] = pl
+                DRAWN_LINES[pl] = ase.processedlayers[k].line
             end
             label_inspector!([AxisEntries(axis, ase.entries,
                 ase.categoricalscales, ase.continuousscales, ase.processedlayers)]; inspector_spec)
@@ -402,8 +408,10 @@ end
 # values do, and stay among the values of the groups for the legend.
 function processed_lines(lines::Vector{PlotLine}, settings::Scales=scales())::Vector{Vector{Pair{ProcessedLayer,Any}}}
     transforms = axis_transforms_from_scales(settings)
-    return map(lines) do line
+    return map(enumerate(lines)) do (i, line)
         (line.layers === nothing || line.layers === false) && return Pair{ProcessedLayer,Any}[]
+        # TODO: a line without a name is known by its place, which changes when a line is added above it.
+        name = something(line.name, Symbol("line ", i))
         map(ProcessedLayers(drawable(line.layers), transforms).layers) do p
             shown = aesthetic_mapping(p)
             skipped = [key for key in line.shared if !haskey(shown, key) && hardcoded_mapping(key) === nothing]
@@ -411,7 +419,7 @@ function processed_lines(lines::Vector{PlotLine}, settings::Scales=scales())::Ve
             for key in skipped, values in (primary, named, labels)
                 haskey(values, key) && delete!(values, key)
             end
-            ProcessedLayer(p; primary, named, labels) => p.primary
+            ProcessedLayer(p; primary, named, labels, line = name) => p.primary
         end
     end
 end
@@ -440,7 +448,7 @@ function scaled_y_spec(lines::Vector{PlotLine}, yscales, args...; legend=(;), te
         parts = line.layers isa YScaleLayers ? line.layers.layers : [:y => line.layers]
         for (role, layer) in parts
             role in roles || push!(roles, role)
-            push!(get!(Vector{PlotLine}, groups, role), PlotLine(layer, line.shared, true))
+            push!(get!(Vector{PlotLine}, groups, role), PlotLine(layer, line.shared, true, line.name))
         end
     end
     config(role) = get(yscales, role, primarysettings)
@@ -497,7 +505,9 @@ function scaled_y_spec(lines::Vector{PlotLine}, yscales, args...; legend=(;), te
     n_prim = length(ase_primary.processedlayers)
     primary_spec.then(_InspectorHook(axis -> begin
         for (k, pl) in enumerate(axis.scene.plots)
-            k <= n_prim && (plot_slots[k] = pl)
+            k <= n_prim || continue
+            plot_slots[k] = pl
+            DRAWN_LINES[pl] = ase_primary.processedlayers[k].line
         end
         label_inspector!([AxisEntries(axis, ase_primary.entries,
             ase_primary.categoricalscales, ase_primary.continuousscales, ase_primary.processedlayers)]; inspector_spec)
@@ -805,7 +815,7 @@ retransformed(layers::YScaleLayers, change) = YScaleLayers([role => retransforme
 axis_layers(layer::YScaleLayers) = layer
 axis_layers(layer) = drawable(layer)
 retransformed(lines::Vector{PlotLine}, change) =
-    [PlotLine(retransformed(axis_layers(line.layers), change), line.shared, line.drawn) for line in lines]
+    [PlotLine(retransformed(axis_layers(line.layers), change), line.shared, line.drawn, line.name) for line in lines]
 
 function prepare_scaled(plot::Graphic; options...)
     for (r, _) in plot.scales
@@ -845,7 +855,7 @@ function prepare_scaled(plot::Graphic; options...)
     shown = [z === nothing ? l : z for (z, l) in zip(zoom, limits)]
     any(!isnothing, shown) && push!(axis, :limits => Tuple(shown))
     settings = scales(; (ROLE_SCALES[r] => value for (r, value) in scales_pairs)...)
-    lines = [PlotLine(with_scale_limits(line.layers, limits, yscales), line.shared, line.drawn) for line in plot.lines]
+    lines = [PlotLine(with_scale_limits(line.layers, limits, yscales), line.shared, line.drawn, line.name) for line in plot.lines]
     isempty(functions) || (lines = retransformed(lines, t -> MovedPoints(functions) ∘ t))
     legend = (; plot.legend..., get(options, :legend, (;))...)
     axis_kw = Dictionary{Symbol, Any}()

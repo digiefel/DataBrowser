@@ -407,7 +407,8 @@ function resolve(plot::Graphic, input)
         results[name] = resolve(inherited(plot, line), input, results, axes)
     end
     lines = [line.layers isa InputLine ?
-        PlotLine(resolve(inherited(plot, line.layers), input, results, axes), shared_roles(plot, line.layers), line.drawn) : line
+        PlotLine(resolve(inherited(plot, line.layers), input, results, axes), shared_roles(plot, line.layers), line.drawn,
+            line.layers.result) : line
         for line in plot.lines]
     rows = IdDict{Any,Any}()
     texts = Pair{Symbol,Any}[role => (text isa LegendText ? resolve(text, input, results, rows) : text) for (role, text) in plot.texts]

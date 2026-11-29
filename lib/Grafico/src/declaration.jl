@@ -74,13 +74,15 @@ For each named mapping of the lines of `plot` that divides the points into group
 scale_categories(_) = Dict{Symbol,Vector{Any}}()
 
 # A line of a `@plot` block: its layers, whether it is drawn, which `@invisible` or a `nothing` or
-# `false` layer turns off, and, once the plot is drawn, the named roles that it takes from the header.
+# `false` layer turns off, and, once the plot is drawn, the named roles that it takes from the header
+# and the name of the result it draws, such as `f` for `f * visual(Lines)`.
 struct PlotLine
     layers::Any
     shared::Vector{Symbol}
     drawn::Bool
-    PlotLine(layers, shared::Vector{Symbol}, drawn::Bool) =
-        new(layers, shared, drawn && layers !== nothing && layers !== false)
+    name::Union{Nothing,Symbol}
+    PlotLine(layers, shared::Vector{Symbol}, drawn::Bool, name = nothing) =
+        new(layers, shared, drawn && layers !== nothing && layers !== false, name)
 end
 
 # Layers grouped by the y mapping whose scale they use, such as :y or :y3.
@@ -146,7 +148,7 @@ Graphic(lines::Vector{PlotLine}; header=nothing, steps=Pair{Symbol,InputLine}[],
 
 # The plot with `f` applied to the layers of each line.
 map_layers(f, plot::Graphic) =
-    Accessors.@set plot.lines = [PlotLine(f(line.layers), line.shared, line.drawn) for line in plot.lines]
+    Accessors.@set plot.lines = [PlotLine(f(line.layers), line.shared, line.drawn, line.name) for line in plot.lines]
 
 # The roles whose values a legend explains, and whose section a legend text names.
 const LEGEND_ROLES = (:color, :marker, :linestyle, :markersize, :linewidth)

@@ -99,7 +99,7 @@ The plot with `line` drawn or not, as `@invisible` keeps a line of a `@plot` blo
 """
 function set_visible(plot::Graphic, line::Int, visible::Bool)
     lines = copy(plot.lines)
-    lines[line] = PlotLine(lines[line].layers, lines[line].shared, visible)
+    lines[line] = PlotLine(lines[line].layers, lines[line].shared, visible, lines[line].name)
     return Accessors.@set plot.lines = lines
 end
 
