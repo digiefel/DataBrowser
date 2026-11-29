@@ -240,6 +240,7 @@ drawn in order. A line that evaluates to `nothing` or `false` is left out.
 macro plot(header, block)
     Meta.isexpr(block, :block) || error("@plot takes a header and a `begin ... end` block of layers")
     assigned=Symbol[first(line.args) for line in block.args if Meta.isexpr(line,:(=))]
+    header, block = keep_function_code(header, assigned), keep_function_code(block, assigned)
     (header,block),wrap_data=bind_plot_inputs((header,block),assigned)
     header_roles_y = y_roles(header)
     raw_lines = filter(line -> !(line isa LineNumberNode), block.args)
@@ -285,7 +286,7 @@ macro invisible(line)
 end
 
 macro plot(declaration)
-    (declaration,),wrap_data=bind_plot_inputs((declaration,))
+    (declaration,),wrap_data=bind_plot_inputs((keep_function_code(declaration),))
     line = :($PlotLine($InputLine($(map_mapped(path_value, positions_named(declaration))), nothing, ()), Symbol[], true))
     return esc(wrap_data(:($Graphic($PlotLine[$line]))))
 end

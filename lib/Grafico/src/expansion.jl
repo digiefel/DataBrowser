@@ -286,7 +286,8 @@ function bind_plot_inputs(expressions,names=Symbol[])
         e isa Expr || return e
         e.head in (:quote,:function,:->) && return e
         if Meta.isexpr(e,:call,2) && e.args[1] === :data && !reads_result(e.args[2])
-            return Expr(:call,:data,bind(e.args[2]))
+            code = QuoteNode(Base.remove_linenums!(deepcopy(e.args[2])))
+            return Expr(:call,:data,Expr(:parameters,Expr(:kw,:code,code)),bind(e.args[2]))
         elseif any(has_data,expressions) && Meta.isexpr(e,:call) && e.args[1] === :mapping
             argument(@nospecialize(a))=Meta.isexpr(a,:kw) ? Expr(:kw,a.args[1],selector(a.args[2])) :
                 Meta.isexpr(a,:parameters) ? Expr(:parameters,Any[argument(x) for x in a.args]...) : selector(a)

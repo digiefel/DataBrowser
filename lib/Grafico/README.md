@@ -286,9 +286,10 @@ print(repr(plot))
 end
 ```
 
-A table of data or an anonymous function prints as the name of the global variable that holds it,
-here `rows`. Without such a variable, it prints as a comment that says what it is, such as
-`data(#= table with columns V, I, Chip =#)`. Also, `Grafico.graphic(fig)` gives the `Observable` of the plot drawn by a figure:
+A table of data or a function prints as the code that gave it in the `@plot` block, such as
+`data(rows)` or `:I => (v -> 1000v)`, even when `rows` is a variable inside a function. One made
+outside a `@plot` block prints as the name of a global variable that holds it or, without one, as a
+comment that says what it is, such as `data(#= table with columns V, I, Chip =#)`. Also, `Grafico.graphic(fig)` gives the `Observable` of the plot drawn by a figure:
 setting it to an edited plot draws the new plot in the same figure, and the editor panel of the
 WgpuMakie viewer works this way. For a mark, `Grafico.mark_handles(mark)` lists the points that an
 editor drags and `Grafico.move_mark(mark, handle, x, y)` moves one of them.
