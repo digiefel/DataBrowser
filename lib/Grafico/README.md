@@ -279,15 +279,16 @@ print(repr(plot))
 ```
 
 ```
-@plot data(#= table with columns V, I, Chip =#) * mapping(:V, :I) begin
+@plot data(rows) * mapping(:V, :I) begin
     visual(Scatter; color = :red)
     T(0.5, 2) * TextMark("peak")
     legend(position = :top)
 end
 ```
 
-A table of data or an anonymous function has no name in the plot, so it prints as a comment that
-says what it is. Also, `Grafico.graphic(fig)` gives the `Observable` of the plot drawn by a figure:
+A table of data or an anonymous function prints as the name of the global variable that holds it,
+here `rows`. Without such a variable, it prints as a comment that says what it is, such as
+`data(#= table with columns V, I, Chip =#)`. Also, `Grafico.graphic(fig)` gives the `Observable` of the plot drawn by a figure:
 setting it to an edited plot draws the new plot in the same figure, and the editor panel of the
 WgpuMakie viewer works this way. For a mark, `Grafico.mark_handles(mark)` lists the points that an
 editor drags and `Grafico.move_mark(mark, handle, x, y)` moves one of them.

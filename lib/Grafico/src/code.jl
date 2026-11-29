@@ -1,16 +1,22 @@
 # The code of the values of a plot: `repr(value)` is code that makes the value again, as the lines
 # of `@plot` write it, such as `mapping(:x, :y) * visual(Lines; color = :red)`. A value without code
-# of its own, such as a table of data or an anonymous function, prints as a comment that says what
-# it is, such as `data(#= table with columns x, y =#)`.
-
-# TODO: print a table or an anonymous function with the name it has in the code that made the plot,
-# which the plot does not know.
-_unnamed(io::IO, what) = print(io, "#= ", what, " =#")
+# of its own, such as a table of data or an anonymous function, prints as the name of a global
+# variable that holds it, such as `data(df)`. The variable belongs to the module of `io`, which is
+# `Main` unless the `IOContext` gives another `:module`. Without such a variable, the value prints as
+# a comment that says what it is, such as `data(#= table with columns x, y =#)`.
+function _unnamed(io::IO, what, values...)
+    mod = get(io, :module, Main)
+    for value in values, name in sort!(names(mod; all=true))
+        (name === :ans || startswith(String(name), '#')) && continue
+        isdefined(mod, name) && !Base.isdeprecated(mod, name) && getglobal(mod, name) === value && return print(io, name)
+    end
+    print(io, "#= ", what, " =#")
+end
 
 # The code of a value inside the code of a plot. A named function prints as its name, and a value
 # that holds others prints each of them as code.
 code(io::IO, x) = show(io, x)
-code(io::IO, f::Function) = startswith(String(nameof(f)), '#') ? _unnamed(io, "function") : print(io, nameof(f))
+code(io::IO, f::Function) = startswith(String(nameof(f)), '#') ? _unnamed(io, "function", f) : print(io, nameof(f))
 code(io::IO, p::Pair) = (code(io, first(p)); print(io, " => "); code(io, last(p)))
 code(io::IO, v::AbstractVector) = (print(io, "["); _join(io, v); print(io, "]"))
 code(io::IO, t::Tuple) = (print(io, "("); _join(io, t); print(io, length(t) == 1 ? ",)" : ")"))
@@ -62,10 +68,12 @@ Base.show(io::IO, a::FilledContoursAnalysis) = _call(io, "filled_contours", (),
     [[k => getfield(a, k) for k in (:bands, :levels) if getfield(a, k) !== nothing]; collect(pairs(a.kwargs))])
 Base.show(io::IO, m::MarkTransformation) = _call(io, "mark", (m.f,))
 
-# The data of a layer: a table prints as a comment with the names of its columns.
-_data_code(io::IO, data::Columns) =
-    (print(io, "data("); _unnamed(io, "table with columns " * join(Tables.columnnames(data.columns), ", ")); print(io, ")"))
-_data_code(io::IO, data) = is_item_source(data) ? (print(io, "data("); _unnamed(io, "items"); print(io, ")")) : _call(io, "data", (data,))
+# The data of a layer: a table prints as the name of the variable that holds it, or else as a comment
+# with the names of its columns.
+_data_code(io::IO, data::Columns) = (print(io, "data(");
+    _unnamed(io, "table with columns " * join(Tables.columnnames(data.columns), ", "), something(data.source.value, data.columns), data.columns);
+    print(io, ")"))
+_data_code(io::IO, data) = is_item_source(data) ? (print(io, "data("); _unnamed(io, "items", data); print(io, ")")) : _call(io, "data", (data,))
 
 # A layer as the product of its data, its mapping and the steps of its transformation, such as
 # `data(df) * mapping(:x, :y) * linear() * visual(Lines)`.
@@ -112,7 +120,7 @@ function _setting_lines(io::IO, plot::Graphic)::Vector{String}
         allunique(roles) ? add(io -> _call(io, "scales", (), plot.scales)) :
             foreach(pair -> add(io -> _call(io, "scales", (), [pair])), plot.scales)
     end
-    texts = [role => (text isa AbstractString ? text : text isa LegendText ? text : _Unnamed("legend text")) for (role, text) in plot.texts]
+    texts = [role => (text isa AbstractString ? text : text isa LegendText ? text : _Unnamed("legend text", text)) for (role, text) in plot.texts]
     isempty(plot.legend) && isempty(texts) || add(io -> _call(io, "legend", (), [collect(pairs(plot.legend)); texts]))
     for step in plot.coords
         points = haskey(step, :points) ? (step.points,) : ()
@@ -127,11 +135,12 @@ function _setting_lines(io::IO, plot::Graphic)::Vector{String}
     return lines
 end
 
-# A value whose code is a comment, such as a legend text made by a function.
+# A value without code of its own, such as a legend text made by an anonymous function.
 struct _Unnamed
     what::String
+    value::Any
 end
-Base.show(io::IO, u::_Unnamed) = _unnamed(io, u.what)
+Base.show(io::IO, u::_Unnamed) = _unnamed(io, u.what, u.value)
 
 Base.show(io::IO, text::LegendText) = print(io, text.code)
 Base.show(io::IO, theme::PlotTheme) =
@@ -153,7 +162,7 @@ function Base.show(io::IO, ins::InsetSpec)
 end
 
 function Base.show(io::IO, a::AnnotationSpec)
-    content = a.fit_result isa Named ? (a.fit_result,) : a.fit_result isa Result ? (_Unnamed("fit result"),) :
+    content = a.fit_result isa Named ? (a.fit_result,) : a.fit_result isa Result ? (_Unnamed("fit result", a.fit_result),) :
         isempty(a.text) ? () : (a.text,)
     kwargs = [collect(pairs(a.kwargs)); a.visible ? Pair{Symbol,Any}[] : [:visible => false]]
     _call(io, "annotate", (QuoteNode(a.kind), content...), kwargs)

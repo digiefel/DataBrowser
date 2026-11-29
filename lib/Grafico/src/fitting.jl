@@ -134,8 +134,8 @@ struct Fit{C}
 end
 Fit(curve, starts::NamedTuple; options...) = Fit(curve, starts, NamedTuple(options))
 # The code of the fit, such as `fit(line, (a = 1,))`.
-Base.show(io::IO, fit::Fit) = print(io, "fit(", fit.curve, ", ", fit.starts,
-    isempty(fit.options) ? "" : "; " * join(("$key = $(repr(value))" for (key, value) in pairs(fit.options)), ", "), ")")
+Base.show(io::IO, fit::Fit) = (print(io, "fit("); code(io, fit.curve); print(io, ", ", fit.starts,
+    isempty(fit.options) ? "" : "; " * join(("$key = $(repr(value))" for (key, value) in pairs(fit.options)), ", "), ")"))
 
 # The fit's result over the points of a layer: `table`, whose columns `positional` and `named`
 # map. `scale` is the function of the y axis, after which the residuals are measured.

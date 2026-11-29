@@ -194,9 +194,13 @@ Refer to [`mapping`](@ref) for more information.
 """
 pregrouped(args...; kwargs...) = data(Pregrouped()) * mapping(args...; kwargs...)
 
+# A table of data as columns. `source` refers to the table they were made from, such as a vector of
+# rows, without keeping it alive, so that the code of a plot can name that table.
 struct Columns{T}
     columns::T
+    source::WeakRef
 end
+Columns(columns) = Columns(columns, WeakRef())
 
 struct DirectData{T}
     data::T

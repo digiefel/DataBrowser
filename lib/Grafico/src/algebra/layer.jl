@@ -52,7 +52,7 @@ To create a fully specified layer, the layer created with `data` needs to be mul
 spec = data(...) * mapping(...)
 ```
 """
-data(df) = _hasobs(df) ? _lift_call(data,df) : is_item_source(df) ? Layer(data = df) : Layer(data = Columns(columns(df)))
+data(df) = _hasobs(df) ? _lift_call(data,df) : is_item_source(df) ? Layer(data = df) : Layer(data = Columns(columns(df), WeakRef(df)))
 data(c::Columns) = Layer(data = c)
 data(p::Pregrouped) = Layer(data = p)
 
