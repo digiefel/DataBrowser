@@ -131,3 +131,19 @@ items) over the three sizes: 1 means the time is proportional to the number of i
 is proportional to its square. Fixed costs weigh more at small sizes, so exponents below 1 are
 common. The workload fails when an exponent is above 1.3. This limit leaves room for timing noise
 and for n log n growth, about 1.1 at these sizes.
+
+The budget holds whatever time the project's code takes. A scan of 2,000 items whose `process`
+works for 1 ms on each item, allocating as real code does, runs once in the workspace and once in a
+plain `Threads.@threads` loop of the same calls. `work_overhead_us_per_item` is the difference
+between the two, per item, from the opening of the workspace until it is idle; it fails above
+6 µs, as `scan_us_per_item` does. Work that the workspace does on the threads of the workers, such
+as waiting for the disk, shows here and not in the scan of the scaling sweep, whose calls take no
+time.
+
+Two measurements count compiling. Once precompilation is over, opening a project should run
+compiled code only. `bench/startup.jl` opens, in a new Julia process, a project of
+`register_item!` with collections, and answers one message of each kind that DataBrowserLive
+sends, as the precompile workload of DataBrowser does, with the same callbacks under other names.
+`open_compile_s` is the compile time of that process from the end of its `using` lines, and
+`reopen_compile_s` the same for a second process that opens the same workspace again: both count
+the code that compiles again for each project.

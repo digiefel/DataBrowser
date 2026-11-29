@@ -3,6 +3,7 @@ using DataBrowserCache: MemoryStore, DuckDBStore
 import DataBrowserAPI as API
 import DataBrowserCore.Workspace as Workspace
 using Statistics: cov, median, var
+using TOML
 
 const BENCH_TIMEOUT = 120.0
 # 200 items keep the peak memory of the benchmark below 3 GB.
@@ -24,6 +25,11 @@ const OVERHEAD_LIMITS = (scan_us_per_item=3.0, scan_bytes_per_item=2_000.0,
     reopen_us_per_item=3.0, reopen_bytes_per_item=2_000.0)
 const SELECTION_SIZE = 10
 const SELECTION_REPEATS = 5
+# The items of the scan whose `process` works for `WORK_NS` nanoseconds on each item.
+const WORK_ITEMS = 2_000
+const WORK_NS = 1_000_000
+# The environment of the benchmark, which the processes of `measure_startup` load.
+const BENCH_PROJECT = Base.active_project()
 
 """
 Prepared user value: the benchmark times engine work, not generating or analyzing this data. `S` is
@@ -67,6 +73,8 @@ Base.@kwdef struct BenchProject <: API.AbstractProject
     processes::Threads.Atomic{Int} = Threads.Atomic{Int}(0)
     values::Union{Nothing,String} = nothing
     eager::Bool = false
+    ## The nanoseconds that each `process` works for.
+    work_ns::Int = 0
 end
 API.eager(project::BenchProject, ::BenchItem) = project.eager
 # The 64 MiB of tables of the cache workload fit in memory with their metadata.
@@ -79,9 +87,18 @@ function API.read(project::BenchProject, ::PreparedSource, item::BenchSourceItem
 end
 function API.process(project::BenchProject, item::BenchItem{:read})
     Threads.atomic_add!(project.processes, 1)
+    work(project.work_ns)
     return BenchItem{:processed}(item.identity, item.data, item.metadata)
 end
 callback_counts(project::BenchProject) = (project.reads[], project.processes[])
+
+# Work for `ns` nanoseconds that allocates, as the code of a project does.
+function work(ns)
+    started = time_ns()
+    while time_ns() - started < ns
+        sort!(rand(256))
+    end
+end
 
 """Fixed four-column Float64 tables, prepared before timing and shared by source items."""
 function prepared_source(n, rows)
@@ -189,6 +206,48 @@ function measure_scaling(sources, store::Symbol)
     return NamedTuple{Symbol.(keys(measured), "_", store)}(Tuple(measured))
 end
 
+"""
+The time per item that a scan takes beyond a plain loop of the same `process` calls on the same
+threads, when each call works for `WORK_NS`. The scan goes from the opening of the workspace until
+it is idle.
+"""
+function measure_work(source)
+    loop = @elapsed Threads.@threads :dynamic for x in source.items
+        work(WORK_NS)
+    end
+    with_benchmark_cache() do
+        project = BenchProject(; eager=true, work_ns=WORK_NS)
+        ws = nothing
+        try
+            scan = @elapsed begin
+                ws = Workspace.open_workspace(project, source)
+                settle!(ws)
+            end
+            callback_counts(project) == (length(source.items), length(source.items)) || error("Unexpected work callbacks")
+            return (work_overhead_us_per_item=(scan - loop) * 1e6 / length(source.items),)
+        finally
+            ws === nothing || Workspace.close_workspace!(ws)
+        end
+    end
+end
+
+"""
+The compile time of `startup.jl` in a new Julia process: the first opening of its project, then the
+opening of the same workspace again in another process.
+"""
+function measure_startup()
+    script = joinpath(@__DIR__, "startup.jl")
+    julia = `$(Base.julia_cmd()) --startup-file=no --project=$BENCH_PROJECT --threads=$(Threads.nthreads(:default)),$(Threads.nthreads(:interactive))`
+    return mktempdir() do folder
+        seconds = map(("open", "reopen")) do opening
+            output = joinpath(folder, "$opening.toml")
+            run(`$julia $script $folder $output`)
+            TOML.parsefile(output)["compile_s"]
+        end
+        (open_compile_s=seconds[1], reopen_compile_s=seconds[2])
+    end
+end
+
 """Cache throughput and materialization latency, with identity processing."""
 function measure_cache(source)
     with_benchmark_cache() do
@@ -255,16 +314,20 @@ time that grows faster than the number of items, or an overhead for each item ab
 function run_benchmark(repeats::Int)
     payload_source = prepared_source(PAYLOAD_ITEMS, PAYLOAD_ROWS)
     scaling_sources = [prepared_source(n, 1) for n in SCALING_ITEMS]
+    work_source = prepared_source(WORK_ITEMS, 1)
     measure_cache(payload_source)
     foreach(store -> measure_scaling(scaling_sources, store), SCALING_STORES)
+    measure_work(work_source)
     samples = NamedTuple[]
     for _ in 1:repeats
         GC.gc()
         push!(samples, merge(measure_cache(payload_source),
-            (measure_scaling(scaling_sources, store) for store in SCALING_STORES)...))
+            (measure_scaling(scaling_sources, store) for store in SCALING_STORES)..., measure_work(work_source)))
     end
     result = Dict{String,Any}(String(name) => median(getproperty.(samples, name))
         for name in keys(first(samples)))
+    ## Compile time is the same in each new process: one measurement.
+    merge!(result, Dict(String(name) => value for (name, value) in pairs(measure_startup())))
     failed = Dict{String,Float64}()
     for store in SCALING_STORES
         for name in ("scan_exponent_$store", "reopen_exponent_$store")
@@ -277,6 +340,9 @@ function run_benchmark(repeats::Int)
             result[name] <= limit || (failed[name] = limit)
         end
     end
+    ## The overhead of the workspace has the budget of a scan, whatever the time of each call.
+    limit = 2OVERHEAD_LIMITS.scan_us_per_item
+    result["work_overhead_us_per_item"] <= limit || (failed["work_overhead_us_per_item"] = limit)
     result["failed"] = failed
     return result
 end

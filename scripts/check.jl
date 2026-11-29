@@ -177,7 +177,7 @@ function check(args=ARGS)
         end
     end
     if full || benchmark
-        files = ["bench/run.jl", "bench/worker.jl", "bench/workloads.jl"]
+        files = ["bench/run.jl", "bench/worker.jl", "bench/workloads.jl", "bench/startup.jl"]
         command = julia_command(String[]; depot)
         key = fingerprint(["DataBrowser"], command; workload=files)
         record = checked(records, "engine", key; force) do
