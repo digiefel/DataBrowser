@@ -7,8 +7,9 @@ their stores; the catalog keeps what the workspace needs to find them and to tel
 current.
 
 Today the workspace saves its tables to `catalog.lmdb` while it runs, and opening reads all of
-them into memory. This page describes the rest of the catalog: a second file for queries, an engine
-that keeps only the numbers of its computations in memory, and the order of each view. The roadmap
+them into memory. It also writes the items that each publish changes to `catalog.duckdb`, which
+`query_items` reads. This page describes the rest of the catalog: an engine that keeps only the
+numbers of its computations in memory, and the order of each view. The roadmap
 item "Open a workspace with no work per item" in [0.2.3](../roadmap.md) tracks the work.
 
 ## What the user gets
@@ -41,19 +42,24 @@ The catalog has two kinds of readers. The engine and the tree read one computati
 one page of a group at a time, by number, thousands of times per second. Queries from the REPL or a
 query form read over every item: counts, filters, means of metadata. DuckDB counts a million items
 by type and state in about 2 ms, but reads one computation by number in about 1.5 ms; LMDB reads it
-in about 1.5 µs. So the catalog keeps two files, each written by its own thread:
+in about 1.5 µs. So the catalog keeps two files, each written by its own task:
 
 ```text
-                                       ┌─▶ LMDB writer ───▶ catalog.lmdb     engine and tree,
-                                       │                                      by number
-  workers ─▶ bookkeeper ─▶ batch n ────┤
-                                       └─▶ DuckDB writer ─▶ catalog.duckdb   queries over
-                                                                              every item
+                          ┌─▶ batch ───────────────▶ LMDB writer ───▶ catalog.lmdb     engine and tree,
+                          │                                                             by number
+  workers ─▶ bookkeeper ──┤
+                          └─▶ publish: the items ──▶ DuckDB writer ─▶ catalog.duckdb   queries over
+                              that changed                                              every item
 ```
 
-The *bookkeeper* is the task that applies results to the engine's tables. After it applies a batch
-of results, it hands the batch to both writers and goes on with the next one. Each writer commits
-one transaction per batch.
+The *bookkeeper* is the task that applies results to the engine's tables. After each pass, it hands
+the entries that changed to the LMDB writer, as a batch. When it publishes the items for windows
+and scripts, it hands the items that changed to the DuckDB writer, which writes their rows: a row
+gathers the entries of an item, of its latest version and of its value, and the publish already
+lists the items whose rows changed. The LMDB writer commits one transaction for each batch, and
+goes on with everything that came meanwhile. While work runs, the DuckDB writer commits at most one
+transaction every 10 seconds, so that an item that changes after its `read` and again after its
+`process` is written once; a query that waits, and the end of the work, make it write at once.
 
 ### `catalog.lmdb`: read by number
 
@@ -130,25 +136,30 @@ with the number of items runs afterwards, in the background, and only turns resu
   dozen of them. When one changed, its key in `catalog.lmdb` lists its computations, which turn
   stale, and their readers follow.
 - The source gives its source items again, and the workspace compares the fingerprint of each one
-  with the saved one: a changed fingerprint turns the read stale. The catalog saves the fingerprint
-  as text, its `repr`. A read that must run for another reason, such as a changed `read` method,
-  runs when the source gives its source item.
+  with the saved one: a changed fingerprint turns the read stale. The catalog saves the first 8
+  bytes of the SHA-1 of its `repr`, which are the same in every session. A read that must run for
+  another reason, such as a changed `read` method, runs when the source gives its source item.
 
 ### `catalog.duckdb`: queries over every item
 
-DuckDB keeps the facts that queries ask about: a table of items with their id, label, type, state
-and error text; their metadata in columns, as `StructUtils.lower` gives them; and tables of
-memberships, inputs and tags. The table of tags is a copy of `tags.txt`: each `tag!` writes
-both, and an opening with a lost catalog fills it again from `tags.txt`.
+DuckDB keeps the facts that queries ask about, under a schema for each project and source: a
+table of items with their id, label and metadata in columns, as `StructUtils.lower` gives them; a
+table of their states, with the type of the value, the state of the latest version (`computed`,
+`errored`, `stale` or `missing`) and the error text; and tables of members, inputs and tags. The table of tags is a copy of
+`tags.txt`: the writer copies the tags each time they change, and an opening with a lost catalog
+fills it again from `tags.txt`.
 
-Each result is written once. When a computation gives a new result, the writer appends it and
-deletes the result it replaces, in the same transaction. The tables therefore hold only current
+Each row is written once for each change that the writer sees. When an item changes, the writer appends its rows and
+deletes the rows they replace, in the same transaction. The tables therefore hold only current
 facts, so a query needs no view that picks the latest version, and nothing needs a cleanup. A query
-sees one consistent state even while the writer writes.
+sees one consistent state even while the writer writes, and `query_items` waits until the tables
+show the last publish.
 
-The only periodic event is DuckDB's own checkpoint, which moves its log into the file. The writer
-asks for one every 250,000 results; it takes 0.35–1.05 s on the writer's thread. It holds up
-neither the engine nor the tree, since both read LMDB.
+The only periodic event is DuckDB's own checkpoint, which moves its log into the file when the log
+reaches 16 MB. It holds up neither the engine nor the tree, since both read LMDB.
+
+TODO(catalog): opening makes every computation stale, and each one becomes computed again without
+running, so the writer writes every row again at each opening. Step 2 removes that.
 
 ### Measured speeds
 
@@ -172,10 +183,9 @@ store. The user never has to repair anything: the catalog follows three rules, s
 costs at most a rerun of the results it lost, and a catalog that fails to open is deleted and built
 again, which costs a full rerun. The rules:
 
-1. Each batch has a number that only grows, and each file saves the number of its last batch in
-   the batch's transaction. Either file can be the one ahead. On opening, the lower of the two numbers wins: a computation whose
-   result in the other file is newer turns stale and runs again. With DuckDB 5,000 or 20,000
-   results ahead, the repair took 65 ms, and then both files agreed.
+1. When the workspace closes, both files save the same random stamp after their last writes, and
+   opening deletes the stamp of `catalog.duckdb`. When opening finds different stamps, as after a
+   killed Julia, `catalog.duckdb` may lag `catalog.lmdb`, and the writer writes every item again.
 2. When a result replaces another, the catalog notes in the same transaction which value its store
    must forget, by type and revision, and clears the note when the store confirms. On opening, the
    workspace sends the remaining notes to the stores again. This replaces the pass over every value
@@ -219,9 +229,10 @@ them stays the same:
 
 Each step ends with a measured change on the test project:
 
-1. Write `catalog.duckdb` from the batches that `catalog.lmdb` takes, with its own writer.
-   Measured: the time of the writer in a full scan, and the queries of the table above on the test
-   project.
+1. Save in `catalog.lmdb` only the facts, which nothing else gives, and build the rest at opening.
+   Today it saves about 49 columns and 15 dictionaries of the engine, linked lists, heights and
+   counts included. TODO(fields): list the facts first. Measured: the size of the file and the time
+   of opening on the test project.
 2. Keep only the numbers of the computations in memory, and check the code per kind and type.
    Measured: time to the first frame and memory, at 73,000 items and on a synthetic million, and
    the time of a page of a group of a million members in a view's order.

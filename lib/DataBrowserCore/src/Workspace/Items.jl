@@ -66,10 +66,12 @@ function publish!(workspace::Workspace)::Nothing
         @atomic items.version = Version(engine, engine.errors, counts, Threads.atomic_add!(workspace.generation, 1) + 1, types)
         isempty(items.answers) || (union!(items.pending, workspace.changed); notify(items.asking))
         union!(items.untold, workspace.changed)
+        union!(items.unwritten, workspace.changed)
+        ## `write_items!` reads `working` under the lock.
+        items.published_at, items.working = time(), working
         notify(items.published)
     end
     empty!(workspace.changed)
-    items.published_at, items.working = time(), working
     ## `tell!` gives a new revision to each input of a view that holds one of these items.
     notify(workspace.views.event)
     return nothing
@@ -258,7 +260,6 @@ workspace calls `close` when it closes, and when `modify_workspace!` rebuilds it
 function Base.close(items::Items)::Nothing
     @lock items.lock (items.closed = true; notify(items.published))
     notify(items.asking)
-    @lock items.querying (items.table === nothing || close(last(items.table)); items.table = nothing)
     return nothing
 end
 

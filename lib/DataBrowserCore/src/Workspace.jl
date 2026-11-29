@@ -25,7 +25,7 @@ using DataBrowserAPI: metadata_dict
 
 using DataBrowserCache: ProjectCacheSchemaError
 import DataBrowserCache
-import DataBrowserCache: query_items, ItemTable
+import DataBrowserCache: query_items, edit!, ItemTable, ItemRow
 import DataBrowserAnnotations: Tags
 import DataBrowserAnnotations.Tags: Tag, TagState, Untagged
 import ..DataBrowserCore
@@ -243,14 +243,17 @@ mutable struct Items
     ## Owned by the bookkeeper: the `time()` of the last publish, and whether work ran then.
     published_at::Float64
     working::Bool
-    ## Under `querying`: the table of `query_items`, and the generation of the version that it was
-    ## made from.
-    const querying::ReentrantLock
-    table::Union{Nothing,Pair{Int,ItemTable}}
+    ## The task that opens the tables of the items for queries, in `catalog.duckdb`, which `fetch`
+    ## gives; under `lock`, the items that changed since `write_items!` last wrote them there, the
+    ## generation that the tables show, and the calls of `query_items` that wait for them.
+    const table::Task
+    unwritten::Set{Int32}
+    written::Int
+    queries::Int
 end
-Items(engine::Engine) = (lock = ReentrantLock(); Items(Version(engine, engine.errors, WorkspaceCounts(), 0), lock, Threads.Condition(lock),
+Items(engine::Engine, table::Task) = (lock = ReentrantLock(); Items(Version(engine, engine.errors, WorkspaceCounts(), 0), lock, Threads.Condition(lock),
     Dict{Any,@NamedTuple{selection::Any, generation::Int, asked::Float64}}(), Set{Int32}(), Set{Int32}(), Base.Event(true), 0, 0, false, 0.0, false,
-    ReentrantLock(), nothing))
+    table, Set{Int32}(), -1, 0))
 
 """
 A function that [`subscribe`](@ref) registered for the value at an address. `close(subscription)`
@@ -455,7 +458,8 @@ function Workspace(
         Worker[], nothing, false, Base.Event(true), Any[], Threads.SpinLock(), false, nothing, Job[], Int32[], 0, 0, (0, 0, 0),
         Write[], 0, Set{Int32}(),
         Stores(project, cache_state),
-        Items(engine),
+        ## Opening `catalog.duckdb` takes milliseconds, which opening does not wait for.
+        Items(engine, Threads.@spawn item_table(folder, project, source, catalog)),
         ## The items sort by their labels until a call to `sort!`.
         (; selection=String[], tags(project, folder)..., order=let labels = SortKeys([:label => false])
             (by=labels, order=Base.Order.ord(labels, Base.identity, false))

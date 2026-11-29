@@ -113,8 +113,8 @@ function close_workspace!(workspace::Workspace)::Nothing
     end
 end
 
-# Start the tasks that keep the answers of `select`, that call the subscribers of the views and that
-# write the views to their file, the bookkeeper and the workers, the task that records the timeline,
+# Start the tasks that keep the answers of `select`, that write the items to `catalog.duckdb`, that
+# call the subscribers of the views and that write the views to their file, the bookkeeper and the workers, the task that records the timeline,
 # and the watchers of the source and of the code.
 #
 # The workers run the code of the project on the default threads, and a job does not stop for
@@ -124,6 +124,7 @@ end
 # default threads.
 function start!(workspace::Workspace)::Nothing
     track_task!(workspace, Threads.@spawn answer!(workspace.items, workspace))
+    track_task!(workspace, Threads.@spawn write_items!(workspace.items, workspace))
     @atomic workspace.views.closed = false
     track_task!(workspace, Threads.@spawn :interactive tell!(workspace.views, workspace))
     track_task!(workspace, Threads.@spawn save!(workspace.views, workspace))
@@ -134,7 +135,7 @@ function start!(workspace::Workspace)::Nothing
     return nothing
 end
 
-# Stop all work, write the views to their file, save the catalog, and close the stores and the
+# Stop all work, write the views to their file, save both files of the catalog, and close the stores and the
 # source. Kept results stay in their stores for the next opening, and their earlier versions go. A
 # task that failed shows its error, and the workspace still closes.
 # TODO: values of items removed while the workspace was closed stay in the stores.
@@ -155,9 +156,22 @@ function stop!(workspace::Workspace)::Nothing
     lock(empty!, workspace.background_tasks)
     save(workspace.views, workspace)
     stop_workers!(workspace)
+    ## The items and the tags that changed since the task `write_items!` stopped reach their tables
+    ## too. Both files of the catalog then save the same stamp, unless writing failed.
+    items, engine = workspace.items, workspace.engine
+    stamp = workspace.catalog === nothing ? UInt64(0) : rand(UInt64(1):typemax(UInt64))
+    try
+        write_items!(items, Version(engine, engine.errors, WorkspaceCounts(), (@atomic items.version).generation),
+            union!(items.unwritten, workspace.changed))
+        edit!(fetch(items.table), (@atomic workspace.shared).tags.assignments)
+    catch error
+        @error "The workspace could not write $QUERY_FILENAME" exception=(error, catch_backtrace())
+        stamp = UInt64(0)
+    end
+    close(fetch(items.table), stamp)
     try
         if workspace.cache.persistent
-            close_catalog!(workspace)
+            close_catalog!(workspace, stamp)
             ## TODO(catalog): the catalog plan replaces this pass over every value with the notes
             ## of the values that each store must forget (see docs/plans/catalog.md).
             ## The stores delete the earlier versions of the values, which a session that saved no
@@ -206,6 +220,8 @@ function share!(change::Function, workspace::Workspace)::Nothing
             merge(shared, change(shared), (; generation=Threads.atomic_add!(workspace.generation, 1) + 1))
     end
     notify(workspace.items.asking)
+    ## `write_items!` copies the tags, and `query_items` waits for it.
+    @lock workspace.items.lock notify(workspace.items.published)
     notify(workspace.views.event)
     return nothing
 end

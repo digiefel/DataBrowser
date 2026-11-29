@@ -27,6 +27,9 @@
 #
 # The catalog holds only what the engine computes again at a loss: a catalog that cannot be read,
 # as after an update of DataBrowser, is emptied, and every computation runs again.
+#
+# TODO(fields): the entries mirror the engine's columns, linked lists, heights and counts included;
+# they should hold only the facts, and opening build the rest (see `Engine`).
 
 const CATALOG_FILENAME = "catalog.lmdb"
 
@@ -520,8 +523,9 @@ function save_changes!(workspace::Workspace)::Nothing
     return nothing
 end
 
-# Write the last changes, after the bookkeeper stopped, and close the catalog.
-function close_catalog!(workspace::Workspace)::Nothing
+# Write the last changes, after the bookkeeper stopped, and `stamp` unless it is 0 (see `item_table`),
+# and close the catalog.
+function close_catalog!(workspace::Workspace, stamp::UInt64)::Nothing
     catalog = workspace.catalog
     catalog === nothing && return nothing
     workspace.catalog = nothing
@@ -530,6 +534,7 @@ function close_catalog!(workspace::Workspace)::Nothing
     end
     try
         has_changes(workspace.engine) && write_batch!(catalog, take_batch!(catalog, workspace.engine))
+        stamp == 0 || @lock WRITE_LOCK LMDB.Transaction(txn -> LMDB.put!(txn, catalog.info, "closed", Ref(stamp)), catalog.env)
     catch error
         @error "The catalog of the workspace could not be saved: the next session reads what it saved before" exception=(error, catch_backtrace())
     end
@@ -636,6 +641,8 @@ function load_catalog(catalog::Catalog, project::AbstractProject)::Engine
     union!(engine.earlier_hash, keys(engine.value_hash))
     ## Each computation is stale, and waits for its inputs, and the computations given to
     ## `evaluate` that were not read leave.
+    ## TODO(catalog): a computation that never ran turns stale too, and `catalog.duckdb` then shows
+    ## it as `stale` rather than `missing`; step 2 of docs/plans/catalog.md keeps the saved states.
     fill!(engine.counts, 0)
     for c in Int32(1):engine.computations
         state = engine.state[c]
@@ -671,6 +678,7 @@ function empty_catalog!(catalog::Catalog)::Nothing
     @lock WRITE_LOCK LMDB.Transaction(catalog.env) do txn
         foreach(db -> LMDB.drop(txn, db), (catalog.items, catalog.computations, catalog.edges, catalog.values, catalog.members, catalog.taken, catalog.types))
         LMDB.delete!(txn, catalog.info, "counts")
+        LMDB.delete!(txn, catalog.info, "closed")
     end
     empty!(catalog.type_numbers)
     empty!(catalog.numbered_types)
@@ -678,32 +686,158 @@ function empty_catalog!(catalog::Catalog)::Nothing
 end
 
 # ## Queries
+#
+# Queries over every item read a second file, `catalog.duckdb`, next to `catalog.lmdb`: a DuckDB
+# database with a table of the items, with their metadata in columns, and tables of their states,
+# of the members of each group, of the inputs of each item and of the tags (see `ItemTable`). DuckDB answers a query
+# over every item in milliseconds, while it reads one entry by its number about a thousand times
+# slower than LMDB. The task `write_items!` writes the items that each publish changed, as the
+# version of the table published last gives them, in one transaction, while queries read the last
+# commit; and the tags, each time they change. `tags.txt` keeps the tags, and the table is a copy.
+#
+# Both files save the same random *stamp* when the workspace closes, and opening keeps the tables of
+# `catalog.duckdb` only when it finds the stamp of `catalog.lmdb` there, and deletes it. After any
+# other end, such as a killed Julia, the tables may lag `catalog.lmdb`, and opening writes every
+# item again.
+
+const QUERY_FILENAME = "catalog.duckdb"
+
+# The tables of the items for queries, in `catalog.duckdb`, or in memory without a catalog or when
+# another process holds the file, under a schema named after the project and its source.
+function item_table(folder::AbstractString, project::AbstractProject, source::AbstractDataSource, catalog::Union{Nothing,Catalog})::ItemTable
+    schema = "$(project_name(project)) on $(id(source))"
+    catalog === nothing && return ItemTable(nothing, schema, UInt64(0))
+    stamp = LMDB.Transaction(txn -> LMDB.get(txn, catalog.info, "closed", UInt64, UInt64(0)), catalog.env; flags=LMDB.MDB_RDONLY)
+    try
+        return ItemTable(joinpath(folder, QUERY_FILENAME), schema, stamp)
+    catch error
+        @warn "The workspace cannot write $QUERY_FILENAME, and queries read a copy in memory" exception=error
+        return ItemTable(nothing, schema, UInt64(0))
+    end
+end
+
+# Write to the tables of `items` the rows of the items `unwritten`, as `version` gives them.
+function write_items!(items::Items, version::Version, unwritten::Set{Int32})::Nothing
+    engine, columns = version.engine, version.columns
+    ## The rows, and the key of the value of each.
+    rows, keys = Pair{String,Union{Nothing,ItemRow}}[], Int32[]
+    ## Printing a type takes microseconds, so each type is printed once.
+    type_names, state_names = IdDict{Type,String}(), Dict(state => lowercase(string(state)) for state in instances(State))
+    for n in unwritten
+        x, c = columns.id[n], columns.version[n]
+        push!(keys, columns.value[n])
+        c == 0 && (push!(rows, x => nothing); continue)
+        state = engine.state[c]
+        error = state == ERRORED ? last(get(version.errors, c, "" => "")) : missing
+        ## The items whose versions the computation read. Another task changes the edges meanwhile,
+        ## and a change of the edges of `c` changes its state, which writes the row again.
+        inputs = unique!(String[columns.id[engine.target[engine.edge_input[e]]] for e in input_edges(engine, c)
+            if engine.target[engine.edge_input[e]] != n])
+        push!(rows, x => ItemRow((x, columns.label[n], get!(() -> string(columns.type[n]), type_names, columns.type[n]), state_names[state],
+            error, columns.groups[n], inputs, Pair{Symbol,Any}[])))
+    end
+    ## The metadata, column by column, each read with the type of its cells.
+    for (name, cells) in version.metadata
+        add_cells!(rows, keys, name, cells)
+    end
+    isempty(rows) || edit!(fetch(items.table), rows)
+    return nothing
+end
+
+# Add to each row of `rows` its cell of `cells` under `name`, unless it is `missing`.
+function add_cells!(rows::Vector{Pair{String,Union{Nothing,ItemRow}}}, keys::Vector{Int32}, name::Symbol, cells::Column)::Nothing
+    for ((_, row), key) in zip(rows, keys)
+        row === nothing && continue
+        value = cells[key]
+        value === missing || push!(row.metadata, name => value)
+    end
+    return nothing
+end
+
+# While work runs, the writer waits this many seconds after each write, so that it writes once an
+# item that changes several times in that time, such as after its `read` and after its `process`.
+# TODO(catalog): measure the time of a query that waits for the writes of this long a time on a
+# large workspace.
+const WRITE_INTERVAL = 10.0
+
+# The task that writes to the tables of `items` the items that each publish changed, and the tags
+# each time they change, until `items` closes; the workspace writes the last changes after its
+# bookkeeper stops (see `stop!`). A query that waits, and the end of the work, end the wait between
+# two writes.
+function write_items!(items::Items, workspace::Workspace)::Nothing
+    tags, unwritten, wrote = nothing, Set{Int32}(), time()
+    try
+        table = fetch(items.table)
+        ## Tables that do not hold the last session get every item.
+        table.kept || @lock items.lock union!(items.unwritten, Int32(1):Int32(length((@atomic items.version).engine.ids)))
+        while true
+            ## The version, its changed items and the tags, together.
+            version, unwritten, shared = @lock items.lock begin
+                while !items.closed && (isempty(items.unwritten) && (@atomic workspace.shared).tags === tags && items.written >= shown(items, workspace) ||
+                        items.working && items.queries == 0 && time() - wrote < WRITE_INTERVAL)
+                    wait(items.published)
+                end
+                items.closed && return nothing
+                (@atomic items.version), (found = items.unwritten; items.unwritten = Set{Int32}(); found), (@atomic workspace.shared)
+            end
+            wrote = time()
+            write_items!(items, version, unwritten)
+            shared.tags === tags || edit!(table, (tags = shared.tags).assignments)
+            @lock items.lock (items.written = max(version.generation, shared.generation); notify(items.published))
+        end
+    catch error
+        @error "The workspace stops writing $QUERY_FILENAME: queries read what it wrote before" exception=(error, catch_backtrace())
+        ## Queries no longer wait, and the write that closing makes tries these items again.
+        @lock items.lock (union!(items.unwritten, unwritten); items.written = typemax(Int); notify(items.published))
+    end
+    return nothing
+end
+
+# The generation that the tables of `items` show once they hold the published version and tags.
+shown(items::Items, workspace::Workspace)::Int = max((@atomic items.version).generation, (@atomic workspace.shared).generation)
 
 """
     query_items(workspace, predicate) -> Vector{String}
 
-The ids of the items whose metadata satisfy `predicate`, a SQL condition on the columns `id`, `label`
-and one column for each metadata name, such as `"temperature > 300 AND sample = 'a'"`. A metadata
-value is in the column as `StructUtils.lower` gives it: numbers, strings and dates as they are,
-vectors element by element, and other values as the named tuple of their fields. A metadata name
-whose values have several types, such as an `Int` and a `String`, is a column of text. The query
-reads the items as the workspace last published them.
+The ids of the items that satisfy `predicate`, a SQL condition on the columns `id`, `label` and one
+column for each metadata name, such as `"temperature > 300 AND sample = 'a'"`. A metadata value is
+in the column as `StructUtils.lower` gives it: numbers, strings and dates as they are, vectors
+element by element, and other values as the named tuple of their fields. A metadata name whose
+values have several types, such as an `Int` and a `String`, is a column of text, and metadata named
+`id` or `label` has no column. The query reads the items as the workspace last published them, and
+waits until `catalog.duckdb` holds them.
+
+A predicate can also read the other tables of the items:
+
+- `states`: the `type` of the value of each item `id`, the `state` of its latest version,
+  `computed`, `errored`, `stale` or `missing` for a version never computed, and the `error` of an
+  errored item;
+- `members`: the `member_id` of each member of each group `group_id`;
+- `inputs`: the `input_id` of each item that the computation of an item `id` read;
+- `tags`: the `tag` of each tagged item `id`.
+
+For example, `"id IN (SELECT id FROM states WHERE state = 'errored')"` gives the items that failed.
+`catalog.duckdb` holds these tables under a schema named after the project and its source, as in
+`"RuO2 on /data/RuO2".items`, and any DuckDB tool can read them while no workspace has the file
+open.
 """
 function query_items(workspace::Workspace, predicate::AbstractString)::Vector{String}
     items = workspace.items
-    @lock items.querying begin
-        version = @atomic items.version
-        ## The table is made again only after a publish.
-        if items.table === nothing || first(items.table) != version.generation
-            numbers = [n for n in 1:length(version.columns.id) if version.columns.version[n] != 0]
-            keys = [version.columns.value[n] for n in numbers]
-            metadata = [name => Any[column[k] for k in keys] for (name, column) in sort!(collect(version.metadata); by=first)]
-            items.table === nothing || close(last(items.table))
-            items.table = version.generation => ItemTable(String[version.columns.id[n] for n in numbers],
-                String[version.columns.label[n] for n in numbers], metadata)
+    @lock items.lock begin
+        generation = shown(items, workspace)
+        ## The writer writes at once while a query waits.
+        items.queries += 1
+        notify(items.published)
+        try
+            while items.written < generation
+                items.closed && error("The workspace was closed")
+                wait(items.published)
+            end
+        finally
+            items.queries -= 1
         end
-        return query_items(last(items.table), predicate)
     end
+    return query_items(fetch(items.table), predicate)
 end
 
 """Return the stable IDs of all values currently published in a workspace, sorted."""

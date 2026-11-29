@@ -677,6 +677,10 @@ The tables of a workspace, which the bookkeeper alone writes: the items by their
 computations by their keys and the values by their keys, each as [`Column`](@ref)s, and what
 belongs to them. See the page [`Engine.jl`](Engine.md).
 """
+## TODO(fields): the engine has 105 fields, 59 of them columns and 23 dictionaries or links, and
+## `catalog.lmdb` saves about 49 columns and 15 dictionaries of them. List the facts, which nothing
+## else gives, apart from the indexes built from them and the state of a session; keep the facts, and
+## save only them.
 mutable struct Engine
     ## The number of each id, and the id of each number. An id keeps its number until the workspace
     ## closes.
@@ -685,7 +689,7 @@ mutable struct Engine
     const versions::VersionTable
     ## For each number: the key of its latest value that has a result; the label and the type of
     ## that value; the number of the source item that it comes from; the read of a source item, its
-    ## source item and the hash of its fingerprint; the first value of the id among the values of
+    ## source item and the `stable_hash` of its fingerprint; the first value of the id among the values of
     ## the computations, the others following through `next_claim`.
     const value::Column{Int32}
     const label::Column{String}

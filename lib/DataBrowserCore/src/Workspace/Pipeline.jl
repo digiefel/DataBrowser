@@ -109,6 +109,10 @@ const MAX_VERSIONS = 100
 
 # ## Source items
 
+# The first 8 bytes of the SHA-1 of `text`: unlike `hash`, the same in every session, so that the
+# catalog can save it.
+stable_hash(text::AbstractString)::UInt64 = reinterpret(UInt64, sha1(text)[1:8])[1]
+
 """
     upsert_source_item!(workspace, source_item)
 
@@ -119,7 +123,7 @@ source item changed, such as the modification time of a file, changed.
 function upsert_source_item!(workspace::Workspace, source_item::AbstractDataSourceItem)::Nothing
     engine = workspace.engine
     x = get!(engine.ids, id(source_item))
-    at = hash(fingerprint(source_item))
+    at = stable_hash(repr(fingerprint(source_item)))
     push!(workspace.reported, x)
     engine.source_item[x] = source_item
     c = engine.read[x]
@@ -157,7 +161,7 @@ function read_source!(workspace::Workspace, ids::Vector{String})::Nothing
     ## ids are not written again, so that the catalog does not save them again.
     isequal(engine.source_item[x], ids) || (engine.source_item[x] = ids)
     engine.label[x] = label(workspace.source)
-    at, engine.fingerprint[x] = engine.fingerprint[x], hash(ids)
+    at, engine.fingerprint[x] = engine.fingerprint[x], stable_hash(join(ids, '\n'))
     engine.read[x] == 0 ? add_read!(workspace, x) : at == engine.fingerprint[x] || mark_stale!(workspace, engine.read[x])
     ## It runs before the reads queued earlier, which the queue takes last in first out, so that
     ## the source items show under the group of the source as soon as they arrive.

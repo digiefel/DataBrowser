@@ -239,6 +239,14 @@ that cannot be read, as after an update of DataBrowser, is emptied, and every co
 again. A computation given to `evaluate` whose function has no name in the next session, such as a
 closure, is left out.
 
+Next to it, the catalog keeps `catalog.duckdb`, a DuckDB database for queries over every item: a
+table of the items, with their id, label and one column for each metadata name, and tables of
+their states and errors, of the members of each group, of the inputs of each item and of the tags. A task writes
+the items that changed, at most every 10 seconds while work runs and at once when a query waits, and
+`query_items` reads them, as can any DuckDB tool while no
+workspace has the file open. When the workspace closes, both files save the same stamp; an opening
+that finds different stamps, as after a killed Julia, writes every item to `catalog.duckdb` again.
+
 A *store* holds computed values. It keeps each call's result under its *revision*, a hash
 identifying that result (see "When a computation runs"), and stores each item returned by a `read`
 or `process` under its own revision: a hash of the item's id and the revision of the result of its
@@ -378,7 +386,7 @@ These pages of `DataBrowserCore` explain the details:
 | [`Tables.jl`](code/lib/DataBrowserCore/src/Workspace/Tables.md) | the tables of computations and values, their columns, and the keys |
 | [`Pipeline.jl`](code/lib/DataBrowserCore/src/Workspace/Pipeline.md) | the calls of `read` and `process`, item versions, groups and members, and when calls are added |
 | [`Evaluate.jl`](code/lib/DataBrowserCore/src/Workspace/Evaluate.md) | how computations run, result revisions, stores, and code changes |
-| [`Catalog.jl`](code/lib/DataBrowserCore/src/Workspace/Catalog.md) | the catalog, which saves the tables while the workspace runs, for the next session |
+| [`Catalog.jl`](code/lib/DataBrowserCore/src/Workspace/Catalog.md) | the catalog, which saves the tables while the workspace runs, for the next session, and the tables of the items for queries |
 | [`CodeRevisions.jl`](code/lib/DataBrowserCore/src/CodeRevisions.md) | function code revisions: what Revise tracks and what it misses |
 
 ### How scripts read the workspace
