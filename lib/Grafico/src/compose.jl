@@ -74,78 +74,41 @@ plot_theme(base::Union{Nothing,Symbol}=nothing; kwargs...) = PlotTheme(base, Nam
 const theme = plot_theme
 
 const PlotModifier = Union{Scales, CoordSpec, LegendSpec, PlotTheme, InspectorSpec, AnnotationSpec, InsetSpec, LayoutSpec, ColorbarSpec}
-const PlotSpecObject = Union{AbstractAlgebraic, Result, PlotLines, Scaled}
+const PlotSpecObject = Union{AbstractAlgebraic, Result, Scaled}
 
-function to_scaled(plot::Scaled)
-    return plot
-end
-
-function to_scaled(plot::Union{AbstractAlgebraic, Result, PlotLines})
-    resolved = plot isa Layer ? resolve(plot, nothing, (;)) :
-               plot isa Layers ? resolve(plot, nothing, (;)) : plot
-    doc = plot isa PlotLines ? plot.document : nothing
-    return Scaled(resolved, Pair{Symbol,Any}[], Pair{Symbol,Function}[], (;), nothing, NamedTuple[], nothing, doc)
-end
+# The plot of one line that draws `plot`, such as `data(df) * mapping(:x, :y)`, as a plot without a
+# block does.
+Scaled(plot::Scaled) = plot
+Scaled(plot::Union{AbstractAlgebraic, Result}) =
+    Scaled([PlotLine(plot isa Union{Layer, Layers} ? resolve(plot, nothing, (;)) : plot, Symbol[], true)])
 
 function apply_modifier(plot::Scaled, s::Scales)
-    new_scales = copy(plot.scales)
+    scales = copy(plot.scales)
     for (k, v) in pairs(s.dict)
-        push!(new_scales, k => NamedTuple(pairs(v)))
+        push!(scales, k => NamedTuple(pairs(v)))
     end
-    axes = (; (k => v for (k, v) in new_scales if k === :x || is_y_scale(k))...)
-    layers = plot.layers
-    if !isempty(axes) && layers isa Union{Layer, Layers}
-        layers = resolve(layers, nothing, axes)
-    end
-    return Scaled(layers, new_scales, plot.texts, plot.legend, plot.theme, plot.coords, plot.inspector,
-        plot.annotations, plot.insets, plot.layout, plot.colorbar, plot.document)
+    ## The analyses of a layer take the settings of x and y.
+    axes = (; (k => v for (k, v) in scales if k === :x || is_y_scale(k))...)
+    lines = isempty(axes) ? plot.lines : [line.layers isa Union{Layer, Layers} ?
+        PlotLine(resolve(line.layers, nothing, axes), line.shared, line.drawn) : line for line in plot.lines]
+    return Accessors.setproperties(plot; scales, lines)
 end
 
-function apply_modifier(plot::Scaled, c::CoordSpec)
-    return Scaled(plot.layers, plot.scales, plot.texts, plot.legend, plot.theme, [plot.coords; c.step], plot.inspector,
-        plot.annotations, plot.insets, plot.layout, plot.colorbar, plot.document)
-end
+apply_modifier(plot::Scaled, c::CoordSpec) = Accessors.@set plot.coords = [plot.coords; c.step]
+apply_modifier(plot::Scaled, l::LegendSpec) =
+    Accessors.setproperties(plot; texts = [plot.texts; l.texts], legend = merge(plot.legend, l.settings))
+apply_modifier(plot::Scaled, t::PlotTheme) = Accessors.@set plot.theme = t
+apply_modifier(plot::Scaled, ins::InspectorSpec) = Accessors.@set plot.inspector = ins
+apply_modifier(plot::Scaled, ann::AnnotationSpec) = Accessors.@set plot.annotations = vcat(plot.annotations, Any[ann])
+apply_modifier(plot::Scaled, ins::InsetSpec) = Accessors.@set plot.insets = vcat(plot.insets, InsetSpec[ins])
+apply_modifier(plot::Scaled, lay::LayoutSpec) =
+    Accessors.@set plot.layout = plot.layout === nothing ? lay : LayoutSpec(merge(plot.layout.settings, lay.settings))
+apply_modifier(plot::Scaled, cb::ColorbarSpec) = Accessors.@set plot.colorbar = merge(plot.colorbar, cb.settings)
 
-function apply_modifier(plot::Scaled, l::LegendSpec)
-    return Scaled(plot.layers, plot.scales, [plot.texts; l.texts], merge(plot.legend, l.settings), plot.theme, plot.coords, plot.inspector,
-        plot.annotations, plot.insets, plot.layout, plot.colorbar, plot.document)
-end
-
-function apply_modifier(plot::Scaled, t::PlotTheme)
-    return Scaled(plot.layers, plot.scales, plot.texts, plot.legend, t, plot.coords, plot.inspector,
-        plot.annotations, plot.insets, plot.layout, plot.colorbar, plot.document)
-end
-
-function apply_modifier(plot::Scaled, ins::InspectorSpec)
-    return Scaled(plot.layers, plot.scales, plot.texts, plot.legend, plot.theme, plot.coords, ins,
-        plot.annotations, plot.insets, plot.layout, plot.colorbar, plot.document)
-end
-
-function apply_modifier(plot::Scaled, ann::AnnotationSpec)
-    return Scaled(plot.layers, plot.scales, plot.texts, plot.legend, plot.theme, plot.coords, plot.inspector,
-        vcat(plot.annotations, Any[ann]), plot.insets, plot.layout, plot.colorbar, plot.document)
-end
-
-function apply_modifier(plot::Scaled, ins::InsetSpec)
-    return Scaled(plot.layers, plot.scales, plot.texts, plot.legend, plot.theme, plot.coords, plot.inspector,
-        plot.annotations, vcat(plot.insets, InsetSpec[ins]), plot.layout, plot.colorbar, plot.document)
-end
-
-function apply_modifier(plot::Scaled, lay::LayoutSpec)
-    merged = plot.layout === nothing ? lay : LayoutSpec(merge(plot.layout.settings, lay.settings))
-    return Scaled(plot.layers, plot.scales, plot.texts, plot.legend, plot.theme, plot.coords, plot.inspector,
-        plot.annotations, plot.insets, merged, plot.colorbar, plot.document)
-end
-
-function apply_modifier(plot::Scaled, cb::ColorbarSpec)
-    return Scaled(plot.layers, plot.scales, plot.texts, plot.legend, plot.theme, plot.coords, plot.inspector,
-        plot.annotations, plot.insets, plot.layout, merge(plot.colorbar, cb.settings), plot.document)
-end
-
-Base.:+(plot::PlotSpecObject, mod::PlotModifier) = apply_modifier(to_scaled(plot), mod)
-Base.:+(mod::PlotModifier, plot::PlotSpecObject) = apply_modifier(to_scaled(plot), mod)
-Base.:*(plot::PlotSpecObject, mod::PlotModifier) = apply_modifier(to_scaled(plot), mod)
-Base.:*(mod::PlotModifier, plot::PlotSpecObject) = apply_modifier(to_scaled(plot), mod)
+Base.:+(plot::PlotSpecObject, mod::PlotModifier) = apply_modifier(Scaled(plot), mod)
+Base.:+(mod::PlotModifier, plot::PlotSpecObject) = apply_modifier(Scaled(plot), mod)
+Base.:*(plot::PlotSpecObject, mod::PlotModifier) = apply_modifier(Scaled(plot), mod)
+Base.:*(mod::PlotModifier, plot::PlotSpecObject) = apply_modifier(Scaled(plot), mod)
 
 # Calling a header `Layer` with lines and modifiers, as the non-macro counterpart of `@plot header begin ... end`.
 function (header::Layer)(items...)
@@ -171,8 +134,8 @@ function (header::Layer)(items...)
         resolved = inherited isa Union{Layer, Layers} ? resolve(inherited, nothing, axes) : inherited
         return PlotLine(resolved, shared, true)
     end
-    base = isempty(plot_lines) ? resolve(header, nothing, axes) : PlotLines(plot_lines)
-    return isempty(mods) ? base : foldl((p, m) -> p + m, mods; init=to_scaled(base))
+    isempty(plot_lines) && push!(plot_lines, PlotLine(resolve(header, nothing, axes), Symbol[], true))
+    return foldl(apply_modifier, mods; init=Scaled(plot_lines))
 end
 
 """
@@ -188,7 +151,7 @@ abstract type _SpatialPlot end
 
 abstract type AbstractEditablePlot end
 
-const ComposablePlot = Union{AbstractMark, _SpatialPlot, AbstractAlgebraic, Result, PlotLines, Scaled, Declaration, AbstractEditablePlot, ComposedFigure, Makie.GridLayoutSpec}
+const ComposablePlot = Union{AbstractMark, _SpatialPlot, AbstractAlgebraic, Result, Scaled, Declaration, AbstractEditablePlot, ComposedFigure, Makie.GridLayoutSpec}
 
 function Base.hcat(plots::ComposablePlot...)
     return ComposedFigure([(1, j) => p for (j, p) in enumerate(plots)])

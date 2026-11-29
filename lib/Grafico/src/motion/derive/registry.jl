@@ -92,10 +92,7 @@ _current_value(value) = value
 
 _current_plot(plot, cache = IdDict{Any,Any}()) = _snapshot(plot)
 _current_plot(plot::Makie.Observable, cache = IdDict{Any,Any}()) = _current_plot(_current_value(plot, cache), cache)
-_current_plot(plot::Scaled, cache = IdDict{Any,Any}()) = Scaled(_current_plot(plot.layers, cache), plot.scales,
-    plot.texts, plot.legend, plot.theme, plot.coords)
-_current_plot(plot::PlotLines, cache = IdDict{Any,Any}()) = PlotLines([
-    PlotLine(_current_plot(line.layers, cache), line.shared, line.drawn) for line in plot.lines])
+_current_plot(plot::Scaled, cache = IdDict{Any,Any}()) = map_layers(layers -> _current_plot(layers, cache), plot)
 
 function _map_derivation_data(f, layer::Layer)
     source = layer.data
@@ -104,10 +101,7 @@ function _map_derivation_data(f, layer::Layer)
           layer.positional, layer.named)
 end
 _map_derivation_data(f, layers::Layers) = Layers([_map_derivation_data(f, layer) for layer in layers.layers])
-_map_derivation_data(f, plot::Scaled) = Scaled(_map_derivation_data(f, plot.layers),
-    plot.scales, plot.texts, plot.legend, plot.theme, plot.coords)
-_map_derivation_data(f, plot::PlotLines) = PlotLines([
-    PlotLine(_map_derivation_data(f, line.layers), line.shared, line.drawn) for line in plot.lines])
+_map_derivation_data(f, plot::Scaled) = map_layers(layers -> _map_derivation_data(f, layers), plot)
 _map_derivation_data(f, plot) = plot
 
 function _snapshot_derivation_data(source, destination)

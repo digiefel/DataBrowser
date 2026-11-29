@@ -199,9 +199,6 @@ function track(layer::Layer, context)
           layer.positional, layer.named)
 end
 track(layers::Layers, context) = Layers([track(layer, context) for layer in layers.layers])
-track(plot::Grafico.Scaled, context) = Grafico.Scaled(track(plot.layers, context),
-    plot.scales, plot.texts, plot.legend, plot.theme, plot.coords)
-track(plot::Grafico.PlotLines, context) = Grafico.PlotLines([
-    Grafico.PlotLine(track(line.layers, context), line.shared, line.drawn) for line in plot.lines])
+track(plot::Grafico.Scaled, context) = Grafico.map_layers(layers -> track(layers, context), plot)
 
 end

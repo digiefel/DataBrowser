@@ -388,9 +388,9 @@ end
 # role the line takes from the header is left out of the layers whose plot type cannot show it, such
 # as `markersize` of `Lines`. Its values still divide the line's points into groups, as other roles'
 # values do, and stay among the values of the groups for the legend.
-function processed_lines(plot::PlotLines, settings::Scales=scales())::Vector{Vector{Pair{ProcessedLayer,Any}}}
+function processed_lines(lines::Vector{PlotLine}, settings::Scales=scales())::Vector{Vector{Pair{ProcessedLayer,Any}}}
     transforms = axis_transforms_from_scales(settings)
-    return map(plot.lines) do line
+    return map(lines) do line
         (line.layers === nothing || line.layers === false) && return Pair{ProcessedLayer,Any}[]
         map(ProcessedLayers(drawable(line.layers), transforms).layers) do p
             shown = aesthetic_mapping(p)
@@ -404,110 +404,26 @@ function processed_lines(plot::PlotLines, settings::Scales=scales())::Vector{Vec
     end
 end
 
-function figure(plot::PlotLines, args...; yscales=Dict{Symbol,Any}(), options...)
-    _reactive_figure(plot, args...; yscales, options...)
-end
-
-function spec(plot::PlotLines, args...; yscales=Dict{Symbol,Any}(), options...)
-    _hasobs(plot) && return spec(_snapshot(plot),args...;yscales,options...)
-    any(line -> line.drawn && line.layers isa YScaleLayers, plot.lines) &&
-        return scaled_y_spec(plot, yscales, args...; options...)
+# The grid of the drawn `lines`: one axis, or one for each y scale when a line has several.
+function spec(lines::Vector{PlotLine}, args...; yscales=Dict{Symbol,Any}(), options...)
+    any(line -> line.drawn && line.layers isa YScaleLayers, lines) &&
+        return scaled_y_spec(lines, yscales, args...; options...)
     settings = !isempty(args) && first(args) isa Scales ? first(args) : scales()
-    drawn = reduce(vcat, [layers for (line, layers) in zip(plot.lines, processed_lines(plot, settings)) if line.drawn];
+    drawn = reduce(vcat, [layers for (line, layers) in zip(lines, processed_lines(lines, settings)) if line.drawn];
         init=Pair{ProcessedLayer,Any}[])
     groups = [Dict{Symbol,Any}(key => values[i] for (key, values) in pairs(primary))
         for (_, primary) in drawn if !isempty(primary) for i in eachindex(first(values(primary)))]
     return spec(ProcessedLayers(first.(drawn)), args...; options..., groups)
 end
 
-function scaled_y_figure(plot::PlotLines, yscales, args...; legend=(;), texts=Pair{Symbol,Function}[], axis=(;), inspector_spec::Union{Nothing,InspectorSpec}=nothing, options...)
-    settings = !isempty(args) && first(args) isa Scales ? first(args) : scales()
-    primarysettings = get(yscales, :y, (;))
-    groups = Dict{Symbol,Vector{PlotLine}}(:y => PlotLine[])
-    roles = Symbol[:y]
-    for line in plot.lines
-        line.drawn || continue
-        parts = line.layers isa YScaleLayers ? line.layers.layers : [:y => line.layers]
-        for (role, layer) in parts
-            role in roles || push!(roles, role)
-            push!(get!(Vector{PlotLine}, groups, role), PlotLine(layer, line.shared, true))
-        end
-    end
-    config(role) = get(yscales, role, primarysettings)
-    scale_settings(role, shared=settings.dict) = scales(;
-        (key => value for (key, value) in pairs(shared) if key !== :Y)...,
-        Y=Base.structdiff(config(role), NamedTuple{(:limits, :reversed, :position)}))
-    processed = Dict(role => processed_lines(PlotLines(groups[role]), scale_settings(role)) for role in roles)
-    shared = Dict{Symbol,Any}(pairs(settings.dict))
-    for role in LEGEND_ROLES
-        categories = Any[value for ps in values(processed) for pieces in ps for (p, _) in pieces
-            if haskey(p.primary, role) for value in p.primary[role]]
-        isempty(categories) && continue
-        key = ROLE_SCALES[role]
-        scale_options = get(shared, key, (;))
-        haskey(scale_options, :categories) && continue
-        shared[key] = (; pairs(scale_options)..., categories=category_order(categories))
-    end
-    pieces(role) = ProcessedLayers([p for ps in processed[role] for (p, _) in ps])
-    left = pieces(:y)
-    secondaryonly = isempty(left.layers)
-    if secondaryonly
-        left = ProcessedLayers(data((x=Float64[], y=Float64[])) * mapping(:x, :y) * visual(Lines))
-    end
-    drawn = draw(left, scale_settings(:y, shared); legend=(; show=false), axis, options...)
-    size(drawn.grid) == (1, 1) || error("Independent y scales currently require one panel")
-    primary = only(drawn.grid).axis
-    grids = [vec(drawn.grid)]
-    for role in roles[2:end]
-        scale = config(role)
-        secondaryaxis = (; yaxisposition=get(scale, :position, :left), backgroundcolor=:transparent,
-            xgridvisible=false, ygridvisible=false, xlabelvisible=false, xticklabelsvisible=false,
-            xticksvisible=false, leftspinevisible=get(scale, :position, :left) === :left,
-            rightspinevisible=get(scale, :position, :left) === :right,
-            bottomspinevisible=false, topspinevisible=false, xscale=primary.xscale[], xreversed=primary.xreversed[])
-        grid = draw!(drawn.figure[1, 1], pieces(role), scale_settings(role, shared); axis=secondaryaxis)
-        secondary = only(grid).axis
-        Makie.reset_limits!(secondary)
-        haskey(scale, :limits) && Makie.ylims!(secondary, scale.limits...)
-        secondary.yreversed = get(scale, :reversed, false)
-        if secondaryonly
-            Makie.hideydecorations!(primary)
-            primary.leftspinevisible = false
-            bounds = secondary.targetlimits[]
-            Makie.xlims!(primary, bounds.origin[1], bounds.origin[1] + bounds.widths[1])
-            secondaryonly = false
-        end
-        Makie.linkxaxes!(primary, secondary)
-        push!(grids, vec(grid))
-    end
-    grid = reduce(vcat, grids)
-    label_inspector!(grid; inspector_spec)
-    if get(legend, :show, true)
-        all_groups = Dict{Symbol,Any}[Dict{Symbol,Any}(key => entries[i] for (key, entries) in pairs(primary))
-            for ps in values(processed) for pieces in ps for (_, primary) in pieces
-            if !isempty(primary) for i in eachindex(first(values(primary)))]
-        sections = legend_sections(grid, texts, get(legend, :merge, nothing), all_groups)
-        if !isempty(sections)
-            position = get(legend, :position, :right)
-            kwargs = (k => v for (k, v) in pairs(legend) if k ∉ (:show, :position, :merge))
-            titles = [get(legend, :titlevisible, true) && !isempty(something(s.title, "")) ? s.title : nothing for s in sections]
-            leg = Legend(guides_position(drawn.figure, position), [s.samples for s in sections],
-                [s.texts for s in sections], titles; orientation=default_orientation(position), kwargs...)
-            plot_slots = Union{Nothing,Makie.Plot}[pl for entry in grid for (pl, _) in zip(entry.axis.scene.plots, entry.processedlayers)]
-            _bind_legend_plots!(leg, sections, plot_slots)
-        end
-    end
-    return drawn.figure
-end
-
-function scaled_y_spec(plot::PlotLines, yscales, args...; legend=(;), texts=Pair{Symbol,Function}[], axis=(;), facet=(;),
+function scaled_y_spec(lines::Vector{PlotLine}, yscales, args...; legend=(;), texts=Pair{Symbol,Function}[], axis=(;), facet=(;),
         inspector_spec::Union{Nothing,InspectorSpec}=nothing, annotations::AbstractVector=Any[],
         insets::AbstractVector{InsetSpec}=InsetSpec[], layout::Union{Nothing,LayoutSpec}=nothing, options...)
     settings = !isempty(args) && first(args) isa Scales ? first(args) : scales()
     primarysettings = get(yscales, :y, (;))
     groups = Dict{Symbol,Vector{PlotLine}}(:y => PlotLine[])
     roles = Symbol[:y]
-    for line in plot.lines
+    for line in lines
         line.drawn || continue
         parts = line.layers isa YScaleLayers ? line.layers.layers : [:y => line.layers]
         for (role, layer) in parts
@@ -519,7 +435,7 @@ function scaled_y_spec(plot::PlotLines, yscales, args...; legend=(;), texts=Pair
     scale_settings(role, shared=settings.dict) = scales(;
         (key => value for (key, value) in pairs(shared) if key !== :Y)...,
         Y=Base.structdiff(config(role), NamedTuple{(:limits, :reversed, :position)}))
-    processed = Dict(role => processed_lines(PlotLines(groups[role]), scale_settings(role)) for role in roles)
+    processed = Dict(role => processed_lines(groups[role], scale_settings(role)) for role in roles)
     shared = Dict{Symbol,Any}(pairs(settings.dict))
     for role in LEGEND_ROLES
         categories = Any[value for ps in values(processed) for pieces in ps for (p, _) in pieces
@@ -614,13 +530,12 @@ function scaled_y_spec(plot::PlotLines, yscales, args...; legend=(;), texts=Pair
 end
 
 # The named roles each line can show: those of its plot types, and those that split it into subplots.
-function mappings(plot::PlotLines)::Vector{Vector{Symbol}}
+function mappings(plot::Scaled)::Vector{Vector{Symbol}}
     facets = [:wrap, :row, :col, :group]
-    return map(processed_lines(plot)) do layers
-        union((Symbol[key for key in keys(aesthetic_mapping(p)) if key isa Symbol] for (p, _) in layers)..., layout)
+    return map(processed_lines(plot.lines)) do layers
+        union((Symbol[key for key in keys(aesthetic_mapping(p)) if key isa Symbol] for (p, _) in layers)..., facets)
     end
 end
-mappings(plot::Scaled) = mappings(plot.layers)
 
 # The kind of each role from the types of its values in each line, `role => type`, as
 # Grafico judges a column of values of that type. A type of `Any` is not known.
@@ -636,7 +551,7 @@ end
 scale_kinds(declaration::Declaration, input) = scale_kinds(Base.invokelatest(declaration.types, input))
 
 # A plot of data that it holds: the types of the columns of each line's data.
-function scale_kinds(plot::PlotLines)::Dict{Symbol,Symbol}
+function scale_kinds(plot::Scaled)::Dict{Symbol,Symbol}
     types = Pair{Symbol,Any}[]
     for line in plot.lines, layer in (line.layers isa Layers ? line.layers.layers : [line.layers])
         layer isa Layer && layer.data isa Columns || continue
@@ -649,11 +564,10 @@ function scale_kinds(plot::PlotLines)::Dict{Symbol,Symbol}
     end
     return scale_kinds(types)
 end
-scale_kinds(plot::Scaled) = scale_kinds(plot.layers)
 
-function scale_categories(plot::PlotLines)::Dict{Symbol,Vector{Any}}
+function scale_categories(plot::Scaled)::Dict{Symbol,Vector{Any}}
     found = Dict{Symbol,Vector{Any}}()
-    for layers in processed_lines(plot), (p, _) in layers, (key, values) in pairs(p.primary)
+    for layers in processed_lines(plot.lines), (p, _) in layers, (key, values) in pairs(p.primary)
         key isa Symbol && append!(get!(Vector{Any}, found, key), values)
     end
     return Dict(key => category_order(values) for (key, values) in found)
@@ -670,7 +584,6 @@ function category_order(values::Vector)::Vector
         return values
     end
 end
-scale_categories(plot::Scaled) = scale_categories(plot.layers)
 
 # The role of an aesthetic, as `mapping` names it: `:linestyle` for `AesLineStyle`.
 role(aes) = Symbol(lowercase(replace(string(nameof(aes)), r"^Aes" => "")))
@@ -864,8 +777,8 @@ retransformed(layers::Layers, change) = Layers([retransformed(layer, change) for
 retransformed(layers::YScaleLayers, change) = YScaleLayers([role => retransformed(drawable(layer), change) for (role, layer) in layers.layers])
 axis_layers(layer::YScaleLayers) = layer
 axis_layers(layer) = drawable(layer)
-retransformed(plot::PlotLines, change) =
-    PlotLines([PlotLine(retransformed(axis_layers(line.layers), change), line.shared, line.drawn) for line in plot.lines])
+retransformed(lines::Vector{PlotLine}, change) =
+    [PlotLine(retransformed(axis_layers(line.layers), change), line.shared, line.drawn) for line in lines]
 
 function prepare_scaled(plot::Scaled; options...)
     for (r, _) in plot.scales
@@ -905,13 +818,8 @@ function prepare_scaled(plot::Scaled; options...)
     shown = [z === nothing ? l : z for (z, l) in zip(zoom, limits)]
     any(!isnothing, shown) && push!(axis, :limits => Tuple(shown))
     settings = scales(; (ROLE_SCALES[r] => value for (r, value) in scales_pairs)...)
-    layers = drawable(plot.layers)
-    if layers isa PlotLines
-        layers = PlotLines([PlotLine(with_scale_limits(line.layers, limits, yscales), line.shared, line.drawn) for line in layers.lines])
-    elseif any(!isnothing, limits)
-        layers = retransformed(layers, t -> t ∘ WithinLimits(limits))
-    end
-    isempty(functions) || (layers = retransformed(layers, t -> MovedPoints(functions) ∘ t))
+    lines = [PlotLine(with_scale_limits(line.layers, limits, yscales), line.shared, line.drawn) for line in plot.lines]
+    isempty(functions) || (lines = retransformed(lines, t -> MovedPoints(functions) ∘ t))
     legend = (; plot.legend..., get(options, :legend, (;))...)
     axis_kw = Dictionary{Symbol, Any}()
     if plot.theme !== nothing
@@ -927,7 +835,7 @@ function prepare_scaled(plot::Scaled; options...)
     for (k, v) in pairs(opt_axis)
         set!(axis_kw, k, v)
     end
-    return layers, settings, axis_kw, legend, yscales
+    return lines, settings, axis_kw, legend, yscales
 end
 
 function figure(plot::Scaled, args...; options...)
@@ -937,12 +845,11 @@ end
 
 function spec(plot::Scaled, args...; options...)
     _hasobs(plot) && return spec(_snapshot(plot),args...;options...)
-    layers, settings, axis_kw, legend, yscales = prepare_scaled(plot; options...)
+    lines, settings, axis_kw, legend, yscales = prepare_scaled(plot; options...)
     cb_opt = isempty(plot.colorbar) ? get(options, :colorbar, (;)) : merge(plot.colorbar, _kwdict(get(options, :colorbar, (;)), :colorbar))
-    build_spec() = spec(layers, settings, args...; options..., axis=axis_kw,
+    build_spec() = spec(lines, settings, args...; options..., axis=axis_kw,
         texts=plot.texts, legend, colorbar=cb_opt, inspector_spec=plot.inspector,
-        annotations=plot.annotations, insets=plot.insets, layout=plot.layout,
-        (layers isa PlotLines ? (; yscales) : (;))...)
+        annotations=plot.annotations, insets=plot.insets, layout=plot.layout, yscales)
     return plot.theme === nothing ? build_spec() : Makie.with_theme(build_spec, makie_theme(plot.theme))
 end
 

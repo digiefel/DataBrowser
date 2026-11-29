@@ -6,9 +6,8 @@ _hasobs(::Makie.Observable) = true
 _hasobs(x::Tuple) = any(_hasobs, x)
 _hasobs(x::NamedTuple) = any(_hasobs, values(x))
 _hasobs(x::Pair) = _hasobs(first(x)) || _hasobs(last(x))
-_hasobs(x::PlotLines) = any(line -> _hasobs(line.layers), x.lines)
 _hasobs(x::YScaleLayers) = any(p -> _hasobs(last(p)), x.layers)
-_hasobs(x::Scaled) = _hasobs(x.layers) || any(step -> haskey(step,:points) && _hasobs(step.points),x.coords)
+_hasobs(x::Scaled) = any(line -> _hasobs(line.layers), x.lines) || any(step -> haskey(step,:points) && _hasobs(step.points),x.coords)
 
 _unobserve(x) = x
 _unobserve(x::Makie.Observable) = _unobserve(x[])
@@ -26,10 +25,9 @@ function _sources!(out, x::Union{Tuple,NamedTuple})
     out
 end
 _sources!(out, x::Pair) = (_sources!(out, first(x)); _sources!(out, last(x)); out)
-_sources!(out, x::PlotLines) = (foreach(line -> _sources!(out, line.layers), x.lines); out)
 _sources!(out, x::YScaleLayers) = (foreach(p -> _sources!(out,last(p)),x.layers); out)
 function _sources!(out,x::Scaled)
-    _sources!(out,x.layers)
+    foreach(line -> _sources!(out, line.layers), x.lines)
     foreach(step -> haskey(step,:points) && _sources!(out,step.points),x.coords)
     out
 end
@@ -99,11 +97,9 @@ inherit(a::Layer,b::ObservablePlot) = _lift_call(inherit,a,b)
 
 _snapshot(x) = x
 _snapshot(x::Makie.Observable) = _snapshot(x[])
-_snapshot(x::PlotLines) = PlotLines([PlotLine(_snapshot(line.layers),line.shared,line.drawn) for line in x.lines], x.document)
 _snapshot(x::YScaleLayers) = YScaleLayers([role => _snapshot(layer) for (role,layer) in x.layers])
-_snapshot(x::Scaled) = Scaled(_snapshot(x.layers),x.scales,x.texts,x.legend,x.theme,
-    NamedTuple[(; (key => (key === :points ? _unobserve(value) : value) for (key,value) in pairs(step))...) for step in x.coords],
-    x.inspector, x.annotations, x.insets, x.layout, x.colorbar, x.document)
+_snapshot(x::Scaled) = Accessors.setproperties(map_layers(_snapshot, x), coords =
+    NamedTuple[(; (key => (key === :points ? _unobserve(value) : value) for (key,value) in pairs(step))...) for step in x.coords])
 
 spec(x::Makie.Observable,args...;kwargs...) = spec(_snapshot(x),args...;kwargs...)
 spec(x::Makie.GridLayoutSpec,args...;kwargs...) = x

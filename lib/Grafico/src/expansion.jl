@@ -195,20 +195,19 @@ end
 declare_layers(expression, input::Symbol) =
     foldl((a, b) -> :($a + $b), map(layer -> declare_layer(layer, input), layers(expression)))
 
-# The declared layers, `drawn`, after the `statements`, which define names for them. The result is
-# a function of the input when a layer or a statement reads it. `settings` are the statements and
-# the arguments of `Scaled` that the scales and legend lines give, or `nothing`. `types` are the
+# The plot of the declared `lines`, after the `statements`, which define names for them. The result
+# is a function of the input when a line or a statement reads it. `settings` are the statements and
+# the keyword arguments of `Scaled` that the settings lines give, or `nothing`. `types` are the
 # `role => type` pairs of the roles' values, which read the input.
-function declare(drawn, statements=Expr[]; input::Symbol, settings=nothing, types=Expr[])
-    if settings !== nothing
-        statements = [statements; settings.statements]
-        drawn = :($Scaled($drawn, $(settings.arguments...)))
-    end
+function declare(lines, statements=Expr[]; input::Symbol, settings=nothing, types=Expr[])
+    arguments = settings === nothing ? Expr[] : settings.arguments
+    settings === nothing || (statements = [statements; settings.statements])
+    drawn = Expr(:call, Scaled, Expr(:parameters, arguments...), lines)
     body = isempty(statements) ? drawn : Expr(:let, Expr(:block), Expr(:block, statements..., drawn))
     return uses(body, input) ? :($Declaration($input -> $body, $input -> Pair{Symbol,Any}[$(types...)])) : body
 end
 
-# The `scales(...)`, `legend(...)` and `theme(...)` lines as the arguments of `Scaled` after its layers, and the
+# The `scales(...)`, `legend(...)` and `theme(...)` lines as the keyword arguments of `Scaled`, and the
 # statements they need, or `nothing` if there are none. A legend text becomes a function of a
 # `LegendEntry`: a path reads the entry's value in the rows of the header, and a name of the block
 # reads that value for the entry's group.
@@ -274,10 +273,17 @@ function declare_settings(settings, header, names::Vector{Symbol}, input::Symbol
             onname=name -> :($entry_values($name, $entry)))
         :($(QuoteNode(role)) => ($entry -> string($text)))
     end
-    return (; statements, arguments=(:(Pair{Symbol,Any}[$(scales...)]), :(Pair{Symbol,Function}[$(texts...)]),
-        Expr(:tuple, Expr(:parameters, legend...)), theme, :(NamedTuple[$(coords...)]), inspector_expr,
-        :(Any[$(ann_exprs...)]), :($InsetSpec[$(inset_exprs...)]), layout_expr,
-        Expr(:tuple, Expr(:parameters, colorbar_exprs...))))
+    return (; statements, arguments=[
+        Expr(:kw, :scales, :(Pair{Symbol,Any}[$(scales...)])),
+        Expr(:kw, :texts, :(Pair{Symbol,Function}[$(texts...)])),
+        Expr(:kw, :legend, Expr(:tuple, Expr(:parameters, legend...))),
+        Expr(:kw, :theme, theme),
+        Expr(:kw, :coords, :(NamedTuple[$(coords...)])),
+        Expr(:kw, :inspector, inspector_expr),
+        Expr(:kw, :annotations, :(Any[$(ann_exprs...)])),
+        Expr(:kw, :insets, :($InsetSpec[$(inset_exprs...)])),
+        Expr(:kw, :layout, layout_expr),
+        Expr(:kw, :colorbar, Expr(:tuple, Expr(:parameters, colorbar_exprs...)))])
 end
 
 # A legend text with each path `p` replaced by `onpath(p)` and each name of the block by

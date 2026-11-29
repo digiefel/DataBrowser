@@ -77,10 +77,7 @@ function _retained_plot(source::ObservablePlot)
     end
     throw(ArgumentError("Offline compilation cannot stage $(typeof(producer.f)). Use ordinary Grafico data/mapping/visual declarations with lift/map for numeric computations."))
 end
-_retained_plot(plot::PlotLines) = PlotLines([
-    PlotLine(_retained_plot(line.layers), line.shared, line.drawn) for line in plot.lines])
-_retained_plot(plot::Scaled) = Scaled(_retained_plot(plot.layers), plot.scales,
-    plot.texts, plot.legend, plot.theme, plot.coords)
+_retained_plot(plot::Scaled) = map_layers(_retained_plot, plot)
 _retained_plot(plot::YScaleLayers) = YScaleLayers([
     role => _retained_plot(layer) for (role, layer) in plot.layers])
 _retained_plot(plot::ComposedFigure) = ComposedFigure([

@@ -674,12 +674,13 @@ function _document_from_runtime(plot::Layer)::PlotDocument
 end
 
 function _document_from_runtime(plot::Scaled)::PlotDocument
-    base_doc = plot.layers isa Layer ? _document_from_runtime(plot.layers) :
+    one_layer = length(plot.lines) == 1 && only(plot.lines).layers isa Layer
+    base_doc = one_layer ? _document_from_runtime(only(plot.lines).layers) :
                PlotDocument(nothing, MappingEntry[], nothing, "", Dict{Symbol,EntryValue}(),
                    LayerSpec[], Dict{Symbol,Dict{Symbol,EntryValue}}(), Dict{Symbol,Any}[],
                    Dict{Symbol,EntryValue}(), nothing, plot.inspector,
                    AnnotationDoc[], InsetDoc[], Dict{Symbol,EntryValue}(), Dict{Symbol,EntryValue}(),
-                   plot.layers isa PlotLines, Main, 1, 1, 1)
+                   length(plot.lines) > 1, Main, 1, 1, 1)
     base_doc.inspector = plot.inspector
     if plot.theme !== nothing
         settings = Dict{Symbol,EntryValue}(k => _entry_value_from_runtime(v) for (k, v) in pairs(plot.theme.settings))
@@ -726,7 +727,7 @@ document(doc::PlotDocument) = doc
 document(ep::EditablePlot) = ep.doc
 document(x::Makie.Observable) = document(x[])
 
-function document(x::Union{Declaration,PlotLines,Scaled})
+function document(x::Union{Declaration,Scaled})
     x.document !== nothing && return x.document
     x isa Scaled && return _document_from_runtime(x)
     error("No editable PlotDocument is attached to this $(typeof(x)); construct it with `@plot`")
@@ -930,9 +931,7 @@ end
 _replace_data(x::Layers, df) = Layers([_replace_data(l, df) for l in x.layers])
 _replace_data(x::YScaleLayers, df) = YScaleLayers([r => _replace_data(l, df) for (r, l) in x.layers])
 _replace_data(x::PlotLine, df) = PlotLine(_replace_data(x.layers, df), x.shared, x.drawn)
-_replace_data(x::PlotLines, df) = PlotLines([_replace_data(l, df) for l in x.lines], x.document)
-_replace_data(x::Scaled, df) = Scaled(_replace_data(x.layers, df), x.scales, x.texts, x.legend, x.theme, x.coords,
-    x.inspector, x.annotations, x.insets, x.layout, x.colorbar, x.document)
+_replace_data(x::Scaled, df) = map_layers(layers -> _replace_data(layers, df), x)
 _replace_data(x, _) = x
 
 function _eval_scales_from_doc(doc::PlotDocument)
@@ -1083,8 +1082,7 @@ end
 
 _is_patchable_layer(l::Layer) = !any(s -> s isa Union{Fit,Aggregate}, steps(l.transformation))
 _is_patchable_layer(ls::Layers) = all(_is_patchable_layer, ls.layers)
-_is_patchable_layer(pl::PlotLines) = all(line -> _is_patchable_layer(line.layers), pl.lines)
-_is_patchable_layer(s::Scaled) = _is_patchable_layer(s.layers)
+_is_patchable_layer(s::Scaled) = all(line -> _is_patchable_layer(line.layers), s.lines)
 _is_patchable_layer(_) = false
 
 function _is_simple_value_expr(expr_text::AbstractString)::Bool
@@ -1116,13 +1114,8 @@ function _can_patch_mappings_in_julia(ep::EditablePlot)::Bool
     any(l -> l.is_statement_only || l.data_expr !== nothing, doc.layers) && return false
     _is_simple_mapping_entries(doc.header_mapping) || return false
     all(l -> _is_simple_mapping_entries(l.mapping), doc.layers) || return false
-    inner = base isa Scaled ? base.layers : base
     drawn_specs = [l for l in doc.layers if !l.is_statement_only]
-    if inner isa PlotLines
-        return length(inner.lines) == length(drawn_specs)
-    else
-        return length(drawn_specs) <= 1
-    end
+    return isempty(drawn_specs) || length(Scaled(base).lines) == length(drawn_specs)
 end
 
 function _eval_mapping_entry(doc::PlotDocument, m::MappingEntry)
@@ -1216,112 +1209,42 @@ _patch_layer_mapping(x, _pos, _named) = x
 
 function _rebuild_from_base(ep::EditablePlot)
     doc = ep.doc
-    base = ep.data[] === nothing ? ep.base_plot : _replace_data(ep.base_plot, ep.data[])
+    base = Scaled(ep.data[] === nothing ? ep.base_plot : _replace_data(ep.base_plot, ep.data[]))
     coord_obs = _ensure_coord_obs!(ep)
     patch_mappings = ep.mapping_dirty && _can_patch_mappings_in_julia(ep)
-    if base isa Scaled
-        layers = base.layers
-        if layers isa PlotLines
-            drawn_specs = [l for l in doc.layers if !l.is_statement_only]
-            new_lines = PlotLine[]
-            for (idx, line) in enumerate(layers.lines)
-                if idx <= length(drawn_specs)
-                    ls = drawn_specs[idx]
-                    obs_pairs = _ensure_visual_obs!(ep, ls.id, ls.visual_kwargs)
-                    pt = _resolve_plottype(doc, ls.plottype_expr)
-                    patched_inner = _patch_layer_visual(line.layers, pt, obs_pairs)
-                    shared = line.shared
-                    if patch_mappings
-                        pos, named, shared = _build_mapping_parts(doc, doc.header_mapping, ls.mapping, line.layers)
-                        patched_inner = _patch_layer_mapping(patched_inner, pos, named)
-                    end
-                    push!(new_lines, PlotLine(patched_inner, shared, ls.visible))
-                else
-                    push!(new_lines, line)
-                end
-            end
-            layers = PlotLines(new_lines, doc)
-        else
-            obs_pairs = _ensure_visual_obs!(ep, 0, doc.header_visual_kwargs)
-            pt = _resolve_plottype(doc, doc.header_plottype_expr)
-            layers = _patch_layer_visual(layers, pt, obs_pairs)
-            if patch_mappings
-                drawn_specs = [l for l in doc.layers if !l.is_statement_only]
-                layer_entries = length(drawn_specs) == 1 ? drawn_specs[1].mapping : MappingEntry[]
-                pos, named, _ = _build_mapping_parts(doc, doc.header_mapping, layer_entries, layers)
-                layers = _patch_layer_mapping(layers, pos, named)
-            end
-        end
-        scales_vec = _eval_scales_from_doc(doc)
-        coords_vec = _eval_coords_from_doc(doc, coord_obs, base.coords)
-        legend_nt = _eval_legend_from_doc(doc)
-        theme_obj = _eval_theme_from_doc(doc)
-        anns = _sync_annotations_from_doc!(ep, base.annotations)
-        insets = _eval_insets_from_doc(doc)
-        lay = _eval_layout_from_doc(doc)
-        cb = _eval_colorbar_from_doc(doc)
-        return Scaled(layers, scales_vec, base.texts, legend_nt, theme_obj, coords_vec,
-            doc.inspector, anns, insets, lay, cb, doc)
-    elseif base isa PlotLines
-        drawn_specs = [l for l in doc.layers if !l.is_statement_only]
-        new_lines = PlotLine[]
-        for (idx, line) in enumerate(base.lines)
-            if idx <= length(drawn_specs)
-                ls = drawn_specs[idx]
-                obs_pairs = _ensure_visual_obs!(ep, ls.id, ls.visual_kwargs)
-                pt = _resolve_plottype(doc, ls.plottype_expr)
-                patched_inner = _patch_layer_visual(line.layers, pt, obs_pairs)
-                shared = line.shared
-                if patch_mappings
-                    pos, named, shared = _build_mapping_parts(doc, doc.header_mapping, ls.mapping, line.layers)
-                    patched_inner = _patch_layer_mapping(patched_inner, pos, named)
-                end
-                push!(new_lines, PlotLine(patched_inner, shared, ls.visible))
-            else
-                push!(new_lines, line)
-            end
-        end
-        pl = PlotLines(new_lines, doc)
-        scales_vec = _eval_scales_from_doc(doc)
-        coords_vec = _eval_coords_from_doc(doc, coord_obs)
-        legend_nt = _eval_legend_from_doc(doc)
-        theme_obj = _eval_theme_from_doc(doc)
-        anns = _sync_annotations_from_doc!(ep)
-        insets = _eval_insets_from_doc(doc)
-        lay = _eval_layout_from_doc(doc)
-        cb = _eval_colorbar_from_doc(doc)
-        if !isempty(scales_vec) || !isempty(coords_vec) || !isempty(legend_nt) || theme_obj !== nothing ||
-           doc.inspector !== nothing || !isempty(anns) || !isempty(insets) || lay !== nothing || !isempty(cb)
-            return Scaled(pl, scales_vec, Pair{Symbol,Function}[], legend_nt, theme_obj, coords_vec,
-                doc.inspector, anns, insets, lay, cb, doc)
-        end
-        return pl
-    else
+    drawn_specs = [l for l in doc.layers if !l.is_statement_only]
+    lines = if isempty(drawn_specs)
+        ## A plot without drawn lines in its block draws its header, with the header's visual.
         obs_pairs = _ensure_visual_obs!(ep, 0, doc.header_visual_kwargs)
         pt = _resolve_plottype(doc, doc.header_plottype_expr)
-        res = _patch_layer_visual(base, pt, obs_pairs)
-        if patch_mappings
-            drawn_specs = [l for l in doc.layers if !l.is_statement_only]
-            layer_entries = length(drawn_specs) == 1 ? drawn_specs[1].mapping : MappingEntry[]
-            pos, named, _ = _build_mapping_parts(doc, doc.header_mapping, layer_entries, res)
-            res = _patch_layer_mapping(res, pos, named)
+        map(base.lines) do line
+            layers = _patch_layer_visual(line.layers, pt, obs_pairs)
+            if patch_mappings
+                pos, named, _ = _build_mapping_parts(doc, doc.header_mapping, MappingEntry[], layers)
+                layers = _patch_layer_mapping(layers, pos, named)
+            end
+            PlotLine(layers, line.shared, line.drawn)
         end
-        scales_vec = _eval_scales_from_doc(doc)
-        coords_vec = _eval_coords_from_doc(doc, coord_obs)
-        legend_nt = _eval_legend_from_doc(doc)
-        theme_obj = _eval_theme_from_doc(doc)
-        anns = _sync_annotations_from_doc!(ep)
-        insets = _eval_insets_from_doc(doc)
-        lay = _eval_layout_from_doc(doc)
-        cb = _eval_colorbar_from_doc(doc)
-        if !isempty(scales_vec) || !isempty(coords_vec) || !isempty(legend_nt) || theme_obj !== nothing ||
-           doc.inspector !== nothing || !isempty(anns) || !isempty(insets) || lay !== nothing || !isempty(cb)
-            resolved = res isa Union{Layer,Layers} ? resolve(res, nothing, (;)) : res
-            return Scaled(resolved, scales_vec, Pair{Symbol,Function}[], legend_nt, theme_obj, coords_vec,
-                doc.inspector, anns, insets, lay, cb, doc)
+    else
+        map(enumerate(base.lines)) do (idx, line)
+            idx <= length(drawn_specs) || return line
+            ls = drawn_specs[idx]
+            obs_pairs = _ensure_visual_obs!(ep, ls.id, ls.visual_kwargs)
+            pt = _resolve_plottype(doc, ls.plottype_expr)
+            patched_inner = _patch_layer_visual(line.layers, pt, obs_pairs)
+            shared = line.shared
+            if patch_mappings
+                pos, named, shared = _build_mapping_parts(doc, doc.header_mapping, ls.mapping, line.layers)
+                patched_inner = _patch_layer_mapping(patched_inner, pos, named)
+            end
+            PlotLine(patched_inner, shared, ls.visible)
         end
-        return res
     end
+    return Scaled(lines; scales=_eval_scales_from_doc(doc), texts=base.texts, legend=_eval_legend_from_doc(doc),
+        theme=_eval_theme_from_doc(doc), coords=_eval_coords_from_doc(doc, coord_obs, base.coords),
+        inspector=doc.inspector, annotations=_sync_annotations_from_doc!(ep, base.annotations),
+        insets=_eval_insets_from_doc(doc), layout=_eval_layout_from_doc(doc), colorbar=_eval_colorbar_from_doc(doc),
+        document=doc)
 end
 
 function _mapping_entry_to_expr(m::MappingEntry)
@@ -1385,7 +1308,7 @@ end
 
 function _qualify_expanded_ast(@nospecialize(e), eval_module::Module, locals::Set{Symbol}=Set{Symbol}())
     if e isa Makie.Observable || e isa Columns || e isa Declaration || e isa Scaled || e isa Layer ||
-       e isa PlotLines || e isa PlotLine || e isa PlotTheme || e isa InspectorSpec || e isa PlotDocument
+       e isa PlotLine || e isa PlotTheme || e isa InspectorSpec || e isa PlotDocument
         return e
     elseif e isa Symbol
         (startswith(String(e), "#") || e in locals) && return e
@@ -1581,26 +1504,10 @@ function _finalize_compiled_result(ep::EditablePlot, res)
             return _finalize_compiled_result(ep, instantiated)
         end
         return Declaration(res.layers, res.types, doc)
-    elseif res isa Scaled
-        anns = _sync_annotations_from_doc!(ep, res.annotations)
-        return Scaled(res.layers, res.scales, res.texts, res.legend, res.theme, res.coords,
-            doc.inspector, anns, res.insets, res.layout, res.colorbar, doc)
-    elseif res isa PlotLines
-        pl = PlotLines(res.lines, doc)
-        anns = _sync_annotations_from_doc!(ep)
-        if doc.inspector !== nothing || !isempty(anns)
-            return Scaled(pl, Pair{Symbol,Any}[], Pair{Symbol,Function}[], (;), nothing, NamedTuple[],
-                doc.inspector, anns, InsetSpec[], nothing, (;), doc)
-        end
-        return pl
-    elseif doc.inspector !== nothing || !isempty(doc.annotations)
-        anns = _sync_annotations_from_doc!(ep)
-        resolved = res isa Union{Layer,Layers} ? resolve(res, nothing, (;)) : res
-        return Scaled(resolved, Pair{Symbol,Any}[], Pair{Symbol,Function}[], (;), nothing, NamedTuple[],
-            doc.inspector, anns, InsetSpec[], nothing, (;), doc)
-    else
-        return res
     end
+    plot = Scaled(res)
+    anns = _sync_annotations_from_doc!(ep, plot.annotations)
+    return Accessors.setproperties(plot; inspector=doc.inspector, annotations=anns, document=doc)
 end
 
 """
@@ -1666,14 +1573,13 @@ function _extract_initial_data(x::YScaleLayers)
     end
     return nothing
 end
-function _extract_initial_data(x::PlotLines)
+function _extract_initial_data(x::Scaled)
     for line in x.lines
         d = _extract_initial_data(line.layers)
         d !== nothing && return d
     end
     return nothing
 end
-_extract_initial_data(x::Scaled) = _extract_initial_data(x.layers)
 _extract_initial_data(x::Declaration) = nothing
 _extract_initial_data(_) = nothing
 

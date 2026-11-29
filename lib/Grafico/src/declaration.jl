@@ -19,19 +19,19 @@ function resolve end
 function over_result end
 
 """
-    mappings(lines) -> Vector{Vector{Symbol}}
+    mappings(plot) -> Vector{Vector{Symbol}}
 
-For each line of a `@plot` block, drawn or not, the named mappings that its plot types can show,
-such as `:color` and `:markersize` for `Scatter`, and those of the layout, such as `:row`. A plot
-without a block has no lines.
+For each line of `plot`, drawn or not, the named mappings that its plot types can show, such as
+`:color` and `:markersize` for `Scatter`, and those that split it into subplots, such as `:row`. A
+plot without a block has one line.
 """
 mappings(_) = Vector{Symbol}[]
 
 """
-    scale_kinds(lines) -> Dict{Symbol,Symbol}
+    scale_kinds(plot) -> Dict{Symbol,Symbol}
     scale_kinds(declaration, input) -> Dict{Symbol,Symbol}
 
-For each named mapping of the lines of a `@plot` block, such as `:color`, whether its scale holds
+For each named mapping of the lines of `plot`, such as `:color`, whether its scale holds
 categories, `:categorical`, or numbers, `:continuous`. The types of a declaration's values are
 inferred from the types of `input`, without drawing it. A mapping whose type is not known, or that
 holds values of both kinds in different lines, is left out.
@@ -39,9 +39,9 @@ holds values of both kinds in different lines, is left out.
 scale_kinds(_...) = Dict{Symbol,Symbol}()
 
 """
-    scale_categories(lines) -> Dict{Symbol,Vector{Any}}
+    scale_categories(plot) -> Dict{Symbol,Vector{Any}}
 
-For each named mapping of the lines of a `@plot` block that divides the points into groups, such as
+For each named mapping of the lines of `plot` that divides the points into groups, such as
 `:color`, the values it takes in the points, sorted.
 """
 scale_categories(_) = Dict{Symbol,Vector{Any}}()
@@ -61,18 +61,6 @@ struct YScaleLayers
     layers::Vector{Pair{Symbol,Any}}
 end
 
-"""
-The lines of a `@plot` block, each with layers of its own. A role that a line takes from the
-header is left out of the layers that cannot show it, such as `markersize` of a `Lines` layer. Draw
-them with `figure(lines)`.
-"""
-struct PlotLines
-    lines::Vector{PlotLine}
-    document::Any
-    PlotLines(lines::Vector{PlotLine}) = new(lines, nothing)
-    PlotLines(lines::Vector{PlotLine}, document) = new(lines, document)
-end
-
 # The `theme(...)` line of a plot: one of Makie's themes by name, such as `:dark` for `theme_dark` or
 # `:default`, or `nothing` for the theme in use, and the settings that change it.
 struct PlotTheme
@@ -81,11 +69,14 @@ struct PlotTheme
 end
 
 """
-Layers with the plot's own scales, legend texts and theme, as the `scales(...)`, `legend(...)` and
-`theme(...)` lines of [`@plot`](@ref) give them. Draw it with `figure(plot)`.
+A plot: its lines, each with layers of its own, and its settings, as the lines of [`@plot`](@ref)
+give them. A plot without a block has one line. A role that a line takes from the header is left
+out of the layers that cannot show it, such as `markersize` of a `Lines` layer. Draw it with
+`figure(plot)`.
 """
 struct Scaled
-    layers::Any
+    ## The lines of the plot, drawn in order.
+    lines::Vector{PlotLine}
     ## Each role's scale settings, such as `:color => (; categories=["72b", "719a"])`.
     scales::Vector{Pair{Symbol,Any}}
     ## The text of each entry in the section that holds a role: `:color => entry -> text`.
@@ -108,15 +99,16 @@ struct Scaled
     colorbar::NamedTuple
     ## Parsed editable document metadata attached by `@plot`.
     document::Any
-    Scaled(layers, scales, texts, legend, theme, coords) =
-        new(layers, scales, texts, legend, theme, coords, nothing, Any[], InsetSpec[], nothing, (;), nothing)
-    Scaled(layers, scales, texts, legend, theme, coords, inspector) =
-        new(layers, scales, texts, legend, theme, coords, inspector, Any[], InsetSpec[], nothing, (;), nothing)
-    Scaled(layers, scales, texts, legend, theme, coords, inspector, document) =
-        new(layers, scales, texts, legend, theme, coords, inspector, Any[], InsetSpec[], nothing, (;), document)
-    Scaled(layers, scales, texts, legend, theme, coords, inspector, annotations, insets, layout, colorbar, document=nothing) =
-        new(layers, scales, texts, legend, theme, coords, inspector, collect(Any, annotations), collect(InsetSpec, insets), layout, colorbar, document)
 end
+
+Scaled(lines::Vector{PlotLine}; scales=Pair{Symbol,Any}[], texts=Pair{Symbol,Function}[], legend=(;),
+        theme=nothing, coords=NamedTuple[], inspector=nothing, annotations=Any[], insets=InsetSpec[],
+        layout=nothing, colorbar=(;), document=nothing) =
+    Scaled(lines, scales, texts, legend, theme, coords, inspector, annotations, insets, layout, colorbar, document)
+
+# The plot with `f` applied to the layers of each line.
+map_layers(f, plot::Scaled) =
+    Accessors.@set plot.lines = [PlotLine(f(line.layers), line.shared, line.drawn) for line in plot.lines]
 
 # The roles whose values a legend explains, and whose section a legend text names.
 const LEGEND_ROLES = (:color, :marker, :linestyle, :markersize, :linewidth)
@@ -133,35 +125,9 @@ function _attach_plot_document(obj::Declaration, header_expr, block_expr, eval_m
     return Declaration(obj.layers, obj.types, _build_plot_document(header_expr, block_expr, eval_module))
 end
 
-function _attach_plot_document(obj::PlotLines, header_expr, block_expr, eval_module::Module)
-    _SKIP_DOCUMENT_ATTACH[] && return obj
-    return PlotLines(obj.lines, _build_plot_document(header_expr, block_expr, eval_module))
-end
-
 function _attach_plot_document(obj::Scaled, header_expr, block_expr, eval_module::Module)
     _SKIP_DOCUMENT_ATTACH[] && return obj
-    return Scaled(
-        obj.layers,
-        obj.scales,
-        obj.texts,
-        obj.legend,
-        obj.theme,
-        obj.coords,
-        obj.inspector,
-        obj.annotations,
-        obj.insets,
-        obj.layout,
-        obj.colorbar,
-        _build_plot_document(header_expr, block_expr, eval_module, obj.inspector),
-    )
-end
-
-function _attach_plot_document(obj, header_expr, block_expr, eval_module::Module)
-    _SKIP_DOCUMENT_ATTACH[] && return obj
-    doc = _build_plot_document(header_expr, block_expr, eval_module)
-    doc === nothing && return obj
-    resolved = obj isa Union{Layer,Layers} ? resolve(obj, nothing, (;)) : obj
-    return Scaled(resolved, Pair{Symbol,Any}[], Pair{Symbol,Function}[], (;), nothing, NamedTuple[], nothing, doc)
+    return Accessors.@set obj.document = _build_plot_document(header_expr, block_expr, eval_module, obj.inspector)
 end
 
 """
@@ -287,7 +253,8 @@ macro plot(header, block)
         end)
         :($PlotLine($declared, Symbol[$(shared...)], $(!hidden)))
     end
-    declared = isempty(drawn) ? declare_layers(header, input) : :($PlotLines([$(drawn...)]))
+    plot_lines = isempty(drawn) ? :($PlotLine[$PlotLine($(declare_layers(header, input)), Symbol[], true)]) :
+        :($PlotLine[$(drawn...)])
     ## The type of each named role's values in each drawn line, for `scale_kinds`. A line with data of
     ## its own, or that reads a named result, is left out.
     named = call === nothing ? Pair{Symbol,Any}[] : last(call_arguments(call))
@@ -295,7 +262,7 @@ macro plot(header, block)
         for line in lines if !Meta.isexpr(line, :(=)) && !(line in settings) && !has_data(line) && !any(name -> uses(line, name), names)
         for (role, value) in merge(Dict(named), Dict(find_call(line, :mapping) === nothing ? [] : last(call_arguments(find_call(line, :mapping)))))
         if value !== :nothing]
-    compiled = declare(declared, statements; input, settings=declare_settings(settings, header, names, input), types)
+    compiled = declare(plot_lines, statements; input, settings=declare_settings(settings, header, names, input), types)
     attached = :($_attach_plot_document($compiled, $(QuoteNode(raw_header)), $(QuoteNode(raw_block)), @__MODULE__))
     return esc(wrap_data(attached))
 end
@@ -314,7 +281,8 @@ macro plot(declaration)
     raw_declaration = _copy_ast(declaration)
     input = gensym("input")
     (declaration,),wrap_data=bind_plot_inputs((declaration,))
-    compiled = declare(declare_layers(positions_named(declaration), input), [:($AXES = (;))]; input)
+    line = :($PlotLine($(declare_layers(positions_named(declaration), input)), Symbol[], true))
+    compiled = declare(:($PlotLine[$line]), [:($AXES = (;))]; input)
     attached = :($_attach_plot_document($compiled, $(QuoteNode(raw_declaration)), nothing, @__MODULE__))
     return esc(wrap_data(attached))
 end
