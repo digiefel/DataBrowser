@@ -3,7 +3,7 @@ using DataFrames: DataFrame, nrow
 
 # A project for the precompile workload, on the CSV files of `PRECOMPILE_FIXTURES`. The functions of
 # a user's project compile when the project first runs; this project runs the package code around
-# them: the source, read, process, analyze and the cache.
+# them: the source, read, process, analyze, the groups and the cache.
 function _precompile_project()
     project = define_project("Precompile")
     register_item!(project, :iv;
@@ -16,6 +16,8 @@ function _precompile_project()
             return data
         end,
         analyze=(data, metadata) -> Dict{Symbol,Any}(:rows => nrow(data)),
+        ## Two levels of groups, as a lab's chips and devices, so that the groups are kept too.
+        collection=(data, metadata) -> (; chip=first(split(metadata[:filename], '_')), device=metadata[:filename]),
     )
     return project
 end
