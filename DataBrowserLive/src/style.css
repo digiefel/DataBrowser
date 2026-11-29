@@ -56,9 +56,8 @@ db-window {
   outline: none;
 }
 
-/* The window with the keyboard focus has an accent frame; a window that a dragged window would swap with is tinted. */
-db-window.focused::after,
-db-window.target::after {
+/* The window with the keyboard focus has an accent frame. */
+db-window.focused::after {
   content: '';
   position: absolute;
   inset: 0;
@@ -66,10 +65,30 @@ db-window.target::after {
   pointer-events: none;
 }
 
-db-window.target::after {
-  border: 0;
-  background: var(--accent);
-  opacity: 0.15;
+/* While a window is dragged by its title bar, it fades, and a tinted preview shows where it would land.
+   The preview glides from one place to the next. Pages shown by views, such as plots, let the pointer pass. */
+db-tiling.dragging,
+db-tiling.dragging * {
+  cursor: grabbing !important;
+}
+
+db-tiling.dragging iframe {
+  pointer-events: none;
+}
+
+db-window.carried {
+  opacity: 0.5;
+}
+
+.drop {
+  position: absolute;
+  z-index: 3;
+  box-sizing: border-box;
+  border: 2px solid var(--accent);
+  border-radius: 4px;
+  background: color-mix(in srgb, var(--accent) 18%, transparent);
+  pointer-events: none;
+  transition: left 80ms ease-out, top 80ms ease-out, width 80ms ease-out, height 80ms ease-out;
 }
 
 /* The title bar: the view's id and kind, then the buttons of the window. */

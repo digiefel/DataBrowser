@@ -14,7 +14,7 @@ import { renderers, type View } from './renderer'
 import { commands, keyOf, run } from './commands'
 import { pick } from './picker'
 import { toggleStatus } from './status'
-import { ancestors, insert, leaves, neighbor, place, remove, replace, tile, type Direction, type Layout, type Leaf, type Rect, type Split } from './layout'
+import { ancestors, insert, isSplit, leaves, neighbor, place, remove, replace, tile, type Direction, type Layout, type Leaf, type Rect, type Split } from './layout'
 
 // Whether two JSON values are equal, whatever the order of their keys.
 const same = (a: any, b: any): boolean =>
@@ -96,11 +96,16 @@ class DBTiling extends HTMLElement {
   echo: unknown = undefined
   screen = document.createElement('div')
   status = document.createElement('footer')
+  // Where a window dragged by its title bar would land.
+  preview = document.createElement('div')
   // How far the workspace has got: a word, counts and a bar while it works. A click opens the status window.
   work = document.createElement('button')
 
   connectedCallback() {
     this.screen.className = 'screen'
+    this.preview.className = 'drop'
+    this.preview.hidden = true
+    this.screen.append(this.preview)
     this.append(this.screen, this.status)
     new ResizeObserver(() => this.render()).observe(this.screen)
 
@@ -276,43 +281,97 @@ class DBTiling extends HTMLElement {
       run(button.dataset.command!)
     })
 
-    // Dragging a border resizes its split; dragging a title bar onto another window swaps the two windows.
+    // Dragging a border resizes its split. Dragging a title bar moves its window: a preview shows where
+    // the window lands, and the drop puts it beside a window, beside the whole screen, or in the place of a window.
     let border: { split: Split; rect: Rect } | undefined
-    let carried = ''
-    const under = (event: PointerEvent) => document.elementFromPoint(event.clientX, event.clientY)?.closest<HTMLElement>('db-window')
+    let carried: { id: string; x: number; y: number } | undefined
+    // Where the carried window lands: the side of the window `id`, or of the screen when `id` is empty, or the place of the window `id`.
+    let drop: { id: string; side: Direction } | { id: string; side: 'centre' } | undefined
+    const end = () => {
+      carried = drop = undefined
+      this.preview.hidden = true
+      this.classList.remove('dragging')
+      for (const window of this.windows.values()) window.classList.remove('carried')
+    }
     this.addEventListener('pointerdown', event => {
       const target = event.target as HTMLElement
       if (target.closest('button')) return
       border = this.borders[Number(target.closest<HTMLElement>('.border')?.dataset.index)]
-      carried = target.closest('header')?.closest<HTMLElement>('db-window')?.dataset.id ?? ''
+      // A window moves only when another window is on screen beside it.
+      const id = target.closest('header')?.closest<HTMLElement>('db-window')?.dataset.id
+      if (id && this.root && isSplit(this.root) && !this.zoomed) carried = { id, x: event.clientX, y: event.clientY }
       if (border || carried) this.setPointerCapture(event.pointerId)
     })
     this.addEventListener('pointermove', event => {
+      const box = this.screen.getBoundingClientRect()
+      const x = (event.clientX - box.left) / box.width
+      const y = (event.clientY - box.top) / box.height
       if (border) {
-        const box = this.screen.getBoundingClientRect()
         const { split, rect } = border
-        const at = split.split === 'right' ? (event.clientX - box.left) / box.width : (event.clientY - box.top) / box.height
-        const [start, size] = split.split === 'right' ? [rect.x, rect.w] : [rect.y, rect.h]
+        const [at, start, size] = split.split === 'right' ? [x, rect.x, rect.w] : [y, rect.y, rect.h]
         split.ratio = Math.min(0.9, Math.max(0.1, (at - start) / size))
         this.render()
       }
-      if (carried) for (const window of this.windows.values()) window.classList.toggle('target', window === under(event) && window.dataset.id !== carried)
+
+      // A drag starts once the pointer has moved 4 pixels, so that a click on a title bar stays a click.
+      if (!carried || (!this.classList.contains('dragging') && Math.hypot(event.clientX - carried.x, event.clientY - carried.y) < 4)) return
+      this.classList.add('dragging')
+      this.windows.get(carried.id)?.classList.add('carried')
+
+      // Within 24 pixels of an edge of the screen, the window goes to that side of the whole screen.
+      // Over another window, it goes to the side of that window nearest the pointer, or, in its middle half, takes its place.
+      const nearest = (edges: Record<Direction, number>) => (Object.keys(edges) as Direction[]).reduce((a, b) => (edges[a] <= edges[b] ? a : b))
+      const edges = { left: x * box.width, right: (1 - x) * box.width, up: y * box.height, down: (1 - y) * box.height }
+      const [id, rect] = [...this.rects].find(([, r]) => x >= r.x && x < r.x + r.w && y >= r.y && y < r.y + r.h) ?? []
+      const sides = rect && { left: (x - rect.x) / rect.w, right: (rect.x + rect.w - x) / rect.w, up: (y - rect.y) / rect.h, down: (rect.y + rect.h - y) / rect.h }
+      if (edges[nearest(edges)] < 24) drop = { id: '', side: nearest(edges) }
+      else if (id && sides && id !== carried.id) drop = { id, side: sides[nearest(sides)] < 0.25 ? nearest(sides) : 'centre' }
+      else drop = undefined
+
+      // The preview covers the place the window would take: half of the window or of the screen, or the whole window.
+      const area = (drop?.id && this.rects.get(drop.id)) || { x: 0, y: 0, w: 1, h: 1 }
+      const halves = {
+        left: { ...area, w: area.w / 2 },
+        right: { ...area, x: area.x + area.w / 2, w: area.w / 2 },
+        up: { ...area, h: area.h / 2 },
+        down: { ...area, y: area.y + area.h / 2, h: area.h / 2 },
+        centre: area,
+      }
+      const place = halves[drop?.side ?? 'centre']
+      this.preview.hidden = !drop
+      Object.assign(this.preview.style, { left: `${place.x * 100}%`, top: `${place.y * 100}%`, width: `${place.w * 100}%`, height: `${place.h * 100}%` })
     })
-    this.addEventListener('pointerup', event => {
-      const target = carried && under(event)
-      if (target && target.dataset.id !== carried) {
-        this.focused = carried
-        swap(target.dataset.id)
+    this.addEventListener('pointerup', () => {
+      // The moved window keeps the focus. It leaves its place to the other side of its split, then splits the window or the screen under it.
+      if (carried && drop) this.focused = carried.id
+      if (drop?.side === 'centre') swap(drop.id)
+      else if (drop) {
+        const { id, side } = drop
+        change((root, leaf) => {
+          const rest = remove(root, leaf)
+          const target = id ? leaves(rest).find(other => other.id === id) : rest
+          return target ? insert(rest, target, leaf, side) : root
+        })
       }
       // The border moved on screen during the drag; the workspace gets the layout once, at the end.
       if (border) {
         this.layout = this.root
         this.store()
       }
-      for (const window of this.windows.values()) window.classList.remove('target')
       border = undefined
-      carried = ''
+      end()
     })
+    this.addEventListener('pointercancel', end)
+    // Escape ends a drag and leaves the window where it was.
+    document.addEventListener(
+      'keydown',
+      event => {
+        if (!carried || event.key !== 'Escape') return
+        event.stopPropagation()
+        end()
+      },
+      true,
+    )
   }
 
   // Put every window and border of the layout in its place, and close the windows that left the layout.

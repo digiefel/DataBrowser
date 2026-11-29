@@ -529,6 +529,8 @@ Views are declared in Julia and drawn by the renderers of each client. [Views](v
 - [x] `DataBrowserLive`, the desktop client: a shell with tiling windows, a layout kept in the
   workspace, commands, key bindings and a command palette, and renderers for the table, the tree
   and the plot.
+- [x] Move a window by dragging its title bar: beside another window, to a half of the whole
+  screen, or in the place of another window, with a preview of where it lands.
 
 - [ ] Remove a view from a workspace.
 - [ ] Draw a plot view from values that arrive through the runtime interface. Today the host draws

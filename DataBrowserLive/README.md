@@ -70,8 +70,33 @@ type, and runs the chosen command with Enter. Alt is the Option key on a Mac.
 The arrow keys work in place of `H`, `J`, `K` and `L`.
 
 With the mouse: click a window to focus it, use the buttons of its title bar to split, zoom or
-close it, click the view's id to open another view, drag a border to resize, and drag a title bar
-onto another window to swap the two. The status bar opens the list of views and the command palette.
+close it, click the view's id to open another view, and drag a border to resize. The status bar
+opens the list of views and the command palette.
+
+Drag a title bar to move its window. While you drag, a tinted preview shows where the window
+lands, and the drop decides it:
+
+- near an edge of another window, the window takes that half of it;
+- in the middle of another window, the two windows swap places;
+- within 24 pixels of an edge of the screen, the window takes that half of the whole screen.
+
+```
+ ┌───────────────── screen ─────────────────┐
+ │ ░░░░░░░░░░░ top half of the screen ░░░░░ │
+ │ ░ ┌────────── another window ─────────┐ ░│
+ │ ░ │ ╲             up              ╱   │ ░│
+ │ ░ │   ╲  ┌───────────────────┐  ╱     │ ░│
+ │ ░ │left  │ middle: swap      │  right │ ░│
+ │ ░ │   ╱  └───────────────────┘  ╲     │ ░│
+ │ ░ │ ╱            down             ╲   │ ░│
+ │ ░ └───────────────────────────────────┘ ░│
+ │ ░░░░░░░░░░ bottom half of the screen ░░░ │
+ └──────────────────────────────────────────┘
+```
+
+The other side of the split that held the window takes its old place. Escape, or a drop anywhere
+else, leaves the window where it was. A window cannot be dragged while a window is zoomed, nor when
+it is the only window.
 
 Between its two buttons, the status bar shows what the workspace does: `Finding` while the source
 lists its source items, `Reading` and `Processing` with the items done and in all, then `Errors`
