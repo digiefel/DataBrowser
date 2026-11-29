@@ -17,6 +17,12 @@ code(io::IO, t::Tuple) = (print(io, "("); _join(io, t); print(io, length(t) == 1
 code(io::IO, nt::NamedTuple) = isempty(nt) ? print(io, "(;)") : (print(io, "(; "); _keywords(io, pairs(nt)); print(io, ")"))
 code(io::IO, T::Type) = print(io, T)
 code(x) = sprint(code, x)
+# The size of a column or a row of a layout, as `layout(colsizes = [Auto(1.4), Relative(0.5), 200])`
+# takes it, where a number is a size in pixels. A `Float32` size prints as its shortest decimal.
+_size(x::Real) = _number(round(Float64(x); sigdigits=6))
+code(io::IO, s::Makie.Auto) = s.trydetermine ? _call(io, "Auto", (_size(s.ratio),)) : show(io, s)
+code(io::IO, s::Makie.Relative) = _call(io, "Relative", (_size(s.x),))
+code(io::IO, s::Makie.Fixed) = code(io, _size(s.x))
 
 _join(io::IO, values) = for (i, v) in enumerate(values); i > 1 && print(io, ", "); code(io, v); end
 _keywords(io::IO, kwargs) = for (i, (k, v)) in enumerate(kwargs); i > 1 && print(io, ", "); print(io, k, " = "); code(io, v); end
