@@ -153,8 +153,9 @@ they change.
 function read_source!(workspace::Workspace, ids::Vector{String})::Nothing
     engine = workspace.engine
     x = get!(engine.ids, id(workspace.source))
-    ## The ids, which the catalog saves without their source items, are the fingerprint.
-    engine.source_item[x] = ids
+    ## The ids, which the catalog saves without their source items, are the fingerprint. The same
+    ## ids are not written again, so that the catalog does not save them again.
+    isequal(engine.source_item[x], ids) || (engine.source_item[x] = ids)
     engine.label[x] = label(workspace.source)
     at, engine.fingerprint[x] = engine.fingerprint[x], hash(ids)
     engine.read[x] == 0 ? add_read!(workspace, x) : at == engine.fingerprint[x] || mark_stale!(workspace, engine.read[x])
@@ -202,7 +203,7 @@ function apply!(workspace::Workspace, changes::SourceChanges)::Nothing
     gone = String[]
     if changes.complete
         for x in 1:length(engine.ids)
-            engine.read[x] != 0 && engine.source_item[x] isa AbstractDataSourceItem && !(x in workspace.reported) &&
+            engine.read[x] != 0 && engine.source_item[x] isa Union{Type,AbstractDataSourceItem} && !(x in workspace.reported) &&
                 push!(gone, engine.ids[x])
         end
         foreach(x -> remove_source_item!(workspace, x), gone)
@@ -251,7 +252,7 @@ the last one, or `isequal` to it, and keeps its revision.
 """
 function set_outputs!(workspace::Workspace, c::Integer, outs::Vector{Out}; same::Bool=false)::Nothing
     engine = workspace.engine
-    haskey(engine.errors, c) && (engine.errors = Base.delete(engine.errors, c))
+    haskey(engine.errors, c) && (engine.errors = Base.delete(engine.errors, c); mark!(engine.written.computations, c))
     set_state!(workspace, c, COMPUTED)
     same || (engine.result[c] = engine.revision[c])
     replace_outputs!(workspace, c, outs; follow=true)
@@ -377,6 +378,7 @@ function resolve!(workspace::Workspace, x::Int32, c::Integer, follow::Bool)::Not
         conflicted = root_conflict(engine, x)
         if conflicted != r.conflicted
             r.conflicted = conflicted
+            mark!(engine.written.items, x)
             for v in collect(claims_of(engine, x))
                 is_root(engine, v) || continue
                 sync_other!(engine.maker[v])
@@ -389,11 +391,12 @@ function resolve!(workspace::Workspace, x::Int32, c::Integer, follow::Bool)::Not
         if rep != old
             old != 0 && rep != 0 && move_calls!(workspace, old, rep, x)
             r.rep = rep
+            mark!(engine.written.items, x)
             old != 0 && sync_other!(old)
             rep != 0 && sync_other!(rep)
         end
         ## Back to one computation, which stands for the value.
-        r.count <= 1 && !r.shared_on && delete!(engine.shared, x)
+        r.count <= 1 && !r.shared_on && (delete!(engine.shared, x); mark!(engine.written.items, x))
     end
     ## The versions of `x` that no call replaced conflict. Most ids have no such other version, and
     ## the list is copied only when one may change.
@@ -486,6 +489,7 @@ function count_root!(workspace::Workspace, v::Int32, on::Bool)::Nothing
         r = engine.shared[x] = SharedRoots(0, 0, 0, engine.maker[other], false, false)
         add_root!(r, get(engine.value_hash, other, UInt64(0)))
     end
+    mark!(engine.written.items, x)
     h = get(engine.value_hash, v, UInt64(0))
     if on
         ## Values of an earlier session with the hash `r.hash` were equal in that session. When no
@@ -496,6 +500,7 @@ function count_root!(workspace::Workspace, v::Int32, on::Bool)::Nothing
             for w in claims_of(engine, x)
                 (is_root(engine, w) && w in engine.earlier_hash && get(engine.value_hash, w, UInt64(0)) == r.hash) || continue
                 engine.value_hash[w] = h
+                mark!(engine.written.values, w)
                 c = engine.maker[w]
                 engine.described[c] == 0 || (engine.described[c] = 0; mark_stale!(workspace, c))
             end
@@ -593,6 +598,7 @@ function hand_over!(workspace::Workspace, c::Integer)::Nothing
         (other == 0 || root_conflict(engine, x)) && continue
         move_calls!(workspace, c, other, x)
         r.rep = other
+        mark!(engine.written.items, x)
         for at in (other, c)
             given = versions_given!(workspace, at)
             sync_versions!(workspace, at, x, given, true, true)
@@ -688,6 +694,7 @@ function update_conflicts!(workspace::Workspace, c::Integer)::Bool
     end
     changed = found === nothing ? haskey(engine.conflicts, c) : get(engine.conflicts, c, nothing) != found
     found === nothing ? delete!(engine.conflicts, c) : (engine.conflicts[c] = found)
+    mark!(engine.written.computations, c)
     ## A computation without a result keeps the message of its failure.
     if engine.outputs[c] >= 0 && found !== nothing
         engine.errors = Base.PersistentDict(engine.errors, Int32(c) => subject(workspace, c) => failed_call(workspace, c) * "\n" * join(messages, "\n"))
@@ -703,6 +710,18 @@ function unreplaced(engine::Engine, c::Integer, x::Integer)::Bool
         engine.target[call] == x && (engine.outputs[call] < 0 || find_raw(engine, call, x) != 0) && return false
     end
     return true
+end
+
+# The type of the source item `item`. In a workspace that opened from its catalog, the source item
+# is only its type until the source gives it again.
+source_item_type(item) = item isa Type ? item : typeof(item)
+
+# Whether the read of `x` can run: its source item, or each of the source, came from the source in
+# this session.
+function given(engine::Engine, x::Integer)::Bool
+    item = engine.source_item[x]
+    item isa Vector{String} || return !(item isa Type)
+    return !any(y -> engine.source_item[engine.ids[y]] isa Type, item)
 end
 
 # What the read of `x` takes: its source item, or for the source, the vector of its source items.
@@ -745,7 +764,7 @@ function sync_item_row!(workspace::Workspace, x::Int32)::Nothing
     ## gives it.
     item = engine.source_item[x]
     engine.label[x] = v != 0 ? engine.value_label[v] : item isa AbstractDataSourceItem ? label(item) :
-        item isa AbstractDataSource ? label(item) : engine.ids[x]
+        item isa AbstractDataSource ? label(item) : item isa Type ? engine.label[x] : engine.ids[x]
     engine.type[x] = v == 0 ? Any : engine.value_type[v]
     source = version == 0 ? Int32(0) : engine.origin[last(engine.versions[x])]
     source == engine.source[x] || (engine.source[x] = source; push!(engine.joins, x))
@@ -792,13 +811,18 @@ function restate!(workspace::Workspace, x::Int32)::Nothing
     before != 0 && before != w && restate_value!(workspace, before, on && is_root(engine, before) && !root_conflict(engine, x))
     w != 0 && restate_value!(workspace, w, true)
     ## Only a value that states memberships is kept, as most state none.
-    w != 0 && haskey(engine.stated, w) ? (engine.stating[x] = w) : delete!(engine.stating, x)
+    stating = w != 0 && haskey(engine.stated, w) ? w : Int32(0)
+    if stating != before
+        stating == 0 ? delete!(engine.stating, x) : (engine.stating[x] = stating)
+        mark!(engine.written.items, x)
+    end
     if r !== nothing && on != r.shared_on
         r.shared_on = on
+        mark!(engine.written.items, x)
         for v in claims_of(engine, x)
             v != w && is_root(engine, v) && !root_conflict(engine, x) && restate_value!(workspace, v, on)
         end
-        r.count <= 1 && !r.shared_on && !r.conflicted && delete!(engine.shared, x)
+        r.count <= 1 && !r.shared_on && !r.conflicted && (delete!(engine.shared, x); mark!(engine.written.items, x))
     end
     return nothing
 end
@@ -829,6 +853,7 @@ function restate_value!(workspace::Workspace, v::Int32, on::Bool)::Nothing
         end
     end
     after === nothing ? delete!(engine.stated, v) : (engine.stated[v] = after)
+    mark!(engine.written.values, v)
     return nothing
 end
 
@@ -885,6 +910,7 @@ function count_membership!(workspace::Workspace, m::Int32, g::Int32, change::Int
     before == 0 && push!(engine.parents, m, g)
     n == 0 && delete!(engine.parents, m, g)
     n > 1 ? (engine.memberships[(m, g)] = n) : before > 1 && delete!(engine.memberships, (m, g))
+    (n > 1 || before > 1) && mark!(engine.written.items, m)
     (n == 0 || before == 0) && push!(engine.moves, (m, g))
     return nothing
 end
@@ -904,6 +930,7 @@ function join!(workspace::Workspace, m::Int32, g::Int32)::Nothing
     had = !isempty(members)
     held ? push!(members, m) : delete!(members, m)
     isempty(members) && delete!(engine.members, g)
+    push!(engine.written.members, (g, m))
     ## A member without values of its own, such as a source item not read yet, stands for itself.
     engine.read[m] == 0 || engine.outputs[engine.read[m]] < 0 ? set_group_membership!(workspace, m, g, holds(engine, m, g)) :
         foreach(v -> set_group_membership!(workspace, v, g, holds(engine, v, g)), values(workspace, m))
@@ -1188,10 +1215,12 @@ function set_group_call_members!(workspace::Workspace, c::Integer, on::Bool)::No
     before !== nothing && before.T == T && return nothing
     ## Leave every value that it takes, also those that it took after it got its members.
     for (x, taken) in something(before, (; versions=Dict())).versions
+        push!(engine.written.taken, (Int32(c), x))
         delete!(engine.group_calls, x, c)
         taken.edge == 0 || remove_edge!(engine, taken.edge)
     end
     delete!(engine.group_members, c)
+    mark!(engine.written.computations, c)
     on || return nothing
     ## The revision sums a term for each value taken, so it does not depend on the order in which
     ## the members join.
@@ -1237,6 +1266,7 @@ when it changes, the group process is stale.
 function sync_group_call_member!(workspace::Workspace, group::Integer, x::Int32, change::Int=0)::Nothing
     engine = workspace.engine
     taken = engine.group_members[group]
+    mark!(engine.written.computations, group)
     runs(other) = engine.state[other] == ERRORED || engine.state[other] in (MISSING, STALE) && (engine.running[other] || other in engine.queue)
     ## A group without a version to take stands for its members.
     stands(found, count) = count > 0 && found == 0
@@ -1269,6 +1299,7 @@ function sync_group_call_member!(workspace::Workspace, group::Integer, x::Int32,
         elseif taken_before != after
             retarget_edge!(engine, edge, after)
         end
+        push!(engine.written.taken, (Int32(group), x))
         if paths > 0
             taken.versions[x] = (edge, term, paths)
             before.paths > 0 || push!(engine.group_calls, x, group)

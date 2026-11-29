@@ -105,7 +105,7 @@ DataBrowserAPI.kind(::Type{TreeView}) = :tree
 function shelf(engine::Engine, x::Int32)::Symbol
     c = engine.read[x]
     (c != 0 && engine.state[c] != REMOVED && engine.versions.latest[x] == c && engine.outputs[c] < 0 &&
-        engine.source_item[x] isa AbstractDataSourceItem) ||
+        engine.source_item[x] isa Union{Type,AbstractDataSourceItem}) ||
         return :tree
     return engine.state[c] == ERRORED ? :failed : :inbox
 end

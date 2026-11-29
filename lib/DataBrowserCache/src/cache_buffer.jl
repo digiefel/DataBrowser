@@ -417,16 +417,27 @@ _plain_parameter(x) = x isa Union{Integer,Symbol,Bool} || x isa Tuple && all(_pl
 
 """
 The name of type `T` in the registry of metadata columns: its module path and name, then its
-parameters written the same way. When a parameter is a value that cannot be written so, the type is
-named without its parameters, and `StructUtils.make` must build the value from that.
+parameters written the same way, with a parameter left free written as `<:` and its bound, as in
+`Vector{<:Real}`. When a parameter is a value that cannot be written so, the type is named without
+its parameters, and `StructUtils.make` must build the value from that.
 """
 function _type_name(T)::String
     T isa Union && return "Core.Union{" * join(_type_name.(Base.uniontypes(T)), ", ") * "}"
-    name = Base.typename(Base.unwrap_unionall(T))
+    body = Base.unwrap_unionall(T)
+    name = Base.typename(body)
     base = join([string.(fullname(name.module))...; string(name.name)], ".")
-    T isa DataType && !isempty(T.parameters) || return base
-    all(p -> p isa Type || _plain_parameter(p), T.parameters) || return base
-    return base * "{" * join([p isa Type ? _type_name(p) : repr(p) for p in T.parameters], ", ") * "}"
+    (body isa DataType && T !== name.wrapper) || return base
+    ## `Tuple{}` has no parameters, but its wrapper is `Tuple`.
+    isempty(body.parameters) && return base * "{}"
+    free = TypeVar[]
+    while T isa UnionAll
+        push!(free, T.var)
+        T = T.body
+    end
+    loose(p) = p isa TypeVar && p in free && p.lb === Union{} && count(==(p), body.parameters) == 1
+    all(p -> p isa Type || _plain_parameter(p) || loose(p), body.parameters) || return base
+    written(p) = p isa TypeVar ? "<:" * _type_name(p.ub) : p isa Type ? _type_name(p) : repr(p)
+    return base * "{" * join(written.(body.parameters), ", ") * "}"
 end
 
 """The type named `text` by [`_type_name`](@ref), or `nothing` when its module is not loaded."""
@@ -441,7 +452,14 @@ function _named_type(text::AbstractString)::Union{Nothing,Type}
         expression isa Expr || return expression
         expression.head === :. && return getglobal(find(expression.args[1]), expression.args[2].value)
         expression.head === :tuple && return Tuple(find.(expression.args))
-        expression.head === :curly && return find(expression.args[1]){find.(expression.args[2:end])...}
+        if expression.head === :curly
+            free = TypeVar[]
+            parameters = map(expression.args[2:end]) do p
+                (p isa Expr && p.head === :<: && length(p.args) == 1) || return find(p)
+                return push!(free, TypeVar(gensym(), find(p.args[1])))[end]
+            end
+            return foldr(UnionAll, free; init=find(expression.args[1]){parameters...})
+        end
         error("not a type name: $text")
     end
     found = try find(Meta.parse(text)) catch; nothing end

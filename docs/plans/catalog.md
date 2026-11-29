@@ -6,8 +6,9 @@ again, the workspace reads its catalog and runs only what changed. The values th
 their stores; the catalog keeps what the workspace needs to find them and to tell whether they are
 current.
 
-Today the workspace writes its whole tables to one file, `catalog.jls`, with Julia's
-`Serialization`, every few seconds. This page describes the catalog that replaces it. The roadmap
+Today the workspace saves its tables to `catalog.lmdb` while it runs, and opening reads all of
+them into memory. This page describes the rest of the catalog: a second file for queries, an engine
+that keeps only the numbers of its computations in memory, and the order of each view. The roadmap
 item "Open a workspace with no work per item" in [0.2.3](../roadmap.md) tracks the work.
 
 ## What the user gets
@@ -60,17 +61,20 @@ one transaction per batch.
 never waits for the writer. Its keys are the engine's integers:
 
 ```text
-  key                   value
-  computation number    its entry, about 80 bytes: state, kind, type, revision,
-                        result revision, code revision, fingerprint, height, target,
-                        input, argument, group, depth, origin, changes, inputs
-  item number           its id, its label, its latest value
-  id                    its item number
-  group number          the numbers of its members
-  kind and type         its code revision and the numbers of its computations
+  key                       value
+  item number               its id, label, latest value, the type of its source item,
+                            fingerprint, versions, groups and memberships
+  computation number        its entry, about 100 bytes: state, kind, target, input, argument,
+                            group, depth, origin, height, revision, result, inputs, error
+  edge number               the computation that it reads and the one that reads it
+  value number              its id, type, label, members, memberships and metadata
+  group and member          nothing: the pair is the membership
+  group process and item    the edge that reads the item, and the revision that took it
 ```
 
-The writer changes each entry in place, so the file always holds the current state.
+Step 2 adds two keys: an id gives its item number, and a kind of computation and a type give their
+code revision and the numbers of their computations. The writer changes each entry in place, so the
+file always holds the current state.
 
 Neither file keeps an order. An order belongs to the view that shows the items, as each window of a
 file manager sorts its own folder, and the cost of an order follows the group that the view shows,
@@ -107,8 +111,8 @@ s[sortperm(s.gap; rev = true)]
 
 ### What the engine keeps in memory
 
-The engine keeps the numbers of every computation in memory: its entry in `catalog.lmdb`, about 80
-bytes, or 80 MB for a million items. It loads them in the background after the first frame, which
+The engine keeps the numbers of every computation in memory: its entry in `catalog.lmdb`, about 100
+bytes, or 100 MB for a million items. It loads them in the background after the first frame, which
 took 0.75–1.0 s at a million items through LMDB.jl. The ids, labels and metadata stay in the files,
 and the tree reads those of the items it shows.
 
@@ -215,9 +219,9 @@ them stays the same:
 
 Each step ends with a measured change on the test project:
 
-1. Write the catalog to the two files while the workspace runs, and open from them; delete
-   `catalog.jls` and `keep_catalog!`. Measured: the bookkeeper's time in a full scan (catalog
-   saves take 6 s of it today) and the time to reopen (20 s today).
+1. Write `catalog.duckdb` from the batches that `catalog.lmdb` takes, with its own writer.
+   Measured: the time of the writer in a full scan, and the queries of the table above on the test
+   project.
 2. Keep only the numbers of the computations in memory, and check the code per kind and type.
    Measured: time to the first frame and memory, at 73,000 items and on a synthetic million, and
    the time of a page of a group of a million members in a view's order.

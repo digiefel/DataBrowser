@@ -2,10 +2,12 @@ module Workspace
 
 using Printf
 using Dates: now
+import Dates
+using SHA: sha1
 import Revise
 import InteractiveUtils
 import StructArrays, Tables
-import JSON, StructUtils, TOML
+import JSON, LMDB, StructUtils, TOML
 using PrettyTables: @text__no_horizontal_lines, @text__no_vertical_lines, TextTableFormat, pretty_table
 using StructArrays: LazyRow, LazyRows, StructArray
 using DataBrowserAPI: @timed_dbg
@@ -18,7 +20,6 @@ using CancellationTokens:
     get_token,
     is_cancellation_requested
 
-import Serialization
 using ..CodeRevisions: CodeRevision, code_revision
 using DataBrowserAPI: metadata_dict
 
@@ -78,15 +79,13 @@ const Shared = @NamedTuple{selection::Vector{String}, tags::TagState, tags_error
     order::@NamedTuple{by::Any, order::Base.Order.Ordering}, generation::Int}
 
 """
-The cache of a workspace: the file of its catalog, `catalog.jls` in the folder of the workspace
-(see [`save_catalog`](@ref)), whether it saves the tables of the engine there while it runs
-(`persistent`), the error that keeps a store file from use, such
+The cache of a workspace: whether it saves the tables of the engine in its catalog while it runs
+(`persistent`; see [`Catalog.jl`](Workspace/Catalog.md)), the error that keeps a store file from use, such
 as an old layout, for which the browser offers a rebuild, and whether the last opening loaded the
 saved tables (`:update`) or started empty (`:rebuild`). A store sets `disk_error` when it first
 opens, from any thread.
 """
 mutable struct WorkspaceCache
-    catalog::String
     persistent::Bool
     @atomic disk_error::Union{Nothing,Exception}
     operation::Symbol
@@ -142,27 +141,33 @@ include("Workspace/Tables.jl")
 include("Workspace/Timeline.jl")
 
 function Engine()
-    column(T, default) = Column{T}(default)
-    ints() = Column{Int32}(Int32(0))
-    return Engine(IdTable(), VersionTable(),
-        ints(), column(String, ""), column(Type, Any), ints(), ints(), column(Any, nothing),
-        column(UInt64, UInt64(0)), ints(),
-        Dict{Tuple{Int32,Int32},Int32}(), Dict{Int32,Vector{Tuple{Int32,Int32}}}(), Links(), Dict{Int32,Set{Int32}}(), Links(), Links(), Dict{Int32,SharedRoots}(), Dict{Int32,Int32}(), Dict{Int32,UInt64}(), Set{Int32}(),
-        column(UInt8, 0x00), ints(), ints(), ints(), ints(), ints(), column(Int32, Int32(-1)), ints(), ints(),
+    ## The columns that the catalog saves mark the keys written in the changes of their table.
+    items, computations, edges, values = Changes(), Changes(), Changes(), Changes()
+    column(T, default, changes=nothing) = Column{T}(default, changes)
+    ints(changes=nothing) = Column{Int32}(Int32(0), changes)
+    links(changes) = Links(ints(changes), ints(changes), Dict{Int32,Vector{Int32}}())
+    return Engine(IdTable(Dict{String,Int32}(), column(String, "", items), ReentrantLock()), VersionTable(links(items)),
+        ints(items), column(String, "", items), column(Type, Any, items), ints(items), ints(items), column(Any, nothing, items),
+        column(UInt64, UInt64(0), items), ints(items),
+        Dict{Tuple{Int32,Int32},Int32}(), Dict{Int32,Vector{Tuple{Int32,Int32}}}(), links(items), Dict{Int32,Set{Int32}}(), links(items), links(nothing), Dict{Int32,SharedRoots}(), Dict{Int32,Int32}(), Dict{Int32,UInt64}(), Set{Int32}(),
+        column(UInt8, 0x00, computations), ints(computations), ints(computations), ints(computations), ints(computations), ints(computations),
+        column(Int32, Int32(-1), computations), ints(computations), ints(computations),
         column(State, REMOVED), column(Bool, false), column(Bool, false), ints(), column(Bool, false), column(UInt8, 0x00), column(UInt8, 0x00),
-        column(UInt8, 0x00), column(UInt32, UInt32(0)),
-        column(UInt64, UInt64(0)), column(UInt64, UInt64(0)), column(Type, Nothing), column(UInt64, UInt64(0)),
-        ints(), column(Int32, Int32(-1)), ints(), ints(), column(Union{Nothing,ComputationExecution}, nothing), ints(),
+        column(UInt8, 0x00), column(UInt32, UInt32(0), computations),
+        column(UInt64, UInt64(0), computations), column(UInt64, UInt64(0), computations), column(Type, Nothing, computations), column(UInt64, UInt64(0), computations),
+        ints(computations), column(Int32, Int32(-1), computations), ints(computations), ints(computations), column(Union{Nothing,ComputationExecution}, nothing), ints(computations),
         Int32[], Int32(0), Dict{Int32,Vector{Int32}}(), Dict{Int32,GroupCallMembers}(),
         Dict{Computation,Int32}(), Dict{Int32,Computation}(),
-        ints(), ints(), ints(), ints(), ints(), ints(), ints(), ints(), column(Bool, false), column(Bool, false), Int32[], Int32(0),
-        ints(), ints(), column(Type, NoResult), column(Int32, Int32(1)), column(String, ""),
-        column(Union{Nothing,Vector{String}}, nothing), column(Vector{String}, NO_IDS), column(Bool, false), column(UInt64, UInt64(0)), column(Any, nothing), ints(), ints(), ints(),
-        Int32[], Int32(0), MetadataTable(),
+        ints(computations), ints(computations), ints(edges), ints(edges), ints(edges), ints(edges), ints(edges), ints(edges), column(Bool, false, edges), column(Bool, false), Int32[], Int32(0),
+        ints(values), ints(values), column(Type, NoResult, values), column(Int32, Int32(1), values), column(String, "", values),
+        column(Union{Nothing,Vector{String}}, nothing, values), column(Vector{String}, NO_IDS, values), column(Bool, false, values), column(UInt64, UInt64(0), values),
+        column(Any, nothing), ints(values), ints(values), ints(values),
+        Int32[], Int32(0), MetadataTable(values),
         IdDict{Type,Int32}(NoResult => Int32(1)), ProcessMethods[], IdDict{Type,Code}(), Dict{Tuple{UInt8,Int32},Type}(), Dict{Tuple{UInt8,Int32},Code}(),
         Base.PersistentDict{Int32,Pair{String,String}}(),
         PriorityQueue(VIEWED_ITEM), Int32[], Tuple{Int32,Bool}[], Int32[], Int32[],
-        Tuple{Int32,Int32}[], Int32[], Int32[], Tuple{Int32,Int32}[], Tuple{Int32,Int32}[], Int32[], Int32[], Int32[], zeros(Int, 5, 5), TypeCounts[])
+        Tuple{Int32,Int32}[], Int32[], Int32[], Tuple{Int32,Int32}[], Tuple{Int32,Int32}[], Int32[], Int32[], Int32[], zeros(Int, 5, 5), TypeCounts[],
+        (; items, computations, edges, values, members=Set{Tuple{Int32,Int32}}(), taken=Set{Tuple{Int32,Int32}}()))
 end
 
 """
@@ -401,6 +406,8 @@ mutable struct Workspace
     ## What the tree views keep, under its lock; `recount!` and `rooted!` change it.
     trees::Base.Lockable{Trees,ReentrantLock}
     cache::WorkspaceCache
+    ## The catalog that saves the tables of `engine`, while the workspace runs with a cache.
+    catalog::Union{Nothing,Catalog}
     ## The numbers of the source items that the source reported since its last complete batch (see
     ## `SourceChanges`), and whether it sent a complete batch yet.
     reported::BitSet
@@ -438,10 +445,11 @@ function Workspace(
     cache::Bool=true,
 )::Workspace
     folder = dirname(Base.active_project())
-    catalog = joinpath(folder, CATALOG_FILENAME)
-    ## A rebuild starts from no catalog; the next save replaces the tables saved for this source.
-    engine = load_catalog(cache && !rebuild ? catalog : "", project, source)
-    cache_state = WorkspaceCache(catalog, cache, nothing, rebuild ? :rebuild : :update)
+    ## A rebuild empties the tables that the catalog saved for this source.
+    catalog = cache ? open_catalog(joinpath(folder, CATALOG_FILENAME), project, source; rebuild) : nothing
+    engine = catalog === nothing ? Engine() : load_catalog(catalog, project)
+    catalog === nothing && push!(engine.process_methods, ProcessMethods(project, NoResult))
+    cache_state = WorkspaceCache(cache, nothing, rebuild ? :rebuild : :update)
     workspace = Workspace(
         project, source, folder, engine,
         Worker[], nothing, false, Base.Event(true), Any[], Threads.SpinLock(), false, nothing, Job[], Int32[], 0, 0, (0, 0, 0),
@@ -455,7 +463,7 @@ function Workspace(
         ReentrantLock(),
         Views(project, folder),
         Base.Lockable(Trees()),
-        cache_state,
+        cache_state, catalog,
         BitSet(), false, "",
         cache,
         Base.Lockable(Task[]), ReentrantLock(),
@@ -498,7 +506,7 @@ include("Workspace/Selection.jl")
 include("Workspace/Engine.jl")
 include("Workspace/Pipeline.jl")
 include("Workspace/Evaluate.jl")
-include("Workspace/Persistence.jl")
+include("Workspace/Catalog.jl")
 include("Workspace/Operations.jl")
 include("Workspace/Status.jl")
 include("Workspace/Calls.jl")

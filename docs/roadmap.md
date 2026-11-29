@@ -197,13 +197,13 @@ workloads, completed disk writes, cache reads and process memory measurements.
   layers live in one place: the catalog.
 
 - [x] Run the workspace on one bookkeeper task, the only writer of its tables, with workers that
-  take jobs through queues without a lock; save the tables in the catalog when the workspace closes.
+  take jobs through queues without a lock; save the tables in the catalog while the workspace runs.
   The cache records of each computation (`CacheDB`) are gone.
 - [ ] Open a workspace with no work per item: the tree, the selection and the values come from the
   catalog when they are shown. The check for source items and code that changed while the workspace
   was closed runs after the open, in the background, and only the computations that take them run
   again.
-  Delayed; the [catalog plan](plans/catalog.md) has the steps.
+  The [catalog plan](plans/catalog.md) has the steps that remain.
 - [ ] One status model: `scan.state`, `cache_state` and `cache.operation` collapse into one enum and
   one `busy` derivation, and `source_scan_running` and `cache_work_running` become one function.
 

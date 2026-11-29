@@ -114,7 +114,7 @@ function signature(workspace::Workspace, c::Integer)::Type
         return engine.signatures[(EVALUATE, Int32(c))] = Tuple{typeof(value.f),map(x -> argument_type(workspace, x), value.args)...}
     end
     item = engine.source_item[engine.target[c]]
-    T = kind == READ ? type_number!(workspace, typeof(item)) : engine.type_number[engine.argument[c]]
+    T = kind == READ ? type_number!(workspace, source_item_type(item)) : engine.type_number[engine.argument[c]]
     return get!(engine.signatures, (kind, T)) do
         P, V = typeof(workspace.project), engine.process_methods[T].T
         kind == READ && return Tuple{typeof(read),P,typeof(workspace.source),item isa Vector{String} ? Vector{AbstractDataSourceItem} : V}
@@ -129,7 +129,7 @@ function code!(workspace::Workspace, c::Integer)::Code
     engine, kind = workspace.engine, workspace.engine.kind[c]
     kind == EVALUATE && return code!(workspace, signature(workspace, c), engine.computation[c].f)
     item = engine.source_item[engine.target[c]]
-    T = kind == READ ? type_number!(workspace, typeof(item)) : engine.type_number[engine.argument[c]]
+    T = kind == READ ? type_number!(workspace, source_item_type(item)) : engine.type_number[engine.argument[c]]
     found = get(engine.codes, (kind, T), nothing)
     found === nothing || return found
     return engine.codes[(kind, T)] = code!(workspace, signature(workspace, c), kind == READ ? read : process)

@@ -6,10 +6,10 @@ With `cache=false`, keep the cache in memory and discard it on close; the projec
 Close the workspace with [`close_workspace!`](@ref). A workspace that is still open when Julia exits
 is closed then.
 
-The workspace saves what it computed in the file `catalog.jls`, in the folder of the active Julia
-environment, a few seconds after each change, and the next opening of the project on the same
-source reuses it. So a session that ends in any way, even when Julia is killed, loses only the work
-of its last seconds.
+The workspace saves what it computed in its catalog, `catalog.lmdb` in the folder of the active
+Julia environment, as it computes, and the next opening of the project on the same source reuses it.
+So a session that ends in any way, even when Julia is killed, loses only the work of its last
+fraction of a second.
 
 Saved edits to code tracked by Revise, including files loaded with `Revise.includet`, are loaded
 automatically while the workspace is open. The workspace then reads the affected source items
@@ -115,7 +115,7 @@ end
 
 # Start the tasks that keep the answers of `select`, that call the subscribers of the views and that
 # write the views to their file, the bookkeeper and the workers, the task that records the timeline,
-# the task that saves the catalog, and the watchers of the source and of the code.
+# and the watchers of the source and of the code.
 #
 # The workers run the code of the project on the default threads, and a job does not stop for
 # another task. So the tasks that a client waits for, `tell!` and the bookkeeper, run on the
@@ -129,7 +129,6 @@ function start!(workspace::Workspace)::Nothing
     track_task!(workspace, Threads.@spawn save!(workspace.views, workspace))
     start_workers!(workspace)
     track_task!(workspace, Threads.@spawn :interactive record!(workspace.timeline, workspace))
-    workspace.cache.persistent && track_task!(workspace, Threads.@spawn keep_catalog!(workspace))
     track_task!(workspace, Threads.@spawn watch!(workspace))
     track_task!(workspace, watch_code(workspace))
     return nothing
@@ -158,7 +157,9 @@ function stop!(workspace::Workspace)::Nothing
     stop_workers!(workspace)
     try
         if workspace.cache.persistent
-            save_catalog(workspace)
+            close_catalog!(workspace)
+            ## TODO(catalog): the catalog plan replaces this pass over every value with the notes
+            ## of the values that each store must forget (see docs/plans/catalog.md).
             ## The stores delete the earlier versions of the values, which a session that saved no
             ## catalog leaves behind. A workspace without a catalog file leaves the stores as they
             ## are, for the catalog of the project.

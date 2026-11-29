@@ -11,10 +11,46 @@
 # | values         | `ItemKey`                   | value that a computation gave                      |
 
 """
+    Changes()
+
+The keys of one table that the bookkeeper wrote since it last handed them to the catalog (see
+[`Catalog.jl`](Catalog.md)), each key once. `mark!(changes, key)` adds a key, the catalog reads
+`changes.keys`, and `empty!(changes)` starts again from none.
+"""
+struct Changes
+    marked::BitVector
+    keys::Vector{Int32}
+end
+Changes() = Changes(falses(0), Int32[])
+
+function mark!(changes::Changes, key::Integer)::Nothing
+    marked = changes.marked
+    if key > length(marked)
+        had = length(marked)
+        resize!(marked, max(Int(key), 2had, 1024))
+        marked[had+1:end] .= false
+    end
+    @inbounds marked[key] && return nothing
+    @inbounds marked[key] = true
+    push!(changes.keys, key)
+    return nothing
+end
+
+Base.isempty(changes::Changes) = isempty(changes.keys)
+function Base.empty!(changes::Changes)::Changes
+    for key in changes.keys
+        @inbounds changes.marked[key] = false
+    end
+    empty!(changes.keys)
+    return changes
+end
+
+"""
     Column{T}(default)
 
 A column of a table: one cell of type `T` for each key 1, 2, 3…, and `default` in each cell that
-was never written. The bookkeeper writes the cells with `column[key] = value`; any task reads them
+was never written. A column that the catalog saves marks each key written in the `Changes` of its
+table. The bookkeeper writes the cells with `column[key] = value`; any task reads them
 with `column[key]`, without a lock. The column keeps its cells in pages of fixed size that never
 move, and a new page goes into a new list of pages, which replaces the old one in one atomic step,
 so a reader never sees a cell move. A reader can see the cells of a change that the bookkeeper has
@@ -25,8 +61,9 @@ mutable struct Column{T} <: AbstractVector{T}
     @atomic pages::Memory{Memory{T}}
     @atomic length::Int
     const default::T
+    changes::Union{Nothing,Changes}
 end
-Column{T}(default) where {T} = Column{T}(Memory{Memory{T}}(undef, 0), 0, default)
+Column{T}(default, changes::Union{Nothing,Changes}=nothing) where {T} = Column{T}(Memory{Memory{T}}(undef, 0), 0, default, changes)
 
 # The cells in each page of a column.
 const PAGE_BITS = 12
@@ -56,15 +93,20 @@ function Base.setindex!(column::Column{T}, value, key::Integer) where {T}
         @atomic :release column.pages = added
         pages = added
     end
-    @inbounds pages[page][at & (PAGE - 1) + 1] = value
+    cells = @inbounds pages[page]
+    before = @inbounds cells[at & (PAGE - 1) + 1]
+    @inbounds cells[at & (PAGE - 1) + 1] = value
     key > column.length && @atomic :release column.length = Int(key)
+    ## A cell that keeps its value leaves the entry as the catalog saved it.
+    changes = column.changes
+    changes === nothing || @inbounds(cells[at & (PAGE - 1) + 1]) === before || mark!(changes, key)
     return column
 end
 
 # A column with the cells of `column`, of the wider type `T`: the bookkeeper replaces a column of
 # metadata with it when a value of another type comes.
 function Base.convert(::Type{Column{T}}, column::Column) where {T}
-    wider = Column{T}(column.default)
+    wider = Column{T}(column.default, column.changes)
     for key in 1:length(column)
         wider[key] = column[key]
     end
@@ -98,7 +140,7 @@ Base.size(found::Linked) = (found.links.first[found.key] == 0 ? 0 : found.links.
 Base.getindex(found::Linked, n::Int) = n == 1 ? found.links.first[found.key] : n == 2 ? found.links.second[found.key] :
     found.links.more[found.key][n - 2]
 Base.setindex!(found::Linked, value, n::Int) = n == 1 ? (found.links.first[found.key] = value) :
-    n == 2 ? (found.links.second[found.key] = value) : (found.links.more[found.key][n - 2] = value)
+    n == 2 ? (found.links.second[found.key] = value) : (found.links.more[found.key][n - 2] = value; touch!(found.links, found.key))
 Base.isempty(found::Linked) = found.links.first[found.key] == 0
 Base.haskey(links::Links, key::Integer) = links.first[key] != 0
 
@@ -109,9 +151,14 @@ function Base.push!(links::Links, key::Integer, n::Integer)::Links
         links.second[key] = n
     else
         push!(get!(Vector{Int32}, links.more, key), n)
+        touch!(links, key)
     end
     return links
 end
+
+# A change of the numbers that the dictionary of `links` holds marks the key for the catalog, as
+# the columns mark their own.
+touch!(links::Links, key::Integer) = (changes = links.first.changes; changes === nothing || mark!(changes, key); nothing)
 function Base.delete!(links::Links, key::Integer, n::Integer)::Links
     found = links[key]
     at = findfirst(==(n), found)
@@ -126,6 +173,7 @@ function Base.delete!(links::Links, key::Integer, n::Integer)::Links
     else
         pop!(links.more[key])
         isempty(links.more[key]) && delete!(links.more, key)
+        touch!(links, key)
     end
     return links
 end
@@ -351,11 +399,20 @@ clears all metadata cells of value `v`.
 """
 struct MetadataTable
     columns::Dict{Symbol,Column}
+    changes::Changes
 end
-MetadataTable() = MetadataTable(Dict{Symbol,Column}())
+MetadataTable(changes::Changes=Changes()) = MetadataTable(Dict{Symbol,Column}(), changes)
 
 Base.getindex(table::MetadataTable, name::Symbol) = table.columns[name]
 Base.copy(table::MetadataTable) = copy(table.columns)
+
+# The metadata value under `name` of the value `key`.
+function Base.setindex!(table::MetadataTable, value, name::Symbol, key::ItemKey)
+    column = get(table.columns, name, nothing)
+    column === nothing && (table.columns[name] = column = Column{Union{Missing,typeof(value)}}(missing, table.changes))
+    _set_metadata_cell!(table, name, column, key.index, value)
+    return value
+end
 
 function _set_metadata_cell!(table::MetadataTable, name::Symbol, column::Column{T}, v::Integer, value)::Nothing where {T}
     value isa T || (table.columns[name] = column = convert(Column{Union{T,typeof(value)}}, column))
@@ -366,10 +423,7 @@ end
 function Base.setindex!(table::MetadataTable, values::AbstractDict{Symbol}, key::ItemKey)
     v = key.index
     for (name, value) in values
-        value === missing && continue
-        column = get(table.columns, name, nothing)
-        column === nothing && (table.columns[name] = column = Column{Union{Missing,typeof(value)}}(missing))
-        _set_metadata_cell!(table, name, column, v, value)
+        value === missing || (table[name, key] = value)
     end
     for (name, column) in table.columns
         !haskey(values, name) && column[v] !== missing && (column[v] = missing)
@@ -795,6 +849,57 @@ mutable struct Engine
     ## by its number.
     const counts::Matrix{Int}
     const type_counts::Vector{TypeCounts}
+    ## The keys of each table written since the catalog last saved them, and the pairs of a group
+    ## and a member, and of a group process and an item that it takes (see `Catalog.jl`).
+    const written::@NamedTuple{items::Changes, computations::Changes, edges::Changes, values::Changes,
+        members::Set{Tuple{Int32,Int32}}, taken::Set{Tuple{Int32,Int32}}}
+end
+
+"""
+The bytes of a batch of the catalog, which grow as they are written: `size` of them are written,
+in the first part of `data`.
+"""
+mutable struct Bytes <: IO
+    const data::Vector{UInt8}
+    size::Int
+end
+Bytes() = Bytes(UInt8[], 0)
+
+"""
+The entries of one batch, encoded one after the other in `bytes`: for each of the four tables,
+the key of each entry and where its bytes end; for the members and the items that group processes
+take, the key of each pair and where its bytes end, or -1 for a pair that no longer holds; the
+types that the batch names first; and what the engine keeps for all its tables.
+"""
+struct Batch
+    bytes::Bytes
+    entries::NTuple{4,Vector{Tuple{Int32,Int}}}
+    pairs::NTuple{2,Vector{Tuple{UInt64,Int}}}
+    types::Vector{Pair{UInt32,String}}
+    counts::Bytes
+end
+Batch() = Batch(Bytes(), ntuple(_ -> Tuple{Int32,Int}[], 4), ntuple(_ -> Tuple{UInt64,Int}[], 2), Pair{UInt32,String}[], Bytes())
+
+"""
+The open catalog of a workspace (see [`Catalog.jl`](Catalog.md)): the LMDB environment of its
+file and the databases of its tables, the number under which its entries name each type, the type
+of each number, its batch, and whether the writer writes the batch. Each batch takes the memory of
+the one before, which the writer has written.
+"""
+mutable struct Catalog
+    const env::LMDB.Environment
+    const items::LMDB.Database
+    const computations::LMDB.Database
+    const edges::LMDB.Database
+    const values::LMDB.Database
+    const members::LMDB.Database
+    const taken::LMDB.Database
+    const types::LMDB.Database
+    const info::LMDB.Database
+    const type_numbers::IdDict{Type,UInt32}
+    const numbered_types::Vector{Type}
+    const batch::Batch
+    @atomic writing::Bool
 end
 
 # The counts of the type with the number `t`, new for a type counted first.

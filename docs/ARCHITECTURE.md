@@ -228,14 +228,16 @@ state and its inputs, and the facts of each value, such as its id, type, label a
 columns indexed by these keys, as in a spreadsheet. The workspace uses ids only where people see
 them. When a value leaves, as after its source item changed, its key goes to a later value.
 
-When the workspace closes, it saves its tables in one file, the *catalog*, at
-`databrowser/<project_name>/catalog.jls` in the first Julia depot, written with Julia's
-`Serialization`. The next session on the same source loads it, so each computation and each value
-keeps its key, and restored items show their labels and metadata before their data loads. The
-catalog holds only what the workspace can compute again: a catalog of another source, or one that
-cannot be read, as after an update of DataBrowser, is left out, and every computation runs again.
-The computations given to `evaluate` are saved apart: when one of them cannot be read back, as when
-its function is not defined in the next session, all of them are left out.
+While the workspace runs, it saves its tables in the *catalog*, the folder `catalog.lmdb` next to
+`databrowser.toml`: an [LMDB](http://www.lmdb.tech/doc/) database with one entry for each item,
+each computation and each value. After each pass, the bookkeeper hands the entries that changed to
+a writer task, so a session that ends in any way, even when Julia is killed, loses only the results
+of its last fraction of a second. The next session of the project on the same source opens it, so
+each computation and each value keeps its key, and restored items show their labels and metadata
+before their data loads. The catalog holds only what the workspace can compute again: a catalog
+that cannot be read, as after an update of DataBrowser, is emptied, and every computation runs
+again. A computation given to `evaluate` whose function has no name in the next session, such as a
+closure, is left out.
 
 A *store* holds computed values. It keeps each call's result under its *revision*, a hash
 identifying that result (see "When a computation runs"), and stores each item returned by a `read`
@@ -376,7 +378,7 @@ These pages of `DataBrowserCore` explain the details:
 | [`Tables.jl`](code/lib/DataBrowserCore/src/Workspace/Tables.md) | the tables of computations and values, their columns, and the keys |
 | [`Pipeline.jl`](code/lib/DataBrowserCore/src/Workspace/Pipeline.md) | the calls of `read` and `process`, item versions, groups and members, and when calls are added |
 | [`Evaluate.jl`](code/lib/DataBrowserCore/src/Workspace/Evaluate.md) | how computations run, result revisions, stores, and code changes |
-| [`Persistence.jl`](code/lib/DataBrowserCore/src/Workspace/Persistence.md) | the catalog, which saves the tables for the next session |
+| [`Catalog.jl`](code/lib/DataBrowserCore/src/Workspace/Catalog.md) | the catalog, which saves the tables while the workspace runs, for the next session |
 | [`CodeRevisions.jl`](code/lib/DataBrowserCore/src/CodeRevisions.md) | function code revisions: what Revise tracks and what it misses |
 
 ### How scripts read the workspace

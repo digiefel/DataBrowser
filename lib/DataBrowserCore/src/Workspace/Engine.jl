@@ -484,6 +484,7 @@ function pass!(workspace::Workspace; dispatch::Bool=true)::Bool
         busy |= propagate!(workspace)
     end
     flush!(workspace)
+    save_changes!(workspace)
     if busy || !isempty(workspace.changed)
         @atomic workspace.work = (workspace.completed, workspace.completed + workspace.running + length(engine.queue), workspace.running)
         publish!(workspace)
@@ -786,12 +787,14 @@ function set_state!(workspace::Workspace, c::Integer, state::State)::Nothing
         read, t = engine.kind[c] == READ, engine.tally[c]
         before == REMOVED || t == 0 || ((read ? engine.type_counts[t].reads : engine.type_counts[t].processes)[Int(before) + 1] -= 1)
         argument = engine.argument[c]
-        t = state == REMOVED ? Int32(0) : read ? type_number!(workspace, typeof(engine.source_item[engine.target[c]])) :
+        t = state == REMOVED ? Int32(0) : read ? type_number!(workspace, source_item_type(engine.source_item[engine.target[c]])) :
             argument == 0 ? Int32(0) : engine.type_number[argument]
         t == 0 || ((read ? type_counts!(engine, t).reads : type_counts!(engine, t).processes)[Int(state) + 1] += 1)
         engine.tally[c] = t
     end
     engine.state[c] = state
+    ## The catalog keeps only whether a computation is removed: opening turns the others stale.
+    (before == REMOVED) == (state == REMOVED) || mark!(engine.written.computations, c)
     ## A source item whose read fails, or runs again after it failed, moves between the inbox and
     ## the failed reads.
     engine.kind[c] == READ && filed!(workspace, engine.target[c])
@@ -934,6 +937,8 @@ longer needs one, as when an input became stale since.
 function prepare_job!(workspace::Workspace, c::Int32, reports::Vector{Any})::Job
     engine = workspace.engine
     (engine.state[c] in (MISSING, STALE) && !engine.running[c] && engine.waiting[c] == 0) || return NO_JOB
+    ## A read waits for its source item, which `upsert_source_item!` asks for again.
+    engine.kind[c] == READ && !given(engine, engine.target[c]) && return NO_JOB
     job = try
         build_job(workspace, c)
     catch
@@ -1027,6 +1032,7 @@ function fail_computation!(workspace::Workspace, c::Integer, errors, reports::Ve
         failed_call(workspace, c) * "\n" * DataBrowserAPI.error_summary(errors)
     end
     engine.errors = Base.PersistentDict(engine.errors, Int32(c) => subject(workspace, c) => message)
+    mark!(engine.written.computations, c)
     set_state!(workspace, c, ERRORED)
     engine.result[c] = 0
     ## A failure that the next session must not take keeps no revision.
@@ -1045,7 +1051,7 @@ end
 # `pick`, which are made again when needed.
 function set_evaluate_result!(workspace::Workspace, c::Integer, result, same::Bool)::Nothing
     engine = workspace.engine
-    haskey(engine.errors, c) && (engine.errors = Base.delete(engine.errors, c))
+    haskey(engine.errors, c) && (engine.errors = Base.delete(engine.errors, c); mark!(engine.written.computations, c))
     set_state!(workspace, c, COMPUTED)
     same && return nothing
     engine.result[c], engine.result_type[c] = engine.revision[c], typeof(result)
@@ -1082,7 +1088,7 @@ function recycle_computation!(workspace::Workspace, c::Integer)::Nothing
             engine.described, engine.first_value, engine.outputs, engine.first_call, engine.next_call, engine.execution)
         column[c] = column.default
     end
-    haskey(engine.errors, c) && (engine.errors = Base.delete(engine.errors, c))
+    haskey(engine.errors, c) && (engine.errors = Base.delete(engine.errors, c); mark!(engine.written.computations, c))
     push!(engine.free_computations, c)
     return nothing
 end
@@ -1125,8 +1131,11 @@ function delete_computation!(workspace::Workspace, c::Integer)::Nothing
         ## A group process that still takes a version from `c` takes none from it now.
         members_state = get(engine.group_members, engine.edge_reader[e], nothing)
         if members_state !== nothing
+            mark!(engine.written.computations, engine.edge_reader[e])
             for (x, t) in members_state.versions
-                t.edge == e && (members_state.versions[x] = (edge=Int32(0), term=t.term, paths=t.paths))
+                t.edge == e || continue
+                members_state.versions[x] = (edge=Int32(0), term=t.term, paths=t.paths)
+                push!(engine.written.taken, (engine.edge_reader[e], x))
             end
         end
         remove_edge!(engine, e)
