@@ -727,10 +727,10 @@ document(doc::PlotDocument) = doc
 document(ep::EditablePlot) = ep.doc
 document(x::Makie.Observable) = document(x[])
 
-function document(x::Union{Declaration,Graphic})
+function document(x::Graphic)
     x.document !== nothing && return x.document
-    x isa Graphic && return _document_from_runtime(x)
-    error("No editable PlotDocument is attached to this $(typeof(x)); construct it with `@plot`")
+    takes_input(x) && error("No editable PlotDocument is attached to this plot; construct it with `@plot`")
+    return _document_from_runtime(x)
 end
 
 document(x::Layer) = _document_from_runtime(x)
@@ -789,7 +789,7 @@ function ensure_editable!(fig::Makie.Figure)
     decl = compiled.declaration
     decl isa Makie.Observable || return nothing
     src = decl[]
-    (src isa Union{Nothing,ComposedFigure,Makie.GridLayoutSpec,Makie.Observable,Declaration}) && return nothing
+    (src isa Union{Nothing,ComposedFigure,Makie.GridLayoutSpec,Makie.Observable} || takes_input(src)) && return nothing
     _hasobs(src) && return nothing
     ep = try
         editable(src)
@@ -1107,7 +1107,7 @@ end
 
 function _can_patch_mappings_in_julia(ep::EditablePlot)::Bool
     base = ep.base_plot
-    (base === nothing || base isa Declaration || !_is_patchable_layer(base)) && return false
+    (base === nothing || takes_input(base) || !_is_patchable_layer(base)) && return false
     doc = ep.doc
     any(k -> k in LEGEND_ROLES, keys(doc.legend)) && return false
     any(a -> a.source_expr !== nothing, doc.annotations) && return false
@@ -1307,7 +1307,7 @@ function _collect_lhs_names!(names::Set{Symbol}, @nospecialize(e))
 end
 
 function _qualify_expanded_ast(@nospecialize(e), eval_module::Module, locals::Set{Symbol}=Set{Symbol}())
-    if e isa Makie.Observable || e isa Columns || e isa Declaration || e isa Graphic || e isa Layer ||
+    if e isa Makie.Observable || e isa Columns || e isa Graphic || e isa Layer ||
        e isa PlotLine || e isa PlotTheme || e isa InspectorSpec || e isa PlotDocument
         return e
     elseif e isa Symbol
@@ -1497,13 +1497,13 @@ end
 
 function _finalize_compiled_result(ep::EditablePlot, res)
     doc = ep.doc
-    if res isa Declaration
+    if takes_input(res)
         ep.base_plot = res
         if ep.data[] !== nothing
-            instantiated = Base.invokelatest(res.layers, ep.data[])
+            instantiated = Base.invokelatest(resolve, res, ep.data[])
             return _finalize_compiled_result(ep, instantiated)
         end
-        return Declaration(res.layers, res.types, doc)
+        return Accessors.@set res.document = doc
     end
     plot = Graphic(res)
     anns = _sync_annotations_from_doc!(ep, plot.annotations)
@@ -1517,10 +1517,10 @@ Compile the current [`PlotDocument`](@ref) state of `ep`, returning a reactive p
 bound to `ep.visual_obs` and `ep.coord_obs`.
 """
 function compile_document(ep::EditablePlot)
-    if !ep.structure_dirty && ep.base_plot !== nothing && !(ep.base_plot isa Declaration)
+    if !ep.structure_dirty && ep.base_plot !== nothing && !takes_input(ep.base_plot)
         return _rebuild_from_base(ep)
-    elseif ep.base_plot isa Declaration && !ep.structure_dirty && ep.data[] !== nothing
-        instantiated = Base.invokelatest(ep.base_plot.layers, ep.data[])
+    elseif takes_input(ep.base_plot) && !ep.structure_dirty && ep.data[] !== nothing
+        instantiated = Base.invokelatest(resolve, ep.base_plot, ep.data[])
         saved_base = ep.base_plot
         ep.base_plot = instantiated
         built = _rebuild_from_base(ep)
@@ -1528,7 +1528,7 @@ function compile_document(ep::EditablePlot)
         return built
     end
     built = _compile_from_doc_ast(ep)
-    if !(built isa Declaration) && !(ep.base_plot isa Declaration)
+    if !takes_input(built) && !takes_input(ep.base_plot)
         ep.base_plot = built
         ep.structure_dirty = false
         ep.mapping_dirty = false
@@ -1580,7 +1580,6 @@ function _extract_initial_data(x::Graphic)
     end
     return nothing
 end
-_extract_initial_data(x::Declaration) = nothing
 _extract_initial_data(_) = nothing
 
 function editable(plot, input=nothing)
@@ -2446,7 +2445,7 @@ end
 
 function spec(ep::EditablePlot, args...; options...)
     current = ep.compiled[]
-    if current isa Declaration && isempty(args) && ep.data[] !== nothing
+    if takes_input(current) && isempty(args) && ep.data[] !== nothing
         return spec(current, ep.data[]; options...)
     end
     return spec(current, args...; options...)

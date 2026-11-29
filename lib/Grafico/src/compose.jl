@@ -151,7 +151,7 @@ abstract type _SpatialPlot end
 
 abstract type AbstractEditablePlot end
 
-const ComposablePlot = Union{AbstractMark, _SpatialPlot, AbstractAlgebraic, Result, Graphic, Declaration, AbstractEditablePlot, ComposedFigure, Makie.GridLayoutSpec}
+const ComposablePlot = Union{AbstractMark, _SpatialPlot, AbstractAlgebraic, Result, Graphic, AbstractEditablePlot, ComposedFigure, Makie.GridLayoutSpec}
 
 function Base.hcat(plots::ComposablePlot...)
     return ComposedFigure([(1, j) => p for (j, p) in enumerate(plots)])
@@ -177,7 +177,7 @@ Base.:|(a::ComposablePlot, b::ComposablePlot) = hcat(a, b)
 Base.:/(a::ComposablePlot, b::ComposablePlot) = vcat(a, b)
 
 child_spec(child::Makie.GridLayoutSpec, _...; _...) = child
-child_spec(child::Declaration, input, args...; options...) = spec(child, input, args...; options...)
+child_spec(child::Graphic, args...; options...) = takes_input(child) ? spec(child, args...; options...) : spec(child; options...)
 child_spec(child::ComposedFigure, args...; options...) = spec(child, args...; options...)
 child_spec(child, _...; options...) = spec(child; options...)
 

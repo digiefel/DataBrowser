@@ -9,9 +9,9 @@ using Tables: Tables
 """
     figure(plot, [input]; figure_kw=(;), options...) -> Makie.Figure
 
-Display a Grafico plot and keep its Observable inputs connected. A `Declaration`
-uses `input` as its data. `figure_kw` forwards settings such as `size` to Makie's
-Figure constructor; the other options customize plot compilation.
+Display a Grafico plot and keep its Observable inputs connected. A plot that `@plot` writes without
+`data(...)` takes `input` as the items its paths read. `figure_kw` forwards settings such as `size`
+to Makie's Figure constructor; the other options customize plot compilation.
 
 The returned Makie figure is also a motion target: `to(fig => next_plot)` describes
 an animation of its contents. Use an Observable child inside a composition to
@@ -31,7 +31,7 @@ end
 """
     spec(plot, [input]; options...) -> Makie.GridLayoutSpec
 
-Compile `plot` (and `input` when `plot` is a [`Declaration`](@ref)) into a declarative
+Compile `plot`, over `input` when it takes one, into a declarative
 `Makie.SpecApi.GridLayout` without creating a `Figure` or `Scene`. Observable data and mappings
 are read at their current values; visual and axis settings keep their live connections. Use
 `figure(plot)` to connect future data and mapping updates.
@@ -548,7 +548,22 @@ function scale_kinds(types::Vector{Pair{Symbol,Any}})::Dict{Symbol,Symbol}
     end
     return Dict(role => only(kinds) for (role, kinds) in found if length(kinds) == 1 && only(kinds) !== nothing)
 end
-scale_kinds(declaration::Declaration, input) = scale_kinds(Base.invokelatest(declaration.types, input))
+# A plot that takes its input: the types of the values that each line's named roles read from the
+# items of `input`, inferred without drawing. A line with data of its own, or that reads a named
+# result, is left out.
+function scale_kinds(plot::Graphic, input)::Dict{Symbol,Symbol}
+    takes_input(plot) || return scale_kinds(plot)
+    types = Pair{Symbol,Any}[]
+    for line in plot.lines
+        line.layers isa InputLine && line.layers.result === nothing || continue
+        layer = line.layers.layer
+        for l in (layer isa Layers ? layer.layers : layer isa Layer ? [layer] : Layer[])
+            l.data === nothing || continue
+            append!(types, [role => value_type(value, input) for (role, value) in pairs(l.named)])
+        end
+    end
+    return scale_kinds(types)
+end
 
 # A plot of data that it holds: the types of the columns of each line's data.
 function scale_kinds(plot::Graphic)::Dict{Symbol,Symbol}
@@ -844,25 +859,19 @@ function figure(plot::Graphic, args...; options...)
 end
 
 function spec(plot::Graphic, args...; options...)
+    if takes_input(plot)
+        isempty(args) && throw(ArgumentError("The plot reads paths of its input, such as `:data.V`; draw it with `figure(plot, input)`"))
+        ## The latest world: code that the browser runs defines the plot after the caller started.
+        return spec(Base.invokelatest(resolve, plot, first(args)), Base.tail(args)...; options...)
+    end
     _hasobs(plot) && return spec(_snapshot(plot),args...;options...)
     lines, settings, axis_kw, legend, yscales = prepare_scaled(plot; options...)
     cb_opt = isempty(plot.colorbar) ? get(options, :colorbar, (;)) : merge(plot.colorbar, _kwdict(get(options, :colorbar, (;)), :colorbar))
     build_spec() = spec(lines, settings, args...; options..., axis=axis_kw,
-        texts=plot.texts, legend, colorbar=cb_opt, inspector_spec=plot.inspector,
+        texts=Pair{Symbol,Function}[plot.texts...], legend, colorbar=cb_opt, inspector_spec=plot.inspector,
         annotations=plot.annotations, insets=plot.insets, layout=plot.layout, yscales)
     return plot.theme === nothing ? build_spec() : Makie.with_theme(build_spec, makie_theme(plot.theme))
 end
-
-# The latest world: code that the browser runs defines the declaration after the caller started.
-function figure(declaration::Declaration, input::Makie.Observable, args...; options...)
-    return _reactive_figure(declaration,input,args...;options...)
-end
-
-figure(declaration::Declaration, input, args...; options...) =
-    _reactive_figure(declaration, input, args...; options...)
-
-spec(declaration::Declaration, input, args...; options...) =
-    spec(Base.invokelatest(declaration.layers, input), args...; options...)
 
 function figure(plot::Makie.Observable, args...; options...)
     return _reactive_figure(plot,args...;options...)

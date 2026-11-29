@@ -290,7 +290,7 @@ function _compile_plain_plot(plot,args...;kwargs...)
     node = _CompiledPlot(_restore_blocks!(spec(_snapshot(plot),_unobserve(args)...;kwargs...)); declaration = plot)
     _remember_axes!(node, node.specification[])
     weak = WeakRef(node)
-    for source in _sources(plot isa Declaration ? (plot,args) : plot)
+    for source in _sources(takes_input(plot) ? (plot,args) : plot)
         push!(node.observers,Makie.on(source) do _
             current=weak.value
             current === nothing && return

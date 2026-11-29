@@ -87,10 +87,11 @@ function annotate(
     kw = NamedTuple(kwargs)
     digits = Int(get(kw, :digits, 3))
     title = get(kw, :title, nothing)
-    fit_res = content isa Result ? content : nothing
-    text = if fit_res !== nothing
+    ## A named result, such as `f` in `annotate(:fit_label, f)`, gives its text when the plot is drawn.
+    fit_res = content isa Union{Result,Named} ? content : nothing
+    text = if content isa Result
         _format_fit_result(fit_res; digits, title)
-    elseif content === nothing
+    elseif content === nothing || content isa Named
         ""
     else
         string(content)

@@ -43,7 +43,8 @@ or a named tuple with Observable columns, gives an Observable of layers. Drawing
 
 There are no type restrictions on this object, as long as it respects the Tables interface.
 In particular, any one of [these formats](https://github.com/JuliaData/Tables.jl/blob/main/INTEGRATIONS.md)
-should work out of the box.
+should work out of the box. A collection of items, such as a selection of DataBrowser, stays as it
+is: the paths of a mapping, such as `:data.V`, read its items when the plot is drawn.
 
 To create a fully specified layer, the layer created with `data` needs to be multiplied with the output of [`mapping`](@ref).
 
@@ -51,7 +52,7 @@ To create a fully specified layer, the layer created with `data` needs to be mul
 spec = data(...) * mapping(...)
 ```
 """
-data(df) = _hasobs(df) ? _lift_call(data,df) : Layer(data = Columns(columns(df)))
+data(df) = _hasobs(df) ? _lift_call(data,df) : is_item_source(df) ? Layer(data = df) : Layer(data = Columns(columns(df)))
 data(c::Columns) = Layer(data = c)
 data(p::Pregrouped) = Layer(data = p)
 

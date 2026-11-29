@@ -261,11 +261,11 @@ function build!(view::BuilderView, ctx)::Nothing
         plot = view.value
         ## AlgebraOfGraphics may have loaded during this call: the methods it adds to `scale_kinds`,
         ## `mappings` and `figure` are reached through `invokelatest`.
-        ## A declaration of paths is drawn for the selection, and the kinds of its scales come from
+        ## A plot that reads paths is drawn over the selection, and the kinds of its scales come from
         ## the types of the selection's values. Any other plot has its own data.
-        if plot isa DataBrowserPlots.Declaration
+        if plot isa DataBrowserPlots.Graphic
             view.scale_kinds = Base.invokelatest(scale_kinds, plot, selection)
-            plot = @timed_dbg "builder_layers" Base.invokelatest(plot.layers, selection)
+            plot = @timed_dbg "builder_layers" Base.invokelatest(DataBrowserPlots.Grafico.resolve, plot, selection)
         else
             view.scale_kinds = Base.invokelatest(scale_kinds, plot)
         end
