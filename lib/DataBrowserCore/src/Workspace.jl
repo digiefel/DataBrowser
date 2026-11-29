@@ -165,7 +165,7 @@ function Engine()
         Int32[], Int32(0), MetadataTable(values),
         IdDict{Type,Int32}(NoResult => Int32(1)), ProcessMethods[], IdDict{Type,Code}(), Dict{Tuple{UInt8,Int32},Type}(), Dict{Tuple{UInt8,Int32},Code}(),
         Base.PersistentDict{Int32,Pair{String,String}}(),
-        PriorityQueue(VIEWED_ITEM), Int32[], Tuple{Int32,Bool}[], Int32[], Int32[],
+        PriorityQueue(VIEWED_ITEM), Int32[], Tuple{Int32,Bool}[], Int32[], Int32[], Int32[],
         Tuple{Int32,Int32}[], Int32[], Int32[], Tuple{Int32,Int32}[], Tuple{Int32,Int32}[], Int32[], Int32[], Int32[], zeros(Int, 5, 5), TypeCounts[],
         (; items, computations, edges, values, members=Set{Tuple{Int32,Int32}}(), taken=Set{Tuple{Int32,Int32}}()))
 end

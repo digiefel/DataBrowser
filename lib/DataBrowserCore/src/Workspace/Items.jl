@@ -12,7 +12,8 @@
 # ```
 #
 # The *readiness* of an item says whether the result of its latest version is ready (`CURRENT`),
-# waits to run or runs (`WORKING`), is not asked for yet (`UNPROCESSED`) or failed (`FAILED`).
+# waits to run or runs (`WORKING`), is not asked for yet (`UNPROCESSED`, or `OUTDATED` when it had a
+# result before an input changed) or failed (`FAILED`).
 #
 # The bookkeeper writes the columns in place, and windows and scripts read them without a lock. Each
 # time something changed, the bookkeeper also *publishes* a `Version`: the columns, with the
@@ -424,6 +425,7 @@ order(workspace::Workspace) = (@atomic workspace.shared).order.by
 # | waits to run, or runs            | from its `read`                  | `WORKING`     |
 # | failed                           | from its `read`                  | `FAILED`      |
 # | finished                         | from its `process`               | `CURRENT`     |
+# | finished, then its input changed | from its `process`               | `OUTDATED`    |
 
 """
     label(workspace, id) -> String
@@ -483,8 +485,10 @@ How far the work on the latest version of the item `id` is, as a value of the ty
 
 - `CURRENT`: the latest version has its result;
 - `WORKING`: the latest version waits to run, or runs;
-- `UNPROCESSED`: the latest version has no current result, and nothing asks for it yet, as when the
+- `UNPROCESSED`: the latest version never had a result, and nothing asks for it yet, as when the
   workspace runs `process` only for the items that windows and scripts ask for;
+- `OUTDATED`: the latest version had a result, or failed, but an input changed since, and nothing
+  asks for it yet;
 - `FAILED`: its computation failed, or one that it needs failed.
 
 An id that the workspace does not have is `UNPROCESSED` too, and `haskey` tells the two apart.
@@ -494,7 +498,8 @@ readiness(version::Version, x::AbstractString)::Readiness = readiness(version.en
 function readiness(engine::Engine, c::Integer)::Readiness
     c == 0 && return UNPROCESSED
     state = engine.state[c]
-    return state == COMPUTED ? CURRENT : state == ERRORED ? FAILED : engine.running[c] || engine.priority[c] > 0 ? WORKING : UNPROCESSED
+    return state == COMPUTED ? CURRENT : state == ERRORED ? FAILED : engine.running[c] || engine.priority[c] > 0 ? WORKING :
+        state == STALE ? OUTDATED : UNPROCESSED
 end
 
 """

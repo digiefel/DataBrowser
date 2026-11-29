@@ -207,7 +207,8 @@ does not run on a version that a member `process` of the same group gave. By def
 no value is `eager`: the workspace runs reads automatically, and runs a `process`
 computation only when a script asks for its item, so computations 7 and 8 appear only after
 computations 2 and 4 run. A group `process` then takes each member at the latest matching version among versions that
-already have a result or are scheduled to run.
+already have a result or are scheduled to run. When a script or a window requests a group, it also
+requests the `process` of each member, and the group `process` runs once with all their results.
 
 Results never depend on the order in which computations finish. When two computations return
 versions of the same item at the same depth, or when two computations that take no earlier version

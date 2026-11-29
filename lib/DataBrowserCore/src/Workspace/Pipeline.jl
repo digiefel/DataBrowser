@@ -1262,7 +1262,7 @@ Follow the value with the number `x` among the values that the group process `gr
 its versions changed, or after one more (`change` 1) or one fewer (`change` -1) of the ids above it
 lead to it. The group process takes the latest version of the type `T` of its member values that
 does not come from its own result (see [`latest`](@ref)), or a later version that did not run yet
-but will: it is queued or runs, or it failed, and the group fails with it. A source item stands for
+but will: it has a priority or runs, or it failed, and the group fails with it. A source item stands for
 the values that it gives, and for its read while that will run, and a group without such a version
 stands for its members. The revision of the group process follows the revisions of what it takes;
 when it changes, the group process is stale.
@@ -1271,7 +1271,7 @@ function sync_group_call_member!(workspace::Workspace, group::Integer, x::Int32,
     engine = workspace.engine
     taken = engine.group_members[group]
     mark!(engine.written.computations, group)
-    runs(other) = engine.state[other] == ERRORED || engine.state[other] in (MISSING, STALE) && (engine.running[other] || other in engine.queue)
+    runs(other) = engine.state[other] == ERRORED || engine.state[other] in (MISSING, STALE) && (engine.running[other] || engine.priority[other] > 0)
     ## A group without a version to take stands for its members.
     stands(found, count) = count > 0 && found == 0
     ## The ids that the change reaches next wait in `followed`, the first one last.
@@ -1319,6 +1319,39 @@ function sync_group_call_member!(workspace::Workspace, group::Integer, x::Int32,
         if stands(taken_before, before.paths) != stands(after, paths)
             foreach(m -> push!(followed, (m, stands(after, paths) ? 1 : -1)), get(engine.members, x, ()))
         end
+    end
+    return nothing
+end
+
+"""
+    ask_members!(workspace, group)
+
+Request, at the priority of the request of the group process `group`, each member value that it
+takes once computed: the latest version of the value that does not come from the result of
+`group`, and the read of a source item when it is not current. The group process then waits
+for these, and runs once with all its members. `propagate!` calls it for each group process that a
+request reaches.
+"""
+function ask_members!(workspace::Workspace, group::Integer)::Nothing
+    engine = workspace.engine
+    p = engine.request[group]
+    (p == 0 || engine.state[group] in (COMPUTED, ERRORED, REMOVED)) && return nothing
+    taken = get(engine.group_members, group, nothing)
+    taken === nothing && return nothing
+    for x in collect(keys(taken.versions))
+        asked = false
+        for version in engine.versions[x]
+            reads(workspace, version, group) && continue
+            done(engine, version) || (request!(engine, version, p); asked = true)
+            break
+        end
+        read = engine.read[x]
+        read != 0 && !done(engine, read) && (request!(engine, read, p); asked = true)
+        asked || continue
+        ## The group process now takes the version that runs, and waits for it.
+        sync_group_call_member!(workspace, group, x)
+        edge = get(taken.versions, x, (edge=Int32(0),)).edge
+        edge == 0 || mark_edge_pending!(engine, edge)
     end
     return nothing
 end

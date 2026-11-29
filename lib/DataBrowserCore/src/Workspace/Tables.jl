@@ -251,10 +251,12 @@ How far the work for a computation is, and so for each item whose latest version
 
 - `CURRENT`: its latest version is current.
 - `WORKING`: a result that is not current is wanted or requested, or its job runs.
-- `UNPROCESSED`: its latest version is not current and nothing wants or requests it.
+- `UNPROCESSED`: its latest version never had a result and nothing wants or requests it.
+- `OUTDATED`: its latest version had a result or failed, an input changed since, and nothing wants
+  or requests it.
 - `FAILED`: a computation failed, or one that it needs failed.
 """
-@enum Readiness::UInt8 CURRENT WORKING UNPROCESSED FAILED
+@enum Readiness::UInt8 CURRENT WORKING UNPROCESSED OUTDATED FAILED
 
 # The kinds of computations: the read of a source item, or of the source (the source group), the
 # three calls of `process` (see [`Pipeline.jl`](Pipeline.md)), and a computation given to `evaluate`.
@@ -828,11 +830,13 @@ mutable struct Engine
     const queue::PriorityQueue
     ## The work of [`propagate!`](@ref): the computations whose readers start to wait for them, the
     ## computations that are current or failed now, with whether their result changed, and the
-    ## computations whose inputs are all current or failed; and the computations that a request reaches.
+    ## computations whose inputs are all current or failed; the computations that a request reaches;
+    ## and the group processes that a request reached, whose members it asks for next (see `ask_members!`).
     const marks::Vector{Int32}
     const settles::Vector{Tuple{Int32,Bool}}
     const ready::Vector{Int32}
     const demanded::Vector{Int32}
+    const asks::Vector{Int32}
     ## The work of the pipeline that `propagate!` does first: the versions whose calls follow their
     ## values again, each a computation and the number of an id (see `sync_downstream!`); the ids
     ## whose memberships follow their latest value again (see `restate!`); and the ids that got

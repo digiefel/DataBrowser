@@ -71,7 +71,7 @@ is a member of itself, directly or through other groups, shows collapsed inside 
 `read` of the input gives one row for each *line* of the tree, an item at one place of it, from the
 top down. Its columns are `id`; `label`; `depth`, which is 0 at the first level; `group`, whether
 the item is a group; `expanded`; `count`, the number of members that show under a group; and `readiness`, one of
-`"CURRENT"`, `"WORKING"`, `"UNPROCESSED"` and `"FAILED"`. `total` is the number of lines, which
+`"CURRENT"`, `"WORKING"`, `"UNPROCESSED"`, `"OUTDATED"` and `"FAILED"`. `total` is the number of lines, which
 counts the members of the expanded groups only.
 
 ```julia

@@ -128,7 +128,7 @@ function fitting(workspace, ids::AbstractVector{<:AbstractString}, chosen::Abstr
             push!(waiting, x)
             push!(numbers, n)
         end
-        readiness == Workspace.UNPROCESSED && push!(asking, x)
+        readiness in (Workspace.UNPROCESSED, Workspace.OUTDATED) && push!(asking, x)
         ## Items of two kinds have no plot, whatever the other items are.
         length(kinds) > 1 && return (; ids, chosen, plot=nothing, labels=String[], drawn, failed, waiting=String[], numbers=Int32[], asking=String[])
     end

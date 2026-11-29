@@ -382,7 +382,7 @@ function tell!(views::Views, workspace::Workspace)::Nothing
         union!(intersect!(waiting, keys(taken)), filter(in(moved), keys(taken)))
         asked = filter(subscribed) do input
             found = key(workspace, input.computation, nothing)
-            found == 0 || readiness(engine, found) == UNPROCESSED
+            found == 0 || readiness(engine, found) in (UNPROCESSED, OUTDATED)
         end
         isempty(waiting) && isempty(asked) || onbookkeeper(workspace) do
             workspace.closed && return nothing
@@ -696,7 +696,7 @@ function, still shows as text and through its fields.
 in the range `rows` and one column for each name in `columns`, and `total`, the number of items of
 the input. The columns are those of a [`Selection`](@ref), `id`, `label`, `groups`, `tags` and one
 for each metadata key of the workspace, and the column `readiness`, which holds `"CURRENT"`,
-`"WORKING"`, `"UNPROCESSED"` or `"FAILED"` (see [`readiness`](@ref)). A request for the column `id`
+`"WORKING"`, `"UNPROCESSED"`, `"OUTDATED"` or `"FAILED"` (see [`readiness`](@ref)). A request for the column `id`
 alone reads no other cell. This table is one way to show the items; the items
 themselves are reached by their ids. `read` never waits for an item: an item that is not computed
 yet shows the label and metadata of its latest version that has a result, and an id that the

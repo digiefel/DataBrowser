@@ -727,8 +727,9 @@ end
 Want the computation `c` with `priority`, as background work wants it, or with 0 no longer, or
 request it, as a window or a script does. A want lasts; a request ends when the computation is
 current or failed. The
-computation runs at the highest of the two, and so do the inputs that it waits for, except the
-member versions that a group process waits for.
+computation runs at the highest of the two, and so do the inputs that it waits for. A request of a
+group process also requests its members (see [`ask_members!`](@ref)), and it runs once they are
+all computed; a want runs it with the member versions that are current or run anyway.
 """
 function want!(engine::Engine, c::Integer, p::UInt8)::Nothing
     engine.want[c] = p
@@ -749,6 +750,7 @@ function demand!(engine::Engine, c::Integer)::Nothing
     while !isempty(demanded)
         c = pop!(demanded)
         p = engine.priority[c] = max(engine.want[c], engine.request[c])
+        engine.kind[c] == GROUP && engine.request[c] > 0 && push!(engine.asks, c)
         if engine.waiting[c] == 0
             push!(engine.ready, c)
             continue
@@ -848,7 +850,9 @@ none is left:
 2. *marks*: the readers of each computation that became stale wait for it, and become stale too;
 3. *settles*: the readers of each computation that is current or failed now wait for it no more,
    and when its result changed, they compute their revision before they run;
-4. *ready*: each computation that waits for no input is decided (see [`decide!`](@ref)).
+4. *asks*: each group process that a request reached asks for its members (see
+   [`ask_members!`](@ref)), so that it waits for them before it is decided;
+5. *ready*: each computation that waits for no input is decided (see [`decide!`](@ref)).
 
 The marks come before the settles, so that a computation that waits for no input waits for none
 until the next pass. Return whether anything happened.
@@ -883,6 +887,8 @@ function propagate!(workspace::Workspace)::Bool
                 mark_dirty!(workspace, reader)
                 engine.waiting[reader] == 0 && push!(engine.ready, reader)
             end
+        elseif !isempty(engine.asks)
+            ask_members!(workspace, pop!(engine.asks))
         elseif !isempty(engine.ready)
             decide!(workspace, pop!(engine.ready))
         else

@@ -2,6 +2,7 @@
 .tree {
   --tree-current: light-dark(#3f9d63, #4cae72);
   --tree-failed: light-dark(#d1343f, #f0616d);
+  --tree-outdated: light-dark(#c48a12, #e0a93a);
   user-select: none;
   font-variant-numeric: tabular-nums;
 }
@@ -137,7 +138,8 @@
   font-size: 11px;
 }
 
-/* The readiness of an item: a filled dot when current or failed, a ring when working or unprocessed. */
+/* The readiness of an item: a filled dot when it has a result, current, outdated or failed; a ring when
+   working or unprocessed. */
 .tree-mark {
   box-sizing: border-box;
   flex: none;
@@ -154,6 +156,11 @@
 
 .tree-mark.WORKING {
   border-color: var(--accent);
+}
+
+.tree-mark.OUTDATED {
+  border: 0;
+  background: var(--tree-outdated);
 }
 
 .tree-mark.FAILED {
