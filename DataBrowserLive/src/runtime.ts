@@ -31,6 +31,8 @@ export type Part = {
   /** For a structure: a range of its fields. */
   fields?: Span
   mime?: string
+  /** For the input of a tree view: the id of a group, whose members the read gives, one on each line. */
+  group?: string
 }
 
 /** A field of a structure: its name, the kind and a summary of its value, and the value itself when it is a scalar or a short text. */

@@ -248,7 +248,8 @@ function revision(workspace::Workspace, address::AbstractString)::Int
     views = workspace.views
     @lock views.lock begin
         ## An address without a value throws here.
-        address in ("views", "layout", "status", "types", "errors", "inbox", "failed", "selection", "timeline") || located(views, address)
+        address in ("views", "layout", "status", "types", "errors", "inbox", "failed", "selection", "tags", "metadata", "timeline") ||
+            located(views, address)
         return get(views.revisions, address, 0)
     end
 end
@@ -450,7 +451,7 @@ function tell!(views::Views, workspace::Workspace)::Nothing
         ## The next pass gives these inputs their new revisions.
         again && notify(views.event)
         @lock views.lock begin
-            for address in ("status", "types", "errors", "inbox", "failed", "selection")
+            for address in ("status", "types", "errors", "inbox", "failed", "selection", "tags", "metadata")
                 views.revisions[address] = generation(workspace)
             end
             for (address, input, _) in declared
@@ -659,6 +660,8 @@ whether a later value is on its way.
 | `errors` | one row for each computation that failed | `:table` |
 | `timeline` | one row for each second of the last 10 minutes: what the engine did in it (see [`Window`](@ref)) | `:table` |
 | `selection` | the ids of the items selected in the workspace, as JSON text | `:text` |
+| `tags` | one row for each tag, with its `name`, `color` as `"#rrggbb"` and `priority`, the highest priority first | `:table` |
+| `metadata` | one row for each metadata key, with whether its values have a `range`, as numbers and dates do | `:table` |
 
 **The kinds of value.** The kind comes from the type of the value. Every range counts from 1, and
 a request without a range asks for the whole value.
@@ -841,6 +844,18 @@ function read(workspace::Workspace, address::AbstractString; path=(), rows=nothi
         found = (; kind=:items, table, total)
     elseif address == "selection"
         found = part(JSON.json((@atomic workspace.shared).selection); asked...)
+    elseif address == "tags"
+        ## The tags of the workspace, with the highest priority first.
+        catalog = sort((@atomic workspace.shared).tags.catalog; by=tag -> -tag.priority)
+        found = part((; name=String[tag.name for tag in catalog], color=String["#" * bytes2hex(collect(tag.color)) for tag in catalog],
+            priority=Int[tag.priority for tag in catalog]); rows, columns)
+    elseif address == "metadata"
+        ## The metadata keys in alphabetical order, each with whether its values have a range: whether
+        ## Julia reads them from text and compares them, as numbers and dates.
+        cells = (@atomic workspace.items.version).metadata
+        names = sort!(collect(keys(cells)))
+        ranged(T) = T <: Real || !(T <: AbstractString) && isconcretetype(T) && hasmethod(tryparse, Tuple{Type{T},String}) && hasmethod(isless, Tuple{T,T})
+        found = part((; key=String.(names), range=Bool[ranged(nonmissingtype(eltype(cells[name]))) for name in names]); rows, columns)
     else
         view, name = @lock views.lock located(views, address)
         input = getfield(view, name)
@@ -857,7 +872,7 @@ function read(workspace::Workspace, address::AbstractString; path=(), rows=nothi
             working |= item === nothing
             found = item === nothing ? part(missing) : part(something(item); path=path[2:end], rows, columns, asked...)
         elseif view isa TreeView
-            total, table = lines(workspace, view, split(address, '/')[2], rows)
+            total, table = lines(workspace, view, split(address, '/')[2], rows; group=get(asked, :group, nothing))
             found = (; kind=:items, table, total)
         else
             ids = items(workspace, input)

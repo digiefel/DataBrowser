@@ -94,7 +94,7 @@ DataBrowser provides five view types:
 | View type | Kind | Input | Output | State |
 | --- | --- | --- | --- | --- |
 | `TableView` | `:table` | `rows` | `selection` | `scrollTop`, `widths`, `order`, `hidden`, `sortBy`, `descending` |
-| `TreeView` | `:tree` | `items` | `selection` | `expanded`, `failed`, `scrollTop`, `sort` |
+| `TreeView` | `:tree` | `items` | `selection` | `expanded`, `failed`, `scrollTop`, `sort`, `filter`, `tags`, `conditions`, `collapsed` |
 | `PlotView` | `:plot` | `items` | | `plot`, `url` |
 | `ValueView` | `:value` | `items` | | `image`, `expanded` |
 
@@ -296,6 +296,15 @@ The state `sort` orders the members of each group, and the first level, by a lis
 
 ```julia
 write!(workspace, "view/tree/state/sort", [:label => false, :pulse => true])
+```
+
+The states `filter`, `tags` and `conditions` filter the tree. The tree shows the items that pass
+the filters, with the groups that hold them above them, opened:
+
+```julia
+write!(workspace, "view/tree/state/filter", "run, -old")         # labels with run, except old
+write!(workspace, "view/tree/state/tags", Dict("check" => "only"))  # only the items tagged check
+write!(workspace, "view/tree/state/conditions", [MetadataCondition(:pulse; from="2", to="5")])
 ```
 
 ## What the workspace keeps between sessions

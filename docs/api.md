@@ -195,6 +195,7 @@ Base.read(::DataBrowserCore.Workspace.Workspace, ::AbstractString)
 DataBrowserCore.write!
 DataBrowserCore.TableView
 DataBrowserCore.TreeView
+DataBrowserCore.MetadataCondition
 DataBrowserCore.ValueView
 DataBrowserCore.AllItems
 ```

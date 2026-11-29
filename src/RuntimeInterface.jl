@@ -50,14 +50,18 @@ import JSON
 import MsgPack
 import Sockets
 
-# A cell as an Arrow column can hold it: numbers, strings and lists of them stay, and any other
-# value, such as a dictionary, becomes its JSON text.
+# A cell as an Arrow column can hold it: numbers, strings and lists of them stay, a pair becomes
+# the JSON text of the list of its two values, as `databrowser.toml` holds it, and any other value,
+# such as a dictionary or a struct, becomes its JSON text.
 # TODO: the stores will give each value a type that Arrow holds.
 held(cell::Union{Missing,Real,AbstractString}) = cell
 held(cell::Symbol) = String(cell)
 # An empty list has no entry to take its type from.
 held(cell::AbstractVector) = isempty(cell) ? String[] : map(held, cell)
+held(cell::Pair) = JSON.json([held(cell.first), held(cell.second)])
 held(cell) = JSON.json(cell)
+# Whether `held` gives the JSON text of `cell`.
+encoded(cell) = !(cell isa Union{Missing,Real,AbstractString,Symbol,AbstractVector})
 
 # The name of the file, in the folder of the workspace, that holds the path of the socket.
 const SOCKET_FILENAME = "databrowser.socket"
@@ -76,13 +80,15 @@ Base.write(io::IO, binary::Binary{IOBuffer}) = write(io, seekstart(binary.bytes)
 
 # The columns of `table`, a named tuple of vectors, as the bytes of an Arrow IPC stream, written into
 # `stream` in place of its earlier bytes. A column whose cells have several types, such as numbers
-# and strings, becomes the JSON text of each cell, and the stream marks it with the metadata `json`
-# so that a client reads each cell as JSON.
+# and strings, or that holds values such as dictionaries or pairs, becomes the JSON text of each
+# cell, and the stream marks it with the metadata `json` so that a client reads each cell as JSON.
 function batch(table::NamedTuple, stream::IOBuffer=IOBuffer())::Binary
     ## A column of numbers or of strings is written as it is, with no copy.
     cells = map(column -> eltype(column) <: Union{Missing,Real,AbstractString} ? column : map(held, column), table)
-    mixed = map(column -> !isconcretetype(nonmissingtype(eltype(column))), cells)
-    columns = map((column, json) -> json ? Union{Missing,String}[cell === missing ? missing : JSON.json(cell) for cell in column] : column, cells, mixed)
+    mixed = map((column, given) -> !isconcretetype(nonmissingtype(eltype(column))) || column !== given && any(encoded, given), cells, table)
+    ## A cell that `held` gave as JSON text stays as it is.
+    columns = map((column, given, json) -> json ? Union{Missing,String}[cell === missing ? missing : encoded(value) ? cell : JSON.json(cell)
+        for (cell, value) in zip(column, given)] : column, cells, table, mixed)
     ## Arrow takes no empty dictionary of metadata.
     marked = Dict(name => ["json" => "true"] for (name, json) in pairs(mixed) if json)
     ## The messages of the stream, as `Arrow.write` writes them: the schema, the values of each

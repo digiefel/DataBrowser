@@ -323,7 +323,8 @@ end
 # One list of ids as a tree view shows it, at one place of the tree: the first level, or the
 # members of an expanded group. `positions` holds the positions in `list` of the expanded groups
 # that open there, `inner` the lists shown under each of them, and `after` the number of lines of
-# this list up to the last line under each of them. `height` is the number of lines of the list.
+# this list up to the last line under each of them. `height` is the number of lines of the list,
+# and `passed` whether a group above it passes the filters of the view, or the view has none.
 struct Shown
     list::Vector{String}
     depth::Int
@@ -331,19 +332,25 @@ struct Shown
     inner::Vector{Shown}
     after::Vector{Int}
     height::Int
+    passed::Bool
 end
 
 # What one tree view keeps from its last read: the lists that it showed, as `shape`, with `key`,
-# what they were made from (see `lines`); and the order `sort` of its lists, with the lists that it
-# sorted in `orders`. Under the key of a list in `members`, `orders` holds what the list was sorted
-# from, the ids in the order of the view and the sort key of each.
+# what they were made from (see `lines`); the order `sort` of its lists, with the lists that it
+# sorted in `orders`; and the filters `filters` of the view, with what they found for each item in
+# `verdicts`: whether they hide the item, and whether it passes them. Under the key of a list in
+# `members`, `orders` holds what the list was sorted from, the ids in the order of the view and the
+# sort key of each.
 mutable struct ViewTree
     key::Any
     shape::Shown
     sort::Vector{Pair{Symbol,Bool}}
     orders::Dict{Any,Tuple{Any,Vector{String},Vector{Any}}}
+    filters::Any
+    verdicts::Dict{String,Tuple{Bool,Bool}}
 end
-ViewTree() = ViewTree(nothing, Shown(String[], 0, Int[], Shown[], Int[], 0), Pair{Symbol,Bool}[], Dict{Any,Tuple{Any,Vector{String},Vector{Any}}}())
+ViewTree() = ViewTree(nothing, Shown(String[], 0, Int[], Shown[], Int[], 0, true), Pair{Symbol,Bool}[],
+    Dict{Any,Tuple{Any,Vector{String},Vector{Any}}}(), nothing, Dict{String,Tuple{Bool,Bool}}())
 
 struct Trees
     members::Dict{Any,Vector{String}}

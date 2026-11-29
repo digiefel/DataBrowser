@@ -145,12 +145,13 @@ a value of any type, such as a function, as the text that the REPL prints.
 Three fields are MessagePack binary fields:
 
 - `table` holds the rows as one Arrow IPC stream. The host writes each column with the Arrow type
-  of its cells. Numbers, strings, and lists of them keep their type, and a cell of another type,
-  such as a dictionary, becomes its JSON text. Also, a column whose cells have several types,
-  such as numbers and strings, holds the JSON text of each cell, and the host marks its Arrow
-  field with the metadata key `json`.
+  of its cells. Numbers, strings, and lists of them keep their type. A column of another type,
+  such as dictionaries, structs or pairs, and a column whose cells have several types, such as
+  numbers and strings, hold the JSON text of each cell, and the host marks their Arrow field with
+  the metadata key `json`. A pair is the list of its two values.
 - `values` holds the elements of the part of an array as an Arrow IPC stream with one column,
-  `values`, in which the first dimension runs fastest. `shape` is the size of that part.
+  `values`, in which the first dimension runs fastest, written as a column of `table` is.
+  `shape` is the size of that part.
 - `bytes` holds the bytes as they are.
 
 A read takes the time of the part that it returns, whatever the size of the value. The docstring
@@ -188,8 +189,10 @@ there.
 | `inbox` | `items` | one row for each source item whose read has given no result yet, in the order of the source, with the columns of the lines of a tree view |
 | `failed` | `items` | one row for each source item whose read failed, in the same form |
 | `selection` | `text` | the ids of the items selected in the workspace, as JSON text |
+| `tags` | `table` | one row for each tag, the highest priority first, with the columns `name`, `color`, as `"#rrggbb"`, and `priority` |
+| `metadata` | `table` | one row for each metadata key, in alphabetical order, with the columns `key` and `range`, whether Julia reads its values from text and compares them, as numbers and dates |
 | an input, such as `view/table/input/rows` | `items` | one row for each item, with the columns `id`, `label`, `groups`, `tags`, one for each metadata key of the workspace, and `readiness` |
-| the input of a tree view | `items` | one row for each line of the tree, with the columns `id`, `label`, `depth`, `group`, `expanded`, `count`, `readiness`; the source items of `inbox` show in no tree, and those of `failed` only as the state `failed` of the view says |
+| the input of a tree view | `items` | one row for each line of the tree, with the columns `id`, `label`, `depth`, `group`, `expanded`, `count`, `readiness`, `passes` and `color`; a read with `group`, the id of a group, gives one line for each of its members; the source items of `inbox` show in no tree, and those of `failed` only as the state `failed` of the view says |
 | an input with a `path` | the kind of the value that the path reaches | an item, its data or its metadata |
 | an input with a `path` that starts with the id of an item that failed | `failure` | `message`, the text of the error |
 | an output or a state | the kind of what was written | a scalar null for an output that was never written |
@@ -201,7 +204,7 @@ For example, the row of a tree view with the id `tree` in a read of `views` hold
     kind      tree
     inputs    {"items":"view/tree/input/items"}
     outputs   {"selection":"view/tree/output/selection"}
-    state     {"expanded":"view/tree/state/expanded","failed":"view/tree/state/failed","scrollTop":"view/tree/state/scrollTop","sort":"view/tree/state/sort"}
+    state     {"expanded":"view/tree/state/expanded","failed":"view/tree/state/failed","scrollTop":"view/tree/state/scrollTop","sort":"view/tree/state/sort","filter":"view/tree/state/filter","tags":"view/tree/state/tags","conditions":"view/tree/state/conditions","collapsed":"view/tree/state/collapsed"}
 ```
 
 ### Writing
@@ -210,14 +213,16 @@ A `write` gives a new value, with a new revision, to an output, to a state or to
 host sends no reply, and the subscribers of the address get the new revision. `value` is any JSON
 value. A state takes it made into the type of its field in Julia, such as a number for
 `scrollTop`. A list of pairs in Julia is a list of lists of two values in JSON: the state `sort`
-of a tree view, `[:label => false, :pulse => true]` in Julia, is `[["label", false], ["pulse", true]]`. A write to an input fails, because an input takes its value from its declaration.
+of a tree view, `[:label => false, :pulse => true]` in Julia, is `[["label", false], ["pulse", true]]`, and a struct is an object with a member for each
+field, as `{"key":"pulse","text":"","from":"2","to":"5","show":"only"}` for a `MetadataCondition`.
+A write to an input fails, because an input takes its value from its declaration.
 
 The address `layout` holds one value for the client, in which it keeps which windows it shows,
 and where. The host keeps this value as the client wrote it and returns it in a read as JSON
 text. DataBrowserLive writes a tree of splits there, which `DataBrowserLive/README.md` describes.
 
 A write of a list of ids to `selection` selects the items of the workspace among them, as
-`select!` does. `status`, `types`, `errors`, `inbox`, `failed` and `selection` get a new revision
+`select!` does. `status`, `types`, `errors`, `inbox`, `failed`, `selection`, `tags` and `metadata` get a new revision
 at each change of the workspace, and `timeline` each second.
 
 ### Requesting

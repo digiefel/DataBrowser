@@ -36,7 +36,7 @@ API.read(::TreeProject, ::TreeSource, file::TreeFile) = file.name == "run" ? Run
 
         # Only the group of the source is in no group.
         @test lines().table == (id=["samples"], label=["samples"], depth=[0], group=[true], expanded=[false], count=[2],
-            readiness=["CURRENT"])
+            readiness=["CURRENT"], passes=[true], color=[""])
 
         # The group of the source also holds `a` and `b`, which show only under `run`.
         W.write!(workspace, "view/tree/state/expanded", ["samples", "run"])
