@@ -22,19 +22,49 @@ type Line = { id: string; label: string; depth: number; group: boolean; expanded
 // The list of ids that a state or an output holds; an output that was never written holds none.
 const ids = (reply: Reply): string[] => ((whole(reply) as unknown[] | null) ?? []).map(String)
 
-// The element of one line, at the number `at` of its list.
-const element = (line: Line, at: number) => {
-  const div = document.createElement('div')
-  div.className = 'tree-line'
+// Show `line`, at the number `at` of its list, in `div`. Only what changed is set.
+const fill = (div: HTMLElement, line: Line, at: number) => {
   div.classList.toggle('group', line.group)
   div.classList.toggle('expanded', line.expanded)
   div.dataset.line = String(at)
-  div.dataset.id = line.id
   div.style.paddingLeft = `${4 + line.depth * INDENT}px`
-  div.innerHTML = `<span class="tree-twisty">${line.group ? TRIANGLE : ''}</span><span class="tree-label"></span><span class="tree-count"></span><span class="tree-mark ${line.readiness}" title="${line.readiness}"></span>`
-  div.children[1].textContent = line.label
-  if (line.group) div.children[2].textContent = String(line.count)
-  return div
+  const [twisty, label, count, mark] = Array.from(div.children) as HTMLElement[]
+  if (twisty.innerHTML !== (line.group ? TRIANGLE : '')) twisty.innerHTML = line.group ? TRIANGLE : ''
+  if (label.textContent !== line.label) label.textContent = line.label
+  const counted = line.group ? String(line.count) : ''
+  if (count.textContent !== counted) count.textContent = counted
+  mark.className = `tree-mark ${line.readiness}`
+  mark.title = line.readiness
+}
+
+// Show `shown`, the lines from the number `first` on, in `list`, and return their elements. An
+// element keeps showing one item at one line number from redraw to redraw, so that a click whose
+// press and release land on two redraws stays one click.
+const place = (list: HTMLElement, shown: Line[], first: number) => {
+  const kept = new Map<string, HTMLElement>()
+  for (const div of Array.from(list.children) as HTMLElement[]) kept.set(`${div.dataset.line}/${div.dataset.id}`, div)
+  const divs = shown.map((line, i) => {
+    const key = `${first + i}/${line.id}`
+    let div = kept.get(key)
+    kept.delete(key)
+    if (!div) {
+      div = document.createElement('div')
+      div.className = 'tree-line'
+      div.dataset.id = line.id
+      div.innerHTML = '<span class="tree-twisty"></span><span class="tree-label"></span><span class="tree-count"></span><span class="tree-mark"></span>'
+    }
+    fill(div, line, first + i)
+    return div
+  })
+  // The elements of the lines that left go first, so that the others stay in the page and only
+  // the new ones go in between.
+  for (const div of kept.values()) div.remove()
+  let next = list.firstElementChild
+  for (const div of divs) {
+    if (div === next) next = next.nextElementSibling
+    else list.insertBefore(div, next)
+  }
+  return divs
 }
 
 const toLine = (row: any): Line => ({
@@ -110,15 +140,10 @@ export default renderer('tree', (el, rt, view) => {
         const chosen = new Set(selected)
         spacer.style.height = `${total * LINE_HEIGHT}px`
         lines.style.top = `${first * LINE_HEIGHT}px`
-        // TODO: reuse the line elements.
-        lines.replaceChildren(
-          ...shown.map((line, i) => {
-            const div = element(line, first + i)
-            div.classList.toggle('selected', chosen.has(line.id))
-            div.classList.toggle('cursor', first + i === cursor)
-            return div
-          }),
-        )
+        place(lines, shown, first).forEach((div, i) => {
+          div.classList.toggle('selected', chosen.has(shown[i].id))
+          div.classList.toggle('cursor', first + i === cursor)
+        })
         // The element can scroll only now that the spacer has its height.
         if (main.scrollTop !== top) main.scrollTop = top
       }
@@ -217,7 +242,7 @@ export default renderer('tree', (el, rt, view) => {
     inbox.querySelector('.tree-separator')!.textContent = `Inbox (${batch.total.toLocaleString('en-US')})`
     inboxSpacer.style.height = `${batch.total * LINE_HEIGHT}px`
     inboxLines.style.top = `${rows[0] * LINE_HEIGHT}px`
-    inboxLines.replaceChildren(...batch.table.toArray().map((row, i) => element(toLine(row), rows[0] + i)))
+    place(inboxLines, batch.table.toArray().map(toLine), rows[0])
   }
   inboxList.onscroll = drawInbox
   // The inbox draws again once it has its height: when it opens, and when the tree shows again.
