@@ -530,7 +530,7 @@ function scaled_y_spec(lines::Vector{PlotLine}, yscales, args...; legend=(;), te
 end
 
 # The named roles each line can show: those of its plot types, and those that split it into subplots.
-function mappings(plot::Scaled)::Vector{Vector{Symbol}}
+function mappings(plot::Graphic)::Vector{Vector{Symbol}}
     facets = [:wrap, :row, :col, :group]
     return map(processed_lines(plot.lines)) do layers
         union((Symbol[key for key in keys(aesthetic_mapping(p)) if key isa Symbol] for (p, _) in layers)..., facets)
@@ -551,7 +551,7 @@ end
 scale_kinds(declaration::Declaration, input) = scale_kinds(Base.invokelatest(declaration.types, input))
 
 # A plot of data that it holds: the types of the columns of each line's data.
-function scale_kinds(plot::Scaled)::Dict{Symbol,Symbol}
+function scale_kinds(plot::Graphic)::Dict{Symbol,Symbol}
     types = Pair{Symbol,Any}[]
     for line in plot.lines, layer in (line.layers isa Layers ? line.layers.layers : [line.layers])
         layer isa Layer && layer.data isa Columns || continue
@@ -565,7 +565,7 @@ function scale_kinds(plot::Scaled)::Dict{Symbol,Symbol}
     return scale_kinds(types)
 end
 
-function scale_categories(plot::Scaled)::Dict{Symbol,Vector{Any}}
+function scale_categories(plot::Graphic)::Dict{Symbol,Vector{Any}}
     found = Dict{Symbol,Vector{Any}}()
     for layers in processed_lines(plot.lines), (p, _) in layers, (key, values) in pairs(p.primary)
         key isa Symbol && append!(get!(Vector{Any}, found, key), values)
@@ -780,7 +780,7 @@ axis_layers(layer) = drawable(layer)
 retransformed(lines::Vector{PlotLine}, change) =
     [PlotLine(retransformed(axis_layers(line.layers), change), line.shared, line.drawn) for line in lines]
 
-function prepare_scaled(plot::Scaled; options...)
+function prepare_scaled(plot::Graphic; options...)
     for (r, _) in plot.scales
         is_y_scale(r) && continue
         haskey(ROLE_SCALES, r) || error("scales sets the scale of a role such as color; $r is not one")
@@ -838,12 +838,12 @@ function prepare_scaled(plot::Scaled; options...)
     return lines, settings, axis_kw, legend, yscales
 end
 
-function figure(plot::Scaled, args...; options...)
+function figure(plot::Graphic, args...; options...)
     draw_fig() = _reactive_figure(plot, args...; options...)
     plot.theme === nothing ? draw_fig() : Makie.with_theme(draw_fig, makie_theme(plot.theme))
 end
 
-function spec(plot::Scaled, args...; options...)
+function spec(plot::Graphic, args...; options...)
     _hasobs(plot) && return spec(_snapshot(plot),args...;options...)
     lines, settings, axis_kw, legend, yscales = prepare_scaled(plot; options...)
     cb_opt = isempty(plot.colorbar) ? get(options, :colorbar, (;)) : merge(plot.colorbar, _kwdict(get(options, :colorbar, (;)), :colorbar))

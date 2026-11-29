@@ -197,17 +197,17 @@ declare_layers(expression, input::Symbol) =
 
 # The plot of the declared `lines`, after the `statements`, which define names for them. The result
 # is a function of the input when a line or a statement reads it. `settings` are the statements and
-# the keyword arguments of `Scaled` that the settings lines give, or `nothing`. `types` are the
+# the keyword arguments of `Graphic` that the settings lines give, or `nothing`. `types` are the
 # `role => type` pairs of the roles' values, which read the input.
 function declare(lines, statements=Expr[]; input::Symbol, settings=nothing, types=Expr[])
     arguments = settings === nothing ? Expr[] : settings.arguments
     settings === nothing || (statements = [statements; settings.statements])
-    drawn = Expr(:call, Scaled, Expr(:parameters, arguments...), lines)
+    drawn = Expr(:call, Graphic, Expr(:parameters, arguments...), lines)
     body = isempty(statements) ? drawn : Expr(:let, Expr(:block), Expr(:block, statements..., drawn))
     return uses(body, input) ? :($Declaration($input -> $body, $input -> Pair{Symbol,Any}[$(types...)])) : body
 end
 
-# The `scales(...)`, `legend(...)` and `theme(...)` lines as the keyword arguments of `Scaled`, and the
+# The `scales(...)`, `legend(...)` and `theme(...)` lines as the keyword arguments of `Graphic`, and the
 # statements they need, or `nothing` if there are none. A legend text becomes a function of a
 # `LegendEntry`: a path reads the entry's value in the rows of the header, and a name of the block
 # reads that value for the entry's group.

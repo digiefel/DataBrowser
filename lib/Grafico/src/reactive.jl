@@ -7,7 +7,7 @@ _hasobs(x::Tuple) = any(_hasobs, x)
 _hasobs(x::NamedTuple) = any(_hasobs, values(x))
 _hasobs(x::Pair) = _hasobs(first(x)) || _hasobs(last(x))
 _hasobs(x::YScaleLayers) = any(p -> _hasobs(last(p)), x.layers)
-_hasobs(x::Scaled) = any(line -> _hasobs(line.layers), x.lines) || any(step -> haskey(step,:points) && _hasobs(step.points),x.coords)
+_hasobs(x::Graphic) = any(line -> _hasobs(line.layers), x.lines) || any(step -> haskey(step,:points) && _hasobs(step.points),x.coords)
 
 _unobserve(x) = x
 _unobserve(x::Makie.Observable) = _unobserve(x[])
@@ -26,7 +26,7 @@ function _sources!(out, x::Union{Tuple,NamedTuple})
 end
 _sources!(out, x::Pair) = (_sources!(out, first(x)); _sources!(out, last(x)); out)
 _sources!(out, x::YScaleLayers) = (foreach(p -> _sources!(out,last(p)),x.layers); out)
-function _sources!(out,x::Scaled)
+function _sources!(out,x::Graphic)
     foreach(line -> _sources!(out, line.layers), x.lines)
     foreach(step -> haskey(step,:points) && _sources!(out,step.points),x.coords)
     out
@@ -98,7 +98,7 @@ inherit(a::Layer,b::ObservablePlot) = _lift_call(inherit,a,b)
 _snapshot(x) = x
 _snapshot(x::Makie.Observable) = _snapshot(x[])
 _snapshot(x::YScaleLayers) = YScaleLayers([role => _snapshot(layer) for (role,layer) in x.layers])
-_snapshot(x::Scaled) = Accessors.setproperties(map_layers(_snapshot, x), coords =
+_snapshot(x::Graphic) = Accessors.setproperties(map_layers(_snapshot, x), coords =
     NamedTuple[(; (key => (key === :points ? _unobserve(value) : value) for (key,value) in pairs(step))...) for step in x.coords])
 
 spec(x::Makie.Observable,args...;kwargs...) = spec(_snapshot(x),args...;kwargs...)
@@ -328,9 +328,9 @@ function _compile_plot(source::Makie.Observable,args...;kwargs...)
         _render_compilation!(replacement)
         fig = current.figure.value
         if fig !== nothing
-            th = value isa Scaled ? value.theme : nothing
+            th = value isa Graphic ? value.theme : nothing
             if th !== nothing || (haskey(fig.attributes, :_grafico_themed) && fig.attributes[:_grafico_themed][])
-                leg = value isa Scaled ? value.legend : (;)
+                leg = value isa Graphic ? value.legend : (;)
                 _apply_figure_theme!(fig, th; legend_overrides = leg)
             end
         end
@@ -419,13 +419,13 @@ function _reactive_figure(plot,args...;figure_kw=(;),figure=(;),kwargs...)
     Makie.on(compiled.specification) do _
         GC.@preserve compiled nothing
     end
-    if plot isa Makie.Observable && plot[] isa Scaled && plot[].theme !== nothing
+    if plot isa Makie.Observable && plot[] isa Graphic && plot[].theme !== nothing
         _apply_figure_theme!(fig, plot[].theme; legend_overrides = plot[].legend)
     end
     fig
 end
 
-_axis_reactive(plot::Scaled) = any(step -> any(_hasobs,values(step)),plot.coords)
+_axis_reactive(plot::Graphic) = any(step -> any(_hasobs,values(step)),plot.coords)
 
 const ReactiveComposable = Union{ComposablePlot,ObservablePlot}
 Base.hcat(plots::ReactiveComposable...) = ComposedFigure([(1,j)=>p for (j,p) in enumerate(plots)])

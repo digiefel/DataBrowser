@@ -14,7 +14,7 @@ import DataBrowserAPI: @timed_dbg
 import DataBrowserCore.Workspace
 using DataBrowserCore: Selection
 import Grafico
-using Grafico: Analysis, Declaration, Fit, ITEM, PlotTheme, Points, Result, Scaled,
+using Grafico: Analysis, Declaration, Fit, ITEM, PlotTheme, Points, Result, Graphic,
     category, column, grouping, is_y_scale, mappings, scale_categories, scale_kinds, setting, taken
 import Tables
 

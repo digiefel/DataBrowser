@@ -399,7 +399,7 @@ Base.:+(plot::AbstractAlgebraic, m::AbstractMark) =
     _contains_plot(m) ? _PlotOverlay(plot, m) : plot + mark_layers(m)
 Base.:+(m::AbstractMark, plot::AbstractAlgebraic) =
     _contains_plot(m) ? m + mark(plot) : mark_layers(m) + plot
-function Base.:+(plot::Scaled, m::AbstractMark)
+function Base.:+(plot::Graphic, m::AbstractMark)
     _contains_plot(m) && return _PlotOverlay(plot, m)
     return Accessors.@set plot.lines = [plot.lines; PlotLine(mark_layers(m), Symbol[], true)]
 end

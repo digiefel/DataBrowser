@@ -22,7 +22,7 @@ function _slice_derive_plot(layer::Layer, state)
 end
 _slice_derive_plot(layers::Layers, state) =
     foldl(+, (_slice_derive_plot(layer, state) for layer in layers.layers))
-_slice_derive_plot(plot::Scaled, state) = map_layers(layers -> _slice_derive_plot(layers, state), plot)
+_slice_derive_plot(plot::Graphic, state) = map_layers(layers -> _slice_derive_plot(layers, state), plot)
 
 function _derive_table(columns, indices)
     names = Tables.columnnames(columns)

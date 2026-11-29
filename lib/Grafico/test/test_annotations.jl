@@ -22,7 +22,7 @@ _ann_linear_model(x; a = 1.0, b = 0.0) = a .* x .+ b
         layout(colgaps = 12)
     end
 
-    @test p isa Grafico.Scaled
+    @test p isa Grafico.Graphic
     @test length(p.annotations) == 9
     @test length(p.insets) == 1
     @test occursin("±", p.annotations[1].text)

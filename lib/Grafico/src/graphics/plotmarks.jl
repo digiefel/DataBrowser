@@ -75,7 +75,7 @@ _snapshot(m::CompositeMark) = CompositeMark(AbstractMark[_snapshot(child) for ch
 
 Base.:+(plot::Makie.Observable, m::AbstractMark) =
     _contains_plot(m) ? _PlotOverlay(plot, m) : _lift_call(+, plot, m)
-function Base.:+(m::AbstractMark, plot::Scaled)
+function Base.:+(m::AbstractMark, plot::Graphic)
     _contains_plot(m) && return m + mark(plot)
     return Accessors.@set plot.lines = [PlotLine(mark_layers(m), Symbol[], true); plot.lines]
 end

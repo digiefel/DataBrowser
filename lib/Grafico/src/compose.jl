@@ -74,15 +74,15 @@ plot_theme(base::Union{Nothing,Symbol}=nothing; kwargs...) = PlotTheme(base, Nam
 const theme = plot_theme
 
 const PlotModifier = Union{Scales, CoordSpec, LegendSpec, PlotTheme, InspectorSpec, AnnotationSpec, InsetSpec, LayoutSpec, ColorbarSpec}
-const PlotSpecObject = Union{AbstractAlgebraic, Result, Scaled}
+const PlotSpecObject = Union{AbstractAlgebraic, Result, Graphic}
 
 # The plot of one line that draws `plot`, such as `data(df) * mapping(:x, :y)`, as a plot without a
 # block does.
-Scaled(plot::Scaled) = plot
-Scaled(plot::Union{AbstractAlgebraic, Result}) =
-    Scaled([PlotLine(plot isa Union{Layer, Layers} ? resolve(plot, nothing, (;)) : plot, Symbol[], true)])
+Graphic(plot::Graphic) = plot
+Graphic(plot::Union{AbstractAlgebraic, Result}) =
+    Graphic([PlotLine(plot isa Union{Layer, Layers} ? resolve(plot, nothing, (;)) : plot, Symbol[], true)])
 
-function apply_modifier(plot::Scaled, s::Scales)
+function apply_modifier(plot::Graphic, s::Scales)
     scales = copy(plot.scales)
     for (k, v) in pairs(s.dict)
         push!(scales, k => NamedTuple(pairs(v)))
@@ -94,21 +94,21 @@ function apply_modifier(plot::Scaled, s::Scales)
     return Accessors.setproperties(plot; scales, lines)
 end
 
-apply_modifier(plot::Scaled, c::CoordSpec) = Accessors.@set plot.coords = [plot.coords; c.step]
-apply_modifier(plot::Scaled, l::LegendSpec) =
+apply_modifier(plot::Graphic, c::CoordSpec) = Accessors.@set plot.coords = [plot.coords; c.step]
+apply_modifier(plot::Graphic, l::LegendSpec) =
     Accessors.setproperties(plot; texts = [plot.texts; l.texts], legend = merge(plot.legend, l.settings))
-apply_modifier(plot::Scaled, t::PlotTheme) = Accessors.@set plot.theme = t
-apply_modifier(plot::Scaled, ins::InspectorSpec) = Accessors.@set plot.inspector = ins
-apply_modifier(plot::Scaled, ann::AnnotationSpec) = Accessors.@set plot.annotations = vcat(plot.annotations, Any[ann])
-apply_modifier(plot::Scaled, ins::InsetSpec) = Accessors.@set plot.insets = vcat(plot.insets, InsetSpec[ins])
-apply_modifier(plot::Scaled, lay::LayoutSpec) =
+apply_modifier(plot::Graphic, t::PlotTheme) = Accessors.@set plot.theme = t
+apply_modifier(plot::Graphic, ins::InspectorSpec) = Accessors.@set plot.inspector = ins
+apply_modifier(plot::Graphic, ann::AnnotationSpec) = Accessors.@set plot.annotations = vcat(plot.annotations, Any[ann])
+apply_modifier(plot::Graphic, ins::InsetSpec) = Accessors.@set plot.insets = vcat(plot.insets, InsetSpec[ins])
+apply_modifier(plot::Graphic, lay::LayoutSpec) =
     Accessors.@set plot.layout = plot.layout === nothing ? lay : LayoutSpec(merge(plot.layout.settings, lay.settings))
-apply_modifier(plot::Scaled, cb::ColorbarSpec) = Accessors.@set plot.colorbar = merge(plot.colorbar, cb.settings)
+apply_modifier(plot::Graphic, cb::ColorbarSpec) = Accessors.@set plot.colorbar = merge(plot.colorbar, cb.settings)
 
-Base.:+(plot::PlotSpecObject, mod::PlotModifier) = apply_modifier(Scaled(plot), mod)
-Base.:+(mod::PlotModifier, plot::PlotSpecObject) = apply_modifier(Scaled(plot), mod)
-Base.:*(plot::PlotSpecObject, mod::PlotModifier) = apply_modifier(Scaled(plot), mod)
-Base.:*(mod::PlotModifier, plot::PlotSpecObject) = apply_modifier(Scaled(plot), mod)
+Base.:+(plot::PlotSpecObject, mod::PlotModifier) = apply_modifier(Graphic(plot), mod)
+Base.:+(mod::PlotModifier, plot::PlotSpecObject) = apply_modifier(Graphic(plot), mod)
+Base.:*(plot::PlotSpecObject, mod::PlotModifier) = apply_modifier(Graphic(plot), mod)
+Base.:*(mod::PlotModifier, plot::PlotSpecObject) = apply_modifier(Graphic(plot), mod)
 
 # Calling a header `Layer` with lines and modifiers, as the non-macro counterpart of `@plot header begin ... end`.
 function (header::Layer)(items...)
@@ -135,7 +135,7 @@ function (header::Layer)(items...)
         return PlotLine(resolved, shared, true)
     end
     isempty(plot_lines) && push!(plot_lines, PlotLine(resolve(header, nothing, axes), Symbol[], true))
-    return foldl(apply_modifier, mods; init=Scaled(plot_lines))
+    return foldl(apply_modifier, mods; init=Graphic(plot_lines))
 end
 
 """
@@ -151,7 +151,7 @@ abstract type _SpatialPlot end
 
 abstract type AbstractEditablePlot end
 
-const ComposablePlot = Union{AbstractMark, _SpatialPlot, AbstractAlgebraic, Result, Scaled, Declaration, AbstractEditablePlot, ComposedFigure, Makie.GridLayoutSpec}
+const ComposablePlot = Union{AbstractMark, _SpatialPlot, AbstractAlgebraic, Result, Graphic, Declaration, AbstractEditablePlot, ComposedFigure, Makie.GridLayoutSpec}
 
 function Base.hcat(plots::ComposablePlot...)
     return ComposedFigure([(1, j) => p for (j, p) in enumerate(plots)])

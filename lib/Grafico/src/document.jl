@@ -673,7 +673,7 @@ function _document_from_runtime(plot::Layer)::PlotDocument
     )
 end
 
-function _document_from_runtime(plot::Scaled)::PlotDocument
+function _document_from_runtime(plot::Graphic)::PlotDocument
     one_layer = length(plot.lines) == 1 && only(plot.lines).layers isa Layer
     base_doc = one_layer ? _document_from_runtime(only(plot.lines).layers) :
                PlotDocument(nothing, MappingEntry[], nothing, "", Dict{Symbol,EntryValue}(),
@@ -727,9 +727,9 @@ document(doc::PlotDocument) = doc
 document(ep::EditablePlot) = ep.doc
 document(x::Makie.Observable) = document(x[])
 
-function document(x::Union{Declaration,Scaled})
+function document(x::Union{Declaration,Graphic})
     x.document !== nothing && return x.document
-    x isa Scaled && return _document_from_runtime(x)
+    x isa Graphic && return _document_from_runtime(x)
     error("No editable PlotDocument is attached to this $(typeof(x)); construct it with `@plot`")
 end
 
@@ -931,7 +931,7 @@ end
 _replace_data(x::Layers, df) = Layers([_replace_data(l, df) for l in x.layers])
 _replace_data(x::YScaleLayers, df) = YScaleLayers([r => _replace_data(l, df) for (r, l) in x.layers])
 _replace_data(x::PlotLine, df) = PlotLine(_replace_data(x.layers, df), x.shared, x.drawn)
-_replace_data(x::Scaled, df) = map_layers(layers -> _replace_data(layers, df), x)
+_replace_data(x::Graphic, df) = map_layers(layers -> _replace_data(layers, df), x)
 _replace_data(x, _) = x
 
 function _eval_scales_from_doc(doc::PlotDocument)
@@ -1082,7 +1082,7 @@ end
 
 _is_patchable_layer(l::Layer) = !any(s -> s isa Union{Fit,Aggregate}, steps(l.transformation))
 _is_patchable_layer(ls::Layers) = all(_is_patchable_layer, ls.layers)
-_is_patchable_layer(s::Scaled) = all(line -> _is_patchable_layer(line.layers), s.lines)
+_is_patchable_layer(s::Graphic) = all(line -> _is_patchable_layer(line.layers), s.lines)
 _is_patchable_layer(_) = false
 
 function _is_simple_value_expr(expr_text::AbstractString)::Bool
@@ -1115,7 +1115,7 @@ function _can_patch_mappings_in_julia(ep::EditablePlot)::Bool
     _is_simple_mapping_entries(doc.header_mapping) || return false
     all(l -> _is_simple_mapping_entries(l.mapping), doc.layers) || return false
     drawn_specs = [l for l in doc.layers if !l.is_statement_only]
-    return isempty(drawn_specs) || length(Scaled(base).lines) == length(drawn_specs)
+    return isempty(drawn_specs) || length(Graphic(base).lines) == length(drawn_specs)
 end
 
 function _eval_mapping_entry(doc::PlotDocument, m::MappingEntry)
@@ -1209,7 +1209,7 @@ _patch_layer_mapping(x, _pos, _named) = x
 
 function _rebuild_from_base(ep::EditablePlot)
     doc = ep.doc
-    base = Scaled(ep.data[] === nothing ? ep.base_plot : _replace_data(ep.base_plot, ep.data[]))
+    base = Graphic(ep.data[] === nothing ? ep.base_plot : _replace_data(ep.base_plot, ep.data[]))
     coord_obs = _ensure_coord_obs!(ep)
     patch_mappings = ep.mapping_dirty && _can_patch_mappings_in_julia(ep)
     drawn_specs = [l for l in doc.layers if !l.is_statement_only]
@@ -1240,7 +1240,7 @@ function _rebuild_from_base(ep::EditablePlot)
             PlotLine(patched_inner, shared, ls.visible)
         end
     end
-    return Scaled(lines; scales=_eval_scales_from_doc(doc), texts=base.texts, legend=_eval_legend_from_doc(doc),
+    return Graphic(lines; scales=_eval_scales_from_doc(doc), texts=base.texts, legend=_eval_legend_from_doc(doc),
         theme=_eval_theme_from_doc(doc), coords=_eval_coords_from_doc(doc, coord_obs, base.coords),
         inspector=doc.inspector, annotations=_sync_annotations_from_doc!(ep, base.annotations),
         insets=_eval_insets_from_doc(doc), layout=_eval_layout_from_doc(doc), colorbar=_eval_colorbar_from_doc(doc),
@@ -1307,7 +1307,7 @@ function _collect_lhs_names!(names::Set{Symbol}, @nospecialize(e))
 end
 
 function _qualify_expanded_ast(@nospecialize(e), eval_module::Module, locals::Set{Symbol}=Set{Symbol}())
-    if e isa Makie.Observable || e isa Columns || e isa Declaration || e isa Scaled || e isa Layer ||
+    if e isa Makie.Observable || e isa Columns || e isa Declaration || e isa Graphic || e isa Layer ||
        e isa PlotLine || e isa PlotTheme || e isa InspectorSpec || e isa PlotDocument
         return e
     elseif e isa Symbol
@@ -1505,7 +1505,7 @@ function _finalize_compiled_result(ep::EditablePlot, res)
         end
         return Declaration(res.layers, res.types, doc)
     end
-    plot = Scaled(res)
+    plot = Graphic(res)
     anns = _sync_annotations_from_doc!(ep, plot.annotations)
     return Accessors.setproperties(plot; inspector=doc.inspector, annotations=anns, document=doc)
 end
@@ -1573,7 +1573,7 @@ function _extract_initial_data(x::YScaleLayers)
     end
     return nothing
 end
-function _extract_initial_data(x::Scaled)
+function _extract_initial_data(x::Graphic)
     for line in x.lines
         d = _extract_initial_data(line.layers)
         d !== nothing && return d

@@ -189,21 +189,21 @@ API.read(::ConflictProject, source::DirectorySource, folder::SourceDirectory) =
     Folder(API.id(folder), API.id.(API.members(source, folder)), nothing)
 
 # A later version of a reading that no method takes, so that its chain of versions ends.
-struct Scaled <: API.AbstractDataItem
+struct Graphic <: API.AbstractDataItem
     name::String
     data::Float64
 end
-API.id(scaled::Scaled) = scaled.name
-API.data(scaled::Scaled) = scaled.data
-API.metadata(::Scaled) = Dict{Symbol,Any}()
+API.id(scaled::Graphic) = scaled.name
+API.data(scaled::Graphic) = scaled.data
+API.metadata(::Graphic) = Dict{Symbol,Any}()
 
 const ROUND = Ref(false)
 const ROUNDS = Threads.Atomic{Int}(0)
 # Without `ROUND`, two methods take a reading and give a later version of it: a tie. With `ROUND`,
 # the process of the folder and the process of its members take each other's results.
-API.process(::ConflictProject, reading::Reading) = ROUND[] ? Reading[] : Scaled(reading.name, 2 * only(reading.data.value))
+API.process(::ConflictProject, reading::Reading) = ROUND[] ? Reading[] : Graphic(reading.name, 2 * only(reading.data.value))
 function API.process(::ConflictProject, reading::Reading, folder::Folder)
-    ROUND[] || return Scaled(reading.name, 3 * only(reading.data.value))
+    ROUND[] || return Graphic(reading.name, 3 * only(reading.data.value))
     return Reading(reading.name, (value=[only(reading.data.value) + something(folder.total, 0.0)],), reading.metadata)
 end
 function API.process(::ConflictProject, folder::Folder, readings::AbstractVector{Reading})

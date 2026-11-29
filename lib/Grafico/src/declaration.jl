@@ -74,7 +74,7 @@ give them. A plot without a block has one line. A role that a line takes from th
 out of the layers that cannot show it, such as `markersize` of a `Lines` layer. Draw it with
 `figure(plot)`.
 """
-struct Scaled
+struct Graphic
     ## The lines of the plot, drawn in order.
     lines::Vector{PlotLine}
     ## Each role's scale settings, such as `:color => (; categories=["72b", "719a"])`.
@@ -101,13 +101,13 @@ struct Scaled
     document::Any
 end
 
-Scaled(lines::Vector{PlotLine}; scales=Pair{Symbol,Any}[], texts=Pair{Symbol,Function}[], legend=(;),
+Graphic(lines::Vector{PlotLine}; scales=Pair{Symbol,Any}[], texts=Pair{Symbol,Function}[], legend=(;),
         theme=nothing, coords=NamedTuple[], inspector=nothing, annotations=Any[], insets=InsetSpec[],
         layout=nothing, colorbar=(;), document=nothing) =
-    Scaled(lines, scales, texts, legend, theme, coords, inspector, annotations, insets, layout, colorbar, document)
+    Graphic(lines, scales, texts, legend, theme, coords, inspector, annotations, insets, layout, colorbar, document)
 
 # The plot with `f` applied to the layers of each line.
-map_layers(f, plot::Scaled) =
+map_layers(f, plot::Graphic) =
     Accessors.@set plot.lines = [PlotLine(f(line.layers), line.shared, line.drawn) for line in plot.lines]
 
 # The roles whose values a legend explains, and whose section a legend text names.
@@ -125,7 +125,7 @@ function _attach_plot_document(obj::Declaration, header_expr, block_expr, eval_m
     return Declaration(obj.layers, obj.types, _build_plot_document(header_expr, block_expr, eval_module))
 end
 
-function _attach_plot_document(obj::Scaled, header_expr, block_expr, eval_module::Module)
+function _attach_plot_document(obj::Graphic, header_expr, block_expr, eval_module::Module)
     _SKIP_DOCUMENT_ATTACH[] && return obj
     return Accessors.@set obj.document = _build_plot_document(header_expr, block_expr, eval_module, obj.inspector)
 end

@@ -92,7 +92,7 @@ _current_value(value) = value
 
 _current_plot(plot, cache = IdDict{Any,Any}()) = _snapshot(plot)
 _current_plot(plot::Makie.Observable, cache = IdDict{Any,Any}()) = _current_plot(_current_value(plot, cache), cache)
-_current_plot(plot::Scaled, cache = IdDict{Any,Any}()) = map_layers(layers -> _current_plot(layers, cache), plot)
+_current_plot(plot::Graphic, cache = IdDict{Any,Any}()) = map_layers(layers -> _current_plot(layers, cache), plot)
 
 function _map_derivation_data(f, layer::Layer)
     source = layer.data
@@ -101,7 +101,7 @@ function _map_derivation_data(f, layer::Layer)
           layer.positional, layer.named)
 end
 _map_derivation_data(f, layers::Layers) = Layers([_map_derivation_data(f, layer) for layer in layers.layers])
-_map_derivation_data(f, plot::Scaled) = map_layers(layers -> _map_derivation_data(f, layers), plot)
+_map_derivation_data(f, plot::Graphic) = map_layers(layers -> _map_derivation_data(f, layers), plot)
 _map_derivation_data(f, plot) = plot
 
 function _snapshot_derivation_data(source, destination)
