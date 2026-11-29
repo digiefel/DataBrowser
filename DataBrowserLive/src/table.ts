@@ -155,6 +155,8 @@ export default renderer('table', (el, rt, view) => {
     try {
       while (again) {
         again = false
+        // A hidden table, as behind a zoomed window, keeps its rows until it shows again.
+        if (!el.clientHeight) break
         const asked = around(el, top, ROW_HEIGHT)
         const first = asked[0]
         left = el.scrollLeft

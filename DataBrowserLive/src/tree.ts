@@ -99,6 +99,8 @@ export default renderer('tree', (el, rt, view) => {
     try {
       while (again) {
         again = false
+        // A hidden tree, as behind a zoomed window, keeps its lines until it shows again.
+        if (!main.clientHeight) break
         const rows = around(main, top, LINE_HEIGHT)
         const batch = await rt.read(view.inputs.items, { rows })
         if (batch.kind !== 'items') continue
@@ -207,6 +209,7 @@ export default renderer('tree', (el, rt, view) => {
   const inboxLines = inbox.querySelector<HTMLElement>('.tree-lines')!
   const inboxSpacer = inbox.querySelector<HTMLElement>('.tree-spacer')!
   const drawInbox = async () => {
+    if (!inbox.hidden && !inboxList.clientHeight) return
     const rows = around(inboxList, inboxList.scrollTop, LINE_HEIGHT)
     const batch = await rt.read('inbox', { rows })
     if (batch.kind !== 'items') return
@@ -217,6 +220,8 @@ export default renderer('tree', (el, rt, view) => {
     inboxLines.replaceChildren(...batch.table.toArray().map((row, i) => element(toLine(row), rows[0] + i)))
   }
   inboxList.onscroll = drawInbox
+  // The inbox draws again once it has its height: when it opens, and when the tree shows again.
+  new ResizeObserver(drawInbox).observe(inboxList)
   rt.subscribe('inbox', drawInbox)
   lines.onclick = event => {
     const target = event.target as HTMLElement
