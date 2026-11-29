@@ -70,17 +70,14 @@ never waits for the writer. Its keys are the engine's integers:
   kind and type         its code revision and the numbers of its computations
 ```
 
-The writer changes each entry in place, so the file always holds the current state. Neither file
-keeps an order: the order is whatever `sort!` sets, a function of the user's choice. When a group
-opens, the tree computes `by` for each of its members, sorts their numbers, and keeps that order in
-memory while the group stays open, 4 bytes per member. A page of the tree is then a slice of that
-order, and a scrollbar knows every position. With the default order, by label, sorting took 22–39 µs
-for 50 members and 54 ms for 98,000.
+The writer changes each entry in place, so the file always holds the current state.
 
-The top level of the tree is one more group, ordered by the same code. TODO(scale): with a million
-items at the top level, the default order reads a million labels from `catalog.lmdb`, about 2 s
-before the sort; if step 2 measures it as slow, `catalog.lmdb` saves the last order of each open
-group, so that the first frame shows it at once and the order is computed again in the background.
+Neither file keeps an order. An order belongs to the view that shows the items, as each window of a
+file manager sorts its own folder: a tree view asks for a page of a group's members in its own
+order, and the cost follows that group, whatever the size of the workspace. An order by the id, the
+label or a metadata key is a DuckDB query with `ORDER BY` and a limit for the page; an order by a
+function of the user computes the function for the members of the group shown.
+TODO: today `sort!` sets one order for the whole workspace; the order moves into each view.
 
 ### What the engine keeps in memory
 
@@ -186,7 +183,7 @@ them stays the same:
 - The catalog keeps only what the engine can compute again. Values stay in their stores, and
   priorities, waits and queues are built again at each opening.
 - `cache=false` writes no catalog. `rebuild=true` starts from an empty catalog and keeps the
-  selection, the tags, the sort order and the views.
+  selection, the tags and the views.
 
 ## Steps
 
@@ -196,5 +193,5 @@ Each step ends with a measured change on the test project:
    `catalog.jls` and `keep_catalog!`. Measured: the bookkeeper's time in a full scan (catalog
    saves take 6 s of it today) and the time to reopen (20 s today).
 2. Keep only the numbers of the computations in memory, and check the code per kind and type.
-   Measured: time to the first frame and memory, at 73,000 items and on a synthetic million, also
-   with a million items at the top level of the tree.
+   Measured: time to the first frame and memory, at 73,000 items and on a synthetic million, and
+   the time of a page of a group of a million members in a view's order.
