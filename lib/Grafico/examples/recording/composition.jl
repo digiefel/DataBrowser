@@ -22,5 +22,4 @@ story = Grafico.plan(sequence(
 
 output = joinpath(@__DIR__, "output")
 mkpath(output)
-record(fig, joinpath(output, "composition.html"), story;
-    still = joinpath(output, "composition.svg"))
+record(fig, joinpath(output, "composition.html"), story)

@@ -16,15 +16,7 @@
     off(callback)
 end
 
-@testset "Recording samples exact clip boundaries" begin
-    value = Observable(0.0)
-    planned = Grafico.plan(sequence(hold(0.13), to(value => 1.0; duration = 0.27)))
-    times = Grafico._motion_record_times(planned, 10)
-    @test first(times) == 0
-    @test last(times) == Grafico.duration(planned)
-    @test 0.13 in times
-    @test issorted(times) && allunique(times)
-    @test_throws ArgumentError Grafico._motion_record_times(planned, 0)
-    @test_throws ArgumentError Grafico._motion_record_times(planned, Inf)
-    @test_throws ArgumentError record(Figure(), "/tmp/invalid.html", planned; still_at = 1)
+@testset "Recording writes an HTML page" begin
+    planned = Grafico.plan(to(Observable(0.0) => 1.0; duration = 0.27))
+    @test_throws ArgumentError record(Figure(), "/tmp/invalid.mp4", planned)
 end

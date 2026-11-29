@@ -43,7 +43,7 @@ WgpuMakie = "7c8e2f1a-4b6d-4e9a-8c3f-1d5e7a9b2c4d"
 [extensions]
 GraficoCairoMakieExt = "CairoMakie"
 GraficoWGLMakieExt = ["WGLMakie", "Bonito"]
-GraficoWgpuMakieExt = ["WgpuMakie", "CairoMakie"]
+GraficoWgpuMakieExt = "WgpuMakie"
 
 [compat]
 Bonito = "5.3"

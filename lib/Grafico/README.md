@@ -503,7 +503,7 @@ the reader steps through the document. Each state is a plot, named, and `save` w
 one self-contained HTML file:
 
 ```julia
-using Grafico, WgpuMakie, CairoMakie
+using Grafico, WGLMakie, CairoMakie
 
 save("steps.html", :points => points, :fitted => fitted, :colored => colored)
 ```
@@ -520,32 +520,26 @@ fig.seek(1.5);        // halfway from the second state to the third
 fig.go("colored");    // move to a state at the recorded speed
 ```
 
-The figure can also take part from the rest of the page. After `fig.bring("fitted", term)`, on the
-way into `fitted`, a copy of the element `term`, such as a term of an equation, flies into the plot
-and turns into the lines and points that `fitted` adds.
-
-The file also holds a vector picture of each state, in SVG, for a printed version of the document.
-The [steps example](examples/recording/steps.jl) saves three states of one plot. The figure is drawn
-by WgpuMakie's WebAssembly viewer, which `lib/WgpuMakie/web/build.sh` builds.
+The Makie backend that is loaded draws the figure in the page, as it does on screen: WGLMakie with
+three.js, or WgpuMakie with WebAssembly, which `lib/WgpuMakie/web/build.sh` builds. CairoMakie draws
+a vector picture of each state, which the file also holds, for a printed version of the document.
+The [steps example](examples/recording/steps.jl) saves three states of one plot.
 
 ## Recording a motion for an offline document
 
-Makie's `record` accepts a Grafico `MotionPlan`:
+Makie's `record` accepts a Grafico `MotionPlan`, and writes the same kind of file, with two states:
+`start` and `end`.
 
 ```julia
 using Grafico, WGLMakie, CairoMakie
 
 # fig and playback are the existing Makie figure and Grafico plan.
-record(fig, "story.html", playback; still = "final.svg")
+record(fig, "story.html", playback)
 ```
 
-The HTML contains WGLMakie and the recorded renderer state. It provides playback
-and seeking in a retained WebGL canvas without a Julia process or network
-connection. Recording includes camera and tick changes, layout, native recipe
-geometry, and panels that appear later. `framerate=60` controls temporal sampling.
-The selected still defaults to the end; `still_at` chooses another time.
-CairoMakie writes the still as vector artwork. Export restores the figure's
-previous Observable values. Other filename extensions use Makie's movie recorder.
+The file records camera and tick changes, layout, native recipe geometry, and panels that appear
+later, at `framerate = 30` frames a second. Recording restores the figure's previous Observable
+values.
 
 Recorded playback reproduces the authored timeline. Free mathematical controls
 need their computation exported as well. [`examples/offline`](examples/offline/README.md)
@@ -554,5 +548,4 @@ including typed Observable values, Lines and Scatter renderer bindings, changing
 data sizes, and pointer dragging. Its experimental compiler does not yet export
 every Makie recipe, camera computation or event callback. Chart morphs match
 panels by their contents and layers by order; correspondence between unrelated observations
-needs an authored rule. Grafico owns both export paths; Tanim embeds the prepared
-HTML and vector still and contains no Julia code.
+needs an authored rule. Tanim embeds the prepared HTML and its vector pictures and contains no Julia code.

@@ -28,5 +28,4 @@ playback = Grafico.plan(sequence(
 
 output = joinpath(@__DIR__, "output")
 mkpath(output)
-record(fig, joinpath(output, "derivation.html"), playback;
-       still = joinpath(output, "derivation.svg"))
+record(fig, joinpath(output, "derivation.html"), playback)

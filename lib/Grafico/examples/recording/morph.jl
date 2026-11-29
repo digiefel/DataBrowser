@@ -24,5 +24,4 @@ playback = Grafico.plan(sequence(
 
 output = joinpath(@__DIR__, "output")
 mkpath(output)
-record(fig, joinpath(output, "morph.html"), playback;
-       still = joinpath(output, "morph.svg"))
+record(fig, joinpath(output, "morph.html"), playback)
