@@ -12,7 +12,6 @@ struct AnnotationSpec
     id::Int
     kind::Symbol
     text::String
-    source_expr::Union{Nothing,String}
     fit_result::Any
     visible::Bool
     kwargs::NamedTuple
@@ -77,7 +76,6 @@ function annotate(
     kind::Symbol,
     content=nothing;
     id::Int=0,
-    source_expr::Union{Nothing,AbstractString}=nothing,
     visible::Bool=true,
     kwargs...,
 )::AnnotationSpec
@@ -96,8 +94,7 @@ function annotate(
     else
         string(content)
     end
-    src = source_expr === nothing ? nothing : String(source_expr)
-    return AnnotationSpec(id, kind, text, src, fit_res, visible, kw)
+    return AnnotationSpec(id, kind, text, fit_res, visible, kw)
 end
 
 annotate(text::AbstractString; kwargs...) = annotate(:text, text; kwargs...)

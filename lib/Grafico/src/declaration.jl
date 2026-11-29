@@ -138,14 +138,12 @@ struct Graphic
     layout::Union{Nothing,LayoutSpec}
     ## Colorbar guide settings set by `colorbar(...)`.
     colorbar::NamedTuple
-    ## Parsed editable document metadata attached by `@plot`.
-    document::Any
 end
 
 Graphic(lines::Vector{PlotLine}; header=nothing, steps=Pair{Symbol,InputLine}[], scales=Pair{Symbol,Any}[], texts=Pair{Symbol,Any}[],
         legend=(;), theme=nothing, coords=NamedTuple[], inspector=nothing, annotations=Any[], insets=InsetSpec[],
-        layout=nothing, colorbar=(;), document=nothing) =
-    Graphic(header, lines, steps, scales, texts, legend, theme, coords, inspector, annotations, insets, layout, colorbar, document)
+        layout=nothing, colorbar=(;)) =
+    Graphic(header, lines, steps, scales, texts, legend, theme, coords, inspector, annotations, insets, layout, colorbar)
 
 # The plot with `f` applied to the layers of each line.
 map_layers(f, plot::Graphic) =
@@ -153,18 +151,6 @@ map_layers(f, plot::Graphic) =
 
 # The roles whose values a legend explains, and whose section a legend text names.
 const LEGEND_ROLES = (:color, :marker, :linestyle, :markersize, :linewidth)
-
-_build_plot_document(_header, _block, _eval_module, _existing_inspector=nothing) = nothing
-const _SKIP_DOCUMENT_ATTACH = Ref(false)
-function _copy_ast(@nospecialize(e))
-    e isa Expr || return e
-    return Expr(e.head, Any[_copy_ast(a) for a in e.args]...)
-end
-
-function _attach_plot_document(obj::Graphic, header_expr, block_expr, eval_module::Module)
-    _SKIP_DOCUMENT_ATTACH[] && return obj
-    return Accessors.@set obj.document = _build_plot_document(header_expr, block_expr, eval_module, obj.inspector)
-end
 
 """
 One entry of a legend: the values of the roles in its section, as `role => value`, and the name of
@@ -253,8 +239,6 @@ drawn in order. A line that evaluates to `nothing` or `false` is left out.
 """
 macro plot(header, block)
     Meta.isexpr(block, :block) || error("@plot takes a header and a `begin ... end` block of layers")
-    raw_header = _copy_ast(header)
-    raw_block = _copy_ast(block)
     assigned=Symbol[first(line.args) for line in block.args if Meta.isexpr(line,:(=))]
     (header,block),wrap_data=bind_plot_inputs((header,block),assigned)
     header_roles_y = y_roles(header)
@@ -283,8 +267,7 @@ macro plot(header, block)
         $Graphic($PlotLine[$(drawn...)]; header=$header_value, steps=Pair{Symbol,$InputLine}[$(steps...)],
             $(declare_settings(settings, header, header_value, names)...))
     end
-    attached = :($_attach_plot_document(let; $plot end, $(QuoteNode(raw_header)), $(QuoteNode(raw_block)), @__MODULE__))
-    return esc(wrap_data(attached))
+    return esc(wrap_data(:(let; $plot end)))
 end
 
 # The plot with its lines over their own data, after their fits and aggregates, as it is drawn; a plot
@@ -302,11 +285,9 @@ macro invisible(line)
 end
 
 macro plot(declaration)
-    raw_declaration = _copy_ast(declaration)
     (declaration,),wrap_data=bind_plot_inputs((declaration,))
     line = :($PlotLine($InputLine($(map_mapped(path_value, positions_named(declaration))), nothing, ()), Symbol[], true))
-    attached = :($_attach_plot_document($Graphic($PlotLine[$line]), $(QuoteNode(raw_declaration)), nothing, @__MODULE__))
-    return esc(wrap_data(attached))
+    return esc(wrap_data(:($Graphic($PlotLine[$line]))))
 end
 
 is_y_scale(name::Symbol) = name === :y || occursin(r"^y[1-9]\d*$", String(name))

@@ -153,12 +153,14 @@ function Base.show(io::IO, ins::InsetSpec)
 end
 
 function Base.show(io::IO, a::AnnotationSpec)
-    content = a.fit_result isa Named ? (a.fit_result.name,) : a.fit_result isa Result ? (_Unnamed("fit result"),) :
+    content = a.fit_result isa Named ? (a.fit_result,) : a.fit_result isa Result ? (_Unnamed("fit result"),) :
         isempty(a.text) ? () : (a.text,)
     kwargs = [collect(pairs(a.kwargs)); a.visible ? Pair{Symbol,Any}[] : [:visible => false]]
     _call(io, "annotate", (QuoteNode(a.kind), content...), kwargs)
 end
 code(io::IO, s::Symbol) = show(io, s)
+# A named line of the block, such as the fit `f` in `annotate(:fit_label, f)`.
+Base.show(io::IO, n::Named) = print(io, n.name)
 code(io::IO, q::QuoteNode) = show(io, q.value)
 
 # A plot as a `@plot` block: its header, its named lines, its lines and its settings. A plot without

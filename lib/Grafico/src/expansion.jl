@@ -415,7 +415,7 @@ function resolve(plot::Graphic, input)
     rows = IdDict{Any,Any}()
     texts = Pair{Symbol,Any}[role => (text isa LegendText ? resolve(text, input, results, rows) : text) for (role, text) in plot.texts]
     annotations = Any[a isa AnnotationSpec && a.fit_result isa Named ?
-        annotate(a.kind, results[a.fit_result.name]; a.id, a.source_expr, a.visible, a.kwargs...) : a for a in plot.annotations]
+        annotate(a.kind, results[a.fit_result.name]; a.id, a.visible, a.kwargs...) : a for a in plot.annotations]
     return Accessors.setproperties(plot; lines, steps=Pair{Symbol,InputLine}[], texts, annotations)
 end
 
