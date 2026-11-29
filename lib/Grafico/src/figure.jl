@@ -119,10 +119,21 @@ function _legend_block_spec(sections, legend::NamedTuple)
         orientation=get(legend, :orientation, default_orientation(position)), kwargs...)
 end
 
+# The hook that links the entries of the legend `spec` to the plots they toggle. `content` is what
+# the legend shows, with the colors and sizes of the theme: two legends with equal content show the
+# same entries, which a drawn legend then keeps.
 struct _LegendBindHook{F} <: Function
     apply::F
+    content::Any
 end
 (h::_LegendBindHook)(leg) = h.apply(leg)
+function _LegendBindHook(spec::Makie.BlockSpec, sections, plot_slots)
+    values(attributes) = Dict(k => to_value(v) for (k, v) in attributes)
+    entries = [(title, [([(typeof(e), values(e.attributes)) for e in entry.elements], values(entry.attributes)) for entry in group])
+        for (title, group) in spec.kwargs[:entrygroups]]
+    return _LegendBindHook(leg -> _bind_legend_plots!(leg, sections, plot_slots),
+        (filter(p -> first(p) !== :entrygroups, spec.kwargs), entries))
+end
 
 function _bind_legend_plots!(leg::Makie.Legend, sections, plot_slots::AbstractVector)
     groups = leg.entrygroups[]
@@ -144,6 +155,7 @@ function _bind_legend_plots!(leg::Makie.Legend, sections, plot_slots::AbstractVe
                 end
             end
             # Put matched plots only on the first element so Makie's toggle flips each plot once.
+            all(i -> i == 1 ? entry.elements[1].plots == matched : isempty(entry.elements[i].plots), eachindex(entry.elements)) && continue
             for el in entry.elements
                 empty!(el.plots)
             end
@@ -213,7 +225,7 @@ function spec(
         if !isempty(sections)
             position = get(legend, :position, :right)
             leg_spec = _legend_block_spec(sections, legend)
-            leg_spec.then(_LegendBindHook(leg -> _bind_legend_plots!(leg, sections, plot_slots)))
+            leg_spec.then(_LegendBindHook(leg_spec, sections, plot_slots))
             rows, cols = size(ae)
             if position === :inside
                 push!(cells, (1, 1) => leg_spec)
@@ -520,7 +532,7 @@ function scaled_y_spec(lines::Vector{PlotLine}, yscales, args...; legend=(;), te
         sections = legend_sections(reduce(vcat, aes), texts, get(legend, :merge, nothing), all_groups)
         if !isempty(sections)
             leg_spec = _legend_block_spec(sections, legend)
-            leg_spec.then(_LegendBindHook(leg -> _bind_legend_plots!(leg, sections, plot_slots)))
+            leg_spec.then(_LegendBindHook(leg_spec, sections, plot_slots))
             pos = get(legend, :position, :right)
             push!(cells, (pos === :inside ? (1, 1) : (1, 2)) => leg_spec)
         end

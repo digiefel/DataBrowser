@@ -381,6 +381,14 @@ function _update_native_layout!(layout, specification, reusable, current)
             content.parent.block_updates = true
             Makie.GridLayoutBase.remove_from_gridlayout!(content)
         end
+        # A legend that shows the same entries as a drawn one takes the entries of its spec, which
+        # the drawn legend holds, so that Makie draws the legend again only when they change.
+        drawn = [(hook.content, old_spec.kwargs[:entrygroups]) for ((_, _, old_spec), (block, _)) in current
+            if block isa Makie.Legend && old_spec isa Makie.BlockSpec for hook in old_spec.then_funcs if hook isa _LegendBindHook]
+        _foreach_legend_spec(specification) do child_spec, hook
+            same = [entries for (content, entries) in drawn if isequal(content, hook.content)]
+            length(same) == 1 && (child_spec.kwargs[:entrygroups] = only(same))
+        end
         Makie.update_gridlayout!(layout, specification, reusable, current)
         for ((_, _, child_spec), (block, _)) in current
             child_spec isa Makie.BlockSpec || continue
@@ -395,6 +403,17 @@ function _update_native_layout!(layout, specification, reusable, current)
             for fn in child_spec.then_funcs
                 fn isa _LegendBindHook && fn(block)
             end
+        end
+    end
+end
+
+# Calls `f(spec, hook)` for each legend of `grid` and of the grids inside it.
+function _foreach_legend_spec(f, grid::Makie.GridLayoutSpec)
+    for (_, child) in grid.content
+        child isa Makie.GridLayoutSpec && _foreach_legend_spec(f, child)
+        child isa Makie.BlockSpec && child.type === :Legend || continue
+        for hook in child.then_funcs
+            hook isa _LegendBindHook && f(child, hook)
         end
     end
 end
