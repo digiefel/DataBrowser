@@ -1,7 +1,7 @@
 # Editing a plot. Each function takes a plot and values and gives a new plot, with one part changed,
 # such as `set_visual(plot, 2, :color, :red)`. The plot keeps no code: `repr(plot)` prints the code
-# of the new plot. A line is given by its place among the lines of the plot, and `nothing` is the
-# header. A value of `nothing` removes a setting.
+# of the new plot. A line is given by its place among the lines of the plot, a named line, such as
+# `f = fit(...)`, by its name, and `nothing` is the header. A value of `nothing` removes a setting.
 
 """
     graphic(fig::Makie.Figure) -> Union{Nothing,Observable}
@@ -27,6 +27,12 @@ const POSITIONAL_ROLES = (:x, :y, :z)
 # The layer of `line` in `plot`, what it adds to the header: `nothing` is the header.
 _own(plot::Graphic, ::Nothing) = something(plot.header, Layer())
 _own(plot::Graphic, line::Int) = plot.lines[line].layers.layer
+# A named line that is a single step, such as `f = fit(...)`, is the layer of that step.
+function _own(plot::Graphic, name::Symbol)
+    layer = _named(plot, name).layer
+    return layer isa Union{Layer,Layers} ? layer : Layer(; transformation=layer)
+end
+_named(plot::Graphic, name::Symbol) = plot.steps[findfirst(step -> first(step) === name, plot.steps)][2]
 
 # The plot with the layer of `line` replaced by `f(layer)`.
 function _with_own(f, plot::Graphic, ::Nothing)
@@ -37,6 +43,12 @@ function _with_own(f, plot::Graphic, line::Int)
     lines = copy(plot.lines)
     lines[line] = PlotLine(InputLine(f(old.layers.layer), old.layers.result, old.layers.yroles), old.shared, old.drawn)
     return Accessors.@set plot.lines = lines
+end
+function _with_own(f, plot::Graphic, name::Symbol)
+    old = _named(plot, name)
+    steps = [step_name => (step_name === name ? InputLine(f(_own(plot, name)), old.result, old.yroles) : line)
+        for (step_name, line) in plot.steps]
+    return Accessors.@set plot.steps = steps
 end
 
 # The layer with its steps replaced by `f(steps)`, such as `[linear(), visual(Lines)]`.
@@ -131,10 +143,11 @@ end
     set_mapping(plot::Graphic, line, role::Symbol, value) -> Graphic
 
 The plot with the mapping of `role` in `line`, or in the header when `line` is `nothing`, set to
-`value`, such as `set_mapping(plot, nothing, :color, :Chip)`. The roles `:x`, `:y` and `:z` are the
-positions of the mapping. A `value` of `nothing` removes the role.
+`value`, such as `set_mapping(plot, nothing, :color, :Chip)`. A named line, such as `f = fit(...)`,
+is given by its name, `:f`. The roles `:x`, `:y` and `:z` are the positions of the mapping. A `value`
+of `nothing` removes the role.
 """
-function set_mapping(plot::Graphic, line::Union{Nothing,Int}, role::Symbol, value)
+function set_mapping(plot::Graphic, line::Union{Nothing,Int,Symbol}, role::Symbol, value)
     function changed(layer::Layer)
         positional, named = copy(layer.positional), copy(layer.named)
         index = findfirst(==(role), POSITIONAL_ROLES)
@@ -154,12 +167,13 @@ function set_mapping(plot::Graphic, line::Union{Nothing,Int}, role::Symbol, valu
 end
 
 """
-    set_analysis(plot::Graphic, line::Int, analysis) -> Graphic
+    set_analysis(plot::Graphic, line, analysis) -> Graphic
 
 The plot with the steps of `line` before its visual replaced by `analysis`, such as `linear()`,
-`fit(curve, (a = 1,))` or `nothing` for none.
+`fit(curve, (a = 1,))` or `nothing` for none. A named line, such as `f = fit(...)`, is given by its
+name, `:f`.
 """
-function set_analysis(plot::Graphic, line::Int, analysis)
+function set_analysis(plot::Graphic, line::Union{Int,Symbol}, analysis)
     added = analysis === nothing ? Any[] : analysis isa Layer ? steps(analysis.transformation) : Any[analysis]
     return _with_own(layer -> _with_steps(found -> [added; filter(step -> step isa Visual, found)], layer), plot, line)
 end

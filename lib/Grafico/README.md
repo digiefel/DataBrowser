@@ -265,7 +265,8 @@ end
 
 A plot is a value of type `Graphic`, and `repr(plot)` prints `@plot` code that makes it again. The
 editing functions each give a new plot with one part changed: a line, given by its place among the
-lines of the block, a mapping, a scale, the legend, the theme and the other settings.
+lines of the block or, for a named line such as `f = fit(...)`, by its name `:f`, a mapping, a
+scale, the legend, the theme and the other settings.
 
 ```julia
 plot = @plot data(rows) * mapping(:V, :I) begin
