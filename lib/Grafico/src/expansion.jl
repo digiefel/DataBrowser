@@ -42,10 +42,6 @@ end
 has_data(@nospecialize(expression)) = Meta.isexpr(expression, :call) && expression.args[1] === :data ||
     expression isa Expr && any(has_data, expression.args)
 
-# The value as written, such as `:data.V`, `resistance(:data.V, :data.I)` or `"chip $(:chip)"`.
-source_text(value) = string(value)
-source_text(value::AbstractString) = repr(value)
-
 # Replace each value a `mapping` names that holds a path, or that `chosen` accepts, with
 # `f(value)`. A label or a transformation after `=>` stays.
 function map_mapped(f, expression; chosen=value -> !isempty(paths(value)))
@@ -72,7 +68,7 @@ function path_value(value)
     replaced(e) = path(e) in found ? arguments[findfirst(==(path(e)), found)] :
         e isa Expr ? Expr(e.head, map(replaced, e.args)...) : e
     return :($Formula(($(arguments...),) -> $(replaced(value)), $Path[$((:($Path($(QuoteNode(names)))) for names in found)...)],
-        $(source_text(value))))
+        $(QuoteNode(value))))
 end
 
 # The line `line` of a block as code of an `InputLine`: what it adds to the header, or a line that reads
@@ -145,7 +141,7 @@ function declare_settings(settings, header, header_value::Symbol, names::Vector{
     ## The paths the texts read, in order, each a column of the rows of the header.
     reads = Any[]
     for (_, template) in templates
-        replace_reads(template, names; onpath=p -> (any(r -> source_text(r) == source_text(p), reads) || push!(reads, p)), onname=identity)
+        replace_reads(template, names; onpath=p -> (any(r -> isequal(r, p), reads) || push!(reads, p)), onname=identity)
     end
     has_data(header) && any(p -> length(path(p)) > 1, reads) &&
         error("A legend text of a plot of data(...) reads its columns by name, such as :Wafer")
@@ -154,9 +150,9 @@ function declare_settings(settings, header, header_value::Symbol, names::Vector{
     shared = gensym("rows")
     entry, rows, results = gensym("entry"), gensym("rows"), gensym("results")
     texts = map(templates) do (role, template)
-        text = replace_reads(template, names; onpath=p -> :($entry_text($entry, $rows, $(findfirst(r -> source_text(r) == source_text(p), reads)))),
+        text = replace_reads(template, names; onpath=p -> :($entry_text($entry, $rows, $(findfirst(r -> isequal(r, p), reads)))),
             onname=name -> :($entry_values($results[$(QuoteNode(name))], $entry)))
-        :($(QuoteNode(role)) => $LegendText(($entry, $rows, $results) -> string($text), $shared, $(source_text(template))))
+        :($(QuoteNode(role)) => $LegendText(($entry, $rows, $results) -> string($text), $shared, $(QuoteNode(template))))
     end
     return [
         Expr(:kw, :scales, :(Pair{Symbol,Any}[$(scales...)])),

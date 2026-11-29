@@ -1,25 +1,20 @@
 # The code of the values of a plot: `repr(value)` is code that makes the value again, as the lines
 # of `@plot` write it, such as `mapping(:x, :y) * visual(Lines; color = :red)`. A table of data or an
 # anonymous function prints as the code that gave it in the `@plot` block, such as `data(rows)` or
-# `:y => (v -> v + 1)`. One made outside a `@plot` block prints as the name of a global variable that
-# holds it, in the module of `io`, which is `Main` unless the `IOContext` gives another `:module`.
-# Without such a variable, it prints as a comment that says what it is, such as
-# `data(#= table with columns x, y =#)`.
-function _unnamed(io::IO, what, values...)
-    mod = get(io, :module, Main)
-    for value in values, name in sort!(names(mod; all=true))
-        (name === :ans || startswith(String(name), '#')) && continue
-        isdefined(mod, name) && !Base.isdeprecated(mod, name) && getglobal(mod, name) === value && return print(io, name)
-    end
-    print(io, "#= ", what, " =#")
-end
+# `:y => (v -> v + 1)`. One made outside a `@plot` block has no code, and prints as a comment that
+# says what it is, such as `data(#= table with columns x, y =#)`.
+_unnamed(io::IO, what) = print(io, "#= ", what, " =#")
+
+# The code that a `@plot` block gave for a value: an expression prints as written, such as
+# `chip $(:chip)` in quotes, and a literal, such as a string, prints as its value.
+_kept(io::IO, code) = code isa Union{Expr,Symbol} ? print(io, code) : show(io, code)
 
 # The code of a value inside the code of a plot. A named function prints as its name, and a value
 # that holds others prints each of them as code.
 code(io::IO, x) = show(io, x)
-code(io::IO, f::Function) = startswith(String(nameof(f)), '#') ? _unnamed(io, "function", f) : print(io, nameof(f))
+code(io::IO, f::Function) = startswith(String(nameof(f)), '#') ? _unnamed(io, "function") : print(io, nameof(f))
 # An anonymous function prints in parentheses, so that `:y => (v -> v + 1)` keeps its meaning.
-code(io::IO, f::Coded) = f.code isa Symbol ? print(io, f.code) : print(io, "(", f.code, ")")
+code(io::IO, f::Coded) = f.code isa Symbol ? print(io, f.code) : (print(io, "("); _kept(io, f.code); print(io, ")"))
 code(io::IO, p::Pair) = (code(io, first(p)); print(io, " => "); code(io, last(p)))
 code(io::IO, v::AbstractVector) = (print(io, "["); _join(io, v); print(io, "]"))
 code(io::IO, t::Tuple) = (print(io, "("); _join(io, t); print(io, length(t) == 1 ? ",)" : ")"))
@@ -72,10 +67,16 @@ Base.show(io::IO, a::FilledContoursAnalysis) = _call(io, "filled_contours", (),
 Base.show(io::IO, m::MarkTransformation) = _call(io, "mark", (m.f,))
 
 # The data of a layer: a table prints as the code that gave it in a `@plot` block, such as `rows`,
-# or else as the name of a variable that holds it, or as a comment with the names of its columns.
-_data_code(io::IO, data::Columns) = data.code !== nothing ? (print(io, "data(", data.code, ")")) :
-    (print(io, "data("); _unnamed(io, "table with columns " * join(Tables.columnnames(data.columns), ", "), data.columns); print(io, ")"))
-_data_code(io::IO, data) = is_item_source(data) ? (print(io, "data("); _unnamed(io, "items", data); print(io, ")")) : _call(io, "data", (data,))
+# or else as a comment with the names of its columns.
+function _data_code(io::IO, data)
+    print(io, "data(")
+    if data isa Columns
+        data.code === nothing ? _unnamed(io, "table with columns " * join(Tables.columnnames(data.columns), ", ")) : _kept(io, data.code)
+    else
+        is_item_source(data) ? _unnamed(io, "items") : code(io, data)
+    end
+    print(io, ")")
+end
 
 # A layer as the product of its data, its mapping and the steps of its transformation, such as
 # `data(df) * mapping(:x, :y) * linear() * visual(Lines)`.
@@ -122,7 +123,7 @@ function _setting_lines(io::IO, plot::Graphic)::Vector{String}
         allunique(roles) ? add(io -> _call(io, "scales", (), plot.scales)) :
             foreach(pair -> add(io -> _call(io, "scales", (), [pair])), plot.scales)
     end
-    texts = [role => (text isa AbstractString ? text : text isa LegendText ? text : _Unnamed("legend text", text)) for (role, text) in plot.texts]
+    texts = [role => (text isa AbstractString ? text : text isa LegendText ? text : _Unnamed("legend text")) for (role, text) in plot.texts]
     isempty(plot.legend) && isempty(texts) || add(io -> _call(io, "legend", (), [collect(pairs(plot.legend)); texts]))
     for step in plot.coords
         points = haskey(step, :points) ? (step.points,) : ()
@@ -140,11 +141,11 @@ end
 # A value without code of its own, such as a legend text made by an anonymous function.
 struct _Unnamed
     what::String
-    value::Any
 end
-Base.show(io::IO, u::_Unnamed) = _unnamed(io, u.what, u.value)
+Base.show(io::IO, u::_Unnamed) = _unnamed(io, u.what)
 
-Base.show(io::IO, text::LegendText) = print(io, text.code)
+Base.show(io::IO, text::LegendText) = _kept(io, text.code)
+Base.show(io::IO, formula::Formula) = _kept(io, formula.code)
 Base.show(io::IO, theme::PlotTheme) =
     _call(io, "theme", theme.base === nothing ? () : (theme.base,), pairs(theme.settings))
 Base.show(io::IO, layout::LayoutSpec) = _call(io, "layout", (), pairs(layout.settings))
@@ -164,7 +165,7 @@ function Base.show(io::IO, ins::InsetSpec)
 end
 
 function Base.show(io::IO, a::AnnotationSpec)
-    content = a.fit_result isa Named ? (a.fit_result,) : a.fit_result isa Result ? (_Unnamed("fit result", a.fit_result),) :
+    content = a.fit_result isa Named ? (a.fit_result,) : a.fit_result isa Result ? (_Unnamed("fit result"),) :
         isempty(a.text) ? () : (a.text,)
     kwargs = [collect(pairs(a.kwargs)); a.visible ? Pair{Symbol,Any}[] : [:visible => false]]
     _call(io, "annotate", (QuoteNode(a.kind), content...), kwargs)
@@ -180,7 +181,9 @@ function Base.show(io::IO, plot::Graphic)
     settings = _setting_lines(io, plot)
     steps = [string(name, " = ", sprint(show, line; context=io)) for (name, line) in plot.steps]
     lines = [sprint(_line_code, line; context=io) for line in plot.lines]
-    alone(line) = line.layers isa InputLine && line.layers.layer == Layer() && line.drawn
+    ## A line that adds nothing to the header, as a block of settings alone has.
+    alone(line) = line.drawn && line.layers isa InputLine && line.layers.result === nothing && (layer = line.layers.layer;
+        layer isa Layer && layer.transformation === identity && layer.data === nothing && isempty(layer.positional) && isempty(layer.named))
     header = if plot.header !== nothing
         length(plot.lines) == 1 && alone(only(plot.lines)) && (lines = String[])
         sprint(code, plot.header; context=io)

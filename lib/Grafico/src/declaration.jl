@@ -7,14 +7,13 @@ end
 Base.show(io::IO, path::Path) = print(io, ":", join(path.names, "."))
 
 # A value computed from paths, such as `resistance(:data.V, :data.I)`: `f` takes the value of each
-# path, in order, and runs once for each item. `text` is the code as written.
+# path, in order, and runs once for each item. `code` is the expression in the `@plot` block.
 struct Formula
     f::Function
     paths::Vector{Path}
-    text::String
+    code::Any
 end
 (formula::Formula)(items) = map(formula.f, (path(items) for path in formula.paths)...)
-Base.show(io::IO, formula::Formula) = print(io, formula.text)
 
 # The result of a named line of a `@plot` block, such as `f` after `f = fit(...)`, which a setting
 # such as `annotate(:fit_label, f)` takes before the plot is drawn.
@@ -34,12 +33,12 @@ end
 
 # A legend text that reads values of the input or of named results: `text(entry, rows, results)` is
 # the text of `entry`. `rows` are the `LegendRows` of `header`, the header's mapping with the paths
-# that the text reads, and `results` are the named results of the block. `code` is the text as
-# written, such as `"chip $(:chip)"`.
+# that the text reads, and `results` are the named results of the block. `code` is the expression in
+# the `@plot` block, such as `"chip $(:chip)"`.
 struct LegendText
     text::Function
     header::Any
-    code::String
+    code::Any
 end
 
 function inherit end
