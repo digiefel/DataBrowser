@@ -393,6 +393,10 @@ function _update_native_layout!(layout, specification, reusable, current)
         for ((_, _, child_spec), (block, _)) in current
             child_spec isa Makie.BlockSpec || continue
             (block isa Axis || block isa Axis3) || continue
+            # Makie sets the limits before it swaps the plots, and does not fit the axis to the new
+            # plots: without this, the end of a morph keeps the limits of the plots before it.
+            # TODO: this also undoes a zoom by the reader whenever the figure changes.
+            Makie.reset_limits!(block)
             for fn in child_spec.then_funcs
                 fn isa _InspectorHook && fn(block)
             end
