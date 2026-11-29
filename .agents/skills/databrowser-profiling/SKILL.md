@@ -1,6 +1,6 @@
 ---
 name: databrowser-profiling
-description: Interactively profile DataBrowser to find where time goes (startup, a scan, read/process/cache work, a GUI action, a plot). Use whenever investigating DataBrowser performance in this repo — a slow operation, a hotspot, throughput or latency, or the timing impact of a change. Runs a live Revise session against the RuO2 project and reads TimerOutputs timing trees. Instrumentation, not a sampling profiler.
+description: Interactively profile DataBrowser to find where time goes (startup, a scan, read/process/cache work, a GUI action, a plot), and to find what compiles after precompilation. Use whenever investigating DataBrowser performance in this repo — a slow operation, a hotspot, throughput or latency, or the timing impact of a change. Runs a live Revise session against the RuO2 project and reads TimerOutputs timing trees. Instrumentation, not a sampling profiler.
 ---
 
 # Profiling DataBrowser
@@ -146,3 +146,44 @@ reload — no restart. `@timed_dbg` lives in `DataBrowserAPI`:
 
 Sections record when their `level` (default 1) is <= the active level. Markers are
 inert in production, so leaving them in the code costs nothing.
+
+## 6. Find the compile pauses
+
+Once precompilation is over, DataBrowser should run compiled code only: every pause to compile after
+the `using` lines is a fault, whatever its size. Julia compiles a method for the concrete types of
+each call; a call from compiled code into a method not compiled for its types makes Julia infer
+that method and all it calls, for those types, then generate their code. One such call can bring
+thousands of methods: `open_browser` once brought 2,000.
+
+The bench records two numbers of it, `open_compile_s` and `reopen_compile_s` (see `test/README.md`).
+To see what compiles in a real session, trace it from the end of its `using` lines, at one thread:
+with several threads, a thread that waits for the compiler counts the wait as its own compile time.
+
+```julia
+# in the script, right after its `using` lines; run it with --threads=1,0 2> trace.txt
+ccall(:jl_force_trace_compile_timing_enable, Cvoid, ())
+```
+
+```sh
+julia .agents/skills/databrowser-profiling/compiles.jl trace.txt 30
+```
+
+The methods fall in three groups, each with its own fix:
+
+- **Package code for package types**, such as the server's replies: the precompile workload in
+  `src/Precompile.jl` does not run that code yet. Extend the workload with the operation.
+- **Package code for types that the project shapes**, the share that `compiles.jl` reports, such as
+  `prepare!(::DuckDBStore, ::UInt64, ::NamedCollection{:site,:processed})`: it compiles again for
+  each project and kind, and no workload can cover it.
+- **The project's own code** and the packages it calls, which compile once per session.
+
+To tell whether a package invalidates compiled code, run the workload again after the `using`
+lines of the project, as `DataBrowser._precompile_engine()`: it should compile almost nothing.
+For the calls that bring the most inference, SnoopCompile is in the `bench` environment:
+
+```julia
+using SnoopCompileCore
+tinf = @snoop_inference begin ... end
+using SnoopCompile
+sort(tinf.children; by=inclusive, rev=true)   # each call into code that was not compiled
+```
