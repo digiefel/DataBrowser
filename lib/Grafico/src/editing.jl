@@ -212,7 +212,9 @@ end
 
 The plot with the legend setting `key` set to `value`, as `legend(key = value)` sets it. A role such
 as `:color` sets the text of its entries. A `position` other than `:inside` removes `halign` and
-`valign`, which place a legend inside the panel.
+`valign`, which place a legend inside the panel. When the legend moves into or out of a column of
+the figure, such as from `:right` to `:inside`, the plot also loses the `colsizes` of its
+[`layout`](@ref), which no longer match the columns; the same holds for rows and `rowsizes`.
 """
 function set_legend(plot::Graphic, key::Symbol, value)
     if key in LEGEND_ROLES
@@ -222,7 +224,19 @@ function set_legend(plot::Graphic, key::Symbol, value)
     end
     legend = _set_key(plot.legend, key, value)
     key === :position && value !== :inside && (legend = Base.structdiff(legend, NamedTuple{(:halign, :valign)}))
+    plot = _without_moved_sizes(plot, plot.legend, legend)
     return Accessors.@set plot.legend = legend
+end
+
+# The plot without the sizes of the columns or the rows that a legend or a colorbar enters or leaves
+# when its settings change from `old` to `new`, such as from `position = :right` to `show = false`.
+function _without_moved_sizes(plot::Graphic, old::NamedTuple, new::NamedTuple)
+    side(settings) = get(settings, :show, true) ? get(settings, :position, :right) : :hidden
+    (side(old) === side(new) || plot.layout === nothing) && return plot
+    for (key, sides) in ((:colsizes, (:left, :right)), (:rowsizes, (:top, :bottom)))
+        (side(old) in sides || side(new) in sides) && (plot = set_layout(plot, key, nothing))
+    end
+    return plot
 end
 
 """
@@ -272,10 +286,13 @@ remove_inset(plot::Graphic, index::Int) = Accessors.@set plot.insets = deleteat!
     set_layout(plot::Graphic, key::Symbol, value) -> Graphic
 
 The plot with the layout setting `key` set to `value`, as `layout(key = value)` sets it, such as
-`set_layout(plot, :colsizes, [Relative(0.6), Relative(0.4)])`.
+`set_layout(plot, :colsizes, [Relative(0.6), Relative(0.4)])`. A `value` of `nothing` removes the
+setting.
 """
-set_layout(plot::Graphic, key::Symbol, value) =
-    Accessors.@set plot.layout = LayoutSpec(_set_key(plot.layout === nothing ? (;) : plot.layout.settings, key, value))
+function set_layout(plot::Graphic, key::Symbol, value)
+    settings = _set_key(plot.layout === nothing ? (;) : plot.layout.settings, key, value)
+    return Accessors.@set plot.layout = isempty(settings) ? nothing : LayoutSpec(settings)
+end
 
 """
     set_inspector(plot::Graphic, spec) -> Graphic
@@ -287,9 +304,15 @@ set_inspector(plot::Graphic, spec::Union{Nothing,InspectorSpec}) = Accessors.@se
 """
     set_colorbar(plot::Graphic, key::Symbol, value) -> Graphic
 
-The plot with the colorbar setting `key` set to `value`, as `colorbar(key = value)` sets it.
+The plot with the colorbar setting `key` set to `value`, as `colorbar(key = value)` sets it. As with
+[`set_legend`](@ref), a colorbar that enters or leaves a column or a row removes the `colsizes` or
+`rowsizes` of the layout.
 """
-set_colorbar(plot::Graphic, key::Symbol, value) = Accessors.@set plot.colorbar = _set_key(plot.colorbar, key, value)
+function set_colorbar(plot::Graphic, key::Symbol, value)
+    colorbar = _set_key(plot.colorbar, key, value)
+    plot = _without_moved_sizes(plot, plot.colorbar, colorbar)
+    return Accessors.@set plot.colorbar = colorbar
+end
 
 # The handles of a mark: the points that an editor shows and drags.
 
