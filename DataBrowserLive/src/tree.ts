@@ -1,7 +1,10 @@
-// The declaration is in Julia: kind :tree, input items, output selection, state expanded, failed and
-// scrollTop. This client draws every view of kind :tree with this renderer. The host gives the tree
-// as lines, one for each item at one place of the tree, so the renderer holds only the lines on screen.
+// The declaration is in Julia: kind :tree, input items, output selection, and the states of
+// `TreeView`. This client draws every view of kind :tree with this renderer. The host gives the tree
+// as lines, one for each item at one place of the tree, so the renderer holds only the lines on
+// screen. The host also sorts and filters the tree, by the states that the header writes.
 //
+//     [Filter            ] [Sort: Label ▲]   ← the state filter, and the state sort in a menu
+//     (check ✕) (2 ≤ pulse ≤ 5 ✓) + Filter    ← the states tags and conditions: shown, hidden ✕ or alone ✓
 //     ▾ samples              4
 //         a                  ●
 //         b                  ●
@@ -11,13 +14,25 @@
 
 import './tree.css'
 import { around, renderer } from './renderer'
+import { pick } from './picker'
 import { whole, type Reply } from './runtime'
 
 const LINE_HEIGHT = 22
 const INDENT = 14
 const TRIANGLE = '<svg viewBox="0 0 8 8" width="8" height="8"><path d="M2 1l4 3-4 3z" fill="currentColor"/></svg>'
 
-type Line = { id: string; label: string; depth: number; group: boolean; expanded: boolean; count: number; readiness: string }
+type Line = {
+  id: string
+  label: string
+  depth: number
+  group: boolean
+  expanded: boolean
+  count: number
+  readiness: string
+  color: string
+}
+// A condition of the state `conditions`, as `MetadataCondition` in Julia.
+type Condition = { key: string; text: string; from: string; to: string; show: string }
 
 // The list of ids that a state or an output holds; an output that was never written holds none.
 const ids = (reply: Reply): string[] => ((whole(reply) as unknown[] | null) ?? []).map(String)
@@ -31,6 +46,7 @@ const fill = (div: HTMLElement, line: Line, at: number) => {
   const [twisty, label, count, mark] = Array.from(div.children) as HTMLElement[]
   if (twisty.innerHTML !== (line.group ? TRIANGLE : '')) twisty.innerHTML = line.group ? TRIANGLE : ''
   if (label.textContent !== line.label) label.textContent = line.label
+  label.style.color = line.color
   const counted = line.group ? String(line.count) : ''
   if (count.textContent !== counted) count.textContent = counted
   mark.className = `tree-mark ${line.readiness}`
@@ -75,11 +91,56 @@ const toLine = (row: any): Line => ({
   expanded: Boolean(row.expanded),
   count: Number(row.count),
   readiness: String(row.readiness),
+  color: String(row.color ?? ''),
 })
 
 // What the tree does with the failed reads, and the next choice that a click on the badge makes.
 const NEXT: Record<string, string> = { hide: 'only', only: 'show', show: 'hide' }
 const MARK: Record<string, string> = { hide: '✕', only: '✓', show: '' }
+// A click on a tag or a condition moves it from shown to hidden, to shown alone, and back.
+const STEP: Record<string, string> = { show: 'hide', hide: 'only', only: 'show' }
+
+// The name of a key of the state `sort`.
+const keyName = (key: string) => (key === 'label' ? 'Label' : key === 'id' ? 'Id' : key)
+
+// The text of the button of a condition, as `2 ≤ pulse ≤ 5`.
+const conditionText = (c: Condition) => {
+  const from = c.from.trim()
+  const to = c.to.trim()
+  const range = from && to ? `${from} ≤ ${c.key} ≤ ${to}` : from ? `${c.key} ≥ ${from}` : to ? `${c.key} ≤ ${to}` : c.key
+  return c.text ? `${range} contains ${c.text}` : range
+}
+
+// Open a menu at the place `x`, `y` of the page with the elements `content`. It closes on a click
+// outside it and on Escape, and the returned function closes it too.
+const menu = (x: number, y: number, content: HTMLElement[]) => {
+  const panel = document.createElement('div')
+  panel.className = 'tree-menu'
+  panel.append(...content)
+  panel.style.left = `${Math.min(x, window.innerWidth - 220)}px`
+  panel.style.top = `${y}px`
+  const close = () => {
+    panel.remove()
+    document.removeEventListener('pointerdown', outside, true)
+    document.removeEventListener('keydown', escape, true)
+  }
+  // The picker opens above the menu, so a click in the picker keeps the menu.
+  const outside = (event: Event) => panel.contains(event.target as Node) || document.querySelector('db-picker') || close()
+  const escape = (event: KeyboardEvent) => event.key === 'Escape' && !document.querySelector('db-picker') && close()
+  document.addEventListener('pointerdown', outside, true)
+  document.addEventListener('keydown', escape, true)
+  document.body.append(panel)
+  return close
+}
+
+// A button with the text `text` that calls `f`.
+const button = (text: string, f: (event: MouseEvent) => void, className = 'tree-button') => {
+  const b = document.createElement('button')
+  b.className = className
+  b.textContent = text
+  b.onclick = f
+  return b
+}
 
 export default renderer('tree', (el, rt, view) => {
   // The spacer has the height of the whole tree, and holds only the visible lines.
@@ -103,13 +164,36 @@ export default renderer('tree', (el, rt, view) => {
   inbox.hidden = true
   inbox.innerHTML = '<div class="tree-separator"></div><div class="tree-inbox-list"><div class="tree-spacer"><div class="tree-lines"></div></div></div>'
   const inboxList = inbox.querySelector<HTMLElement>('.tree-inbox-list')!
+  // The header: the text filter, the Sort button, and the bar of the tags and the conditions.
+  const header = document.createElement('div')
+  const field = document.createElement('input')
+  const sortButton = button('Sort: Label ▲', () => openSort())
+  const filters = document.createElement('div')
+  const empty = document.createElement('div')
+  header.className = 'tree-header'
+  field.className = 'tree-filter'
+  field.placeholder = 'Filter'
+  field.spellcheck = false
+  field.title = 'Words separated by commas: run, -old'
+  sortButton.title = 'Sort'
+  filters.className = 'tree-filters'
+  empty.className = 'tree-empty'
+  empty.textContent = 'No matches'
+  empty.hidden = true
+  header.append(field, sortButton)
   el.classList.add('tree')
-  el.append(main, bar, inbox)
+  el.append(header, filters, empty, main, bar, inbox)
 
   let top = 0 // the scroll position to draw
   let written = 0 // the scroll position last written to the view's state
   let settling = 0 // the timer that writes the scroll position once the scroll stops
   let expanded: string[] = [] // the ids of the expanded groups, as the view's state holds them
+  let collapsed: string[] = [] // the ids of the groups collapsed while the filters open them
+  let sort: [string, boolean][] = [['label', false]] // the state sort: each key, and whether it is descending
+  let tags: Record<string, string> = {} // the state tags: the name of a tag, and "hide" or "only"
+  let conditions: Condition[] = [] // the state conditions
+  let known: { name: string; color: string }[] = [] // the tags of the workspace
+  let keys: { key: string; range: boolean }[] = [] // the metadata keys of the workspace
   let selected: string[] = [] // the ids of the selected items, as the view's output holds them
   let cursor = -1 // the number of the line that the keyboard moves from
   let anchor = -1 // the number of the line where a range selection starts
@@ -137,6 +221,7 @@ export default renderer('tree', (el, rt, view) => {
         total = batch.total
         first = rows[0]
         shown = batch.table.toArray().map(toLine)
+        empty.hidden = total > 0 || !(field.value.trim() || Object.keys(tags).length || conditions.some(c => c.show !== 'show'))
         const chosen = new Set(selected)
         spacer.style.height = `${total * LINE_HEIGHT}px`
         lines.style.top = `${first * LINE_HEIGHT}px`
@@ -152,11 +237,156 @@ export default renderer('tree', (el, rt, view) => {
     }
   }
 
-  // Expand the group `id`, or collapse it when it is expanded. The host reads the lines after the write.
-  const toggle = (id: string) => {
-    expanded = expanded.includes(id) ? expanded.filter(x => x !== id) : [...expanded, id]
+  // Expand the group of `line`, or collapse it when it is open. A group that the filters open
+  // collapses into the state `collapsed`. The host reads the lines after the write.
+  const toggle = (line: Line) => {
+    const id = line.id
+    expanded = line.expanded ? expanded.filter(x => x !== id) : [...expanded, id]
+    collapsed = line.expanded ? [...collapsed, id] : collapsed.filter(x => x !== id)
     rt.write(view.state.expanded, expanded)
+    rt.write(view.state.collapsed, collapsed)
     draw()
+  }
+
+  // Write the tags and the conditions to the view's state. The groups collapsed under the earlier
+  // filters open again under the new ones.
+  const writeFilters = () => {
+    rt.write(view.state.tags, tags)
+    rt.write(view.state.conditions, conditions)
+    if (collapsed.length) rt.write(view.state.collapsed, (collapsed = []))
+    drawFilters()
+    draw()
+  }
+  // The text filter reaches the host once the typing pauses.
+  let pausing = 0
+  field.oninput = () => {
+    clearTimeout(pausing)
+    pausing = window.setTimeout(() => {
+      rt.write(view.state.filter, field.value)
+      if (collapsed.length) rt.write(view.state.collapsed, (collapsed = []))
+      draw()
+    }, 150)
+  }
+
+  // The Sort button names the keys. Its menu has one line for each key, by the first and then by
+  // the others: the key, which a click changes through the picker, its direction, and ×.
+  const drawSort = () => {
+    sortButton.textContent = `Sort: ${sort.map(([key, down]) => `${keyName(key)} ${down ? '▼' : '▲'}`).join(', ') || 'None'}`
+  }
+  let closeSort = () => {}
+  const writeSort = () => {
+    rt.write(view.state.sort, sort)
+    drawSort()
+    draw()
+    openSort()
+  }
+  const choose = (chosen: (key: string) => void) =>
+    pick('Sort by', ['label', 'id', ...keys.map(k => k.key)].map(key => ({ label: keyName(key), value: key })), chosen)
+  const openSort = () => {
+    closeSort()
+    const rows = sort.map(([key, down], i) => {
+      const row = document.createElement('div')
+      row.className = 'tree-menu-row'
+      row.append(
+        Object.assign(document.createElement('span'), { className: 'tree-menu-word', textContent: i === 0 ? 'by' : 'then' }),
+        button(`${keyName(key)} ▾`, () => choose(next => ((sort[i] = [next, down]), writeSort()))),
+        Object.assign(button(down ? '▼' : '▲', () => ((sort[i] = [key, !down]), writeSort())), { title: down ? 'Descending' : 'Ascending' }),
+      )
+      // The only key stays: the tree has an order.
+      if (sort.length > 1) row.append(button('×', () => (sort.splice(i, 1), writeSort())))
+      return row
+    })
+    const more = button(sort.length ? '+ Then by' : '+ Sort by', () => choose(key => (sort.push([key, false]), writeSort())))
+    const rect = sortButton.getBoundingClientRect()
+    closeSort = menu(rect.left, rect.bottom + 2, [...rows, more])
+  }
+
+  // The filter bar: a button for each tag, in its color, and for each condition, then + Filter. A
+  // click moves a button from shown to hidden ✕, to shown alone ✓, and back. A right click on a
+  // condition opens its editor.
+  let closeEditor = () => {}
+  const drawFilters = () => {
+    const mark = (show: string) => (show === 'hide' ? ' ✕' : show === 'only' ? ' ✓' : '')
+    const tagButtons = known.map(tag => {
+      const show = tags[tag.name] ?? 'show'
+      const b = button(tag.name + mark(show), () => {
+        const next = STEP[show]
+        if (next === 'show') delete tags[tag.name]
+        else tags[tag.name] = next
+        writeFilters()
+      }, `tree-chip ${show}`)
+      b.style.setProperty('--chip', tag.color)
+      return b
+    })
+    const conditionButtons = conditions.map((c, i) => {
+      const b = button(conditionText(c) + mark(c.show), () => ((conditions[i] = { ...c, show: STEP[c.show] ?? 'show' }), writeFilters()), `tree-chip ${c.show}`)
+      b.title = 'Right-click to change'
+      b.oncontextmenu = event => (event.preventDefault(), openEditor(i))
+      return b
+    })
+    const add = button('+ Filter', () =>
+      pick('Filter by', keys.map(k => ({ label: k.key, value: k.key })), key => {
+        conditions.push({ key, text: '', from: '', to: '', show: 'only' })
+        writeFilters()
+        openEditor(conditions.length - 1)
+      }),
+    )
+    add.title = 'Filter by a metadata key'
+    filters.replaceChildren(...tagButtons, ...conditionButtons, add)
+  }
+  // The editor of the condition `i`, below its button: a range for the values that Julia compares,
+  // as numbers and dates, or else a text that the values contain; and Remove.
+  const openEditor = (i: number) => {
+    closeEditor()
+    const c = conditions[i]
+    const range = keys.find(k => k.key === c.key)?.range ?? false
+    const input = (name: 'text' | 'from' | 'to', placeholder: string) => {
+      const box = document.createElement('input')
+      box.className = 'tree-filter'
+      box.placeholder = placeholder
+      box.value = c[name]
+      box.spellcheck = false
+      box.oninput = () => {
+        conditions[i] = { ...conditions[i], [name]: box.value }
+        writeFilters()
+      }
+      return box
+    }
+    const title = Object.assign(document.createElement('div'), { className: 'tree-menu-word', textContent: c.key })
+    const fields = range ? [input('from', 'From'), input('to', 'To')] : [input('text', 'Contains')]
+    const remove = button('Remove', () => (conditions.splice(i, 1), writeFilters(), closeEditor()))
+    const rect = filters.children[known.length + i].getBoundingClientRect()
+    closeEditor = menu(rect.left, rect.bottom + 2, [title, ...fields, remove])
+    fields[0].focus()
+  }
+
+  // Select the items that pass the filters, from every line of the tree.
+  // TODO(scale): the read gives every line; ask the host for the ids that pass instead.
+  const selectPassing = async () => {
+    const batch = await rt.read(view.inputs.items, { columns: ['id', 'passes'] })
+    if (batch.kind !== 'items') return
+    selected = [...new Set(batch.table.toArray().filter(row => row.passes).map(row => String(row.id)))]
+    rt.write(view.outputs.selection, selected)
+    draw()
+  }
+
+  // The menu of a group: Select members.
+  // TODO: put tags on the items, as the menu of the earlier tree did.
+  lines.oncontextmenu = event => {
+    const div = (event.target as HTMLElement).closest<HTMLElement>('.tree-line')
+    const line = div && shown[Number(div.dataset.line) - first]
+    if (!line?.group) return
+    event.preventDefault()
+    const close = menu(event.clientX, event.clientY, [
+      button('Select members', async () => {
+        close()
+        const batch = await rt.read(view.inputs.items, { group: line.id, columns: ['id'] })
+        if (batch.kind !== 'items') return
+        selected = [...new Set(batch.table.toArray().map(row => String(row.id)))]
+        rt.write(view.outputs.selection, selected)
+        draw()
+      }),
+    ])
   }
 
   // Select the item of `line`: alone, added to or removed from the selection, or with every line from the anchor.
@@ -252,32 +482,38 @@ export default renderer('tree', (el, rt, view) => {
     const target = event.target as HTMLElement
     const line = target.closest<HTMLElement>('.tree-line')
     if (!line) return
-    if (target.closest('.tree-twisty') && line.classList.contains('group')) return toggle(line.dataset.id!)
+    if (target.closest('.tree-twisty') && line.classList.contains('group')) return toggle(shown[Number(line.dataset.line) - first])
     select(Number(line.dataset.line), event.shiftKey ? 'range' : event.metaKey || event.ctrlKey ? 'toggle' : 'one')
   }
   // The window has the keyboard focus, so the keys arrive there.
   const parent = el.parentElement
-  const keys = (event: KeyboardEvent) => {
-    if (!el.isConnected) return parent?.removeEventListener('keydown', keys)
+  const pressed = (event: KeyboardEvent) => {
+    if (!el.isConnected) return parent?.removeEventListener('keydown', pressed)
+    // A text field takes its own keys.
+    if ((event.target as HTMLElement).closest('input')) return
+    if ((event.metaKey || event.ctrlKey) && !event.altKey && event.code === 'KeyA') {
+      event.preventDefault()
+      return selectPassing()
+    }
     if (event.altKey || event.metaKey || event.ctrlKey) return
     const line = shown[cursor - first]
     if (event.key === 'ArrowDown' || event.key === 'ArrowUp') {
       select(Math.min(Math.max(cursor + (event.key === 'ArrowDown' ? 1 : -1), 0), total - 1), event.shiftKey ? 'range' : 'one')
     } else if (event.key === 'ArrowRight' && line) {
       // Expand a collapsed group, and move into an expanded one.
-      line.group && !line.expanded ? toggle(line.id) : select(cursor + 1)
+      line.group && !line.expanded ? toggle(line) : select(cursor + 1)
     } else if (event.key === 'ArrowLeft' && line) {
       // Collapse an expanded group, and move from any other line to the group above it.
       let above = cursor - first - 1
       while (above >= 0 && shown[above].depth >= line.depth) above--
-      if (line.expanded) toggle(line.id)
+      if (line.expanded) toggle(line)
       else if (above >= 0) select(first + above)
     } else if (event.key.length === 1 && (event.key !== ' ' || typed)) {
       jump(event.key)
     } else return
     event.preventDefault()
   }
-  parent?.addEventListener('keydown', keys)
+  parent?.addEventListener('keydown', pressed)
   new ResizeObserver(draw).observe(main)
 
   // The expanded groups and the selection can also change in the host or in another window.
@@ -288,6 +524,35 @@ export default renderer('tree', (el, rt, view) => {
   rt.subscribe(view.outputs.selection, async () => {
     selected = ids(await rt.read(view.outputs.selection))
     draw()
+  })
+  // The order and the filters can change in the host too. The text field keeps what the person
+  // types while it has the keyboard.
+  rt.subscribe(view.state.collapsed, async () => (collapsed = ids(await rt.read(view.state.collapsed))))
+  rt.subscribe(view.state.sort, async () => {
+    sort = ((whole(await rt.read(view.state.sort)) as [string, boolean][] | null) ?? []).map(([key, down]) => [String(key), Boolean(down)])
+    drawSort()
+  })
+  rt.subscribe(view.state.filter, async () => {
+    const text = String(whole(await rt.read(view.state.filter)) ?? '')
+    if (document.activeElement !== field) field.value = text
+  })
+  rt.subscribe(view.state.tags, async () => {
+    tags = { ...((whole(await rt.read(view.state.tags)) as Record<string, string> | null) ?? {}) }
+    drawFilters()
+  })
+  rt.subscribe(view.state.conditions, async () => {
+    conditions = ((whole(await rt.read(view.state.conditions)) as Condition[] | null) ?? []).map(c => ({ ...c }))
+    drawFilters()
+  })
+  // The tags and the metadata keys of the workspace, which the filter bar and the Sort menu offer.
+  rt.subscribe('tags', async () => {
+    const batch = await rt.read('tags')
+    known = batch.kind === 'table' ? batch.table.toArray().map(row => ({ name: String(row.name), color: String(row.color) })) : []
+    drawFilters()
+  })
+  rt.subscribe('metadata', async () => {
+    const batch = await rt.read('metadata')
+    keys = batch.kind === 'table' ? batch.table.toArray().map(row => ({ key: String(row.key), range: Boolean(row.range) })) : []
   })
   // Start from the scroll position kept in the view's state, when the host has one.
   // TODO: two windows of one view should each keep their own scroll position.

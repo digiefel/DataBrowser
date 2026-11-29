@@ -167,3 +167,106 @@
   border: 0;
   background: var(--tree-failed);
 }
+
+/* The header above the tree: the text filter, which takes the line up to the Sort button. */
+.tree-header {
+  display: flex;
+  gap: 6px;
+  padding: 4px 6px 2px;
+}
+
+.tree-filter {
+  flex: 1;
+  min-width: 0;
+  box-sizing: border-box;
+  padding: 2px 6px;
+  border: 1px solid var(--line);
+  border-radius: 4px;
+  outline: none;
+  background: var(--background);
+  color: var(--text);
+  font: inherit;
+}
+
+.tree-filter:focus {
+  border-color: var(--accent);
+}
+
+.tree-button {
+  padding: 2px 8px;
+  border: 1px solid var(--line);
+  border-radius: 4px;
+  background: var(--bar);
+  white-space: nowrap;
+}
+
+.tree-button:hover {
+  background: var(--hover);
+}
+
+/* The filter bar: one chip for each tag, in the color of the tag, and for each condition. A hidden
+   chip is pale, and a chip shown alone is strong. */
+.tree-filters {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 4px;
+  padding: 2px 6px 4px;
+  border-bottom: 1px solid var(--line);
+}
+
+.tree-filters .tree-button {
+  padding: 0 6px;
+  font-size: 11px;
+  border-style: dashed;
+  color: var(--dim);
+}
+
+.tree-chip {
+  --chip: var(--dim);
+  padding: 0 8px;
+  border-radius: 9px;
+  font-size: 11px;
+  background: color-mix(in srgb, var(--chip) 30%, transparent);
+  white-space: nowrap;
+}
+
+.tree-chip.hide {
+  background: color-mix(in srgb, var(--chip) 12%, transparent);
+  color: var(--dim);
+}
+
+.tree-chip.only {
+  background: color-mix(in srgb, var(--chip) 55%, transparent);
+  font-weight: 600;
+}
+
+.tree-empty {
+  padding: 8px;
+  color: var(--dim);
+}
+
+/* The menus of the Sort button, of a condition and of a group. */
+.tree-menu {
+  position: fixed;
+  z-index: 5;
+  display: flex;
+  flex-direction: column;
+  gap: 4px;
+  min-width: 140px;
+  padding: 6px;
+  background: var(--bar);
+  border: 1px solid var(--line);
+  border-radius: 6px;
+  box-shadow: 0 8px 24px rgb(0 0 0 / 0.25);
+}
+
+.tree-menu-row {
+  display: flex;
+  align-items: center;
+  gap: 4px;
+}
+
+.tree-menu-word {
+  min-width: 32px;
+  color: var(--dim);
+}

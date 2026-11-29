@@ -363,7 +363,8 @@ Every change keeps `tags.txt` human-readable and recoverable independently of th
 
 - [ ] Assign and unassign tags in the client, including multi-selection, and define a new tag
   there.
-- [ ] Set the visibility of each tag in a tree view: shown, hidden, or only.
+- [x] Set the visibility of each tag in a tree view: shown, hidden, or only: the state `tags` of
+  `TreeView`, and the filter bar above the tree in DataBrowserLive.
 - [ ] A tag can leave its items out of group `process`.
 - [ ] Edit the colour and the priority of a tag, and remove a tag, in the client.
 - [ ] Open question: what a client may define. It can write only to the files of the workspace,
@@ -406,7 +407,9 @@ selection model.
   results for views. Its conditions include which groups hold an item and which `process` gave
   it. `select(workspace, f)` keeps the answer of one function current.
 - [ ] Add a visual filter builder to the client.
-- [ ] Set the order of a tree view in the client, and keep it with the view.
+- [x] Set the order of a tree view in the client, and keep it with the view.
+- [x] Filter a tree view by text, tags and metadata conditions, with the groups that hold what
+  passes opened above it: the states `filter`, `tags` and `conditions` of `TreeView`.
 - [ ] Support flattening, grouping, sorting, and filtering without copying item state into a client.
 - [ ] Group across a level of groups, for example "group across wafer": the groups whose values are
   equal once that level is left out form one group, and the group `process` runs on each. The
