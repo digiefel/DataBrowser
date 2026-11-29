@@ -79,6 +79,14 @@ that draws a plot written as code, for the selection:
 - "+" adds a value, a layer, a scale or an analysis such as `fit`, offering only what the plot can
   use; "×" removes one. The eye button hides a layer by writing `@invisible` before its line.
 
+The viewer of WgpuMakie has an editor panel of its own for a figure drawn from a `@plot` plot. A
+plot is a value of type `Graphic`, and each change in the panel makes a new plot from the old one
+with an editing function of Grafico, such as `set_visual(plot, 1, :color, :red)`; the figure then
+draws the new plot. The code under the figure is `repr(plot)`, code that makes the plot again. Text
+typed in the panel is evaluated, so the code shows its value: `6 * 4` becomes `24`. A table of data
+or an anonymous function has no name in the plot, so it shows as a comment, such as
+`data(#= table with columns x, y =#)`.
+
 The Inspector panel at the right, the code overlays and selection from the code are not built.
 Makie's own data inspector shows the values of the plot element under the mouse as a tooltip.
 

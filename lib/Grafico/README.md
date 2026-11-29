@@ -261,6 +261,36 @@ end
 ```
 
 
+## Editing a plot and printing its code
+
+A plot is a value of type `Graphic`, and `repr(plot)` prints `@plot` code that makes it again. The
+editing functions each give a new plot with one part changed: a line, given by its place among the
+lines of the block, a mapping, a scale, the legend, the theme and the other settings.
+
+```julia
+plot = @plot data(rows) * mapping(:V, :I) begin
+    visual(Scatter)
+end
+plot = Grafico.set_visual(plot, 1, :color, :red)
+plot = Grafico.add_line(plot, T(0.5, 2) * TextMark("peak"))
+plot = Grafico.set_legend(plot, :position, :top)
+print(repr(plot))
+```
+
+```
+@plot data(#= table with columns V, I, Chip =#) * mapping(:V, :I) begin
+    visual(Scatter; color = :red)
+    T(0.5, 2) * TextMark("peak")
+    legend(position = :top)
+end
+```
+
+A table of data or an anonymous function has no name in the plot, so it prints as a comment that
+says what it is. Also, `Grafico.graphic(fig)` gives the `Observable` of the plot drawn by a figure:
+setting it to an edited plot draws the new plot in the same figure, and the editor panel of the
+WgpuMakie viewer works this way. For a mark, `Grafico.mark_handles(mark)` lists the points that an
+editor drags and `Grafico.move_mark(mark, handle, x, y)` moves one of them.
+
 ## Complete charts in graphic compositions
 
 `mark(plot)` makes a complete chart, including its axes and guides, available to

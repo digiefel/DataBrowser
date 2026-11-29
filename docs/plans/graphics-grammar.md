@@ -272,8 +272,9 @@ for animation.
 
 ### Today
 
-The editor's annotate tools write marks as lines of `@plot`, such as `T(4.2, 1.6) *
-TextMark("Note")` or `VSpanMark(3, 5)`, and dragging a handle rewrites the numbers of that line.
+The editor's annotate tools add marks to the plot as lines, such as `T(4.2, 1.6) *
+TextMark("Note")` or `VSpanMark(3, 5)`. Dragging a handle of a mark gives the mark a new place with
+`move_mark`, and the code of the plot shows the new numbers.
 Besides marks, Grafico still has two other ways to draw on a figure:
 
 - `AnnotationSpec`, written by `annotate`, which draws the label of a fit. A mark cannot show the

@@ -192,8 +192,8 @@ _is(m::Measure, v::Measure) = m == v
 _style(t::MarkTransform, defaults=(;)) = [k => v for (k, v) in pairs(t.style) if !(haskey(defaults, k) && isequal(defaults[k], v))]
 
 # The mark `m` in its own coordinates, as the function that makes it writes it: `TextMark("peak")`,
-# `VSpanMark(3, 5)` or `PolygonMark([(0, 0), (1, 0), (0, 1)])`. A circle or a rectangle prints as
-# the polygon of its points.
+# `VSpanMark(3, 5)` or `PolygonMark([(0, 0), (1, 0), (0, 1)])`. A circle prints as the polygon of
+# its points.
 # TODO: keep which function made a mark, so that a circle prints as `CircleMark(...)`.
 function _body(io::IO, m::PrimitiveMark)
     p = m.points
@@ -216,6 +216,12 @@ function _body(io::IO, m::PrimitiveMark)
     elseif m.kind === :poly && length(p) == 4 && all(i -> _is(p[i][1], _rel(i in (1, 4) ? 0 : 1)), 1:4) &&
             p[1][2] == p[2][2] && p[3][2] == p[4][2]
         _call(io, "HSpanMark", (p[1][2], p[3][2]), _style(m.transform, (; color=(:gray50, 0.2))))
+    elseif m.kind === :poly && length(p) == 4 && all(c -> iszero(c.pixel) && iszero(c.relative) && c.origin !== :edge, Iterators.flatten(p)) &&
+            p[1][2] == p[2][2] && p[3][2] == p[4][2] && p[1][1] == p[4][1] && p[2][1] == p[3][1] &&
+            p[1][1].data < p[2][1].data && p[1][2].data < p[3][2].data
+        (x1, y1), (x2, y2) = (p[1][1].data, p[1][2].data), (p[3][1].data, p[3][2].data)
+        at = [k => _number(v) for (k, v) in ((:x, (x1 + x2) / 2), (:y, (y1 + y2) / 2)) if !iszero(v)]
+        _call(io, "RectMark", (), [:w => _number(x2 - x1); :h => _number(y2 - y1); at; style])
     else
         _call(io, "PolygonMark", (p,), style)
     end
