@@ -1,6 +1,6 @@
-// Checks the terminal view against the Julia host and the terminal server: starts
-// `examples/live.jl` and the terminal server, shows the terminal in headless Chromium, types
-// into it, floods it with output, reloads the page, and restarts the terminal server.
+// Checks a terminal against the Julia host and the terminal server: starts `examples/live.jl` and
+// the terminal server, opens a terminal with Alt+T in headless Chromium, types into it, floods it
+// with output, reloads the page, and restarts the terminal server.
 // Run with `npm test`. With a folder as argument, the check saves pictures of the terminal there.
 
 import { chromium } from 'playwright'
@@ -17,10 +17,11 @@ const root = fileURLToPath(new URL('../..', import.meta.url))
 const pictures = process.argv[2]
 const folder = mkdtempSync(join(tmpdir(), 'databrowser-'))
 const terminals = join(folder, 'databrowser.terminals')
-// The terminal server is built beside the client, and starts its processes in the repository.
+// The terminal server is built beside the client, and starts its processes in the repository. A
+// terminal runs the shell of the user, which here is `sh` with a plain prompt.
 const cargo = fileURLToPath(new URL('../src-tauri/Cargo.toml', import.meta.url))
 execFileSync('cargo', ['build', '--quiet', '--manifest-path', cargo, '-p', 'terminal-server'], { stdio: 'inherit' })
-const serve = () => spawn(fileURLToPath(new URL('../src-tauri/target/debug/terminal-server', import.meta.url)), ['--folder', terminals], { cwd: root, stdio: 'inherit' })
+const serve = () => spawn(fileURLToPath(new URL('../src-tauri/target/debug/terminal-server', import.meta.url)), ['--folder', terminals], { cwd: root, stdio: 'inherit', env: { ...process.env, SHELL: '/bin/sh', PS1: '$ ', ENV: '' } })
 let server = serve()
 const julia = spawn('julia', ['--project=examples', '--threads=auto', '-i', 'examples/live.jl', folder], { cwd: root, stdio: ['pipe', 'pipe', 'inherit'] })
 const vite = await createServer({ root: fileURLToPath(new URL('..', import.meta.url)), logLevel: 'error', server: { port: 0, strictPort: false } })
@@ -28,8 +29,6 @@ const browser = await chromium.launch({ headless: true })
 let rust
 try {
   await new Promise(resolve => julia.stdout.on('data', text => String(text).includes('Runtime interface') && resolve()))
-  // The terminal of the example runs the shell of the user; here it runs `sh` with a plain prompt.
-  julia.stdin.write('write!(workspace, "view/terminal/state/command", "sh"); write!(workspace, "view/terminal/state/env", Dict("PS1" => "\\$ "))\n')
   await vite.listen()
   const page = await browser.newPage({ viewport: { width: 1400, height: 900 }, deviceScaleFactor: 2, colorScheme: 'dark' })
   const errors = []
@@ -38,15 +37,18 @@ try {
     { prefix: '', file: join(folder, 'databrowser.socket') },
     { prefix: 'terminal/', file: join(terminals, 'terminal.socket') },
   ])
-  while ((await rust.read('view/terminal/state/command')).text !== 'sh') await page.waitForTimeout(100)
   await page.goto(`${vite.resolvedUrls.local[0]}test/index.html`)
+  // Alt+T opens a new terminal, whose window names it in its title.
+  await page.waitForSelector('db-window')
+  await page.keyboard.press('Alt+T')
+  const address = await page.locator('db-window .view', { hasText: 'terminal/' }).textContent()
 
   // What the process printed since the position `from`, once it holds `text`.
   const printed = async (text, from = 0) => {
     for (let tries = 0; tries < 300; tries++) {
       const all = []
       for (let at = from; ; ) {
-        const reply = await rust.read('terminal/terminal/output', { range: [at, at + (1 << 22)] }).catch(() => ({ bytes: [], range: [at, at] }))
+        const reply = await rust.read(`${address}/output`, { range: [at, at + (1 << 22)] }).catch(() => ({ bytes: [], range: [at, at] }))
         if (!reply.bytes.length) break
         all.push(Buffer.from(reply.bytes))
         at = reply.range[1]
@@ -57,7 +59,7 @@ try {
     }
     throw new Error(`the terminal never printed ${text}`)
   }
-  const total = async () => (await rust.read('terminal/terminal/output', { range: [0, 0] })).total
+  const total = async () => (await rust.read(`${address}/output`, { range: [0, 0] })).total
   // The picture of the terminal, once two pictures in a row are the same.
   const canvas = page.locator('.terminal canvas')
   const picture = async name => {
@@ -85,7 +87,7 @@ try {
   await printed('$ ')
   const empty = await picture()
   // A window of another size gives the terminal its rows and columns: first the zoomed window, then a smaller page.
-  const size = async () => (await rust.read('terminal/terminal/size')).fields.map(field => field.value).join(' ')
+  const size = async () => (await rust.read(`${address}/size`)).fields.map(field => field.value).join(' ')
   const resized = async from => {
     for (let tries = 0; (await size()) === from; tries++) {
       assert(tries < 300, 'the terminal keeps its size')
@@ -165,7 +167,7 @@ try {
   await rust.request('terminal/', 'server.stop')
   await new Promise(resolve => server.on('exit', resolve))
   server = serve()
-  while ((await rust.read('terminal/terminal/status')).fields.find(field => field.name === 'state').value !== 'running') await page.waitForTimeout(100)
+  while ((await rust.read(`${address}/status`)).fields.find(field => field.name === 'state').value !== 'running') await page.waitForTimeout(100)
   const next = (await run("echo pid $$ o''f the new shell", 'of the new shell', old)).match(/pid (\d+) of the new shell/)[1]
   assert.notEqual(next, shell)
   assert((await printed('again', old - 200)).includes(`pid ${shell} again`))

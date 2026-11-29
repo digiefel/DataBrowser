@@ -1,8 +1,8 @@
-// The declaration is in Julia: kind :terminal, state command, args, folder, env, limit and scrollBack.
-// The process of a terminal runs in the terminal server, which owns the addresses that start
-// with `terminal/` followed by the id of the view:
+// A terminal belongs to the client: the command `terminal.new` gives it an id, and a window of the
+// layout shows it as `terminal/<id>`. Its process runs in the terminal server, which owns the
+// addresses that start with `terminal/` followed by the id of the terminal:
 //
-//     terminal/<id>/status ──▶ start the process from the state of the view when the server does not hold it
+//     terminal/<id>/status ──▶ start the shell of the user when the server does not hold the terminal
 //     terminal/<id>/output ──▶ the emulator (ghostty.ts) ──▶ the canvas, one cell at a time
 //     terminal/<id>/size   ◀── the rows and columns that fit the window
 //     terminal/<id>/input  ◀── keys and pasted text
@@ -26,6 +26,8 @@ import { whole } from './runtime'
 // The bytes of the output that a window reads when it opens, and the bytes that one read asks for.
 const TAIL = 1 << 20
 const CHUNK = 1 << 19
+// The bytes of output that the terminal server keeps; beyond them, it drops the oldest.
+const LIMIT = 1 << 30
 // Scrolling back loads older output until the emulator holds this many bytes of it.
 // TODO: show output older than this, with a second emulator over the older bytes.
 const HISTORY = 16 << 20
@@ -155,9 +157,8 @@ export default renderer('terminal', async (el, rt, view) => {
       kept = reply.start ?? 0
       let bytes = reply.bytes
       if (position < 0) {
-        // The first read starts at the last bytes of the output, and scrolls back as far as the state `scrollBack` says.
+        // The first read starts at the last bytes of the output.
         restart(Math.max(kept, reply.total - TAIL))
-        queue(async () => emulator.scroll(-Number(whole(await rt.read(view.state.scrollBack)))))
         continue
       }
       // A terminal that printed much more than the window read skips to the last bytes. Scrolling back reads the rest.
@@ -212,14 +213,10 @@ export default renderer('terminal', async (el, rt, view) => {
   }
   rt.subscribe(`${address}/size`, sized)
 
-  // Start the process from the state of the view. The server leaves a terminal that runs as it is.
+  // Start the shell of the user in the folder of the workspace. The server leaves a terminal that runs as it is.
+  // TODO: other commands, such as a Julia REPL, as commands of their own beside `terminal.new`.
   const start = async () => {
-    const value = async (name: string, path?: string[]) => whole(await rt.read(view.state[name], path ? { path } : {}))
-    const env = await value('env')
-    // A long value of a variable is read on its own.
-    for (const name in env) env[name] ??= await value('env', [name])
-    const [command, args, folder, limit] = await Promise.all(['command', 'args', 'folder', 'limit'].map(name => value(name)))
-    await rt.request(address, 'terminal.start', { command, args, folder, env, limit: Number(limit), ...fit() }).catch(error => (status.textContent = error.message))
+    await rt.request(address, 'terminal.start', { command: '', args: [], folder: '', env: {}, limit: LIMIT, ...fit() }).catch(error => (status.textContent = error.message))
   }
   // The server holds no terminal after it starts, so the terminal starts again, and prints after its old output.
   rt.subscribe(`${address}/status`, async () => {
@@ -245,10 +242,7 @@ export default renderer('terminal', async (el, rt, view) => {
   // the system, such as the one that pastes. Enter starts a process that exited again.
   const send = (text: string) => {
     if (!text) return
-    if (emulator.scrolled().back) {
-      emulator.scroll('bottom')
-      rt.write(view.state.scrollBack, 0)
-    }
+    if (emulator.scrolled().back) emulator.scroll('bottom')
     rt.write(`${address}/input`, text)
     draw()
   }
@@ -282,7 +276,6 @@ export default renderer('terminal', async (el, rt, view) => {
 
   // The wheel scrolls through the lines that the emulator holds. At the first of them, older output is read.
   let turned = 0
-  let stored = 0
   el.addEventListener('wheel', event => {
     event.preventDefault()
     turned += event.deltaY / cellHeight
@@ -291,10 +284,6 @@ export default renderer('terminal', async (el, rt, view) => {
     turned -= lines
     emulator.scroll(lines)
     draw()
-    const { back, top } = emulator.scrolled()
-    if (top && lines < 0) queue(older)
-    // The workspace gets the state `scrollBack` once the wheel rests.
-    clearTimeout(stored)
-    stored = window.setTimeout(() => rt.write(view.state.scrollBack, back), 300)
+    if (emulator.scrolled().top && lines < 0) queue(older)
   }, { passive: false })
 })

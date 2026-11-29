@@ -197,7 +197,6 @@ DataBrowserCore.write!
 DataBrowserCore.TableView
 DataBrowserCore.TreeView
 DataBrowserCore.ValueView
-DataBrowserCore.TerminalView
 DataBrowserCore.AllItems
 ```
 

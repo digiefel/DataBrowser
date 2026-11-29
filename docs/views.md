@@ -11,7 +11,7 @@ part of a client that draws one kind of view.
     ───────────                     ─────────────                        ────────
     visualize!(workspace, view) ──▶ the views, with the value     ◀──▶  one renderer for each
     subscribe, read, write!    ◀──▶ and the revision of each of         kind of view: table,
-                                    their inputs, outputs and           tree, plot, terminal
+                                    their inputs, outputs and           tree, plot, value
                                     states
                                          │
                                          ▼
@@ -97,7 +97,6 @@ DataBrowser provides five view types:
 | `TreeView` | `:tree` | `items` | `selection` | `expanded`, `failed`, `scrollTop` |
 | `PlotView` | `:plot` | `items` | | `plot`, `url` |
 | `ValueView` | `:value` | `items` | | `image`, `expanded` |
-| `TerminalView` | `:terminal` | | | `command`, `args`, `folder`, `env`, `limit`, `scrollBack` |
 
 A `TableView` shows one row for each item of its input, with the metadata of the item in the
 columns. A `TreeView` shows items as a tree in which each group holds its members. A source item
@@ -106,7 +105,6 @@ one whose read failed shows in the list at `failed`, and in the tree when its st
 `"show"` or `"only"`. A `PlotView`
 shows a plot that `register_plot!` added for the type of its items. A `ValueView` shows the data
 of each item, which is a value of any type: a table, an array, a text, a struct, or a function.
-A `TerminalView` shows a process, such as a shell; [Terminals](#Terminals) describes it.
 
 ## Adding a view to a workspace
 
@@ -293,60 +291,6 @@ write!(workspace, "view/tree/state/expanded", [lines.id[1]])
 read(workspace, "view/tree/input/items").total    # 3: the group and its two members
 ```
 
-## Terminals
-
-A `TerminalView` is a view of a process: it shows what the process prints, and a person types
-into it. Its fields are all state. Five of them say what to start, and a client writes the sixth:
-
-```julia
-struct TerminalView <: AbstractView
-    command::String             # state: the program to run; the shell of the user when empty
-    args::Vector{String}        # state: the arguments of the program
-    folder::String              # state: where the program starts; the folder of the workspace when empty
-    env::Dict{String,String}    # state: environment variables for the program
-    limit::Int                  # state: the largest number of bytes of output to keep
-    scrollBack::Int             # state: how many lines the terminal is scrolled back from its last line
-end
-DataBrowserAPI.kind(::Type{TerminalView}) = :terminal
-```
-
-```julia
-visualize!(workspace, TerminalView(); id="terminal")                    # a shell
-visualize!(workspace, TerminalView(; command="julia", args=["--project"]); id="repl")
-```
-
-The workspace holds the view and its state, and it runs no process. The client DataBrowserLive
-runs the process in its *terminal server*, a program of its own that keeps the processes of the
-terminals running, and keeps what they print in files. When a window shows the view, the client
-reads the state and asks the terminal server to start the terminal with the id of the view. A
-terminal that already runs stays as it is.
-
-```text
-    the workspace                                 DataBrowserLive                the terminal server
-    view/terminal/state/command, args, ──────▶   a window that shows  ──────▶   the process, and its
-      folder, env, limit                          the view starts the            output in the folder
-    view/terminal/state/scrollBack     ◀──────   terminal `terminal`  ◀──────   databrowser.terminals
-```
-
-What a terminal keeps depends on what restarts:
-
-| What restarts | The process | The output | The state of the view |
-| --- | --- | --- | --- |
-| the client, or the Julia process | keeps running | kept | kept |
-| the terminal server, or the machine | a new process of the same command starts | kept: the new process prints after it | kept |
-
-The values of a terminal that change many times a second are in the terminal server, at
-addresses that start with `terminal/` followed by the id of the view:
-[the runtime interface](runtime-interface.md#Terminals) lists them. A script changes what a
-terminal runs by writing its state, and the change takes effect when the process next starts:
-
-```julia
-write!(workspace, "view/repl/state/args", ["--project", "--threads=4"])
-```
-
-TODO: `read` and `write!` of Julia do not reach the addresses of the terminal server, so a script
-cannot read the output of a terminal or type into it.
-
 ## What the workspace keeps between sessions
 
 The workspace keeps the views in `databrowser.toml`, the settings file of the workspace. The
@@ -400,8 +344,8 @@ DATABROWSER_WORKSPACE=FOLDER npm run tauri dev
     ┌──────────────────────────┐    the socket named     ┌──────────────────────────────┐
     │ the workspace            │◀─ in FOLDER/        ───▶│ DataBrowserLive              │
     │                          │   databrowser.socket    │                              │
-    │   tree, table, plot,     │                         │ ┌─────────┬────────────────┐ │
-    │   terminal               │                         │ │ tree    │ table          │ │
+    │   tree, table, plot      │                         │ ┌─────────┬────────────────┐ │
+    │                          │                         │ │ tree    │ table          │ │
     │ serve(workspace)         │                         │ │         ├────────────────┤ │
     └──────────────────────────┘                         │ │         │ plot           │ │
                                                          │ │         ├────────────────┤ │
@@ -414,6 +358,12 @@ The client shows each view in a *window*, a part of the screen with a title bar,
 show in several windows. Closing a window leaves the view and its values in the workspace. The
 client keeps the arrangement of its windows at the address `layout`, so the arrangement is the
 same after a restart. `DataBrowserLive/README.md` lists the commands and the keys of the client.
+
+A window can also show a *terminal*, a shell of the user that starts in the folder of the
+workspace. The command `terminal.new` (Alt+T) opens one in a new window, and closing its last
+window stops it. The shell runs in the *terminal server*, a program of the client that keeps the
+output in the folder `databrowser.terminals`, so the shell keeps running while the client or the
+Julia process restarts. [The runtime interface](runtime-interface.md#Terminals) describes it.
 
 The whole example runs with:
 

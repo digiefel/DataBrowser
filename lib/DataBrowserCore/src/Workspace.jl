@@ -516,7 +516,6 @@ include("Workspace/Status.jl")
 include("Workspace/Calls.jl")
 include("Workspace/Values.jl")
 include("Workspace/Views.jl")
-include("Workspace/TerminalView.jl")
 include("Workspace/Tree.jl")
 include("Workspace/MemoryDiagnostics.jl")
 

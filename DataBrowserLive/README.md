@@ -64,7 +64,7 @@ type, and runs the chosen command with Enter. Alt is the Option key on a Mac.
 | `Alt+H` `J` `K` `L` | `window.focus-left`, `-down`, `-up`, `-right` | Move the focus to the window on that side |
 | `Alt+Shift+H` `J` `K` `L` | `window.swap-left`, `-down`, `-up`, `-right` | Swap the focused window with the window on that side |
 | `Ctrl+Alt+H` `J` `K` `L` | `window.resize-left`, `-down`, `-up`, `-right` | Move the nearest border of the focused window |
-| `Alt+T` | `terminal.new` | Show a terminal in a new window below the focused one |
+| `Alt+T` | `terminal.new` | Open a new terminal in a window below the focused one |
 | `Alt+C` | `table.columns` | Pick a column of the table in the focused window, to hide it or show it again |
 
 The arrow keys work in place of `H`, `J`, `K` and `L`.
@@ -131,8 +131,9 @@ A window that shows a terminal reads the last 1 MiB of its output, then the byte
 prints, and older output when the user scrolls back, up to 16 MiB. In a terminal, the keys of the
 table above run their commands, and every other key goes to the process.
 
-TODO: `terminal.new` shows a terminal view that the workspace already has, because a client has
-no way to add a view yet. `examples/live.jl` adds one.
+`terminal.new` opens a new terminal, which runs the shell of the user in the folder of the
+workspace, and closing the last window of a terminal stops it. The layout names the window of a
+terminal `terminal/<id>`.
 
 ## Test
 

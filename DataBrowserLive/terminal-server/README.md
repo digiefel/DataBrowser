@@ -61,8 +61,8 @@ position still kept. The default limit is 1 GiB, and a limit of 0 keeps everythi
 
 The server keeps no list of its terminals. A client says what to start, with the request
 `terminal.start`, each time it shows a terminal, and the request changes nothing for a terminal
-that runs. DataBrowserLive takes the command, the arguments, the folder, the environment and the
-limit from the state of the terminal view, which the workspace keeps in `databrowser.toml`.
+that runs. DataBrowserLive starts the shell of the user in the folder of the workspace, with the
+default limit, for each terminal of its layout.
 
 | Event | Processes | Output |
 | --- | --- | --- |
