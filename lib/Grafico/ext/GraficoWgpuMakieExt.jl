@@ -74,10 +74,26 @@ function Makie.save(path::AbstractString, first::Pair{Symbol,Grafico.Graphic}, r
 
     stills = Dict{String,String}()
     rest_frames = Int[]
+    # What each state adds to the one before: the lines and points that the state before did not draw
+    # at the same place. `carried` has the keys of the plots that draw them, the ones the morph draws on
+    # the way included, so a page can leave them out while it brings them in from elsewhere.
+    entering = Dict{String,Any}()
+    carried = Dict{String,Any}()
+    previous = Dict{String,Any}()
+    on_the_way = Dict{String,Any}[]
     function rest!(name)
         capture!()
         push!(rest_frames, length(frames) - 1)
         stills[string(name)] = svg(fig)
+        drawn = drawn_parts(fig, size)
+        if rest_frames != [0]
+            new = [part for part in values(drawn) if !any(old -> same_data(part, old), values(previous))]
+            entering[string(name)] = [delete!(copy(part), "data") for part in new]
+            carried[string(name)] = unique([key for parts in (on_the_way..., drawn) for (key, part) in parts
+                if any(n -> same_data(part, n), new) && !any(old -> same_data(part, old), values(previous))])
+        end
+        previous = drawn
+        empty!(on_the_way)
     end
 
     rest!(Base.first(first))
@@ -86,21 +102,58 @@ function Makie.save(path::AbstractString, first::Pair{Symbol,Grafico.Graphic}, r
         for t in range(0, playback.seconds; step = 1 / framerate)[2:end]
             Grafico.seek!(playback, t)
             capture!()
+            push!(on_the_way, drawn_parts(fig, size))
         end
         Grafico.seek!(playback, playback.seconds)
         rest!(name)
     end
 
-    figure = Dict{String,Any}("grafico" => 1, "size" => collect(size), "duration" => duration,
+    figure = Dict{String,Any}("grafico" => 1, "id" => string(hash((messages, frames)); base = 36),
+        "size" => collect(size), "duration" => duration,
         "states" => [string(Base.first(s)) for s in states], "rest" => rest_frames, "frames" => frames,
         "prelude" => unique(prelude), "messages" => messages, "keys" => keys, "removals" => removals,
-        "stills" => stills)
+        "stills" => stills, "entering" => entering, "carried" => carried)
     runtime = replace(read(joinpath(@__DIR__, "steps", "figure.js"), String),
         "/*GRAFICO-VIEWER*/" => read(viewer.script, String),
         "/*GRAFICO-WASM*/" => base64encode(read(viewer.wasm)))
     write(path, html(string(Base.first(first)), json(figure), runtime, size))
     return path
 end
+
+# The lines and points that the figure draws, by the key of their messages: each with its positions
+# in pixels of the figure from the top left corner, flattened, its color and width, and its data.
+# TODO: other kinds of plots, such as bars and areas, as their outlines.
+function drawn_parts(fig, size)
+    parts = Dict{String,Any}()
+    for plot in Makie.collect_atomic_plots(fig.scene)
+        plot isa Union{Makie.Lines,Makie.Scatter} && plot.visible[] || continue
+        color = plot.color[] isa AbstractVector ? Base.first(plot.color[]) : plot.color[]
+        color isa Makie.Colors.Colorant || continue
+        color = Makie.to_color(color)
+        Makie.Colors.alpha(color) > 0 || continue
+        scene = Makie.parent_scene(plot)
+        origin = scene.viewport[].origin
+        points, data = Float64[], Float64[]
+        for position in plot[1][]
+            append!(data, filter(isfinite, Float64.(position)))
+        end
+        for position in Makie.apply_transform_and_model(plot, plot[1][])
+            x, y = Makie.project(scene, :data, :pixel, position)[Makie.Vec(1, 2)] .+ origin
+            isfinite(x) && isfinite(y) && append!(points, (round(x; digits = 1), round(size[2] - y; digits = 1)))
+        end
+        isempty(points) && continue
+        width = plot isa Makie.Lines ? plot.linewidth[] : plot.markersize[]
+        parts["plot:$(UInt64(objectid(plot)))"] = Dict{String,Any}(
+            "kind" => plot isa Makie.Lines ? "lines" : "points", "points" => points, "data" => data,
+            "color" => "#" * Makie.Colors.hex(color, :RRGGBBAA),
+            "width" => Float64(width isa AbstractVector ? Base.first(width) : width isa Number ? width : 1))
+    end
+    parts
+end
+
+# Whether two parts draw the same kind of thing with the same data, wherever the axes put it.
+same_data(a, b) = a["kind"] == b["kind"] && length(a["data"]) == length(b["data"]) &&
+    all(isapprox(x, y; rtol = 1e-6, atol = 1e-9) for (x, y) in zip(a["data"], b["data"]))
 
 # Which part of the figure a message draws, and the message that removes that part.
 function message_key(msg)

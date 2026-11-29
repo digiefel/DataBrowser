@@ -520,6 +520,10 @@ fig.seek(1.5);        // halfway from the second state to the third
 fig.go("colored");    // move to a state at the recorded speed
 ```
 
+The figure can also take part from the rest of the page. After `fig.bring("fitted", term)`, on the
+way into `fitted`, a copy of the element `term`, such as a term of an equation, flies into the plot
+and turns into the lines and points that `fitted` adds.
+
 The file also holds a vector picture of each state, in SVG, for a printed version of the document.
 The [steps example](examples/recording/steps.jl) saves three states of one plot. The figure is drawn
 by WgpuMakie's WebAssembly viewer, which `lib/WgpuMakie/web/build.sh` builds.
