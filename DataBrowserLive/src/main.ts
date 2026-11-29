@@ -14,7 +14,7 @@ import { renderers, type View } from './renderer'
 import { commands, keyOf, run } from './commands'
 import { pick } from './picker'
 import { toggleStatus } from './status'
-import { ancestors, leaves, neighbor, place, replace, tile, type Direction, type Layout, type Leaf, type Rect, type Split } from './layout'
+import { ancestors, insert, leaves, neighbor, place, remove, replace, tile, type Direction, type Layout, type Leaf, type Rect, type Split } from './layout'
 
 // Whether two JSON values are equal, whatever the order of their keys.
 const same = (a: any, b: any): boolean =>
@@ -176,7 +176,7 @@ class DBTiling extends HTMLElement {
         const second = { id: crypto.randomUUID().slice(0, 8), view: leaf.view }
         this.focused = second.id
         this.zoomed = ''
-        return replace(root, leaf, { split: direction, ratio: 0.5, first: leaf, second })
+        return insert(root, leaf, second, direction)
       })
     commands.set('window.split-right', { title: 'Split right', run: split('right') })
     commands.set('window.split-down', { title: 'Split down', run: split('down') })
@@ -187,11 +187,9 @@ class DBTiling extends HTMLElement {
       run: () =>
         change((root, leaf) => {
           const parent = ancestors(root, leaf.id)![0]
-          if (!parent) return root
-          const other = parent.first === leaf ? parent.second : parent.first
-          this.focused = leaves(other)[0].id
+          if (parent) this.focused = leaves(parent.first === leaf ? parent.second : parent.first)[0].id
           this.zoomed = ''
-          return replace(root, parent, other)
+          return remove(root, leaf)
         }),
     })
 

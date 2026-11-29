@@ -38,6 +38,20 @@ export function replace(node: Layout, target: Layout, by: Layout): Layout {
   return { ...node, first: replace(node.first, target, by), second: replace(node.second, target, by) }
 }
 
+/** The layout `node` with the window `leaf` beside `target`, on its side `side`: the two share the place of `target` in halves. */
+export function insert(node: Layout, target: Layout, leaf: Leaf, side: Direction): Layout {
+  const split = side === 'left' || side === 'right' ? 'right' : 'down'
+  const [first, second] = side === 'left' || side === 'up' ? [leaf, target] : [target, leaf]
+  return replace(node, target, { split, ratio: 0.5, first, second })
+}
+
+/** The layout `node` without the window `leaf`: the other side of its split takes its place. The last window stays. */
+export function remove(node: Layout, leaf: Leaf): Layout {
+  const parent = ancestors(node, leaf.id)?.[0]
+  if (!parent) return node
+  return replace(node, parent, parent.first === leaf ? parent.second : parent.first)
+}
+
 /** A layout with one window for each view: the first takes the left half, the others share the right half. */
 export function tile(views: string[]): Layout | undefined {
   const stack = (ids: string[]): Layout => {
