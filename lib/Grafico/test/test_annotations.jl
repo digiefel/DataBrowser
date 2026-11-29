@@ -25,8 +25,10 @@ _ann_linear_model(x; a = 1.0, b = 0.0) = a .* x .+ b
     @test p isa Grafico.Graphic
     @test length(p.annotations) == 9
     @test length(p.insets) == 1
-    @test occursin("±", p.annotations[1].text)
-    @test occursin("Linear Fit", p.annotations[1].text)
+    ## The plot computes the fit when it is drawn.
+    drawn = Grafico.resolve(p, nothing)
+    @test occursin("±", drawn.annotations[1].text)
+    @test occursin("Linear Fit", drawn.annotations[1].text)
 
     s = spec(p)
     @test s isa Makie.GridLayoutSpec

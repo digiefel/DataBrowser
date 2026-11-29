@@ -48,12 +48,14 @@ function _plain(m::Measure)
 end
 _plain(x::Real) = Float64(x)
 
+_number(x::Real) = isinteger(x) && abs(x) < 1e6 ? Int(x) : x
+
 function Base.show(io::IO, m::Measure)
     terms = String[]
-    iszero(m.data) || push!(terms, repr(m.data))
-    iszero(m.pixel) || push!(terms, string(m.pixel, "px"))
-    iszero(m.relative) || push!(terms, string(m.relative, "rel"))
-    print(io, isempty(terms) ? "0" : join(terms, " + "))
+    iszero(m.data) || push!(terms, repr(_number(m.data)))
+    iszero(m.pixel) || push!(terms, string(_number(m.pixel), "px"))
+    iszero(m.relative) || push!(terms, string(_number(m.relative), "rel"))
+    print(io, isempty(terms) ? (m.origin === :edge ? "0rel" : "0") : join(terms, " + "))
 end
 
 """
@@ -392,8 +394,10 @@ function mark_layers(m::AbstractMark)::Layers
 end
 
 # A mark on its own line of a plot is drawn once, where its `T` places it: it takes neither the
-# data nor the mapping of the header.
-inherit(::Layer, line::AbstractMark) = mark_layers(line)
+# data nor the mapping of the header. The line keeps the mark, which becomes layers when drawn.
+inherit(::Layer, line::AbstractMark) = line
+resolve(m::AbstractMark, _, _, _=nothing) = m
+drawable(m::AbstractMark) = mark_layers(m)
 
 Base.:+(plot::AbstractAlgebraic, m::AbstractMark) =
     _contains_plot(m) ? _PlotOverlay(plot, m) : plot + mark_layers(m)
@@ -401,7 +405,7 @@ Base.:+(m::AbstractMark, plot::AbstractAlgebraic) =
     _contains_plot(m) ? m + mark(plot) : mark_layers(m) + plot
 function Base.:+(plot::Graphic, m::AbstractMark)
     _contains_plot(m) && return _PlotOverlay(plot, m)
-    return Accessors.@set plot.lines = [plot.lines; PlotLine(mark_layers(m), Symbol[], true)]
+    return Accessors.@set plot.lines = [plot.lines; PlotLine(InputLine(m, nothing, ()), Symbol[], true)]
 end
 
 function spec(m::AbstractMark, args...; axis=nothing, options...)

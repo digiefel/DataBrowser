@@ -77,7 +77,7 @@ Base.:+(plot::Makie.Observable, m::AbstractMark) =
     _contains_plot(m) ? _PlotOverlay(plot, m) : _lift_call(+, plot, m)
 function Base.:+(m::AbstractMark, plot::Graphic)
     _contains_plot(m) && return m + mark(plot)
-    return Accessors.@set plot.lines = [PlotLine(mark_layers(m), Symbol[], true); plot.lines]
+    return Accessors.@set plot.lines = [PlotLine(InputLine(m, nothing, ()), Symbol[], true); plot.lines]
 end
 Base.:+(m::AbstractMark, plot::Makie.Observable) =
     _contains_plot(m) ? m + mark(plot) : _lift_call((value, annotation) -> annotation + value, plot, m)

@@ -1529,7 +1529,7 @@ function compile_document(ep::EditablePlot)
     end
     built = _compile_from_doc_ast(ep)
     if !takes_input(built) && !takes_input(ep.base_plot)
-        ep.base_plot = built
+        ep.base_plot = built isa Graphic ? drawn_or_kept(built) : built
         ep.structure_dirty = false
         ep.mapping_dirty = false
     end
@@ -1587,7 +1587,7 @@ function editable(plot, input=nothing)
     data_obs = Makie.Observable{Any}(input)
     compiled_obs = Makie.Observable{Any}(nothing)
     theme_obs = Makie.Observable{Any}(_eval_theme_from_doc(doc))
-    init_data = input !== nothing ? input : _extract_initial_data(plot)
+    init_data = input !== nothing ? input : _extract_initial_data(plot isa Graphic ? drawn_or_kept(plot) : plot)
     ep = EditablePlot(
         doc,
         data_obs,
@@ -1597,7 +1597,7 @@ function editable(plot, input=nothing)
         Dict{Int,Makie.Observable{AnnotationSpec}}(),
         Dict{Int,Dict{Symbol,Makie.Observable{Any}}}(),
         theme_obs,
-        plot,
+        plot isa Graphic ? drawn_or_kept(plot) : plot,
         init_data,
         false,
         false,

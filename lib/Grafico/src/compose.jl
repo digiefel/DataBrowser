@@ -45,17 +45,16 @@ Legend settings and role entry templates for a plot. Can be used inside [`@plot`
 a callable header `header(layers..., legend(...))`, or added to a plot with `+`.
 """
 struct LegendSpec
-    texts::Vector{Pair{Symbol,Function}}
+    texts::Vector{Pair{Symbol,Any}}
     settings::NamedTuple
 end
 
 function legend(; kwargs...)
-    texts = Pair{Symbol,Function}[]
+    texts = Pair{Symbol,Any}[]
     settings = Pair{Symbol,Any}[]
     for (k, v) in pairs(kwargs)
         if k in LEGEND_ROLES
-            fn = v isa Function ? v : (_ -> string(v))
-            push!(texts, k => fn)
+            push!(texts, k => v)
         else
             push!(settings, k => v)
         end
@@ -79,19 +78,14 @@ const PlotSpecObject = Union{AbstractAlgebraic, Result, Graphic}
 # The plot of one line that draws `plot`, such as `data(df) * mapping(:x, :y)`, as a plot without a
 # block does.
 Graphic(plot::Graphic) = plot
-Graphic(plot::Union{AbstractAlgebraic, Result}) =
-    Graphic([PlotLine(plot isa Union{Layer, Layers} ? resolve(plot, nothing, (;)) : plot, Symbol[], true)])
+Graphic(plot::Union{AbstractAlgebraic, Result}) = Graphic([PlotLine(InputLine(plot, nothing, ()), Symbol[], true)])
 
 function apply_modifier(plot::Graphic, s::Scales)
     scales = copy(plot.scales)
     for (k, v) in pairs(s.dict)
         push!(scales, k => NamedTuple(pairs(v)))
     end
-    ## The analyses of a layer take the settings of x and y.
-    axes = (; (k => v for (k, v) in scales if k === :x || is_y_scale(k))...)
-    lines = isempty(axes) ? plot.lines : [line.layers isa Union{Layer, Layers} ?
-        PlotLine(resolve(line.layers, nothing, axes), line.shared, line.drawn) : line for line in plot.lines]
-    return Accessors.setproperties(plot; scales, lines)
+    return Accessors.@set plot.scales = scales
 end
 
 apply_modifier(plot::Graphic, c::CoordSpec) = Accessors.@set plot.coords = [plot.coords; c.step]
@@ -113,29 +107,10 @@ Base.:*(mod::PlotModifier, plot::PlotSpecObject) = apply_modifier(Graphic(plot),
 # Calling a header `Layer` with lines and modifiers, as the non-macro counterpart of `@plot header begin ... end`.
 function (header::Layer)(items...)
     mods = PlotModifier[x for x in items if x isa PlotModifier]
-    raw_lines = [x for x in items if !(x isa PlotModifier)]
-    axes_pairs = Pair{Symbol,Any}[]
-    for m in mods
-        if m isa Scales
-            for (k, v) in pairs(m.dict)
-                (k === :x || is_y_scale(k)) && push!(axes_pairs, k => NamedTuple(pairs(v)))
-            end
-        end
-    end
-    axes = (; axes_pairs...)
-    header_roles = Symbol[k for k in keys(header.named) if k isa Symbol]
-    plot_lines = map(raw_lines) do line
-        if line === nothing || line === false
-            return PlotLine(nothing, header_roles, false)
-        end
-        own = line isa Layer ? Symbol[k for k in keys(line.named) if k isa Symbol] : Symbol[]
-        shared = setdiff(header_roles, own)
-        inherited = inherit(header, line)
-        resolved = inherited isa Union{Layer, Layers} ? resolve(inherited, nothing, axes) : inherited
-        return PlotLine(resolved, shared, true)
-    end
-    isempty(plot_lines) && push!(plot_lines, PlotLine(resolve(header, nothing, axes), Symbol[], true))
-    return foldl(apply_modifier, mods; init=Graphic(plot_lines))
+    plot_lines = [PlotLine(InputLine(line, nothing, ()), Symbol[], line !== nothing && line !== false)
+        for line in items if !(line isa PlotModifier)]
+    isempty(plot_lines) && push!(plot_lines, PlotLine(InputLine(Layer(), nothing, ()), Symbol[], true))
+    return foldl(apply_modifier, mods; init=Graphic(plot_lines; header))
 end
 
 """

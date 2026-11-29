@@ -42,8 +42,9 @@ end
 has_data(@nospecialize(expression)) = Meta.isexpr(expression, :call) && expression.args[1] === :data ||
     expression isa Expr && any(has_data, expression.args)
 
-# The value as written, such as `:data.V` or `resistance(:data.V, :data.I)`.
+# The value as written, such as `:data.V`, `resistance(:data.V, :data.I)` or `"chip $(:chip)"`.
 source_text(value) = string(value)
+source_text(value::AbstractString) = repr(value)
 
 # Replace each value a `mapping` names that holds a path, or that `chosen` accepts, with
 # `f(value)`. A label or a transformation after `=>` stays.
@@ -74,13 +75,13 @@ function path_value(value)
         $(source_text(value))))
 end
 
-# The line `line` of a block as code of an `InputLine`: a layer of the header, or a line that reads
+# The line `line` of a block as code of an `InputLine`: what it adds to the header, or a line that reads
 # the result of the named line in `names` that it uses. A line reads a result in its mapping, such as
 # `mapping(result.gap, result.count)`, or draws it, such as `f * visual(Lines)`.
-function input_line(header::Symbol, line, names::Vector{Symbol}, yroles)
+function input_line(line, names::Vector{Symbol}, yroles)
     roles = QuoteNode(Tuple(yroles))
     found = filter(name -> uses(line, name), names)
-    isempty(found) && return :($InputLine($inherit($header, $(map_mapped(path_value, line))), nothing, $roles))
+    isempty(found) && return :($InputLine($(map_mapped(path_value, line)), nothing, $roles))
     length(found) == 1 || error("A line reads the values of one named result, not of $(join(found, " and "))")
     name = only(found)
     reads(e) = Meta.isexpr(e, :., 2) && e.args[1] === name && e.args[2] isa QuoteNode
@@ -155,7 +156,7 @@ function declare_settings(settings, header, header_value::Symbol, names::Vector{
     texts = map(templates) do (role, template)
         text = replace_reads(template, names; onpath=p -> :($entry_text($entry, $rows, $(findfirst(r -> source_text(r) == source_text(p), reads)))),
             onname=name -> :($entry_values($results[$(QuoteNode(name))], $entry)))
-        :($(QuoteNode(role)) => $LegendText(($entry, $rows, $results) -> string($text), $shared))
+        :($(QuoteNode(role)) => $LegendText(($entry, $rows, $results) -> string($text), $shared, $(source_text(template))))
     end
     return [
         Expr(:kw, :scales, :(Pair{Symbol,Any}[$(scales...)])),
@@ -406,9 +407,10 @@ function resolve(plot::Graphic, input)
     axes = (; (role => value for (role, value) in plot.scales if role === :x || is_y_scale(role))...)
     results = Dict{Symbol,Any}()
     for (name, line) in plot.steps
-        results[name] = resolve(line, input, results, axes)
+        results[name] = resolve(inherited(plot, line), input, results, axes)
     end
-    lines = [line.layers isa InputLine ? PlotLine(resolve(line.layers, input, results, axes), line.shared, line.drawn) : line
+    lines = [line.layers isa InputLine ?
+        PlotLine(resolve(inherited(plot, line.layers), input, results, axes), shared_roles(plot, line.layers), line.drawn) : line
         for line in plot.lines]
     rows = IdDict{Any,Any}()
     texts = Pair{Symbol,Any}[role => (text isa LegendText ? resolve(text, input, results, rows) : text) for (role, text) in plot.texts]
@@ -417,9 +419,22 @@ function resolve(plot::Graphic, input)
     return Accessors.setproperties(plot; lines, steps=Pair{Symbol,InputLine}[], texts, annotations)
 end
 
+# The line `line` of `plot` as a layer of the header: its positions replace the header's, and its
+# named roles add to the header's. A line that reads a named result takes nothing from the header.
+inherited(plot::Graphic, line::InputLine) = line.result !== nothing || plot.header === nothing ? line :
+    InputLine(inherit(plot.header, line.layer), nothing, line.yroles)
+
+# The named roles of the header of `plot` that `line` takes: those its own mapping does not set.
+function shared_roles(plot::Graphic, line::InputLine)::Vector{Symbol}
+    roles(layer::Layer) = Symbol[role for role in keys(layer.named) if role isa Symbol]
+    roles(layers::Layers) = union(Symbol[], map(roles, layers.layers)...)
+    roles(_) = Symbol[]
+    return setdiff(roles(plot.header), roles(line.layer))
+end
+
 # Whether `plot` reads paths of an input that `figure(plot, input)` gives, such as `:data.V`.
 function takes_input(plot::Graphic)
-    reads(line::InputLine) = line.result === nothing && reads_input(line.layer)
+    reads(line::InputLine) = line.result === nothing && reads_input(inherited(plot, line).layer)
     return any(line -> line.layers isa InputLine && reads(line.layers), plot.lines) ||
         any(reads ∘ last, plot.steps) ||
         any(((_, text),) -> text isa LegendText && reads_input(text.header), plot.texts)

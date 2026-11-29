@@ -532,7 +532,7 @@ end
 # The named roles each line can show: those of its plot types, and those that split it into subplots.
 function mappings(plot::Graphic)::Vector{Vector{Symbol}}
     facets = [:wrap, :row, :col, :group]
-    return map(processed_lines(plot.lines)) do layers
+    return map(processed_lines(drawn_or_kept(plot).lines)) do layers
         union((Symbol[key for key in keys(aesthetic_mapping(p)) if key isa Symbol] for (p, _) in layers)..., facets)
     end
 end
@@ -556,7 +556,7 @@ function scale_kinds(plot::Graphic, input)::Dict{Symbol,Symbol}
     types = Pair{Symbol,Any}[]
     for line in plot.lines
         line.layers isa InputLine && line.layers.result === nothing || continue
-        layer = line.layers.layer
+        layer = inherited(plot, line.layers).layer
         for l in (layer isa Layers ? layer.layers : layer isa Layer ? [layer] : Layer[])
             l.data === nothing || continue
             append!(types, [role => value_type(value, input) for (role, value) in pairs(l.named)])
@@ -568,7 +568,7 @@ end
 # A plot of data that it holds: the types of the columns of each line's data.
 function scale_kinds(plot::Graphic)::Dict{Symbol,Symbol}
     types = Pair{Symbol,Any}[]
-    for line in plot.lines, layer in (line.layers isa Layers ? line.layers.layers : [line.layers])
+    for line in drawn_or_kept(plot).lines, layer in (line.layers isa Layers ? line.layers.layers : [line.layers])
         layer isa Layer && layer.data isa Columns || continue
         columns = Tables.columns(layer.data.columns)
         type(name::Union{Symbol,AbstractString}) = eltype(Tables.getcolumn(columns, Symbol(name)))
@@ -582,7 +582,7 @@ end
 
 function scale_categories(plot::Graphic)::Dict{Symbol,Vector{Any}}
     found = Dict{Symbol,Vector{Any}}()
-    for layers in processed_lines(plot.lines), (p, _) in layers, (key, values) in pairs(p.primary)
+    for layers in processed_lines(drawn_or_kept(plot).lines), (p, _) in layers, (key, values) in pairs(p.primary)
         key isa Symbol && append!(get!(Vector{Any}, found, key), values)
     end
     return Dict(key => category_order(values) for (key, values) in found)
@@ -864,11 +864,12 @@ function spec(plot::Graphic, args...; options...)
         ## The latest world: code that the browser runs defines the plot after the caller started.
         return spec(Base.invokelatest(resolve, plot, first(args)), Base.tail(args)...; options...)
     end
+    plot = resolve(plot, nothing)
     _hasobs(plot) && return spec(_snapshot(plot),args...;options...)
     lines, settings, axis_kw, legend, yscales = prepare_scaled(plot; options...)
     cb_opt = isempty(plot.colorbar) ? get(options, :colorbar, (;)) : merge(plot.colorbar, _kwdict(get(options, :colorbar, (;)), :colorbar))
     build_spec() = spec(lines, settings, args...; options..., axis=axis_kw,
-        texts=Pair{Symbol,Function}[plot.texts...], legend, colorbar=cb_opt, inspector_spec=plot.inspector,
+        texts=Pair{Symbol,Function}[role => (text isa Function ? text : _ -> string(text)) for (role, text) in plot.texts], legend, colorbar=cb_opt, inspector_spec=plot.inspector,
         annotations=plot.annotations, insets=plot.insets, layout=plot.layout, yscales)
     return plot.theme === nothing ? build_spec() : Makie.with_theme(build_spec, makie_theme(plot.theme))
 end

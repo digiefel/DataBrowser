@@ -34,10 +34,12 @@ end
 
 # A legend text that reads values of the input or of named results: `text(entry, rows, results)` is
 # the text of `entry`. `rows` are the `LegendRows` of `header`, the header's mapping with the paths
-# that the text reads, and `results` are the named results of the block.
+# that the text reads, and `results` are the named results of the block. `code` is the text as
+# written, such as `"chip $(:chip)"`.
 struct LegendText
     text::Function
     header::Any
+    code::String
 end
 
 function inherit end
@@ -72,8 +74,8 @@ For each named mapping of the lines of `plot` that divides the points into group
 """
 scale_categories(_) = Dict{Symbol,Vector{Any}}()
 
-# A line of a `@plot` block: its layers, the named roles that it takes from the header, and whether
-# it is drawn, which `@invisible` or a `nothing` or `false` layer turns off.
+# A line of a `@plot` block: its layers, whether it is drawn, which `@invisible` or a `nothing` or
+# `false` layer turns off, and, once the plot is drawn, the named roles that it takes from the header.
 struct PlotLine
     layers::Any
     shared::Vector{Symbol}
@@ -95,17 +97,22 @@ struct PlotTheme
 end
 
 """
-A plot: its lines, each with layers of its own, and its settings, as the lines of [`@plot`](@ref)
-give them. A plot without a block has one line. A role that a line takes from the header is left
-out of the layers that cannot show it, such as `markersize` of a `Lines` layer. Draw it with
-`figure(plot)`.
+A plot: its header, its lines, each with layers of its own, and its settings, as the lines of
+[`@plot`](@ref) give them. Each line takes the data and the mapping of the header, unless it sets
+its own. A role that a line takes from the header is left out of the layers that cannot show it,
+such as `markersize` of a `Lines` layer. Draw it with `figure(plot)`, and print its code with
+`repr(plot)`.
 
 A plot without `data(...)` takes its input when it is drawn, with `figure(plot, input)`: the
 values of its lines, its named lines such as `f = fit(...)`, and the legend texts that read them
 come from that input.
 """
 struct Graphic
-    ## The lines of the plot, drawn in order.
+    ## The layer that each line takes its data and mapping from, such as `data(df) * mapping(:x, :y)`
+    ## in `@plot data(df) * mapping(:x, :y) begin ... end`; `nothing` for a plot without a block.
+    header::Any
+    ## The lines of the plot, drawn in order. Each holds what it adds to the header, until the plot
+    ## is drawn: then it holds its layers over the data, after their fits and aggregates.
     lines::Vector{PlotLine}
     ## The named lines of the block, such as `:f => fit(...)`, in order, which run when the plot is
     ## drawn over its input. Lines, legend texts and annotations read their results by name.
@@ -135,10 +142,10 @@ struct Graphic
     document::Any
 end
 
-Graphic(lines::Vector{PlotLine}; steps=Pair{Symbol,InputLine}[], scales=Pair{Symbol,Any}[], texts=Pair{Symbol,Any}[],
+Graphic(lines::Vector{PlotLine}; header=nothing, steps=Pair{Symbol,InputLine}[], scales=Pair{Symbol,Any}[], texts=Pair{Symbol,Any}[],
         legend=(;), theme=nothing, coords=NamedTuple[], inspector=nothing, annotations=Any[], insets=InsetSpec[],
         layout=nothing, colorbar=(;), document=nothing) =
-    Graphic(lines, steps, scales, texts, legend, theme, coords, inspector, annotations, insets, layout, colorbar, document)
+    Graphic(header, lines, steps, scales, texts, legend, theme, coords, inspector, annotations, insets, layout, colorbar, document)
 
 # The plot with `f` applied to the layers of each line.
 map_layers(f, plot::Graphic) =
@@ -261,33 +268,27 @@ macro plot(header, block)
     names = Symbol[first(statement.args) for statement in statements]
     settings = filter(line -> Meta.isexpr(line, :call) && line.args[1] in (:scales, :legend, :theme, :plot_theme, :coord, :inspector, :annotate, :inset, :layout, :colorbar), lines)
     header_value = gensym("header")
-    ## Each line, named or drawn, is a layer of the header, or reads the result of a named line.
-    steps = [:($(QuoteNode(name)) => $(input_line(header_value, value, names, ()))) for (name, value) in (statement.args for statement in statements)]
-    ## Each line that is a layer, with the named roles it takes from the header: those its own
-    ## mapping does not set.
-    call = find_call(header, :mapping)
-    header_roles = call === nothing ? Symbol[] : first.(last(call_arguments(call)))
-    own_roles(line) = (own = find_call(line, :mapping); own === nothing ? Symbol[] : first.(last(call_arguments(own))))
+    ## Each line, named or drawn, adds to the header, or reads the result of a named line.
+    steps = [:($(QuoteNode(name)) => $(input_line(value, names, ()))) for (name, value) in (statement.args for statement in statements)]
     drawn = map(filter(((line, _, _),) -> !Meta.isexpr(line, :(=)) && !(line in settings), collect(zip(lines, invisible, roles_y)))) do (line, hidden, roles)
-        shared = QuoteNode.(setdiff(header_roles, own_roles(line)))
-        :($PlotLine($(input_line(header_value, line, names, roles)), Symbol[$(shared...)], $(!hidden)))
+        :($PlotLine($(input_line(line, names, roles)), Symbol[], $(!hidden)))
     end
-    isempty(drawn) && push!(drawn, :($PlotLine($InputLine($header_value, nothing, ()), Symbol[], true)))
+    isempty(drawn) && push!(drawn, :($PlotLine($InputLine($Layer(), nothing, ()), Symbol[], true)))
     ## A setting reads the result of a named line by its name, such as `annotate(:fit_label, f)`.
     plot = quote
         $(uses(block, :fit) ? :(fit = $Fit) : nothing)
         $(uses(block, :aggregate) ? :(aggregate = $Aggregate) : nothing)
         $header_value = $(map_mapped(path_value, header))
         $((:($name = $Named($(QuoteNode(name)))) for name in names)...)
-        $Graphic($PlotLine[$(drawn...)]; steps=Pair{Symbol,$InputLine}[$(steps...)],
+        $Graphic($PlotLine[$(drawn...)]; header=$header_value, steps=Pair{Symbol,$InputLine}[$(steps...)],
             $(declare_settings(settings, header, header_value, names)...))
     end
-    attached = :($_attach_plot_document($drawn_or_kept(let; $plot end), $(QuoteNode(raw_header)), $(QuoteNode(raw_block)), @__MODULE__))
+    attached = :($_attach_plot_document(let; $plot end, $(QuoteNode(raw_header)), $(QuoteNode(raw_block)), @__MODULE__))
     return esc(wrap_data(attached))
 end
 
-# The plot that `@plot` gives: the plot itself when it reads paths of an input, which it takes when
-# drawn, or else the plot with its lines over their own data.
+# The plot with its lines over their own data, after their fits and aggregates, as it is drawn; a plot
+# that reads paths of an input stays as it is until it takes that input.
 drawn_or_kept(plot::Graphic) = takes_input(plot) ? plot : resolve(plot, nothing)
 
 """
@@ -304,7 +305,7 @@ macro plot(declaration)
     raw_declaration = _copy_ast(declaration)
     (declaration,),wrap_data=bind_plot_inputs((declaration,))
     line = :($PlotLine($InputLine($(map_mapped(path_value, positions_named(declaration))), nothing, ()), Symbol[], true))
-    attached = :($_attach_plot_document($drawn_or_kept($Graphic($PlotLine[$line])), $(QuoteNode(raw_declaration)), nothing, @__MODULE__))
+    attached = :($_attach_plot_document($Graphic($PlotLine[$line]), $(QuoteNode(raw_declaration)), nothing, @__MODULE__))
     return esc(wrap_data(attached))
 end
 

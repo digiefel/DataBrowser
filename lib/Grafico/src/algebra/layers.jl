@@ -895,15 +895,6 @@ function to_entry(P::Type{Heatmap}, p::ProcessedLayer, categoricalscales::Dictio
     return Entry(P, positional, merge(p.named, p.primary, p.attributes, color_attributes))
 end
 
-function Base.show(io::IO, layers::Layers; indent = 0)
-    ind = "  "^indent
-    printstyled(io, ind, "Layers", bold = true)
-    println(io, " with $(length(layers.layers)) elements:")
-    for (i, layer) in enumerate(layers)
-        show(io, layer; indent = indent + 1, index = i)
-    end
-    return
-end
 
 scale_setting_name(scale_id, aes::Type{<:Aesthetic}) = scale_id !== nothing ? scale_id : string(nameof(aes))[4:end]
 
