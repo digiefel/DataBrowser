@@ -154,6 +154,9 @@ export class Emulator {
     lib.ghostty_key_event_set_action(this.event, event.repeat ? 2 /* REPEAT */ : 1 /* PRESS */)
     lib.ghostty_key_event_set_key(this.event, keyCodes[name] ?? 0)
     lib.ghostty_key_event_set_mods(this.event, (shiftKey ? 1 : 0) | (ctrlKey ? 2 : 0) | (altKey ? 4 : 0))
+    // Shift is consumed when it changed the character, as `;` to `:`: the key then sends the character
+    // itself, also to a process that asked for the modifiers of each key, as Neovim does.
+    lib.ghostty_key_event_set_consumed_mods(this.event, shiftKey && text && text !== base ? 1 : 0)
     lib.ghostty_key_event_set_unshifted_codepoint(this.event, base.codePointAt(0) ?? 0)
     // The text as a GhosttyString, a pointer and a length, and after it the 128 bytes of the result with their length.
     const utf8 = new TextEncoder().encode(text)
