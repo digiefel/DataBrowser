@@ -904,6 +904,8 @@ mutable struct Catalog
     const numbered_types::Vector{Type}
     const batch::Batch
     @atomic writing::Bool
+    ## When the bookkeeper last took a batch (see `save_changes!`).
+    taken_at::Float64
 end
 
 # The counts of the type with the number `t`, new for a type counted first.

@@ -494,13 +494,19 @@ end
     save_changes!(workspace)
 
 Hand the entries that the bookkeeper wrote since the last batch to a new writer task, unless one
-runs: then the next pass hands them, with those that came meanwhile. A failure to write leaves the
+runs, or work remains and the last batch is less than `WRITE_INTERVAL` seconds old: then a later
+pass hands them, with those that came meanwhile. A failure to write leaves the
 catalog as its last batch left it, with an error in the log, and the workspace goes on without
 saving.
 """
 function save_changes!(workspace::Workspace)::Nothing
     catalog = workspace.catalog
-    (catalog === nothing || (@atomic catalog.writing) || !has_changes(workspace.engine)) && return nothing
+    ## While work remains, a batch at most every `WRITE_INTERVAL` seconds: each commit waits for the
+    ## disk, about 10 to 30 ms on macOS, and holds a thread that a worker could use meanwhile.
+    working = workspace.running + length(workspace.engine.queue) > 0
+    (catalog === nothing || (@atomic catalog.writing) || !has_changes(workspace.engine) ||
+        working && time() - catalog.taken_at < WRITE_INTERVAL) && return nothing
+    catalog.taken_at = time()
     ## TODO(catalog): a metadata value that the catalog cannot save stops the saving of the whole
     ## workspace; the catalog could leave out that value and describe it again at the next opening.
     started = time_ns()
@@ -575,7 +581,7 @@ function open_catalog(path::AbstractString, project::AbstractProject, source::Ab
         end
         dbs
     end
-    return Catalog(env, dbs..., IdDict{Type,UInt32}(), Type[], Batch(), false)
+    return Catalog(env, dbs..., IdDict{Type,UInt32}(), Type[], Batch(), false, 0.0)
 end
 
 # Call `f(key, io)` for each entry of `db`, with its key of type `K`, where `io` reads its bytes.
@@ -754,8 +760,10 @@ function add_cells!(rows::Vector{Pair{String,Union{Nothing,ItemRow}}}, keys::Vec
     return nothing
 end
 
-# While work runs, the writer waits this many seconds after each write, so that it writes once an
-# item that changes several times in that time, such as after its `read` and after its `process`.
+# While work runs, each writer of the catalog waits this many seconds after each write: the LMDB
+# writer of `save_changes!`, whose commits wait for the disk, and the writer of `catalog.duckdb`,
+# which so writes once an item that changes several times in that time, such as after its `read`
+# and after its `process`.
 # TODO(catalog): measure the time of a query that waits for the writes of this long a time on a
 # large workspace.
 const WRITE_INTERVAL = 10.0

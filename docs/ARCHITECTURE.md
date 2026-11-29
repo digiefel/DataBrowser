@@ -230,9 +230,9 @@ them. When a value leaves, as after its source item changed, its key goes to a l
 
 While the workspace runs, it saves its tables in the *catalog*, the folder `catalog.lmdb` next to
 `databrowser.toml`: an [LMDB](http://www.lmdb.tech/doc/) database with one entry for each item,
-each computation and each value. After each pass, the bookkeeper hands the entries that changed to
-a writer task, so a session that ends in any way, even when Julia is killed, loses only the results
-of its last fraction of a second. The next session of the project on the same source opens it, so
+each computation and each value. While work runs, the bookkeeper hands the entries that changed to
+a writer task every 10 seconds, and at once when the work ends, so a session that ends in any way,
+even when Julia is killed, loses only the results of its last 10 seconds. The next session of the project on the same source opens it, so
 each computation and each value keeps its key, and restored items show their labels and metadata
 before their data loads. The catalog holds only what the workspace can compute again: a catalog
 that cannot be read, as after an update of DataBrowser, is emptied, and every computation runs
