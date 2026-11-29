@@ -91,32 +91,21 @@ whatever the size of the workspace.
 
 ### The order of a view
 
-Today `sort!(workspace; by, lt, rev)` sets one order for the whole workspace: the order of every
-answer of `select`, and of the tree. To keep it, the answers of `select` keep the place of every
-item in that order. A `TableView` already has an order of its own instead, in two fields of its
-state: `sortBy` names a column, and `descending` gives the direction.
-
-The tree takes the same two fields, and `sort!(workspace)`, the order of the workspace and
-`SortKeys` go away:
+Each view orders what it shows, and `select` gives its answer in the order in which the items came
+to the workspace. A `TableView` has two fields of its state, `sortBy`, which names a column, and
+`descending`. A `TreeView` has the state `sort`, a list of keys such as
+`[:label => false, :pulse => true]`, and sorts the members of each group that it shows:
 
 ```julia
-# The order of each view is part of its state, as for a table.
-visualize!(workspace, TreeView(; sortBy = "gap", descending = true); id = "tree")
-write!(workspace, "view/tree/state/sortBy", "label")    # what the Sort menu writes
-
-# A query orders its own answer, as any Julia vector.
-s = select(workspace, x -> x.gap > 1)
-s[sortperm(s.gap; rev = true)]
+visualize!(workspace, TreeView(; sort = [:gap => true]); id = "tree")
+write!(workspace, "view/tree/state/sort", [:label => false])    # what the Sort menu writes
 ```
 
-- `sortBy` names a column, with the names that the table uses: `"label"`, `"id"` or a metadata key.
-  A new tree sorts by `"label"`, with the numbers in labels by their value: `a2` before `a10`.
-- An order by a computation of the user's own is a metadata key that `process` gives, and then a
-  column like any other. So the state of a view stays data, which `databrowser.toml` saves.
-- A page of a group is one query of `catalog.duckdb`, `ORDER BY` the column with a limit.
-  TODO: check that DuckDB can order labels with their numbers by value; if not, the table of items
-  keeps a key for that order next to each label.
-- `select` gives its answer in the order of the ids.
+Today the tree keeps each list that it shows in its order, in memory, and sorts the members that
+join a group as they come. With the catalog in files, a page of a group becomes one query of
+`catalog.duckdb`, `ORDER BY` the keys with a limit.
+TODO: check that DuckDB can order labels with their numbers by value; if not, the table of items
+keeps a key for that order next to each label.
 
 ### What the engine keeps in memory
 
@@ -239,5 +228,5 @@ Each step ends with a measured change on the test project:
 2. Keep only the numbers of the computations in memory, and check the code per kind and type.
    Measured: time to the first frame and memory, at 73,000 items and on a synthetic million, and
    the time of a page of a group of a million members in a view's order.
-3. Move the order into the views, as described above, and delete `sort!(workspace)`. Measured: the
-   time of `select` on the test project, which no longer keeps the place of every item.
+3. Read a page of a group in the order of a view from `catalog.duckdb`, as described above.
+   Measured: the time of a page of a group of a million members.

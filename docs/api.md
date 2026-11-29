@@ -156,7 +156,6 @@ DataBrowserCore.selection(::DataBrowserCore.Workspace.Workspace)
 DataBrowserCore.Selection
 DataBrowserCore.query_items
 Base.haskey(::DataBrowserCore.Workspace.Workspace, ::AbstractString)
-Base.sort!(::DataBrowserCore.Workspace.Workspace)
 DataBrowserCore.unnest
 ```
 

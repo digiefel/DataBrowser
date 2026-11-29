@@ -94,7 +94,7 @@ DataBrowser provides five view types:
 | View type | Kind | Input | Output | State |
 | --- | --- | --- | --- | --- |
 | `TableView` | `:table` | `rows` | `selection` | `scrollTop`, `widths`, `order`, `hidden`, `sortBy`, `descending` |
-| `TreeView` | `:tree` | `items` | `selection` | `expanded`, `failed`, `scrollTop` |
+| `TreeView` | `:tree` | `items` | `selection` | `expanded`, `failed`, `scrollTop`, `sort` |
 | `PlotView` | `:plot` | `items` | | `plot`, `url` |
 | `ValueView` | `:value` | `items` | | `image`, `expanded` |
 
@@ -289,6 +289,13 @@ expanded groups. The first line of the tree of the example is the group of the f
 lines = read(workspace, "view/tree/input/items").table
 write!(workspace, "view/tree/state/expanded", [lines.id[1]])
 read(workspace, "view/tree/input/items").total    # 3: the group and its two members
+```
+
+The state `sort` orders the members of each group, and the first level, by a list of keys, each
+`key => descending`. The key is `:label`, `:id` or a metadata key:
+
+```julia
+write!(workspace, "view/tree/state/sort", [:label => false, :pulse => true])
 ```
 
 ## What the workspace keeps between sessions

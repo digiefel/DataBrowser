@@ -68,15 +68,13 @@ import DataBrowserAPI: AbstractView, ViewInput, ViewOutput, LiveSelection, Fixed
 """
 The *shared state* of a workspace: the ids of its selection, in the order given, with ids of items
 that the workspace does not have yet or no longer has; its tags, as `tags.txt` keeps them, and why
-that file could not be read, if it could not; the order of its items, set by `sort!`; and the
-generation of the write that made it. Clients
+that file could not be read, if it could not; and the generation of the write that made it. Clients
 set it, and every client sees it: a script that selects items selects them in the browser too.
 
 A write replaces the shared state whole with [`share!`](@ref), so a reader loads
 `@atomic workspace.shared` and reads it without a lock. A published value never changes.
 """
-const Shared = @NamedTuple{selection::Vector{String}, tags::TagState, tags_error::String,
-    order::@NamedTuple{by::Any, order::Base.Order.Ordering}, generation::Int}
+const Shared = @NamedTuple{selection::Vector{String}, tags::TagState, tags_error::String, generation::Int}
 
 """
 The cache of a workspace: whether it saves the tables of the engine in its catalog while it runs
@@ -316,15 +314,11 @@ end
 #   time to join or leave.
 # - `filed`, the list of each source item, by its number, that shows in the inbox (`:inbox`) or with
 #   the failed reads (`:failed`); every other value shows in the tree. Only the bookkeeper uses it.
-# - `roots`, the items that are in no group: the first level of a tree of every item. `sorted`
-#   holds them in the order of `sort!`, with the sort key of each in `ranks`, as the last read of a
-#   tree sorted them with the order `order`. `stale` holds the items that joined or left `roots`
-#   since then. `failed_roots` holds the failed reads that are in no group.
-# - `shapes`, for each tree view, the lists that its last read showed (see `Shown`), with what they
-#   were made from: the number `changes`, which counts the changes of `members` and `sorted`, the
-#   vector of the first level, the expanded groups with their revision, and the failed reads that
-#   it shows. A read that finds all five the same reuses them.
-# TODO: the members of a group show in the order of the source, and not in the order of `sort!`.
+# - `roots`, the items that are in no group, which a tree of every item shows at its first level,
+#   and `failed_roots`, the failed reads that are in no group. Their lists in `members` are under
+#   `:roots` and `(:failed, :roots)`.
+# - `changes`, the number of changes of `members`.
+# - `views`, what each tree view kept from its last read (see `ViewTree`).
 
 # One list of ids as a tree view shows it, at one place of the tree: the first level, or the
 # members of an expanded group. `positions` holds the positions in `list` of the expanded groups
@@ -339,24 +333,30 @@ struct Shown
     height::Int
 end
 
+# What one tree view keeps from its last read: the lists that it showed, as `shape`, with `key`,
+# what they were made from (see `lines`); and the order `sort` of its lists, with the lists that it
+# sorted in `orders`. Under the key of a list in `members`, `orders` holds what the list was sorted
+# from, the ids in the order of the view and the sort key of each.
+mutable struct ViewTree
+    key::Any
+    shape::Shown
+    sort::Vector{Pair{Symbol,Bool}}
+    orders::Dict{Any,Tuple{Any,Vector{String},Vector{Any}}}
+end
+ViewTree() = ViewTree(nothing, Shown(String[], 0, Int[], Shown[], Int[], 0), Pair{Symbol,Bool}[], Dict{Any,Tuple{Any,Vector{String},Vector{Any}}}())
+
 struct Trees
     members::Dict{Any,Vector{String}}
     numbers::Dict{Any,Vector{Int32}}
     moved::Dict{Any,Vector{Tuple{String,Int32,Bool}}}
     filed::Dict{Int32,Symbol}
     roots::Set{String}
-    sorted::Vector{String}
-    ranks::Vector{Any}
-    bare::Set{String}
     failed_roots::Set{String}
-    order::Base.RefValue{Any}
-    stale::Set{String}
     changes::Base.RefValue{Int}
-    shapes::Dict{String,Tuple{Int,Vector{String},Vector{String},Int,String,Shown}}
+    views::Dict{String,ViewTree}
 end
 Trees() = Trees(Dict{Any,Vector{String}}(), Dict{Any,Vector{Int32}}(), Dict{Any,Vector{Tuple{String,Int32,Bool}}}(), Dict{Int32,Symbol}(),
-    Set{String}(), String[], Any[], Set{String}(), Set{String}(), Ref{Any}(nothing), Set{String}(),
-    Ref(0), Dict{String,Tuple{Int,Vector{String},Vector{String},Int,String,Shown}}())
+    Set{String}(), Set{String}(), Ref(0), Dict{String,ViewTree}())
 
 """
 One open project/source pair and all package-managed state belonging to it.
@@ -460,10 +460,7 @@ function Workspace(
         Stores(project, cache_state),
         ## Opening `catalog.duckdb` takes milliseconds, which opening does not wait for.
         Items(engine, Threads.@spawn item_table(folder, project, source, catalog)),
-        ## The items sort by their labels until a call to `sort!`.
-        (; selection=String[], tags(project, folder)..., order=let labels = SortKeys([:label => false])
-            (by=labels, order=Base.Order.ord(labels, Base.identity, false))
-        end, generation=0),
+        (; selection=String[], tags(project, folder)..., generation=0),
         ReentrantLock(),
         Views(project, folder),
         Base.Lockable(Trees()),

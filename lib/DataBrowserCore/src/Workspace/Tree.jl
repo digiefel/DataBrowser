@@ -31,25 +31,30 @@
 #        └── in the inbox until then
 # ```
 #
+# The state `sort` of a tree view orders the members of each group, and the first level, by a list
+# of keys: `[:label => false, :pulse => true]` sorts by label, and the items of one label by the
+# metadata key `pulse`, the largest first. Each view has its own order, as each window of a file
+# manager sorts its own folder.
+#
 # The workspace keeps the members of each group, in the order of the source, and the items that
-# are in no group, as values join and leave groups. For each tree view, it also keeps the positions
-# of the expanded groups in these lists and the number of lines under each expanded group, until
-# the groups or the expanded groups change. A read finds the lines that it returns from these
-# numbers, so it reads only the items of the lines that it returns. A read never waits for the work
-# of the workspace.
+# are in no group, as values join and leave groups. For each tree view, it also keeps these lists
+# in the order of the view, and the positions of the expanded groups in them and the number of
+# lines under each expanded group, until the groups or the state of the view change. A read finds
+# the lines that it returns from these numbers, so it reads only the items of the lines that it
+# returns. A read never waits for the work of the workspace.
 
 """
     AllItems()
 
 Every item of the workspace. As the input of a [`TreeView`](@ref), it gives the tree the items
-that are in no group at its first level, in the order that `sort!(workspace; by)` sets.
+that are in no group at its first level.
 """
 struct AllItems <: ViewInput end
 ## TODO(scale): a view other than the tree, such as a table, lists every item at each read.
 items(workspace::Workspace, ::AllItems)::Vector{String} = items(workspace)
 
 """
-    TreeView(; items=AllItems(), expanded=String[], failed="hide", scrollTop=0.0)
+    TreeView(; items=AllItems(), expanded=String[], failed="hide", scrollTop=0.0, sort=[:label => false])
 
 A view of kind `:tree`: a tree of the items of its input `items`, in which each group holds its
 members. An item that is a member of several groups shows under each of them, except under a group
@@ -61,6 +66,13 @@ is a member of itself, directly or through other groups, shows collapsed inside 
   groups.
 - The state `expanded` holds the ids of the expanded groups, and the state `scrollTop` how far the
   tree is scrolled, in pixels.
+- The state `sort` orders the members of each group and the first level by a list of keys, each
+  `key => descending`. A key is `:label`, `:id` or a metadata key, and `descending = true` puts
+  the largest value first. The items sort by the first key, then by the second where the first is
+  equal, and so on, and last by their ids. Numbers come before text, text sorts with the numbers in
+  it by their value, so that `a2` comes before `a10`, and an item without a key comes after the
+  items that have it, in both directions. With `sort=[]`, the items show in the order in which
+  they came to the workspace, which is the order of the source for the items read from it.
 - The state `failed` says what the tree does with the source items whose read failed: `"hide"`
   leaves them out, `"show"` shows them under their groups, and `"only"` shows them alone, one on
   each line. The address `failed` lists them, and the address `inbox` lists the source items whose
@@ -75,18 +87,19 @@ the item is a group; `expanded`; `count`, the number of members that show under 
 counts the members of the expanded groups only.
 
 ```julia
-visualize!(workspace, TreeView(); id="tree")
+visualize!(workspace, TreeView(; sort=[:pulse => true]); id="tree")
 write!(workspace, "view/tree/state/expanded", ["run"])
+write!(workspace, "view/tree/state/sort", [:label => false, :pulse => true])
 read(workspace, "view/tree/input/items"; rows=1:40)
 read(workspace, "inbox"; rows=1:40)
 ```
 
-The members of a group show in the order in which their items came to the workspace, which is the
-order of the source for the items read from it. An item keeps its line while its computations run,
-finish or fail. A read never waits for the work of the
-workspace. It takes the time of the lines that it returns. After a change of the groups, of the
-first level or of the expanded groups, the next read also goes once through the first level and
-through the members of each expanded group.
+An item keeps its line while its computations run, finish or fail, and its place among the
+members of a group while its label and metadata change, until the state `sort` changes. A read
+never waits for the work of the workspace. It takes the time of the lines that it returns. After a
+change of the groups, of the first level or of the state of the view, the next read also goes once
+through the first level and through the members of each expanded group, and sorts the items that
+joined them, or all of them after a change of `sort`.
 """
 ## The defaults let a view that `databrowser.toml` kept without a state take its default.
 StructUtils.@defaults struct TreeView <: AbstractView
@@ -95,9 +108,11 @@ StructUtils.@defaults struct TreeView <: AbstractView
     expanded::Vector{String} = String[]
     failed::String = "hide"
     scrollTop::Float64 = 0.0
+    sort::Vector{Pair{Symbol,Bool}} = [:label => false]
 end
-TreeView(; items::ViewInput=AllItems(), expanded::Vector{String}=String[], failed::AbstractString="hide", scrollTop::Real=0.0) =
-    TreeView(items, ViewOutput(LiveSelection()), expanded, failed, scrollTop)
+TreeView(; items::ViewInput=AllItems(), expanded::Vector{String}=String[], failed::AbstractString="hide", scrollTop::Real=0.0,
+    sort::AbstractVector=[:label => false]) =
+    TreeView(items, ViewOutput(LiveSelection()), expanded, failed, scrollTop, Pair{Symbol,Bool}[Symbol(key) => descending for (key, descending) in sort])
 DataBrowserAPI.kind(::Type{TreeView}) = :tree
 
 # Where the trees show the value with the number `x`: `:inbox` for a source item whose read has
@@ -176,29 +191,26 @@ end
 """
     rooted!(workspace, x)
 
-Internal. Make the trees of `workspace` show the item with the number `x` at their first level when the workspace
-has it, as a value or as a group with members, and it is in no group, and not otherwise. The groups
-without a value come first, in the order of their ids. A failed read in no group shows at the first
-level only with the failed reads shown, and a source item in the inbox never. `sync_item_row!` and
-`set_group_membership!` call it, on the bookkeeper, each time the versions or the groups of an item
-change.
+Internal. Make the trees of `workspace` show the item with the number `x` at their first level when
+the workspace has it, as a value or as a group with members, and it is in no group, and not
+otherwise. A failed read in no group shows at the first level only with the failed reads shown, and
+a source item in the inbox never. `sync_item_row!` and `set_group_membership!` call it, on the
+bookkeeper, each time the versions or the groups of an item change. The next read of a tree applies
+the change.
 """
 function rooted!(workspace::Workspace, number::Int32)::Nothing
     engine = workspace.engine
-    valued = engine.versions.latest[number] != 0
-    alone = (valued || haskey(engine.members, number)) && isempty(engine.groups[number])
+    alone = (engine.versions.latest[number] != 0 || haskey(engine.members, number)) && isempty(engine.groups[number])
     x = engine.ids[number]
     @lock workspace.trees begin
         trees = workspace.trees[]
         list = get(trees.filed, number, :tree)
-        root = alone && list == :tree
-        bare = root && !valued
-        failed = alone && list == :failed
-        failed == (x in trees.failed_roots) || (failed ? push!(trees.failed_roots, x) : delete!(trees.failed_roots, x); trees.changes[] += 1)
-        root == (x in trees.roots) && bare == (x in trees.bare) && return nothing
-        root ? push!(trees.roots, x) : delete!(trees.roots, x)
-        bare ? push!(trees.bare, x) : delete!(trees.bare, x)
-        push!(trees.stale, x)
+        ## The first level has a list, as a group has, and a list of its failed reads.
+        for (roots, key, holds) in ((trees.roots, :roots, alone && list == :tree), (trees.failed_roots, (:failed, :roots), alone && list == :failed))
+            holds == (x in roots) && continue
+            holds ? push!(roots, x) : delete!(roots, x)
+            push!(get!(Vector{Tuple{String,Int32,Bool}}, trees.moved, key), (x, number, holds))
+        end
     end
     return nothing
 end
@@ -221,6 +233,46 @@ function merged(order, ids, ranks, joined, added)
 end
 
 """
+    natural_key(text) -> Vector{Tuple{Bool,Int,String}}
+
+Internal. A sort key for text that compares each run of digits in it as a whole number, so that
+`"a2"` comes before `"a10"`, and the rest of the text without regard to case. A decimal point or a
+minus sign counts as text, so `"1.5"` comes before `"1.25"`. Each run is `(false, 0, text)` or
+`(true, number, "")`. The keys of all texts have one type, so that comparing two of them compiles
+nothing new.
+"""
+natural_key(text::AbstractString)::Vector{Tuple{Bool,Int,String}} = [
+    all(isdigit, part.match) ? (true, parse(Int, part.match), "") : (false, 0, lowercase(part.match))
+    for part in eachmatch(r"\d+|\D+", String(text))]
+
+# The sort key of the item `x` in `version` for the keys `sort` of a tree view: for each key, the
+# value of the item as a number `(1, value, [])`, as text `(2, 0, natural_key(text))`, any other
+# value as its text, or `missing`; then the `natural_key` of the id, and the id.
+function rank(version::Version, x::String, sort::Vector{Pair{Symbol,Bool}})
+    n = number(version, x)
+    values = map(sort) do (key, _)
+        value = key === :id ? x : key === :label ? (n == 0 ? x : version.columns.label[n]) :
+            n == 0 || !haskey(version.metadata, key) ? missing : version.metadata[key][version.columns.value[n]]
+        value isa Union{Missing,Real} ? (value === missing ? missing : (1, value, NO_RUNS)) :
+            (2, 0, natural_key(value isa AbstractString ? value : string(value)))
+    end
+    return (values, natural_key(x), x)
+end
+const NO_RUNS = Tuple{Bool,Int,String}[]
+
+# Whether the sort key `a` of an item comes before the key `b` of another: the first key where they
+# differ decides, in the direction of that key, with `missing` last. When every key is equal, the
+# ids decide, so that no two items tie.
+function before(sort::Vector{Pair{Symbol,Bool}}, a, b)::Bool
+    for (x, y, (_, descending)) in zip(a[1], b[1], sort)
+        isequal(x, y) && continue
+        (ismissing(x) || ismissing(y)) && return ismissing(y)
+        return descending ? isless(y, x) : isless(x, y)
+    end
+    return isless((a[2], a[3]), (b[2], b[3]))
+end
+
+"""
     lines(workspace, view::TreeView, id, rows) -> (total, table)
 
 Internal. The lines `rows` of the tree view `view`, which the workspace holds under `id`, as the
@@ -230,12 +282,12 @@ the columns and for the time that it takes.
 function lines(workspace::Workspace, view::TreeView, id::AbstractString, rows)
     version, views = (@atomic workspace.items.version), workspace.views
     ## The revision of `expanded` tells a write that gives the same vector again.
-    expanded, revision, failed = @lock views.lock begin
-        address = "view/$id/state/expanded"
-        convert(Vector{String}, views.values[address]), get(views.revisions, address, 0), String(views.values["view/$id/state/failed"])
+    expanded, revision, failed, sort = @lock views.lock begin
+        state(name) = views.values["view/$id/state/$name"]
+        state(:expanded)::Vector{String}, get(views.revisions, "view/$id/state/expanded", 0), state(:failed)::String,
+            state(:sort)::Vector{Pair{Symbol,Bool}}
     end
-    shared = @atomic workspace.shared
-    ## TODO(scale): a `Link` gives a new vector at each read, so its first level is listed each time.
+    ## TODO(scale): a `Link` gives a new vector at each read, so its first level is sorted each time.
     given = view.items isa AllItems ? nothing : items(workspace, view.items)
     table = (id=String[], label=String[], depth=Int[], group=Bool[], expanded=Bool[], count=Int[], readiness=String[])
     ## The lock of the trees keeps the members of the groups as they are while a read goes through
@@ -243,56 +295,57 @@ function lines(workspace::Workspace, view::TreeView, id::AbstractString, rows)
     total = @lock workspace.trees begin
         trees = workspace.trees[]
         moved!(trees)
-        ## The items in no group, in the order of `sort!`: the items that joined them since the
-        ## last read are sorted, and merged with the others. Another order sorts all of them.
-        ## TODO(scale): a change of their labels or metadata leaves them in the order they had.
-        if given === nothing && (trees.order[] !== shared.order || !isempty(trees.stale))
-            if trees.order[] !== shared.order
-                union!(trees.stale, trees.roots, trees.sorted)
-                trees.order[] = shared.order
-            end
-            ## The groups without a value have no row to sort by: they come first.
-            kept = [n for n in eachindex(trees.sorted) if !(trees.sorted[n] in trees.stale) && !(trees.sorted[n] in trees.bare)]
-            joined = String[x for x in trees.stale if x in trees.roots && !(x in trees.bare)]
-            found = Selection(workspace, version, shared, Int32[number(version, x) for x in joined]; every=true)
-            ranks = Any[Base.invokelatest(shared.order.by, row) for row in found]
-            ids, ranks = Base.invokelatest(merged, shared.order.order, trees.sorted[kept], trees.ranks[kept], joined, ranks)
-            bare = sort!(collect(trees.bare))
-            copy!(trees.sorted, [bare; ids])
-            copy!(trees.ranks, [fill(nothing, length(bare)); ranks])
-            empty!(trees.stale)
-            trees.changes[] += 1
-        end
-        ## With `"only"`, the failed reads alone, one on each line.
-        roots = failed == "only" ? get(trees.members, :failed, NO_IDS) : given !== nothing ? unique(given) : trees.sorted
+        tree = get!(ViewTree, trees.views, String(id))
+        ## Another order sorts every list again.
+        isequal(tree.sort, sort) || (tree.sort = copy(sort); empty!(tree.orders))
         ## The lists that the tree shows, as the last read found them, or found again after a
-        ## change of the groups, of the first level or of the expanded groups.
+        ## change of the groups, of the first level or of the state of the view.
         ## TODO(scale): a change finds them again in a pass through the members of each expanded
         ## group; change only the lists that hold the groups that changed.
-        cached = get(trees.shapes, id, nothing)
-        shape = if cached !== nothing && cached[1] == trees.changes[] && cached[2] === roots && cached[3] === expanded && cached[4] == revision &&
-                cached[5] == failed
-            cached[6]
-        else
+        key = (trees.changes[], given, expanded, revision, failed, tree.sort)
+        if tree.key !== key
+            ## The ids of the list `list` in the order of the view, where `ids` holds them in the
+            ## order of their numbers, and `source` what they were taken from. The ids that joined
+            ## the list since the last read are sorted and merged with the others, which keep
+            ## their place.
+            ## TODO: a change of the label or the metadata of an item leaves it where it was.
+            sorted = Set{Any}()
+            function ordered(list, ids, source)
+                (isempty(sort) || isempty(ids)) && return ids
+                push!(sorted, list)
+                kept = get(tree.orders, list, nothing)
+                kept !== nothing && kept[1] === source && return kept[2]
+                earlier, ranks = kept === nothing ? (NO_IDS, Any[]) : (kept[2], kept[3])
+                present, known = Set(ids), Set(earlier)
+                at = [n for n in eachindex(earlier) if earlier[n] in present]
+                joined = String[x for x in ids if !(x in known)]
+                order = Base.Order.Lt((a, b) -> before(tree.sort, a, b))
+                found, keys = merged(order, earlier[at], ranks[at], joined, Any[rank(version, x, tree.sort) for x in joined])
+                tree.orders[list] = (source, found, keys)
+                return found
+            end
+            ## The members of the list `list` of `trees`, in the order of the view, with its failed
+            ## reads among them when the tree shows these.
+            function held(list)
+                own, failing = get(trees.members, list, NO_IDS), get(trees.members, (:failed, list), NO_IDS)
+                (failed == "show" && !isempty(failing)) || return ordered(list, own, own)
+                ids = [own; failing][sortperm([get(trees.numbers, list, Int32[]); trees.numbers[(:failed, list)]])]
+                return ordered(list, ids, (own, failing))
+            end
+            ## With `"only"`, the failed reads alone, one on each line.
+            roots = failed == "only" ? ordered(:failed, get(trees.members, :failed, NO_IDS), get(trees.members, :failed, NO_IDS)) :
+                given !== nothing ? ordered(:given, unique(given), given) : held(:roots)
             inside = Dict{String,Vector{String}}()
             for group in expanded
                 failed == "only" && break
-                held, numbers = get(trees.members, group, NO_IDS), get(trees.numbers, group, Int32[])
-                ## The failed reads of the group show among its other members, in their order.
-                if failed == "show" && haskey(trees.members, (:failed, group))
-                    order = sortperm([numbers; trees.numbers[(:failed, group)]])
-                    held = [held; trees.members[(:failed, group)]][order]
-                end
-                isempty(held) || (inside[group] = held)
+                found = held(group)
+                isempty(found) || (inside[group] = found)
             end
-            ## With `"show"`, the failed reads in no group come after the other items of the first
-            ## level, in the order of their ids.
-            first_level = failed == "show" && given === nothing && !isempty(trees.failed_roots) ?
-                [roots; sort!(collect(trees.failed_roots))] : roots
-            found = shown(first_level, 0, inside, String[])
-            trees.shapes[String(id)] = (trees.changes[], roots, expanded, revision, failed, found)
-            found
+            tree.key, tree.shape = key, shown(roots, 0, inside, String[])
+            ## The orders of the lists that the tree no longer shows are dropped.
+            filter!(entry -> entry.first in sorted, tree.orders)
         end
+        shape = tree.shape
         range = rows === nothing ? (1:shape.height) : intersect(rows, 1:shape.height)
         sizehint!.(values(table), length(range))
         isempty(range) || add!(table, shape, 1, range, version, trees.members, failed == "show")

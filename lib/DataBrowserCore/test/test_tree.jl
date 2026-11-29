@@ -51,6 +51,15 @@ API.read(::TreeProject, ::TreeSource, file::TreeFile) = file.name == "run" ? Run
         W.write!(workspace, "view/tree/state/expanded", ["samples"])
         @test lines().table.id == ["samples", "c", "run"]
 
+        # Each group sorts its members by the state `sort` of the view; `[]` keeps the order of the source.
+        W.write!(workspace, "view/tree/state/sort", [:label => true])
+        @test lines().table.id == ["samples", "run", "c"]
+        W.write!(workspace, "view/tree/state/sort", Any[Any["id", false]])
+        @test lines().table.id == ["samples", "c", "run"]
+        W.write!(workspace, "view/tree/state/expanded", ["samples", "run"])
+        W.write!(workspace, "view/tree/state/sort", Pair{Symbol,Bool}[])
+        @test lines().table.id == ["samples", "c", "run", "a", "b"]
+
         # The output selects in the workspace.
         W.write!(workspace, "view/tree/output/selection", ["b", "c"])
         @test W.selection(workspace).id == ["b", "c"]
@@ -93,7 +102,8 @@ API.read(project::TreeProject, ::LiveTreeSource, file::TreeFile) = API.read(proj
     source = LiveTreeSource(Channel{API.SourceChanges}(Inf))
     workspace = W.open_workspace(TreeProject(), source; cache=false)
     try
-        W.visualize!(workspace, W.TreeView(); id="tree")
+        # Without a sort, the members show in the order in which they came to the workspace.
+        W.visualize!(workspace, W.TreeView(; sort=[]); id="tree")
         lines() = read(workspace, "view/tree/input/items").table
         put!(source.batches, API.SourceChanges(TreeFile.(["run", "a"])))
         put!(source.batches, API.SourceChanges(TreeFile.(["b"])))
@@ -105,7 +115,6 @@ API.read(project::TreeProject, ::LiveTreeSource, file::TreeFile) = API.read(proj
         @test lines() == before
         put!(source.batches, API.SourceChanges(TreeFile.(["c"])))
         W.wait_workspace_idle!(workspace; timeout=20)
-        # A member shows in the order in which it came to the workspace.
         @test timedwait(() -> lines().id == ["samples", "run", "a", "b", "c"], 20) === :ok
         @test lines().expanded == [true, true, false, false, false]
     finally

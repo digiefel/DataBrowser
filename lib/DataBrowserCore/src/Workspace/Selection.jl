@@ -255,8 +255,8 @@ end
 """
     select(workspace, f) -> Selection
 
-The items for which `f` returns `true`, as a [`Selection`](@ref), in the order that
-`sort!(workspace; by)` sets, which is also the order of the tree of the browser. `select` calls `f`
+The items for which `f` returns `true`, as a [`Selection`](@ref), in the order of their rows in
+the table of the items, which is the order in which they came to the workspace. `select` calls `f`
 once for each item, with its id, label, groups, tags and metadata, but without its data, so that
 `f` never waits for processing. A metadata key that the item does not have gives `missing`, and
 any value other than `true`, such as the `missing` that `x.gap > 1` gives for an item without
@@ -271,7 +271,7 @@ select(workspace, x -> "run1" in x.groups && !("bad" in x.tags))
 `f` sees each item as the workspace shows it, computed or not, with the label and metadata of its
 latest version that has a result. The `Selection` shows every change that the workspace published
 before the call, that is, made visible to its windows and scripts. These changes include the
-script's own `tag!`, `untag!` and `sort!`, which the workspace publishes before they return, and the
+script's own `tag!` and `untag!`, which the workspace publishes before they return, and the
 results of its work, which it publishes shortly after they come, and before a call of
 `select(workspace, ids)` that waits for them returns.
 

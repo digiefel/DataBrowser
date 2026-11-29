@@ -396,8 +396,8 @@ selection model.
 
 - [x] Query committed effective metadata through DuckDB.
   ([#4](https://github.com/digiefel/MeasurementBrowser/pull/4))
-- [x] Sort the rows of the tree, at each depth, with any Julia function:
-  `sort!(workspace; by, lt, rev)`.
+- [x] Sort the members of each group of a tree view by a list of keys, each ascending or
+  descending: the state `sort` of `TreeView`.
 - [x] Show the selected items in a table view, `TableView`, with one column for each metadata key.
   A person sorts the table, and resizes, moves and hides its columns, and the workspace keeps
   these choices.

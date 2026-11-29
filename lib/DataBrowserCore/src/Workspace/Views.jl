@@ -40,13 +40,13 @@
 # One task of the workspace, `tell!`, gives each input its revisions and calls the functions given
 # to `subscribe`. An input gets a new revision when it holds other ids, or when one of its items
 # gets a new result, label, tags, metadata or readiness, so a change of an item wakes only the subscribers of
-# the inputs that hold it. The task sleeps until a value may have changed: `select!`, `tag!` and `sort!` wake it when they publish the shared state,
+# the inputs that hold it. The task sleeps until a value may have changed: `select!` and `tag!` wake it when they publish the shared state,
 # the publishing task `keep!` ([`Items.jl`](Items.md)) wakes it when it publishes a version of the
 # table `items`, which also follows a change of the project's code, and `write!` and `visualize!`
 # wake it too.
 #
 # ```text
-#     select!, tag!, sort! ──┐
+#     select!, tag! ─────────┐
 #     keep! publishes ───────┼─ wake ─▶ tell! ── the revision of each subscribed address ──▶ f(revision)
 #       the items that changed
 #     write!, visualize! ────┘
@@ -299,7 +299,7 @@ opens. The task sleeps until `views.event` wakes it, and then
    whose tags changed;
 2. gives a new revision to each input that holds one of these items, and to each input whose ids
    come from another list than before: another selection for a `LiveSelection`, a write to the
-   output that a `Link` names, another order for the `AllItems` of a tree, or another result
+   output that a `Link` names, or another result
    for a `Computed`;
 3. for each `Computed` input, makes the computations that take a changed input stale, asks the
    workers for the result when a function subscribes to the address of the input, and takes the
@@ -350,7 +350,7 @@ function tell!(views::Views, workspace::Workspace)::Nothing
         ## subscribes to.
         origin(input) = input isa Link ? get(views.revisions, "view/$(input.view)/output/$(input.output)", 0) :
             input isa Computed ? get(views.computed, input, nothing) :
-            input isa AllItems ? shared.order : items(workspace, input)
+            input isa AllItems ? nothing : items(workspace, input)
         declared, taken, subscribed = @lock views.lock begin
             declared = [("view/$x/input/$name", input, origin(input))
                 for (x, view) in views.views for name in fieldnames(typeof(view))
@@ -893,7 +893,8 @@ type_name(workspace::Workspace, T::Type)::String = T <: AbstractDataItem ? Strin
 Make `value` the value of the output or the state at `address`, with a new revision. `write!`
 returns at once: the subscribers of the address, and of each input with a `Link` to it, are called
 afterwards, and the value reaches the file `databrowser.toml` within about a second. A state takes
-`value` converted to the type of its field. A write to an output declared with
+`value` made into the type of its field, as `StructUtils.make` makes it, with a pair as a list of
+its two values: `["label", false]` for `:label => false`. A write to an output declared with
 `ViewOutput(LiveSelection())` also selects in the workspace the items that the workspace has
 among `value`, as `select!` does.
 
@@ -923,7 +924,7 @@ function write!(workspace::Workspace, address::AbstractString, value)::Nothing
             view, name = located(views, address)
             T = fieldtype(typeof(view), name)
             T <: ViewInput && error("'$address' is an input, which takes its value from $(getfield(view, name))")
-            views.values[address] = T === ViewOutput ? value : convert(T, value)
+            views.values[address] = T === ViewOutput || value isa T ? value : StructUtils.make(T, value, ViewStyle())
             ## An output that is the selection of the workspace selects the ids that the
             ## workspace has.
             T === ViewOutput && getfield(view, name).to isa LiveSelection &&
@@ -984,9 +985,16 @@ end
 
 const SETTINGS_FILENAME = "databrowser.toml"
 
+# The style in which a view takes the values that `databrowser.toml` and the clients give, as
+# StructUtils makes them, except for a list of pairs, such as the state `sort` of a tree view. JSON
+# and TOML hold it as a list of lists of two values, `[["label", false]]`, which StructUtils would
+# otherwise read as a dictionary, without its order.
+struct ViewStyle <: StructUtils.StructStyle end
+StructUtils.dictlike(::ViewStyle, ::Type{<:AbstractVector{<:Pair}}) = false
+
 # A value as `databrowser.toml` keeps it, made from what `StructUtils.lower` gives: numbers and
 # strings as they are, a symbol as its text, a function as its name, a list element by element,
-# and a dictionary as a table. Any other value is a table of its fields with the name of its type
+# a pair as a list of its two values, and a dictionary as a table. Any other value is a table of its fields with the name of its type
 # under `type`, such as "DataBrowserAPI.Link", so that `rebuilt` finds the type of an input. A
 # field, a key or an element that holds `nothing` is left out.
 function stored(value)
@@ -999,6 +1007,7 @@ function stored(value)
     lowered isa Symbol && return String(lowered)
     lowered isa Union{Nothing,Missing,Real,AbstractString} && return lowered
     lowered isa Function && return name(lowered)
+    lowered isa Pair && return Any[stored(lowered.first), stored(lowered.second)]
     lowered isa Union{AbstractVector,Tuple} && return Any[stored(x) for x in lowered if x !== nothing && x !== missing]
     fields = lowered isa Union{AbstractDict,NamedTuple} ? pairs(lowered) :
         merge(StructUtils.make(Dict{String,Any}, lowered), Dict("type" => name(typeof(lowered))))
@@ -1024,7 +1033,7 @@ function rebuilt(kept)
     T = named(kept["type"])
     T === Computed && return Computed(named(fields["function"]), fields["arguments"]...;
         (Symbol(key) => setting for (key, setting) in fields["settings"])...)
-    return StructUtils.make(T, fields)
+    return StructUtils.make(T, fields, ViewStyle())
 end
 
 # The views of `project` in the `databrowser.toml` of `folder`, with their values and revisions. A
@@ -1045,7 +1054,7 @@ function Views(project::AbstractProject, folder::String)
             ## Each state takes the type of its field again, and the value of its field when it
             ## was never written.
             states = Dict("view/$x/state/$name" => haskey(get(entry, "state", Dict()), String(name)) ?
-                    StructUtils.make(T, entry["state"][String(name)]) : getfield(view, name)
+                    StructUtils.make(T, entry["state"][String(name)], ViewStyle()) : getfield(view, name)
                 for (name, T) in zip(fieldnames(typeof(view)), fieldtypes(typeof(view))) if role(T) == "state")
             merge!(views.values, states, Dict("view/$x/output/$name" => value for (name, value) in get(entry, "output", Dict())))
             for (part, revisions) in get(entry, "revisions", Dict()), (name, revision) in revisions

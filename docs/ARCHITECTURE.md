@@ -127,7 +127,7 @@ or the REPL:
 `DirectorySource` for the folder at `path`. `close_workspace!` closes the workspace, and Julia
 closes any workspace still open when it exits. `modify_workspace!` rebuilds an open workspace with
 another source or other options, while `rebuild_cache!` empties its cache and scans the source
-again; both preserve the selection, the tags, and the order set by `sort!`.
+again; both preserve the selection and the tags.
 
 ### Items and groups
 
@@ -402,8 +402,8 @@ does to add its computation. Scripts read two things without waiting for the boo
   groups, metadata, and where its latest version lives. The bookkeeper writes its columns in place,
   and *publishes* a version of it whenever items change — at once when no work remains, and
   otherwise at most every 0.05 s.
-- The *shared state*: the workspace selection, tags, and item order. `select!`,
-  `tag!`, `untag!`, and `sort!` replace it whole, one update at a time. Before
+- The *shared state*: the workspace selection and tags. `select!`, `tag!` and `untag!` replace it
+  whole, one update at a time. Before
   installing the new state, `tag!` saves tags to `tags.txt` in the active Julia environment folder
   with one section per project. Every script sees the same shared state.
 
@@ -414,7 +414,7 @@ flowchart LR
     tables["the tables"]
     subgraph published["read without a lock"]
         table["the table items,<br/>and its published version"]
-        shared["the shared state:<br/>selection, tags, order"]
+        shared["the shared state:<br/>selection, tags"]
     end
     clients["scripts"]
     bookkeeper -- "jobs" --> workers
@@ -422,7 +422,7 @@ flowchart LR
     bookkeeper -- "writes" --> tables
     bookkeeper -- "writes, publishes" --> table
     clients -- "evaluate: a function<br/>for the bookkeeper" --> bookkeeper
-    clients -- "select!, tag!, sort!:<br/>replace it" --> shared
+    clients -- "select!, tag!:<br/>replace it" --> shared
     published -- "read" --> clients
 ```
 
@@ -446,9 +446,10 @@ sequenceDiagram
     A-->>C: the items with the tag
 ```
 
-The workspace keeps a filter answer until 10 s after the last call with `f`. `sort!(workspace; by,
-lt, rev)` sets the order of every answer; by default, items sort by label with embedded numbers
-compared numerically.
+The workspace keeps a filter answer until 10 s after the last call with `f`. An answer holds its
+items in the order in which they came to the workspace. The workspace has no order of its own:
+each view orders what it shows, as the state `sort` of a `TreeView` and `sortBy` of a `TableView`
+do.
 
 A `Selection` is a Tables.jl table with columns `id`, `label`, `groups`, and `tags`, plus one
 column per metadata key. Accessing `selection.data` reads item data only on demand, and property

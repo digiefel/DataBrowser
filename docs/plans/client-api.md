@@ -38,7 +38,7 @@ Besides metadata, the workspace tracks the following fields per item, each with 
 | `tags` | names of its tags from shared state | `items(workspace, tag)` returns ids with a tag |
 
 TODO: design the calls that return items by readiness, top-level items, and a group's members in
-order, as well as what `sort!`'s `by` argument receives once `select` passes two arguments.
+order.
 
 **The workspace.**
 
@@ -96,10 +96,9 @@ A client follows the values of views with `subscribe`, and reads the part that i
 ## Open questions
 
 - **Cross-protocol conditions and orders.** Today every filter takes a Julia function, while
-  `SortKeys` already expresses an order as data. Because DBCore stores only data, metadata
+  the state `sort` of a tree view already expresses an order as data. Because DBCore stores only data, metadata
   conditions (comparisons and boolean combinations) could cross the protocol as small expression
-  trees evaluated by DBCore on changed items, while arbitrary Julia functions passed to `select` or
-  `sort!` run either in the client or in the Julia host.
+  trees evaluated by DBCore on changed items, while arbitrary Julia functions passed to `select` run either in the client or in the Julia host.
 - **Uncached reads without the catalog lock.** How does a client read a call's result without taking
   the catalog lock when its store lacks that result? Today the caller takes the lock briefly to
   read inputs and reruns the call in its own task. Instead, the call could read its inputs from a

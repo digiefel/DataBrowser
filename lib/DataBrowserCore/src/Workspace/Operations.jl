@@ -48,7 +48,7 @@ end
 Rebuild `workspace` in place. The project cannot change. Omitted `source` and `cache` stay as they
 are. Omitted `source` is a `copy` of the current source so the
 closed source's watchers are not reused. `rebuild=true` empties the cache
-first; it is not a stored setting. The selection, the tags and the order set by `sort!` stay.
+first; it is not a stored setting. The selection and the tags stay.
 
 A failed rebuild leaves the workspace closed. Changes to project code do not need a rebuild: an open
 workspace notices them (see [`check_code!`](@ref)).
@@ -93,7 +93,7 @@ end
 
 """
 Empty the cache and read the source again: every source item is read again, and each metadata name
-takes the type of its first new value. The selection, the tags and the order set by `sort!` stay.
+takes the type of its first new value. The selection and the tags stay.
 """
 function rebuild_cache!(workspace::Workspace)::Nothing
     workspace.closed && error("The cache can be rebuilt only while the workspace is open")

@@ -201,15 +201,16 @@ For example, the row of a tree view with the id `tree` in a read of `views` hold
     kind      tree
     inputs    {"items":"view/tree/input/items"}
     outputs   {"selection":"view/tree/output/selection"}
-    state     {"expanded":"view/tree/state/expanded","failed":"view/tree/state/failed","scrollTop":"view/tree/state/scrollTop"}
+    state     {"expanded":"view/tree/state/expanded","failed":"view/tree/state/failed","scrollTop":"view/tree/state/scrollTop","sort":"view/tree/state/sort"}
 ```
 
 ### Writing
 
 A `write` gives a new value, with a new revision, to an output, to a state or to `layout`. The
 host sends no reply, and the subscribers of the address get the new revision. `value` is any JSON
-value. A state takes it converted to the type of its field in Julia, such as a number for
-`scrollTop`. A write to an input fails, because an input takes its value from its declaration.
+value. A state takes it made into the type of its field in Julia, such as a number for
+`scrollTop`. A list of pairs in Julia is a list of lists of two values in JSON: the state `sort`
+of a tree view, `[:label => false, :pulse => true]` in Julia, is `[["label", false], ["pulse", true]]`. A write to an input fails, because an input takes its value from its declaration.
 
 The address `layout` holds one value for the client, in which it keeps which windows it shows,
 and where. The host keeps this value as the client wrote it and returns it in a read as JSON

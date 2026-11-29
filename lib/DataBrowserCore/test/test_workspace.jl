@@ -140,7 +140,6 @@ end
             W.select!(ws, ["1"])
             tag!(ws, Tag("held"))
             tag!(ws, "1", "held")
-            sort!(ws; by=item -> item.id)
             # A script reads its own writes at once.
             W.select(ws, item -> "held" in item.tags).id
         end

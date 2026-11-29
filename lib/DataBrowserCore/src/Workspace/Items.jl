@@ -21,7 +21,7 @@
 # increases by one each time, so that `select(workspace, f)` can wait for an answer that shows a
 # given change. It publishes at most once every `PUBLISH_INTERVAL`, which is 0.05 s, while work
 # runs, and at once when the work ends. Besides the items, windows and scripts read the *shared
-# state*, which holds the items selected in the browser, the tags and the order of the items.
+# state*, which holds the items selected in the browser and the tags.
 #
 # Windows and scripts *ask for* an item when they need its result: a window for the items that it
 # shows, through `select(workspace, ids)`, and a script with `select(workspace, ids)` or with
@@ -33,8 +33,8 @@
 #        │
 #        │ publishes a version, with the items that changed
 #        ▼
-#     answer! ◀── the shared state: selection, tags, order ◀── published by tag!, untag!, sort!,
-#        │                                                     select!, with the next generation
+#     answer! ◀── the shared state: selection, tags ◀── published by tag!, untag!, select!,
+#        │                                              with the next generation
 #        ▼
 #     the answers of select(workspace, f)
 # ```
@@ -81,7 +81,7 @@ end
 # ## The answers of `select(workspace, f)`
 #
 # `select(workspace, f)` gives the items for which `f` returns `true`, such as the items with a
-# tag, in the order set by `sort!` ([`Selection.jl`](Selection.md)). Its *answer* is a `Selection`,
+# tag, in the order of their rows in the table ([`Selection.jl`](Selection.md)). Its *answer* is a `Selection`,
 # a table with one row for each of these items, as in a spreadsheet. The answer comes from a task of
 # the workspace, which runs `f` again only on the items that change. For example, with
 #
@@ -113,13 +113,12 @@ the table, the shared state changes, or a call of `select` finds its answer out 
 1. finds the items that changed since it last woke: the items that the bookkeeper gave it, and the items
    whose tags changed;
 2. runs each function on these items, and merges the items for which the function
-   returns `true` into its answer, in the order set by `sort!`. A function that is new to the task,
-   with no earlier function `===` to it, runs on every item, and a new order sorts every item again;
+   returns `true` into its answer, in the order of their rows in the table. A function that is new
+   to the task, with no earlier function `===` to it, runs on every item;
 3. gives each answer the generation that it shows: the higher of two generations, that of the
    version of the table that it read, and that of the shared state.
 
-When `f` throws on an item, the task leaves the item out, and logs the first error of `f`. When the
-order set by `sort!` throws, the task logs the error and sets the order by labels again.
+When `f` throws on an item, the task leaves the item out, and logs the first error of `f`.
 
 The task runs the functions one after another, so a slow function delays the answers of the others.
 However, it takes no lock of the catalog, so a slow function delays neither the publishing task nor
@@ -128,10 +127,8 @@ the bookkeeper. The task holds the answer of each function until 10 seconds afte
 uses any more. A later call with the function runs it on every item again.
 """
 function answer!(items::Items, workspace::Workspace)::Nothing
-    ## Owned by this task: the sort key of each item, by its number, the order of those keys, the
-    ## numbers of every item in that order, the place of each number in it, for each function the
-    ## sorted numbers of the items that pass it, and the tags that it last read.
-    keys_of, sorted_by, ranked, place = Dict{Int32,Any}(), nothing, Int32[], Int32[]
+    ## Owned by this task: for each function the sorted numbers of the items that pass it, and the
+    ## tags that it last read.
     passed, tagged = Dict{Any,Vector{Int32}}(), nothing
     try
         while true
@@ -143,9 +140,9 @@ function answer!(items::Items, workspace::Workspace)::Nothing
                 changed, items.pending = items.pending, Set{Int32}()
                 (@atomic items.version), (@atomic workspace.shared), changed, collect(keys(items.answers))
             end
-            order, generation = shared.order, max(version.generation, shared.generation)
+            generation = max(version.generation, shared.generation)
             ## The items whose tags changed count as changed, and when the tags were defined again,
-            ## every item with a tag, whose tags may sort in another order.
+            ## every item with a tag.
             if tagged !== nothing && shared.tags !== tagged
                 before, after, defined = tagged.assignments, shared.tags.assignments, isequal(tagged.catalog, shared.tags.catalog)
                 for x in union(keys(before), keys(after))
@@ -157,11 +154,8 @@ function answer!(items::Items, workspace::Workspace)::Nothing
             tagged = shared.tags
             filter!(found -> found.first in functions, passed)
             ## Without functions, the task keeps nothing, and the next function runs on every item.
-            isempty(functions) && (empty!(keys_of); empty!(ranked); sorted_by = nothing; continue)
-            ## With another order, every item counts as changed.
+            isempty(functions) && continue
             present(n) = version.columns.version[n] != 0
-            isequal(order, sorted_by) || union!(changed, Int32(1):Int32(length(version.columns.id)))
-            foreach(n -> present(n) || delete!(keys_of, n), changed)
             ## The answers stay as they are when no item that `select` shows changed.
             remade = Any[]
             if !isempty(changed) || any(f -> !haskey(passed, f), functions)
@@ -174,56 +168,26 @@ function answer!(items::Items, workspace::Workspace)::Nothing
                 table = Selection(workspace, version, shared, asked; every=true)
                 ## The functions of a script run in the latest world, so that they can call the code
                 ## that the script defined after the workspace opened.
-                try
+                for f in functions
+                    before = get(passed, f, nothing)
+                    moved = Int32[]
                     for (n, row) in zip(asked, table)
-                        n in changed && (keys_of[n] = Base.invokelatest(order.by, row))
-                    end
-                    ## The changed items leave the order of every item, and join it again sorted.
-                    ## Comparing two sort keys is a dynamic call, so only the changed items are
-                    ## compared, once for all the functions.
-                    if !isempty(changed)
-                        filter!(!in(changed), ranked)
-                        sorted = Base.invokelatest(sort!, filter(present, collect(changed)); by=n -> keys_of[n], order=order.order)
-                        merged, next = sizehint!(Int32[], length(ranked) + length(sorted)), 1
-                        for n in sorted
-                            stop = Base.invokelatest(searchsortedlast, ranked, n; by=m -> keys_of[m], order=order.order)
-                            append!(merged, @view ranked[next:stop])
-                            push!(merged, n)
-                            next = stop + 1
+                        before === nothing || n in changed || continue
+                        pass = try
+                            Base.invokelatest(f, row) === true
+                        catch error
+                            @error("A function given to `select` failed: the items it fails on are left out",
+                                item = version.columns.id[n], exception = (error, catch_backtrace()), _id = objectid(f), maxlog = 1)
+                            false
                         end
-                        append!(merged, @view ranked[next:end])
-                        copy!(ranked, merged)
-                        resize!(place, length(version.columns.id))
-                        foreach(((at, n),) -> place[n] = at, enumerate(ranked))
+                        pass && push!(moved, n)
                     end
-                    for f in functions
-                        before = get(passed, f, nothing)
-                        moved = Int32[]
-                        for (n, row) in zip(asked, table)
-                            before === nothing || n in changed || continue
-                            pass = try
-                                Base.invokelatest(f, row) === true
-                            catch error
-                                @error("A function given to `select` failed: the items it fails on are left out",
-                                    item = version.columns.id[n], exception = (error, catch_backtrace()), _id = objectid(f), maxlog = 1)
-                                false
-                            end
-                            pass && push!(moved, n)
-                        end
-                        ## The items that did not change stay, and the others that pass join them,
-                        ## sorted by their place in the order of every item.
-                        ## TODO(scale): this goes through all the items of the answer.
-                        numbers = before === nothing ? moved : append!(filter(!in(changed), before), moved)
-                        sort!(numbers; by=n -> place[n])
-                        passed[f] = numbers
-                        (before === nothing || before != numbers || any(in(changed), numbers)) && push!(remade, f)
-                    end
-                    sorted_by = order
-                catch error
-                    @error("The order that `sort!` set failed: the items sort by their labels",
-                        exception = (error, catch_backtrace()), _id = objectid(order.by), maxlog = 1)
-                    sort!(workspace)
-                    continue
+                    ## The items that did not change stay, and the others that pass join them, in
+                    ## the order of their rows.
+                    ## TODO(scale): this goes through all the items of the answer.
+                    numbers = before === nothing ? moved : sort!(append!(filter(!in(changed), before), moved))
+                    passed[f] = numbers
+                    (before === nothing || before != numbers || any(in(changed), numbers)) && push!(remade, f)
                 end
             end
             ## The answers that are new, or whose items or cells changed, copy the cells of this
@@ -320,98 +284,6 @@ Internal. The ids of the groups that hold the item `id` among their members, as 
 `groups` of a [`Selection`](@ref).
 """
 groups(workspace::Workspace, x::AbstractString)::Vector{String} = copy(cell(workspace, x, :groups, String[]))
-
-# ## The order of the items
-#
-# `sort!` sets the order of the items in the answers of `select(workspace, f)`, and so in the tree
-# of the browser. The order is part of the shared state, and `answer!` sorts by it.
-
-"""
-    natural_key(text) -> Vector{Tuple{Bool,Int,String}}
-
-Internal. A sort key for text that compares each run of digits in it as a whole number, so that
-`"a2"` comes before `"a10"`, and the rest of the text without regard to case. A decimal point or a
-minus sign counts as text, so `"1.5"` comes before `"1.25"`. Each run is `(false, 0, text)` or
-`(true, number, "")`. The keys of all texts have one type, so that comparing two of them compiles
-nothing new.
-"""
-natural_key(text::AbstractString)::Vector{Tuple{Bool,Int,String}} = [
-    all(isdigit, part.match) ? (true, parse(Int, part.match), "") : (false, 0, lowercase(part.match))
-    for part in eachmatch(r"\d+|\D+", String(text))]
-
-"""
-    SortKeys(keys)
-
-Internal. The order that the Sort menu of the browser sets, with
-`sort!(workspace; by=order, lt=order)` for `order = SortKeys(keys)`. `keys` holds `key => reverse`
-pairs, where `key` is `:label`, `:id` or a metadata key, and `reverse` is `true` for a descending
-order. The items sort by the first key, then by the second where the first is equal, and so on, and
-last by their ids. Text sorts with the numbers in it by their value (see `natural_key`), and an item
-that lacks a key sorts after the items that have it, whether the order of the key is ascending or
-descending. With `SortKeys([:gap => true])`, the items with a metadata key `gap` come first, the
-largest gap first, and the items without one follow. Before the first call to `sort!`, the workspace
-sorts by `SortKeys([:label => false])`. A `SortKeys` serves as both `by`, which gives a tuple for each
-item, and `lt`, which compares two such tuples.
-"""
-struct SortKeys
-    keys::Vector{Pair{Symbol,Bool}}
-end
-
-# Called as `by`, a `SortKeys` gives a tuple: the value of each of its keys for the item,
-# with text as its `natural_key`, then the `natural_key` of the id together with the id. A key that
-# the workspace does not have, such as one in a view that the browser saved, gives `missing`.
-(order::SortKeys)(row) = (Tuple(
-    (value = hasproperty(row, key) ? getproperty(row, key) : missing; value isa AbstractString ? natural_key(value) : value)
-    for (key, _) in order.keys)..., (natural_key(row.id), row.id))
-
-# Called with two such tuples, as `lt`, a `SortKeys` compares them key by key: the first key where
-# they differ decides, in the direction of that key, with `missing` last. When every key is equal,
-# the ids decide, so that no two items tie.
-function (order::SortKeys)(a::Tuple, b::Tuple)::Bool
-    for (x, y, (_, reverse)) in zip(a, b, order.keys)
-        isequal(x, y) && continue
-        (ismissing(x) || ismissing(y)) && return ismissing(y)
-        return reverse ? isless(y, x) : isless(x, y)
-    end
-    return isless(last(a), last(b))
-end
-
-"""
-    sort!(workspace; by, lt=isless, rev=false) -> workspace
-    sort!(workspace) -> workspace
-
-Set the order of the items in every answer of `select(workspace, f)`, with the keywords `by`, `lt`
-and `rev`, as in `sort`. The tree of the browser shows its items in this order too. `by` takes what
-[`select`](@ref) gives to `f` for each item: its id, label, groups, tags and metadata, with
-`missing` for a metadata key that the item does not have.
-
-Before the first call to `sort!`, and again after `sort!(workspace)` without `by`, the items sort
-by their labels, with the numbers in them by their value: `a2` comes before `a10`. A `by` of your
-own compares with `isless`, which puts `a10` before `a2`, and puts `missing` last, or first with
-`rev=true`:
-
-```julia
-using NaturalSort
-sort!(workspace; by=x -> x.label, lt=natural)    # a2 before a10
-sort!(workspace; by=x -> x.timestamp, rev=true)  # no timestamp first, then the latest
-```
-
-`sort!` returns immediately, and the workspace sorts the answers afterwards. When `by` or `lt`
-throws later, the workspace logs the error and sets the order by labels again.
-"""
-function Base.sort!(workspace::Workspace; by=nothing, lt=isless, rev::Bool=false)::Workspace
-    by === nothing && (by = lt = SortKeys([:label => false]))
-    share!(_ -> (; order=(; by, order=Base.Order.ord(lt, identity, rev))), workspace)
-    return workspace
-end
-
-"""
-    order(workspace)
-
-Internal. The `by` of the order set by [`sort!`](@ref): the `by` of its last call, or
-`SortKeys([:label => false])` before the first call and after an order that threw.
-"""
-order(workspace::Workspace) = (@atomic workspace.shared).order.by
 
 # ## The label, type, metadata and readiness of an item
 #
