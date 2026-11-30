@@ -35,6 +35,7 @@ using .Workspace:
     AllItems,
     visualize!,
     subscribe,
+    request,
     write!
 
 export Computation,

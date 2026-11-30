@@ -243,5 +243,5 @@ Grafico.@plot
 Grafico.@invisible
 DataBrowserPlots.register_plot!
 DataBrowserPlots.PlotView
-DataBrowserPlots.serve_plots
+DataBrowserPlots.plot_windows
 ```

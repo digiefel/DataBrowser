@@ -314,11 +314,6 @@ db-picker b {
   background: var(--hover);
 }
 
-.plot iframe {
-  flex: 1;
-  border: 0;
-}
-
 /* The status window: above the status bar, at its left, while the windows stay usable. */
 db-status {
   position: fixed;

@@ -241,7 +241,7 @@ request is about, and so which host receives it; `name` names what to do, such a
 ```
 
 The terminal server has the requests that [Terminals](#Terminals) lists, and the Julia host those
-that [REPLs](#REPLs) lists.
+that [REPLs](#REPLs) and [Plot windows](#Plot-windows) list.
 
 ### Errors
 
@@ -293,7 +293,7 @@ process prints after the last position of the old output.
 The Julia host owns the addresses that start with `repl/`. A *REPL* with the id `x` is a Julia
 REPL that runs in the process of the workspace, and it has the four addresses of a terminal, with
 the same values: `repl/x/output`, `repl/x/input`, `repl/x/size` and `repl/x/status`. A client
-therefore shows a REPL as it shows a terminal. The requests of the Julia host:
+therefore shows a REPL as it shows a terminal. The requests for a REPL:
 
 | `name` | `address` | What the host does |
 | --- | --- | --- |
@@ -302,6 +302,69 @@ therefore shows a REPL as it shows a terminal. The requests of the Julia host:
 
 The host keeps the output in memory, up to 64 MiB, and the REPLs end with the process. After Ctrl+D,
 the status of a REPL is `exited`, and `repl.start` starts it again, printing after its old output.
+
+### Plot windows
+
+The Julia host also owns the addresses that start with `plot/`. A *plot window* is a window of a
+client that shows a `PlotView`, and the host keeps a figure for each one, so each window has its
+own size and zoom. WgpuMakie turns the figure into messages, and the client draws it by giving
+these messages to the viewer of WgpuMakie. A plot window with the id `x` has five addresses:
+
+| Address | A read gives | A write | Gets a new revision when |
+| --- | --- | --- | --- |
+| `plot/x/output` | the messages for the viewer, as the kind `messages` | | the host adds a message; the revision is the number of messages so far |
+| `plot/x/confirmed` | | the number of messages that the viewer has applied | |
+| `plot/x/input` | | sends the bytes of a message from the viewer, such as the axis limits after a zoom | |
+| `plot/x/size` | a structure with the fields `width`, `height` and `px_per_unit` | a map with the same fields gives the figure that size | a client writes the size |
+| `plot/x/status` | a structure with the fields `state`, `message`, `failed` and `failures` | | the status changes |
+
+`width` and `height` are in logical pixels, and `px_per_unit` is the number of physical pixels in
+each one.
+TODO: a new `px_per_unit` takes effect with the next figure.
+
+The requests for a plot window:
+
+| `name` | `address` | What the host does |
+| --- | --- | --- |
+| `plot.open` | `plot/x` | opens the window `x` for the plot view `view`, with the size `width`, `height` and `px_per_unit`; a window that is open starts again with a new figure |
+| `plot.close` | `plot/x` | closes the window, and deletes its figure and messages |
+
+Each message builds on those before it, so the viewer needs all of them, in order. The host keeps
+a message until the client confirms it, so a client that lost its connection can read the message
+again:
+
+```text
+    client                                                  Julia host
+      plot.open                                    ─▶
+                                                   ◀─  plot/x/output has the revision 4
+      read plot/x/output, "range":[0,4]            ─▶
+                                                   ◀─  "messages":[...], "range":[0,4], "start":0
+      gives the 4 messages to the viewer
+      write 4 to plot/x/confirmed                  ─▶  deletes the 4 messages
+```
+
+A read of the output names the messages to read in `range`, counted from 0. In the reply, `range`
+tells which messages it carries, `total` is the number of messages so far, and `start` is the
+number of messages that came before the current figure. The host draws a new figure when the
+items, the plot or its code change, and deletes the messages of the figure before it. When `start`
+is larger than the number of messages that a client has applied, the client therefore creates a
+new viewer, and gives it the messages from `start`. A client whose page loaded again has lost its
+viewer, so it sends `plot.open` again.
+
+The `state` of a status is one of these:
+
+| `state` | Meaning |
+| --- | --- |
+| `loading` | the host waits for the items, or draws the figure |
+| `no plot` | no plot takes the items, or there are no items to draw |
+| `failed` | the plot threw an error, and `message` is its first line |
+| `drawn` | the window has a figure |
+| `absent` | the window is not open |
+
+`failed` lists the items that failed, each as its label and the first line of its error. The list
+holds 100 items at most, and `failures` is the number of all the items that failed.
+
+TODO: DataBrowserLive opens no plot window yet.
 
 ## Writing a renderer
 

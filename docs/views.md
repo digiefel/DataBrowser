@@ -95,7 +95,7 @@ DataBrowser provides five view types:
 | --- | --- | --- | --- | --- |
 | `TableView` | `:table` | `rows` | `selection` | `scrollTop`, `widths`, `order`, `hidden`, `sortBy`, `descending` |
 | `TreeView` | `:tree` | `items` | `selection` | `expanded`, `failed`, `scrollTop`, `sort`, `filter`, `tags`, `conditions`, `collapsed` |
-| `PlotView` | `:plot` | `items` | | `plot`, `url` |
+| `PlotView` | `:plot` | `items` | | `plot`, `plots` |
 | `ValueView` | `:value` | `items` | | `image`, `expanded` |
 
 A `TableView` shows one row for each item of its input, with the metadata of the item in the
@@ -339,13 +339,9 @@ of the workspace, where a client finds it. `close` on the server ends every conn
 server = serve(workspace)
 ```
 
-To have plot views drawn, load WGLMakie and Bonito before the call of `serve`: `serve` then also
-draws each `PlotView` in a web page, and the client shows that page.
-
-```julia
-using WGLMakie, Bonito
-server = serve(workspace)
-```
+`serve` also draws the figure of each plot window; [Plot
+windows](runtime-interface.md#Plot-windows) describes how a client shows it. TODO: DataBrowserLive
+draws no plots yet.
 
 DataBrowserLive, the desktop client, is in the folder `DataBrowserLive` of the repository. It
 connects to the host of the workspace in the folder that the environment variable

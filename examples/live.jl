@@ -10,8 +10,7 @@ using DataBrowser
 using DataBrowser: wait_workspace_idle!, query_items, select!, selection, visualize!, TreeView, TableView, PlotView, serve
 using CSV
 using DataFrames: DataFrame
-# With these two packages loaded, `serve` draws each plot view in a web page.
-using WGLMakie, Bonito
+using Makie
 
 # The workspace keeps its views in `databrowser.toml`, in the folder of the active Julia environment,
 # and `serve` writes the path of its socket there. This example uses the folder given as its first argument, or

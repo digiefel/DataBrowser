@@ -376,11 +376,6 @@ class DBTiling extends HTMLElement {
     this.addEventListener('focusin', entered)
     window.addEventListener('blur', entered)
 
-    // A page shown by a view, such as a plot, sends the keys pressed in it with Alt; they run the same commands.
-    window.addEventListener('message', event => {
-      if (event.data?.keydown) document.dispatchEvent(new KeyboardEvent('keydown', { ...event.data.keydown, cancelable: true }))
-    })
-
     // A button runs its command on the window it belongs to.
     this.addEventListener('click', event => {
       const button = (event.target as HTMLElement).closest<HTMLElement>('[data-command]')

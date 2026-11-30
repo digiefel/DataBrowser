@@ -28,8 +28,7 @@ const PRECOMPILE_FIXTURES = joinpath(@__DIR__, "..", "test", "fixtures", "TASE")
 # that DataBrowserLive sends: when it opens, while the workspace works, and as a person selects,
 # expands, scrolls and sorts. So the first replies to the application come from compiled code.
 # `ids` are the items of the workspace.
-# TODO: also load the page of the plot view, which the application shows from the address in the
-# state `url` of the view.
+# TODO: also open a plot window.
 function _precompile_browser(workspace, ids)::Nothing
     ## The views of `open_browser`, whose code `precompile` compiles without starting the application.
     visualize!(workspace, TreeView(); id="tree")
@@ -42,12 +41,12 @@ function _precompile_browser(workspace, ids)::Nothing
         Dict("op" => "hello"),
         (Dict("op" => "subscribe", "address" => address) for address in
             ("views", "layout", "status", "failed", "inbox", "view/tree/input/items", "view/tree/output/selection",
-             "view/tree/state/expanded", "view/table/input/rows", "view/value/input/items", "view/plot/state/url"))...,
+             "view/tree/state/expanded", "view/table/input/rows", "view/value/input/items"))...,
         (Dict("op" => "read", "address" => address) for address in
             ("layout", "views", "status", "types", "view/tree/state/scrollTop", "view/tree/state/expanded",
              "view/tree/state/failed", "view/tree/output/selection", "view/table/state/scrollTop",
              "view/value/state/image", "view/value/state/expanded", "view/plot/state/plots",
-             "view/plot/state/plot", "view/plot/state/url"))...,
+             "view/plot/state/plot"))...,
         Dict("op" => "read", "address" => "timeline", "columns" => ["time", "reads"]),
         Dict("op" => "read", "address" => "errors", "rows" => [0, 10], "columns" => ["id", "call", "summary"]),
         Dict("op" => "read", "address" => "failed", "rows" => [0, 0]),

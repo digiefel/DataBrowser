@@ -537,8 +537,8 @@ Views are declared in Julia and drawn by the renderers of each client. [Views](v
   screen, or in the place of another window, with a preview of where it lands.
 
 - [ ] Remove a view from a workspace.
-- [ ] Draw a plot view from values that arrive through the runtime interface. Today the host draws
-  it with WGLMakie in a web page, which the client shows.
+- [ ] Draw a plot view from values that arrive through the runtime interface. Today the host sends
+  the messages that draw the figure, and DataBrowserLive does not draw them yet.
 - [ ] Let a client of another machine connect, with a token.
 - [ ] The code view, the terminal and the REPL as kinds of view.
 - [ ] Give each output a type, which the workspace restores when it opens.

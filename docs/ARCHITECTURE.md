@@ -520,8 +520,9 @@ workspace:
 the fixed part of the client: *windows*, each a part of the screen that shows one view, a tiling
 *layout* that divides the screen among them, commands and key bindings. A *renderer* draws one
 kind of view, and the client has renderers for the table, the tree and the plot. The client keeps
-its layout in the workspace, at the address `layout`. The host draws each `PlotView` with WGLMakie
-in a web page, and the plot renderer shows that page.
+its layout in the workspace, at the address `layout`. The host gives
+each plot window a figure, and sends it as the messages of WgpuMakie. TODO: the plot renderer
+draws no figure yet.
 
 The workspace keeps the views, the values written to them and the layout in `databrowser.toml`,
 next to `tags.txt`, so a workspace that opens again has the same views with the same values.

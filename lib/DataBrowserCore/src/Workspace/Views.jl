@@ -302,6 +302,15 @@ end
 Base.close(subscription::Subscription)::Nothing = (@atomic subscription.closed = true; nothing)
 
 """
+    request(target, address, name, arguments)
+
+Ask `target` to do what `name` says with the value at `address`, with the dictionary `arguments`,
+and return the result. A package that adds its own addresses to the runtime interface adds a
+method for its type, as it does for [`subscribe`](@ref), `read` and [`write!`](@ref).
+"""
+function request end
+
+"""
     tell!(views, workspace)
 
 Internal. The task that gives the inputs of the views their revisions and calls the functions

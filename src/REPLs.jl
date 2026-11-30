@@ -22,6 +22,7 @@
 
 import REPL
 import Logging
+import DataBrowserCore: request
 
 # The output that a REPL keeps; beyond it, the oldest half goes.
 const REPL_LIMIT = 64 << 20

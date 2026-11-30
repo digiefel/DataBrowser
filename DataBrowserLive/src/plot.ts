@@ -1,9 +1,8 @@
-// The declaration is in Julia: kind :plot, input items, state plot, plots and url.
-// The Julia host draws the figure with WGLMakie in a web page of its own, and the state `url`
-// holds the address of that page. This renderer shows the page, under the label of the plot that
-// the page draws. The state `plots` holds the labels of the plots that fit the items, and the
+// The declaration is in Julia: kind :plot, input items, state plot and plots.
+// This renderer shows the label of the plot that draws the items. The state `plots` holds the labels of the plots that fit the items, and the
 // command `plot.choose` writes the one that the user picks among them to the state `plot`.
-// TODO: draw the figure with WgpuMakie, from values that arrive through the runtime interface.
+// TODO: open a plot window (`plot.open`), and draw its messages with the viewer of WgpuMakie. Until
+// then no figure shows, and the host fills the state `plots` only for a plot window.
 
 import { commands } from './commands'
 import { pick } from './picker'
@@ -21,12 +20,11 @@ commands.set('plot.choose', {
 
 export default renderer('plot', (el, rt, view) => {
   const chosen = document.createElement('button')
-  const frame = document.createElement('iframe')
   chosen.dataset.command = 'plot.choose'
   el.classList.add('plot')
-  el.append(chosen, frame)
+  el.append(chosen)
 
-  // The page draws the plot of the state `plot`, or the first plot that fits while the state is empty.
+  // The host draws the plot of the state `plot`, or the first plot that fits while the state is empty.
   let plots: string[] = []
   let plot = ''
   const label = () => (chosen.textContent = (plot ? plots.find(value => value === plot) : plots[0]) ?? 'No plot')
@@ -41,11 +39,4 @@ export default renderer('plot', (el, rt, view) => {
   choosers.set(el, () =>
     pick('Plot', plots.map(value => ({ label: value, value })), value => rt.write(view.state.plot, value)),
   )
-
-  // The state is empty until the host serves the page.
-  let shown = ''
-  rt.subscribe(view.state.url, async () => {
-    const url = String(whole(await rt.read(view.state.url)) ?? '')
-    if (url !== shown) frame.src = shown = url
-  })
 })

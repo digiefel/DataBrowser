@@ -58,6 +58,7 @@ try {
     }, `data:image/png;base64,${png}`)
   // The picture of a plot: a screenshot of its canvas, taken once the canvas has more than one
   // colour and two screenshots in a row are the same.
+  // TODO: find the canvas of the viewer of WgpuMakie once the client draws plots; until then these checks fail.
   const canvas = window => page.frameLocator('.plot iframe').nth(window).locator('canvas')
   const picture = async (window = 0) => {
     for (let before = '', tries = 0; tries < 200; tries++) {

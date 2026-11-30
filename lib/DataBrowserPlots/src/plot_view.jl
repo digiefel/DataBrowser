@@ -9,9 +9,8 @@ A view of kind `:plot`: a plot of the items of its input `items`, drawn by a plo
 - The state `plot` holds the label of that plot. While it is empty, the view shows the first plot,
   by label, registered for the items.
 - The state `plots` holds the labels of the plots registered for the items, for a client to offer
-  as the values of `plot`. [`serve_plots`](@ref) fills it; until then it is empty.
-- The state `url` holds the address of the page that draws the view, which a client shows.
-  [`serve_plots`](@ref) fills it; until then it is empty.
+  as the values of `plot`. It is empty until a plot window shows the view (see
+  [`plot_windows`](@ref)).
 
 ```julia
 visualize!(workspace, PlotView(); id="plot")
@@ -22,51 +21,36 @@ struct PlotView <: AbstractView
     items::ViewInput
     plot::String
     plots::Vector{String}
-    url::String
 end
-PlotView(; items::ViewInput=LiveSelection(), plot::AbstractString="") = PlotView(items, plot, String[], "")
+PlotView(; items::ViewInput=LiveSelection(), plot::AbstractString="") = PlotView(items, plot, String[])
 DataBrowserAPI.kind(::Type{PlotView}) = :plot
 
 """
-    serve_plots(workspace; host="127.0.0.1", port=0) -> Bonito.Server
+    plot_windows(workspace) -> windows
 
-Draw each [`PlotView`](@ref) of `workspace` with WGLMakie, in a web page of its own, and return the
-server of those pages at once. `serve_plots` has a method only after `using WGLMakie, Bonito`, and
-`serve` of DataBrowser then calls it. Port 0 takes any free port.
+The plot windows of the clients of `workspace`. Each window that shows a [`PlotView`](@ref) has a
+figure of its own, drawn by a registered plot, and the client draws it with the viewer of
+WgpuMakie. `plot_windows` has a method only after `using WgpuMakie`. `serve` of DataBrowser calls
+it, and `close` on the result closes every window.
 
-A view added later with `visualize!` gets its page too, and a view that the workspace no longer has
-as a plot view loses its page. The address of each page goes to the state `url` of its view. Each
-window that shows the page gets a figure of its own.
+A window draws a new figure when the items or the state `plot` of its view change, and when the
+code of the plot changes: an edit that Revise loads, a method defined in the REPL, or another
+`register_plot!`. The figure looks as the code of the plot and the Makie theme in use give it.
 
-The page shows the figure of the registered plot for the items of the view, and replaces the
-figure when the items or the state `plot` change, and when the code of the plot changes: an edit
-that Revise loads, a method defined in the REPL, or another `register_plot!`. The labels of the
-plots registered for the items go to the state `plots`. The figure looks as the code of the plot
-and the Makie theme in use give it.
-
-The page first finds the plot from the types of the items, which the workspace knows without
+The window first finds the plot from the types of the items, which the workspace knows without
 their data (see [`fitting`](@ref)), so a selection that no plot draws computes and loads nothing.
-The page then shows one of these, while the host keeps answering its clients:
 
-| The page shows | When |
-|:---|:---|
-| "No plot" | no registered plot draws the items |
-| "Loading" | items that the plot draws are not computed yet |
-| the figure | the plot drew the items that did not fail |
-| "2 failed", which opens the list of these items with their errors | items failed; the figure shows the others |
-| "Plot failed", with the first line of the error | the code of the plot threw; the Julia log has the whole error |
+`subscribe`, `read`, `write!` and `request` take the result in place of a workspace, with the
+addresses of a window, such as `plot/x/output` for the window `x`. The guide to the runtime
+interface describes them.
 
-The page keeps the figure and no item: the data that a figure holds is what the code of its plot
-gave to Makie.
-
-A key pressed in the page with Alt goes to the window around the page as a message
-`{keydown: {code, key, altKey, ctrlKey, shiftKey, metaKey}}`, so that a client runs its key
-bindings. `close` on the returned server ends the pages.
-
-TODO: draw with a renderer that gets the figure through the runtime interface, in place of pages
-on a second server.
+```julia
+windows = plot_windows(workspace)
+DataBrowserCore.request(windows, "plot/x", "plot.open", Dict("view" => "plot", "width" => 800, "height" => 600))
+read(windows, "plot/x/output").messages
+```
 """
-function serve_plots end
+function plot_windows end
 
 """
     fitting(workspace, ids, chosen, before=nothing) -> NamedTuple

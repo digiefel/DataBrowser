@@ -22,8 +22,10 @@
 # ```
 #
 # The addresses that start with `repl/` name the REPLs of the host, which `REPLs.jl` describes, and
-# the requests `repl.start` and `repl.stop` start and stop them. Every other address names a value
-# of the workspace.
+# the requests `repl.start` and `repl.stop` start and stop them. The addresses that start with
+# `plot/` name the plot windows of the clients, which the extension of DataBrowserPlots for
+# WgpuMakie describes, and the requests `plot.open` and `plot.close` open and close them. Every
+# other address names a value of the workspace.
 #
 # An *address* names a value of the workspace, such as `views` or `view/table1/input/rows`, and a
 # *revision* is a number that increases each time the value changes: see `subscribe`, `read` and
@@ -160,8 +162,8 @@ writes the path of the socket to the text file `databrowser.socket` in the folde
 workspace, next to `databrowser.toml`: a client reads that file to find the host of a workspace.
 `close` removes both files. `serve` throws when another process serves the workspace.
 
-`serve` also calls `serve_plots` of DataBrowserPlots, which draws each `PlotView` of the workspace
-in a web page. `close` on the returned server also ends these pages.
+`serve` also calls `plot_windows` of DataBrowserPlots, which gives each plot window of a client a
+figure of its own. `close` on the returned server also closes these windows.
 """
 function serve(workspace)
     ## TODO: a named pipe on Windows.
@@ -177,7 +179,7 @@ function serve(workspace)
     path = joinpath(mktempdir(; prefix="databrowser_"), "host.sock")
     server = Sockets.listen(path)
     write(found, path)
-    plots = DataBrowserPlots.serve_plots(workspace)
+    windows = DataBrowserPlots.plot_windows(workspace)
     repls = REPLs()
     errormonitor(Threads.@spawn begin
         clients = Sockets.PipeEndpoint[]
@@ -193,7 +195,7 @@ function serve(workspace)
                 ## 0.1 ms: ten times the round trip of a small message.
                 ## TODO: a read that takes long, such as a sorted table of a million rows,
                 ## holds the interactive thread; give such a read to another thread.
-                errormonitor(Threads.@spawn :interactive answer(workspace, repls, client))
+                errormonitor(Threads.@spawn :interactive answer(workspace, repls, windows, client))
             end
         catch error
             ## `close` on the server ends `accept` with an error.
@@ -201,15 +203,15 @@ function serve(workspace)
         finally
             foreach(close, clients)
             close(repls)
+            close(windows)
             rm(found; force=true)
-            close(plots)
         end
     end)
     return server
 end
 
 # Answer the messages of one client until it disconnects.
-function answer(workspace, repls::REPLs, socket)::Nothing
+function answer(workspace, repls::REPLs, windows, socket)::Nothing
     subscriptions = Dict{String,Any}()
     sending = ReentrantLock()
     ## One frame: the length of the map, then the map. A client that left takes no frame. Each frame
@@ -234,8 +236,8 @@ function answer(workspace, repls::REPLs, socket)::Nothing
         while !eof(socket)
             message = MsgPack.unpack(read(socket, ltoh(read(socket, UInt32))))
             op, address = get(message, "op", nothing), get(message, "address", "")
-            ## The REPLs of the host, or the workspace.
-            target = startswith(address, "repl/") ? repls : workspace
+            ## The REPLs of the host, the plot windows of the clients, or the workspace.
+            target = startswith(address, "repl/") ? repls : startswith(address, "plot/") ? windows : workspace
             try
                 if op == "hello"
                     send((; op="hello", capabilities=["subscribe", "read", "write", "request"]))
@@ -259,8 +261,8 @@ function answer(workspace, repls::REPLs, socket)::Nothing
                     send(merge!(reply, Dict("op" => "read", "request" => message["request"], "address" => address)))
                 elseif op == "write"
                     write!(target, address, message["value"])
-                elseif op == "request" && target isa REPLs
-                    result = request(repls, address, message["name"], message["arguments"])
+                elseif op == "request" && target !== workspace
+                    result = request(target, address, message["name"], message["arguments"])
                     send((; op="reply", request=message["request"], result))
                 else
                     error("The runtime interface has no op '$op'")
