@@ -115,6 +115,16 @@ db-window.focused > header .view {
   color: var(--text);
 }
 
+db-window > header .rename {
+  font: inherit;
+  font-weight: 600;
+  color: var(--text);
+  background: var(--background);
+  border: 1px solid var(--accent);
+  padding: 0 4px;
+  width: 16em;
+}
+
 db-window > header .kind {
   flex: 1;
 }

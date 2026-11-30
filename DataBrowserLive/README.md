@@ -60,6 +60,7 @@ type, and runs the chosen command with Enter. Alt is the Option key on a Mac.
 | `Alt+V` | `window.split-right` | Split the focused window; the new window is on the right |
 | `Alt+S` | `window.split-down` | Split the focused window; the new window is below |
 | `Alt+Q` | `window.close` | Close the focused window; the last window stays |
+| `Alt+N` | `window.rename` | Rename what the focused window shows: a view, for every client, or a terminal or a REPL; an empty label gives back the automatic one. A double click on a title bar does the same |
 | `Alt+Z` | `window.zoom` | Zoom the focused window to the whole screen, and back |
 | `Alt+H` `J` `K` `L` | `window.focus-left`, `-down`, `-up`, `-right` | Move the focus to the window on that side |
 | `Alt+Shift+H` `J` `K` `L` | `window.swap-left`, `-down`, `-up`, `-right` | Swap the focused window with the window on that side |
