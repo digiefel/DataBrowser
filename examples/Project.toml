@@ -2,7 +2,9 @@
 CSV = "336ed68f-0bac-5ca0-87d4-7b16caf5d00b"
 DataBrowser = "a11ddd67-7e33-4db9-a4a8-4453f6eb9e68"
 DataFrames = "a93c6f00-e57d-5684-b7b6-d8193f3e46c0"
+Grafico = "8a9b0c1d-2e3f-4a5b-8c9d-0e1f2a3b4c5d"
 Makie = "ee78f7c6-11fb-53f2-987a-cfe4a2b5a57a"
 
 [sources]
 DataBrowser = {path = ".."}
+Grafico = {path = "../lib/Grafico"}
