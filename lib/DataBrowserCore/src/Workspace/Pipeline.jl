@@ -222,6 +222,115 @@ function apply!(workspace::Workspace, changes::SourceChanges)::Nothing
     return nothing
 end
 
+# ## Items assigned to computations
+#
+# `workspace[id] = computation` assigns a computation to the item `id`: the computation gives the
+# item, as the read of a source item gives its items, and the calls of `process` take its versions.
+# Each data item among its arguments stands for the latest version of its id (see [`Latest`](@ref)),
+# so the computation becomes stale when that item gets a later version. The item comes from no
+# source item, so it is in no group of the items that it takes.
+
+"""
+    assign!(workspace, x, computation) -> Int32
+
+Make `computation` the computation of the item with the id `x`, and return its key: a new
+computation, or the one that the item has, stale when `computation` makes another call, so that
+the item gets a new version when something needs it. The catalog keeps it in its selections.
+"""
+function assign!(workspace::Workspace, x::String, value::Computation)::Int32
+    engine = workspace.engine
+    n = get!(engine.ids, x)
+    value = Computation(value.f, map(arg -> arg isa AbstractDataItem ? Latest(id(arg)) : arg, value.args), value.settings)
+    ## TODO: a computation among the arguments, which `evaluate` would keep until the workspace
+    ## closes, and which the selections of the catalog cannot name.
+    any(arg -> arg isa Computation, value.args) && error("A computation assigned to an item cannot take another computation")
+    c = assigned(engine, n)
+    if c == 0
+        any(version -> engine.kind[version] != ASSIGNED, engine.versions[n]) && error("The workspace has an item with the id \"$x\" already")
+        c = alloc_computation!(workspace, ASSIGNED, n)
+        engine.depth[c], engine.origin[c] = 0, n
+        replace_outputs!(workspace, c, nothing)
+    end
+    before = get(engine.computation, c, nothing)
+    isequal(before, value) && return c
+    before === nothing || follow_items!(engine, c, before, false)
+    engine.computation[c] = value
+    follow_items!(engine, c, value, true)
+    push!(engine.written.selections, n)
+    follow!(workspace, c)
+    mark_stale!(workspace, c)
+    return c
+end
+
+"""
+    unassign!(workspace, x)
+
+Remove the item with the id `x`, which a computation assigned to it gives, as a removed source item
+leaves: with its computation, its values and the calls that take its versions.
+"""
+function unassign!(workspace::Workspace, x::AbstractString)::Nothing
+    engine = workspace.engine
+    n = engine.ids[x]
+    c = n == 0 ? Int32(0) : assigned(engine, n)
+    c == 0 && error("The workspace has no item with the id \"$x\" that a computation assigned to it gives")
+    value = get(engine.computation, c, nothing)
+    value === nothing || follow_items!(engine, c, value, false)
+    push!(engine.written.selections, n)
+    delete_pipeline_tree!(workspace, c)
+    return nothing
+end
+
+# The computation assigned to the item with the number `x`, or 0.
+function assigned(engine::Engine, x::Integer)::Int32
+    for version in engine.versions[x]
+        engine.kind[version] == ASSIGNED && engine.target[version] == x && return version
+    end
+    return Int32(0)
+end
+
+# The computation `c`, assigned to an item, joins the followers of each item among the arguments of
+# `value`, or with `on = false`, leaves them.
+function follow_items!(engine::Engine, c::Int32, value::Computation, on::Bool)::Nothing
+    for arg in value.args
+        arg isa Latest || continue
+        n = get!(engine.ids, arg.id)
+        found = get!(Vector{Int32}, engine.followers, n)
+        on ? (c in found || push!(found, c)) : filter!(!=(c), found)
+        isempty(found) && delete!(engine.followers, n)
+    end
+    return nothing
+end
+
+"""
+    follow!(workspace, c)
+
+Make the computation `c`, assigned to an item, read the latest version of each item among its
+arguments that does not come from its own result, and become stale when one of them changed.
+"""
+function follow!(workspace::Workspace, c::Integer)::Nothing
+    engine = workspace.engine
+    versions = Int32[]
+    for arg in engine.computation[c].args
+        arg isa Latest || continue
+        version = latest(workspace, get!(engine.ids, arg.id); skip=c)
+        version == 0 || version in versions || push!(versions, version)
+    end
+    edges = collect(input_edges(engine, c))
+    length(edges) == length(versions) && all(e -> engine.edge_input[e] in versions, edges) && return nothing
+    foreach(e -> remove_edge!(engine, e), edges)
+    foreach(version -> add_edge!(engine, version, c), versions)
+    mark_stale!(workspace, c)
+    return nothing
+end
+
+# The value that the computation `c` takes for its argument `x`: for a `Latest`, the key of the value
+# of the latest version of its item, `NO_RESULT` when that version has none.
+function taken(workspace::Workspace, c::Integer, x::Latest)::ItemKey
+    n = workspace.engine.ids[x.id]
+    return n == 0 ? NO_RESULT : ItemKey(find_value(workspace, latest(workspace, n; skip=c), n))
+end
+taken(::Workspace, ::Integer, x) = x
+
 """
     values(workspace, source_item) -> Vector{Int32}
 
@@ -424,7 +533,11 @@ function sync_versions!(workspace::Workspace, c::Integer, x::Int32, given::Vecto
     engine = workspace.engine
     had = engine.versions.latest[x] != 0
     gives = insorted(x, given)
-    gives == (c in engine.versions[x]) || (gives ? push!(engine.versions, x, c, engine.depth) : delete!(engine.versions, x, c))
+    if gives != (c in engine.versions[x])
+        gives ? push!(engine.versions, x, c, engine.depth) : delete!(engine.versions, x, c)
+        ## The computations assigned to items that take the latest version of `x` follow it.
+        isempty(engine.followers) || foreach(f -> follow!(workspace, f), get(engine.followers, x, ()))
+    end
     if had != (engine.versions.latest[x] != 0)
         origin = engine.origin[c]
         push!(engine.joins, x)

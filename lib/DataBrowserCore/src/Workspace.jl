@@ -44,6 +44,7 @@ import DataBrowserAPI:
     SourceChanges,
     SourceError,
     SourceGroup,
+    SubItem,
     close_source!,
     fingerprint,
     id,
@@ -155,7 +156,7 @@ function Engine()
         column(UInt64, UInt64(0), computations), column(UInt64, UInt64(0), computations), column(Type, Nothing, computations), column(UInt64, UInt64(0), computations),
         ints(computations), column(Int32, Int32(-1), computations), ints(computations), ints(computations), column(Union{Nothing,ComputationExecution}, nothing), ints(computations),
         Int32[], Int32(0), Dict{Int32,Vector{Int32}}(), Dict{Int32,GroupCallMembers}(),
-        Dict{Computation,Int32}(), Dict{Int32,Computation}(),
+        Dict{Computation,Int32}(), Dict{Int32,Computation}(), Dict{Int32,Vector{Int32}}(),
         ints(computations), ints(computations), ints(edges), ints(edges), ints(edges), ints(edges), ints(edges), ints(edges), column(Bool, false, edges), column(Bool, false), Int32[], Int32(0),
         ints(values), ints(values), column(Type, NoResult, values), column(Int32, Int32(1), values), column(String, "", values),
         column(Union{Nothing,Vector{String}}, nothing, values), column(Vector{String}, NO_IDS, values), column(Bool, false, values), column(UInt64, UInt64(0), values),
@@ -164,8 +165,9 @@ function Engine()
         IdDict{Type,Int32}(NoResult => Int32(1)), ProcessMethods[], IdDict{Type,Code}(), Dict{Tuple{UInt8,Int32},Type}(), Dict{Tuple{UInt8,Int32},Code}(),
         Base.PersistentDict{Int32,Pair{String,String}}(),
         PriorityQueue(VIEWED_ITEM), Int32[], Tuple{Int32,Bool}[], Int32[], Int32[], Int32[],
-        Tuple{Int32,Int32}[], Int32[], Int32[], Tuple{Int32,Int32}[], Tuple{Int32,Int32}[], Int32[], Int32[], Int32[], zeros(Int, 5, 5), TypeCounts[],
-        (; items, computations, edges, values, members=Set{Tuple{Int32,Int32}}(), taken=Set{Tuple{Int32,Int32}}()))
+        Tuple{Int32,Int32}[], Int32[], Int32[], Tuple{Int32,Int32}[], Tuple{Int32,Int32}[], Int32[], Int32[], Int32[], zeros(Int, 6, 5), TypeCounts[],
+        (; items, computations, edges, values, members=Set{Tuple{Int32,Int32}}(), taken=Set{Tuple{Int32,Int32}}(),
+            selections=Set{Int32}()))
 end
 
 """
@@ -485,6 +487,7 @@ function Workspace(
         shown!(workspace, x)
         rooted!(workspace, x)
     end
+    catalog === nothing || restore_selections!(workspace)
     return workspace
 end
 

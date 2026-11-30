@@ -63,6 +63,7 @@ DataBrowserAPI.metadata
 Base.isequal(::DataBrowserAPI.AbstractDataItem, ::DataBrowserAPI.AbstractDataItem)
 DataBrowserAPI.members(::DataBrowserAPI.AbstractGroup)
 DataBrowserAPI.groups(::DataBrowserAPI.AbstractDataItem)
+DataBrowserAPI.SubItem
 ```
 
 #### Reading and processing
@@ -167,6 +168,8 @@ result it keeps.
 ```@docs
 DataBrowserAPI.Computation
 DataBrowserAPI.evaluate
+Base.setindex!(::DataBrowserCore.Workspace.Workspace, ::DataBrowserAPI.Computation, ::AbstractString)
+Base.delete!(::DataBrowserCore.Workspace.Workspace, ::AbstractString)
 DataBrowserAPI.computation
 DataBrowserAPI.inputs
 DataBrowserAPI.last_execution

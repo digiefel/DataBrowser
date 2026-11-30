@@ -28,13 +28,26 @@
 # The catalog holds only what the engine computes again at a loss: a catalog that cannot be read,
 # as after an update of DataBrowser, is emptied, and every computation runs again.
 #
+# The *selections* are the exception: what a person did, which nothing computes again. For each
+# item that `workspace[id] = computation` gives, the catalog keeps its computation in a database of
+# its own, `selections`, under the id: the function and the arguments, each named by the name of its
+# type (see `encode_call`). The engine saves the rest of the computation, as for any other. Emptying
+# the catalog keeps the selections, and opening assigns each computation to its item again, as the
+# source gives each source item again (see `restore_selections!`). A selection is lost when the
+# version of the layout of its entry changes, when its entry cannot be read, as when the type of an
+# argument is no longer defined, and when the folder of the catalog is deleted.
+#
 # TODO(fields): the entries mirror the engine's columns, linked lists, heights and counts included;
 # they should hold only the facts, and opening build the rest (see `Engine`).
 
 const CATALOG_FILENAME = "catalog.lmdb"
 
 # The version of the layout of the entries; a catalog of another version is emptied.
-const CATALOG_VERSION = UInt32(3)
+const CATALOG_VERSION = UInt32(4)
+
+# The version of the layout of an entry of the selections, the first bytes of the entry; an entry
+# of another version is dropped.
+const SELECTIONS_VERSION = UInt32(1)
 
 # The environment of each catalog file that a workspace of this process opened, with the number
 # of workspaces that use it: LMDB opens one environment for each file in a process.
@@ -280,10 +293,42 @@ function decode_item!(io::IO, catalog::Catalog, engine::Engine, x::Int32)::Nothi
     return nothing
 end
 
+# A call (see `Computation`): its function, by the name that binds it, then its arguments and its
+# settings, each as the name of its type and the form that `StructUtils.lower` gives it. The names
+# keep their meaning whatever the numbers of the types in the catalog, so the selections keep it
+# when the catalog is emptied. A function that no name binds, as a closure, throws.
+# TODO: a range is saved as the vector of its elements, from which `StructUtils.make` cannot build
+# the range again: a call that takes `3:5` cannot be read in the next session; `[3, 4, 5]` can.
+function encode_call(io::IO, catalog::Catalog, value::Computation)::Nothing
+    f = value.f
+    place, name = parentmodule(f), nameof(f)
+    (isdefined(place, name) && getglobal(place, name) === f) || error("no name binds $f")
+    encode(io, catalog, String, join([string.(fullname(place))...; string(name)], "."))
+    for x in (value.args, value.settings)
+        encode(io, catalog, String, DataBrowserCache._type_name(typeof(x)))
+        encode_form(io, DataBrowserCache._saved(x))
+    end
+    return nothing
+end
+
+function decode_call(io::IO, catalog::Catalog)::Computation
+    names = Symbol.(split(decode(io, catalog, String), "."))
+    top = names[1] === :Main ? Main : only(filter(m -> nameof(m) === names[1], Base.loaded_modules_array()))
+    f = foldl(getglobal, names[2:end]; init=top)
+    args, settings = map(1:2) do _
+        T = DataBrowserCache._named_type(decode(io, catalog, String))
+        T === nothing && error("the call names a type that is not defined")
+        form = decode_form(io)
+        form isa T ? form : StructUtils.make(T, form)
+    end
+    return Computation(f, args, settings)
+end
+
 # A computation: the ids in conflict that it gives, the type and the revision of the member values
-# that it takes as a group process, its error, and, for a computation given to `evaluate`, its
-# function, by the name that binds it, with its arguments and settings. When the computation has no
-# such name, as with a closure, its bytes are empty, and opening removes it.
+# that it takes as a group process, its error, and, for a computation given to `evaluate`, its call
+# (see `encode_call`). When the call cannot be saved, as with a closure, its bytes are empty, and
+# opening removes the computation. The call of a computation assigned to an item is in the
+# selections.
 function encode_computation(io::IO, catalog::Catalog, engine::Engine, c::Int32)::Nothing
     encode_cells(io, catalog, computation_columns(engine), c)
     conflicts = get(engine.conflicts, c, nothing)
@@ -299,12 +344,8 @@ function encode_computation(io::IO, catalog::Catalog, engine::Engine, c::Int32):
     failure === nothing || (encode(io, catalog, String, first(failure)); encode(io, catalog, String, last(failure)))
     value = engine.kind[c] == EVALUATE ? get(engine.computation, c, nothing) : nothing
     saved = value === nothing ? nothing : try
-        f, buffer = value.f, Bytes()
-        place, name = parentmodule(f), nameof(f)
-        (isdefined(place, name) && getglobal(place, name) === f) || error("no name binds $f")
-        encode(buffer, catalog, String, join([string.(fullname(place))...; string(name)], "."))
-        encode(buffer, catalog, Any, value.args)
-        encode(buffer, catalog, Any, value.settings)
+        buffer = Bytes()
+        encode_call(buffer, catalog, value)
         take!(buffer)
     catch
         nothing
@@ -327,10 +368,7 @@ function decode_computation!(io::IO, catalog::Catalog, engine::Engine, c::Int32)
     isempty(saved) && return nothing
     ## A function, arguments or settings that this session cannot find leave the computation out.
     value = try
-        bytes = IOBuffer(saved)
-        names = Symbol.(split(decode(bytes, catalog, String), "."))
-        top = names[1] === :Main ? Main : only(filter(m -> nameof(m) === names[1], Base.loaded_modules_array()))
-        Computation(foldl(getglobal, names[2:end]; init=top), decode(bytes, catalog, Any), decode(bytes, catalog, Any))
+        decode_call(IOBuffer(saved), catalog)
     catch
         nothing
     end
@@ -451,6 +489,22 @@ function take_batch!(catalog::Catalog, engine::Engine)::Batch
         end
         empty!(changes)
     end
+    ## The selection of each item whose assigned computation changed, or -1 when it has none now.
+    empty!(batch.selections)
+    for n in written.selections
+        c, start = assigned(engine, n), position(io)
+        stop = c == 0 || !haskey(engine.computation, c) ? -1 : try
+            write(io, SELECTIONS_VERSION)
+            encode_call(io, catalog, engine.computation[c])
+            position(io)
+        catch error
+            @warn "A selection cannot be saved: the next session does not have it" id=engine.ids[n] exception=error maxlog=1
+            io.size = start
+            -1
+        end
+        push!(batch.selections, (engine.ids[n], stop))
+    end
+    empty!(written.selections)
     encode_counts(batch.counts, catalog, engine)
     return batch
 end
@@ -481,6 +535,12 @@ function write_batch!(catalog::Catalog, batch::Batch)::Nothing
                     LMDB.put!(txn, db, pair, value)
                     start = stop
                 end
+            end
+            for (x, stop) in batch.selections
+                stop < 0 && (LMDB.delete!(txn, catalog.selections, x); continue)
+                value[] = LMDB.MDB_val(Csize_t(stop - start), pointer(data, start + 1))
+                LMDB.put!(txn, catalog.selections, x, value)
+                start = stop
             end
             value[] = LMDB.MDB_val(Csize_t(batch.counts.size), pointer(batch.counts.data))
             LMDB.put!(txn, catalog.info, "counts", value)
@@ -554,7 +614,8 @@ end
 
 # ## Opening
 
-# Open the catalog at `path` for `project` on `source`, with its databases, which a rebuild empties.
+# Open the catalog at `path` for `project` on `source`, with its databases, which a rebuild empties,
+# all but the selections.
 function open_catalog(path::AbstractString, project::AbstractProject, source::AbstractDataSource; rebuild::Bool)::Catalog
     env = @lock ENVIRONMENTS_LOCK begin
         env, users = get(ENVIRONMENTS, path) do
@@ -579,19 +640,20 @@ function open_catalog(path::AbstractString, project::AbstractProject, source::Ab
             LMDB.put!(txn, info, "version", Ref(CATALOG_VERSION))
             LMDB.put!(txn, info, "workspace", "$(project_name(project)) on $(id(source))")
         end
-        dbs
+        push!(dbs, LMDB.Database(txn, "$prefix selections"; flags=LMDB.MDB_CREATE))
     end
     return Catalog(env, dbs..., IdDict{Type,UInt32}(), Type[], Batch(), false, 0.0)
 end
 
-# Call `f(key, io)` for each entry of `db`, with its key of type `K`, where `io` reads its bytes.
+# Call `f(key, io)` for each entry of `db`, with its key of type `K`, a number or a `String`, where
+# `io` reads its bytes.
 function each_entry(f, txn::LMDB.Transaction, db::LMDB.Database, ::Type{K}=UInt32)::Nothing where {K}
     cursor = LMDB.Cursor(txn, db)
     try
         key, value = Ref(LMDB.MDBValue()), Ref(LMDB.MDBValue())
         op = LMDB.MDB_FIRST
         while LMDB.unchecked_mdb_cursor_get(cursor, key, value, op) == 0
-            found = unsafe_load(Ptr{K}(key[].mv_data))
+            found = K === String ? unsafe_string(Ptr{UInt8}(key[].mv_data), key[].mv_size) : unsafe_load(Ptr{K}(key[].mv_data))
             f(K === UInt32 ? Int32(found) : found, Entry(value[]))
             op = LMDB.MDB_NEXT
         end
@@ -679,7 +741,44 @@ function load_catalog(catalog::Catalog, project::AbstractProject)::Engine
     return engine
 end
 
-# Remove every entry of `catalog`, which keeps its version.
+"""
+    restore_selections!(workspace)
+
+Assign each computation that the selections of the catalog keep to its item again, while the
+workspace opens: a computation that the engine kept with its item finds it again, unless the call
+changed. A selection that cannot be read, or assigned, is dropped with a warning, and an assigned
+computation without a selection leaves with its item.
+"""
+function restore_selections!(workspace::Workspace)::Nothing
+    catalog, engine = workspace.catalog, workspace.engine
+    found, dropped = Pair{String,Computation}[], String[]
+    LMDB.Transaction(catalog.env; flags=LMDB.MDB_RDONLY) do txn
+        each_entry(txn, catalog.selections, String) do x, io
+            try
+                read(io, UInt32) == SELECTIONS_VERSION || error("the selection was saved by another version of DataBrowser")
+                push!(found, x => decode_call(io, catalog))
+            catch error
+                @warn "A selection cannot be read: it is dropped" id=x exception=error
+                push!(dropped, x)
+            end
+        end
+    end
+    for (x, value) in found
+        try
+            assign!(workspace, x, value)
+        catch error
+            @warn "A selection cannot be assigned to its item: it is dropped" id=x exception=error
+            push!(dropped, x)
+        end
+    end
+    foreach(x -> push!(engine.written.selections, get!(engine.ids, x)), dropped)
+    for c in Int32(1):engine.computations
+        engine.kind[c] == ASSIGNED && engine.state[c] != REMOVED && !haskey(engine.computation, c) && delete_pipeline_tree!(workspace, c)
+    end
+    return nothing
+end
+
+# Remove every entry of `catalog` but its selections, which keeps its version.
 function empty_catalog!(catalog::Catalog)::Nothing
     @lock WRITE_LOCK LMDB.Transaction(catalog.env) do txn
         foreach(db -> LMDB.drop(txn, db), (catalog.items, catalog.computations, catalog.edges, catalog.values, catalog.members, catalog.taken, catalog.types))

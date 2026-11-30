@@ -998,6 +998,13 @@ function apply_done!(workspace::Workspace, worker::Worker, done::Done, reports::
     engine.revision[c] = job.revision
     if done.failed
         fail_computation!(workspace, c, done.errors, reports)
+    elseif engine.kind[c] == ASSIGNED && !(length(outs) == 1 && only(outs).id == engine.ids[engine.target[c]])
+        ## A computation assigned to an item gives that item alone.
+        fail_computation!(workspace, c, try
+            error("it gives no item with the id \"$(engine.ids[engine.target[c]])\" alone")
+        catch
+            current_exceptions()
+        end, reports)
     elseif job.kind == EVALUATE
         set_evaluate_result!(workspace, c, done.result, done.same)
     else

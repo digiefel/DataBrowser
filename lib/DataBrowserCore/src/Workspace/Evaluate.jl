@@ -8,6 +8,7 @@
 # |:------------------------------------|:---------------------------------------|:------|:------------------------------------|
 # | `materialize_items(workspace, ids)` | the latest version of each value       | yes   | nothing new                         |
 # | `evaluate(workspace, computation)`  | the result of a computation            | yes   | the computation, until it closes    |
+# | `workspace[id] = computation`       | the item `id`, made by the computation | no    | the computation, until `delete!`    |
 #
 # ## Revisions
 #
@@ -49,10 +50,10 @@
 # its value. When `storage` throws, as when another Julia process has the file of a `DuckDBStore`
 # open, the workspace warns and keeps the values of that type in a `MemoryStore`. A value that its
 # store cannot read counts as lost. A store receives each value as the project's code returned it,
-# and gives copies, so that a reader that changes its copy never changes the stored value. Three
+# and gives copies, so that a reader that changes its copy never changes the stored value. Four
 # kinds of results never go to a store: `nothing`; a `Selection`, which reads the workspace each time
-# something takes an item from it; and the results of `view` and `pick`, which are made again when
-# needed.
+# something takes an item from it; a `SubItem`, and the results of `view` and `pick`, which are made
+# again from their parent when needed.
 #
 # The engine also holds each new value in memory until the jobs that take it have started, so that
 # the `process` of a value takes it as the project's code returned it, without a copy from its
@@ -75,9 +76,9 @@ function revision(workspace::Workspace, c::Integer)::UInt64
     ## A read depends on its project too, by its name: projects that share a store keep their
     ## values apart.
     kind == READ && return hash(engine.fingerprint[engine.target[c]], hash(engine.ids[engine.target[c]], hash(project_name(workspace.project), seed)))
-    if kind == EVALUATE
+    if kind in (EVALUATE, ASSIGNED)
         value = engine.computation[c]
-        seed = foldl((seed, x) -> hash(argument_revision(workspace, x), seed), value.args; init=seed)
+        seed = foldl((seed, x) -> hash(argument_revision(workspace, taken(workspace, c, x)), seed), value.args; init=seed)
         return isempty(value.settings) ? seed : hash(repr(value.settings), seed)
     end
     seed = hash(engine.value_revision[engine.argument[c]], seed)
@@ -109,9 +110,9 @@ computation finds it without allocating.
 """
 function signature(workspace::Workspace, c::Integer)::Type
     engine, kind = workspace.engine, workspace.engine.kind[c]
-    if kind == EVALUATE
+    if kind in (EVALUATE, ASSIGNED)
         value = engine.computation[c]
-        return engine.signatures[(EVALUATE, Int32(c))] = Tuple{typeof(value.f),map(x -> argument_type(workspace, x), value.args)...}
+        return engine.signatures[(EVALUATE, Int32(c))] = Tuple{typeof(value.f),map(x -> argument_type(workspace, taken(workspace, c, x)), value.args)...}
     end
     item = engine.source_item[engine.target[c]]
     T = kind == READ ? type_number!(workspace, source_item_type(item)) : engine.type_number[engine.argument[c]]
@@ -127,7 +128,7 @@ end
 # number of the value that it takes.
 function code!(workspace::Workspace, c::Integer)::Code
     engine, kind = workspace.engine, workspace.engine.kind[c]
-    kind == EVALUATE && return code!(workspace, signature(workspace, c), engine.computation[c].f)
+    kind in (EVALUATE, ASSIGNED) && return code!(workspace, signature(workspace, c), engine.computation[c].f)
     item = engine.source_item[engine.target[c]]
     T = kind == READ ? type_number!(workspace, source_item_type(item)) : engine.type_number[engine.argument[c]]
     found = get(engine.codes, (kind, T), nothing)
@@ -231,9 +232,14 @@ members as a [`Members`](@ref) vector.
 """
 function Job(workspace::Workspace, c::Integer, kind::UInt8, previous, at::UInt64=workspace.engine.revision[c])::Job
     engine, project = workspace.engine, workspace.project
-    if engine.kind[c] == EVALUATE
+    if engine.kind[c] in (EVALUATE, ASSIGNED)
         value = engine.computation[c]
-        return Job(c, kind, value.f, map(x -> prepare_argument(workspace, x), value.args), value.settings, previous, at)
+        arguments = map(value.args) do x
+            found = taken(workspace, c, x)
+            x isa Latest && found === NO_RESULT && error("The workspace has no value of the item \"$(x.id)\"")
+            prepare_argument(workspace, found)
+        end
+        return Job(c, kind, value.f, arguments, value.settings, previous, at)
     elseif engine.kind[c] == READ
         return Job(c, kind, read, (project, workspace.source, read_item(workspace, engine.target[c])), (;), previous, at)
     end
@@ -427,15 +433,15 @@ end
     stores[type] -> Union{Nothing,AbstractStore}
 
 The store that the project chooses for values of `type`, asked once for each type. It is `nothing`
-for the types of values that never go to a store, `Nothing` and `Selection`, and when `storage`
-gives `nothing`. When `storage` throws, it is a `MemoryStore`, with a warning.
+for the types of values that never go to a store, `Nothing`, `Selection` and `SubItem`, and when
+`storage` gives `nothing`. When `storage` throws, it is a `MemoryStore`, with a warning.
 
 A store file written by an older version of DataBrowser is handled as an old cache file: while the
 cache rebuilds, its file is deleted and the store starts over; otherwise, the values stay in
 memory, and the workspace keeps the error, so that the browser offers a rebuild.
 """
 function Base.getindex(stores::Stores, type::Type)::Union{Nothing,AbstractStore}
-    type <: Union{Nothing,Selection} && return nothing
+    type <: Union{Nothing,Selection,SubItem} && return nothing
     ## The store of a type asked before, without the closure below.
     found = @lock stores.lock get(stores.by_type, type, missing)
     found === missing || return found
@@ -712,7 +718,7 @@ among its arguments as `Computation(pick, c, id)`, where `c` is the computation 
 function public(workspace::Workspace, c::Integer)::Computation
     engine, project = workspace.engine, workspace.project
     kind, x = engine.kind[c], engine.target[c]
-    kind == EVALUATE && return public(workspace, engine.computation[c])
+    kind in (EVALUATE, ASSIGNED) && return public(workspace, engine.computation[c])
     kind == READ && return Computation(read, project, workspace.source, read_item(workspace, x))
     value = public(workspace, ItemKey(engine.argument[c]))
     kind == PROCESS && return Computation(process, project, value)
@@ -722,6 +728,10 @@ end
 public(workspace::Workspace, x::ItemKey) =
     Computation(pick, public(workspace, workspace.engine.maker[x]), workspace.engine.ids[workspace.engine.number[x]])
 public(workspace::Workspace, x::ComputationKey) = public(workspace, x.index)
+## The latest version of an item, or its id while the workspace has none.
+public(workspace::Workspace, x::Latest) = let n = workspace.engine.ids[x.id]
+    n == 0 || workspace.engine.versions.latest[n] == 0 ? x.id : Computation(pick, public(workspace, workspace.engine.versions.latest[n]), x.id)
+end
 public(workspace::Workspace, value::Computation) = Computation(value.f, map(x -> public(workspace, x), value.args), value.settings)
 public(workspace::Workspace, x::Tuple) = map(v -> public(workspace, v), x)
 public(workspace::Workspace, x::AbstractVector{T}) where {T} =
@@ -765,6 +775,48 @@ function evaluate(workspace::Workspace, value::Computation)
         state == ERRORED && error(message)
         state == COMPUTED && return fetch_argument(workspace, stored; copy=true)
     end
+end
+
+"""
+    workspace[id] = computation
+
+Make the item `id` of `workspace` the result of `computation`, which gives one item with the id
+`id`, such as the rows of a table that a person selects:
+
+```julia
+measurement = only(materialize_items(workspace, ["a.csv"]))
+workspace["rows of a.csv"] = Computation(SubItem, "rows of a.csv", measurement, ([3, 4, 5], :))
+rows = only(select(workspace, ["rows of a.csv"]).data)    # view(data(measurement), [3, 4, 5], :)
+workspace["rows of a.csv"] = Computation(SubItem, "rows of a.csv", measurement, ([8, 9], :))
+delete!(workspace, "rows of a.csv")
+```
+
+The item is an item of the workspace like any other: it has versions, the calls of `process` take
+it, and windows and scripts read it by its id. A data item among the arguments of `computation`
+stands for the latest version of its id: when that item gets a later version, so does the item
+`id`. Assigning another computation to the same id gives the item a new version too, and the calls
+of `process` that take it become stale. The computation runs when something needs the item, as a
+window that shows it, and so does a `process` that takes it.
+
+The workspace keeps the computation in its catalog until `delete!(workspace, id)`, also when the
+catalog is emptied, and assigns it to the item again in the next session. The item belongs to no
+group of the items among the arguments, and a `SubItem` goes to no store: it is made again from its
+parent when something needs it.
+"""
+function Base.setindex!(workspace::Workspace, value::Computation, x::AbstractString)::Workspace
+    onbookkeeper(() -> (assign!(workspace, String(x), value); nothing), workspace)
+    return workspace
+end
+
+"""
+    delete!(workspace, id)
+
+Remove the item `id` that `workspace[id] = computation` gave, with the results of the calls of
+`process` that took it.
+"""
+function Base.delete!(workspace::Workspace, x::AbstractString)::Workspace
+    onbookkeeper(() -> unassign!(workspace, x), workspace)
+    return workspace
 end
 
 """

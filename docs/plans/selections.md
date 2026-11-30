@@ -160,9 +160,21 @@ arrive from a client.
 
 ## In the engine
 
-A selection item is made by an evaluated computation, as `evaluate` makes values today, with two
-additions: the computation has an id, so its value is an item with versions, and an item argument
-follows the latest version of its item, as the input of a `process` call does.
+A selection item is made by a computation that `workspace[id] = computation` assigns to the item
+`id`, as `evaluate` makes values, with two additions: its value is an item with versions, and an item
+argument follows the latest version of its item, as the input of a `process` call does.
+`delete!(workspace, id)` removes the item. Both are built:
+
+```julia
+measurement = only(materialize_items(workspace, ["a.csv"]))
+workspace["value/selection/a.csv"] = Computation(SubItem, "value/selection/a.csv", measurement, ([3, 4, 5], :))
+workspace["value/selection/a.csv"] = Computation(SubItem, "value/selection/a.csv", measurement, ([8, 9], :))
+delete!(workspace, "value/selection/a.csv")
+```
+
+Each new computation for an id takes the place of the one before, in the same rows of the engine
+tables, so a session of many selections uses no more memory than one selection. The computation
+takes data items and plain values; a computation among its arguments is refused for now.
 
 ```text
  Engine table   the selection of rows 3:5 of a.csv in the view `value`
@@ -186,8 +198,10 @@ The rest is what the engine already does for every item:
   parent never counts it: a group `process` over that group takes the parent once.
 - **Removal.** A subitem that is no longer selected leaves the workspace as a removed source item
   does, with the calls that took it.
-- **Saving.** The catalog saves the computation, with `(3:5, :)` among its arguments. The data comes
-  again from the store of `a.csv`, so nothing is stored twice.
+- **Saving.** The catalog saves the computation, with `([3, 4, 5], :)` among its arguments. The data
+  comes again from the store of `a.csv`, so nothing is stored twice. A range such as `3:5` is saved
+  as the vector of its positions, from which the next session cannot build the range again yet: the
+  selection is dropped with a warning when the workspace opens.
 
 ## Where a selection is kept
 
@@ -232,9 +246,10 @@ subitem has the kind of its parent, so the plot of `a.csv` draws its subitem wit
 
 ## Open
 
+- Ranges among the arguments of a saved selection (see Saving above).
 - The ids: `"<view>/<output>"` for a selection and `"<view>/<output>/<parent id>"` for a subitem can
   meet a project's own ids, which may hold `/` too.
-- Whether the tree shows selection items, and where.
+- Whether the tree shows selection items, and where. Today it shows each subitem at its root.
 - `Selection` is also the name of the type of Core for the items of the shared selection,
   `selection(workspace)`. The shared selection could become a `Selection` item, and the type of Core
   go.

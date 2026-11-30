@@ -844,7 +844,7 @@ function read(workspace::Workspace, address::AbstractString; path=(), rows=nothi
         shown = order[within(rows, length(order))]
         kinds = workspace.engine.kind
         cells = (; id=String[first(errors[c]) for c in shown],
-            call=String[kinds[c] == READ ? "read" : kinds[c] == EVALUATE ? "evaluate" : "process" for c in shown],
+            call=String[kinds[c] == READ ? "read" : kinds[c] in (EVALUATE, ASSIGNED) ? "evaluate" : "process" for c in shown],
             summary=String[split(last(errors[c]), '\n'; limit=3)[2] for c in shown], message=String[last(errors[c]) for c in shown])
         table = columns === nothing ? cells : NamedTuple{Tuple(Symbol.(columns))}(cells)
         found = (; kind=:table, table, total=length(order), columns=String.(collect(keys(cells))))

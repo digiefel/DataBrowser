@@ -259,8 +259,21 @@ How far the work for a computation is, and so for each item whose latest version
 @enum Readiness::UInt8 CURRENT WORKING UNPROCESSED OUTDATED FAILED
 
 # The kinds of computations: the read of a source item, or of the source (the source group), the
-# three calls of `process` (see [`Pipeline.jl`](Pipeline.md)), and a computation given to `evaluate`.
-const READ, PROCESS, GROUP, MEMBER, EVALUATE = 0x00, 0x01, 0x02, 0x03, 0x04
+# three calls of `process` (see [`Pipeline.jl`](Pipeline.md)), a computation given to `evaluate`, and
+# a computation that `workspace[id] = computation` assigns to an item.
+const READ, PROCESS, GROUP, MEMBER, EVALUATE, ASSIGNED = 0x00, 0x01, 0x02, 0x03, 0x04, 0x05
+
+"""
+    Latest(id)
+
+Among the arguments of a computation that `workspace[id] = computation` assigns to an item, the
+latest version of the item `id`, which stands for each data item among the arguments: the
+computation takes the value of that version when it runs, and becomes stale when the item gets a
+later version, as a call of `process` follows a new result of the version that it takes.
+"""
+struct Latest
+    id::String
+end
 
 """
 The computations of the pipeline that take values of one type, as the status window of a client
@@ -592,7 +605,7 @@ end
 const NO_JOB = Job(0, 0x00, nothing, (), (;), nothing, 0)
 
 # A job that only describes values again: their labels, ids, members, metadata and `eager`.
-const DESCRIBE = 0x05
+const DESCRIBE = 0x06
 
 """
 One value that a job gave, as the worker describes it: the value, its id and label; the ids that
@@ -775,6 +788,9 @@ mutable struct Engine
     ## The computations given to `evaluate`.
     const evaluated::Dict{Computation,Int32}
     const computation::Dict{Int32,Computation}
+    ## For each item that computations assigned to other items take (see `Latest`), these
+    ## computations.
+    const followers::Dict{Int32,Vector{Int32}}
     ## The *edges*: each says that a computation, the reader, reads the result of another, the input.
     ## For each computation, the first of the edges of its inputs and the first of the edges of its
     ## readers; for each edge, its input and its reader, and the next and the previous edge of the
@@ -857,10 +873,11 @@ mutable struct Engine
     ## by its number.
     const counts::Matrix{Int}
     const type_counts::Vector{TypeCounts}
-    ## The keys of each table written since the catalog last saved them, and the pairs of a group
-    ## and a member, and of a group process and an item that it takes (see `Catalog.jl`).
+    ## The keys of each table written since the catalog last saved them, the pairs of a group
+    ## and a member, and of a group process and an item that it takes, and the items whose assigned
+    ## computation changed (see `Catalog.jl`).
     const written::@NamedTuple{items::Changes, computations::Changes, edges::Changes, values::Changes,
-        members::Set{Tuple{Int32,Int32}}, taken::Set{Tuple{Int32,Int32}}}
+        members::Set{Tuple{Int32,Int32}}, taken::Set{Tuple{Int32,Int32}}, selections::Set{Int32}}
 end
 
 """
@@ -876,22 +893,25 @@ Bytes() = Bytes(UInt8[], 0)
 """
 The entries of one batch, encoded one after the other in `bytes`: for each of the four tables,
 the key of each entry and where its bytes end; for the members and the items that group processes
-take, the key of each pair and where its bytes end, or -1 for a pair that no longer holds; the
-types that the batch names first; and what the engine keeps for all its tables.
+take, the key of each pair and where its bytes end, or -1 for a pair that no longer holds; for the
+selections, the id of each and where its bytes end, or -1 for a selection that left; the types that
+the batch names first; and what the engine keeps for all its tables.
 """
 struct Batch
     bytes::Bytes
     entries::NTuple{4,Vector{Tuple{Int32,Int}}}
     pairs::NTuple{2,Vector{Tuple{UInt64,Int}}}
+    selections::Vector{Tuple{String,Int}}
     types::Vector{Pair{UInt32,String}}
     counts::Bytes
 end
-Batch() = Batch(Bytes(), ntuple(_ -> Tuple{Int32,Int}[], 4), ntuple(_ -> Tuple{UInt64,Int}[], 2), Pair{UInt32,String}[], Bytes())
+Batch() = Batch(Bytes(), ntuple(_ -> Tuple{Int32,Int}[], 4), ntuple(_ -> Tuple{UInt64,Int}[], 2), Tuple{String,Int}[],
+    Pair{UInt32,String}[], Bytes())
 
 """
 The open catalog of a workspace (see [`Catalog.jl`](Catalog.md)): the LMDB environment of its
-file and the databases of its tables, the number under which its entries name each type, the type
-of each number, its batch, and whether the writer writes the batch. Each batch takes the memory of
+file and the databases of its tables and of its selections, the number under which its entries name
+each type, the type of each number, its batch, and whether the writer writes the batch. Each batch takes the memory of
 the one before, which the writer has written.
 """
 mutable struct Catalog
@@ -904,6 +924,7 @@ mutable struct Catalog
     const taken::LMDB.Database
     const types::LMDB.Database
     const info::LMDB.Database
+    const selections::LMDB.Database
     const type_numbers::IdDict{Type,UInt32}
     const numbered_types::Vector{Type}
     const batch::Batch

@@ -59,7 +59,7 @@ function failed_call(workspace::Workspace, c::Integer)::String
     kind == READ && return "Failed to read $x from $(DataBrowserAPI.source_description(workspace.source))"
     kind == GROUP && return "Failed to process the group $x with the values of its members"
     kind == MEMBER && return "Failed to process $x with the value of its group $(engine.ids[engine.group[c]])"
-    kind == EVALUATE && return "Failed to compute $x"
+    kind in (EVALUATE, ASSIGNED) && return "Failed to compute $x"
     return "Failed to process $x"
 end
 
