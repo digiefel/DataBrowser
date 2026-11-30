@@ -5,7 +5,7 @@
 //     webview ── subscribe, unsubscribe, ──▶ Router ──┬── Unix socket ──▶ Julia host
 //                read, write, request                 └── Unix socket ──▶ terminal server
 //
-// TODO: several OS windows, a native wgpu surface for the plot view.
+// TODO: several OS windows.
 // TODO: a page that reloads leaves its subscriptions in the router.
 
 #![cfg_attr(not(debug_assertions), windows_subsystem = "windows")]

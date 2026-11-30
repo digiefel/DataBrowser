@@ -3,7 +3,7 @@
 // holds the address of that page. This renderer shows the page, under the label of the plot that
 // the page draws. The state `plots` holds the labels of the plots that fit the items, and the
 // command `plot.choose` writes the one that the user picks among them to the state `plot`.
-// TODO: draw the figure here, from values that arrive through the runtime interface.
+// TODO: draw the figure with WgpuMakie, from values that arrive through the runtime interface.
 
 import { commands } from './commands'
 import { pick } from './picker'

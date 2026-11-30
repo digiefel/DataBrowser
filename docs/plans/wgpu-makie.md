@@ -1,11 +1,11 @@
 # WgpuMakie and Grafico Architecture Plan
 
-`WgpuMakie` is a Makie backend written in Julia and Rust (`wgpu`), paired with an evolved `Grafico` frontend. It renders 2D and 3D plots at 120 FPS+ with an <8 ms interaction budget, runs both natively and in WebAssembly (WebGPU with WebGL2 fallback), and hosts an always-on plot and layout editor.
+`WgpuMakie` is a Makie backend written in Julia and Rust (`wgpu`), paired with an evolved `Grafico` frontend. It renders 2D and 3D plots at 120 FPS+ with an <8 ms interaction budget, runs natively and in WebAssembly, where it draws with WebGPU, and hosts an always-on plot and layout editor.
 
 ## Package boundaries
 
 - **`lib/Grafico`**: Remains the backend-agnostic grammar-of-graphics frontend that compiles to `Makie.SpecApi` without dependencies on `AlgebraOfGraphics` or Makie backends. In Phase 1B it gains an editable declaration model, `Observable`-driven updates that avoid recompiling `@plot`, complete standalone public code export, and declarative as well as callback-based hover inspectors. `Grafico` preserves its `WGLMakie` HTML recording and `WasmTarget` offline export paths under `WGLMakie.activate!()`.
-- **`lib/WgpuMakie`**: Standalone Julia Makie backend and Rust workspace (`wgpu-makie-proto`, `wgpu-makie-scene`, `wgpu-makie-render`, `wgpu-makie-editor`, `wgpu-makie-native`, `wgpu-makie-web`, `wgpu-makie-embed`). Users activate it with `WgpuMakie.activate!()`. Calling `display(fig)` opens a native desktop window from the Julia REPL, embeds into `DataBrowserLive` (Tauri) or a browser, or exports to a single `file://` HTML viewer.
+- **`lib/WgpuMakie`**: Standalone Julia Makie backend and Rust workspace (`wgpu-makie-proto`, `wgpu-makie-scene`, `wgpu-makie-render`, `wgpu-makie-editor`, `wgpu-makie-native`, `wgpu-makie-web`, `wgpu-makie-embed`). Users activate it with `WgpuMakie.activate!()`. Calling `display(fig)` opens a native desktop window from the Julia REPL. The same renderer can draw the plots of `DataBrowserLive`, and of a figure saved as one HTML file.
 - **`DataBrowser`**: Untouched for now. Source-file patching and code-editor sync remain `DataBrowser`'s responsibility; `Grafico` and `WgpuMakie` expose reactive editor state and standalone code generation for clients to consume.
 
 ## Process and transport model
@@ -21,7 +21,8 @@ Running out of process keeps macOS `winit` event handling on the viewer's main t
 - **`wgpu-makie-render`**: `wgpu` 30 2D and 3D renderer with WGSL pipelines for screen-space lines, instanced SDF sprites (using Makie's glyph atlas), shaded/textured/colormapped meshes and surfaces, and instanced 3D mesh scatter, plus an offscreen `Rg32Uint` GPU picking pass and RGBA8 readback.
 - **`wgpu-makie-editor`**: Modular `egui` 0.37 editor panels decoupled behind an `EditorModel` so `DataBrowserLive` can embed them inside the plot window first and split them into separate tiled windows later.
 - **`wgpu-makie-native`**: Standalone viewer binary (`--socket` for interactive windows and `--headless --socket` for offscreen `colorbuffer`/`save`).
-- **`wgpu-makie-web` and `wgpu-makie-embed`**: Browser WebAssembly target (WebGPU with WebGL2 fallback) and Tauri embedding crate.
+- **`wgpu-makie-embed`**: The viewer without a window of its own, for applications that show plots in their own windows.
+- **`wgpu-makie-web`**: That viewer compiled to WebAssembly, which draws with WebGPU into a canvas of a page.
 
 ## Milestones
 
