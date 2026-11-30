@@ -211,6 +211,7 @@ Here the subitem holds the rows 3 to 5 and both columns, after a write of
 | `selection` | `text` | the ids of the items selected in the workspace, as JSON text |
 | `tags` | `table` | one row for each tag, the highest priority first, with the columns `name`, `color`, as `"#rrggbb"`, and `priority` |
 | `metadata` | `table` | one row for each metadata key, in alphabetical order, with the columns `key` and `range`, whether Julia reads its values from text and compares them, as numbers and dates |
+| a view, such as `view/table` | `view` | `view`, the view as `databrowser.toml` keeps it: an object with the view as it was declared under `view`, with the name of its type under `type`; its `label`; and the value written to each output and state, under `output` and `state`. It gets a new revision when a value of the view is written |
 | an input, such as `view/table/input/rows` | `items` | one row for each item, with the columns `id`, `label`, `groups`, `tags`, one for each metadata key of the workspace, and `readiness` |
 | the input of a tree view | `items` | one row for each line of the tree, with the columns `id`, `label`, `depth`, `group`, `expanded`, `count`, `readiness`, `passes` and `color`; a read with `group`, the id of a group, gives one line for each of its members; the source items of `inbox` show in no tree, and those of `failed` only as the state `failed` of the view says |
 | an input with a `path` | the kind of the value that the path reaches | an item, its data, its metadata, or its subitems, as the kind `subitems` |
@@ -327,7 +328,8 @@ A client adds a view to the workspace, as `visualize!` does in Julia, and remove
 | `name` | `address` | What the host does | `result` |
 | --- | --- | --- | --- |
 | `view.add` | `views` | adds a view of the type `type`, one of those that `viewtypes` lists, made by its keyword constructor with no arguments | `{"id": ID}`, the id of the new view: its kind and a number, such as `plot6` |
-| `view.remove` | `view/<id>` | removes the view `id`, with its values | null |
+| `view.add` | `views` | adds the view `view`, in the form that a read of `view/<id>` gives, with its label and values, under the id `id`, or under a new id without it | `{"id": ID}` |
+| `view.remove` | `view/<id>` | removes the view `id`, with its values | the view as a read of `view/<id>` gave it |
 
 ```text
     {"op":"request","request":5,"address":"views",
@@ -337,6 +339,18 @@ A client adds a view to the workspace, as `visualize!` does in Julia, and remove
 
 The table `views` then gets a new revision. The new view is saved in `databrowser.toml` as any
 other view, so it stays after a restart.
+
+A client copies a view by reading it at `view/<id>` and adding what it read. It brings back a view
+that it removed by adding the result of `view.remove` under the old id:
+
+```text
+    {"op":"request","request":6,"address":"view/plot6","name":"view.remove","arguments":{}}  ─▶
+                ◀─ {"op":"reply","request":6,"result":{"view":{"type":"DataBrowserPlots.PlotView",...},
+                                                        "state":{"plot":"I–V",...},...}}
+    {"op":"request","request":7,"address":"views",
+     "name":"view.add","arguments":{"view":{"view":{...},"state":{...}},"id":"plot6"}}       ─▶
+                                                      ◀─ {"op":"reply","request":7,"result":{"id":"plot6"}}
+```
 
 ### REPLs
 

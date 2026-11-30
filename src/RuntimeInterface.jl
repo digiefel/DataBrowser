@@ -24,7 +24,7 @@
 # The addresses that start with `repl/` name the REPLs of the host, which `REPLs.jl` describes, and
 # the requests `repl.start` and `repl.stop` start and stop them. Every other address names a value
 # of the workspace. The request `view.add` at `views` adds a view of a type that `viewtypes` lists,
-# and `view.remove` at `view/<id>` removes the view `id`.
+# or a view as `databrowser.toml` keeps it, and `view.remove` at `view/<id>` removes the view `id`.
 #
 # An *address* names a value of the workspace, such as `views` or `view/table1/input/rows`, and a
 # *revision* is a number that increases each time the value changes: see `subscribe`, `read` and
@@ -147,6 +147,7 @@ wire(x::OrdinalRange) = [first(x) - 1, last(x), step(x)]
 wire(x::Vector{UInt8}) = Binary(x)
 wire(x::Union{Tuple,AbstractVector}) = Any[wire(entry) for entry in x]
 wire(x::NamedTuple) = Dict{String,Any}(String(name) => wire(value) for (name, value) in pairs(x))
+wire(x::AbstractDict) = Dict{String,Any}(string(key) => wire(value) for (key, value) in x)
 
 """
     serve(workspace) -> Sockets.PipeServer
@@ -288,18 +289,21 @@ function answer(workspace, repls::REPLs, socket)::Nothing
 end
 
 # Add a view, as `visualize!` adds it, or remove one. `view.add` at `views` makes the view type named
-# `type`, which `viewtypes` lists, with its keyword constructor and no arguments, and gives the id
-# of the new view. `view.remove` at `view/<id>` removes the view `id`.
+# `type`, which `viewtypes` lists, with its keyword constructor and no arguments, or the view
+# `view` as `databrowser.toml` keeps it, under the id `id` when given; it gives the id of the
+# view. `view.remove` at `view/<id>` removes the view `id`, and gives it as `databrowser.toml` kept it.
 function request(workspace, address::AbstractString, name::AbstractString, arguments)
-    if name == "view.add" && address == "views"
+    if name == "view.add" && address == "views" && haskey(arguments, "view")
+        ## The type may come from a script that ran after this task started.
+        return (; id=Base.invokelatest(() -> visualize!(workspace, arguments["view"]; id=get(arguments, "id", nothing))))
+    elseif name == "view.add" && address == "views"
         type = arguments["type"]
         type in read(workspace, "viewtypes").table.type || error("The workspace has no view type '$type' to add")
         ## The type may come from a script that ran after this task started.
         view = Base.invokelatest(() -> DataBrowserCore.Workspace.named(type)())
         return (; id=visualize!(workspace, view))
     elseif name == "view.remove" && startswith(address, "view/") && count('/', address) == 1
-        unvisualize!(workspace, chopprefix(address, "view/"))
-        return nothing
+        return unvisualize!(workspace, chopprefix(address, "view/"))
     end
     error("The host has no request '$name' at '$address'")
 end

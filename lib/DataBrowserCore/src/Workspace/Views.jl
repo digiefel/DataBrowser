@@ -198,6 +198,13 @@ function located(views::Views, address::AbstractString)
     return view, name
 end
 
+# The id of the view at `address`, such as "view/table1", or `nothing`. The caller holds the lock of
+# the views.
+function viewed(views::Views, address::AbstractString)
+    parts = split(address, '/')
+    return length(parts) == 2 && parts[1] == "view" && haskey(views.views, parts[2]) ? String(parts[2]) : nothing
+end
+
 # The id of the view whose label is at `address`, such as "view/table1/label", or `nothing`. The
 # caller holds the lock of the views.
 function labeled(views::Views, address::AbstractString)
@@ -242,6 +249,7 @@ function visualize!(workspace::Workspace, view::AbstractView; id::Union{Nothing,
             role(T) == "state" && !(haskey(views.values, address) && views.values[address] isa T) &&
                 (views.values[address] = getfield(view, name))
         end
+        views.revisions["view/$id"] = get(views.revisions, "view/$id", 0) + 1
         views.revisions["views"] = get(views.revisions, "views", 0) + 1
         views.unsaved = true
     end
@@ -251,23 +259,55 @@ function visualize!(workspace::Workspace, view::AbstractView; id::Union{Nothing,
 end
 
 """
-    unvisualize!(workspace, id)
+    visualize!(workspace, stored::AbstractDict; id) -> String
+
+Add the view that `stored` holds, with its label and the value of each of its outputs and states,
+under `id`, and return the id. `stored` is a view as `databrowser.toml` keeps it, which
+[`unvisualize!`](@ref) returns and a read of the address `view/<id>` gives. Without `id`, the view
+gets its kind and a number, as with a view of a type.
+
+So a view that `unvisualize!` removed comes back as it was, and a view gets a copy:
+
+```julia
+removed = unvisualize!(workspace, "table")
+visualize!(workspace, removed; id="table")                       # as it was
+
+copy = visualize!(workspace, read(workspace, "view/plot").view)  # a second plot, with the same settings
+```
+
+A setting that cannot be read takes its default, with a warning, as when the workspace opens.
+"""
+function visualize!(workspace::Workspace, stored::AbstractDict; id::Union{Nothing,AbstractString}=nothing)::String
+    found = @lock workspace.views.lock restored(workspace.views, stored, id === nothing ? "the new view" : "the view '$id'")
+    found === nothing && error("The workspace has no view type $(repr(get(get(stored, "view", Dict()), "type", nothing)))")
+    view, values = found
+    id = visualize!(workspace, view; id)
+    for (name, value) in values
+        write!(workspace, "view/$id/$name", value)
+    end
+    return id
+end
+
+"""
+    unvisualize!(workspace, id) -> Dict{String,Any}
 
 Remove the view `id` from `workspace`, with the values of its outputs, its states and its label,
-also from `databrowser.toml`. The selection that an output of the view made leaves the
-workspace, and an input with a `Link` to that output has no items. Removing a view gives the
-address `views` a new revision.
+also from `databrowser.toml`, and return the view as `databrowser.toml` kept it. The selection
+that an output of the view made leaves the workspace, and an input with a `Link` to that output
+has no items. Removing a view gives the address `views` a new revision.
 
 ```julia
 visualize!(workspace, PlotView(); id="second")
-unvisualize!(workspace, "second")
+removed = unvisualize!(workspace, "second")
+visualize!(workspace, removed; id="second")    # back, with its values
 ```
 """
-function unvisualize!(workspace::Workspace, id::AbstractString)::Nothing
+function unvisualize!(workspace::Workspace, id::AbstractString)::Dict{String,Any}
     views = workspace.views
-    @lock views.lock begin
+    removed = @lock views.lock begin
         view = get(views.views, id, nothing)
         view === nothing && error("The workspace has no view with the id '$id'")
+        removed = stored(views, id)
         delete!(views.views, id)
         filter!(!=(id), views.order)
         delete!(views.values, "view/$id/label")
@@ -279,11 +319,12 @@ function unvisualize!(workspace::Workspace, id::AbstractString)::Nothing
         end
         views.revisions["views"] = get(views.revisions, "views", 0) + 1
         views.unsaved = true
+        removed
     end
     @lock workspace.trees delete!(workspace.trees[].views, id)
     notify(views.event)
     notify(views.changed)
-    return nothing
+    return removed
 end
 
 """
@@ -329,7 +370,7 @@ function revision(workspace::Workspace, address::AbstractString)::Int
     @lock views.lock begin
         ## An address without a value throws here.
         address in ("views", "viewtypes", "layout", "status", "types", "errors", "inbox", "failed", "selection", "tags", "metadata", "timeline") ||
-            labeled(views, address) !== nothing || located(views, address)
+            labeled(views, address) !== nothing || viewed(views, address) !== nothing || located(views, address)
         return get(views.revisions, address, 0)
     end
 end
@@ -903,6 +944,12 @@ of the list, of the length of the list.
 in which they were added: its `id`, its `kind`, and `inputs`, `outputs` and `state`, each a
 dictionary from the name of a field to its address; and `total`, the number of views.
 
+**A view.** The address `view/<id>` gives the view `id` as `databrowser.toml` keeps it, with the
+kind `:view`: `view` is a dictionary with the view as it was declared under `"view"`, its label,
+and the value of each output and state that was written, under `"output"` and `"state"`.
+[`visualize!`](@ref) takes this dictionary to add the view again, or a copy of it. The address
+gets a new revision when `visualize!` adds the view and when one of its values is written.
+
 **The view types.** The address `viewtypes` gives a table of the view types that a client can add
 to the workspace, with one row for each: `type`, its name with the modules that hold it, such as
 `"DataBrowserCore.Workspace.TableView"`, and `kind`. These are the concrete subtypes of
@@ -959,6 +1006,8 @@ function read(workspace::Workspace, address::AbstractString; path=(), rows=nothi
         found = part(value === missing ? missing : JSON.json(value); asked...)
     elseif (x = @lock views.lock labeled(views, address)) !== nothing
         found = part(@lock(views.lock, get(views.values, address, x)); asked...)
+    elseif (x = @lock views.lock viewed(views, address)) !== nothing
+        found = (; kind=:view, view=@lock(views.lock, stored(views, x)))
     elseif address == "status"
         ## The errors are counted, not listed: the address `errors` lists them.
         version = @atomic workspace.items.version
@@ -1235,6 +1284,10 @@ function write!(workspace::Workspace, address::AbstractString, value)::Nothing
             end
         end
         views.revisions[address] = get(views.revisions, address, 0) + 1
+        ## The view as a whole changes with each of its values.
+        address == "layout" || let whole = "view/" * split(address, '/')[2]
+            views.revisions[whole] = get(views.revisions, whole, 0) + 1
+        end
         views.unsaved = true
     end
     notify(views.event)
@@ -1278,6 +1331,7 @@ end
 #
 # [wafers.views.table1.revisions]
 # label = 1
+# view = 5
 # output = {selection = 1}
 # state = {scrollTop = 2}
 # ```
@@ -1347,72 +1401,84 @@ function rebuilt(kept)
     return StructUtils.make(T, fields, ViewStyle())
 end
 
+# The view that `entry` keeps, in the form that `stored(views, x)` gives, with the value of each of
+# its states and outputs and of its label, by the end of its address, such as "state/scrollTop" or
+# "label"; `nothing` when the type of the view is not defined. The code decides which views can exist, and
+# `entry` gives their settings. A setting that cannot be read, such as a field that `entry` lacks, a
+# value of another type or an input whose type was renamed, takes the value that the keyword
+# constructor of the type gives, with a warning that names `whose`, the view and where it comes
+# from. After such a repair, the views are marked as changed, so the workspace writes the file again.
+function restored(views::Views, entry::AbstractDict, whose::AbstractString)
+    declared = get(entry, "view", Dict{String,Any}())
+    T = try
+        named(declared["type"])
+    catch
+        nothing
+    end
+    T isa DataType && T <: AbstractView && isconcretetype(T) && hasmethod(T, Tuple{}) || return nothing
+    defaults = T()
+    ## The value of the field `name`, of type `F`, from what `entry` keeps, or `default`.
+    function setting(name, F, saved, default)
+        try
+            value = rebuilt(saved)
+            return value isa F ? value : StructUtils.make(F, saved, ViewStyle())
+        catch error
+            @warn "The setting '$name' of $whose takes its default: it cannot be read" exception = error
+            views.unsaved = true
+            return default
+        end
+    end
+    names = fieldnames(T)
+    for name in setdiff(keys(declared), ["type", String.(names)...])
+        @warn "The setting '$name' of $whose is left out: the type $T has no such field"
+        views.unsaved = true
+    end
+    for name in setdiff(String.(names), keys(declared))
+        @warn "The setting '$name' of $whose takes its default: it is not given"
+        views.unsaved = true
+    end
+    view = T((haskey(declared, String(name)) ? setting(name, F, declared[String(name)], getfield(defaults, name)) : getfield(defaults, name)
+        for (name, F) in zip(names, fieldtypes(T)))...)
+    ## Each state takes the type of its field again, and the value of its field when it was never
+    ## written.
+    values, written = Dict{String,Any}(), get(entry, "state", Dict())
+    for (name, F) in zip(names, fieldtypes(T))
+        role(F) == "state" || continue
+        values["state/$name"] = haskey(written, String(name)) ? setting(name, F, written[String(name)], getfield(view, name)) : getfield(view, name)
+    end
+    for (name, value) in get(entry, "output", Dict())
+        Symbol(name) in names && role(fieldtype(T, Symbol(name))) == "output" && (values["output/$name"] = value)
+    end
+    haskey(entry, "label") && (values["label"] = entry["label"])
+    return view, values
+end
+
 # The views of `project` in the `databrowser.toml` of `folder`, with their values and revisions.
-# The code decides which views can exist, and the file gives their settings. A view whose type is
-# not defined, such as one of a package that is not loaded yet, is not shown: the file keeps it as it
-# is until a view with its id replaces it. A setting that cannot be read, such as a field that
-# the file lacks, a value of another type or an input whose type was renamed, takes the value that
-# the keyword constructor of the type gives, with a warning that names it. After such a repair, the
-# workspace writes the file again at its next save.
+# A view whose type is not defined, such as one of a package that is not loaded yet, is not shown:
+# the file keeps it as it is until a view with its id replaces it.
 function Views(project::AbstractProject, folder::String)
     views = Views(ReentrantLock(), Dict{String,AbstractView}(), String[], Dict{String,Any}(), Dict{String,Int}(),
         Dict{String,Vector{Subscription}}(), Dict{Computed,Any}(), Any[], Pair{String,Any}[], false, nothing => Int32[], Base.Event(true), Base.Event(true), false)
     path = joinpath(folder, SETTINGS_FILENAME)
-    kept = isfile(path) ? get(TOML.parsefile(path), project_name(project), nothing) : nothing
-    kept === nothing && return views
-    haskey(kept, "layout") && (views.values["layout"] = JSON.parse(kept["layout"]))
-    merge!(views.revisions, get(kept, "revisions", Dict{String,Int}()))
-    for x in get(kept, "order", String[])
-        entry = get(get(kept, "views", Dict()), x, Dict{String,Any}())
-        declared = get(entry, "view", Dict{String,Any}())
-        T = try
-            named(declared["type"])
-        catch
-            nothing
-        end
-        if !(T isa DataType && T <: AbstractView && isconcretetype(T) && hasmethod(T, Tuple{}))
-            @warn "The view '$x' of $path is not shown, and the file keeps it: its type $(repr(get(declared, "type", nothing))) is not a view type of the loaded code"
+    table = isfile(path) ? get(TOML.parsefile(path), project_name(project), nothing) : nothing
+    table === nothing && return views
+    haskey(table, "layout") && (views.values["layout"] = JSON.parse(table["layout"]))
+    merge!(views.revisions, get(table, "revisions", Dict{String,Int}()))
+    for x in get(table, "order", String[])
+        entry = get(get(table, "views", Dict()), x, Dict{String,Any}())
+        found = restored(views, entry, "the view '$x' of $path")
+        if found === nothing
+            @warn "The view '$x' of $path is not shown, and the file keeps it: its type $(repr(get(get(entry, "view", Dict()), "type", nothing))) is not a view type of the loaded code"
             push!(views.lost, x => entry)
             continue
         end
-        defaults = T()
-        ## The value of the field `name`, of type `F`, from what the file keeps, or `default`.
-        function setting(name, F, saved, default)
-            try
-                value = rebuilt(saved)
-                return value isa F ? value : StructUtils.make(F, saved, ViewStyle())
-            catch error
-                @warn "The setting '$name' of the view '$x' of $path takes its default: it cannot be read" exception = error
-                views.unsaved = true
-                return default
-            end
+        view, values = found
+        for (name, value) in values
+            views.values["view/$x/$name"] = value
         end
-        names = fieldnames(T)
-        for name in setdiff(keys(declared), ["type", String.(names)...])
-            @warn "The setting '$name' of the view '$x' of $path is left out: the type $T has no such field"
-            views.unsaved = true
-        end
-        for name in setdiff(String.(names), keys(declared))
-            @warn "The setting '$name' of the view '$x' of $path takes its default: the file does not have it"
-            views.unsaved = true
-        end
-        view = T((haskey(declared, String(name)) ? setting(name, F, declared[String(name)], getfield(defaults, name)) : getfield(defaults, name)
-            for (name, F) in zip(names, fieldtypes(T)))...)
-        ## Each state takes the type of its field again, and the value of its field when it was
-        ## never written.
-        written = get(entry, "state", Dict())
-        for (name, F) in zip(names, fieldtypes(T))
-            role(F) == "state" || continue
-            views.values["view/$x/state/$name"] = haskey(written, String(name)) ?
-                setting(name, F, written[String(name)], getfield(view, name)) : getfield(view, name)
-        end
-        for (name, value) in get(entry, "output", Dict())
-            Symbol(name) in names && role(fieldtype(T, Symbol(name))) == "output" && (views.values["view/$x/output/$name"] = value)
-        end
-        haskey(entry, "label") && (views.values["view/$x/label"] = entry["label"])
         for (part, revisions) in get(entry, "revisions", Dict())
-            ## The label has one revision; an output and a state have one for each field.
-            part == "label" && (views.revisions["view/$x/label"] = revisions; continue)
+            ## The view and its label have one revision; an output and a state have one for each field.
+            part in ("view", "label") && (views.revisions[part == "view" ? "view/$x" : "view/$x/label"] = revisions; continue)
             for (name, revision) in revisions
                 views.revisions["view/$x/$part/$name"] = revision
             end
@@ -1425,42 +1491,48 @@ function Views(project::AbstractProject, folder::String)
     return views
 end
 
+# The view `x` as `databrowser.toml` keeps it: a table with the view as it was declared under
+# `view`, its label, the value written last to each output and each state under `output` and
+# `state`, and the revision of each address under `revisions`. A value that was never written has
+# no key. With `ids`, an output that holds a selection keeps only the id of the selection, which
+# the catalog keeps. The caller holds the lock of the views.
+function stored(views::Views, x::AbstractString; ids::Bool=false)::Dict{String,Any}
+    view = views.views[x]
+    entry = Dict{String,Any}("view" => stored(view), "revisions" => Dict{String,Any}())
+    haskey(views.values, "view/$x/label") && (entry["label"] = views.values["view/$x/label"])
+    haskey(views.revisions, "view/$x") && (entry["revisions"]["view"] = views.revisions["view/$x"])
+    haskey(views.revisions, "view/$x/label") && (entry["revisions"]["label"] = views.revisions["view/$x/label"])
+    for (name, T) in zip(fieldnames(typeof(view)), fieldtypes(typeof(view)))
+        part, address = role(T), "view/$x/$(role(T))/$name"
+        haskey(views.revisions, address) && (get!(Dict{String,Any}, entry["revisions"], part)[String(name)] = views.revisions[address])
+        haskey(views.values, address) || continue
+        value = views.values[address]
+        saved = ids && part == "output" && selects(value) ? selection_id(address) : stored(value)
+        saved === nothing || saved === missing || (get!(Dict{String,Any}, entry, part)[String(name)] = saved)
+    end
+    return entry
+end
+
 # Write the views of `workspace`, their values and their revisions to `databrowser.toml`, when one
 # of them changed since the last write. The tables of the other projects in the file stay.
 function save(views::Views, workspace::Workspace)::Nothing
-    kept = @lock views.lock begin
+    table = @lock views.lock begin
         views.unsaved || return nothing
         views.unsaved = false
         entries = Dict{String,Any}(views.lost)
+        ## An output that holds a selection keeps only the id of the selection, which the catalog keeps.
         for x in views.order
-            entries[x] = Dict{String,Any}("view" => stored(views.views[x]), "revisions" => Dict{String,Any}())
-            haskey(views.values, "view/$x/label") && (entries[x]["label"] = views.values["view/$x/label"])
-            haskey(views.revisions, "view/$x/label") && (entries[x]["revisions"]["label"] = views.revisions["view/$x/label"])
+            entries[x] = stored(views, x; ids=workspace.catalog !== nothing)
         end
-        ## The value and the revision at each address of a view go to the table of the view.
-        for (address, value) in views.values
-            ## An output that holds a selection keeps only the id of the selection, which the
-            ## catalog keeps.
-            parts = split(address, '/')
-            saved = workspace.catalog !== nothing && length(parts) == 4 && parts[3] == "output" && selects(value) ?
-                selection_id(address) : stored(value)
-            length(parts) == 4 && haskey(views.views, parts[2]) && saved !== nothing && saved !== missing &&
-                (get!(Dict{String,Any}, entries[parts[2]], parts[3])[parts[4]] = saved)
-        end
-        for (address, revision) in views.revisions
-            parts = split(address, '/')
-            length(parts) == 4 && haskey(views.views, parts[2]) &&
-                (get!(Dict{String,Any}, entries[parts[2]]["revisions"], parts[3])[parts[4]] = revision)
-        end
-        kept = Dict{String,Any}("order" => [views.order; first.(views.lost)], "views" => entries,
+        table = Dict{String,Any}("order" => [views.order; first.(views.lost)], "views" => entries,
             "revisions" => Dict{String,Any}(address => views.revisions[address] for address in ("views", "layout") if haskey(views.revisions, address)))
-        haskey(views.values, "layout") && (kept["layout"] = JSON.json(views.values["layout"]))
-        kept
+        haskey(views.values, "layout") && (table["layout"] = JSON.json(views.values["layout"]))
+        table
     end
     path = joinpath(workspace.folder, SETTINGS_FILENAME)
     try
         projects = isfile(path) ? TOML.parsefile(path) : Dict{String,Any}()
-        projects[project_name(workspace.project)] = kept
+        projects[project_name(workspace.project)] = table
         ## The text goes to a second file first, so that a write that stops halfway leaves the
         ## earlier file whole.
         open(io -> TOML.print(io, projects; sorted=true), path * ".tmp", "w")

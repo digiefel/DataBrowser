@@ -127,11 +127,20 @@ When the workspace already has a view with the same id, the new view replaces it
 and state keeps the value that it had under the same name. A script that runs at each start
 therefore gives each of its views an id: the views then keep the values of the last session.
 
-`unvisualize!(workspace, id)` removes the view `id`, with its values. The selection that an output
-of the view made leaves the workspace:
+`unvisualize!(workspace, id)` removes the view `id`, with its values, and returns it as
+`databrowser.toml` kept it. The selection that an output of the view made leaves the workspace.
+`visualize!` takes that form back, so the view returns with its values:
 
 ```julia
-unvisualize!(workspace, "reference")
+removed = unvisualize!(workspace, "reference")
+visualize!(workspace, removed; id="reference")
+```
+
+A read of the address `view/<id>` gives the same form without removing the view, so `visualize!`
+also makes a copy of a view, with the same settings, that changes on its own from then on:
+
+```julia
+visualize!(workspace, read(workspace, "view/plot").view)    # a second plot view, under a new id
 ```
 
 A client adds and removes views in the same way, through the requests `view.add` and `view.remove`
@@ -272,6 +281,7 @@ For the view `table` of the example:
 | Address | Value | Gets a new revision when |
 | --- | --- | --- |
 | `views` | one row for each view | `visualize!` adds or replaces a view, `unvisualize!` removes one, or a view gets a new label |
+| `view/table` | the view as `databrowser.toml` keeps it | `visualize!` adds it, or one of its values is written |
 | `viewtypes` | one row for each view type that a client can add | a method is defined, such as by a package that loads |
 | `layout` | the value that a client wrote last | a client writes it |
 | `view/table/input/rows` | the items of the input, one row for each | the input has other items, or one of its items gets a new result, label, tags or metadata |
@@ -310,6 +320,7 @@ What `read` returns depends on the address:
 | an input, with a `path` that starts with the id of an item that failed | `:failure` | `message`, the text of the error |
 | an output or a state | the kind of what was written | that value; `missing` for an output that was never written |
 | the label of a view | `:text` | `value`, the label |
+| a view, such as `view/table` | `:view` | `view`, the view as `databrowser.toml` keeps it: a dictionary with the view as it was declared under `"view"`, its `"label"`, and the value written to each output and state under `"output"` and `"state"` |
 | `views` | `:views` | `table`, with one row for each view, in the order in which they were added, and the columns `id`, `label`, `kind`, and `inputs`, `outputs` and `state`, each a dictionary from the name of a field to its address |
 | `viewtypes` | `:table` | `table`, with one row for each view type that a client can add, sorted by kind, and the columns `type`, the name of the type with its modules, such as `"DataBrowserPlots.PlotView"`, and `kind` |
 | `layout` | `:text` | `text`, the layout as JSON text; `missing` before the first write |
