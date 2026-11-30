@@ -203,9 +203,11 @@ function visualize!(workspace::Workspace, view::AbstractView; id::Union{Nothing,
     views = workspace.views
     id === nothing || !occursin('/', id) || error("The id of a view cannot hold a '/': '$id'")
     @lock views.lock begin
-        id === nothing && (id = first(x for x in ("$(kind(view))$n" for n in Iterators.countfrom(length(views.order) + 1)) if !haskey(views.views, x)))
+        taken = union(keys(views.views), first.(views.lost))
+        id === nothing && (id = first(x for x in ("$(kind(view))$n" for n in Iterators.countfrom(length(views.order) + 1)) if !(x in taken)))
         haskey(views.views, id) || push!(views.order, id)
         views.views[id] = view
+        filter!(kept -> kept.first != id, views.lost)
         label === nothing || isempty(label) || get!(views.values, "view/$id/label", String(label))
         ## Each state starts with the value of its field, unless it has a value of its type already.
         for (name, T) in zip(fieldnames(typeof(view)), fieldtypes(typeof(view)))
@@ -1328,14 +1330,15 @@ function rebuilt(kept)
 end
 
 # The views of `project` in the `databrowser.toml` of `folder`, with their values and revisions.
-# The code decides which views can exist, and the file gives their settings: a view whose type is
-# not defined is dropped with a warning, and a setting that cannot be read, such as a field that
+# The code decides which views can exist, and the file gives their settings. A view whose type is
+# not defined, such as one of a package that is not loaded yet, is not shown: the file keeps it as it
+# is until a view with its id replaces it. A setting that cannot be read, such as a field that
 # the file lacks, a value of another type or an input whose type was renamed, takes the value that
 # the keyword constructor of the type gives, with a warning that names it. After such a repair, the
 # workspace writes the file again at its next save.
 function Views(project::AbstractProject, folder::String)
     views = Views(ReentrantLock(), Dict{String,AbstractView}(), String[], Dict{String,Any}(), Dict{String,Int}(),
-        Dict{String,Vector{Subscription}}(), Dict{Computed,Any}(), Any[], false, nothing => Int32[], Base.Event(true), Base.Event(true), false)
+        Dict{String,Vector{Subscription}}(), Dict{Computed,Any}(), Any[], Pair{String,Any}[], false, nothing => Int32[], Base.Event(true), Base.Event(true), false)
     path = joinpath(folder, SETTINGS_FILENAME)
     kept = isfile(path) ? get(TOML.parsefile(path), project_name(project), nothing) : nothing
     kept === nothing && return views
@@ -1350,8 +1353,8 @@ function Views(project::AbstractProject, folder::String)
             nothing
         end
         if !(T isa DataType && T <: AbstractView && isconcretetype(T) && hasmethod(T, Tuple{}))
-            @warn "The view '$x' of $path is dropped: its type $(repr(get(declared, "type", nothing))) is not a view type of the loaded code"
-            views.unsaved = true
+            @warn "The view '$x' of $path is not shown, and the file keeps it: its type $(repr(get(declared, "type", nothing))) is not a view type of the loaded code"
+            push!(views.lost, x => entry)
             continue
         end
         defaults = T()
@@ -1410,7 +1413,7 @@ function save(views::Views, workspace::Workspace)::Nothing
     kept = @lock views.lock begin
         views.unsaved || return nothing
         views.unsaved = false
-        entries = Dict{String,Any}()
+        entries = Dict{String,Any}(views.lost)
         for x in views.order
             entries[x] = Dict{String,Any}("view" => stored(views.views[x]), "revisions" => Dict{String,Any}())
             haskey(views.values, "view/$x/label") && (entries[x]["label"] = views.values["view/$x/label"])
@@ -1431,7 +1434,7 @@ function save(views::Views, workspace::Workspace)::Nothing
             length(parts) == 4 && haskey(views.views, parts[2]) &&
                 (get!(Dict{String,Any}, entries[parts[2]]["revisions"], parts[3])[parts[4]] = revision)
         end
-        kept = Dict{String,Any}("order" => views.order, "views" => entries,
+        kept = Dict{String,Any}("order" => [views.order; first.(views.lost)], "views" => entries,
             "revisions" => Dict{String,Any}(address => views.revisions[address] for address in ("views", "layout") if haskey(views.revisions, address)))
         haskey(views.values, "layout") && (kept["layout"] = JSON.json(views.values["layout"]))
         kept

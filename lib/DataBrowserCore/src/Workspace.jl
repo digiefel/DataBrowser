@@ -280,7 +280,8 @@ mutable struct Views
     ## Under `lock`: the views; the value last written at each address of an output or a state; the
     ## revision of each address, which counts the writes of an output or a state, the changes of an
     ## input and, under "views", the views added and removed; the
-    ## subscriptions of each address; and whether a view or a value changed since the file was last written.
+    ## subscriptions of each address; the views of `databrowser.toml` whose type is not defined, as the
+    ## file keeps them; and whether a view or a value changed since the file was last written.
     const views::Dict{String,AbstractView}
     const order::Vector{String}
     const values::Dict{String,Any}
@@ -290,6 +291,7 @@ mutable struct Views
     const computed::Dict{Computed,Any}
     ## The items that the reads of their data loaded last, the latest first; see `loaded`.
     const loaded::Vector{Any}
+    const lost::Vector{Pair{String,Any}}
     unsaved::Bool
     ## The errors that a read of `errors` last listed, with their computations in the order of the
     ## list; see `read`.
