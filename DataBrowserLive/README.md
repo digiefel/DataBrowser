@@ -16,7 +16,7 @@ data of its own. The design is in
 | `src/runtime.ts` | The runtime client: `subscribe`, `read` and `write`, through the commands of the Rust side |
 | `src/renderer.ts` | The renderers of this client, one for each kind of view |
 | `src/table.ts` | The renderer of the kind `table` |
-| `src/plot.ts` | The renderer of the kind `plot` |
+| `src/plot.ts` | The renderer of the kind `plot`: it opens a plot window of the host, and draws its messages with the viewer of WgpuMakie, `lib/WgpuMakie/web/viewer.js` |
 | `src/value.ts` | The renderer of the kind `value`: the data of items, whatever its type |
 | `src/terminal.ts` | The renderer of the kind `terminal`: it starts the process, draws what the process prints, and sends it the keys |
 | `src/ghostty.ts` | The terminal emulator: the program that turns the bytes printed by a process into a screen of cells with colors. It is libghostty-vt, the emulator of the terminal Ghostty, compiled to WebAssembly |
@@ -132,6 +132,10 @@ npm install
 npm run tauri dev
 ```
 
+The second command also builds the viewer of the plots, which needs the target
+`wasm32-unknown-unknown` of Rust (`rustup target add wasm32-unknown-unknown`), and
+`wasm-bindgen-cli` at the version of `wasm-bindgen` in `lib/WgpuMakie/crates/Cargo.lock`.
+
 The client shows the workspace whose folder the environment variable `DATABROWSER_WORKSPACE`
 names, or the workspace of the current folder. The folder is the one that holds
 `databrowser.toml`: `serve(workspace)` in Julia writes there, in `databrowser.socket`, the path of
@@ -181,6 +185,7 @@ the types, then drives the shell in headless Chromium: `test/index.html` loads t
 `test/check-host.mjs` checks the shell, the tree, the table, the plot and the value, and
 `test/check-terminal.mjs` checks the terminal against the terminal server: typing, a new size,
 50 MB of output, a page that loads again, and a terminal server that starts again.
+The plots need the viewer of WgpuMakie, which `sh ../lib/WgpuMakie/web/build.sh` builds.
 The first run needs the browser of Playwright: `npx playwright install chromium`. `cargo test`
 checks the router on the socket of the host, with a second host that owns a prefix.
 

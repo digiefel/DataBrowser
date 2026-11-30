@@ -4,9 +4,9 @@
   "version": "0.1.0",
   "identifier": "org.databrowser.live",
   "build": {
-    "beforeDevCommand": "cargo build --manifest-path src-tauri/Cargo.toml -p terminal-server && npm run dev",
+    "beforeDevCommand": "sh ../lib/WgpuMakie/web/build.sh && cargo build --manifest-path src-tauri/Cargo.toml -p terminal-server && npm run dev",
     "devUrl": "http://localhost:1420",
-    "beforeBuildCommand": "cargo build --manifest-path src-tauri/Cargo.toml -p terminal-server --release && npm run build",
+    "beforeBuildCommand": "sh ../lib/WgpuMakie/web/build.sh && cargo build --manifest-path src-tauri/Cargo.toml -p terminal-server --release && npm run build",
     "frontendDist": "../dist"
   },
   "app": {

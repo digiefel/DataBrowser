@@ -354,10 +354,12 @@ timeline, do not wait for the client.
 A read of the output names the messages to read in `range`, counted from 0. In the reply, `range`
 tells which messages it carries, `total` is the number of messages so far, and `start` is the
 number of messages that came before the current figure. The host draws a new figure when the
-items, the plot or its code change, and deletes the messages of the figure before it. When `start`
-is larger than the number of messages that a client has applied, the client therefore creates a
-new viewer, and gives it the messages from `start`. A client whose page loaded again has lost its
-viewer, so it sends `plot.open` again.
+items, the plot or its code change, and deletes the messages of the figure before it. Each figure
+therefore has its own `start`: when a reply has another `start` than the figure on screen, the
+client creates a new viewer, and gives it the messages from `start`. A client whose page loaded
+again has lost its viewer, so it sends `plot.open` again. A host that starts again has no plot
+windows, so their state is `absent`. The client then also sends `plot.open`, and counts the
+messages from 0.
 
 The `state` of a status is one of these:
 
@@ -372,7 +374,10 @@ The `state` of a status is one of these:
 `failed` lists the items that failed, each as its label and the first line of its error. The list
 holds 100 items at most, and `failures` is the number of all the items that failed.
 
-TODO: DataBrowserLive opens no plot window yet.
+`openViewer` in `lib/WgpuMakie/web/viewer.js` is the viewer for a web page: it draws the messages
+on a canvas, and turns the mouse into messages for the input. A drag with the left button zooms to
+a rectangle, a drag with the right button pans, and the wheel zooms.
+TODO: tooltips, and the editor panel.
 
 ## Writing a renderer
 

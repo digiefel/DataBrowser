@@ -1,9 +1,14 @@
 // The declaration is in Julia: kind :plot, input items, state plot and plots.
-// This renderer shows the label of the plot that draws the items. The state `plots` holds the labels of the plots that fit the items, and the
-// command `plot.choose` writes the one that the user picks among them to the state `plot`.
-// TODO: open a plot window (`plot.open`), and draw its messages with the viewer of WgpuMakie. Until
-// then no figure shows, and the host fills the state `plots` only for a plot window.
+// The state `plots` holds the labels of the plots that fit the items, and the command
+// `plot.choose` writes the one that the user picks among them to the state `plot`.
+//
+// Each window that shows the view is a plot window of the host, with a figure of its own. The
+// host makes the messages that draw the figure, and the viewer of WgpuMakie draws them:
+//
+//     plot/<id>/output ──▶ viewer ──▶ canvas        plot/<id>/confirmed ◀── the messages applied
+//     plot/<id>/input  ◀── viewer ◀── mouse         plot/<id>/size      ◀── the size of the window
 
+import { openViewer } from '../../lib/WgpuMakie/web/viewer.js'
 import { commands } from './commands'
 import { pick } from './picker'
 import { renderer } from './renderer'
@@ -21,8 +26,10 @@ commands.set('plot.choose', {
 export default renderer('plot', (el, rt, view) => {
   const chosen = document.createElement('button')
   chosen.dataset.command = 'plot.choose'
+  const status = document.createElement('span')
+  const figure = document.createElement('div')
   el.classList.add('plot')
-  el.append(chosen)
+  el.append(chosen, status, figure)
 
   // The host draws the plot of the state `plot`, or the first plot that fits while the state is empty.
   let plots: string[] = []
@@ -39,4 +46,72 @@ export default renderer('plot', (el, rt, view) => {
   choosers.set(el, () =>
     pick('Plot', plots.map(value => ({ label: value, value })), value => rt.write(view.state.plot, value)),
   )
+
+  const address = `plot/${crypto.randomUUID()}`
+  const size = () => ({ width: figure.clientWidth, height: figure.clientHeight, px_per_unit: devicePixelRatio })
+  // The viewer of the figure on screen, the number of messages that came before that figure, and
+  // the number of messages applied.
+  let viewer: Awaited<ReturnType<typeof openViewer>> | undefined
+  let start = -1
+  let applied = 0
+  const clear = () => {
+    viewer?.close()
+    viewer = undefined
+    start = -1
+  }
+  // Creating a viewer takes a while, so each change of the viewer waits for the one before it.
+  let last: Promise<unknown> = Promise.resolve()
+  const queue = (f: () => unknown) => (last = last.then(f).catch(error => (status.textContent = String(error.message ?? error))))
+
+  // Give the viewer the messages that it lacks. A new figure gets a new viewer, which takes the
+  // place of the old one once it has drawn.
+  const read = async (revision: number) => {
+    const reply = await rt.read(`${address}/output`, { range: [applied, Math.max(applied, revision)] }).catch(() => undefined)
+    if (reply?.kind !== 'messages' || !reply.messages.length || !el.isConnected) return
+    if (reply.start === start) viewer!.receive(reply.messages)
+    else {
+      const old = viewer
+      viewer = await openViewer(figure, reply.messages, message => rt.write(`${address}/input`, message))
+      old?.close()
+      start = reply.start
+    }
+    applied = reply.range[1]
+    rt.write(`${address}/confirmed`, applied)
+  }
+
+  const open = () => {
+    rt.subscribe(`${address}/output`, revision => queue(() => read(revision)))
+    rt.subscribe(`${address}/status`, () =>
+      queue(async () => {
+        const { state, message, failures } = whole(await rt.read(`${address}/status`))
+        status.textContent =
+          state === 'loading' ? 'Loading' : state === 'failed' ? message : state === 'drawn' && failures ? `${failures} failed` : ''
+        if (state === 'no plot' || state === 'failed') clear()
+        if (state !== 'absent') return
+        // The window is new, or the host started again and counts its messages from 0.
+        clear()
+        applied = 0
+        await rt.request(address, 'plot.open', { view: view.id, ...size() })
+      }),
+    )
+  }
+
+  // The window has its size, changed it, or closed. A window hidden by a zoomed one has no size.
+  // TODO: follow a change of `devicePixelRatio`, as when the window moves to another screen.
+  let opened = false
+  const observer = new ResizeObserver(() => {
+    if (!el.isConnected) {
+      observer.disconnect()
+      if (opened) rt.request(address, 'plot.close').catch(() => {})
+      return void queue(clear)
+    }
+    if (!figure.clientWidth || !figure.clientHeight) return
+    if (!opened) {
+      opened = true
+      return open()
+    }
+    viewer?.resize()
+    rt.write(`${address}/size`, size())
+  })
+  observer.observe(figure)
 })

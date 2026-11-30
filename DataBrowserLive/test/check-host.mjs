@@ -22,7 +22,8 @@ const julia = spawn('julia', ['--project=examples', '--threads=auto', '-i', 'exa
   stdio: ['pipe', 'pipe', 'inherit'],
 })
 const vite = await createServer({ root: fileURLToPath(new URL('..', import.meta.url)), logLevel: 'error', server: { port: 0, strictPort: false } })
-const browser = await chromium.launch({ headless: true })
+// The full Chromium without a window: its headless shell has no WebGPU, which draws the plots.
+const browser = await chromium.launch({ channel: 'chromium', headless: true, args: ['--enable-unsafe-webgpu'] })
 let rust
 try {
   // The host prints the folder once it serves.
@@ -58,8 +59,7 @@ try {
     }, `data:image/png;base64,${png}`)
   // The picture of a plot: a screenshot of its canvas, taken once the canvas has more than one
   // colour and two screenshots in a row are the same.
-  // TODO: find the canvas of the viewer of WgpuMakie once the client draws plots; until then these checks fail.
-  const canvas = window => page.frameLocator('.plot iframe').nth(window).locator('canvas')
+  const canvas = window => page.locator('.plot').nth(window).locator('canvas')
   const picture = async (window = 0) => {
     for (let before = '', tries = 0; tries < 200; tries++) {
       // A screenshot fails while the page replaces the canvas.
@@ -111,8 +111,8 @@ try {
   await named('Swapped')
   await changed(points)
 
-  // A key pressed in the page of the plot runs its command of the client: Alt+V splits the
-  // window, and the new window shows the same plot view in a page of its own.
+  // Alt+V splits the window of the plot, and the new window shows the same plot view with a
+  // figure of its own.
   await canvas(0).click()
   const windows = await page.locator('db-window').count()
   await page.keyboard.press('Alt+V')
@@ -121,14 +121,6 @@ try {
   await picture(0)
 
   if (errors.length) throw new Error(errors.join('\n'))
-
-  // Closing the host in Julia also ends the pages of the plots.
-  const url = await page.locator('.plot iframe').first().getAttribute('src')
-  julia.stdin.write('close(server)\n')
-  for (let tries = 0; await fetch(url).then(() => true, () => false); tries++) {
-    assert(tries < 50, 'the page of the plot is still served')
-    await page.waitForTimeout(100)
-  }
   console.log('ok')
 } finally {
   rust?.close()

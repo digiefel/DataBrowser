@@ -521,8 +521,8 @@ the fixed part of the client: *windows*, each a part of the screen that shows on
 *layout* that divides the screen among them, commands and key bindings. A *renderer* draws one
 kind of view, and the client has renderers for the table, the tree and the plot. The client keeps
 its layout in the workspace, at the address `layout`. The host gives
-each plot window a figure, and sends it as the messages of WgpuMakie. TODO: the plot renderer
-draws no figure yet.
+each plot window a figure, and sends it as the messages of WgpuMakie. The plot renderer draws them
+with the viewer of WgpuMakie, compiled to WebAssembly.
 
 The workspace keeps the views, the values written to them and the layout in `databrowser.toml`,
 next to `tags.txt`, so a workspace that opens again has the same views with the same values.

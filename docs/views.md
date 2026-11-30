@@ -340,8 +340,7 @@ server = serve(workspace)
 ```
 
 `serve` also draws the figure of each plot window; [Plot
-windows](runtime-interface.md#Plot-windows) describes how a client shows it. TODO: DataBrowserLive
-draws no plots yet.
+windows](runtime-interface.md#Plot-windows) describes how a client shows it.
 
 DataBrowserLive, the desktop client, is in the folder `DataBrowserLive` of the repository. It
 connects to the host of the workspace in the folder that the environment variable
