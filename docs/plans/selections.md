@@ -238,7 +238,8 @@ arguments is no longer defined, or when the folder of the catalog is deleted.
 While the person drags, the client draws the highlight in its own window, and writes nothing. When
 the mouse is released, it writes the selection once, so the item gets one new version, and the
 other windows highlight it. A window that shows the data of an item reads `[id, "selected"]` from
-its input: the positions of the subitems of the item, from `parentindices`, as an array of `Bool`
+its input: the positions of every subitem of the item, made by a view or a script, from
+`parentindices`, as an array of `Bool`
 (see [the runtime interface](../runtime-interface.md#The-data-of-an-item)). This is built for the
 rows of a table.
 

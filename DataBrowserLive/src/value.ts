@@ -19,8 +19,9 @@
 // the selection or removes one. Cmd-A selects every row of every table, and Escape or a click
 // beside the rows clears the selection. While the mouse drags, only this window marks the rows;
 // at the release, the view writes the selection to its output once. The workspace makes it a
-// subitem of the item, and the path [id, 'selected'] gives the positions of the subitems of an
-// item, so every window that shows the item highlights them, in a table or a grid.
+// subitem of the item, and the path [id, 'selected'] gives the positions of every subitem of an
+// item, also of one that a script made, so every window that shows the item highlights them, in a
+// table or a grid.
 // TODO: select elements of an array, a rectangle of an image, characters of a text and fields of a structure.
 
 import './value.css'

@@ -157,7 +157,7 @@ function Engine()
         column(UInt64, UInt64(0), computations), column(UInt64, UInt64(0), computations), column(Type, Nothing, computations), column(UInt64, UInt64(0), computations),
         ints(computations), column(Int32, Int32(-1), computations), ints(computations), ints(computations), column(Union{Nothing,ComputationExecution}, nothing), ints(computations),
         Int32[], Int32(0), Dict{Int32,Vector{Int32}}(), Dict{Int32,GroupCallMembers}(),
-        Dict{Computation,Int32}(), Dict{Int32,Computation}(), Dict{Int32,Vector{Int32}}(),
+        Dict{Computation,Int32}(), Dict{Int32,Computation}(), Base.PersistentDict{Int32,Vector{Pair{Int32,Computation}}}(),
         ints(computations), ints(computations), ints(edges), ints(edges), ints(edges), ints(edges), ints(edges), ints(edges), column(Bool, false, edges), column(Bool, false), Int32[], Int32(0),
         ints(values), ints(values), column(Type, NoResult, values), column(Int32, Int32(1), values), column(String, "", values),
         column(Union{Nothing,Vector{String}}, nothing, values), column(Vector{String}, NO_IDS, values), column(Bool, false, values), column(UInt64, UInt64(0), values),
@@ -229,7 +229,8 @@ mutable struct Items
     const published::Threads.Condition
     ## Under `lock`: the answer for each function given to `filter`, with the generation that it
     ## shows and the time when it was last asked for; the items whose cells shown by `filter` changed
-    ## in the versions that `answer!` did not answer from yet; and the same items for `tell!`.
+    ## in the versions that `answer!` did not answer from yet; and the same items for `tell!`, with
+    ## the items of which a subitem was assigned or removed (see `follow_items!`).
     const answers::Dict{Any,@NamedTuple{selection::Any, generation::Int, asked::Float64}}
     pending::Set{Int32}
     untold::Set{Int32}

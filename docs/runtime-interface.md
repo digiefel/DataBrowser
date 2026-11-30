@@ -176,13 +176,14 @@ never waits for the data: while the item is computed, or read from its store, th
 `missing` as a scalar with `working` true, and the input gets a new revision when the data is
 there.
 
-The name `selected` in place of `data` reads the parts of the data that views selected, which a
-window highlights: an array of `Bool` of the size of the data, `true` at each position of a
-subitem that the output of a view makes of the item (see [Writing](#Writing)), as
-`parentindices` gives it in Julia. A read names the part on screen with `ranges`, as for the data.
-An item of which no output selects a part reads as a scalar null, and so does data without a
-method of `view` or `parentindices` in Julia. A write to such an output gives a new revision to
-every input that holds one of its items, before and after the write, so a client reads again:
+The name `selected` in place of `data` reads the parts of the data that the subitems of the item
+hold, which a window highlights: an array of `Bool` of the size of the data, `true` at each
+position of a subitem, as `parentindices` gives it in Julia. A subitem is made by the output of a
+view when a person selects a part of the data (see [Writing](#Writing)), or by a script, as
+`workspace["peak"] = view(item, 3:5, :)` in Julia. A read names the part on screen with `ranges`,
+as for the data. An item without subitems reads as a scalar null, and so does data without a
+method of `view` or `parentindices` in Julia. When a subitem is assigned or removed, every input
+that holds its item gets a new revision, so a client reads again:
 
 ```text
     {"op":"read","request":8,"address":"view/other/input/items",
@@ -211,7 +212,7 @@ write of `{"a.csv":[[3,4,5],":"]}`.
 | `metadata` | `table` | one row for each metadata key, in alphabetical order, with the columns `key` and `range`, whether Julia reads its values from text and compares them, as numbers and dates |
 | an input, such as `view/table/input/rows` | `items` | one row for each item, with the columns `id`, `label`, `groups`, `tags`, one for each metadata key of the workspace, and `readiness` |
 | the input of a tree view | `items` | one row for each line of the tree, with the columns `id`, `label`, `depth`, `group`, `expanded`, `count`, `readiness`, `passes` and `color`; a read with `group`, the id of a group, gives one line for each of its members; the source items of `inbox` show in no tree, and those of `failed` only as the state `failed` of the view says |
-| an input with a `path` | the kind of the value that the path reaches | an item, its data, its metadata, or the parts of its data that views selected |
+| an input with a `path` | the kind of the value that the path reaches | an item, its data, its metadata, or the parts of its data that its subitems hold |
 | an input with a `path` that starts with the id of an item that failed | `failure` | `message`, the text of the error |
 | an output or a state | the kind of what was written | a scalar null for an output that was never written |
 | the label of a view, such as `view/tree/label` | `text` | the label |
@@ -458,7 +459,8 @@ In a table, a person selects rows with the mouse, and the renderer writes them t
 `selection` once, at the release of the mouse: `{"a.csv":[[3,4,5],":"]}` for rows 3 to 5 with
 every column, counted from 1, `{"a.csv":[":",":"]}` for every row, and `{}` for none. In each
 table and grid, the renderer also reads `[id, "selected"]` for the rows and the columns on screen,
-and tints the cells that a view selected, in this window or another one.
+and tints the cells of the subitems of the item: those that a view selected, in this window or
+another one, and those that a script made.
 
 ### Connections that close
 

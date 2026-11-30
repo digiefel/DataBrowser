@@ -314,13 +314,13 @@ given to [`subscribe`](@ref), until the workspace stops. The workspace starts th
 opens. The task sleeps until `views.event` wakes it, and then
 
 1. takes the items that changed since it last woke: the items that `keep!` gave it, which were
-   added or removed, or got a new result, label, groups, metadata or readiness, and the items
-   whose tags changed;
+   added or removed, or got a new result, label, groups, metadata or readiness; the items whose
+   tags changed; and the items of which a subitem was assigned or removed (see
+   [The parts of an item that subitems hold](#The-parts-of-an-item-that-subitems-hold));
 2. gives a new revision to each input that holds one of these items, and to each input whose ids
    come from another list than before: another selection for a `LiveSelection`, a write to the
    output that a `Link` names, or another result
-   for a `Computed`; and to each input that holds an item of which an output selects parts,
-   before or after a write to that output (see [The parts of an item that views selected](#The-parts-of-an-item-that-views-selected));
+   for a `Computed`;
 3. for each `Computed` input, makes the computations that take a changed input stale, asks the
    workers for the result when a function subscribes to the address of the input, and takes the
    result when it is ready (see
@@ -332,7 +332,7 @@ opens. The task sleeps until `views.event` wakes it, and then
    called while the workers run jobs on the default threads.
 
 The task keeps the ids of each input as a set, so one pass takes the time of the number of items
-that changed, for each input, and of the number of subscriptions, of outputs and of `Computed` inputs,
+that changed, for each input, and of the number of subscriptions and of `Computed` inputs,
 whatever the number of items in the workspace. An input that gets other ids also takes the time of their number, once.
 
 An input type that a project defines gets other ids when its method of `items` returns another
@@ -344,8 +344,6 @@ function tell!(views::Views, workspace::Workspace)::Nothing
     ## Owned by this task: for each input, the value that its ids were read from and the ids as a
     ## set, or `nothing` for every item; and the tags that it last read.
     followed, tagged = Dict{ViewInput,Any}(), nothing
-    ## Owned by this task: for each output, its revision and the items of which it selected parts.
-    parted = Dict{String,Pair{Int,Vector{String}}}()
     ## Owned by this task: the inputs that changed while a computation that takes them ran.
     waiting = Set{ViewInput}()
     while true
@@ -366,20 +364,6 @@ function tell!(views::Views, workspace::Workspace)::Nothing
                 if !(defined && isequal(get(before, x, nothing), get(after, x, nothing))))
         end
         tagged = shared.tags
-        ## The items of which an output selects parts, before and after each write to it: the
-        ## inputs that hold them get a new revision below, so that a window that shows one of
-        ## them highlights the parts again.
-        touched = String[]
-        @lock views.lock for (address, value) in views.values
-            occursin("/output/", address) || continue
-            at = get(views.revisions, address, 0)
-            before = get(parted, address, nothing)
-            before !== nothing && first(before) == at && continue
-            ids = value isa AbstractDict && selects(value) ? collect(String, keys(value)) : String[]
-            before === nothing || append!(touched, last(before))
-            append!(touched, ids)
-            parted[address] = at => ids
-        end
         ## Each input, by its address, with the value that its ids are read from: another value
         ## there means other ids. `taken` holds, in the same way, the inputs among the arguments
         ## of the `Computed` inputs, and `subscribed` the `Computed` inputs that a function
@@ -490,9 +474,7 @@ function tell!(views::Views, workspace::Workspace)::Nothing
                 views.revisions[address] = generation(workspace)
             end
             for (address, input, _) in declared
-                held = followed[input].ids
-                (input in moved || !isempty(touched) && (held === nothing || any(in(held), touched))) &&
-                    (views.revisions[address] = get(views.revisions, address, 0) + 1)
+                input in moved && (views.revisions[address] = get(views.revisions, address, 0) + 1)
             end
             for (address, subscriptions) in views.subscriptions
                 filter!(subscription -> !(@atomic subscription.closed), subscriptions)
@@ -676,13 +658,14 @@ function loaded(workspace::Workspace, address::AbstractString, id::AbstractStrin
     end
 end
 
-# ## The parts of an item that views selected
+# ## The parts of an item that subitems hold
 #
-# A window that shows the data of an item highlights the parts that a view selected in it, in this
-# window or in another one: the subitems that the outputs of views make of the item (see
-# [Outputs that hold a selection](#Outputs-that-hold-a-selection)). A read with the path
-# `[id, "selected"]` gives these parts as an array of `Bool` of the size of the data, `true` at each
-# position of a subitem, as `parentindices` gives it:
+# A window that shows the data of an item highlights the parts that its subitems hold: the subitems
+# that a view makes of the item when a person selects a part of its data (see
+# [Outputs that hold a selection](#Outputs-that-hold-a-selection)), and those that a script
+# assigns, as `workspace["peak"] = view(a, 3:5, :)`. A read with the path `[id, "selected"]` gives
+# these parts as an array of `Bool` of the size of the data, `true` at each position of a subitem,
+# as `parentindices` gives it:
 #
 # ```text
 #     write!(workspace, "view/value/output/selection", Dict("a.csv" => [[3, 4, 5], ":"]))
@@ -692,11 +675,14 @@ end
 #                 false  false  true  true  true  false     column 2
 # ```
 #
-# The array holds no element: each element that a read asks for is computed from the positions of
-# the subitems, so a read takes the time of the part that it returns, beside the time of `view`
-# and `parentindices` on the data. An item of which no output selects a part gives `nothing`, at
-# the cost of a look at each output. Each write to an output gives a new revision to the inputs that
-# hold its items (see [`tell!`](@ref)), so the windows that show them read again.
+# The subitems of an item are among the computations that follow it (`followers` of the engine; see
+# [Items assigned to computations](Pipeline.md#Items-assigned-to-computations)), which the
+# bookkeeper keeps in a dictionary that it replaces at each change, so a read takes them without
+# waiting for the bookkeeper. The array holds no element: each element that a read asks for is
+# computed from the positions of the subitems, so a read takes the time of the part that it returns,
+# beside the time of `view` and `parentindices` on the data. An item without subitems gives
+# `nothing` after one look in the dictionary. When a subitem is assigned or removed, the inputs that
+# hold its item get a new revision (see [`tell!`](@ref)), so the windows that show it read again.
 
 """
     SelectedPositions{N} <: AbstractArray{Bool,N}
@@ -706,8 +692,8 @@ data, `true` at each position that is in the `parentindices` of a subitem.
 """
 struct SelectedPositions{N} <: AbstractArray{Bool,N}
     size::NTuple{N,Int}
-    ## The positions of each part in each dimension. A list of positions is a `BitSet`, so that
-    ## an element takes the same time for a selection of any size.
+    ## The positions of each subitem in each dimension. A list of positions is a `BitSet`, so that
+    ## an element takes the same time for a subitem of any size.
     parts::Vector{NTuple{N,Any}}
 end
 Base.size(x::SelectedPositions) = x.size
@@ -716,25 +702,26 @@ Base.getindex(x::SelectedPositions{N}, i::Vararg{Int,N}) where {N} = any(p -> al
 """
     selected_positions(workspace, item) -> Union{Nothing,SelectedPositions}
 
-Internal. The positions of the data of `item` that the outputs of views select, or `nothing` when
-no output selects a part of it, or when the data has no size. A part whose `view` or
-`parentindices` throws is left out.
+Internal. The positions of the data of `item` that its subitems hold, or `nothing` when it has no
+subitem, or when the data has no size. A subitem whose `view` or `parentindices` throws is left out.
 """
 function selected_positions(workspace::Workspace, item::AbstractDataItem)
-    views, x = workspace.views, id(item)
-    written = @lock views.lock [value[x] for (address, value) in views.values
-        if value isa AbstractDict && haskey(value, x) && occursin("/output/", address) && selects(value)]
-    isempty(written) && return nothing
+    engine = workspace.engine
+    n = engine.ids[id(item)]
+    following = n == 0 ? nothing : get(engine.followers, n, nothing)
+    following === nothing && return nothing
     found = data(item)
     ## TODO: the characters of a text, which has no `size`.
     applicable(size, found) || return nothing
     dims = size(found)
-    ## TODO(scale): each read makes the view of each part again, and a `BitSet` of its positions,
+    ## TODO(scale): each read makes the view of each subitem again, and a `BitSet` of its positions,
     ## which takes the time of the number of positions: about 1.4 ms for 500 000 rows.
     parts = NTuple{length(dims),Any}[]
-    for indices in written
+    for (_, value) in following
+        ## `Computation(SubItem, id, Latest(parent), indices)`
+        value.f === SubItem || continue
         at = try
-            parentindices(view(found, index.(indices)...))
+            parentindices(view(found, value.args[3]...))
         catch
             ## Data without a method of `view` or of `parentindices`, and indices that no longer
             ## fit the data: the subitem shows the error, and the windows that show its item draw
@@ -830,12 +817,13 @@ holds `missing` as a scalar with `working=true`, and the input gets a new revisi
 is there. The workspace computes the item ahead of background work, and keeps the items that
 the reads loaded last; see [`loaded`](@ref).
 
-**The parts that views selected.** With `path=[id, "selected"]`, `read` gives the parts of the data
-of the item that the outputs of views select, which a window highlights: an array of `Bool` of the
-size of the data, `true` at each position of a subitem that an output makes of the item, as
-`parentindices` gives it (see [`write!`](@ref)). `ranges` reads a part of it, as for any array. An
-item of which no output selects a part gives `nothing`, and so does data without a method of `view`
-or of `parentindices`, or without a `size`:
+**The parts that subitems hold.** With `path=[id, "selected"]`, `read` gives the parts of the data
+of the item that its subitems hold, which a window highlights: an array of `Bool` of the size of
+the data, `true` at each position of a subitem, as `parentindices` gives it. A subitem is made by a
+view when a person selects a part of the data (see [`write!`](@ref)), or by a script, as
+`workspace["peak"] = view(item, 3:5, :)`. `ranges` reads a part of the array, as for any array. An
+item without subitems gives `nothing`, and so does data without a method of `view` or of
+`parentindices`, or without a `size`:
 
 ```julia
 write!(workspace, "view/value1/output/selection", Dict("map 3" => [[3, 4, 5], ":"]))

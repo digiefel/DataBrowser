@@ -789,8 +789,9 @@ mutable struct Engine
     const evaluated::Dict{Computation,Int32}
     const computation::Dict{Int32,Computation}
     ## For each item that computations assigned to other items take (see `Latest`), these
-    ## computations.
-    const followers::Dict{Int32,Vector{Int32}}
+    ## computations, each with its call. The bookkeeper replaces the dictionary at each change, so
+    ## that a window reads it without the bookkeeper, as it reads `errors`.
+    followers::Base.PersistentDict{Int32,Vector{Pair{Int32,Computation}}}
     ## The *edges*: each says that a computation, the reader, reads the result of another, the input.
     ## For each computation, the first of the edges of its inputs and the first of the edges of its
     ## readers; for each edge, its input and its reader, and the next and the previous edge of the

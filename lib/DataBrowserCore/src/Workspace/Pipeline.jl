@@ -252,9 +252,9 @@ function assign!(workspace::Workspace, x::String, value::Computation)::Int32
     end
     before = get(engine.computation, c, nothing)
     isequal(before, value) && return c
-    before === nothing || follow_items!(engine, c, before, false)
+    before === nothing || follow_items!(workspace, c, before, false)
     engine.computation[c] = value
-    follow_items!(engine, c, value, true)
+    follow_items!(workspace, c, value, true)
     push!(engine.written.selections, n)
     follow!(workspace, c)
     mark_stale!(workspace, c)
@@ -273,7 +273,7 @@ function unassign!(workspace::Workspace, x::AbstractString)::Nothing
     c = n == 0 ? Int32(0) : assigned(engine, n)
     c == 0 && error("The workspace has no item with the id \"$x\" that a computation assigned to it gives")
     value = get(engine.computation, c, nothing)
-    value === nothing || follow_items!(engine, c, value, false)
+    value === nothing || follow_items!(workspace, c, value, false)
     push!(engine.written.selections, n)
     delete_pipeline_tree!(workspace, c)
     return nothing
@@ -289,15 +289,20 @@ function assigned(engine::Engine, x::Integer)::Int32
 end
 
 # The computation `c`, assigned to an item, joins the followers of each item among the arguments of
-# `value`, or with `on = false`, leaves them.
-function follow_items!(engine::Engine, c::Int32, value::Computation, on::Bool)::Nothing
+# `value`, or with `on = false`, leaves them. Each change makes a new dictionary of followers, which
+# a window reads without the bookkeeper (see `selected_positions`), and gives the inputs that hold
+# the item a new revision, through `tell!`, so that a window highlights the parts of its subitems again.
+function follow_items!(workspace::Workspace, c::Int32, value::Computation, on::Bool)::Nothing
+    engine, items = workspace.engine, workspace.items
     for arg in value.args
         arg isa Latest || continue
         n = get!(engine.ids, arg.id)
-        found = get!(Vector{Int32}, engine.followers, n)
-        on ? (c in found || push!(found, c)) : filter!(!=(c), found)
-        isempty(found) && delete!(engine.followers, n)
+        found = filter(f -> first(f) != c, get(engine.followers, n, Pair{Int32,Computation}[]))
+        on && push!(found, c => value)
+        engine.followers = isempty(found) ? Base.delete(engine.followers, n) : Base.PersistentDict(engine.followers, n => found)
+        @lock items.lock push!(items.untold, n)
     end
+    notify(workspace.views.event)
     return nothing
 end
 
@@ -536,7 +541,7 @@ function sync_versions!(workspace::Workspace, c::Integer, x::Int32, given::Vecto
     if gives != (c in engine.versions[x])
         gives ? push!(engine.versions, x, c, engine.depth) : delete!(engine.versions, x, c)
         ## The computations assigned to items that take the latest version of `x` follow it.
-        isempty(engine.followers) || foreach(f -> follow!(workspace, f), get(engine.followers, x, ()))
+        isempty(engine.followers) || foreach(f -> follow!(workspace, first(f)), get(engine.followers, x, ()))
     end
     if had != (engine.versions.latest[x] != 0)
         origin = engine.origin[c]
