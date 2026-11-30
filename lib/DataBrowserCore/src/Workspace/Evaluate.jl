@@ -561,8 +561,8 @@ function check_code!(workspace::Workspace)::Nothing
         end
         ## A tree view places its items again when `DataBrowserAPI.groupby` answers otherwise now.
         for (id, placement) in @lock(workspace.trees, collect(workspace.trees[].placements))
-            any(((T, answer),) -> Base.invokelatest(DataBrowserAPI.groupby, workspace.project, T)::Bool != answer, placement.hooked) &&
-                regroup!(workspace, id)
+            answers = Dict{Type,Bool}(T => Base.invokelatest(DataBrowserAPI.groupby, workspace.project, T)::Bool for T in keys(placement.hooked))
+            answers == placement.hooked || (@lock(workspace.trees, merge!(placement.hooked, answers)); regroup!(workspace, id))
         end
         isempty(changed) && return nothing
         described_by = Set{Type}(fieldtypes(signature)[3] for signature in changed if signature <: Tuple{typeof(label),Any,Any})

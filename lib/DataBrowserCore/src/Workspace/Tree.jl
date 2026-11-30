@@ -51,18 +51,20 @@
 # metadata key `pulse`, the largest first. Each view has its own order, as each window of a file
 # manager sorts its own folder.
 #
-# The workspace keeps the members of each group, in the order of the source, and the items that
-# are in no group, as values join and leave groups. For each tree view, it also keeps these lists
-# in the order of the view, and the positions of the expanded groups in them and the number of
-# lines under each expanded group, until the groups or the state of the view change. A read finds
-# the lines that it returns from these numbers, so it reads only the items of the lines that it
-# returns. A read never waits for the work of the workspace.
+# For each tree view, the bookkeeper keeps one table, the `Placement`, with the place of each item as
+# the state `groupby` of the view says: the groups that the item shows under, and for each group
+# the items under it, in the order of the source; the items under no group are the first level.
+# When an item joins or leaves a group, the bookkeeper places it again, and when a group of a kind
+# that the view does not group by moves, its members move with it. A move gives the input `items`
+# of the view a new revision and changes nothing else. After a change of the state `groupby`, the
+# bookkeeper places every item again, in batches between its other work, so a read shows the items
+# placed so far, and the others move to their places over the next reads.
 #
-# The bookkeeper keeps the place of each item in each tree view, as the state `groupby` of the view
-# says. When an item joins or leaves a group, the bookkeeper places it again, and when a group of a
-# kind that the view does not group by moves, its members move with it. After a change of the state
-# `groupby`, the bookkeeper places every item again, in batches between its other work, so a read
-# shows the items placed so far, and the others move to their places over the next reads.
+# The tree reads its lines from this table alone. For each tree view, the workspace also keeps the
+# lists of the table in the order of the view, and the positions of the expanded groups in them and
+# the number of lines under each expanded group, until the table or the state of the view change.
+# A read finds the lines that it returns from these numbers, so it reads only the items of the
+# lines that it returns. A read never waits for the work of the workspace.
 #
 # The filters of a tree view are its states `filter`, `tags` and `conditions`. An item *passes* them
 # when it has every tag and matches every condition that the view shows alone, and matches the
@@ -201,11 +203,10 @@ read(workspace, "inbox"; rows=1:40)
 An item keeps its line while its computations run, finish or fail, and its place among the
 members of a group while its label and metadata change, until the state `sort` changes. A read
 never waits for the work of the workspace. It takes the time of the lines that it returns. After a
-change of the groups, of the first level or of the state of the view, the next read also goes once
+change of the places of the items or of the state of the view, the next read also goes once
 through the first level and through the members of each expanded group, and sorts the items that
-joined them, or all of them after a change of `sort`. When the tree groups by some groups, it also
-goes through every item to find the first level. With filters, it also goes through the members of
-every group that holds an item that passes.
+joined them, or all of them after a change of `sort`. With filters, it also goes through the
+members of every group that holds an item that passes.
 """
 ## The defaults let a view that `databrowser.toml` kept without a state take its default.
 StructUtils.@defaults struct TreeView <: AbstractView
@@ -251,8 +252,6 @@ function filed!(workspace::Workspace, x::Int32)::Nothing
     after = shelf(engine, x)
     before = @lock workspace.trees get(workspace.trees[].filed, x, :tree)
     after == before && return nothing
-    ## `x` leaves the lists of its groups before it changes place, and joins them again after.
-    foreach(g -> recount!(workspace, engine.ids[g], engine.ids[x], false), engine.groups[x])
     @lock workspace.trees begin
         trees = workspace.trees[]
         after == :tree ? delete!(trees.filed, x) : (trees.filed[x] = after)
@@ -261,26 +260,6 @@ function filed!(workspace::Workspace, x::Int32)::Nothing
         end
     end
     shown!(workspace, x)
-    listed!(workspace, x)
-    return nothing
-end
-
-"""
-    recount!(workspace, group, x, holds)
-
-Internal. Make the value `x` a member of `group` in the trees of `workspace`, or with
-`holds = false` no longer one: in the list of the members of `group`, or of its failed reads when
-`x` is one. A source item in the inbox is in no such list. `set_group_membership!` calls it, on the
-bookkeeper, each time a value joins or leaves a group. The next read of a tree applies the change.
-"""
-function recount!(workspace::Workspace, group::String, x::String, holds::Bool)::Nothing
-    n = workspace.engine.ids[x]
-    @lock workspace.trees begin
-        trees = workspace.trees[]
-        list = get(trees.filed, n, :tree)
-        list == :inbox && return nothing
-        push!(get!(Vector{Tuple{String,Int32,Bool}}, trees.moved, list == :tree ? group : (:failed, group)), (x, n, holds))
-    end
     return nothing
 end
 
@@ -292,53 +271,24 @@ shows_under(engine::Engine, x::Int32, g::Int32)::Bool = !any(h -> h != g && g in
 """
     shown!(workspace, x)
 
-Internal. Make the trees of `workspace` show the value with the number `x` under each of its
-groups, except under a group that also holds another group of `x`: there, `x` shows only under that
-other group. Then place `x` in each tree view (see [`place!`](@ref)). `set_group_membership!` calls
-it, on the bookkeeper, each time the groups of `x` or of one of its groups change.
+Internal. Place the value with the number `x` in each tree view (see [`place!`](@ref)).
+`sync_item_row!`, `filed!` and `set_group_membership!` call it, on the bookkeeper, each time the
+versions or the groups of `x`, or of one of its groups, change.
 """
 function shown!(workspace::Workspace, x::Int32)::Nothing
-    engine = workspace.engine
-    for g in engine.groups[x]
-        recount!(workspace, engine.ids[g], engine.ids[x], shows_under(engine, x, g))
-    end
     @lock workspace.trees foreach(placement -> place!(workspace, placement, x), values(workspace.trees[].placements))
-    return nothing
-end
-
-"""
-    listed!(workspace, x)
-
-Internal. Put the item with the number `x` in the list of every item that a tree can show when the
-workspace has it, as a value or as a group with members, and take it out otherwise: in the list of
-the failed reads for a failed read, and in no list for a source item in the inbox or for an item
-assigned to a computation, such as a selection of a view (see `assign!`). `sync_item_row!` and
-`set_group_membership!` call it, on the bookkeeper, each time the versions or the groups of an item
-change. The next read of a tree applies the change.
-"""
-function listed!(workspace::Workspace, number::Int32)::Nothing
-    engine = workspace.engine
-    present = (engine.versions.latest[number] != 0 || haskey(engine.members, number)) && assigned(engine, number) == 0
-    x = engine.ids[number]
-    @lock workspace.trees begin
-        trees = workspace.trees[]
-        list = get(trees.filed, number, :tree)
-        for (items, key, holds) in ((trees.items, :items, present && list == :tree), (trees.failed_items, (:failed, :items), present && list == :failed))
-            holds == (x in items) && continue
-            holds ? push!(items, x) : delete!(items, x)
-            push!(get!(Vector{Tuple{String,Int32,Bool}}, trees.moved, key), (x, number, holds))
-        end
-    end
     return nothing
 end
 
 """
     place!(workspace, placement, x; follow=true)
 
-Internal. Place the value with the number `x` in the tree view of `placement`: under its *nearest
-groups* of a kind that the view groups by. These are its groups of such a kind, and for each of its
-other groups, the nearest groups of that group, at any depth. When `x` is a group of a kind that
-the view does not group by and its place changes, its members take their places again too, unless
+Internal. Place the value with the number `x` in the table of a tree view, `placement`: under its
+*nearest groups* of a kind that the view groups by. These are its groups of such a kind, and for
+each of its other groups, the nearest groups of that group, at any depth. A value with none shows
+at the first level, and a value that no tree shows, such as a source item in the inbox or an item
+assigned to a computation (see `assign!`), nowhere. When `x` is a group of a kind that the view
+does not group by and its groups change, its members take their places again too, unless
 `follow = false`. The caller holds the lock of the trees, on the bookkeeper. A value takes the time
 of the groups above it, up to its nearest groups, and a group whose place changes the time of the
 members that take its place.
@@ -352,8 +302,9 @@ members that take its place.
 ```
 """
 function place!(workspace::Workspace, placement::Placement, x::Int32; follow::Bool=true)::Nothing
-    engine, trees = workspace.engine, workspace.trees[]
-    filed = get(trees.filed, x, :tree)
+    engine = workspace.engine
+    filed = get(workspace.trees[].filed, x, :tree)
+    shows = filed != :inbox && (engine.versions.latest[x] != 0 || haskey(engine.members, x)) && assigned(engine, x) == 0
     found, seen = Any[], Set{Int32}()
     function climb(y)
         for g in engine.groups[y]
@@ -362,23 +313,44 @@ function place!(workspace::Workspace, placement::Placement, x::Int32; follow::Bo
             groups_by(workspace, placement, g) ? push!(found, filed == :failed ? (:failed, engine.ids[g]) : engine.ids[g]) : climb(g)
         end
     end
-    filed == :inbox || climb(x)
+    shows && climb(x)
     id = engine.ids[x]
     before = get(placement.places, id, Any[])
-    issetequal(found, before) && return nothing
-    for (places, holds) in ((before, false), (found, true)), place in places
-        place in (holds ? before : found) && continue
-        push!(get!(Vector{Tuple{String,Int32,Bool}}, trees.moved, placement.view => place), (id, x, holds))
+    ## The first level holds the values that show under no group.
+    changed = false
+    for key in (:roots, (:failed, :roots))
+        changed |= listed!(placement, key, id, x, shows && isempty(found) && key == (filed == :failed ? (:failed, :roots) : :roots))
+    end
+    for key in before
+        key in found || (changed |= listed!(placement, key, id, x, false))
+    end
+    for key in found
+        key in before || (changed |= listed!(placement, key, id, x, true))
     end
     isempty(found) ? delete!(placement.places, id) : (placement.places[id] = found)
-    ## The views that show `x` read it again, as after any change of an item.
-    push!(workspace.changed, x)
-    if follow && haskey(engine.members, x) && !groups_by(workspace, placement, x)
+    changed || return nothing
+    ## The tree view reads its lines again.
+    placement.changes += 1
+    address = "view/$(placement.view)/input/items"
+    @lock workspace.views.lock workspace.views.revisions[address] = get(workspace.views.revisions, address, 0) + 1
+    notify(workspace.views.event)
+    if follow && !issetequal(found, before) && haskey(engine.members, x) && !groups_by(workspace, placement, x)
         for m in engine.members[x]
             x in engine.groups[m] && place!(workspace, placement, m)
         end
     end
     return nothing
+end
+
+# Put the id `x`, with the number `n`, in the list `key` of `placement`, or take it out with
+# `holds = false`. The list keeps the order of the numbers. Return whether the list changed.
+function listed!(placement::Placement, key, x::String, n::Int32, holds::Bool)::Bool
+    ids, numbers, changes = get(placement.lists, key, (String[], Int32[], 0))
+    at = searchsortedfirst(numbers, n)
+    (at <= length(numbers) && numbers[at] == n) == holds && return false
+    holds ? (insert!(ids, at, x); insert!(numbers, at, n)) : (deleteat!(ids, at); deleteat!(numbers, at))
+    isempty(ids) ? delete!(placement.lists, key) : (placement.lists[key] = (ids, numbers, changes + 1))
+    return true
 end
 
 # Whether the tree view of `placement` groups by the group with the number `g`: by the kind of its
@@ -387,9 +359,8 @@ end
 function groups_by(workspace::Workspace, placement::Placement, g::Int32)::Bool
     T = workspace.engine.type[g]
     T <: AbstractDataItem || return false
-    return get(placement.groupby, String(DataBrowserAPI.label(T))) do
-        get!(() -> Base.invokelatest(DataBrowserAPI.groupby, workspace.project, T)::Bool, placement.hooked, T)
-    end
+    hooked = get!(() -> Base.invokelatest(DataBrowserAPI.groupby, workspace.project, T)::Bool, placement.hooked, T)
+    return get(placement.groupby, String(DataBrowserAPI.label(T)), hooked)
 end
 
 # How long the bookkeeper places items again before it goes on with its other work.
@@ -398,11 +369,11 @@ const PLACING_NS = 1_000_000
 """
     regroup!(workspace, id)
 
-Internal. Place every item again in the tree view `id`, as the last read of the view found its state
-`groupby`, after a change of that state or of the methods of [`DataBrowserAPI.groupby`](@ref). The
-bookkeeper places them in batches, each between two of its passes, and a read of the view shows
-the items placed so far: the others keep their places until their batch. Placing the items again
-takes the time of the items of the workspace.
+Internal. Place every item again in the tree view `id`, as its state `groupby` says, after the view
+was added, after a change of that state or of the methods of [`DataBrowserAPI.groupby`](@ref). The
+bookkeeper places the items in batches, each between two of its passes, and a read of the view
+shows the items placed so far: the others keep their places until their batch. Placing the items
+again takes the time of the items of the workspace.
 """
 function regroup!(workspace::Workspace, id::String)::Nothing
     engine = workspace.engine
@@ -410,7 +381,6 @@ function regroup!(workspace::Workspace, id::String)::Nothing
         placement = get(workspace.trees[].placements, id, nothing)
         placement === nothing && return nothing
         placement.groupby = copy(placement.wanted)
-        empty!(placement.hooked)
         placement.sweep += 1
     end
     next = Int32(1)
@@ -419,11 +389,10 @@ function regroup!(workspace::Workspace, id::String)::Nothing
             placement = get(workspace.trees[].placements, id, nothing)
             ## A later change of the state starts again from the first item.
             (placement === nothing || placement.sweep != sweep) && return nothing
-            stop = time_ns() + PLACING_NS
+            ## Without a bookkeeper, as while the workspace opens, no other work waits.
+            stop = workspace.bookkeeper === nothing ? typemax(UInt64) : time_ns() + PLACING_NS
             while next <= length(engine.ids) && time_ns() < stop
-                ## An item in no group, which shows under no group yet, keeps its place.
-                (isempty(engine.groups[next]) && !haskey(placement.places, engine.ids[next])) ||
-                    place!(workspace, placement, next; follow=false)
+                place!(workspace, placement, next; follow=false)
                 next += Int32(1)
             end
         end
@@ -431,6 +400,17 @@ function regroup!(workspace::Workspace, id::String)::Nothing
         return nothing
     end
     return batch()
+end
+
+## A tree view places the items again when it is added and when its state `groupby` changes.
+function stated!(workspace::Workspace, id::AbstractString, ::TreeView)::Nothing
+    view, groupby = String(id), @lock(workspace.views.lock, workspace.views.values["view/$id/state/groupby"])
+    changed = @lock workspace.trees begin
+        placement = get!(() -> Placement(view), workspace.trees[].placements, view)
+        isequal(placement.wanted, groupby) ? false : (placement.wanted = copy(groupby); true)
+    end
+    changed && post!(() -> regroup!(workspace, view), workspace)
+    return nothing
 end
 
 # The ids `ids`, sorted by their keys `ranks` in the order `order`, merged with `joined`, whose keys
@@ -477,7 +457,7 @@ function rank(version::Version, x::String, sort::Vector{Pair{Symbol,Bool}})
     return (values, natural_key(x), x)
 end
 const NO_RUNS = Tuple{Bool,Int,String}[]
-const NO_NUMBERS = Int32[]
+const NO_LIST = (String[], Int32[], 0)
 
 # Whether the sort key `a` of an item comes before the key `b` of another: the first key where they
 # differ decides, in the direction of that key, with `missing` last. When every key is equal, the
@@ -511,7 +491,6 @@ function lines(workspace::Workspace, view::TreeView, id::AbstractString, rows; g
     filter = states[5]::String
     tagged = states[6]::Dict{String,String}
     conditions = states[7]::Vector{MetadataCondition}
-    groupby = states[8]::Dict{String,Bool}
     shared = @atomic workspace.shared
     ## TODO(scale): a `Link` gives a new vector at each read, so its first level is sorted each time.
     given = view.items isa AllItems ? nothing : items(workspace, view.items)
@@ -528,16 +507,10 @@ function lines(workspace::Workspace, view::TreeView, id::AbstractString, rows; g
     ## them. A worker waits for it only when a value joins or leaves a group meanwhile.
     total = @lock workspace.trees begin
         trees = workspace.trees[]
-        view_id = String(id)
-        ## The bookkeeper places the items of the view as its state `groupby` says, and places them
-        ## all again after the state changes.
-        placement = get!(() -> Placement(view_id), trees.placements, view_id)
-        if !isequal(placement.wanted, groupby)
-            placement.wanted = copy(groupby)
-            post!(() -> regroup!(workspace, view_id), workspace)
-        end
+        ## The table where the bookkeeper places the items of the view (see `place!`).
+        placement = get(() -> Placement(String(id)), trees.placements, String(id))
         moved!(trees)
-        tree = get!(ViewTree, trees.views, view_id)
+        tree = get!(ViewTree, trees.views, String(id))
         ## Another order sorts every list again, and other filters or tags look at every item again.
         isequal(tree.sort, sort) || (tree.sort = copy(sort); empty!(tree.orders))
         filters = (filter, tagged, conditions, shared.tags)
@@ -573,29 +546,14 @@ function lines(workspace::Workspace, view::TreeView, id::AbstractString, rows; g
             push!(sorted, list)
             return ordered!(tree, version, list, ids, source)
         end
-        ## The ids of the list `key` of `trees` and their numbers. At the first level, these are
-        ## only the items that the view places under no group.
-        ## TODO(scale): after a change of the lists, a read with groups goes through every item of
-        ## the workspace to find the first level, as `moved!` goes through each list that changed.
-        function listed(key)
-            ids, numbers = get(trees.members, key, NO_IDS), get(trees.numbers, key, NO_NUMBERS)
-            (key isa Pair || isempty(placement.places)) && return ids, numbers
-            kept = get(tree.unplaced, key, nothing)
-            kept !== nothing && kept[1] == trees.changes[] && return kept[2], kept[3]
-            at = findall(x -> !haskey(placement.places, x), ids)
-            tree.unplaced[key] = (trees.changes[], ids[at], numbers[at])
-            return ids[at], numbers[at]
-        end
-        ## The ids that show in the list `list`, the members of a group or `:items` for the first
-        ## level, in the order of their numbers, with the failed reads when the tree shows these,
-        ## and what they come from.
+        ## The ids that show in the list `list` of the table, the members of a group or `:roots` for
+        ## the first level, in the order of their numbers, with the failed reads when the tree shows
+        ## these, and what they come from.
         function members_of(list)
-            own, failing = list === :items ? (:items, (:failed, :items)) : (view_id => list, view_id => (:failed, list))
-            ids, numbers = listed(own)
-            failed == "show" || return ids, ids
-            failures, at = listed(failing)
-            isempty(failures) && return ids, ids
-            return [ids; failures][sortperm([numbers; at])], (ids, failures)
+            own = get(placement.lists, list, NO_LIST)
+            failing = failed == "show" ? get(placement.lists, (:failed, list), NO_LIST) : NO_LIST
+            isempty(failing[1]) && return own[1], own
+            return [own[1]; failing[1]][sortperm([own[2]; failing[2]])], (own, failing)
         end
         ## The ids that show in the list `list`, in the order of the view.
         held(list) = ordered(list, members_of(list)...)
@@ -604,7 +562,7 @@ function lines(workspace::Workspace, view::TreeView, id::AbstractString, rows; g
         ## TODO(scale): a change finds them again in a pass through the members of each expanded
         ## group, and with filters that look for items, through every group that holds one; change
         ## only the lists that hold the groups that changed.
-        key = (trees.changes[], given, states, revisions, shared.tags)
+        key = (failed == "only" ? trees.changes[] : 0, placement.changes, given, states, revisions, shared.tags)
         if tree.key !== key
             ## Whether the group `x` holds an item that passes, directly or through members that no
             ## filter hides. While the answer for `x` is found, a group that holds `x` again counts
@@ -631,7 +589,7 @@ function lines(workspace::Workspace, view::TreeView, id::AbstractString, rows; g
             end
             ## With `"only"`, the failed reads alone, one on each line.
             roots = failed == "only" ? ordered(:failed, get(trees.members, :failed, NO_IDS), get(trees.members, :failed, NO_IDS)) :
-                given === nothing ? held(:items) : ordered(:given, unique(given), given)
+                given === nothing ? held(:roots) : ordered(:given, unique(given), given)
             tree.key, tree.shape = key, shown(shows(roots, false), 0, !narrowed, opened, String[])
             ## The orders of the lists that the tree no longer shows are dropped.
             filter!(entry -> entry.first in sorted, tree.orders)
@@ -688,7 +646,7 @@ function shelf_lines(workspace::Workspace, list::Symbol, rows)
         moved!(trees)
         shape = shown(get(trees.members, list, NO_IDS), 0, true, (_, _) -> nothing, String[])
         range = rows === nothing ? (1:shape.height) : intersect(rows, 1:shape.height)
-        isempty(range) || add!(table, shape, 1, range, version, x -> length(get(trees.members, x, NO_IDS)), (@atomic workspace.shared).tags, _ -> true)
+        isempty(range) || add!(table, shape, 1, range, version, _ -> 0, (@atomic workspace.shared).tags, _ -> true)
         shape.height
     end
     return total, table

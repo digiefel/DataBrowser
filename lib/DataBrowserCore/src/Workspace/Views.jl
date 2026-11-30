@@ -253,6 +253,7 @@ function visualize!(workspace::Workspace, view::AbstractView; id::Union{Nothing,
         views.revisions["views"] = get(views.revisions, "views", 0) + 1
         views.unsaved = true
     end
+    stated!(workspace, id, view)
     notify(views.event)
     notify(views.changed)
     return id
@@ -321,13 +322,7 @@ function unvisualize!(workspace::Workspace, id::AbstractString)::Dict{String,Any
         views.unsaved = true
         removed
     end
-    @lock workspace.trees begin
-        trees = workspace.trees[]
-        delete!(trees.views, id)
-        delete!(trees.placements, id)
-        ## The lists of the items that the tree view shows under each group go with it.
-        foreach(lists -> filter!(entry -> !(entry.first isa Pair && entry.first.first == id), lists), (trees.members, trees.numbers, trees.moved))
-    end
+    @lock workspace.trees (delete!(workspace.trees[].views, id); delete!(workspace.trees[].placements, id))
     notify(views.event)
     notify(views.changed)
     return removed
@@ -1076,22 +1071,17 @@ function read(workspace::Workspace, address::AbstractString; path=(), rows=nothi
         found = part((; name=String[tag.name for tag in catalog], color=String["#" * bytes2hex(collect(tag.color)) for tag in catalog],
             priority=Int[tag.priority for tag in catalog]); rows, columns)
     elseif address == "grouptypes"
-        ## The kinds of the groups with members, each with one of its types.
-        ## TODO(scale): a read goes through every group of the workspace.
-        version = @atomic workspace.items.version
-        types = Dict{String,Type}()
-        @lock workspace.trees begin
-            moved!(workspace.trees[])
-            for list in keys(workspace.trees[].members)
-                x = list isa Tuple ? last(list) : list
-                n = x isa String ? number(version, x) : 0
-                n == 0 || !(version.columns.type[n] <: AbstractDataItem) || (types[String(DataBrowserAPI.label(version.columns.type[n]))] = version.columns.type[n])
-            end
+        ## The kinds of the groups that the tree views met, each with a type of its groups and
+        ## whether the project groups by it.
+        ## TODO: a kind stays after its last group leaves the workspace, and a kind that the first
+        ## tree view meets after the last change of the workspace waits for the next change to show.
+        types = Dict{String,Pair{Type,Bool}}()
+        @lock workspace.trees for placement in values(workspace.trees[].placements), (T, hooked) in placement.hooked
+            types[String(DataBrowserAPI.label(T))] = T => hooked
         end
         named = Dict(kind => DataBrowserAPI.kind_label(workspace.project, Symbol(kind)) for kind in keys(types))
         kinds = sort!(collect(keys(types)); by=kind -> named[kind])
-        found = part((; kind=kinds, label=String[named[kind] for kind in kinds],
-            groupby=Bool[Base.invokelatest(DataBrowserAPI.groupby, workspace.project, types[kind]) for kind in kinds]); rows, columns)
+        found = part((; kind=kinds, label=String[named[kind] for kind in kinds], groupby=Bool[last(types[kind]) for kind in kinds]); rows, columns)
     elseif address == "metadata"
         ## The metadata keys in alphabetical order, each with whether its values have a range: whether
         ## Julia reads them from text and compares them, as numbers and dates.
@@ -1285,6 +1275,8 @@ function write!(workspace::Workspace, address::AbstractString, value)::Nothing
     views = workspace.views
     ## The selection gets its revision from the change of the workspace.
     address == "selection" && return select!(workspace, filter(x -> haskey(workspace, x), convert(Vector{String}, value)))
+    ## The view whose state `address` is.
+    stated = nothing
     @lock views.lock begin
         if address == "layout"
             views.values[address] = value
@@ -1297,6 +1289,7 @@ function write!(workspace::Workspace, address::AbstractString, value)::Nothing
             T = fieldtype(typeof(view), name)
             T <: ViewInput && error("'$address' is an input, which takes its value from $(getfield(view, name))")
             views.values[address] = T === ViewOutput || value isa T ? value : StructUtils.make(T, value, ViewStyle())
+            T === ViewOutput || (stated = view)
             if T === ViewOutput
                 ## The indices are checked before the bookkeeper makes the items.
                 value isa AbstractDict && selects(value) && foreach(indices -> foreach(index, indices), values(value))
@@ -1314,10 +1307,21 @@ function write!(workspace::Workspace, address::AbstractString, value)::Nothing
         end
         views.unsaved = true
     end
+    stated === nothing || stated!(workspace, split(address, '/')[2], stated)
     notify(views.event)
     notify(views.changed)
     return nothing
 end
+
+"""
+    stated!(workspace, id, view)
+
+Internal. Let the view `view`, which `workspace` holds under `id`, follow its states:
+[`visualize!`](@ref) calls it when it adds the view, and [`write!`](@ref) after each write to one of
+its states. A view type defines a method when its states start work in the workspace, as a
+[`TreeView`](@ref) does; the default does nothing.
+"""
+stated!(::Workspace, ::AbstractString, ::AbstractView)::Nothing = nothing
 
 # ## Keeping the views in a file
 #

@@ -978,7 +978,7 @@ renders each `PlotView` with WGLMakie and Bonito in a web page embedded by the p
 | [The runtime interface](runtime-interface.md) | Socket framing, MessagePack messages, Arrow tables, terminals, and writing renderers |
 | [`view_contract.jl`](code/lib/DataBrowserAPI/src/view_contract.md) | `AbstractView`, `ViewInput`, `ViewOutput`, `LiveSelection`, `FixedItems`, `Link`, and `Computed` |
 | [`Views.jl`](code/lib/DataBrowserCore/src/Workspace/Views.md) | `TableView`, `ValueView`, `visualize!`, `tell!`, `loaded`, `read`, `write!`, and `databrowser.toml` |
-| [`Tree.jl`](code/lib/DataBrowserCore/src/Workspace/Tree.md) | `TreeView`, `AllItems`, incremental group membership in `Trees`, the place of each item in each tree view (`Placement`, which the bookkeeper keeps per change and places again in batches after a change of `groupby`), and windowed tree line reads |
+| [`Tree.jl`](code/lib/DataBrowserCore/src/Workspace/Tree.md) | `TreeView`, `AllItems`, the inbox and the failed reads in `Trees`, the table of each tree view (`Placement`: the groups of each item and the items under each group and at the first level, which the bookkeeper keeps per change and fills again in batches after a change of `groupby`), and windowed tree line reads |
 | [`RuntimeInterface.jl`](code/src/RuntimeInterface.md) | `serve` and Unix-socket client handling |
 
 ## Subpackages

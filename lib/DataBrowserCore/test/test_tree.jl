@@ -88,6 +88,7 @@ end
         W.wait_workspace_idle!(workspace; timeout=20)
         W.visualize!(workspace, W.TreeView(; expanded=["samples", "run"]); id="tree")
         lines() = placed(workspace).table
+        lines()
         @test read(workspace, "grouptypes").table.kind == ["Run", "SourceGroup"]
 
         # Without `run`, its members show under `samples`, beside it.

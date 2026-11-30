@@ -923,7 +923,7 @@ function sync_item_row!(workspace::Workspace, x::Int32)::Nothing
     push!(workspace.changed, x)
     push!(engine.restates, x)
     filed!(workspace, x)
-    listed!(workspace, x)
+    shown!(workspace, x)
     return nothing
 end
 
@@ -1110,7 +1110,7 @@ function rejoin!(workspace::Workspace, x::Int32)::Nothing
     foreach(g -> set_group_membership!(workspace, x, g, holds(engine, x, g)), engine.parents[x])
     any(g -> !holds(engine, x, g), engine.groups[x]) &&
         foreach(g -> set_group_membership!(workspace, x, g, holds(engine, x, g)), collect(engine.groups[x]))
-    listed!(workspace, x)
+    shown!(workspace, x)
     return nothing
 end
 
@@ -1125,9 +1125,7 @@ function set_group_membership!(workspace::Workspace, x::Int32, group::Int32, hol
     if holds != (group in engine.groups[x])
         holds ? push!(engine.groups, x, group) : delete!(engine.groups, x, group)
         push!(workspace.changed, x)
-        holds || recount!(workspace, engine.ids[group], engine.ids[x], false)
         shown!(workspace, x)
-        listed!(workspace, x)
         ## The members of `x` that `group` also holds show under `group` only through `x` now.
         for m in get(engine.members, x, ())
             group in engine.groups[m] && shown!(workspace, m)
