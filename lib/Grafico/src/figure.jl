@@ -523,7 +523,9 @@ function scaled_y_spec(lines::Vector{PlotLine}, yscales, args...; legend=(;), te
         slot_offset += n_sec
         sec_spec.then(_InspectorHook(axis -> begin
             for (k, pl) in enumerate(axis.scene.plots)
-                k <= n_sec && (plot_slots[my_offset + k] = pl)
+                k <= n_sec || continue
+                plot_slots[my_offset + k] = pl
+                DRAWN_LINES[pl] = ase_sec.processedlayers[k].line
             end
             label_inspector!([AxisEntries(axis, ase_sec.entries,
                 ase_sec.categoricalscales, ase_sec.continuousscales, ase_sec.processedlayers)]; inspector_spec)
