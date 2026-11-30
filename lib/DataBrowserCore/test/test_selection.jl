@@ -41,7 +41,7 @@ DataBrowserAPI.process(::ChipsProject, ::Sweep{:read}) = [
     workspace = W.open_workspace(ChipsProject(), ChipsSource(); cache=false)
     try
         W.wait_workspace_idle!(workspace; timeout=20)
-        selection = W.select(workspace, ["IV_A", "IV_B"])
+        selection = workspace[["IV_A", "IV_B"]]
         @test selection.label == ["IV_A", "IV_B"]
         @test selection.device == ["D2", "D3"]
         @test isequal(selection.gap, [5.0, missing])
@@ -69,11 +69,11 @@ DataBrowserAPI.process(::ChipsProject, ::Sweep{:read}) = [
     end
 end
 
-@testset "select(workspace, f) follows the items" begin
+@testset "filter(f, workspace) follows the items" begin
     workspace = W.open_workspace(ChipsProject(), ChipsSource(); cache=false)
     try
         W.wait_workspace_idle!(workspace; timeout=20)
-        sweeps() = W.select(workspace, row -> startswith(row.id, "IV") && !("bad" in row.tags)).id
+        sweeps() = filter(row -> startswith(row.id, "IV") && !("bad" in row.tags), workspace).id
         follows(ids) = timedwait(() -> sweeps() == ids, 20) === :ok
         @test sweeps() == ["IV_A", "IV_B"]
         W.tag!(workspace, W.Tag("bad"))

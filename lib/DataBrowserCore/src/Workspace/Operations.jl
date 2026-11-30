@@ -113,7 +113,7 @@ function close_workspace!(workspace::Workspace)::Nothing
     end
 end
 
-# Start the tasks that keep the answers of `select`, that write the items to `catalog.duckdb`, that
+# Start the tasks that keep the answers of `filter`, that write the items to `catalog.duckdb`, that
 # call the subscribers of the views and that write the views to their file, the bookkeeper and the workers, the task that records the timeline,
 # and the watchers of the source and of the code.
 #

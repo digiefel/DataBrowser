@@ -239,8 +239,8 @@ config    = ProjectConfig(sources=[DirectorySource("data")])
 project   = define_project("ruo2.toml"; config)
 workspace = open_workspace(project)           # one live opening
 
-items = select(workspace, (id, m) -> get(m, :polarity, nothing) == "up")
-select!(workspace, items)                     # views explicitly following shared selection update
+items = filter(x -> x.polarity == "up", workspace)
+select!(workspace, items.id)                   # views explicitly following shared selection update
 
 fig = Figure(workspace)
 plot!(fig, items, X(:voltage_V), Y(:polarization_uCcm2); visualizer=LinePlot)
@@ -256,9 +256,9 @@ workflows store actions in package-owned terms rather than private widget state.
 Workspace actions such as `select!(workspace, ids)` modify shared state and work without a client.
 Views connected to the shared selection follow updates from either the REPL or a client, while tab
 trees can keep independent selections unaffected by shared-selection changes. Public operations
-identify the target selection explicitly without relying on the focus of a client. `select(workspace, ids)`
-changes nothing and returns a selection at once; reading its `.data` moves any unprocessed items
-ahead of other work, waits for them, and throws if an item failed. Because the workspace
+identify the target selection explicitly without relying on the focus of a client. `workspace[ids]`
+changes nothing and returns a table of the items; reading `data` of the table moves any unprocessed
+items ahead of other work, waits for them, and throws if an item failed. Because the workspace
 holds the views and their values, REPL code and the controls of a client share the live workspace
 instead of copying its state.
 

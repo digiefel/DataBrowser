@@ -86,11 +86,11 @@ end
 
 The figure of a plot that [`register_plot!`](@ref) added, for the items `ids` of `workspace`: the
 figure that `setup` creates, after `draw` drew into it. Both get the data and the metadata of the
-items. As `select(workspace, ids)` does, `figure` waits for the items that are not computed yet,
+items. As `workspace[ids]` does, `figure` waits for the items that are not computed yet,
 and throws the error of an item that failed.
 """
 function Grafico.figure(plot::RegisteredPlot, workspace::Workspace.Workspace, ids::AbstractVector{<:AbstractString})
-    data = Workspace.select(workspace, ids).data
+    data = DataBrowserAPI.data(workspace[ids])
     metadata = [DataBrowserAPI.metadata(workspace, x) for x in ids]
     figure = plot.setup(data, metadata)
     plot.draw(data, metadata, figure)

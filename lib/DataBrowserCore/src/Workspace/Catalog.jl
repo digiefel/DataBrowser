@@ -29,9 +29,9 @@
 # as after an update of DataBrowser, is emptied, and every computation runs again.
 #
 # The *selections* are the exception: what a person did, which nothing computes again. For each
-# item that `workspace[id] = computation` gives, the catalog keeps its computation in a database of
-# its own, `selections`, under the id: the function and the arguments, each with the name of its
-# type (see `encode_call`). The engine saves the rest of the computation, as for any other. Emptying
+# item that `workspace[id] = view(item, indices...)` gives, the catalog keeps its computation in a
+# database of its own, `selections`, under the id: the function and the arguments, each with the
+# name of its type (see `encode_call`). The engine saves the rest of the computation, as for any other. Emptying
 # the catalog keeps the selections, and opening assigns each computation to its item again, as the
 # source gives each source item again (see `restore_selections!`). A selection is lost when the
 # version of the layout of its entry changes, when its entry cannot be read, as when the type of an

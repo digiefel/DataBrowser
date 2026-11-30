@@ -1,26 +1,26 @@
-# `select` gives items of a workspace as a `Selection`: a table with one row for each item, as in a
-# spreadsheet, with the columns `id`, `label`, `groups` and `tags`, and one column for each metadata
-# key. The data of the items, which can be large, stays outside the columns: the property `data` of
-# a `Selection` reads the data of an item only when code uses it, and `unnest` puts the data of
+# `workspace[ids]` gives items of a workspace as a `Selection`: a table with one row for each item,
+# as in a spreadsheet, with the columns `id`, `label`, `groups` and `tags`, and one column for each
+# metadata key. The data of the items, which can be large, stays outside the columns: `data` of a
+# `Selection` reads the data of an item only when code uses it, and `unnest` puts the data of
 # several items together in one table. For two measurements, `IV_A` of the device `D2` and `IV_B` of
 # the device `D3`, each with a table of voltages `V`:
 #
 # ```julia
-# measurements = select(workspace, ["IV_A", "IV_B"])
+# measurements = workspace[["IV_A", "IV_B"]]
 # measurements.label     # ["IV_A", "IV_B"]
 # measurements.device    # ["D2", "D3"], the metadata key `device` of each item
-# measurements.data[1]   # reads the data of IV_A: (V = [0.0, 1.0],)
-# measurements.data.V    # the column V of each item, read when shown: [[0.0, 1.0], [0.0, 2.0]]
+# data(measurements)[1]  # reads the data of IV_A: (V = [0.0, 1.0],)
+# data(measurements).V   # the column V of each item, read when shown: [[0.0, 1.0], [0.0, 2.0]]
 # ```
 #
 # ```text
-#                  id      label   groups  tags  device │ measurements.data
+#                  id      label   groups  tags  device │ data(measurements)
 #                  "IV_A"  "IV_A"  []      []    "D2"   │ read when used ──▶ (V = [0.0, 1.0],)
 #                  "IV_B"  "IV_B"  []      []    "D3"   │ read when used ──▶ (V = [0.0, 2.0],)
 #                  └────── the columns of measurements ┘
-#                    copied when select returns           from the latest version of each item
+#                    copied when the table is made        from the latest version of each item
 #
-#     unnest(device = measurements.device, V = measurements.data.V)
+#     unnest(device = measurements.device, V = data(measurements).V)
 #
 #                  device  V
 #                  "D2"    0.0    ◀── IV_A: one row for each entry of its V
@@ -29,26 +29,27 @@
 #                  "D3"    2.0
 # ```
 #
-# A `Selection` comes from one of three calls: `select(workspace, ids)` gives the items with the ids
-# `ids`, `select(workspace, f)` the items for which `f` returns `true`, and
-# `selection(workspace)` the items selected in the browser or with `select!`. Also, `filter` and an
-# index, such as `measurements[2:5]`, give a smaller `Selection`. To read one item by its id
-# instead, use the functions of [`Items.jl`](Items.md), such as `label`, `metadata` and `readiness`,
-# which tells how far the work on the item is.
+# A `Selection` comes from one of three calls: `workspace[ids]` gives the items with the ids `ids`,
+# `filter(f, workspace)` the items for which `f` returns `true`, and `selection(workspace)` the items
+# selected in the browser or with `select!`. Also, `filter` and an index, such as
+# `measurements[2:5]`, give a smaller `Selection`. To read one item by its id instead,
+# `workspace[id]` gives the item itself, and the functions of [`Items.jl`](Items.md), such as `label`,
+# `metadata` and `readiness`, which tells how far the work on the item is, give one of its cells.
 #
 # Some of these calls wait for the items. An item is *computed* when its *latest version*, the
 # result of the last function call that gives the item, such as its `process` after its `read`, is
-# ready ([`Items.jl`](Items.md) shows how the workspace tracks it). `select(workspace, ids)`,
-# `selection(workspace)` and `measurements.data` *ask for* the items that are not computed yet: they
+# ready ([`Items.jl`](Items.md) shows how the workspace tracks it). `workspace[id]`, `workspace[ids]`,
+# `selection(workspace)` and `data(measurements)` *ask for* the items that are not computed yet: they
 # move these items to the front of the background work, wait for them, and throw the error of an
-# item that failed. `select(workspace, f)` gives each item as the workspace shows it, computed or
+# item that failed. `filter(f, workspace)` gives each item as the workspace shows it, computed or
 # not.
 #
 # ## A part of the data of one item
 #
 # Besides the items of a `Selection`, a window can show a part of the data of one item, such as the
-# rows of a table that a person selects in a table window. A `SubItem` of DataBrowserAPI holds that
-# part, as an item with an id of its own.
+# rows of a table that a person selects in a table window. `view(item, indices...)` gives that part
+# as a `SubItem` of DataBrowserAPI, and `workspace[id] = view(item, indices...)` makes it an item of
+# the workspace with the id `id` (see [`Evaluate.jl`](Evaluate.md)).
 
 # ## The data of the items
 
@@ -56,23 +57,23 @@
     ItemData <: AbstractVector{Any}
 
 A vector with one entry for each item of a [`Selection`](@ref): the data of the item, as its
-project gave it, or a field or a column inside it. `selection.data` is an `ItemData`, and each
-property follows a path into the data: `selection.data.V` is the column `V` of the table of each
-item, or the field `V` of other data, and `selection.data.fit.slope` goes one level further.
+project gave it, or a field or a column inside it. `data(selection)` is an `ItemData`, and each
+property follows a path into the data: `data(selection).V` is the column `V` of the table of each
+item, or the field `V` of other data, and `data(selection).fit.slope` goes one level further.
 Reading the entry of an item whose data has no such column or field throws an error.
 
 The vector reads the data of an item only when code reads its entry, from its *store*, which keeps
 the results of one type, in memory or in a file. A property, such as
-`selection.data.V`, and a range, such as `selection.data[2:3]`, give another `ItemData`, which reads
-nothing yet. Reading an entry asks for the item, as `select(workspace, ids)` does: it moves the item
+`data(selection).V`, and a range, such as `data(selection)[2:3]`, give another `ItemData`, which
+reads nothing yet. Reading an entry asks for the item, as `workspace[ids]` does: it moves the item
 to the front of the background work when it is not computed yet, waits for it, and throws the error
 of an item that failed. How many items a read asks for at a time depends on the code:
 
 | Code                                              | Asks for                         |
 |:--------------------------------------------------|:---------------------------------|
-| `selection.data[3]`                               | the third item alone             |
-| a broadcast, such as `maximum.(selection.data.V)` | each item after the one before   |
-| `map`, `collect`, `for x in selection.data`       | all the items, before it waits   |
+| `data(selection)[3]`                              | the third item alone             |
+| a broadcast, such as `maximum.(data(selection).V)` | each item after the one before  |
+| `map`, `collect`, `for x in data(selection)`      | all the items, before it waits   |
 
 To put the entries of several items together in one table, use [`unnest`](@ref).
 """
@@ -117,12 +118,12 @@ function follow(item, path::Vector{Symbol})
     end
     return value
 end
-# `selection.data[2:3]` gives an `ItemData` of the items 2 and 3, which reads nothing until code
+# `data(selection)[2:3]` gives an `ItemData` of the items 2 and 3, which reads nothing until code
 # reads an entry.
 Base.getindex(data::ItemData, index::AbstractVector) =
     ItemData(getfield(data, :workspace), getfield(data, :items)[index], getfield(data, :path))
 
-# `DataFrame(selection.data)` would make, as for any vector, one row for each item, with the data of
+# `DataFrame(data(selection))` would make, as for any vector, one row for each item, with the data of
 # each item, such as a whole table, in one cell. These methods throw instead: index the `ItemData`
 # for the data of one item, or call `unnest` to put the data of several items together.
 Tables.columns(::ItemData) =
@@ -135,28 +136,28 @@ Tables.rows(::ItemData) =
 """
     Selection
 
-A table of items, as [`select`](@ref) and [`selection`](@ref) give it, with one row for each item.
+A table of items, as `workspace[ids]`, `filter(f, workspace)` and [`selection`](@ref) give it, with
+one row for each item.
 Its columns are `id`; `label`; `groups`, the ids of the groups that hold the item; `tags`, the names
 of its tags; then one column for each metadata key that one of the items has, in alphabetical order,
 with `missing` where an item does not have the key. The metadata keys `id`, `label`, `groups`,
 `tags` and `data` are left out, since the `Selection` takes these names for its own columns and for
-`selection.data`. Each column is a vector with one entry for each item, such as `selection.label`,
+its data. Each column is a vector with one entry for each item, such as `selection.label`,
 or `selection.device` for a metadata key `device`. The columns are copies, which keep the items as
 they were when the `Selection` was made.
 
-`selection.data`, an `ItemData`, gives the data of each item: it reads the data of the latest
-version of an item only when code uses it. So the columns and the data can show two results of an
-item: when its latest version has no result yet as the `Selection` is made, as
-`select(workspace, f)` allows, or when it gets a new result afterwards. Then `selection.data` gives
-the data of the new result, while the columns keep the label and metadata of the older one; call
-`select` again for those of the new result. `data` is a property of the `Selection` and of each of its elements,
-and the columns leave it out: printing a `Selection` and `DataFrame(selection)` read no data.
+`data(selection)`, an [`ItemData`](@ref), gives the data of each item: it reads the data of the
+latest version of an item only when code uses it. So the columns and the data can
+show two results of an item: when its latest version has no result yet as the `Selection` is made,
+as `filter(f, workspace)` allows, or when it gets a new result afterwards. Then `data(selection)`
+gives the data of the new result, while the columns keep the label and metadata of the older one;
+index the workspace again for those of the new result. The columns leave the data out: printing a
+`Selection` and `DataFrame(selection)` read no data.
 
 A `Selection` is a vector with one element for each item: `for x in selection` goes through the
-items, with `x.label`,
-and `x.data`, which reads the data of that item. Also, `filter` and `selection[2:5]` give a smaller
-`Selection`. Finally, a `Selection` is a Tables.jl table, so `DataFrame(selection)` copies its
-columns into a data frame.
+items, with `x.label`, and `x.data`, which reads the data of that item. Also, `filter` and
+`selection[2:5]` give a smaller `Selection`. Finally, a `Selection` is a Tables.jl table, so
+`DataFrame(selection)` copies its columns into a data frame.
 """
 struct Selection{T<:LazyRow,S<:StructArray} <: AbstractVector{T}
     ## A `StructArray` of StructArrays.jl, with one vector for each column, and of a type that keeps
@@ -175,7 +176,7 @@ Base.propertynames(selection::Selection) = propertynames(StructArrays.components
 
 Tables.istable(::Type{<:Selection}) = true
 Tables.columnaccess(::Type{<:Selection}) = true
-# The property `selection.data` gives the data, and the columns of the table leave it out.
+# `data(selection)` gives the data, and the columns of the table leave it out.
 Tables.columns(selection::Selection) =
     Base.structdiff(StructArrays.components(getfield(selection, :table)), NamedTuple{(:data,)})
 
@@ -210,38 +211,48 @@ function Base.show(io::IO, ::MIME"text/plain", selection::Selection)
     return nothing
 end
 
-# ## `select` and `selection`
+# ## Reading items: `workspace[id]`, `workspace[ids]`, `filter` and `selection`
 
 """
-    select(workspace, ids) -> Selection
+    workspace[id] -> AbstractDataItem
+    workspace[ids] -> Selection
 
-The items with the ids `ids`, in the same order, as a [`Selection`](@ref). `select` moves the items
-that are not computed yet to the front of the background work, and waits for them. When an item
-failed, `select` throws an error with the message of its failure, without waiting for the other
-items. It also throws for an id that the workspace does not have.
+The latest version of the item `id`, as its project gave it; or the items with the ids `ids`, in
+the same order, as a [`Selection`](@ref):
+
+```julia
+measurement = workspace["IV_A"]
+measurements = workspace[["IV_A", "IV_B"]]
+```
+
+The workspace moves the items that are not computed yet to the front of the background work, and
+waits for them. When an item failed, it throws an error with the message of its failure, without
+waiting for the other items, and for an id that it does not have, a `KeyError`.
 
 To change the shared selection of the workspace, the items selected in the browser, call
 [`select!`](@ref), and to read it, call [`selection`](@ref).
 """
-function select(workspace::Workspace, ids::AbstractVector{<:AbstractString})::Selection
+Base.getindex(workspace::Workspace, x::AbstractString)::AbstractDataItem = only(materialize_items(workspace, [x]))
+
+function Base.getindex(workspace::Workspace, ids::AbstractVector{<:AbstractString})::Selection
     version = wait_processed(workspace, ids)
     return Selection(workspace, version, (@atomic workspace.shared), Int32[number(version, x) for x in ids])
 end
 
 """
-    select(workspace, f) -> Selection
+    filter(f, workspace) -> Selection
 
 The items for which `f` returns `true`, as a [`Selection`](@ref), in the order of their rows in
-the table of the items, which is the order in which they came to the workspace. `select` calls `f`
+the table of the items, which is the order in which they came to the workspace. `filter` calls `f`
 once for each item, with its id, label, groups, tags and metadata, but without its data, so that
 `f` never waits for processing. A metadata key that the item does not have gives `missing`, and
 any value other than `true`, such as the `missing` that `x.gap > 1` gives for an item without
-`gap`, leaves the item out without a message. When `f` throws on an item, `select` also leaves the
+`gap`, leaves the item out without a message. When `f` throws on an item, `filter` also leaves the
 item out, and the workspace writes only the first error of `f` to the log. The `Selection` has a
 column only for the metadata keys that its items have.
 
 ```julia
-select(workspace, x -> "run1" in x.groups && !("bad" in x.tags))
+filter(x -> "run1" in x.groups && !("bad" in x.tags), workspace)
 ```
 
 `f` sees each item as the workspace shows it, computed or not, with the label and metadata of its
@@ -249,30 +260,30 @@ latest version that has a result. The `Selection` shows every change that the wo
 before the call, that is, made visible to its windows and scripts. These changes include the
 script's own `tag!` and `untag!`, which the workspace publishes before they return, and the
 results of its work, which it publishes shortly after they come, and before a call of
-`select(workspace, ids)` that waits for them returns.
+`workspace[ids]` that waits for them returns.
 
 The workspace keeps the `Selection` that it gives for `f`, its *answer*, until 10 seconds after the
 last call with `f`, so that repeated calls with the same `f`, such as those of the tree of the
 browser, are quick. In that time, a task of the workspace runs `f` again on each item
 that changes: an item that is added or removed, that gets a new result, or whose label, groups,
 metadata or tags change. So `f` should be quick and change nothing. Also, `f` should read only what
-`select` gives it: an `f` that reads anything else, such as a global variable, can give an answer that is out of
-date. The workspace never changes a `Selection` that it gave: when the answer changes, the next call
-gives a new `Selection`.
+`filter` gives it: an `f` that reads anything else, such as a global variable, can give an answer
+that is out of date. The workspace never changes a `Selection` that it gave: when the answer
+changes, the next call gives a new `Selection`.
 
 The first call with a new `f` waits until `f` has run on every item, and the next calls are quick. A
 later call finds the answer of an earlier `f` when the two are `===`. Two closures made by the same
 line of code, such as a line in a loop or in a function that a script calls again, are `===` when
 their captured values are `===`, such as strings, numbers and tuples of them. However, a closure
-that captures a new vector or dictionary is a new function at each call, which `select` runs on
+that captures a new vector or dictionary is a new function at each call, which `filter` runs on
 every item, and so is a closure typed again in the REPL:
 
 ```julia
-select(workspace, x -> group in x.groups)              # finds its answer: `group` is a string
-select(workspace, x -> !isdisjoint(groups, x.groups))  # runs again: `groups` is a new vector
+filter(x -> group in x.groups, workspace)              # finds its answer: `group` is a string
+filter(x -> !isdisjoint(groups, x.groups), workspace)  # runs again: `groups` is a new vector
 ```
 """
-function select(workspace::Workspace, f::Function)::Selection
+function Base.filter(f::Function, workspace::Workspace)::Selection
     items = workspace.items
     latest = max((@atomic items.version).generation, (@atomic workspace.shared).generation)
     @lock items.lock while true
@@ -308,7 +319,7 @@ end
 # TODO: show such a key under another name, once the user has a case for it.
 function Selection(data::ItemData, ids, labels, groups, tags, metadata)
     metadata = filter(column -> !(column.first in (:id, :label, :groups, :tags, :data)), metadata)
-    ## Typed columns, so that `select(workspace, selection.id)` also takes the ids of an empty
+    ## Typed columns, so that `workspace[selection.id]` also takes the ids of an empty
     ## `Selection`.
     columns = (convert(Vector{String}, ids), convert(Vector{String}, labels), convert(Vector{Vector{String}}, groups),
         convert(Vector{Vector{String}}, tags), last.(metadata)...)
@@ -318,7 +329,7 @@ end
 # A `Selection` of the items at the positions `numbers` in the table `items` of `version`, with
 # their tags from the shared state `shared`. Its metadata columns are the keys that one of the
 # items has, in alphabetical order; with `every=true`, the metadata columns are all the metadata
-# keys of `version`, as `select(workspace, f)` gives them to `f`. The columns are copies
+# keys of `version`, as `filter(f, workspace)` gives them to `f`. The columns are copies
 # of the cells, and of each vector in them, so that a change to the `Selection` leaves the version
 # as it is. The metadata of an item sits in each metadata column at the `ItemKey` of its latest
 # value that has a result, the column `value` of the table `items`. An item without such a value has
@@ -337,21 +348,30 @@ end
 
 The shared selection of the workspace, the items selected in the browser or with [`select!`](@ref),
 as a [`Selection`](@ref). Selected ids that the workspace does not have, such as the id of an item
-whose file was removed, are left out. As `select(workspace, ids)` does, `selection` waits for the
-items that are not computed yet, and throws the error of an item that failed.
+whose file was removed, are left out. As `workspace[ids]` does, `selection` waits for the items that
+are not computed yet, and throws the error of an item that failed.
 """
 selection(workspace::Workspace)::Selection =
-    select(workspace, filter(x -> haskey(workspace, x), (@atomic workspace.shared).selection))
+    workspace[filter(x -> haskey(workspace, x), (@atomic workspace.shared).selection)]
 
 # ## The items and the data of a `Selection`
 
 """
+    data(selection) -> ItemData
+
+The data of each item of `selection`, as an [`ItemData`](@ref), which reads the data of an item only
+when code uses it: `data(selection)[1]` is the data of the first item, and `data(selection).V` the
+column `V` of the table of each item.
+"""
+DataBrowserAPI.data(selection::Selection) = selection.data
+
+"""
     items(selection) -> Vector
 
-The items of `selection`, in the same order, each read from its store as `selection.data` does. As
-`collect(selection.data)` does, `items` waits for the items that are not computed yet, and throws
+The items of `selection`, in the same order, each read from its store as `data(selection)` does. As
+`collect(data(selection))` does, `items` waits for the items that are not computed yet, and throws
 the error of an item that failed. Each item is the object that the `read` or `process` of the
-project made, and its `data` is its entry of `selection.data`.
+project made, and its `data` is its entry of `data(selection)`.
 """
 function items(selection::Selection)::Vector
     data = selection.data::ItemData
@@ -363,22 +383,22 @@ end
     unnest(; name = values, ...) -> NamedTuple of vectors
 
 Put the data of several items together in one table, with one column for each keyword. Each value
-has one entry for each item, such as `selection.device` or `selection.data.V`. The entries of one
+has one entry for each item, such as `selection.device` or `data(selection).V`. The entries of one
 item broadcast together, as in a Julia expression: a column of the data of the item gives one row
 for each of its entries, and a single value, such as the device of the item, repeats on each of
 those rows. For two items, `IV_A` of the device `D2` with `V = [0.0, 1.0]`, and `IV_B` of the
 device `D3` with `V = [0.0, 2.0]`, the call
 
-    unnest(device = selection.device, V = selection.data.V)
+    unnest(device = selection.device, V = data(selection).V)
 
 gives `(device = ["D2", "D2", "D3", "D3"], V = [0.0, 1.0, 0.0, 2.0])`.
 
 To add a column computed from the data, broadcast a function over the items: the call
 
-    unnest(device = selection.device, top = maximum.(selection.data.V))
+    unnest(device = selection.device, top = maximum.(data(selection).V))
 
 gives `(device = ["D2", "D3"], top = [1.0, 2.0])`, one row for each item. An argument that is an
-`ItemData`, such as `selection.data.V`, reads the items one at a time, so `unnest` reads each item
+`ItemData`, such as `data(selection).V`, reads the items one at a time, so `unnest` reads each item
 once for each such argument. The result is a Tables.jl table, so `DataFrame(unnest(...))` copies it
 into a data frame.
 """

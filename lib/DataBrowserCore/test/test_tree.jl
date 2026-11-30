@@ -171,7 +171,7 @@ API.process(::InboxProject, x::Measured) = x.done ? x : Measured(x.name, true)
 
         # An item keeps its line when its `process` runs.
         before = tree()
-        W.select(workspace, ["b"])
+        workspace[["b"]]
         @test timedwait(() -> tree().readiness[3] == "CURRENT", 20) === :ok
         @test tree().id == before.id
     finally

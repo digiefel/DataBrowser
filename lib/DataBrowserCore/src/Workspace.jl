@@ -219,15 +219,15 @@ Version(engine::Engine, errors, counts::WorkspaceCounts, generation::Int, types=
 
 """
 What windows and scripts read of a workspace, and wait for: the latest published [`Version`](@ref),
-the answers of `select(workspace, f)`, and the passes of the bookkeeper. See [`Items.jl`](Workspace/Items.md).
+the answers of `filter(f, workspace)`, and the passes of the bookkeeper. See [`Items.jl`](Workspace/Items.md).
 """
 mutable struct Items
     @atomic version::Version
     const lock::ReentrantLock
     ## Notified at each publish, at each pass of `answer!`, and when the table closes.
     const published::Threads.Condition
-    ## Under `lock`: the answer for each function given to `select`, with the generation that it
-    ## shows and the time when it was last asked for; the items whose cells shown by `select` changed
+    ## Under `lock`: the answer for each function given to `filter`, with the generation that it
+    ## shows and the time when it was last asked for; the items whose cells shown by `filter` changed
     ## in the versions that `answer!` did not answer from yet; and the same items for `tell!`.
     const answers::Dict{Any,@NamedTuple{selection::Any, generation::Int, asked::Float64}}
     pending::Set{Int32}

@@ -43,7 +43,7 @@ function in_workspace(f, devices)
     workspace = W.open_workspace(FitTestProject(), FitTestSource(devices); cache=false)
     try
         W.wait_workspace_idle!(workspace)
-        return f(workspace, W.select(workspace, [device.name for device in devices]))
+        return f(workspace, workspace[[device.name for device in devices]])
     finally
         W.close_workspace!(workspace)
     end

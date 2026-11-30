@@ -224,11 +224,11 @@ end
 
 # ## Items assigned to computations
 #
-# `workspace[id] = computation` assigns a computation to the item `id`: the computation gives the
-# item, as the read of a source item gives its items, and the calls of `process` take its versions.
-# Each data item among its arguments stands for the latest version of its id (see [`Latest`](@ref)),
-# so the computation becomes stale when that item gets a later version. The item comes from no
-# source item, so it is in no group of the items that it takes.
+# `workspace[id] = view(item, indices...)` assigns a computation to the item `id`,
+# `Computation(SubItem, id, Latest(parent), indices)`: the computation gives the item, as the read of
+# a source item gives its items, and the calls of `process` take its versions. `Latest(parent)`
+# stands for the latest version of the parent, so the computation becomes stale when the parent gets
+# a later version. The item comes from no source item, so it is in no group of its parent.
 
 """
     assign!(workspace, x, computation) -> Int32
@@ -240,7 +240,6 @@ the item gets a new version when something needs it. The catalog keeps it in its
 function assign!(workspace::Workspace, x::String, value::Computation)::Int32
     engine = workspace.engine
     n = get!(engine.ids, x)
-    value = Computation(value.f, map(arg -> arg isa AbstractDataItem ? Latest(id(arg)) : arg, value.args), value.settings)
     ## TODO: a computation among the arguments, which `evaluate` would keep until the workspace
     ## closes, and which the selections of the catalog cannot name.
     any(arg -> arg isa Computation, value.args) && error("A computation assigned to an item cannot take another computation")

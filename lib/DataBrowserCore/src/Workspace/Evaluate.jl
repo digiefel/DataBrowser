@@ -8,7 +8,7 @@
 # |:------------------------------------|:---------------------------------------|:------|:------------------------------------|
 # | `materialize_items(workspace, ids)` | the latest version of each value       | yes   | nothing new                         |
 # | `evaluate(workspace, computation)`  | the result of a computation            | yes   | the computation, until it closes    |
-# | `workspace[id] = computation`       | the item `id`, made by the computation | no    | the computation, until `delete!`    |
+# | `workspace[id] = view(item, i...)`  | the item `id`, a part of `item`        | no    | its computation, until `delete!`    |
 #
 # ## Revisions
 #
@@ -498,7 +498,7 @@ end
 #
 # The workspace looks 50 times a second for saved files that Revise tracks, and asks Revise to load
 # them, even when the REPL is idle. It checks the code right after a load, and twice a second
-# otherwise; `evaluate`, `select(workspace, ids)` and `materialize_items` do the same check first
+# otherwise; `evaluate`, `workspace[ids]` and `materialize_items` do the same check first
 # when a method was defined since the last check. When the code revision of a signature changed, its
 # computations become stale, and with them every computation that reads them: source items are read
 # again, as if the source had changed them, and items are processed again when a window shows them, a
@@ -778,32 +778,31 @@ function evaluate(workspace::Workspace, value::Computation)
 end
 
 """
-    workspace[id] = computation
+    workspace[id] = view(item, indices...)
 
-Make the item `id` of `workspace` the result of `computation`, which gives one item with the id
-`id`, such as the rows of a table that a person selects:
+Make the part of the data of `item` at `indices` an item of `workspace` with the id `id`, such as
+the rows of a table that a person selects:
 
 ```julia
-measurement = only(materialize_items(workspace, ["a.csv"]))
-workspace["rows of a.csv"] = Computation(SubItem, "rows of a.csv", measurement, (3:5, :))
-rows = only(select(workspace, ["rows of a.csv"]).data)    # view(data(measurement), 3:5, :)
-workspace["rows of a.csv"] = Computation(SubItem, "rows of a.csv", measurement, (8:9, :))
-delete!(workspace, "rows of a.csv")
+measurement = workspace["a.csv"]
+workspace["peak"] = view(measurement, 3:5, :)
+data(workspace["peak"])                    # view(data(measurement), 3:5, :)
+workspace["peak"] = view(measurement, 8:9, :)
+delete!(workspace, "peak")
 ```
 
 The item is an item of the workspace like any other: it has versions, the calls of `process` take
-it, and windows and scripts read it by its id. A data item among the arguments of `computation`
-stands for the latest version of its id: when that item gets a later version, so does the item
-`id`. Assigning another computation to the same id gives the item a new version too, and the calls
-of `process` that take it become stale. The computation runs when something needs the item, as a
-window that shows it, and so does a `process` that takes it.
+it, and windows and scripts read it by its id. It follows the latest version of `item`: when `item`
+gets a later version, so does the item `id`. Assigning other indices to the same id gives the item
+a new version too, and the calls of `process` that take it become stale. The workspace makes the
+item when something needs it, as a window that shows it, and so does a `process` that takes it.
 
-The workspace keeps the computation in its catalog until `delete!(workspace, id)`, also when the
-catalog is emptied, and assigns it to the item again in the next session. The item belongs to no
-group of the items among the arguments, and a `SubItem` goes to no store: it is made again from its
-parent when something needs it.
+The workspace keeps the item until `delete!(workspace, id)`, also in the next session. The item
+belongs to no group of `item`, and goes to no store: the workspace makes it again from `item`
+when something needs it.
 """
-function Base.setindex!(workspace::Workspace, value::Computation, x::AbstractString)::Workspace
+function Base.setindex!(workspace::Workspace, sub::SubItem, x::AbstractString)::Workspace
+    value = Computation(SubItem, String(x), Latest(parent(sub)), sub.indices)
     onbookkeeper(() -> (assign!(workspace, String(x), value); nothing), workspace)
     return workspace
 end
@@ -811,8 +810,8 @@ end
 """
     delete!(workspace, id)
 
-Remove the item `id` that `workspace[id] = computation` gave, with the results of the calls of
-`process` that took it.
+Remove the item `id` that `workspace[id] = view(item, indices...)` gave, with the results of the
+calls of `process` that took it.
 """
 function Base.delete!(workspace::Workspace, x::AbstractString)::Workspace
     onbookkeeper(() -> unassign!(workspace, x), workspace)
@@ -976,7 +975,8 @@ function request_items!(workspace::Workspace, ids)::Bool
     engine, waiting = workspace.engine, false
     for x in ids
         n = engine.ids[x]
-        (n == 0 || engine.versions.latest[n] == 0) && error("The workspace has no value with the id \"$x\"")
+        n == 0 && throw(KeyError(x))
+        engine.versions.latest[n] == 0 && error("The workspace has no value with the id \"$x\"")
         c = engine.versions.latest[n]
         engine.state[c] == ERRORED && error(last(engine.errors[c]))
         done(engine, c) && continue

@@ -110,9 +110,9 @@ DataBrowserAPI.process(project::UncachedComputationProject, value::ComputationIt
             @test (current_execution === previous_execution) == cached
             @test counter.processes[] == before + (cached ? 0 : 2)
             before = counter.processes[]
-            shown = only(items(select(workspace, ["sample"])))
+            shown = workspace["sample"]
             shown.data.signal[1] = 123
-            @test only(items(select(workspace, ["sample"]))).data.signal == [2, 4, 6]
+            @test workspace["sample"].data.signal == [2, 4, 6]
             @test counter.processes[] == before + (cached ? 0 : 2)
         finally
             CW.close_workspace!(workspace)
@@ -149,9 +149,9 @@ DataBrowserAPI.process(project::PolicyProject, value::ComputationItem{:read}) = 
                 workspace = CW.open_workspace(project, source)
                 try
                     CW.wait_workspace_idle!(workspace)
-                    @test only(items(select(workspace, ["sample"]))).data.signal == [2, 4, 6]
+                    @test workspace["sample"].data.signal == [2, 4, 6]
                     before = project.project.processes[]
-                    items(select(workspace, ["sample"]))
+                    items(workspace[["sample"]])
                     @test project.project.processes[] == before + (retain ? 0 : 1)
                 finally
                     CW.close_workspace!(workspace)
@@ -183,11 +183,11 @@ DataBrowserAPI.read(::VectorValueProject, ::ComputationSource, ::ComputationFile
     workspace = CW.open_workspace(VectorValueProject(), ComputationSource(); cache=false)
     try
         CW.wait_workspace_idle!(workspace)
-        value = only(items(select(workspace, ["vector"])))
+        value = workspace["vector"]
         @test value isa VectorValueItem
         @test value.calibration == 2.5
         value.data[1] = 99
-        @test only(items(select(workspace, ["vector"]))).data == [1.0, 2.0, 3.0]
+        @test workspace["vector"].data == [1.0, 2.0, 3.0]
     finally
         CW.close_workspace!(workspace)
     end
@@ -242,7 +242,7 @@ failing_fit(item) = error("deliberate fit failure of $(id(item))")
         @test execution.duration >= 0
         @test last_execution(workspace, value) === execution
         # The message of a failed computation names the items among its arguments by their ids.
-        item = only(items(select(workspace, ["sample"])))
+        item = workspace["sample"]
         message = try evaluate(workspace, Computation(failing_fit, item)); "" catch error; sprint(showerror, error) end
         @test occursin("failing_fit(\"sample\")", message)
     finally
@@ -296,7 +296,7 @@ DataBrowserAPI.process(::ReplayProject, value::VectorValueItem{:read}) = VectorV
             @test evaluate(workspace, step).data == [1.0, 2.0]
             write(path, "3 4")
             current() = try
-                only(items(select(workspace, ["vector"]))).data == [6.0, 8.0]
+                workspace["vector"].data == [6.0, 8.0]
             catch
                 false
             end
@@ -418,7 +418,7 @@ DataBrowserAPI.storage(project::SharingProject, ::Type) = DuckDBStore(project.va
                 workspace = CW.open_workspace(SharingProject(name, joinpath(depot, "values.duckdb")), ComputationSource())
                 try
                     CW.wait_workspace_idle!(workspace)
-                    @test only(items(select(workspace, ["sample"]))).data.signal == [length(name)]
+                    @test workspace["sample"].data.signal == [length(name)]
                 finally
                     CW.close_workspace!(workspace)
                 end
@@ -487,7 +487,7 @@ DataBrowserAPI.storage(project::RefusingProject, ::Type) = project.store
             workspace = CW.open_workspace(project, ComputationSource())
             try
                 CW.wait_workspace_idle!(workspace)
-                @test_throws ErrorException items(select(workspace, ["sample"]))
+                @test_throws ErrorException items(workspace[["sample"]])
             finally
                 CW.close_workspace!(workspace)
             end
@@ -495,7 +495,7 @@ DataBrowserAPI.storage(project::RefusingProject, ::Type) = project.store
             workspace = CW.open_workspace(project, ComputationSource())
             try
                 CW.wait_workspace_idle!(workspace)
-                @test only(items(select(workspace, ["sample"]))).data.signal == [2, 4, 6]
+                @test workspace["sample"].data.signal == [2, 4, 6]
             finally
                 CW.close_workspace!(workspace)
             end
@@ -552,7 +552,7 @@ DataBrowserAPI.storage(project::SlowStoreProject, ::Type) = project.store
             workspace = CW.open_workspace(project, ManyFiles())
             try
                 CW.wait_workspace_idle!(workspace; timeout=60)
-                @test only(items(select(workspace, ["f2000"]))).data.signal == [2000]
+                @test workspace["f2000"].data.signal == [2000]
                 @test project.ahead[] < 1000
             finally
                 CW.close_workspace!(workspace)

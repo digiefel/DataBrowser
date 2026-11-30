@@ -72,7 +72,7 @@ Base.set_active_project(joinpath(mktempdir(), "Project.toml"))
         W.subscribe(revision -> put!(one, revision), workspace, "view/one/input/rows")
         W.subscribe(revision -> put!(two, revision), workspace, "view/two/input/rows")
         first, before = take!(two), take!(one)
-        W.select(workspace, ["w2"])
+        workspace[["w2"]]
         @test take!(two) > first
         @test W.revision(workspace, "view/one/input/rows") == before
         @test read(workspace, "view/two/input/rows"; columns=[:measured]).table.measured == [true]

@@ -96,8 +96,8 @@ function memberships(f; depot=mktempdir(), root=mkpath(joinpath(depot, "files"))
 end
 
 # The ids of the members of `group`, sorted.
-held(ws, group) = sort(W.select(ws, row -> group in row.groups).id)
-value(ws, x) = haskey(ws, x) ? API.data(only(API.items(select(ws, [x])))) : nothing
+held(ws, group) = sort(filter(row -> group in row.groups, ws).id)
+value(ws, x) = haskey(ws, x) ? API.data(ws[x]) : nothing
 listed(ws, x) = value(ws, x * ":names")
 settles(f) = timedwait(f, 20) === :ok
 
@@ -200,7 +200,7 @@ const SESSION_PROJECT = """
         workspace = open_workspace(SessionProject(), DirectorySource(root))
         try
             wait_workspace_idle!(workspace; timeout=120)
-            return [sort(DataBrowserCore.Workspace.select(workspace, row -> group in row.groups).id) for group in ("P", "P/1")]
+            return [sort(filter(row -> group in row.groups, workspace).id) for group in ("P", "P/1")]
         finally
             close_workspace!(workspace)
         end

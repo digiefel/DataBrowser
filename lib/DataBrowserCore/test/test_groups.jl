@@ -118,9 +118,9 @@ share(ws, x) = get(W.metadata(ws, x), :share, nothing)
         write_files(root)
         in_workspace(root, depot) do ws
             @test Set(query_items(ws)) == Set([whole(ws), "a", "b", "c", "run"])
-            @test W.select(ws, row -> isempty(row.groups)).id == [whole(ws)]
+            @test filter(row -> isempty(row.groups), ws).id == [whole(ws)]
             # The folder names the files in it, and holds the readings read from them.
-            @test W.select(ws, row -> "run" in row.groups).id == ["a", "b"]
+            @test filter(row -> "run" in row.groups, ws).id == ["a", "b"]
             @test total(ws, whole(ws)) == 8 && total(ws, "run") == 4
             @test share(ws, "a") == 0.125 && share(ws, "c") == 0.5
 
@@ -268,7 +268,7 @@ end
 @testset "two calls that give a version of one item at one depth both show the conflict" begin
     conflict_workspace(false) do ws
         @test length(workspace_status(ws).errors) == 2
-        @test API.data(only(API.items(select(ws, ["a"])))).value == [1.0]
+        @test API.data(ws["a"]).value == [1.0]
     end
 end
 

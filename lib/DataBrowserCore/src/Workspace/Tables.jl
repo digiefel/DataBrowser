@@ -260,16 +260,16 @@ How far the work for a computation is, and so for each item whose latest version
 
 # The kinds of computations: the read of a source item, or of the source (the source group), the
 # three calls of `process` (see [`Pipeline.jl`](Pipeline.md)), a computation given to `evaluate`, and
-# a computation that `workspace[id] = computation` assigns to an item.
+# a computation that `workspace[id] = view(item, indices...)` assigns to an item.
 const READ, PROCESS, GROUP, MEMBER, EVALUATE, ASSIGNED = 0x00, 0x01, 0x02, 0x03, 0x04, 0x05
 
 """
     Latest(id)
 
-Among the arguments of a computation that `workspace[id] = computation` assigns to an item, the
-latest version of the item `id`, which stands for each data item among the arguments: the
-computation takes the value of that version when it runs, and becomes stale when the item gets a
-later version, as a call of `process` follows a new result of the version that it takes.
+Among the arguments of a computation assigned to an item (see `assign!`), the latest version of
+the item `id`: the computation takes the value of that version when it runs, and becomes stale when
+the item gets a later version, as a call of `process` follows a new result of the version that it
+takes.
 """
 struct Latest
     id::String

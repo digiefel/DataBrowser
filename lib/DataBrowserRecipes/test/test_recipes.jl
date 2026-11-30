@@ -106,7 +106,7 @@ end
         try
             wait_workspace_idle!(workspace; timeout=60)
             @test read(workspace, "errors").total == 1
-            @test Set(select(workspace, row -> "wafer:W1" in row.groups).id) == Set(["wafer:W1/device:a.dat", "wafer:W1/device:b.dat", "wafer:W1/device:c.one"])
+            @test Set(filter(row -> "wafer:W1" in row.groups, workspace).id) == Set(["wafer:W1/device:a.dat", "wafer:W1/device:b.dat", "wafer:W1/device:c.one"])
             ## The tree shows each item once, under its collection, and the collections under the
             ## group of the source; the file that failed is a failed read: the folder `sub` is no group.
             source = DataBrowserAPI.id(DirectorySource(root))
@@ -120,7 +120,7 @@ end
                 "wafer:W1/device:b.dat" => 2, "sub/b.dat#trace:3" => 3, "wafer:W1/device:c.one" => 2, "c.one" => 3)
             @test length(tree.id) == 9
             @test read(workspace, "failed").table.id == ["bad.dat"] && read(workspace, "inbox").total == 0
-            entries = items(select(workspace, ["a.dat#trace:1", "a.dat#trace:2", "sub/b.dat#trace:3"]))
+            entries = items(workspace[["a.dat#trace:1", "a.dat#trace:2", "sub/b.dat#trace:3"]])
             @test [data(entry).x for entry in entries] == [[3], [4], [4]]
             @test [metadata(entry)[:count] for entry in entries] == [2, 2, 1]
             @test [metadata(entry)[:rank] for entry in entries] == [1, 2, 1]

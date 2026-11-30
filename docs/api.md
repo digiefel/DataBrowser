@@ -63,6 +63,7 @@ DataBrowserAPI.metadata
 Base.isequal(::DataBrowserAPI.AbstractDataItem, ::DataBrowserAPI.AbstractDataItem)
 DataBrowserAPI.members(::DataBrowserAPI.AbstractGroup)
 DataBrowserAPI.groups(::DataBrowserAPI.AbstractDataItem)
+Base.view(::DataBrowserAPI.AbstractDataItem, ::Any...)
 DataBrowserAPI.SubItem
 ```
 
@@ -151,10 +152,12 @@ DataBrowserCore.workspace_status
 #### Items and selection
 
 ```@docs
-DataBrowserCore.select
+Base.getindex(::DataBrowserCore.Workspace.Workspace, ::AbstractString)
+Base.filter(::Function, ::DataBrowserCore.Workspace.Workspace)
 DataBrowserCore.select!(::DataBrowserCore.Workspace.Workspace, ::AbstractVector{<:AbstractString})
 DataBrowserCore.selection(::DataBrowserCore.Workspace.Workspace)
 DataBrowserCore.Selection
+DataBrowserAPI.data(::DataBrowserCore.Selection)
 DataBrowserCore.query_items
 Base.haskey(::DataBrowserCore.Workspace.Workspace, ::AbstractString)
 DataBrowserCore.unnest
@@ -168,7 +171,7 @@ result it keeps.
 ```@docs
 DataBrowserAPI.Computation
 DataBrowserAPI.evaluate
-Base.setindex!(::DataBrowserCore.Workspace.Workspace, ::DataBrowserAPI.Computation, ::AbstractString)
+Base.setindex!(::DataBrowserCore.Workspace.Workspace, ::DataBrowserAPI.SubItem, ::AbstractString)
 Base.delete!(::DataBrowserCore.Workspace.Workspace, ::AbstractString)
 DataBrowserAPI.computation
 DataBrowserAPI.inputs

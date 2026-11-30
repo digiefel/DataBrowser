@@ -141,7 +141,7 @@ end
             tag!(ws, Tag("held"))
             tag!(ws, "1", "held")
             # A script reads its own writes at once.
-            W.select(ws, item -> "held" in item.tags).id
+            filter(item -> "held" in item.tags, ws).id
         end
         @test timedwait(() -> istaskdone(writer), 5.0) === :ok
         notify(release)
@@ -611,7 +611,7 @@ end
         @test names(tags(ws, a)) == ["bad", "leaky"]
         @test names(tags(ws, b)) == ["bad"]
         @test items(ws, Tag("leaky")) == [a]
-        @test W.select(ws, items(ws, Tag("leaky"))).id == ["a"]
+        @test ws[items(ws, Tag("leaky"))].id == ["a"]
         @test sort(setdiff(items(ws, !Tag("leaky")), ["engine"])) == [b, "source"]
         untag!(ws, [a, b], "leaky")
         @test names(tags(ws, a)) == ["bad"]

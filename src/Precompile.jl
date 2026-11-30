@@ -107,7 +107,7 @@ function _precompile_engine()::Nothing
         wait_workspace_idle!(workspace)
         workspace_status(workspace)
         ids = query_items(workspace)
-        items(select(workspace, ids))
+        items(workspace[ids])
         select!(workspace, ids)
         selection(workspace)
         _precompile_browser(workspace, ids)
@@ -115,7 +115,7 @@ function _precompile_engine()::Nothing
         # Open the folder again: now the items come from the cache.
         workspace = open_workspace(project, PRECOMPILE_FIXTURES)
         wait_workspace_idle!(workspace)
-        items(select(workspace, query_items(workspace)))
+        items(workspace[query_items(workspace)])
         close_workspace!(workspace)
         Base.set_active_project(environment)
     end

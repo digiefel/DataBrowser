@@ -21,8 +21,9 @@ only the id of the item, so `databrowser.toml` never holds its data or a list of
 A selection is always a group, even of one item, so a view that takes a selection always takes the
 members of a group. Selecting whole items gives a group of those items. Selecting parts of the data
 of items gives a group of *subitems*, one for each item. As `view(A, i)` gives a `SubArray` of the
-array `A`, `view(item, i)` gives a `SubItem` of `item`: an item with its own id, which holds a view
-of the data of `item` and knows its parent and where it is in it.
+array `A`, `view(item, i)` gives a `SubItem` of `item`: an item, which holds a view of the data of
+`item` and knows its parent and where it is in it. Assigned to an id, `workspace[id] = view(item, i)`,
+it is an item of the workspace.
 
 ## Types
 
@@ -59,9 +60,6 @@ SubItem(id::AbstractString, item::T, indices::I) where {T,I<:Tuple} =
 
 `indices` holds the indices as Julia takes them, one for each dimension: `(3:5, :)` for rows of a
 table, `(10:50, 20:80)` for a rectangle of an image. No type of DataBrowser wraps them.
-
-TODO: `view(item, selection)` and `item[selection]` of `Selection.jl` make an item of the type of
-`item` with `reconstruct`. A `SubItem` takes their place.
 
 ## Generic functions
 
@@ -160,21 +158,23 @@ arrive from a client.
 
 ## In the engine
 
-A selection item is made by a computation that `workspace[id] = computation` assigns to the item
-`id`, as `evaluate` makes values, with two additions: its value is an item with versions, and an item
-argument follows the latest version of its item, as the input of a `process` call does.
-`delete!(workspace, id)` removes the item. Both are built:
+A script, and the workspace for a view, makes a subitem an item of the workspace by assigning it to
+an id. `view(item, indices...)` gives a `SubItem` without an id yet, whose id is `""`, and the
+assignment gives it its id. `delete!(workspace, id)` removes the item. Both are built:
 
 ```julia
-measurement = only(materialize_items(workspace, ["a.csv"]))
-workspace["value/selection/a.csv"] = Computation(SubItem, "value/selection/a.csv", measurement, (3:5, :))
-workspace["value/selection/a.csv"] = Computation(SubItem, "value/selection/a.csv", measurement, (8:9, :))
+a = workspace["a.csv"]
+workspace["value/selection/a.csv"] = view(a, 3:5, :)
+data(workspace["value/selection/a.csv"])          # view(data(a), 3:5, :)
+workspace["value/selection/a.csv"] = view(a, 8:9, :)
 delete!(workspace, "value/selection/a.csv")
 ```
 
-Each new computation for an id takes the place of the one before, in the same rows of the engine
-tables, so a session of many selections uses no more memory than one selection. The computation
-takes data items and plain values; a computation among its arguments is refused for now.
+Inside, the assignment adds the computation `Computation(SubItem, id, ⟨a.csv⟩, (3:5, :))`, as
+`evaluate` makes values, with two additions: its value is an item with versions, and its argument
+`⟨a.csv⟩` follows the latest version of `a.csv`, as the input of a `process` call does. Each new
+computation for an id takes the place of the one before, in the same rows of the engine tables, so a
+session of many selections uses no more memory than one selection.
 
 ```text
  Engine table   the selection of rows 3:5 of a.csv in the view `value`
