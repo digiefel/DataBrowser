@@ -237,11 +237,70 @@ arguments is no longer defined, or when the folder of the catalog is deleted.
 
 While the person drags, the client draws the highlight in its own window, and writes nothing. When
 the mouse is released, it writes the selection once, so the item gets one new version, and the
-other windows highlight it. A window that shows the data of an item reads `[id, "selected"]` from
-its input: the positions of every subitem of the item, made by a view or a script, from
-`parentindices`, as an array of `Bool`
-(see [the runtime interface](../runtime-interface.md#The-data-of-an-item)). This is built for the
-rows of a table.
+other windows highlight it, as the next section describes.
+
+## Highlighting the subitems of an item
+
+Every window that shows the data of an item highlights the parts that its subitems hold, whether a
+view or a script made them. The highlight comes from the values of the subitems, as any item comes
+from its values: each value of a `SubItem` knows where it is in the data of its parent.
+
+**Where a value is in its parent.** A worker describes each value that a job gives: its id, its
+label, its members and its metadata. For a `SubItem`, it also calls `parent` and `parentindices`,
+once, and writes the positions in each dimension as sorted ranges without repeats. A range stays one
+range, and a list of positions becomes one range for each run of evenly spaced positions, so the
+rows `[1, 3, 5, …, 999999]` become `1:2:999999`. A value whose `parentindices` throws is a part of
+no item, and the windows draw no highlight for it.
+
+The engine keeps these facts with the other cells of each value, and an index of them for each
+item:
+
+| Column of the engine | One cell for each | The cell holds |
+| --- | --- | --- |
+| `value_parent` | value | the number of the item that the value is a part of, or 0 |
+| `value_parentindices` | value | for each dimension, the positions in the data of that item, as a vector of ranges |
+| `subitems` | item | the values that are parts of the data of the item |
+
+`subitems` follows `value_parent` as `groups` follows the memberships that values state: the
+bookkeeper changes it as it writes and frees values, and when the workspace opens, it builds it
+again from the values that the catalog saved. At each change, the bookkeeper puts a new vector in
+the cell, so a window reads it without the bookkeeper, and an item without subitems holds the one
+shared empty vector. A change of `subitems`, or of the `value_parentindices` of one of its values,
+counts as a change of the item: the item goes to `workspace.changed`, as it does when it gets a
+new value, and the next publish gives a new revision to each input that holds it.
+
+**What a client reads.** `read` with `path=[id, "subitems"]` through an input that holds the item
+gives one entry for each subitem: its `id`, and its `indices`, one vector of ranges for each
+dimension. Over the runtime interface, each range is `[first, last]` or `[first, last, step]`, as
+in a read request:
+
+```text
+    {"op":"read","request":8,"address":"view/other/input/items","path":["a.csv","subitems"]}   ─▶
+                                ◀─ {"op":"read","request":8,"kind":"subitems","revision":14,"working":false,
+                                    "subitems":[{"id":"value/selection/a.csv","indices":[[[2,5]],[[0,2]]]}]}
+```
+
+The read needs no data of the item, and takes the time of the number of subitems and of their
+ranges, whatever the size of the data. It also asks for the subitems whose value is stale, as after
+a new version of the parent, ahead of background work. A client reads it once for each revision of
+the input, builds from it a lookup of the positions of each dimension, and tints the cells on
+screen that it finds there.
+
+**The path of a change.**
+
+```text
+ window A: mouse release ── write! {"a.csv": [[3, 4, 5], ":"]} ──▶ the bookkeeper assigns the
+     SubItem "value/selection/a.csv" and asks for it ahead of background work
+         ──▶ a worker makes the SubItem and describes it: parent "a.csv", indices ([3:5], [1:2])
+         ──▶ the bookkeeper writes the value: subitems[a.csv] gets it, a.csv goes to workspace.changed
+         ──▶ publish! ──▶ tell!: each input that holds a.csv gets a new revision
+         ──▶ window B reads ["a.csv", "subitems"], and tints the cells on screen
+```
+
+A script that assigns `workspace["peak"] = view(a, 2:3, :)` takes the same path from the
+assignment on. A new version of `a.csv` makes the subitem stale: the read of window B asks for it,
+and its new value changes `a.csv` again when its place changed. A subitem that leaves frees its
+value, which leaves `subitems`.
 
 ## Views that take a selection
 
