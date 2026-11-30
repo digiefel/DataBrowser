@@ -195,11 +195,12 @@ For the view `table` of the example:
 
 | Address | Value | Gets a new revision when |
 | --- | --- | --- |
-| `views` | one row for each view | `visualize!` adds or replaces a view |
+| `views` | one row for each view | `visualize!` adds or replaces a view, or a view gets a new label |
 | `layout` | the value that a client wrote last | a client writes it |
 | `view/table/input/rows` | the items of the input, one row for each | the input has other items, or one of its items gets a new result, label, tags or metadata |
 | `view/table/output/selection` | the value that the view wrote last | the view writes it |
 | `view/table/state/scrollTop` | the value that the view wrote last, `0.0` at first | the view writes it |
+| `view/table/label` | the label of the view: the one written last, else the one given to `visualize!`, else the id | a client writes it |
 
 A link passes revisions on: a write to `view/all/output/selection` also gives
 `view/picked/input/rows` a new revision.
@@ -231,7 +232,8 @@ What `read` returns depends on the address:
 | an input, with `path=[id, "data"]` | the kind of the data | a part of the data of the item with that id |
 | an input, with a `path` that starts with the id of an item that failed | `:failure` | `message`, the text of the error |
 | an output or a state | the kind of what was written | that value; `missing` for an output that was never written |
-| `views` | `:views` | `table`, with one row for each view, in the order in which they were added, and the columns `id`, `kind`, and `inputs`, `outputs` and `state`, each a dictionary from the name of a field to its address |
+| the label of a view | `:text` | `value`, the label |
+| `views` | `:views` | `table`, with one row for each view, in the order in which they were added, and the columns `id`, `label`, `kind`, and `inputs`, `outputs` and `state`, each a dictionary from the name of a field to its address |
 | `layout` | `:text` | `text`, the layout as JSON text; `missing` before the first write |
 
 The data of an item is a value of any type, and a read gives a part of it in the terms of its

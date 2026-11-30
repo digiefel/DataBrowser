@@ -180,7 +180,7 @@ there.
 
 | Address | `kind` | The value |
 | --- | --- | --- |
-| `views` | `views` | one row for each view, with the columns `id`; `kind`; and `inputs`, `outputs` and `state`, each the JSON text of an object from the name of a field to its address |
+| `views` | `views` | one row for each view, with the columns `id`; `label`, the name that a client shows for the view; `kind`; and `inputs`, `outputs` and `state`, each the JSON text of an object from the name of a field to its address |
 | `layout` | `text` | the layout as JSON text; a scalar null before the first write |
 | `status` | `text` | how far the workspace has got, as the JSON text of an object: `label`, the word of `workspace_status`; `busy`; `finding`, true while the source lists its source items; `sources` and `read`, the source items found and read; `items`; `completed` and `total`, the calls done and asked for; `errors`, the number of failures; `workers` and `working`, the workers and those with a job now; `heap`, the bytes in use in the Julia heap of the host |
 | `types` | `table` | one row for each type of value that a computation takes: a read takes a source item, a call of `process` takes an item. The columns are `type`, the name of the type: for an item type, its `label`, and types of one name share a row; `read` and `reads`, the reads done (current or failed) and all of them; `processed` and `processes`, the same for the calls of `process`; `failed`; and `seconds` and `jobs`, the time of the jobs of this session and their number |
@@ -196,11 +196,13 @@ there.
 | an input with a `path` | the kind of the value that the path reaches | an item, its data or its metadata |
 | an input with a `path` that starts with the id of an item that failed | `failure` | `message`, the text of the error |
 | an output or a state | the kind of what was written | a scalar null for an output that was never written |
+| the label of a view, such as `view/tree/label` | `text` | the label |
 
 For example, the row of a tree view with the id `tree` in a read of `views` holds:
 
 ```text
     id        tree
+    label     tree
     kind      tree
     inputs    {"items":"view/tree/input/items"}
     outputs   {"selection":"view/tree/output/selection"}
@@ -209,7 +211,7 @@ For example, the row of a tree view with the id `tree` in a read of `views` hold
 
 ### Writing
 
-A `write` gives a new value, with a new revision, to an output, to a state or to `layout`. The
+A `write` gives a new value, with a new revision, to an output, to a state, to the label of a view or to `layout`. An empty label gives the view its id again. The
 host sends no reply, and the subscribers of the address get the new revision. `value` is any JSON
 value. A state takes it made into the type of its field in Julia, such as a number for
 `scrollTop`. A list of pairs in Julia is a list of lists of two values in JSON: the state `sort`
