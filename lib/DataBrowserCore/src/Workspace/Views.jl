@@ -1365,6 +1365,10 @@ end
 
 const SETTINGS_FILENAME = "databrowser.toml"
 
+# Held for each write of `databrowser.toml`: a write reads the tables of the other projects in the
+# file first, and would lose what another workspace of this process writes meanwhile.
+const SETTINGS_LOCK = ReentrantLock()
+
 # The style in which a view takes the values that `databrowser.toml` and the clients give, as
 # StructUtils makes them, except for a list of pairs, such as the state `sort` of a tree view. JSON
 # and TOML hold it as a list of lists of two values, `[["label", false]]`, which StructUtils would
@@ -1548,7 +1552,7 @@ function save(views::Views, workspace::Workspace)::Nothing
         table
     end
     path = joinpath(workspace.folder, SETTINGS_FILENAME)
-    try
+    @lock SETTINGS_LOCK try
         projects = isfile(path) ? TOML.parsefile(path) : Dict{String,Any}()
         projects[project_name(workspace.project)] = table
         ## The text goes to a second file first, so that a write that stops halfway leaves the
