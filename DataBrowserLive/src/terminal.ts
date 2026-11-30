@@ -82,6 +82,8 @@ export default renderer('terminal', async (el, rt, view) => {
   let position = -1
   let kept = 0
   let live = false
+  // The title that the program set last.
+  let title = ''
   let size = fit()
   let state = ''
   // Start the emulator again, empty, to read the output from the position `from`.
@@ -175,6 +177,9 @@ export default renderer('terminal', async (el, rt, view) => {
       emulator.write(bytes)
       position = reply.range[1]
       draw()
+      // The window shows the title that the program sets, unless the terminal has a label.
+      const set = emulator.title()
+      if (set !== title) el.dispatchEvent(new CustomEvent('db-title', { bubbles: true, detail: (title = set) }))
       if (position >= reply.total) return (live = true)
       if (!reply.bytes.length) return
     }

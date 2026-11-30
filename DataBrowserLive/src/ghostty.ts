@@ -141,6 +141,14 @@ export class Emulator {
     return { back: total - offset - length, top: offset === 0 }
   }
 
+  /** The title that the program set, as shells and editors do with an escape sequence; empty before it sets one. */
+  title(): string {
+    // A GhosttyString: a pointer and a length.
+    lib.ghostty_terminal_get(this.terminal, 12 /* DATA_TITLE */, scratch)
+    const [at, length] = [view().getUint32(scratch, true), view().getUint32(scratch + 4, true)]
+    return length ? new TextDecoder().decode(bytes(at, length)) : ''
+  }
+
   /** The text that a pressed key sends to the process, which depends on what the process asked of the terminal. It is empty for a key that sends nothing, such as Shift alone. */
   key(event: KeyboardEvent): string {
     const { code, ctrlKey, altKey, shiftKey } = event

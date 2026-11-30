@@ -37,6 +37,8 @@ const buttons = Object.entries({
 class DBWindow extends HTMLElement {
   stops: (() => void)[] = []
   declared = ''
+  // The title that the program of a terminal sets.
+  programTitle = ''
 
   // Show `label` in the title bar. The view stays as it is drawn.
   name(label: string) {
@@ -298,6 +300,14 @@ class DBTiling extends HTMLElement {
       },
     })
 
+    // The terminal renderer tells its window the title that the program sets.
+    this.addEventListener('db-title', event => {
+      const window = (event.target as HTMLElement).closest<DBWindow>('db-window')
+      if (!window) return
+      window.programTitle = (event as CustomEvent<string>).detail
+      this.render()
+    })
+
     // A double click on a title bar, away from its buttons, renames the window. The title bar may have
     // the pointer captured for a drag, so the window is found under the pointer.
     this.addEventListener('dblclick', event => {
@@ -460,11 +470,11 @@ class DBTiling extends HTMLElement {
 
   // Put every window and border of the layout in its place, and close the windows that left the layout.
   // Store the layout in the workspace.
-  // The label of what the window `leaf` shows. A terminal or a REPL without one shows what it is.
-  // TODO: the title that the program of a terminal sets.
+  // The label of what the window `leaf` shows. A terminal or a REPL without one shows the title
+  // that its program sets, as shells do, or else what it is.
   label(leaf: Leaf): string {
     if (!/^(terminal|repl)\//.test(leaf.view)) return this.labels.get(leaf.view) ?? leaf.view
-    return leaf.label ?? (leaf.view.startsWith('repl/') ? 'julia' : 'terminal')
+    return leaf.label || this.windows.get(leaf.id)?.programTitle || (leaf.view.startsWith('repl/') ? 'julia' : 'terminal')
   }
 
   store() {
