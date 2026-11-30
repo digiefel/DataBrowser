@@ -35,7 +35,7 @@ API.read(::TreeProject, ::TreeSource, file::TreeFile) = file.name == "run" ? Run
         lines(; rows=nothing) = read(workspace, "view/tree/input/items"; rows)
 
         # Only the group of the source is in no group.
-        @test lines().table == (id=["samples"], label=["samples"], depth=[0], group=[true], expanded=[false], count=[2],
+        @test W.Tables.columntable(lines().table) == (id=["samples"], label=["samples"], depth=[0], group=[true], expanded=[false], count=[2],
             readiness=["CURRENT"], passes=[true], color=[""])
 
         # The group of the source also holds `a` and `b`, which show only under `run`.

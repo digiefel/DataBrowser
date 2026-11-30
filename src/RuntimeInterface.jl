@@ -54,6 +54,7 @@
 # is nil for a message other than a read.
 
 import Arrow
+using Arrow: Tables
 import JSON
 import MsgPack
 import Sockets
@@ -86,19 +87,25 @@ Base.length(binary::Binary{IOBuffer}) = position(seekend(binary.bytes))
 Base.write(io::IO, binary::Binary{Vector{UInt8}}) = write(io, binary.bytes)
 Base.write(io::IO, binary::Binary{IOBuffer}) = write(io, seekstart(binary.bytes))
 
-# The columns of `table`, a named tuple of vectors, as the bytes of an Arrow IPC stream, written into
-# `stream` in place of its earlier bytes. A column whose cells have several types, such as numbers
-# and strings, or that holds values such as dictionaries or pairs, becomes the JSON text of each
-# cell, and the stream marks it with the metadata `json` so that a client reads each cell as JSON.
-function batch(table::NamedTuple, stream::IOBuffer=IOBuffer())::Binary
-    ## A column of numbers or of strings is written as it is, with no copy.
-    cells = map(column -> eltype(column) <: Union{Missing,Real,AbstractString} ? column : map(held, column), table)
-    mixed = map((column, given) -> !isconcretetype(nonmissingtype(eltype(column))) || column !== given && any(encoded, given), cells, table)
-    ## A cell that `held` gave as JSON text stays as it is.
-    columns = map((column, given, json) -> json ? Union{Missing,String}[cell === missing ? missing : encoded(value) ? cell : JSON.json(cell)
-        for (cell, value) in zip(column, given)] : column, cells, table, mixed)
-    ## Arrow takes no empty dictionary of metadata.
-    marked = Dict(name => ["json" => "true"] for (name, json) in pairs(mixed) if json)
+# The columns of `table`, a `TablePart`, as the bytes of an Arrow IPC stream, written into `stream`
+# in place of its earlier bytes. A column whose cells have several types, such as numbers and
+# strings, or that holds values such as dictionaries or pairs, becomes the JSON text of each cell,
+# and the stream marks it with the metadata `json` so that a client reads each cell as JSON. The
+# code that runs depends on the types of the columns alone, so columns of other names compile
+# nothing new.
+function batch(table::TablePart, stream::IOBuffer=IOBuffer())::Binary
+    names, columns, marked = Tables.columnnames(table), AbstractVector[], Dict{Symbol,Vector{Pair{String,String}}}()
+    for name in names
+        given = Tables.getcolumn(table, name)
+        ## A column of numbers or of strings is written as it is, with no copy.
+        column = eltype(given) <: Union{Missing,Real,AbstractString} ? given : map(held, given)
+        if !isconcretetype(nonmissingtype(eltype(column))) || column !== given && any(encoded, given)
+            ## A cell that `held` gave as JSON text stays as it is.
+            column = Union{Missing,String}[cell === missing ? missing : encoded(value) ? cell : JSON.json(cell) for (cell, value) in zip(column, given)]
+            marked[name] = ["json" => "true"]
+        end
+        push!(columns, column)
+    end
     ## The messages of the stream, as `Arrow.write` writes them: the schema, the values of each
     ## dictionary-encoded column, the rows, and the end. `Arrow.write` gives each message to a
     ## second task, and waking the thread of that task takes longer than writing a small table.
@@ -108,13 +115,16 @@ function batch(table::NamedTuple, stream::IOBuffer=IOBuffer())::Binary
     ## would write them with no copy.
     encodings, blocks = Dict{Int64,Any}(), (Arrow.Block[], Arrow.Block[])
     truncate(stream, 0)
-    rows = Arrow.toarrowtable(columns, encodings, false, nothing, true, false, false, Arrow.DEFAULT_MAX_DEPTH, nothing,
+    rows = Arrow.toarrowtable(TablePart(names, columns), encodings, false, nothing, true, false, false, Arrow.DEFAULT_MAX_DEPTH, nothing,
         Arrow._normalizecolmeta(isempty(marked) ? nothing : marked))
-    schema = Ref(Arrow.Tables.schema(rows))
+    ## Arrow.jl gives its table a schema with the names in its type, for which Julia compiles the
+    ## functions that write the messages again; a stored schema keeps them out of the type.
+    schema = Ref(Tables.Schema(names, map(eltype, rows.cols); stored=true))
+    rows = Arrow.ToArrowTable(schema[], rows.cols, rows.metadata, rows.dictencodingdeltas)
     write(stream, Arrow.makeschemamsg(schema[], rows), blocks, schema, 8)
     for (id, encoding) in sort!(collect(encodings); by=first, rev=true)
         values = encoding.value.data
-        write(stream, Arrow.makedictionarybatchmsg(Arrow.Tables.Schema((:col,), (eltype(values),)), (col=values,), id, false, 8), blocks, schema, 8)
+        write(stream, Arrow.makedictionarybatchmsg(Tables.Schema((:col,), (eltype(values),)), (col=values,), id, false, 8), blocks, schema, 8)
     end
     write(stream, Arrow.makerecordbatchmsg(schema[], rows, 8), blocks, schema, 8)
     write(stream, Arrow.Message(UInt8[], nothing, 0, true, false, Arrow.Meta.Schema), blocks, schema, 8)
@@ -256,7 +266,7 @@ function answer(workspace, repls::REPLs, socket)::Nothing
                     found = read(target, address; asked...)
                     reply = wire(Base.structdiff(found, (; table=0, values=0)))
                     haskey(found, :table) && (reply["table"] = batch(found.table, stream))
-                    haskey(found, :values) && merge!(reply, Dict("values" => batch((; values=vec(found.values))), "shape" => collect(size(found.values))))
+                    haskey(found, :values) && merge!(reply, Dict("values" => batch(TablePart([:values], AbstractVector[vec(found.values)])), "shape" => collect(size(found.values))))
                     send(merge!(reply, Dict("op" => "read", "request" => message["request"], "address" => address)))
                 elseif op == "write"
                     write!(target, address, message["value"])

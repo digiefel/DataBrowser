@@ -52,7 +52,7 @@ Base.set_active_project(joinpath(mktempdir(), "Project.toml"))
         W.select!(workspace, ["w2", "w1"])
         @test take!(revisions) > first
         found = read(workspace, rows; rows=1:1, columns=[:id, :lot])
-        @test found.table == (id=["w2"], lot=["Lw2"])
+        @test W.Tables.columntable(found.table) == (id=["w2"], lot=["Lw2"])
         @test found.total == 2
 
         # Writing an output wakes the subscriber of the input linked to it.
@@ -115,13 +115,13 @@ slow_count(picked) = (sleep(0.3); (; count=[length(picked)]))
         results = Channel{Any}(Inf)
         W.subscribe(workspace, "view/lots/input/rows") do _
             found = read(workspace, "view/lots/input/rows")
-            found.working || put!(results, found.table)
+            found.working || put!(results, W.Tables.columntable(found.table))
         end
         @test take!(results) == (; lot=["Lw1"])
 
         # After several writes, the results end with the result of the last write.
         foreach(picked -> W.write!(workspace, "view/table/output/selection", picked), (["w2"], ["w1"], ["w1", "w2"]))
-        @test timedwait(() -> read(workspace, "view/lots/input/rows").table == (; lot=["Lw1", "Lw2"]), 20) === :ok
+        @test timedwait(() -> W.Tables.columntable(read(workspace, "view/lots/input/rows").table) == (; lot=["Lw1", "Lw2"]), 20) === :ok
         W.wait_workspace_idle!(workspace; timeout=20)
         sleep(0.5)
         last = nothing
@@ -143,7 +143,7 @@ slow_count(picked) = (sleep(0.3); (; count=[length(picked)]))
             sleep(0.05)
         end
         @test isready(counts)
-        @test timedwait(() -> read(workspace, "view/slow/input/rows").table == (; count=[40]), 20) === :ok
+        @test timedwait(() -> W.Tables.columntable(read(workspace, "view/slow/input/rows").table) == (; count=[40]), 20) === :ok
 
         # A change of the code of the function computes the input again.
         write(LOTS, "lots(wafers, picked) = (; lot=[\"lot \" * lot for (id, lot) in zip(wafers.id, wafers.lot) if id in picked])\n")

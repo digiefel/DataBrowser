@@ -79,13 +79,51 @@ end
 # The part `range` of the `total` entries of a value, where `nothing` is all of them.
 within(range, total::Integer) = range === nothing ? (1:total) : intersect(range, 1:total)
 
+"""
+    TablePart
+
+The rows of a table that a [`read`](@ref read(::Workspace, ::AbstractString)) gives: the names of
+its columns, and one vector for each of them. It is a Tables.jl table, and `part.label` gives its
+column `label`. Every read that gives rows gives a `TablePart`, the rows of a table view, of a tree
+view or of the data of an item alike. Its type is the same whatever the names of its columns, so a
+read of other columns, as a client asks after a scroll to the side, runs the code that the reads
+before it compiled.
+"""
+struct TablePart
+    names::Vector{Symbol}
+    columns::Vector{AbstractVector}
+end
+# The columns `names` of the Tables.jl table `table`, as vectors that it holds.
+TablePart(table, names::Vector{Symbol}) =
+    TablePart(names, AbstractVector[Tables.getcolumn(Tables.columns(table), name) for name in names])
+
+Tables.istable(::Type{TablePart}) = true
+Tables.columnaccess(::Type{TablePart}) = true
+Tables.columns(part::TablePart) = part
+Tables.columnnames(part::TablePart) = getfield(part, :names)
+Tables.getcolumn(part::TablePart, i::Int) = getfield(part, :columns)[i]
+function Tables.getcolumn(part::TablePart, name::Symbol)
+    i = findfirst(==(name), getfield(part, :names))
+    i === nothing && throw(ArgumentError("The table has no column '$name'"))
+    return getfield(part, :columns)[i]
+end
+## A stored schema keeps the names out of the type of the schema, for Arrow.jl too.
+Tables.schema(part::TablePart) = Tables.Schema(getfield(part, :names), map(eltype, getfield(part, :columns)); stored=true)
+Base.getproperty(part::TablePart, name::Symbol) = Tables.getcolumn(part, name)
+Base.propertynames(part::TablePart) = getfield(part, :names)
+Base.haskey(part::TablePart, name::Symbol) = name in getfield(part, :names)
+## Two parts are equal when they have the same columns with the same cells, as named tuples are.
+Base.:(==)(a::TablePart, b::TablePart) = getfield(a, :names) == getfield(b, :names) && getfield(a, :columns) == getfield(b, :columns)
+Base.hash(part::TablePart, h::UInt) = hash(getfield(part, :columns), hash(getfield(part, :names), h))
+
 # The part of a value of each kind that a request asks for, as a read returns it.
 function part(x, ::Val{:table}; rows=nothing, columns=nothing, _...)
     whole = Tables.columns(x)
     names = collect(Symbol, Tables.columnnames(whole))
     total = isempty(names) ? 0 : length(Tables.getcolumn(whole, first(names)))
     rows = within(rows, total)
-    table = (; (name => Tables.getcolumn(whole, name)[rows] for name in (columns === nothing ? names : Symbol.(columns)))...)
+    asked = columns === nothing ? names : Symbol.(columns)
+    table = TablePart(asked, AbstractVector[Tables.getcolumn(whole, name)[rows] for name in asked])
     return (; kind=:table, table, total, columns=String.(names))
 end
 function part(x, ::Val{:array}; ranges=(), _...)

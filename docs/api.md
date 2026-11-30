@@ -203,6 +203,7 @@ DataBrowserCore.visualize!
 DataBrowserCore.unvisualize!
 DataBrowserCore.subscribe
 Base.read(::DataBrowserCore.Workspace.Workspace, ::AbstractString)
+DataBrowserCore.TablePart
 DataBrowserCore.write!
 DataBrowserCore.TableView
 DataBrowserCore.TreeView

@@ -290,9 +290,9 @@ client does.
 
 `read(workspace, address; asked...)` reads a part of the value at an address. The value is any
 Julia value, and the reply names its *kind* in `kind`, which says what a part is. The items of an
-input have the kind `:items`: the reply holds the rows asked for as `table`, a named tuple with
-one vector for each column, and the number of items of the input as `total`. Every reply also
-holds the revision that the part shows as `revision`.
+input have the kind `:items`: the reply holds the rows asked for as `table`, a
+[`TablePart`](@ref) with one vector for each column, and the number of items of the input as
+`total`. Every reply also holds the revision that the part shows as `revision`.
 
 ```julia
 found = read(workspace, "view/table/input/rows"; rows=1:30, columns=["id", "label"])
@@ -334,7 +334,8 @@ its latest version that has a result, and an id that the workspace does not have
 cells. Likewise, while the data of an item is computed or read from its store, the reply holds
 `missing` with `working=true`, and the input gets a new revision when the data is there. Also,
 `read` takes the time of the part that it returns, whatever the number of items and the size of
-the data. A table with a state `sortBy` is the exception: each read of its input sorts every row.
+the data. A table with a state `sortBy` keeps the order of its rows, as a tree keeps the order of
+its lists: after its input changes, a read places only the items that joined it.
 
 `subscribe(f, workspace, address)` calls `f(revision)` once at the start, and again each time the
 value at the address has a new revision. `f` gets the latest revision only: while a call of `f`

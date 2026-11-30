@@ -418,24 +418,12 @@ function lines(workspace::Workspace, view::TreeView, id::AbstractString, rows; g
             (hidden, passes)
         end
         ## The ids of the list `list` in the order of the view, where `ids` holds them in the
-        ## order of their numbers, and `source` what they were taken from. The ids that joined
-        ## the list since the last read are sorted and merged with the others, which keep
-        ## their place.
-        ## TODO: a change of the label or the metadata of an item leaves it where it was.
+        ## order of their numbers; the lists that this read sorted keep their orders.
         sorted = Set{Any}()
         function ordered(list, ids, source)
             (isempty(sort) || isempty(ids)) && return ids
             push!(sorted, list)
-            kept = get(tree.orders, list, nothing)
-            kept !== nothing && kept[1] === source && return kept[2]
-            earlier, ranks = kept === nothing ? (NO_IDS, Any[]) : (kept[2], kept[3])
-            present, known = Set(ids), Set(earlier)
-            at = [n for n in eachindex(earlier) if earlier[n] in present]
-            joined = String[x for x in ids if !(x in known)]
-            order = Base.Order.Lt((a, b) -> before(tree.sort, a, b))
-            found, keys = merged(order, earlier[at], ranks[at], joined, Any[rank(version, x, tree.sort) for x in joined])
-            tree.orders[list] = (source, found, keys)
-            return found
+            return ordered!(tree, version, list, ids, source)
         end
         ## The members of the list `list` of `trees`, in the order of the view, with its failed
         ## reads among them when the tree shows these.
@@ -491,6 +479,30 @@ function lines(workspace::Workspace, view::TreeView, id::AbstractString, rows; g
         shape.height
     end
     return total, table
+end
+
+"""
+    ordered!(tree::ViewTree, version, list, ids, source) -> Vector{String}
+
+Internal. The ids `ids` of the list `list` of a view in the order of its keys `tree.sort`, where
+`source` is what `ids` was taken from. The view keeps the order in `tree.orders`, so a later call
+with the same `source` gives it back at once. After a change of `source`, the ids that joined the
+list are sorted and merged with the others, which keep their place. The caller holds the lock of
+the trees. A tree view sorts each of its lists so, and a table view its rows.
+"""
+# TODO: a change of the label or the metadata of an item leaves it where it was.
+function ordered!(tree::ViewTree, version::Version, list, ids::Vector{String}, source)::Vector{String}
+    isempty(tree.sort) && return ids
+    kept = get(tree.orders, list, nothing)
+    kept !== nothing && kept[1] === source && return kept[2]
+    earlier, ranks = kept === nothing ? (NO_IDS, Any[]) : (kept[2], kept[3])
+    present, known = Set(ids), Set(earlier)
+    at = [n for n in eachindex(earlier) if earlier[n] in present]
+    joined = String[x for x in ids if !(x in known)]
+    order = Base.Order.Lt((a, b) -> before(tree.sort, a, b))
+    found, keys = merged(order, earlier[at], ranks[at], joined, Any[rank(version, x, tree.sort) for x in joined])
+    tree.orders[list] = (source, found, keys)
+    return found
 end
 
 """

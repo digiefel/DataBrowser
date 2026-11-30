@@ -75,11 +75,13 @@ and a script can write them too:
 - `order` holds the names of the columns in the order in which the table shows them. The columns
   that `order` leaves out follow, in the order of the input.
 - `hidden` holds the names of the columns that the table does not show.
-- `sortBy` names the column that the table is sorted by, and `descending` says whether the
-  largest cell comes first. [`read`](@ref read(::Workspace, ::AbstractString)) of `rows` gives the rows in that order, so a client asks
-  for the rows on screen alone. Numbers come before text, rows with equal cells keep the order of
-  the input, and rows with a missing cell come last. With `sortBy=""`, the rows have the order
-  of the input.
+- `sortBy` names the column that the table is sorted by, `label`, `id` or a metadata key, and
+  `descending` says whether the largest cell comes first. [`read`](@ref read(::Workspace, ::AbstractString)) of `rows` gives the rows in that order, so a client asks
+  for the rows on screen alone. The rows sort as the items of a [`TreeView`](@ref) sort by one
+  key: numbers come before text, text sorts with the numbers in it by their value, rows with a
+  missing cell come last, and rows with equal cells sort by their ids. A row keeps its place
+  while the label and the metadata of its item change, until the input or the sort changes. With
+  `sortBy=""`, or a column that the table cannot sort by, the rows have the order of the input.
 
 ```julia
 visualize!(workspace, TableView(; hidden=["id", "groups"]); id="table")
@@ -137,24 +139,47 @@ ValueView(; items::ViewInput=LiveSelection(), selection::ViewOutput=ViewOutput()
     expanded::Vector{String}=String[]) = ValueView(items, selection, image, expanded)
 DataBrowserAPI.kind(::Type{ValueView}) = :value
 
-# What a table sorts a cell by: numbers come before text, and any other value counts as its text.
-rank(cell::Real) = (1, cell, "")
-rank(cell) = (2, 0, cell isa AbstractString ? cell : string(cell))
-
 # The ids `ids` in the order in which the table view that the workspace holds under `id` shows
-# them, as its state `sortBy` and `descending` says. A column that the input does not have leaves
-# the order of `ids`.
-# TODO(scale): each read of a sorted table goes through every cell of every row of the input and sorts the
-# rows. Read the column `sortBy` alone, and keep the order until the input or the state changes.
+# them, as its state `sortBy` and `descending` says. The workspace keeps the order with the orders
+# of the tree views, and sorts it as a tree view sorts a list (see `ordered!`): a read sorts the
+# rows again only after a change of the input or of the sort, and otherwise takes no time.
+# TODO(scale): a `Link` gives a new vector at each read, so its rows are sorted at each read.
 function sorted(workspace::Workspace, version::Version, ids::Vector{String}, id::AbstractString)::Vector{String}
     views = workspace.views
     by, descending = @lock views.lock (views.values["view/$id/state/sortBy"], views.values["view/$id/state/descending"])
-    isempty(by) && return ids
-    found = ItemTable(workspace, version, (@atomic workspace.shared), Int32[number(version, x) for x in ids]; every=true)
-    cells = get(merge(Tables.columns(found), (; id=ids)), Symbol(by), nothing)
-    cells === nothing && return ids
-    present = findall(!ismissing, cells)
-    return ids[[present[sortperm([rank(cells[n]) for n in present]; rev=descending)]; findall(ismissing, cells)]]
+    key = Symbol(by)
+    (key in (:label, :id) || haskey(version.metadata, key)) || return ids
+    @lock workspace.trees begin
+        tree = get!(ViewTree, workspace.trees[].views, String(id))
+        sort = [key => descending]
+        isequal(tree.sort, sort) || (tree.sort = sort; empty!(tree.orders))
+        return ordered!(tree, version, :rows, ids, ids)
+    end
+end
+
+# The cells of the items `ids` in `version`, in the columns `names` of the input of a view: `id`,
+# `label`, `groups`, `tags`, a metadata key or `readiness`, and every column for `nothing`. An id
+# that the workspace does not have has empty cells. Each cell is read alone, so the part takes the
+# time of its cells, whatever the number of items and of metadata keys.
+function TablePart(workspace::Workspace, version::Version, ids::Vector{String}, names)
+    own = (:id, :label, :groups, :tags, :readiness)
+    ## The metadata keys that the columns of the items take for their own names are left out, as `ItemTable` does.
+    names = names === nothing ? [:id, :label, :groups, :tags, sort!([key for key in keys(version.metadata) if !(key in own) && key !== :data])..., :readiness] :
+        Symbol.(names)
+    numbers = Int32[number(version, x) for x in ids]
+    tagged = (@atomic workspace.shared).tags
+    function cells(name)
+        name === :id && return ids
+        name === :label && return String[version.columns.label[n] for n in numbers]
+        name === :groups && return Vector{String}[copy(version.columns.groups[n]) for n in numbers]
+        name === :tags && return Vector{String}[[tag.name for tag in tags(tagged, x)] for x in ids]
+        name === :readiness && return String[READINESS_TEXT[Integer(readiness(version.engine, version.columns.version[n]))+1] for n in numbers]
+        haskey(version.metadata, name) || throw(ArgumentError("The items have no column '$name'"))
+        ## The metadata of an item sits at the key of its latest value that has a result.
+        column = version.metadata[name]
+        return eltype(column)[column[version.columns.value[n]] for n in numbers]
+    end
+    return TablePart(names, AbstractVector[cells(name) for name in names])
 end
 
 # The part of a view that a field of the type `T` belongs to, as addresses name it.
@@ -775,7 +800,7 @@ a request without a range asks for the whole value.
 
 | `kind` | The value is | The request names | The reply holds |
 |:---|:---|:---|:---|
-| `:table` | a Tables.jl table | `rows`, a range, and `columns`, a list of names | `table`, a named tuple with one vector for each column asked for; `total`, the number of rows of the table; `columns`, the names of all its columns |
+| `:table` | a Tables.jl table | `rows`, a range, and `columns`, a list of names | `table`, a [`TablePart`](@ref) with one vector for each column asked for; `total`, the number of rows of the table; `columns`, the names of all its columns |
 | `:array` | any other `AbstractArray` | `ranges`, a range for each dimension, where `nothing` or a missing entry is the whole dimension | `values`, the array of the elements in the ranges; `ranges`, the ranges read; `size`, the size of the array |
 | `:text` | an `AbstractString` | `range`, a range of bytes | `text`, the characters that start in the range; `range`, the bytes that they take; `total`, the number of bytes of the text |
 | `:bytes` | an `AbstractVector{UInt8}` | `range` | `bytes`; `range`, the range read; `total`, the number of bytes |
@@ -802,12 +827,12 @@ that the value supports among `text/plain`, `text/html`, `image/svg+xml` and `im
 value supports `text/plain`, so a value of a type that has no method of its own, such as a
 function, still shows as text and through its fields.
 
-**The items of an input.** A reply of the kind `:items` holds `table`, with one row for each item
-in the range `rows` and one column for each name in `columns`, and `total`, the number of items of
-the input. The columns are those of an [`ItemTable`](@ref), `id`, `label`, `groups`, `tags` and one
-for each metadata key of the workspace, and the column `readiness`, which holds `"CURRENT"`,
-`"WORKING"`, `"UNPROCESSED"`, `"OUTDATED"` or `"FAILED"` (see [`readiness`](@ref)). A request for the column `id`
-alone reads no other cell. This table is one way to show the items; the items
+**The items of an input.** A reply of the kind `:items` holds `table`, a [`TablePart`](@ref) with
+one row for each item in the range `rows` and one column for each name in `columns`, and `total`,
+the number of items of the input. The columns are those of an [`ItemTable`](@ref), `id`, `label`,
+`groups`, `tags` and one for each metadata key of the workspace, and the column `readiness`, which
+holds `"CURRENT"`, `"WORKING"`, `"UNPROCESSED"`, `"OUTDATED"` or `"FAILED"` (see [`readiness`](@ref)).
+A read gives only the cells of the rows and the columns asked for. This table is one way to show the items; the items
 themselves are reached by their ids. `read` never waits for an item: an item that is not computed
 yet shows the label and metadata of its latest version that has a result, and an id that the
 workspace does not have shows empty cells. The input of a [`TreeView`](@ref) gives the lines of
@@ -893,7 +918,8 @@ the value, with these exceptions:
 - a dictionary is walked from its first entry to the last entry of `fields`;
 - `text/plain` shows an array or a dictionary cut to one screen, as the REPL does, and any other
   representation takes the time of the whole value;
-- a sorted table sorts every row at each read (see [`TableView`](@ref));
+- after a change of its input or of its sort, a read of a sorted table view sorts the items that
+  joined the input (see [`TableView`](@ref));
 - the first read of the data of an item reads the whole item from its store.
 """
 function read(workspace::Workspace, address::AbstractString; path=(), rows=nothing, columns=nothing, asked...)
@@ -976,15 +1002,13 @@ function read(workspace::Workspace, address::AbstractString; path=(), rows=nothi
         cells = (; id=String[first(errors[c]) for c in shown],
             call=String[kinds[c] == READ ? "read" : kinds[c] in (EVALUATE, ASSIGNED) ? "evaluate" : "process" for c in shown],
             summary=String[split(last(errors[c]), '\n'; limit=3)[2] for c in shown], message=String[last(errors[c]) for c in shown])
-        table = columns === nothing ? cells : NamedTuple{Tuple(Symbol.(columns))}(cells)
+        table = TablePart(cells, columns === nothing ? collect(Symbol, keys(cells)) : Symbol.(columns))
         found = (; kind=:table, table, total=length(order), columns=String.(collect(keys(cells))))
     elseif address == "timeline"
         ## One row for each second of the last 10 minutes, oldest first; see `Window`.
         recorded = windows(workspace.timeline)
         cells = NamedTuple{fieldnames(Window)}(Tuple([getfield(x, name) for x in recorded] for name in fieldnames(Window)))
-        shown = listed(1:length(recorded))
-        table = map(column -> column[shown], columns === nothing ? cells : NamedTuple{Tuple(Symbol.(columns))}(cells))
-        found = (; kind=:table, table, total=length(recorded), columns=String.(collect(fieldnames(Window))))
+        found = part(cells, Val(:table); rows, columns)
     elseif address in ("inbox", "failed")
         total, table = shelf_lines(workspace, Symbol(address), rows)
         found = (; kind=:items, table, total)
@@ -1027,19 +1051,13 @@ function read(workspace::Workspace, address::AbstractString; path=(), rows=nothi
             version = @atomic workspace.items.version
             view isa TableView && (ids = sorted(workspace, version, ids, split(address, '/')[2]))
             total, ids = length(ids), listed(ids)
-            if columns !== nothing && all(name -> Symbol(name) === :id, columns)
-                ## A client asks for the ids of a range of rows that a person selects.
-                found = (; kind=:items, table=(; id=ids), total)
-            else
-                selected = ItemTable(workspace, version, (@atomic workspace.shared), Int32[number(version, x) for x in ids]; every=true)
-                ## An id that the workspace does not have keeps its row, with the default cells.
-                state = String[string(readiness(version, x)) for x in ids]
-                found = (; kind=:items, table=merge(Tables.columns(selected), (; id=ids, readiness=state)), total)
-            end
+            found = (; kind=:items, table=TablePart(workspace, version, ids, columns), total)
         end
     end
-    found.kind in (:items, :views) && columns !== nothing &&
-        (found = merge(found, (; table=NamedTuple{Tuple(Symbol.(columns))}(found.table))))
+    ## The lines of a tree and the views are named tuples of columns, of which the part asked for
+    ## goes in a `TablePart`.
+    found.kind in (:items, :views) && !(found.table isa TablePart) &&
+        (found = merge(found, (; table=TablePart(found.table, columns === nothing ? collect(Symbol, keys(found.table)) : Symbol.(columns)))))
     return merge(found, (; revision=at, working))
 end
 

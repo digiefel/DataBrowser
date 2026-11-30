@@ -73,7 +73,7 @@ end
             return found[]
         end
         @test read(workspace, address).kind == :items
-        @test ready("frame", "data"; rows=1:2, columns=["current"]).table == (; current=[1, 2])
+        @test W.Tables.columntable(ready("frame", "data"; rows=1:2, columns=["current"]).table) == (; current=[1, 2])
         @test ready("note", "data"; range=1:6).text == "résum"
         @test ready("image", "data"; ranges=[1:2, 1:2]).values == VALUES["image"][1:2, 1:2]
         @test ready("model", "data").kind == :structure

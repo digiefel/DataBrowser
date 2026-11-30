@@ -322,7 +322,8 @@ end
 #   and `failed_roots`, the failed reads that are in no group. Their lists in `members` are under
 #   `:roots` and `(:failed, :roots)`.
 # - `changes`, the number of changes of `members`.
-# - `views`, what each tree view kept from its last read (see `ViewTree`).
+# - `views`, what each tree view kept from its last read, and the order of the rows of each sorted
+#   table view (see `ViewTree`).
 
 # One list of ids as a tree view shows it, at one place of the tree: the first level, or the
 # members of an expanded group. `positions` holds the positions in `list` of the expanded groups
@@ -344,7 +345,7 @@ end
 # sorted in `orders`; and the filters `filters` of the view, with what they found for each item in
 # `verdicts`: whether they hide the item, and whether it passes them. Under the key of a list in
 # `members`, `orders` holds what the list was sorted from, the ids in the order of the view and the
-# sort key of each.
+# sort key of each. A sorted table view keeps its `sort` and, under `:rows`, the order of its rows.
 mutable struct ViewTree
     key::Any
     shape::Shown
