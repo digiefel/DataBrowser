@@ -206,14 +206,28 @@ class DBTiling extends HTMLElement {
       },
     })
 
-    // Open a view in the focused window. Views with no window come first.
+    // Open a view, a running terminal or REPL, or a new one, in the focused window. Views with no window come first.
     commands.set('window.open-view', {
       title: 'Open view',
       run: () => {
-        const windows = (id: string) => (this.root ? leaves(this.root).filter(leaf => leaf.view === id).length : 0)
-        const choices = [...this.views.values()]
+        const shown = this.root ? leaves(this.root).map(leaf => leaf.view) : []
+        const windows = (id: string) => shown.filter(view => view === id).length
+        const views = [...this.views.values()]
           .sort((a, b) => windows(a.id) - windows(b.id))
           .map(view => ({ label: view.id, detail: view.kind, hint: windows(view.id) ? '' : 'No window', value: view.id }))
+        // A terminal or a REPL runs while a window shows it.
+        const running = [...new Set(shown.filter(view => /^(terminal|repl)\//.test(view)))].map(view => ({
+          label: view,
+          detail: view.startsWith('repl/') ? 'REPL' : 'terminal',
+          value: view,
+        }))
+        const fresh = crypto.randomUUID().slice(0, 8)
+        const choices = [
+          ...views,
+          ...running,
+          { label: 'New terminal', detail: 'terminal', value: `terminal/${fresh}` },
+          { label: 'New REPL', detail: 'REPL', value: `repl/${fresh}` },
+        ]
         pick('View', choices, id =>
           change((root, leaf) => {
             leaf.view = id

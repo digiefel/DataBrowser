@@ -56,7 +56,7 @@ type, and runs the chosen command with Enter. Alt is the Option key on a Mac.
 | Key | Command | What it does |
 | --- | --- | --- |
 | `Alt+P` | `palette.open` | Open the command palette |
-| `Alt+O` | `window.open-view` | Pick a view and show it in the focused window; views with no window come first |
+| `Alt+O` | `window.open-view` | Pick a view, a running terminal or REPL, or a new one, and show it in the focused window; views with no window come first |
 | `Alt+V` | `window.split-right` | Split the focused window; the new window is on the right |
 | `Alt+S` | `window.split-down` | Split the focused window; the new window is below |
 | `Alt+Q` | `window.close` | Close the focused window; the last window stays |
