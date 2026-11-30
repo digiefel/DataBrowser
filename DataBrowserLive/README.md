@@ -143,6 +143,12 @@ or `Ready`. A click there opens the status window, which shows:
 
 When the status bar shows `Errors`, a click opens the window at its errors. Escape closes it.
 
+In a tree, the button Group by opens a menu with a line for each kind of the groups of the
+workspace, and a click on a line checks or unchecks it. The tree shows the groups of the checked
+kinds, each with its members under it, and the items in no such group at its first level; with no
+kind checked, it is a flat list of the items. The project chooses the kinds checked at first, and
+the workspace keeps the choice as the state `groupby` of the view.
+
 In a table: click a row to select it, click with Cmd or Ctrl to add a row to the selection or
 remove it, click with Shift to select every row from the last one clicked, and press Up or Down to
 move the selection. Click a header to sort the rows by its column, again to reverse the order, and
