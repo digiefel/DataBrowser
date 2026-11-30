@@ -176,6 +176,24 @@ never waits for the data: while the item is computed, or read from its store, th
 `missing` as a scalar with `working` true, and the input gets a new revision when the data is
 there.
 
+The name `selected` in place of `data` reads the parts of the data that views selected, which a
+window highlights: an array of `Bool` of the size of the data, `true` at each position of a
+subitem that the output of a view makes of the item (see [Writing](#Writing)), as
+`parentindices` gives it in Julia. A read names the part on screen with `ranges`, as for the data.
+An item of which no output selects a part reads as a scalar null, and so does data without a
+method of `view` or `parentindices` in Julia. A write to such an output gives a new revision to
+every input that holds one of its items, before and after the write, so a client reads again:
+
+```text
+    {"op":"read","request":8,"address":"view/other/input/items",
+     "path":["a.csv","selected"],"ranges":[[0,6],[0,2]]}            ─▶
+                                                      ◀─ {"op":"read","request":8,"kind":"array","size":[200,2],
+                                                          "ranges":[[0,6],[0,2]],"shape":[6,2],"values":<binary>,...}
+```
+
+Here `values` holds false, false, true, true, true, false for each of the two columns, after a
+write of `{"a.csv":[[3,4,5],":"]}`.
+
 #### The values at each address
 
 | Address | `kind` | The value |
@@ -193,7 +211,7 @@ there.
 | `metadata` | `table` | one row for each metadata key, in alphabetical order, with the columns `key` and `range`, whether Julia reads its values from text and compares them, as numbers and dates |
 | an input, such as `view/table/input/rows` | `items` | one row for each item, with the columns `id`, `label`, `groups`, `tags`, one for each metadata key of the workspace, and `readiness` |
 | the input of a tree view | `items` | one row for each line of the tree, with the columns `id`, `label`, `depth`, `group`, `expanded`, `count`, `readiness`, `passes` and `color`; a read with `group`, the id of a group, gives one line for each of its members; the source items of `inbox` show in no tree, and those of `failed` only as the state `failed` of the view says |
-| an input with a `path` | the kind of the value that the path reaches | an item, its data or its metadata |
+| an input with a `path` | the kind of the value that the path reaches | an item, its data, its metadata, or the parts of its data that views selected |
 | an input with a `path` that starts with the id of an item that failed | `failure` | `message`, the text of the error |
 | an output or a state | the kind of what was written | a scalar null for an output that was never written |
 | the label of a view, such as `view/tree/label` | `text` | the label |

@@ -209,6 +209,16 @@ Each write gives the subitems a new version, so the linked views update, and a s
 longer selected leaves the workspace. Reading the output gives back the value that the client
 wrote.
 
+Every window that shows the data of an item highlights the parts that a view selected in it. A read
+of `[id, "selected"]` through the input of the window gives them: an array of `Bool` of the size
+of the data, `true` at each position of a subitem, as `parentindices` gives it. The write also
+gives a new revision to each input that holds the item, so the window reads again:
+
+```julia
+read(workspace, "view/other/input/items"; path=["a.csv", "selected"], ranges=[1:6, 1:2])
+# values: rows 3 to 5 are true, in both columns
+```
+
 ## Outputs that select in the workspace
 
 An output declared with `ViewOutput()` keeps the value written to it, with its selection. An output
