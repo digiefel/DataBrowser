@@ -200,6 +200,7 @@ Here the subitem holds the rows 3 to 5 and both columns, after a write of
 | Address | `kind` | The value |
 | --- | --- | --- |
 | `views` | `views` | one row for each view, with the columns `id`; `label`, the name that a client shows for the view; `kind`; and `inputs`, `outputs` and `state`, each the JSON text of an object from the name of a field to its address |
+| `viewtypes` | `table` | one row for each view type that `view.add` can add, sorted by kind, with the columns `type`, the name of the type with its modules, such as `DataBrowserPlots.PlotView`, and `kind`. It lists the view types of the code loaded in the host, so a type that a script defines joins it; it gets a new revision when a method is defined |
 | `layout` | `text` | the layout as JSON text; a scalar null before the first write |
 | `status` | `text` | how far the workspace has got, as the JSON text of an object: `label`, the word of `workspace_status`; `busy`; `finding`, true while the source lists its source items; `sources` and `read`, the source items found and read; `items`; `completed` and `total`, the calls done and asked for; `errors`, the number of failures; `workers` and `working`, the workers and those with a job now; `heap`, the bytes in use in the Julia heap of the host |
 | `types` | `table` | one row for each type of value that a computation takes: a read takes a source item, a call of `process` takes an item. The columns are `type`, the name of the type: for an item type, its `label`, and types of one name share a row; `read` and `reads`, the reads done (current or failed) and all of them; `processed` and `processes`, the same for the calls of `process`; `failed`; and `seconds` and `jobs`, the time of the jobs of this session and their number |
@@ -271,7 +272,7 @@ request is about, and so which host receives it; `name` names what to do, such a
 ```
 
 The terminal server has the requests that [Terminals](#Terminals) lists, and the Julia host those
-that [REPLs](#REPLs) lists.
+that [Adding and removing views](#Adding-and-removing-views) and [REPLs](#REPLs) list.
 
 ### Errors
 
@@ -317,6 +318,25 @@ The server keeps the output of each terminal in files, and keeps nothing else: a
 again, every terminal is `absent` until a client sends `terminal.start` for it, and the new
 process prints after the last position of the old output.
 `DataBrowserLive/terminal-server/README.md` describes the server and its files.
+
+### Adding and removing views
+
+A client adds a view to the workspace, as `visualize!` does in Julia, and removes one, as
+`unvisualize!` does:
+
+| `name` | `address` | What the host does | `result` |
+| --- | --- | --- | --- |
+| `view.add` | `views` | adds a view of the type `type`, one of those that `viewtypes` lists, made by its keyword constructor with no arguments | `{"id": ID}`, the id of the new view: its kind and a number, such as `plot6` |
+| `view.remove` | `view/<id>` | removes the view `id`, with its values | null |
+
+```text
+    {"op":"request","request":5,"address":"views",
+     "name":"view.add","arguments":{"type":"DataBrowserPlots.PlotView"}}  ─▶
+                                                      ◀─ {"op":"reply","request":5,"result":{"id":"plot6"}}
+```
+
+The table `views` then gets a new revision. The new view is saved in `databrowser.toml` as any
+other view, so it stays after a restart.
 
 ### REPLs
 
@@ -374,8 +394,9 @@ export default renderer('note', (el, rt, view) => {
 state: a number, a text, a list, or an object with the fields of a structure.
 
 The file of a renderer goes in `DataBrowserLive/src`, and `src/main.ts` imports it, as it
-imports `./table`. From then on, the client draws every view of that kind with it. A view whose
-kind has no renderer shows the name of its kind in its window.
+imports `./table`. From then on, the client draws every view of that kind with it, and the command
+`window.open-view` offers `New note` once the host also has a view type of the kind `note`. A view
+whose kind has no renderer shows the name of its kind in its window.
 
 ### The table renderer
 
