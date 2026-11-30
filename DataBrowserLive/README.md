@@ -30,7 +30,8 @@ data of its own. The design is in
 
 The shell is a tiling window system: windows divide the screen, and each window shows one view
 under a title bar with the view's id and kind. A view whose kind has no renderer shows the name of
-its kind. One view can be shown in several windows, and closing a window leaves the view alone.
+its kind. One view can be shown in several windows, and closing a window leaves the view alone,
+also a view added with `New <kind>`: it stays in the list of views until `view.remove` removes it.
 
 The layout is stored in the workspace, at the address `layout`, so the arrangement survives a
 restart and every client of the workspace shows the same one. Its value is a tree. A window is
@@ -56,7 +57,8 @@ type, and runs the chosen command with Enter. Alt is the Option key on a Mac.
 | Key | Command | What it does |
 | --- | --- | --- |
 | `Alt+P` | `palette.open` | Open the command palette |
-| `Alt+O` | `window.open-view` | Pick a view, a running terminal or REPL, or a new one, and show it in the focused window; views with no window come first |
+| `Alt+O` | `window.open-view` | Pick a view, a running terminal or REPL, or a new one, and show it in the focused window; views with no window come first. `New <kind>` adds a new view of that kind to the workspace, for each kind that a view type of the host declares and that this client has a renderer for |
+| | `view.remove` | Remove the view of the focused window from the workspace, for every client, and close its windows |
 | `Alt+V` | `window.split-right` | Split the focused window; the new window is on the right |
 | `Alt+S` | `window.split-down` | Split the focused window; the new window is below |
 | `Alt+Q` | `window.close` | Close the focused window; the last window stays |

@@ -147,17 +147,7 @@ class DBTiling extends HTMLElement {
     new ResizeObserver(() => this.render()).observe(this.screen)
 
     // Follow the views of the workspace.
-    rt.subscribe('views', async () => {
-      const reply = await rt.read('views')
-      this.views.clear()
-      this.labels.clear()
-      for (const row of reply.kind === 'views' ? reply.table.toArray() : []) {
-        this.views.set(row.id, { id: row.id, kind: row.kind, inputs: JSON.parse(row.inputs), outputs: JSON.parse(row.outputs), state: JSON.parse(row.state) })
-        this.labels.set(row.id, row.label)
-      }
-      this.loaded.views = true
-      this.render()
-    })
+    rt.subscribe('views', () => this.list())
 
     // Read the layout at start, and follow it: another client of the workspace may change it.
     // A workspace without a layout fails the read.
@@ -207,6 +197,17 @@ class DBTiling extends HTMLElement {
       this.store()
       this.render()
     }
+    // Close every window of `view`. When one of them is the only window, it shows the first other view of the workspace instead.
+    const unshow = (view: string) =>
+      change(root => {
+        const other = [...this.views.keys()].find(id => id !== view)
+        for (const leaf of leaves(root)) {
+          if (leaf.view !== view) continue
+          if (!isSplit(root)) return other ? { id: leaf.id, view: other } : root
+          root = remove(root, leaf)
+        }
+        return root
+      })
     const focus = (id: string | undefined) => {
       if (!id || id === this.focused) return
       this.focused = id
@@ -245,36 +246,70 @@ class DBTiling extends HTMLElement {
       },
     })
 
+    // Show `view` in the focused window, or in a first window when the screen has none.
+    const show = (view: string) => {
+      if (!this.root) {
+        this.layout = { id: crypto.randomUUID().slice(0, 8), view }
+        this.store()
+        return this.render()
+      }
+      change((root, leaf) => {
+        leaf.view = view
+        // A terminal or a REPL keeps its label in each window that shows it.
+        leaf.label = leaves(root).find(other => other.view === view && other !== leaf)?.label
+        return root
+      })
+    }
+
     // Open a view, a running terminal or REPL, or a new one, in the focused window. Views with no window come first.
+    // A new view can be of each kind that a view type of the host declares and that a renderer of this client draws.
     commands.set('window.open-view', {
       title: 'Open view',
-      run: () => {
+      run: async () => {
+        const types = await rt.read('viewtypes').then(reply => (reply.kind === 'table' ? reply.table.toArray() : []), () => [])
         const shown = this.root ? leaves(this.root).map(leaf => leaf.view) : []
         const windows = (id: string) => shown.filter(view => view === id).length
         const views = [...this.views.values()]
           .sort((a, b) => windows(a.id) - windows(b.id))
-          .map(view => ({ label: this.labels.get(view.id) ?? view.id, detail: view.kind, hint: windows(view.id) ? '' : 'No window', value: view.id }))
+          .map(view => ({ label: this.labels.get(view.id) ?? view.id, detail: view.kind, hint: windows(view.id) ? '' : 'No window', value: () => show(view.id) }))
         // A terminal or a REPL runs while a window shows it.
         const running = [...new Set(shown.filter(view => /^(terminal|repl)\//.test(view)))].map(view => ({
           label: this.label(leaves(this.root!).find(leaf => leaf.view === view)!),
           detail: view.startsWith('repl/') ? 'REPL' : 'terminal',
-          value: view,
+          value: () => show(view),
         }))
-        const fresh = crypto.randomUUID().slice(0, 8)
+        // The host gives the id of the new view; the window shows it once the list of views has it.
+        // Two view types of one kind are told apart by the name of the type.
+        const drawn = types.filter(({ kind }) => renderers.has(kind))
+        const fresh = drawn.map(({ type, kind }) => ({
+          label: `New ${kind}`,
+          detail: drawn.filter(other => other.kind === kind).length > 1 ? type : kind,
+          value: async () => {
+            const { id } = await rt.request('views', 'view.add', { type })
+            await this.list()
+            show(id)
+          },
+        }))
+        const id = crypto.randomUUID().slice(0, 8)
         const choices = [
           ...views,
           ...running,
-          { label: 'New terminal', detail: 'terminal', value: `terminal/${fresh}` },
-          { label: 'New REPL', detail: 'REPL', value: `repl/${fresh}` },
+          ...fresh,
+          { label: 'New terminal', detail: 'terminal', value: () => show(`terminal/${id}`) },
+          { label: 'New REPL', detail: 'REPL', value: () => show(`repl/${id}`) },
         ]
-        pick('View', choices, id =>
-          change((root, leaf) => {
-            leaf.view = id
-            // A terminal or a REPL keeps its label in each window that shows it.
-            leaf.label = leaves(root).find(other => other.view === id && other !== leaf)?.label
-            return root
-          }),
-        )
+        pick('View', choices, chosen => chosen())
+      },
+    })
+
+    // Remove the view of the focused window from the workspace, for every client. Its windows close.
+    commands.set('view.remove', {
+      title: 'Remove view',
+      run: () => {
+        const view = this.root && leaves(this.root).find(leaf => leaf.id === this.focused)?.view
+        if (!view || /^(terminal|repl)\//.test(view)) return
+        rt.request(`view/${view}`, 'view.remove').catch(() => {})
+        unshow(view)
       },
     })
 
@@ -300,19 +335,10 @@ class DBTiling extends HTMLElement {
       },
     })
 
-    // A terminal or a REPL whose process exited closes its windows. When it has the only window, that
-    // window shows the first view of the workspace instead.
+    // A terminal or a REPL whose process exited closes its windows.
     this.addEventListener('db-exited', event => {
       const view = this.root && leaves(this.root).find(leaf => leaf.id === (event.target as HTMLElement).closest<DBWindow>('db-window')?.dataset.id)?.view
-      if (!view) return
-      change(root => {
-        for (const leaf of leaves(root)) {
-          if (leaf.view !== view) continue
-          if (!isSplit(root)) return this.views.size ? { id: leaf.id, view: [...this.views.keys()][0] } : root
-          root = remove(root, leaf)
-        }
-        return root
-      })
+      if (view) unshow(view)
     })
 
     // The terminal renderer tells its window the title that the program sets.
@@ -490,6 +516,19 @@ class DBTiling extends HTMLElement {
   label(leaf: Leaf): string {
     if (!/^(terminal|repl)\//.test(leaf.view)) return this.labels.get(leaf.view) ?? leaf.view
     return leaf.label || this.windows.get(leaf.id)?.programTitle || (leaf.view.startsWith('repl/') ? 'julia' : 'terminal')
+  }
+
+  // Read the views of the workspace, and show them.
+  async list() {
+    const reply = await rt.read('views')
+    this.views.clear()
+    this.labels.clear()
+    for (const row of reply.kind === 'views' ? reply.table.toArray() : []) {
+      this.views.set(row.id, { id: row.id, kind: row.kind, inputs: JSON.parse(row.inputs), outputs: JSON.parse(row.outputs), state: JSON.parse(row.state) })
+      this.labels.set(row.id, row.label)
+    }
+    this.loaded.views = true
+    this.render()
   }
 
   store() {
