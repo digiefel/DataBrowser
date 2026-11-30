@@ -7,6 +7,9 @@
 //     terminal/<id>/size   ◀── the rows and columns that fit the window
 //     terminal/<id>/input  ◀── keys and pasted text
 //
+// A REPL of the workspace, which `repl.new` opens as `repl/<id>`, has the same four addresses in
+// the Julia host, which runs the REPL in the process of the workspace.
+//
 // The emulator holds the end of the output only. The renderer reads the last bytes when the
 // window opens, then the new bytes as they arrive, and older bytes when the user scrolls back
 // to the first line that the emulator holds.
@@ -40,7 +43,8 @@ const LIGHT = [0x24292e, 0xd73a49, 0x22863a, 0xb08800, 0x0366d6, 0x6f42c1, 0x1b7
 const hex = (color: number) => `#${color.toString(16).padStart(6, '0')}`
 
 export default renderer('terminal', async (el, rt, view) => {
-  const address = `terminal/${view.id}`
+  // `terminal/<id>` or `repl/<id>`.
+  const address = view.id
   const canvas = document.createElement('canvas')
   const input = document.createElement('textarea')
   const status = document.createElement('div')
@@ -213,10 +217,12 @@ export default renderer('terminal', async (el, rt, view) => {
   }
   rt.subscribe(`${address}/size`, sized)
 
-  // Start the shell of the user in the folder of the workspace. The server leaves a terminal that runs as it is.
-  // TODO: other commands, such as a Julia REPL, as commands of their own beside `terminal.new`.
+  // Start the shell of the user in the folder of the workspace, or the REPL. A terminal or a REPL that runs stays as it is.
   const start = async () => {
-    await rt.request(address, 'terminal.start', { command: '', args: [], folder: '', env: {}, limit: LIMIT, ...fit() }).catch(error => (status.textContent = error.message))
+    const started = address.startsWith('repl/')
+      ? rt.request(address, 'repl.start', fit())
+      : rt.request(address, 'terminal.start', { command: '', args: [], folder: '', env: {}, limit: LIMIT, ...fit() })
+    await started.catch(error => (status.textContent = error.message))
   }
   // The server holds no terminal after it starts, so the terminal starts again, and prints after its old output.
   rt.subscribe(`${address}/status`, async () => {
@@ -249,7 +255,8 @@ export default renderer('terminal', async (el, rt, view) => {
   input.addEventListener('keydown', event => {
     if (keys.has(keyName(event)) || event.metaKey) return
     event.preventDefault()
-    if (state === 'running') send(emulator.key(event))
+    // The emulator exists once the window has read the first output.
+    if (state === 'running' && emulator) send(emulator.key(event))
     else if (event.key === 'Enter') start()
   })
   input.addEventListener('paste', event => {

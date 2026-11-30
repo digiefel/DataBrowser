@@ -22,6 +22,7 @@ export const keys = new Map<string, string>(
     'Alt+Q': 'window.close',
     'Alt+Z': 'window.zoom',
     'Alt+T': 'terminal.new',
+    'Alt+R': 'repl.new',
     'Alt+H': 'window.focus-left',
     'Alt+J': 'window.focus-down',
     'Alt+K': 'window.focus-up',

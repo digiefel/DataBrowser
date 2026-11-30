@@ -33,6 +33,7 @@ using DataBrowserPlots
 # gives `serve_plots` of DataBrowserPlots its method.
 import Bonito, WGLMakie
 
+include("REPLs.jl")
 include("RuntimeInterface.jl")
 include("Browser.jl")
 include("Precompile.jl")

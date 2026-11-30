@@ -14,7 +14,7 @@ import { renderers, type View } from './renderer'
 import { commands, keyOf, run } from './commands'
 import { pick } from './picker'
 import { toggleStatus } from './status'
-import { ancestors, insert, isSplit, leaves, neighbor, place, remove, replace, tile, type Direction, type Layout, type Leaf, type Rect, type Split } from './layout'
+import { ancestors, insert, isSplit, leaves, neighbor, place, remove, tile, type Direction, type Layout, type Leaf, type Rect, type Split } from './layout'
 
 // Whether two JSON values are equal, whatever the order of their keys.
 const same = (a: any, b: any): boolean =>
@@ -157,14 +157,14 @@ class DBTiling extends HTMLElement {
     })
 
     // Change the layout around the focused window, show it, and store it in the workspace. A terminal
-    // that no window shows any more stops, as a terminal stops when its last tab closes.
+    // or a REPL that no window shows any more stops, as a terminal stops when its last tab closes.
     const change = (f: (root: Layout, leaf: Leaf) => Layout) => {
       const leaf = this.root && leaves(this.root).find(leaf => leaf.id === this.focused)
       if (!this.root || !leaf) return
-      const terminals = leaves(this.root).filter(leaf => leaf.view.startsWith('terminal/'))
+      const terminals = leaves(this.root).filter(leaf => /^(terminal|repl)\//.test(leaf.view))
       this.layout = f(this.root, leaf)
       const kept = new Set(leaves(this.layout).map(leaf => leaf.view))
-      for (const { view } of terminals) if (!kept.has(view)) rt.request(view, 'terminal.stop', {}).catch(() => {})
+      for (const { view } of terminals) if (!kept.has(view)) rt.request(view, `${view.split('/')[0]}.stop`, {}).catch(() => {})
       this.store()
       this.render()
     }
@@ -223,17 +223,16 @@ class DBTiling extends HTMLElement {
       },
     })
 
-    // Show a new terminal in a new window below the focused one. Its window starts the shell of the user.
-    commands.set('terminal.new', {
-      title: 'New terminal',
-      run: () =>
-        change((root, leaf) => {
-          const second = { id: crypto.randomUUID().slice(0, 8), view: `terminal/${crypto.randomUUID().slice(0, 8)}` }
-          this.focused = second.id
-          this.zoomed = ''
-          return replace(root, leaf, { split: 'down', ratio: 0.5, first: leaf, second })
-        }),
-    })
+    // Show a new terminal or REPL in a new window below the focused one. Its window starts the shell of the user, or the REPL.
+    const open = (kind: 'terminal' | 'repl') => () =>
+      change((root, leaf) => {
+        const second = { id: crypto.randomUUID().slice(0, 8), view: `${kind}/${crypto.randomUUID().slice(0, 8)}` }
+        this.focused = second.id
+        this.zoomed = ''
+        return insert(root, leaf, second, 'down')
+      })
+    commands.set('terminal.new', { title: 'New terminal', run: open('terminal') })
+    commands.set('repl.new', { title: 'New REPL', run: open('repl') })
 
     // The focused window and the window `id` exchange their places; the focus stays with the window that moved.
     const swap = (id: string | undefined) =>
@@ -405,9 +404,9 @@ class DBTiling extends HTMLElement {
         this.windows.set(leaf.id, window)
         this.screen.append(window)
       }
-      // A window shows a view of the workspace, or a terminal of the client.
-      const terminal = leaf.view.startsWith('terminal/') ? leaf.view.slice('terminal/'.length) : ''
-      window.show(leaf.view, terminal ? { id: terminal, kind: 'terminal', inputs: {}, outputs: {}, state: {} } : this.views.get(leaf.view))
+      // A window shows a view of the workspace, or a terminal or a REPL, which the terminal renderer draws.
+      const terminal = /^(terminal|repl)\//.test(leaf.view)
+      window.show(leaf.view, terminal ? { id: leaf.view, kind: 'terminal', inputs: {}, outputs: {}, state: {} } : this.views.get(leaf.view))
       const { x, y, w, h } = this.zoomed === leaf.id ? { x: 0, y: 0, w: 1, h: 1 } : this.rects.get(leaf.id)!
       box(window, Math.round(x * width), Math.round(y * height), Math.round((x + w) * width) - (x + w < 1 ? 1 : 0), Math.round((y + h) * height) - (y + h < 1 ? 1 : 0))
       window.hidden = this.zoomed !== '' && this.zoomed !== leaf.id

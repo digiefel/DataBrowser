@@ -92,8 +92,8 @@ JSON.
 | `write` | gives the output, the state, the layout or the selection at `address` the value `value` | none |
 | `request` | does what `name` names to what `address` names, with `arguments` | `reply`, with the result |
 
-The reply to `hello` lists the operations of the host. The Julia host has `subscribe`, `read` and
-`write`, and the terminal server also has `request`.
+The reply to `hello` lists the operations of the host. The Julia host and the terminal server
+have all four.
 
 ### Subscribing
 
@@ -238,7 +238,8 @@ request is about, and so which host receives it; `name` names what to do, such a
                                                       ◀─ {"op":"reply","request":4,"result":{...}}
 ```
 
-The terminal server has the requests that [Terminals](#Terminals) lists. The Julia host has none.
+The terminal server has the requests that [Terminals](#Terminals) lists, and the Julia host those
+that [REPLs](#REPLs) lists.
 
 ### Errors
 
@@ -284,6 +285,21 @@ The server keeps the output of each terminal in files, and keeps nothing else: a
 again, every terminal is `absent` until a client sends `terminal.start` for it, and the new
 process prints after the last position of the old output.
 `DataBrowserLive/terminal-server/README.md` describes the server and its files.
+
+### REPLs
+
+The Julia host owns the addresses that start with `repl/`. A *REPL* with the id `x` is a Julia
+REPL that runs in the process of the workspace, and it has the four addresses of a terminal, with
+the same values: `repl/x/output`, `repl/x/input`, `repl/x/size` and `repl/x/status`. A client
+therefore shows a REPL as it shows a terminal. The requests of the Julia host:
+
+| `name` | `address` | What the host does |
+| --- | --- | --- |
+| `repl.start` | `repl/x` | starts the REPL `x`, with the size `rows` and `columns`; a REPL that runs stays as it is |
+| `repl.stop` | `repl/x` | stops the REPL, and deletes the output |
+
+The host keeps the output in memory, up to 64 MiB, and the REPLs end with the process. After Ctrl+D,
+the status of a REPL is `exited`, and `repl.start` starts it again, printing after its old output.
 
 ## Writing a renderer
 

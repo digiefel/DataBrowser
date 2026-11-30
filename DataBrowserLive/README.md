@@ -65,6 +65,7 @@ type, and runs the chosen command with Enter. Alt is the Option key on a Mac.
 | `Alt+Shift+H` `J` `K` `L` | `window.swap-left`, `-down`, `-up`, `-right` | Swap the focused window with the window on that side |
 | `Ctrl+Alt+H` `J` `K` `L` | `window.resize-left`, `-down`, `-up`, `-right` | Move the nearest border of the focused window |
 | `Alt+T` | `terminal.new` | Open a new terminal in a window below the focused one |
+| `Alt+R` | `repl.new` | Open a new REPL of the workspace in a window below the focused one |
 | `Alt+C` | `table.columns` | Pick a column of the table in the focused window, to hide it or show it again |
 
 The arrow keys work in place of `H`, `J`, `K` and `L`.
@@ -159,6 +160,10 @@ table above run their commands, and every other key goes to the process.
 `terminal.new` opens a new terminal, which runs the shell of the user in the folder of the
 workspace, and closing the last window of a terminal stops it. The layout names the window of a
 terminal `terminal/<id>`.
+
+`repl.new` opens a new REPL of the workspace: the Julia REPL, which the Julia host runs in the
+process of the workspace. Its window is a terminal window, named `repl/<id>` in the layout, and
+closing its last window stops the REPL.
 
 ## Test
 

@@ -381,6 +381,13 @@ window stops it. The shell runs in the *terminal server*, a program of the clien
 output in the folder `databrowser.terminals`, so the shell keeps running while the client or the
 Julia process restarts. [The runtime interface](runtime-interface.md#Terminals) describes it.
 
+A window can also show a *REPL* of the workspace: the Julia REPL, running in the Julia process
+that holds the workspace. It runs code in `Main`, where the script that opened the workspace
+defined `workspace` and its other names, and it has the help, package and shell modes of the Julia
+REPL. The command `repl.new` (Alt+R) opens one in a new window, and closing its last window stops
+it. What the code prints shows in the REPL, and Ctrl+C stops code that waits, such as `sleep`. The
+REPL ends with the Julia process, and `exit()` ends that process.
+
 The whole example runs with:
 
 ```bash

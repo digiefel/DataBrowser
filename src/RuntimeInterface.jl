@@ -6,7 +6,7 @@
 # ```text
 #     client                                               host
 #     {op: "hello"}                                     ─▶
-#                                                       ◀─ {op: "hello", capabilities: ["subscribe", "read", "write"]}
+#                                                       ◀─ {op: "hello", capabilities: ["subscribe", "read", "write", "request"]}
 #     {op: "subscribe", address: A}                     ─▶
 #                                                       ◀─ {op: "revision", address: A, revision: N}
 #                                                          now, and again at each new revision
@@ -16,7 +16,14 @@
 #                                                       ◀─ {op: "read", request: R, address: A, revision: N,
 #                                                           working: B, kind: K, ...}
 #     {op: "write", address: A, value: V}               ─▶
+#     {op: "request", request: R, address: A,
+#      name: NAME, arguments: {...}}                    ─▶
+#                                                       ◀─ {op: "reply", request: R, result: ...}
 # ```
+#
+# The addresses that start with `repl/` name the REPLs of the host, which `REPLs.jl` describes, and
+# the requests `repl.start` and `repl.stop` start and stop them. Every other address names a value
+# of the workspace.
 #
 # An *address* names a value of the workspace, such as `views` or `view/table1/input/rows`, and a
 # *revision* is a number that increases each time the value changes: see `subscribe`, `read` and
@@ -171,6 +178,7 @@ function serve(workspace)
     server = Sockets.listen(path)
     write(found, path)
     plots = DataBrowserPlots.serve_plots(workspace)
+    repls = REPLs()
     errormonitor(Threads.@spawn begin
         clients = Sockets.PipeEndpoint[]
         try
@@ -185,13 +193,14 @@ function serve(workspace)
                 ## 0.1 ms: ten times the round trip of a small message.
                 ## TODO: a read that takes long, such as a sorted table of a million rows,
                 ## holds the interactive thread; give such a read to another thread.
-                errormonitor(Threads.@spawn :interactive answer(workspace, client))
+                errormonitor(Threads.@spawn :interactive answer(workspace, repls, client))
             end
         catch error
             ## `close` on the server ends `accept` with an error.
             isopen(server) && rethrow()
         finally
             foreach(close, clients)
+            close(repls)
             rm(found; force=true)
             close(plots)
         end
@@ -200,7 +209,7 @@ function serve(workspace)
 end
 
 # Answer the messages of one client until it disconnects.
-function answer(workspace, socket)::Nothing
+function answer(workspace, repls::REPLs, socket)::Nothing
     subscriptions = Dict{String,Any}()
     sending = ReentrantLock()
     ## One frame: the length of the map, then the map. A client that left takes no frame. Each frame
@@ -225,14 +234,16 @@ function answer(workspace, socket)::Nothing
         while !eof(socket)
             message = MsgPack.unpack(read(socket, ltoh(read(socket, UInt32))))
             op, address = get(message, "op", nothing), get(message, "address", "")
+            ## The REPLs of the host, or the workspace.
+            target = startswith(address, "repl/") ? repls : workspace
             try
                 if op == "hello"
-                    send((; op="hello", capabilities=["subscribe", "read", "write"]))
+                    send((; op="hello", capabilities=["subscribe", "read", "write", "request"]))
                 elseif op == "subscribe"
                     ## A second subscription to an address replaces the first, and sends the
                     ## revision again.
                     haskey(subscriptions, address) && close(pop!(subscriptions, address))
-                    subscriptions[address] = subscribe(workspace, address) do revision
+                    subscriptions[address] = subscribe(target, address) do revision
                         send((; op="revision", address, revision))
                     end
                 elseif op == "unsubscribe"
@@ -241,13 +252,16 @@ function answer(workspace, socket)::Nothing
                     ## The fields that name the part are the keyword arguments of `read`.
                     asked = (Symbol(name) => name in ("rows", "range", "fields") ? span(value) : name == "ranges" ? map(span, value) : value
                         for (name, value) in message if !(name in ("op", "request", "address")))
-                    found = read(workspace, address; asked...)
+                    found = read(target, address; asked...)
                     reply = wire(Base.structdiff(found, (; table=0, values=0)))
                     haskey(found, :table) && (reply["table"] = batch(found.table, stream))
                     haskey(found, :values) && merge!(reply, Dict("values" => batch((; values=vec(found.values))), "shape" => collect(size(found.values))))
                     send(merge!(reply, Dict("op" => "read", "request" => message["request"], "address" => address)))
                 elseif op == "write"
-                    write!(workspace, address, message["value"])
+                    write!(target, address, message["value"])
+                elseif op == "request" && target isa REPLs
+                    result = request(repls, address, message["name"], message["arguments"])
+                    send((; op="reply", request=message["request"], result))
                 else
                     error("The runtime interface has no op '$op'")
                 end
