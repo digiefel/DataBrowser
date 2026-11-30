@@ -321,7 +321,13 @@ function unvisualize!(workspace::Workspace, id::AbstractString)::Dict{String,Any
         views.unsaved = true
         removed
     end
-    @lock workspace.trees delete!(workspace.trees[].views, id)
+    @lock workspace.trees begin
+        trees = workspace.trees[]
+        delete!(trees.views, id)
+        delete!(trees.placements, id)
+        ## The lists of the items that the tree view shows under each group go with it.
+        foreach(lists -> filter!(entry -> !(entry.first isa Pair && entry.first.first == id), lists), (trees.members, trees.numbers, trees.moved))
+    end
     notify(views.event)
     notify(views.changed)
     return removed

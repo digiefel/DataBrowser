@@ -881,13 +881,19 @@ function sync_item_row!(workspace::Workspace, x::Int32)::Nothing
     item = engine.source_item[x]
     engine.label[x] = v != 0 ? engine.value_label[v] : item isa AbstractDataSourceItem ? label(item) :
         item isa AbstractDataSource ? label(item) : item isa Type ? engine.label[x] : engine.ids[x]
-    engine.type[x] = v == 0 ? Any : engine.value_type[v]
+    earlier, engine.type[x] = engine.type[x], v == 0 ? Any : engine.value_type[v]
+    ## When the kind of a group changes, its members take their places again in the tree views.
+    if earlier != engine.type[x] && haskey(engine.members, x)
+        @lock workspace.trees for placement in values(workspace.trees[].placements), m in engine.members[x]
+            x in engine.groups[m] && place!(workspace, placement, m)
+        end
+    end
     source = version == 0 ? Int32(0) : engine.origin[last(engine.versions[x])]
     source == engine.source[x] || (engine.source[x] = source; push!(engine.joins, x))
     push!(workspace.changed, x)
     push!(engine.restates, x)
     filed!(workspace, x)
-    rooted!(workspace, x)
+    listed!(workspace, x)
     return nothing
 end
 
@@ -1074,7 +1080,7 @@ function rejoin!(workspace::Workspace, x::Int32)::Nothing
     foreach(g -> set_group_membership!(workspace, x, g, holds(engine, x, g)), engine.parents[x])
     any(g -> !holds(engine, x, g), engine.groups[x]) &&
         foreach(g -> set_group_membership!(workspace, x, g, holds(engine, x, g)), collect(engine.groups[x]))
-    rooted!(workspace, x)
+    listed!(workspace, x)
     return nothing
 end
 
@@ -1091,7 +1097,7 @@ function set_group_membership!(workspace::Workspace, x::Int32, group::Int32, hol
         push!(workspace.changed, x)
         holds || recount!(workspace, engine.ids[group], engine.ids[x], false)
         shown!(workspace, x)
-        rooted!(workspace, x)
+        listed!(workspace, x)
         ## The members of `x` that `group` also holds show under `group` only through `x` now.
         for m in get(engine.members, x, ())
             group in engine.groups[m] && shown!(workspace, m)

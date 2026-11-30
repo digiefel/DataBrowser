@@ -748,7 +748,7 @@ When the next session opens on `source`, `load_catalog` reads the databases of t
 `changed = true`, rebuilds `ProcessMethods` for each saved type, and sets `pending = true` on every
 strong edge while counting `waiting` for each reader (if the databases are empty, it starts with an
 empty `Engine`), and `restore_selections!` assigns each kept selection to its item again. `Workspace` then
-populates `Items(engine)` and `workspace.trees` (`shown!` and `rooted!`) so restored items and tree
+populates `Items(engine)` and `workspace.trees` (`shown!` and `listed!`) so restored items and tree
 views display keys, labels, groups, and metadata at once. Next, `scan_source!` walks the source and
 runs `upsert_source_item!` in batches of 256:
 
@@ -964,7 +964,7 @@ renders each `PlotView` with WGLMakie and Bonito in a web page embedded by the p
 | [The runtime interface](runtime-interface.md) | Socket framing, MessagePack messages, Arrow tables, terminals, and writing renderers |
 | [`view_contract.jl`](code/lib/DataBrowserAPI/src/view_contract.md) | `AbstractView`, `ViewInput`, `ViewOutput`, `LiveSelection`, `FixedItems`, `Link`, and `Computed` |
 | [`Views.jl`](code/lib/DataBrowserCore/src/Workspace/Views.md) | `TableView`, `ValueView`, `visualize!`, `tell!`, `loaded`, `read`, `write!`, and `databrowser.toml` |
-| [`Tree.jl`](code/lib/DataBrowserCore/src/Workspace/Tree.md) | `TreeView`, `AllItems`, the groups that a tree groups by, incremental group membership in `Trees`, and windowed tree line reads |
+| [`Tree.jl`](code/lib/DataBrowserCore/src/Workspace/Tree.md) | `TreeView`, `AllItems`, incremental group membership in `Trees`, the place of each item in each tree view (`Placement`, which the bookkeeper keeps per change and places again in batches after a change of `groupby`), and windowed tree line reads |
 | [`RuntimeInterface.jl`](code/src/RuntimeInterface.md) | `serve` and Unix-socket client handling |
 
 ## Subpackages

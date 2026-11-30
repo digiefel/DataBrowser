@@ -29,6 +29,14 @@ API.read(::TreeProject, ::TreeSource, file::TreeFile) = file.name == "run" ? Run
 # The tree groups by every group.
 API.groupby(::TreeProject, ::Type{<:API.AbstractGroup}) = true
 
+# The lines of the tree view `tree` once the workspace has placed its items under their groups: a
+# read asks the workspace to place them, and the workspace places them between its other work.
+function placed(workspace; rows=nothing)
+    read(workspace, "view/tree/input/items"; rows)
+    W.wait_workspace_idle!(workspace; timeout=20)
+    return read(workspace, "view/tree/input/items"; rows)
+end
+
 @testset "tree view: lines, counts and selection" begin
     workspace = W.open_workspace(TreeProject(), TreeSource(); cache=false)
     try
@@ -37,7 +45,7 @@ API.groupby(::TreeProject, ::Type{<:API.AbstractGroup}) = true
         lines(; rows=nothing) = read(workspace, "view/tree/input/items"; rows)
 
         # Only the group of the source is in no group.
-        @test W.Tables.columntable(lines().table) == (id=["samples"], label=["samples"], depth=[0], group=[true], expanded=[false], count=[2],
+        @test W.Tables.columntable(placed(workspace).table) == (id=["samples"], label=["samples"], depth=[0], group=[true], expanded=[false], count=[2],
             readiness=["CURRENT"], passes=[true], color=[""])
 
         # The group of the source also holds `a` and `b`, which show only under `run`.
@@ -76,18 +84,18 @@ end
     try
         W.wait_workspace_idle!(workspace; timeout=20)
         W.visualize!(workspace, W.TreeView(; expanded=["samples", "run"]); id="tree")
-        lines() = read(workspace, "view/tree/input/items").table
+        lines() = placed(workspace).table
         @test read(workspace, "grouptypes").table.kind == ["Run", "SourceGroup"]
 
-        # Without `run`, its members show in its place.
+        # Without `run`, its members show under `samples`, beside it.
         W.write!(workspace, "view/tree/state/groupby", Dict("Run" => false))
-        @test lines().id == ["samples", "a", "b", "c"] && lines().count[1] == 3
-        # Without any group, the tree is a flat list of the items.
+        @test lines().id == ["samples", "a", "b", "c", "run"] && lines().count[1] == 4
+        # Without any group, the tree is a flat list of the items, groups included.
         W.write!(workspace, "view/tree/state/groupby", Dict("Run" => false, "SourceGroup" => false))
-        @test lines().id == ["a", "b", "c"]
-        # By `run` alone, `c` shows beside it at the first level.
+        @test lines().id == ["a", "b", "c", "run", "samples"] && !any(lines().group)
+        # By `run` alone, `c` and `samples` show beside it at the first level.
         W.write!(workspace, "view/tree/state/groupby", Dict("SourceGroup" => false))
-        @test lines().id == ["c", "run", "a", "b"]
+        @test lines().id == ["c", "run", "a", "b", "samples"]
     finally
         W.close_workspace!(workspace)
         rm(joinpath(dirname(Base.active_project()), "databrowser.toml"); force=true)
@@ -103,7 +111,7 @@ end
                 try
                     W.wait_workspace_idle!(workspace; timeout=20)
                     W.visualize!(workspace, W.TreeView(); id="tree")
-                    @test read(workspace, "view/tree/input/items").table.count == [2]
+                    @test placed(workspace).table.count == [2]
                 finally
                     W.close_workspace!(workspace)
                 end

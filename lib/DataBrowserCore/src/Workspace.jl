@@ -309,20 +309,21 @@ end
 # - `members`, the lists of ids that a tree shows, in the order in which their items first came to
 #   the workspace, which is the order of the source for the items read from it. Under the id of a
 #   group, the list holds its members, and under `(:failed, id)`, its members that are source items
-#   whose read failed. Under `:inbox`, the list holds the source items whose read has given no
-#   result yet, and under `:failed`, those whose read failed: these show in no other list, except
-#   their own list of each group. `numbers` holds the number of each id in the table `items`,
+#   whose read failed. Under `:items`, the list holds every item that a tree can show, and under
+#   `(:failed, :items)`, every failed read. Under `:inbox`, the list holds the source items whose
+#   read has given no result yet, and under `:failed`, those whose read failed. Under `view => id`
+#   and `view => (:failed, id)`, the list holds the items that the tree view `view` shows under the
+#   group `id` (see `Placement`). `numbers` holds the number of each id in the table `items`,
 #   which gives that order. `moved` holds, for each list, the values that joined or left it since
 #   the last read, with their numbers; a read applies them, so that a value takes no time to join
 #   or leave.
 # - `filed`, the list of each source item, by its number, that shows in the inbox (`:inbox`) or with
 #   the failed reads (`:failed`); every other value shows in the tree. Only the bookkeeper uses it.
-# - `roots`, the items that are in no group, which a tree of every item shows at its first level,
-#   and `failed_roots`, the failed reads that are in no group. Their lists in `members` are under
-#   `:roots` and `(:failed, :roots)`.
+# - `items` and `failed_items`, the ids in the lists `:items` and `(:failed, :items)`.
 # - `changes`, the number of changes of `members`.
 # - `views`, what each tree view kept from its last read, and the order of the rows of each sorted
 #   table view (see `ViewTree`).
+# - `placements`, where each tree view places the items, by the id of the view (see `Placement`).
 
 # One list of ids as a tree view shows it, at one place of the tree: the first level, or the
 # members of an expanded group. `positions` holds the positions in `list` of the expanded groups
@@ -344,9 +345,10 @@ end
 # sorted in `orders`; and the filters `filters` of the view, with what they found for each item in
 # `verdicts`: whether they hide the item, and whether it passes them. Under the key of a list in
 # `members`, `orders` holds what the list was sorted from, the ids in the order of the view and the
-# sort key of each. Under the same key, `nested` holds the ids that show in the list, as the state
-# `groupby` of the view says, with what they were made from (see `lines`). A sorted table view keeps
-# its `sort` and, under `:rows`, the order of its rows.
+# sort key of each. Under `:items` and `(:failed, :items)`, `unplaced` holds the items of these
+# lists that the view places under no group, with their numbers and the value of `changes` that
+# they were found at. A sorted table view keeps its `sort` and, under `:rows`, the order of its
+# rows.
 mutable struct ViewTree
     key::Any
     shape::Shown
@@ -354,23 +356,46 @@ mutable struct ViewTree
     orders::Dict{Any,Tuple{Any,Vector{String},Vector{Any}}}
     filters::Any
     verdicts::Dict{String,Tuple{Bool,Bool}}
-    nested::Dict{Any,Tuple{Vector{String},Any}}
+    unplaced::Dict{Any,Tuple{Int,Vector{String},Vector{Int32}}}
 end
 ViewTree() = ViewTree(nothing, Shown(String[], 0, Int[], Shown[], Int[], 0, true), Pair{Symbol,Bool}[],
-    Dict{Any,Tuple{Any,Vector{String},Vector{Any}}}(), nothing, Dict{String,Tuple{Bool,Bool}}(), Dict{Any,Tuple{Vector{String},Any}}())
+    Dict{Any,Tuple{Any,Vector{String},Vector{Any}}}(), nothing, Dict{String,Tuple{Bool,Bool}}(),
+    Dict{Any,Tuple{Int,Vector{String},Vector{Int32}}}())
+
+# Where the tree view with the id `view` places the items, as its state `groupby` says (see
+# `place!`). The bookkeeper changes it, under the lock of the trees, except for `wanted`, the state
+# `groupby` that the last read of the view found:
+#
+# - `groupby`, the state `groupby` that the items are placed by, and `hooked`, what
+#   `DataBrowserAPI.groupby` answered for each type.
+# - `places`, the groups that each item shows under, by the id of the item: the id of each group,
+#   or `(:failed, id)` for a failed read. The items show in the lists `view => id` and
+#   `view => (:failed, id)` of `Trees.members`. An item that shows under no group shows at the
+#   first level.
+# - `sweep`, the number of the last time that the bookkeeper started to place every item again.
+mutable struct Placement
+    const view::String
+    wanted::Union{Nothing,Dict{String,Bool}}
+    groupby::Dict{String,Bool}
+    hooked::Dict{Type,Bool}
+    places::Dict{String,Vector{Any}}
+    sweep::Int
+end
+Placement(view::String) = Placement(view, nothing, Dict{String,Bool}(), Dict{Type,Bool}(), Dict{String,Vector{Any}}(), 0)
 
 struct Trees
     members::Dict{Any,Vector{String}}
     numbers::Dict{Any,Vector{Int32}}
     moved::Dict{Any,Vector{Tuple{String,Int32,Bool}}}
     filed::Dict{Int32,Symbol}
-    roots::Set{String}
-    failed_roots::Set{String}
+    items::Set{String}
+    failed_items::Set{String}
     changes::Base.RefValue{Int}
     views::Dict{String,ViewTree}
+    placements::Dict{String,Placement}
 end
 Trees() = Trees(Dict{Any,Vector{String}}(), Dict{Any,Vector{Int32}}(), Dict{Any,Vector{Tuple{String,Int32,Bool}}}(), Dict{Int32,Symbol}(),
-    Set{String}(), Set{String}(), Ref(0), Dict{String,ViewTree}())
+    Set{String}(), Set{String}(), Ref(0), Dict{String,ViewTree}(), Dict{String,Placement}())
 
 """
 One open project/source pair and all package-managed state belonging to it.
@@ -420,7 +445,7 @@ mutable struct Workspace
     @atomic shared::Shared
     shared_lock::ReentrantLock
     views::Views
-    ## What the tree views keep, under its lock; `recount!` and `rooted!` change it.
+    ## What the tree views keep, under its lock; `recount!`, `listed!` and `place!` change it.
     trees::Base.Lockable{Trees,ReentrantLock}
     cache::WorkspaceCache
     ## The catalog that saves the tables of `engine`, while the workspace runs with a cache.
@@ -490,7 +515,7 @@ function Workspace(
     for x in Int32(1):Int32(length(engine.ids))
         filed!(workspace, x)
         shown!(workspace, x)
-        rooted!(workspace, x)
+        listed!(workspace, x)
     end
     catalog === nothing || restore_selections!(workspace)
     reselected!(workspace)

@@ -103,9 +103,9 @@ DataBrowser provides four view types:
 | `ValueView` | `:value` | `items` | `selection` | `image`, `expanded` |
 
 A `TableView` shows one row for each item of its input, with the metadata of the item in the
-columns. A `TreeView` shows items as a tree in which a group holds its members, for the groups
-that its state `groupby` chooses. A source item whose read has given no result yet shows in no
-tree, but in the list at the address `inbox`; one whose read failed shows in the list at `failed`,
+columns. A `TreeView` shows items as a tree in which a group holds its members, for the kinds of
+groups that its state `groupby` chooses. A source item whose read has given no result yet shows in
+no tree, but in the list at the address `inbox`; one whose read failed shows in the list at `failed`,
 and in the tree when its state `failed` is `"show"` or `"only"`. A `PlotView` shows a plot that `register_plot!` added for the type of its items. A `ValueView` shows the data
 of each item, which is a value of any type: a table, an array, a text, a struct, or a function.
 
@@ -383,29 +383,37 @@ write!(workspace, "view/tree/state/expanded", [lines.id[1]])
 read(workspace, "view/tree/input/items").total    # 3: the group and its two members
 ```
 
-The state `groupby` says which groups the tree shows. Each group has a *kind*, the name of the type
-of its value, as `label(T)` gives it. An item shows under its nearest groups of a kind that the tree
-groups by, and a group of any other kind does not show: its members take its place, at any depth.
-The state maps a kind to `true` or `false`, and a kind that it does not name follows the project,
-through `DataBrowserAPI.groupby`. A project groups by no kind unless it says otherwise, so the tree
-is then a flat list of the items. For a folder `run`, a group of kind `Folder`, that holds a file
-`a.dat`, a group of kind `File` that lists the two items read from it:
+The state `groupby` says which groups the tree groups by. Each group has a *kind*, the name of the
+type of its value, as `label(T)` gives it. An item shows under its nearest groups of a kind that
+the tree groups by, and at the first level when it has none. A group of any other kind is an item
+like any other: it shows as a line at its own place, with nothing under it. The state maps a kind
+to `true` or `false`, and a kind that it does not name follows the project, through
+`DataBrowserAPI.groupby`. A project groups by no kind unless it says otherwise, so the tree is then
+a flat list of every item, the groups among them. For a folder `run`, a group of kind `Folder`,
+that holds a file `a.dat`, a group of kind `File` that lists the two items read from it:
 
 ```text
     groupby                                   the tree
     ───────                                   ────────
-    Dict()                                    a.dat#1
+    Dict()                                    a.dat
+                                              a.dat#1
                                               a.dat#2
+                                              run
 
     Dict("File" => true)                      ▾ a.dat
                                                   a.dat#1
                                                   a.dat#2
+                                              run
 
     Dict("Folder" => true, "File" => true)    ▾ run
                                                   ▾ a.dat
                                                       a.dat#1
                                                       a.dat#2
 ```
+
+When the state `groupby` changes, the workspace places every item again, a batch at a time between
+its other work. Each read of the tree shows the items placed so far, so in a large workspace the
+items move to their new places over the next moments.
 
 ```julia
 write!(workspace, "view/tree/state/groupby", Dict("Folder" => true, "File" => true))

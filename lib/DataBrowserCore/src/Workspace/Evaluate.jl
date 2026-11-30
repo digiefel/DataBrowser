@@ -515,9 +515,10 @@ end
     check_code!(workspace)
 
 Make the computations whose code changed stale, so that they are computed again, and add or release
-the calls of the pipeline whose methods apply now, or no longer apply. The code revision of a
-signature is computed again only when a method was defined since the last check, or when
-[`code_roots`](@ref) gives other roots.
+the calls of the pipeline whose methods apply now, or no longer apply. A tree view whose groups
+[`DataBrowserAPI.groupby`](@ref) now chooses otherwise places its items again (see `regroup!`).
+The code revision of a signature is computed again only when a method was defined since the last
+check, or when [`code_roots`](@ref) gives other roots.
 """
 function check_code!(workspace::Workspace)::Nothing
     world = Base.get_world_counter()
@@ -556,6 +557,11 @@ function check_code!(workspace::Workspace)::Nothing
             for x in 1:length(engine.ids), version in collect(engine.versions[x])
                 sync_process_calls!(workspace, Int32(x), version)
             end
+        end
+        ## A tree view places its items again when `DataBrowserAPI.groupby` answers otherwise now.
+        for (id, placement) in @lock(workspace.trees, collect(workspace.trees[].placements))
+            any(((T, answer),) -> Base.invokelatest(DataBrowserAPI.groupby, workspace.project, T)::Bool != answer, placement.hooked) &&
+                regroup!(workspace, id)
         end
         isempty(changed) && return nothing
         described_by = Set{Type}(fieldtypes(signature)[3] for signature in changed if signature <: Tuple{typeof(label),Any,Any})
