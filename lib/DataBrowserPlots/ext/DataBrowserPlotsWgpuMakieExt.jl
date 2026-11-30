@@ -13,7 +13,8 @@
 # Each message builds on those before it, so the client applies all of them, in order. The host
 # keeps a message until the client confirms it. A new figure starts with messages that draw all of
 # it, and the host then drops the messages of the figure before it.
-# TODO: combine the changes of a figure while the client has messages to confirm.
+# While the client has messages to confirm, WgpuMakie combines the changes of the figure into one
+# update, and sends it after the client confirmed them all.
 # TODO: keep the zoom when a new figure replaces another.
 # TODO: the figure of a client that leaves without `plot.close` stays in memory.
 module DataBrowserPlotsWgpuMakieExt
@@ -137,6 +138,7 @@ function DataBrowserCore.write!(windows::PlotWindows, address::AbstractString, v
             deleteat!(window.messages, 1:confirmed)
             window.dropped += confirmed
         end
+        confirm!(windows, window)
     elseif what == "input"
         ## A message of a viewer whose figure was closed has nothing to change.
         screen = window.screen
@@ -149,6 +151,12 @@ function DataBrowserCore.write!(windows::PlotWindows, address::AbstractString, v
         error("A plot window has no address '$address' to write")
     end
     return nothing
+end
+
+# Tell the figure of `window` how many of its messages the client has confirmed.
+function confirm!(windows::PlotWindows, window::PlotWindow)
+    screen, count = @lock windows.lock window.screen, window.dropped - window.start
+    screen === nothing || WgpuMakie.confirm!(screen, count)
 end
 
 # The size that a client gives: the width and the height in logical pixels, and the physical pixels of each one.
@@ -192,12 +200,13 @@ function open!(windows::PlotWindows, id::String, view::AbstractString, size::Tup
 
     # Close the figure of the window, and drop its messages.
     function clear!()
-        screen, window.screen = window.screen, nothing
-        screen === nothing || close(screen)
-        @lock windows.lock begin
+        screen = @lock windows.lock begin
+            screen, window.screen = window.screen, nothing
             window.start = window.dropped = total(window)
             empty!(window.messages)
+            screen
         end
+        screen === nothing || close(screen)
     end
 
     ## What the figure was drawn from: the ids of its items, the revision
@@ -237,11 +246,14 @@ function open!(windows::PlotWindows, id::String, view::AbstractString, size::Tup
         end
         clear!()
         start, shown = window.start, window.size
-        window.screen = WgpuMakie.display_in_client(figure; size=shown, window.px_per_unit) do bytes
+        screen = WgpuMakie.display_in_client(figure; size=shown, window.px_per_unit) do bytes
             ## A figure that was replaced sends nothing more.
             added = @lock windows.lock window.start == start && !(@atomic window.closed) && (push!(window.messages, bytes); true)
             added && changed(windows, "plot/$id/output")
         end
+        @lock windows.lock window.screen = screen
+        ## The client can have confirmed messages before the window had its screen.
+        confirm!(windows, window)
         drawn = key
         status!("drawn"; found.failed)
     end

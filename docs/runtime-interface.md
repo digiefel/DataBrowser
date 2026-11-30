@@ -343,6 +343,14 @@ again:
       write 4 to plot/x/confirmed                  ─▶  deletes the 4 messages
 ```
 
+While the client has messages to confirm, the host holds back the changes of the figure, such as
+new points or axis limits, and combines them. After the client has confirmed every message, the
+host sends them as one message, with the latest values. A client that draws slowly therefore gets
+fewer messages, and always the last change. It confirms a message as soon as the viewer has
+applied it, before the viewer draws, so that the next change does not wait for the drawing.
+TODO: a plot added to the figure or removed from it, and the states of the editor panel and the
+timeline, do not wait for the client.
+
 A read of the output names the messages to read in `range`, counted from 0. In the reply, `range`
 tells which messages it carries, `total` is the number of messages so far, and `start` is the
 number of messages that came before the current figure. The host draws a new figure when the
