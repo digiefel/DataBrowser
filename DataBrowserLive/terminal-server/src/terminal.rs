@@ -199,6 +199,10 @@ impl Server {
     }
 
     /// Stop the process of the terminal `id`, forget the terminal and delete its output.
+    // TODO: delete output that no terminal uses any more. After the server starts again, it holds
+    // no terminal, so closing a window before its terminal starts again leaves the output on disk
+    // for ever. So does a terminal that leaves the saved layout in another way. Decide first
+    // whether output stays after the server or the machine restarts, when its process is lost.
     pub fn remove(&self, id: &str) -> Result<(), String> {
         let terminal = self.terminals.lock().unwrap().remove(id).ok_or("no such terminal")?;
         terminal.kill();
