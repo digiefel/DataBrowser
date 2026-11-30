@@ -308,8 +308,8 @@ class DBTiling extends HTMLElement {
       run: () => {
         const view = this.root && leaves(this.root).find(leaf => leaf.id === this.focused)?.view
         if (!view || /^(terminal|repl)\//.test(view)) return
-        rt.request(`view/${view}`, 'view.remove').catch(() => {})
-        unshow(view)
+        // A view that the host could not remove keeps its windows.
+        rt.request(`view/${view}`, 'view.remove').then(() => unshow(view), error => console.error(error))
       },
     })
 
