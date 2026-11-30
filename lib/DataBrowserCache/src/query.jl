@@ -1,0 +1,213 @@
+"""
+One row of the table `items` of an [`ItemTable`](@ref): the id, label, type, state and error of an
+item, the ids of its groups and of the items that its computation read, and its metadata. `error`
+is `missing` unless the item failed.
+"""
+const ItemRow = @NamedTuple{id::String, label::String, type::String, state::String, error::Union{Missing,String},
+    groups::Vector{String}, inputs::Vector{String}, metadata::Vector{Pair{Symbol,Any}}}
+
+"""
+    ItemTable(path, schema, stamp)
+
+The tables of the items of one workspace, under the schema `schema` of the DuckDB file at `path`,
+or in memory when `path` is `nothing`, for [`query_items`](@ref) and for any DuckDB tool:
+
+- `items`: one row for each item, with the columns `id` and `label`, and one column for each
+  metadata name other than `id` and `label`;
+- `states`: one row for each item, with the columns `id`, `type`, `state` and `error`;
+- `members`: one row for each member of each group, with the columns `group_id` and `member_id`;
+- `inputs`: one row for each item that the computation of an item read, with the columns `id` and
+  `input_id`;
+- `tags`: one row for each tag of each item, with the columns `id` and `tag`.
+
+A metadata value is in its column as `StructUtils.lower` gives it, and `missing` is SQL `NULL`. A
+metadata name whose values have several types, such as an `Int` and a `String`, is a column of text;
+an `Int` and a `Float64` give a column of `DOUBLE`.
+
+Opening keeps the tables when the last session closed them with `close(table, stamp)`, and
+`table.kept` is then `true`; otherwise it empties them. [`edit!`](@ref) replaces rows.
+"""
+mutable struct ItemTable
+    ## `edit!` writes through `writer`, and queries read through `reader` under `reading`: DuckDB
+    ## gives each query the state of the last commit.
+    const writer::DuckDB.Connection
+    const reader::DuckDB.Connection
+    const reading::ReentrantLock
+    ## The DuckDB type of each metadata column, which the table `metadata_columns` keeps for the
+    ## next opening.
+    const columns::Dict{Symbol,String}
+    const kept::Bool
+end
+
+function ItemTable(path::Union{Nothing,AbstractString}, schema::AbstractString, stamp::UInt64)
+    database = path === nothing ? DuckDB.DB() : DuckDB.DB(path)
+    writer, reader = DBInterface.connect(database), DBInterface.connect(database)
+    ## As for a store (see `open_duckdb_store`): DuckDB runs queries on threads of its own, which
+    ## keep the pages they read in at most 256 MiB.
+    _run(writer, "SET external_threads = 1")
+    _run(writer, "SET threads = $(min(4, Sys.CPU_THREADS))")
+    _run(writer, _memory_limit_sql(256))
+    quoted = _quote_identifier(schema)
+    ## The stamp that the last `close` saved, which opening deletes: a session that ends in any
+    ## other way leaves none, and the next opening empties the tables.
+    found = only(_execute_on_duckdb_threads(writer,
+        "SELECT count(*) AS n FROM information_schema.tables WHERE table_schema = ? AND table_name = 'closed'", (String(schema),))).n
+    kept = stamp != 0 && found == 1 && any(row -> row.stamp == stamp, _execute_on_duckdb_threads(writer, "SELECT stamp FROM $quoted.closed"))
+    columns = Dict{Symbol,String}()
+    if kept
+        _run(writer, "DELETE FROM $quoted.closed")
+        for row in _execute_on_duckdb_threads(writer, "SELECT name, sql FROM $quoted.metadata_columns")
+            columns[Symbol(String(row.name))] = String(row.sql)
+        end
+    else
+        _run(writer, "DROP SCHEMA IF EXISTS $quoted CASCADE")
+        _run(writer, "CREATE SCHEMA $quoted")
+        _run(writer, "CREATE TABLE $quoted.items (id VARCHAR, label VARCHAR)")
+        _run(writer, "CREATE TABLE $quoted.states (id VARCHAR, type VARCHAR, state VARCHAR, error VARCHAR)")
+        _run(writer, "CREATE TABLE $quoted.members (group_id VARCHAR, member_id VARCHAR)")
+        _run(writer, "CREATE TABLE $quoted.inputs (id VARCHAR, input_id VARCHAR)")
+        _run(writer, "CREATE TABLE $quoted.tags (id VARCHAR, tag VARCHAR)")
+        _run(writer, "CREATE TABLE $quoted.metadata_columns (name VARCHAR, sql VARCHAR)")
+        _run(writer, "CREATE TABLE $quoted.closed (stamp UBIGINT)")
+    end
+    ## A query names the tables without their schema.
+    foreach(connection -> _run(connection, "USE $quoted"), (writer, reader))
+    return ItemTable(writer, reader, ReentrantLock(), columns, kept)
+end
+
+"""
+    edit!(table::ItemTable, rows)
+
+Replace the rows of `table`, one for each pair `id => row` of `rows`, in one transaction: the rows of
+the item `id` in the tables `items`, `states`, `members` and `inputs` give way to `row`, an
+[`ItemRow`](@ref), or to nothing when `row` is `nothing`. A metadata name or type that the table did
+not have changes its columns first. The metadata of each row then holds the saved forms of its
+values.
+"""
+function edit!(table::ItemTable, rows::AbstractVector{<:Pair{String,<:Union{Nothing,ItemRow}}})::Nothing
+    connection = table.writer
+    ## The saved form of each metadata value takes its place in the row, `missing` for a value that
+    ## `StructUtils` cannot lower; then the columns that a new name or type changes: two numeric
+    ## types share a column of `DOUBLE`, and any other two a column of text.
+    for (_, row) in rows, i in eachindex(row === nothing ? () : row.metadata)
+        name, x = row.metadata[i]
+        row.metadata[i] = name => (name in (:id, :label) ? missing : try _saved(x) catch; missing end)
+    end
+    for (_, row) in rows, (name, x) in (row === nothing ? () : row.metadata)
+        x === missing && continue
+        sql, known = something(_saved_sql(x), "VARCHAR"), get(table.columns, name, nothing)
+        wider = known === nothing || known == sql ? sql : issubset((known, sql), ("BIGINT", "DOUBLE")) ? "DOUBLE" : "VARCHAR"
+        wider == known && continue
+        column = _quote_identifier(String(name))
+        _transaction(connection) do
+            _run(connection, known === nothing ? "ALTER TABLE items ADD COLUMN $column $wider" : "ALTER TABLE items ALTER $column TYPE $wider")
+            _run(connection, "DELETE FROM metadata_columns WHERE name = ?", (String(name),))
+            _run(connection, "INSERT INTO metadata_columns VALUES (?, ?)", (String(name), wider))
+        end
+        table.columns[name] = wider
+    end
+    ## The appender writes only to the tables of the connection, and no lists, structs or maps: the
+    ## rows go to such tables first, where those columns are text, and then to the tables of the
+    ## schema.
+    nested(sql) = occursin(r"\[|STRUCT|MAP", sql)
+    columns = [(_quote_identifier(String(name)), name, sql) for (name, sql) in table.columns]
+    _run(connection, "CREATE OR REPLACE TEMP TABLE edited (id VARCHAR)")
+    _run(connection, "CREATE OR REPLACE TEMP TABLE staged_members (group_id VARCHAR, member_id VARCHAR)")
+    _run(connection, "CREATE OR REPLACE TEMP TABLE staged_inputs (id VARCHAR, input_id VARCHAR)")
+    _run(connection, "CREATE OR REPLACE TEMP TABLE staged_states (id VARCHAR, type VARCHAR, state VARCHAR, error VARCHAR)")
+    _run(connection, "CREATE OR REPLACE TEMP TABLE staged_items (id VARCHAR, label VARCHAR" *
+        join(", $column $(nested(sql) ? "VARCHAR" : sql)" for (column, _, sql) in columns) * ")")
+    _append_table!(connection, "edited") do appender
+        for (x, _) in rows
+            DuckDB.append(appender, x)
+            DuckDB.end_row(appender)
+        end
+    end
+    ## The pairs of ids of `members` and `inputs`: a group and its member, an item and its input.
+    for (staged, pairs) in (("staged_members", row -> (group => row.id for group in row.groups)), ("staged_inputs", row -> (row.id => input for input in row.inputs)))
+        _append_table!(connection, staged) do appender
+            for (_, row) in rows, (a, b) in (row === nothing ? () : pairs(row))
+                DuckDB.append(appender, a)
+                DuckDB.append(appender, b)
+                DuckDB.end_row(appender)
+            end
+        end
+    end
+    _append_table!(connection, "staged_states") do appender
+        for (_, row) in rows
+            row === nothing && continue
+            foreach(x -> DuckDB.append(appender, x), (row.id, row.type, row.state, row.error))
+            DuckDB.end_row(appender)
+        end
+    end
+    _append_table!(connection, "staged_items") do appender
+        for (_, row) in rows
+            row === nothing && continue
+            foreach(x -> DuckDB.append(appender, x), (row.id, row.label))
+            for (_, name, sql) in columns
+                i = findfirst(cell -> first(cell) === name, row.metadata)
+                x = i === nothing ? missing : last(row.metadata[i])
+                DuckDB.append(appender, x === missing ? missing : nested(sql) || sql == "VARCHAR" && !(x isa AbstractString) ? _saved_text(x) :
+                    sql == "DOUBLE" ? Float64(x) : x)
+            end
+            DuckDB.end_row(appender)
+        end
+    end
+    _transaction(connection) do
+        _run(connection, "DELETE FROM items WHERE id IN (SELECT id FROM edited)")
+        _run(connection, "DELETE FROM states WHERE id IN (SELECT id FROM edited)")
+        _run(connection, "DELETE FROM members WHERE member_id IN (SELECT id FROM edited)")
+        _run(connection, "DELETE FROM inputs WHERE id IN (SELECT id FROM edited)")
+        _run(connection, "INSERT INTO items BY NAME SELECT id, label" *
+            join(", " * (nested(sql) ? "CAST($column AS $sql) AS $column" : column) for (column, _, sql) in columns) * " FROM staged_items")
+        _run(connection, "INSERT INTO states SELECT * FROM staged_states")
+        _run(connection, "INSERT INTO members SELECT * FROM staged_members")
+        _run(connection, "INSERT INTO inputs SELECT * FROM staged_inputs")
+    end
+    return nothing
+end
+
+"""
+    edit!(table::ItemTable, tags::AbstractDict)
+
+Replace the table `tags` of `table` with the names in `tags`, a set of tag names for each item id.
+"""
+function edit!(table::ItemTable, tags::AbstractDict{String,<:AbstractSet{String}})::Nothing
+    connection = table.writer
+    _run(connection, "CREATE OR REPLACE TEMP TABLE staged_tags (id VARCHAR, tag VARCHAR)")
+    _append_table!(connection, "staged_tags") do appender
+        for (x, names) in tags, name in names
+            DuckDB.append(appender, x)
+            DuckDB.append(appender, name)
+            DuckDB.end_row(appender)
+        end
+    end
+    _transaction(connection) do
+        _run(connection, "DELETE FROM tags")
+        _run(connection, "INSERT INTO tags SELECT * FROM staged_tags")
+    end
+    return nothing
+end
+
+"""
+    query_items(table::ItemTable, predicate) -> Vector{String}
+
+The ids of the items of `table` that satisfy `predicate`, a SQL condition on its columns, such as
+`"temperature > 300 AND sample = 'a'"`.
+"""
+query_items(table::ItemTable, predicate::AbstractString)::Vector{String} = @lock table.reading begin
+    String[String(x.id) for x in _execute_on_duckdb_threads(table.reader, "SELECT id FROM items WHERE $(predicate)")]
+end
+
+"""
+    close(table::ItemTable, stamp)
+
+Close the connections of `table`, after saving `stamp`, unless it is 0: the next opening with the
+same stamp keeps the tables.
+"""
+function Base.close(table::ItemTable, stamp::UInt64)::Nothing
+    stamp == 0 || _run(table.writer, "INSERT INTO closed VALUES (?)", (stamp,))
+    DBInterface.close!(table.writer)
+    @lock table.reading DBInterface.close!(table.reader)
+    return nothing
+end

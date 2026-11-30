@@ -1,0 +1,272 @@
+/* The tree: every line is 22px high, as LINE_HEIGHT in tree.ts. The colors come from style.css. */
+.tree {
+  --tree-current: light-dark(#3f9d63, #4cae72);
+  --tree-failed: light-dark(#d1343f, #f0616d);
+  --tree-outdated: light-dark(#c48a12, #e0a93a);
+  user-select: none;
+  font-variant-numeric: tabular-nums;
+}
+
+/* The tree scrolls above the badge of the failed reads and the inbox. */
+.tree {
+  display: flex;
+  flex-direction: column;
+  overflow: hidden;
+}
+
+.tree-main {
+  flex: 1;
+  min-height: 0;
+  overflow: auto;
+}
+
+.tree-bar {
+  display: flex;
+  justify-content: flex-end;
+  padding: 2px 8px;
+}
+
+.tree-badge {
+  font: 11px var(--mono);
+  color: var(--dim);
+  background: var(--bar);
+  border: 1px solid var(--line);
+  border-radius: 9px;
+  padding: 1px 8px;
+}
+
+.tree-badge.on {
+  color: var(--tree-failed);
+  border-color: var(--tree-failed);
+}
+
+.tree-inbox {
+  display: flex;
+  flex-direction: column;
+  max-height: 40%;
+}
+
+.tree-inbox[hidden] {
+  display: none;
+}
+
+/* The separator above the inbox, with its name and count in the middle of the line. */
+.tree-separator {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  padding: 2px 8px;
+  color: var(--dim);
+  font-size: 11px;
+}
+
+.tree-separator::before,
+.tree-separator::after {
+  content: '';
+  flex: 1;
+  border-top: 1px solid var(--line);
+}
+
+.tree-inbox-list {
+  min-height: 0;
+  overflow: auto;
+}
+
+.tree-spacer {
+  position: relative;
+}
+
+.tree-lines {
+  position: absolute;
+  left: 0;
+  right: 0;
+}
+
+.tree-line {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  height: 22px;
+  padding-right: 10px;
+  white-space: nowrap;
+}
+
+.tree-line:hover {
+  background: var(--hover);
+}
+
+.tree-line.selected {
+  background: var(--selected);
+}
+
+/* The line that the keyboard moves from. */
+.tree-line.cursor {
+  box-shadow: inset 2px 0 0 var(--accent);
+}
+
+/* The disclosure triangle of a group; an item that is no group keeps the space empty. */
+.tree-twisty {
+  display: grid;
+  place-items: center;
+  flex: none;
+  width: 16px;
+  height: 22px;
+  margin-right: -4px;
+  color: var(--dim);
+}
+
+.tree-twisty:hover {
+  color: var(--text);
+}
+
+.tree-line.expanded .tree-twisty svg {
+  transform: rotate(90deg);
+}
+
+.tree-label {
+  flex: 1;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+
+.tree-line.group .tree-label {
+  font-weight: 600;
+}
+
+.tree-count {
+  color: var(--dim);
+  font-size: 11px;
+}
+
+/* The readiness of an item: a filled dot when it has a result, current, outdated or failed; a ring when
+   working or unprocessed. */
+.tree-mark {
+  box-sizing: border-box;
+  flex: none;
+  width: 6px;
+  height: 6px;
+  border-radius: 50%;
+  border: 1px solid var(--dim);
+}
+
+.tree-mark.CURRENT {
+  border: 0;
+  background: var(--tree-current);
+}
+
+.tree-mark.WORKING {
+  border-color: var(--accent);
+}
+
+.tree-mark.OUTDATED {
+  border: 0;
+  background: var(--tree-outdated);
+}
+
+.tree-mark.FAILED {
+  border: 0;
+  background: var(--tree-failed);
+}
+
+/* The header above the tree: the text filter, which takes the line up to the Sort button. */
+.tree-header {
+  display: flex;
+  gap: 6px;
+  padding: 4px 6px 2px;
+}
+
+.tree-filter {
+  flex: 1;
+  min-width: 0;
+  box-sizing: border-box;
+  padding: 2px 6px;
+  border: 1px solid var(--line);
+  border-radius: 4px;
+  outline: none;
+  background: var(--background);
+  color: var(--text);
+  font: inherit;
+}
+
+.tree-filter:focus {
+  border-color: var(--accent);
+}
+
+.tree-button {
+  padding: 2px 8px;
+  border: 1px solid var(--line);
+  border-radius: 4px;
+  background: var(--bar);
+  white-space: nowrap;
+}
+
+.tree-button:hover {
+  background: var(--hover);
+}
+
+/* The filter bar: one chip for each tag, in the color of the tag, and for each condition. A hidden
+   chip is pale, and a chip shown alone is strong. */
+.tree-filters {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 4px;
+  padding: 2px 6px 4px;
+  border-bottom: 1px solid var(--line);
+}
+
+.tree-filters .tree-button {
+  padding: 0 6px;
+  font-size: 11px;
+  border-style: dashed;
+  color: var(--dim);
+}
+
+.tree-chip {
+  --chip: var(--dim);
+  padding: 0 8px;
+  border-radius: 9px;
+  font-size: 11px;
+  background: color-mix(in srgb, var(--chip) 30%, transparent);
+  white-space: nowrap;
+}
+
+.tree-chip.hide {
+  background: color-mix(in srgb, var(--chip) 12%, transparent);
+  color: var(--dim);
+}
+
+.tree-chip.only {
+  background: color-mix(in srgb, var(--chip) 55%, transparent);
+  font-weight: 600;
+}
+
+.tree-empty {
+  padding: 8px;
+  color: var(--dim);
+}
+
+/* The menus of the Sort button, of a condition and of a group. */
+.tree-menu {
+  position: fixed;
+  z-index: 5;
+  display: flex;
+  flex-direction: column;
+  gap: 4px;
+  min-width: 140px;
+  padding: 6px;
+  background: var(--bar);
+  border: 1px solid var(--line);
+  border-radius: 6px;
+  box-shadow: 0 8px 24px rgb(0 0 0 / 0.25);
+}
+
+.tree-menu-row {
+  display: flex;
+  align-items: center;
+  gap: 4px;
+}
+
+.tree-menu-word {
+  min-width: 32px;
+  color: var(--dim);
+}

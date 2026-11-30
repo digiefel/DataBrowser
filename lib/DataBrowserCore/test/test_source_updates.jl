@@ -5,6 +5,7 @@ import DataBrowserAPI as API
 items_of(ws) = setdiff(query_items(ws), [API.id(ws.source)])
 
 struct FileProject <: API.AbstractProject end
+API.eager(::FileProject, ::API.AbstractDataItem) = true
 API.project_name(::FileProject) = "file updates"
 
 # `S` is `:read` for what `read` gives, and `:processed` for what `process` gives, so that `process`
@@ -30,7 +31,7 @@ API.process(::FileProject, item::FileReading{:read}) = FileReading{:processed}(A
 
 function reading_is(ws, name, value)
     try
-        return API.data(only(materialize_items(ws, [name]))).value == [value]
+        return API.data(only(API.items(select(ws, [name])))).value == [value]
     catch
         return false
     end
@@ -41,15 +42,15 @@ end
         a, b = joinpath(root, "a.dat"), joinpath(root, "b.dat")
         write(a, "a 4")
         write(b, "b 9")
-        ws = open_workspace(FileProject(), DirectorySource(root); cache=false, background_processing=true)
+        ws = open_workspace(FileProject(), DirectorySource(root); cache=false)
         try
             wait_workspace_idle!(ws; timeout=20)
-            @test [API.data(item).value for item in materialize_items(ws, ["a", "b"])] == [[2.0], [3.0]]
+            @test [API.data(item).value for item in API.items(select(ws, ["a", "b"]))] == [[2.0], [3.0]]
             select!(ws, ["a", "b"])
 
             write(b, "c 16")
             @test timedwait(() -> items_of(ws) == ["a", "c"], 20) === :ok
-            @test API.data(only(materialize_items(ws, ["c"]))).value == [4.0]
+            @test API.data(only(API.items(select(ws, ["c"])))).value == [4.0]
 
             rm(b)
             @test timedwait(() -> items_of(ws) == ["a"], 20) === :ok
@@ -58,7 +59,7 @@ end
             # `b` stays selected while the file gives other items or none, and is shown again when
             # the file gives it again.
             @test selection(ws).id == ["a", "b"]
-            @test [API.data(item).value for item in materialize_items(ws, ["a", "b"])] == [[2.0], [5.0]]
+            @test [API.data(item).value for item in API.items(select(ws, ["a", "b"]))] == [[2.0], [5.0]]
             @test isempty(workspace_status(ws).errors)
         finally
             close_workspace!(ws)
@@ -70,19 +71,18 @@ end
     mktempdir() do root
         path = joinpath(root, "sample.dat")
         write(path, "sample -1")
-        ws = open_workspace(FileProject(), DirectorySource(root); cache=false, background_processing=true)
+        ws = open_workspace(FileProject(), DirectorySource(root); cache=false)
         try
             wait_workspace_idle!(ws; timeout=20)
             @test !isempty(workspace_status(ws).errors)
             failure = try
-                materialize_items(ws, ["sample"])
+                API.items(select(ws, ["sample"]))
             catch error
                 error
             end
             @test failure isa ErrorException
             message = sprint(showerror, failure)
-            @test occursin("Function: process", message)
-            @test occursin("Item: sample", message)
+            @test occursin("Failed to process sample", message)
             @test occursin("test_source_updates.jl", message)
 
             write(path, "sample 9")
@@ -91,8 +91,8 @@ end
 
             write(path, "sample invalid")
             @test timedwait(() -> items_of(ws) == ["sample.dat"] && !isempty(workspace_status(ws).errors), 20) === :ok
-            @test occursin("Source item: sample", last(only(workspace_status(ws).errors)))
-            @test_throws ErrorException materialize_items(ws, ["sample"])
+            @test occursin("Failed to read sample", last(only(workspace_status(ws).errors)))
+            @test_throws ErrorException API.items(select(ws, ["sample"]))
 
             write(path, "sample 16")
             @test timedwait(() -> reading_is(ws, "sample", 4.0), 20) === :ok
@@ -108,11 +108,14 @@ end
         a, b = joinpath(root, "a.dat"), joinpath(root, "b.dat")
         write(a, "sample 4")
         write(b, "sample 9")
-        ws = open_workspace(FileProject(), DirectorySource(root); cache=false, background_processing=true)
+        ws = open_workspace(FileProject(), DirectorySource(root); cache=false)
         try
             wait_workspace_idle!(ws; timeout=20)
             # The tree shows each file in place of the item in conflict.
             @test Set(first.(workspace_status(ws).errors)) == Set(["a.dat", "b.dat"])
+            # A client reads the count of the errors in the status.
+            status = DataBrowserCore.Workspace.JSON.parse(read(ws, "status").text)
+            @test (status["label"], status["errors"]) == ("Errors", 2)
             @test items_of(ws) == ["a.dat", "b.dat"]
             rm(b)
             write(a, "sample 16")

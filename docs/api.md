@@ -3,13 +3,12 @@
 This page lists the public functions and types of DataBrowser.
 
 The runtime, DataBrowserCore, reads the data of a source with the code of a project, processes the
-data and keeps the results. The browser shows those results. Code that uses the API is either a
-provider or a client:
+data and keeps the results. Code that uses the API is either a provider or a client:
 
 - A *provider* is called by DataBrowser. A project is a provider: the runtime calls it to read and
-  process data. A visualizer is a provider too: the browser calls it to display a value.
+  process data.
 - A *client* calls DataBrowser. A script that asks the runtime for processed data is a client, and
-  so is the browser.
+  so is a program that shows the views of a workspace, such as DataBrowserLive.
 
 The API is divided into surfaces: groups of functions and types that are used together. Each
 surface is a provider surface or a client surface.
@@ -18,19 +17,24 @@ surface is a provider surface or a client surface.
 |:----------------------------------|:---------|:--------------------------------------------------------------------------|:-------------------|
 | [Type API](#Type-API)             | provider | Types and methods that describe a project: its items, processing and storage | DataBrowserAPI |
 | [Sources](#Sources)               | provider | Types and methods that find source items and report their changes        | DataBrowserAPI, DataBrowserSources |
-| [Visualizers](#Visualizers)       | provider | Types that display data and metadata in the browser, in any form the data needs | DataBrowserAPI   |
-| [GUI extensions](#GUI-extensions) | provider | Types that add windows and menus to the browser                           | DataBrowserGUI     |
+| [View types](#View-types)         | provider | Types that declare a view: its inputs, its outputs and its state         | DataBrowserAPI |
 | [Workspace](#Workspace)           | client   | Functions that open a project on a source, select items and return their data | DataBrowserCore |
-| [Browser](#Browser)               | client   | Functions that open and close the browser on a workspace                  | DataBrowserGUI     |
+| [Views](#Views)                   | client   | Functions that add views to a workspace, and read and write their values | DataBrowserCore |
+| [Runtime interface](#Runtime-interface) | client | The function that offers a workspace to clients in other programs    | DataBrowser |
 
-Two packages implement a provider surface and add functions of their own:
+Two packages are built on these surfaces and add functions of their own:
 
-| Package                           | Implements  | Contents                                                                    |
+| Package                           | Built on    | Contents                                                                    |
 |:----------------------------------|:------------|:----------------------------------------------------------------------------|
 | [DataBrowserRecipes](#Recipes)    | Type API    | Functions that describe a project with plain functions of data and metadata, without defining types |
-| [DataBrowserPlots](#Plots)        | Visualizers | A plot visualizer, and functions that define plots in AlgebraOfGraphics syntax, drawn with Makie |
+| [DataBrowserPlots](#Plots)        | Workspace, Views | Functions that define plots in Grafico syntax, drawn with Makie, and the view that shows them |
 
-`using DataBrowser` loads every package of this page and exports the names that each of them exports.
+`using DataBrowser` loads every package of this page, and exports the names that a project script
+of DataBrowserRecipes calls: `define_project`, `register_item!`, `register_collection!`,
+`register_csv!`, `open_workspace`, `close_workspace!`, `open_browser` and `register_plot!`. For the
+other names, load their package by name, as in
+`using DataBrowser, DataBrowserCore`, or write the name with its package, as in
+`DataBrowserAPI.data`.
 
 ## Provider surfaces
 
@@ -58,19 +62,22 @@ DataBrowserAPI.data
 DataBrowserAPI.metadata
 Base.isequal(::DataBrowserAPI.AbstractDataItem, ::DataBrowserAPI.AbstractDataItem)
 DataBrowserAPI.members(::DataBrowserAPI.AbstractGroup)
+DataBrowserAPI.groups(::DataBrowserAPI.AbstractDataItem)
 ```
 
 #### Reading and processing
 
-`read` loads a source item, or makes a group of the source items that a source item holds. `process` computes
+`read` loads a source item, or makes a group of the source items that a source item holds; the read of the whole source makes the group of the source. `process` computes
 values from an item, from a group with the values of its members, or from a member with its group.
 DataBrowser calls `process` again for each value that it gives, so a chain of calls ends at a value
 that no method takes.
 
 ```@docs
 Base.read(::DataBrowserAPI.AbstractProject, ::DataBrowserAPI.AbstractDataSource, ::DataBrowserAPI.AbstractDataSourceItem)
+Base.read(::DataBrowserAPI.AbstractProject, ::DataBrowserAPI.AbstractDataSource, ::AbstractVector{<:DataBrowserAPI.AbstractDataSourceItem})
 DataBrowserAPI.SourceGroup
 DataBrowserAPI.process
+DataBrowserAPI.eager
 DataBrowserAPI.reconstruct
 ```
 
@@ -111,34 +118,19 @@ DataBrowserSources.SourceFile
 DataBrowserSources.SourceDirectory
 ```
 
-### Visualizers
+### View types
 
-A visualizer shows one value in the form its domain needs: an X-ray diffraction pattern with its
-indexed peaks, the wind field of a weather simulation on a globe, a crystal structure that the user
-can rotate, a micrograph with its grain boundaries drawn over it. The browser calls `prepare!` when
-the value changes and `draw!` in every frame.
+A view is a struct whose fields give its inputs, its outputs and its state. [Views](views.md)
+explains how to declare a view and where its inputs come from.
 
 ```@docs
-DataBrowserAPI.AbstractVisualizer
-DataBrowserAPI.Setting
-DataBrowserAPI.prepare!
-DataBrowserAPI.draw!
-DataBrowserAPI.draw_header!
-DataBrowserAPI.settings
-DataBrowserAPI.initial_size
-DataBrowserAPI.output
-DataBrowserAPI.select!
-DataBrowserAPI.selection(::DataBrowserAPI.AbstractVisualizer)
-DataBrowserAPI.export!
-```
-
-### GUI extensions
-
-```@docs
-DataBrowserGUI.GuiExtension
-DataBrowserGUI.register_gui_extension!
-DataBrowserGUI.with_font
-DataBrowserGUI.CodeFile
+DataBrowserAPI.AbstractView
+DataBrowserAPI.kind
+DataBrowserAPI.ViewInput
+DataBrowserAPI.LiveSelection
+DataBrowserAPI.FixedItems
+DataBrowserAPI.Link
+DataBrowserAPI.ViewOutput
 ```
 
 ## Client surfaces
@@ -162,10 +154,8 @@ DataBrowserCore.select
 DataBrowserCore.select!(::DataBrowserCore.Workspace.Workspace, ::AbstractVector{<:AbstractString})
 DataBrowserCore.selection(::DataBrowserCore.Workspace.Workspace)
 DataBrowserCore.Selection
-DataBrowserCore.materialize_items
 DataBrowserCore.query_items
 Base.haskey(::DataBrowserCore.Workspace.Workspace, ::AbstractString)
-Base.sort!(::DataBrowserCore.Workspace.Workspace)
 DataBrowserCore.unnest
 ```
 
@@ -184,20 +174,6 @@ DataBrowserAPI.ComputationExecution
 DataBrowserAPI.cache_info
 ```
 
-#### Visualizers
-
-`visualize!` adds a visualizer to the workspace: an object with an id, settings and an input, which
-shows a value with a visualizer type, such as a table or a plot. Every client shows the same
-visualizers, and the browser shows each in a window.
-
-```@docs
-DataBrowserCore.visualize!(::DataBrowserCore.Workspace.Workspace, ::DataBrowserAPI.AbstractVisualizer)
-DataBrowserCore.LiveSelection
-DataBrowserCore.FixedItems
-DataBrowserAPI.id(::DataBrowserCore.Workspace.Visualizer)
-Base.close(::DataBrowserCore.Workspace.Visualizer)
-```
-
 #### Tags
 
 ```@docs
@@ -207,15 +183,39 @@ DataBrowserCore.tag!
 DataBrowserCore.untag!
 ```
 
-### Browser
+### Views
+
+`visualize!` adds a view to a workspace. `subscribe`, `read` and `write!` then read and write the
+values of its inputs, outputs and state by their addresses, as [Views](views.md) explains.
 
 ```@docs
-DataBrowserGUI.open_browser
-DataBrowserGUI.close_browser!
-DataBrowserGUI.BrowserSession
-DataBrowserGUI.wait_browser_ready
-DataBrowserCore.visualize!(::DataBrowserGUI.BrowserSession, ::Any)
-Base.close(::DataBrowserGUI.Browser.Window)
+DataBrowserCore.visualize!
+DataBrowserCore.subscribe
+Base.read(::DataBrowserCore.Workspace.Workspace, ::AbstractString)
+DataBrowserCore.write!
+DataBrowserCore.TableView
+DataBrowserCore.TreeView
+DataBrowserCore.MetadataCondition
+DataBrowserCore.ValueView
+DataBrowserCore.AllItems
+```
+
+### The desktop application
+
+`open_browser` shows a workspace in DataBrowserLive. A workspace with no views gets a tree, a table, a
+plot and a value view; after that, the views are the ones kept in the workspace.
+
+```@docs
+DataBrowser.open_browser
+```
+
+### Runtime interface
+
+`serve` offers `subscribe`, `read` and `write!` to clients on a Unix domain socket.
+[The runtime interface](runtime-interface.md) describes the messages.
+
+```@docs
+DataBrowser.serve
 ```
 
 ## Built on the surfaces
@@ -234,9 +234,14 @@ DataBrowserRecipes.register_csv!
 
 ### Plots
 
+`register_plot!` adds a plot drawn with Makie. A plot declaration of Grafico, which `@plot` writes
+and `figure` draws, also takes the selected items of a workspace as its data, after `using Grafico`.
+
 ```@docs
-DataBrowserPlots.figure
-DataBrowserPlots.@plot
-DataBrowserPlots.@invisible
+Grafico.figure
+Grafico.@plot
+Grafico.@invisible
 DataBrowserPlots.register_plot!
+DataBrowserPlots.PlotView
+DataBrowserPlots.serve_plots
 ```

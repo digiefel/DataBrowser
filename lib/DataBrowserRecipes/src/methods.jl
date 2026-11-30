@@ -20,43 +20,57 @@ forget(f, types::Type...) = foreach(Base.delete_method,
 
 """
 Define the methods of one item registration, and delete those it no longer has: the `process` of
-what its `read` gives, when it has `expand`, `process` or `analyze`, and the `label` of its items.
+the items that `read` gives, when it has `process` or `analyze`, the `label` of its items, and
+`eager`.
 """
 function define!(project::Project{N}, r::ItemRecipe) where {N}
-    P, R, D = Project{N}, RegisteredDataItem{r.kind}, ReadData{r.kind}
-    r.expand === r.process === r.analyze === nothing ? forget(process, P, D) : define(r.mod, r.registered,
-        :process, [:(::$P), :(value::$D)], :($_items(value, $(r.expand), $(r.id), $(r.process), $(r.analyze))))
+    P, R, D = Project{N}, RegisteredDataItem{r.kind}, RegisteredDataItem{r.kind,:read}
+    r.process === r.analyze === nothing ? forget(process, P, D) : define(r.mod, r.registered,
+        :process, [:(::$P), :(item::$D)], :($_processed_item(item, $(r.process), $(r.analyze))))
     r.label === nothing ? forget(label, P, R) : define(r.mod, r.registered, :label,
-        [:(::$P), :(item::$R)], :(String($(r.label)(item.data, item.metadata))))
+        [:(::$P), :(item::$R)], :(String($_call($(r.label), $(CallbackError(:label, r.kind)), item.data, item.metadata))))
+    r.eager ? define(r.mod, r.registered, :eager, [:(::$P), :(::$R)], true) : forget(eager, P, R)
     return nothing
 end
 
 """
-Define the methods of the whole project: its `read`, which makes a [`SourceItemGroup`](@ref) of a
-source item with members and asks the `detect` callback of each item registration, in the order of
-registration, for any other source item; the `process` of the [`SourceGroup`](@ref) of the source,
-which makes the collections; and the group `process` of a collection, which runs the callbacks of
-its level. Without a `collection` callback, the project has no `process` of the `SourceGroup`,
-and without collection callbacks, it has no group `process` of a collection.
+Define the methods of the whole project: the `read` of a source item, which asks the `detect`
+callback of each item registration, in the order of registration, and whose read also gives the
+collections of its items; and the group `process` of a collection, which runs the callbacks of its
+level. Without collection callbacks, the project has no group `process` of a collection.
+
+When no registration has a `collection` callback, a source item with members, such as a folder, is
+a [`SourceItemGroup`](@ref). Otherwise the collections are the only groups below the group of the
+source: a source item with members gives nothing, and the read of the whole source gives a
+[`SourceGroup`](@ref) of all the source items. The collections at the top level are members of that
+group, and so is each source item until its read puts its items in collections: a source item not
+read yet, or whose read failed, shows directly under the group of the source.
 """
 function define!(project::Project{N}, mod::Module, line::LineNumberNode) where {N}
     P, C, V = Project{N}, NamedCollection{<:Any,:made}, AbstractVector{RegisteredDataItem{<:Any,:made}}
-    ## What `read` gives is the item, unless the item needs one of its callbacks.
-    asks = [Expr(:block, r.registered, :($(r.detect)(item)::Bool && return $_read(
-        $(r.expand === r.process === r.analyze === nothing ? RegisteredDataItem{r.kind,:made} : ReadData{r.kind}),
-        $(r.read), item))) for r in project.recipes]
-    group = :(isempty($members(source, item)) ||
-        return $SourceItemGroup(item, map($id, $members(source, item))))
+    waiting = Tuple(unique(c.level for c in project.collections if c.process !== nothing || c.analyze !== nothing))
+    ## The items that `read` gives are made, unless their `process` or `analyze` callbacks remain.
+    asks = [Expr(:block, r.registered, :($_call($(r.detect), $(CallbackError(:detect, r.kind)), item)::Bool && return $_read(
+        $(Val(r.kind)), $(Val(r.process === r.analyze === nothing ? :made : :read)),
+        $(r.read), $(r.expand), $(r.id), $(r.collection), $waiting, source, item))) for r in project.recipes]
+    collected = any(r -> r.collection !== nothing, project.recipes)
+    group = :(isempty($members(source, item)) || return $(collected ? :($AbstractDataItem[]) :
+        :($SourceItemGroup(item, map($id, $members(source, item))))))
     define(mod, line, :read, [:(::$P), :(source::$AbstractDataSource), :(item::$AbstractDataSourceItem)],
         Expr(:block, group, asks..., :(return $AbstractDataItem[])))
-    paths = [:($(QuoteNode(r.kind)) => $(r.collection))
-        for r in project.recipes if r.collection !== nothing]
-    waiting = Tuple(unique(c.level for c in project.collections if c.process !== nothing || c.analyze !== nothing))
+    ## A source item with members, such as a folder, gives no item, as in its own `read`.
+    S = AbstractVector{<:AbstractDataSourceItem}
+    collected ? define(mod, line, :read, [:(::$P), :(source::$AbstractDataSource), :(source_items::$S)],
+        :($SourceGroup($id(source), $label(source), map($id, source_items)))) :
+        forget(read, P, AbstractDataSource, S)
     levels = [:(($(QuoteNode(c.level)), $(QuoteNode(c.members)), $(c.process), $(c.analyze)))
         for c in project.collections]
-    isempty(paths) ? forget(process, P, SourceGroup, V) : define(mod, line, :process,
-        [:(::$P), :(::$SourceGroup), :(items::$V)], :($_collections(items, ($(paths...),), $waiting)))
     isempty(waiting) ? forget(process, P, C, V) : define(mod, line, :process,
         [:(::$P), :(collection::$C), :(items::$V)], :($_processed(collection, items, ($(levels...),))))
+    for c in project.collections
+        L = NamedCollection{c.level}
+        any(r -> r.level === c.level && r.eager, project.collections) ?
+            define(mod, line, :eager, [:(::$P), :(::$L)], true) : forget(eager, P, L)
+    end
     return nothing
 end

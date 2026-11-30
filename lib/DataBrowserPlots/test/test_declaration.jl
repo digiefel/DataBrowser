@@ -1,4 +1,4 @@
-using Test, DataBrowserPlots, GLMakie
+using Test, DataBrowserPlots, Grafico, Makie
 
 plotted(drawn, type) = [p for p in only(filter(c -> c isa Axis, drawn.content)).scene.plots if p isa type]
 

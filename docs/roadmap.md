@@ -10,7 +10,7 @@ cannot be read again in [the vision](vision.md#12-caching-and-persistence) alrea
 storage and recovery work.
 
 The proposed dependency order for open work is to expose shared headless analysis and view
-definitions first, then build tabs, local debugging, and responsive visualizers; streaming recovery
+definitions first, then build tabs, local debugging, and responsive views; streaming recovery
 and acquisition controls fit behind the same data-access boundary later. Performance measurements
 and a first substantial domain package run alongside that work. The version headings below group
 goals by release rather than strict dependency order.
@@ -32,8 +32,6 @@ workspace internals.
   ([#5](https://github.com/digiefel/MeasurementBrowser/pull/5))
 - [x] Split the monolith into the `DataBrowser` package family.
   ([#6](https://github.com/digiefel/MeasurementBrowser/pull/6))
-- [x] Make `DataBrowserGUI` the lightweight GUI host and `DataBrowserPlots` its default Makie
-  extension. ([#7](https://github.com/digiefel/MeasurementBrowser/pull/7))
 - [x] Move the cache below Core and make tabular cache storage use the Tables.jl interface.
   ([#8](https://github.com/digiefel/MeasurementBrowser/pull/8))
 - [x] Add the public documentation book and runnable examples.
@@ -99,20 +97,18 @@ baseline.
 
 Decisions taken during the audit of September 2026:
 
-- The memory-only cache backend (`MemoryCacheDB`, `AbstractCacheDB`) is removed. `cache=false`
-  opens an in-memory DuckDB through the one remaining code path. Granular caching (per computation,
+- The memory-only cache backend (`MemoryCacheDB`, `AbstractCacheDB`) is removed. With `cache=false`,
+  the workspace keeps its tables in memory only and writes no catalog. Granular caching (per computation,
   per kind), non-replayable source retention, and disk-budget control are payload *policies* consulted
   by that one backend. Establish recovery/retention requirements during 0.2.2/0.2.6; complete policy
   controls, production streaming, and pipeline inspection can follow. Do not assume every missing
   payload can be recovered by rerunning its producer.
 - `query_items(workspace, sql)` becomes internal until the query model of 0.5.0 replaces it.
-- Two timing systems stay, on purpose: `Browser.@timed` is always-on GUI frame diagnostics;
-  `DataBrowserProfiling` is opt-in pipeline profiling.
 - Files a user may want to inspect with other tools — tags, notes, layout, later the project file —
   live in the project root. Only the cache lives in the depot (and that may change too).
 - The public API has two tiers, both public and both documented: **project authors** use
   `define_project`, `register_*!`, and the workspace operations; **extension authors** use the pipeline
-  contract, the source/item/collection contracts, `reconstruct`, GUI extension hooks, and plot kinds.
+  contract, the source/item/collection contracts, `reconstruct`, the view contract, and plot kinds.
   Every exported name belongs to exactly one tier.
 - Recipes consumes the same public type API as other extensions. Its convenience must not depend
   on privileged engine access. Keep the type API small and usable on its own; consolidate duplicate
@@ -163,9 +159,6 @@ Decisions taken during the audit of September 2026:
 - [x] Keep the selection when the source changes: items that still exist stay selected, with a
   disk cache and with a memory cache. Selected ids without an item are left out when the
   selection is read.
-- [x] Fix four concurrency issues: the query view is replaced in one statement under a lock;
-  `cache_pending_counts` reads every store at the same moment; `open_cache_db` closes the stores
-  that already started when opening fails; `close_cache_db!` reports every exception.
 
 Target interface for the remaining cache work: lifecycle/flush and storage diagnostics; bulk restore;
 exact-reference payload reads/checks; source identity, removal and output
@@ -193,20 +186,24 @@ workloads, completed disk writes, cache reads and process memory measurements.
   collection edge cases. The outcome is a redesign: the workspace runs on one catalog of source
   items, items and collections that also holds stage status and the job queue.
 - [x] Collections become groups: a group is an item of a subtype of `AbstractGroup`, and
-  `members(g)` gives the ids of its members. Each `read` and `process` is a row of the catalog, and
-  each row has one integer key in the catalog, the cache and the stores. Users hold only ids. A
-  later item with an id that the workspace has is a new version of that id; when the new version
-  is `isequal` to the earlier one, the rows that take it do not run again
+  `members(g)` gives the ids of its members. Each `read` and `process` is a computation with one
+  integer key in the tables of the workspace and in the catalog. Users hold only ids. A later item
+  with an id that the workspace has is a new version of that id; when the new version is `isequal`
+  to the earlier one, the computations that take it do not run again
   ([Architecture](ARCHITECTURE.md)).
 - [x] Keep one live workspace index. Derive source-check status from scan completion and rebuild
   availability from workspace lifecycle. `SourceScan` remains the Cache load result only.
 - [x] Name item metadata layers after the pipeline stages, so each item's own, process and analyze
   layers live in one place: the catalog.
 
+- [x] Run the workspace on one bookkeeper task, the only writer of its tables, with workers that
+  take jobs through queues without a lock; save the tables in the catalog while the workspace runs.
+  The cache records of each computation (`CacheDB`) are gone.
 - [ ] Open a workspace with no work per item: the tree, the selection and the values come from the
-  cache when they are shown. The check for source items and code that changed while the workspace
-  was closed runs after the open, in the background, and only the rows that take them run again.
-  Delayed; the [catalog plan](plans/catalog.md) has the steps.
+  catalog when they are shown. The check for source items and code that changed while the workspace
+  was closed runs after the open, in the background, and only the computations that take them run
+  again.
+  The [catalog plan](plans/catalog.md) has the steps that remain.
 - [ ] One status model: `scan.state`, `cache_state` and `cache.operation` collapse into one enum and
   one `busy` derivation, and `source_scan_running` and `cache_work_running` become one function.
 
@@ -253,7 +250,7 @@ workloads, completed disk writes, cache reads and process memory measurements.
 - [x] Each result of `read` and `process` goes to the store that `storage(project, T)` chooses for
   its type, as other computations do. The default is a `MemoryStore`, and a DBRecipes project keeps
   its results in one `DuckDBStore`. The cache file keeps the records of the calls and the metadata
-  of their items in its table `output_metadata`, and no results.
+  of their items in its table `item_metadata`, and no results.
 - [x] `selection(workspace)` reads the shared selection, which `select!(workspace, ids)` sets.
 
 - [ ] StructUtils saves a `Measurement` as its text, such as `"1520.0 ± 83.0"`, so a query cannot
@@ -266,26 +263,6 @@ workloads, completed disk writes, cache reads and process memory measurements.
 - [ ] DataBrowserRecipes: select the group callback of an item by dispatch instead of a linear scan
   of registrations.
 - [ ] Strengthen internal module boundaries and import hygiene across the package family.
-
-### 0.2.5 GUI as one caller of the API
-
-- [x] Share table preparation between the inspector and X/Y plot. GUI owns `ItemTable`,
-  table merging, and selected-item table materialization; Core provides processed items.
-- [x] Build the rows of the tree only when the workspace, the filter, the open groups or the tags
-  change, and draw only the visible rows at each frame.
-- [x] Create the dedicated I/O thread once per process, with `Base.OncePerProcess`.
-
-- [ ] Move the reads of Core internals by DataBrowserGUI and DataBrowserPlots onto public functions.
-  On 30 October they used 61 names that Core does not export, at 267 places; the
-  [boundary inventory](../work/runtime-boundary/inventory.md) lists them. This is the first step
-  toward the shared command layer of 0.6.0.
-- [ ] Remove duplicated GUI state, such as filters held both as Julia strings and ImGui pointers and
-  synced every frame.
-- [ ] Tighten the extension boundary: reduce the eleven-hook protocol to what the one extension
-  uses. Since the plots and the plot builder are visualizers, the extension uses `init!`,
-  `is_ready`, `warmup!` and `item_context_menu!` only.
-- [ ] Split `BrowserState` into selection/filter, windows, diagnostics, persistence,
-  and lifecycle state. Last, because the items above shrink it first.
 
 ### 0.2.6 Cache internals
 
@@ -302,11 +279,8 @@ workloads, completed disk writes, cache reads and process memory measurements.
 
 - [ ] A `with_connection(db) do … end` helper in place of the hand-written connect/try/finally
   blocks.
-- [ ] Group the fields of `CacheDB` by what they hold: the records, the metadata and the runtime
-  state.
-- [ ] Settle on one of `cache`/`cachedb`/`cache_db` during the interface changes.
 - [ ] Notice code that code revisions cannot follow: values changed in place, non-constant globals,
-  `eval`/`invokelatest`. Show the "not tracked" warning in the browser, and check the walk against
+  `eval`/`invokelatest`. Show the "not tracked" warning in the client, and check the walk against
   a tracing run (`research_notes/code-change-detection/design.md`, step 7).
 - [ ] Define and test persistence at every expensive step: the scan, `read` and each `process` call.
   A current saved result serves later calls without running earlier project code again.
@@ -368,7 +342,7 @@ workloads, completed disk writes, cache reads and process memory measurements.
   retain generic worked examples, and remove implementation details callers do not need.
 
 - [ ] `ARCHITECTURE.md` promises two diagrams per package and has them for Sources only. Add Core
-  and Cache after Phases 1–2, GUI after Phase 4.
+  and Cache after Phases 1–2.
 - [ ] `docs/api.md`: the two tiers from Phase 3, one line per name.
 - [ ] `AGENTS.md`: require a bench smoke before committing engine changes.
 
@@ -376,7 +350,7 @@ workloads, completed disk writes, cache reads and process memory measurements.
 
 Make tags a dependable, machine-interpretable way to classify items and groups. Start by
 checking the current `tags.txt` loading path and the state of existing files, then complete the API
-and GUI around arbitrary tags. The existing `bad` behavior becomes one ordinary use of the same tag
+and the client around arbitrary tags. The existing `bad` behavior becomes one ordinary use of the same tag
 system.
 Every change keeps `tags.txt` human-readable and recoverable independently of the application.
 
@@ -386,17 +360,16 @@ Every change keeps `tags.txt` human-readable and recoverable independently of th
   collections: `Tag`, `tags`, `tag!` and `untag!`.
 - [x] Find the items with or without a tag: `items(workspace, Tag("bad"))` and
   `items(workspace, !Tag("bad"))`.
-- [x] Provide GUI controls to assign and unassign tags, including multi-selection: the context
-  menu of items and collections lists the tags, and a click toggles one. A field in the menu
-  defines a new tag.
-- [x] Set the visibility of each tag with a button above the collection tree: shown, hidden, or
-  only, marked on the button with nothing, a cross, or a check mark.
 
+- [ ] Assign and unassign tags in the client, including multi-selection, and define a new tag
+  there.
+- [x] Set the visibility of each tag in a tree view: shown, hidden, or only: the state `tags` of
+  `TreeView`, and the filter bar above the tree in DataBrowserLive.
 - [ ] A tag can leave its items out of group `process`.
-- [ ] Edit the colour and the priority of a tag, and remove a tag, in the GUI.
-- [ ] Open question: what the GUI may define. It can write only to its own files, such as
-  `tags.txt`, while a project is defined in Julia. Find a rule that feels obvious before adding
-  more GUI editing.
+- [ ] Edit the colour and the priority of a tag, and remove a tag, in the client.
+- [ ] Open question: what a client may define. It can write only to the files of the workspace,
+  such as `tags.txt`, while a project is defined in Julia. Find a rule that feels obvious before
+  adding more editing in the client.
 - [ ] Save the visibility of each tag with the view. With `only`, hide the groups that hold no
   item with the tag.
 - [ ] Apply tags consistently to colours, visibility, and the selected item set.
@@ -405,38 +378,39 @@ Every change keeps `tags.txt` human-readable and recoverable independently of th
 
 Make notes a complete human-facing memory and context feature, separate from tags and plotting.
 Notes belong to items and groups, remain readable as plain text, and are edited primarily
-through the API and GUI.
+through the API and a client.
 
 - [x] Implement the current plain-text note sections and their read/write API.
   ([#2](https://github.com/digiefel/MeasurementBrowser/pull/2))
 
 - [ ] Settle how notes attach to current items and groups.
 - [ ] Add API operations for reading, creating, editing, and removing notes.
-- [ ] Add GUI views for reading and editing notes in the context of the current item or group.
+- [ ] Add views for reading and editing notes in the context of the current item or group.
 - [ ] Preserve notes across workspace reopen and source refresh.
 
 ## 0.5.0 — Find, filter, and view items
 
-Turn the current hierarchy-only browser into several coordinated views over the same item set. Julia
-code gets concrete database queries; GUI filtering produces live selections without exposing query
+Give the workspace several coordinated views over the same item set, beside the tree view. Julia
+code gets concrete database queries; filtering in a client produces live selections without exposing query
 language. Clicking, Ctrl-clicking, filtering, grouping, and switching views all operate on the same
 selection model.
 
 - [x] Query committed effective metadata through DuckDB.
   ([#4](https://github.com/digiefel/MeasurementBrowser/pull/4))
-- [x] Sort the rows of the tree, at each depth, with any Julia function:
-  `sort!(workspace; by, lt, rev)`.
-- [x] Set the order of the tree in the GUI, with the Sort menu beside the filter: keys of a row,
-  each with its direction.
-- [x] Save the order of the Sort menu with the view of the browser.
+- [x] Sort the members of each group of a tree view by a list of keys, each ascending or
+  descending: the state `sort` of `TreeView`.
+- [x] Show the selected items in a table view, `TableView`, with one column for each metadata key.
+  A person sorts the table, and resizes, moves and hides its columns, and the workspace keeps
+  these choices.
 
 - [ ] Define one query model over metadata and tags, with concrete results for Julia callers and live
-  results for GUI views. Its conditions include which groups hold an item and which `process` gave
-  it. `select(workspace, f)` keeps the answer of one function current; the browser still reads the
-  groups above an item with the internal stand-in `groups(workspace, id)`.
-- [ ] Add a visual filter builder to the GUI.
-- [ ] Add a flat item table with selectable metadata columns alongside the hierarchy view.
-- [ ] Support flattening, grouping, sorting, and filtering without copying item state into the GUI.
+  results for views. Its conditions include which groups hold an item and which `process` gave
+  it. `select(workspace, f)` keeps the answer of one function current.
+- [ ] Add a visual filter builder to the client.
+- [x] Set the order of a tree view in the client, and keep it with the view.
+- [x] Filter a tree view by text, tags and metadata conditions, with the groups that hold what
+  passes opened above it: the states `filter`, `tags` and `conditions` of `TreeView`.
+- [ ] Support flattening, grouping, sorting, and filtering without copying item state into a client.
 - [ ] Group across a level of groups, for example "group across wafer": the groups whose values are
   equal once that level is left out form one group, and the group `process` runs on each. The
   DataBrowserRecipes `collection` callback names the levels, `(wafer = …, device = …)`.
@@ -445,57 +419,53 @@ selection model.
 
 ## 0.6.0 — Shared application API
 
-Give Julia code and the GUI the same application capabilities through ordinary public functions.
+Give Julia code and clients the same application capabilities through ordinary public functions.
 The API covers operations on projects, workspaces, selections, queries, views, and background work;
-the GUI becomes one caller of those operations rather than a second implementation.
+a client is one caller of those operations.
 
 The measure of success: a user who cannot read the source of the package or of the project can do
-from the REPL everything the GUI allows. They find out what exists by asking the workspace, and act
+from the REPL everything a client allows. They find out what exists by asking the workspace, and act
 on it with a few verbs.
 
-- [x] Draw registered plots without the GUI. `DataBrowserPlots` does not depend on `DataBrowserGUI`:
-  the plot windows are an extension of `DataBrowserPlots` that loads with `DataBrowserGUI` and
-  GLMakie. A script can draw a registered plot to a file with any backend, and
-  `DataBrowserRecipes` can depend on `DataBrowserPlots`.
 - [x] `select(workspace, ids)` gives the items as a `Selection`, a Tables.jl table, and changes
   nothing. `select!(workspace, ids)` changes the one shared selection of the workspace, and
   `selection(workspace)` reads it.
 
-- [ ] Define the public operations needed to drive a workspace from Julia without browser state.
+- [ ] Define the public operations needed to drive a workspace from Julia without a client.
 - [ ] Let the workspace list what it holds: the item types, the metadata fields of an item
   type, the groups, the tags, and the plots registered for a set of items. Each prints readably in the
   REPL.
 - [ ] Find items with one call that filters by item type, metadata, and tag, and sorts by a metadata
   field.
 - [ ] Draw a registered plot with one call that takes its label and the items and returns the
-  figure the GUI shows.
+  figure a plot view shows.
 - [ ] Target the selection of a tab from the public API. Views may follow the shared selection, and
   tab selections stay independent ([plans/tabs.md](plans/tabs.md)).
-- [ ] Move GUI actions onto those operations and keep GUI-only state limited to rendering and local
-  interaction.
+- [ ] Move the actions of clients onto those operations and keep the state of a client limited to
+  rendering and local interaction.
 - [ ] Make repeated project setup, workspace operations, and view changes idempotent where users
   naturally rerun code during development.
-- [ ] Store scientific view/transform/figure definitions and results independently of browser
-  windows. Create work headlessly, attach the GUI in the same process, and reopen saved work with
+- [ ] Store scientific view/transform/figure definitions and results independently of
+  windows. Create work headlessly, attach a client, and reopen saved work with
   its code and available results. Restore definitions without repeating acquisitions or exports.
 - [ ] Define explicit execution of source commands and project procedures separately from automatic
   refresh of affected processing, analysis, and visualization. Use public Julia functions; no new
   user-facing execution vocabulary is required.
 - [ ] Expose progress, failures, cancellation, and results in forms usable by both interactive and
   programmatic callers.
-- [ ] Keep the REPL usable while workspaces and GUI windows remain open.
-- [ ] Build the info window from sections, each drawn by a method of one generic function for the
-  type of the selected value. A GUI method for `SourceFile` then shows the link that opens the file.
+- [ ] Keep the REPL usable while workspaces and clients remain open.
+- [ ] Build an info view from sections, each given by a method of one generic function for the
+  type of the selected value. A method for `SourceFile` then shows the link that opens the file.
 
 ## 0.7.0 — Figure composer
 
 Build the `DataBrowserPlots` figure composer before the interactive plot builder. Its first inputs
 are axes and figures created by project code. Users can arrange those existing components into larger
-figures and edit the composition through both Julia and the GUI.
+figures and edit the composition through both Julia and a client.
 
 - [ ] Define composable `DataBrowserPlots` objects for axes, panels, and complete figures.
 - [ ] Accept project-created Makie axes and figures without taking ownership away from project code.
-- [ ] Add GUI operations for creating layouts, inserting components, moving them, resizing them, and
+- [ ] Add client operations for creating layouts, inserting components, moving them, resizing them, and
   removing them.
 - [ ] Support linked axes and shared presentation settings across composed panels.
 - [ ] Keep composed figures live against their item selections where requested.
@@ -503,7 +473,7 @@ figures and edit the composition through both Julia and the GUI.
 ## 0.8.0 — Plot builder
 
 Add the fast path from selected data to an individual axis. The plot builder is a
-`DataBrowserPlots` visualizer with a focused toolbar: choose data, map columns or dimensions,
+`DataBrowserPlots` view with a focused toolbar: choose data, map columns or dimensions,
 select a plot form, and adjust its presentation. Every axis it creates can be inserted into the
 figure composer.
 
@@ -529,8 +499,8 @@ through natural Python containers.
   the runtimes permit it.
 - [ ] Support Python readers and processors through explicit callback bridges.
 - [ ] Drive figure composition and the plot builder from Python.
-- [ ] Prototype the Python-native visualization path and settle the roles of Matplotlib, lightweight
-  ImPlot views, and Julia-owned `DataBrowserPlots` visualizers.
+- [ ] Prototype the Python-native visualization path and settle the roles of Matplotlib and
+  Julia-owned `DataBrowserPlots` views.
 
 ## 0.10.0 — Figure annotations
 
@@ -540,222 +510,86 @@ additions.
 
 - [ ] Define figure-annotation objects and their coordinate systems: figure annotations become
   marks, as [marks](plans/graphics-grammar.md#marks) proposes.
-- [ ] Add, select, edit, move, style, and remove figure annotations through Julia and the GUI.
+- [ ] Add, select, edit, move, style, and remove figure annotations through Julia and a client.
 - [ ] Attach annotations to axes, data coordinates, or layout coordinates as appropriate.
 - [ ] Integrate fit results and region selections without coupling them to item tags or notes.
 - [ ] Preserve figure annotations with composed-figure state.
 
-## 0.11.0 — Core visualizers
+## 0.11.0 — Views and the desktop client
 
-Make common inspection fast without requiring Makie or project-specific plot code. Expand the base
-GUI with lightweight visualizers, using ImPlot where it provides the right interaction and keeping
-the table as a first-class view.
+Views are declared in Julia and drawn by the renderers of each client. [Views](views.md) and
+[the runtime interface](runtime-interface.md) describe what is built, and the
+[embeddable visualization plan](plans/DataBrowser%20embeddable%20visualization%20plan.md) describes the direction.
 
-- [x] Define the visualizer contract in `DataBrowserAPI`: `AbstractVisualizer`, `prepare!` and
-  `draw!`. A browser window pairs one visualizer with one input, which is the selection or a fixed
-  list of items. Its header has a menu to change the visualizer and "Live", which makes the window
-  follow the selection. Its title names the items. The table is the first visualizer, and
-  "+ Window" opens it.
-- [x] Let a visualizer declare its settings with `settings`. The window draws them in its
-  header and gives the value to the visualizer again when the user changes one.
-- [x] Make the registered plots a visualizer. One "Plot" visualizer shows the plots a project
-  registered; the plot is a setting in the header. It replaces "Plot Area", "Detach" and the
-  detached plot windows. No visualizer windows open automatically; choose one from `+ Window`.
-- [x] Replace the "Table Plot" window with the plot builder below, so that every window that shows
-  items has the same header.
-- [x] Let a window take its input from another window. A visualizer says what its window passes
-  on with `output`; without a method the window passes on its own value. The header has a menu,
-  after "from", to choose the selection or another window. The table passes on the selected rows
-  as items: each item that has some, with only those rows and the columns it shows. Another window
-  shows them as it shows any items, and its function receives them one by one.
-- [x] "Export" in the header of every window offers the MIME types the visualizer can `show`, and
-  calls `export!(visualizer, path)`. Without one, it saves a picture of what the visualizer draws
-  as PNG, without the title and header of the window.
-- [x] The table exports its rows as CSV, with the columns it shows.
-- [x] A figure exports as PNG and JPEG with GLMakie, and as PDF, SVG and EPS when CairoMakie is
-  installed. CairoMakie loads with the first file it saves.
-- [x] Save the windows with the view in `databrowser.toml`: their visualizer, input, transform
-  and settings. The browser opens them again with the workspace; a window whose visualizer is not
-  loaded stays in the file until it is.
-- [x] Curate [plans/visualizers.md](plans/visualizers.md) for windows, tabs and inputs; drop the
-  superseded canvas model.
-- [x] Accept AlgebraOfGraphics declarations through `DataBrowserPlots.figure` as an optional
-  integration. Preserving category identity in computed guide labels and GUI/code editing remain
-  open.
+- [x] Declare a view as a struct with inputs, outputs and state, and add it to a workspace with
+  `visualize!`. An input takes its items from the selection (`LiveSelection`), from fixed ids
+  (`FixedItems`), from every item (`AllItems`), or from an output of another view (`Link`).
+- [x] Give each input, output and state an address and revisions, and read and write them with
+  `subscribe`, `read` and `write!`. The workspace keeps the views and their values between
+  sessions.
+- [x] The first kinds of view: the table (`TableView`), the tree (`TreeView`) and the plot
+  (`PlotView`).
+- [x] `serve(workspace)` offers the runtime interface on a Unix domain socket.
+- [x] `DataBrowserLive`, the desktop client: a shell with tiling windows, a layout kept in the
+  workspace, commands, key bindings and a command palette, and renderers for the table, the tree
+  and the plot.
+- [x] Move a window by dragging its title bar: beside another window, to a half of the whole
+  screen, or in the place of another window, with a preview of where it lands.
+
+- [ ] Remove a view from a workspace.
+- [ ] Draw a plot view from values that arrive through the runtime interface. Today the host draws
+  it with WGLMakie in a web page, which the client shows.
+- [ ] Let a client of another machine connect, with a token.
+- [ ] The code view, the terminal and the REPL as kinds of view.
+- [ ] Give each output a type, which the workspace restores when it opens.
+- [ ] Give two windows of one view their own scroll position.
+- [ ] Detach a window into an OS window, and show a layout inside a window.
+- [ ] Export a view, a layout or a workspace: compiled or frozen.
+
 - [x] `@plot header begin ... end` declares one panel: a header that every layer shares, and one
   layer per line. Named layers, whose results later lines use, remain open.
-- [x] Let a window pass its value through a function of the project, chosen by name in the
-  header after "through". The function receives each item of the window's value, and the
-  workspace computes each result in the background, and again when the item or the function's code
-  changes. A function with a method for a `Selection` and none for the
-  items receives the whole selection and gives one value, such as a mean over the items. A "Value" visualizer shows any value as the REPL prints it.
-- [x] A window has its items processed and computed in the background, and shows its previous
-  value, with "Loading", until they are ready.
-- [x] Prepare a window's value in the background with exclusive access to its persistent
-  visualizer instance. Pause that window's controls and drawing until preparation completes;
-  keep graphics attachment and cleanup on the UI thread.
-- [x] Plots drawn with ImPlot, which draw at once and compile nothing: "Line plot" of a vector, or
-  of `x => y` or `(x, y)`; "Histogram" of a vector; "Bar chart" of named numbers. Each visualizer
-  takes only the values of its own shape; a transform turns other values into that shape.
-- [x] A "Code" visualizer shows how a window's items, or its computed values after "through", were
-  made, as a timeline: each function that ran, from `read` at the top to the last at the bottom,
-  with the file and line of its code, the item it ran for (or how many, listed when hovered), how
-  many failed, and the type a function gives. Items made by the same code share a row. Lines join
-  each function to the functions that read its results. ↗ opens the code in the editor, and the
-  name shows the method's docstring when hovered.
-- [x] A single "Vector" visualizer combines an index plot, a sideways histogram, a color strip
-  and an ECDF. Index and value ranges are linked across the relevant panels. Histogram controls
-  choose an explicit bin count and count or density, with an optional Gaussian density estimate.
-  A thin numeric strip spans the full width above the plots, followed by aligned summary
-  statistics. It shows each index above its value, in original order, and scrolls horizontally
-  without a visible scrollbar. A thin color strip uses the trace's own Index axis. The histogram
-  and ECDF have equal drawing widths, allowing extra frame width for the ECDF's right-hand
-  Value axis. New Vector windows default to 900 × 360 pixels.
-  Nonfinite values leave gaps and do not enter distributions or statistics.
-  Open it from **+ Window → Vector** and select one item whose data is an `AbstractVector{<:Real}`,
-  or select one numeric column in a Table window and use that window as the source. A table with
-  exactly one real-valued column is unwrapped; multiple columns require an explicit selection.
-  Other data is not plotted; "through" can return a vector as a computed value.
-  Restored windows retain their saved size; docked windows follow their docking region.
-- [x] A "Frequency Analysis" toggle in the Vector visualizer: one-sided FFT amplitude, a Hann
-  periodogram (PSD) and normalized autocorrelation. Sample spacing defaults to 1; the user can
-  change it, switch frequency and amplitude axes between linear and logarithmic scales with
-  compact `f: Linear/Log` and `A: Linear/Log` buttons, and choose whether to remove the mean from
-  the spectra. Log amplitude applies to FFT and PSD; autocorrelation retains a linear value axis.
-  A Markers checkbox is available in both modes. Log frequency omits the zero-frequency bin.
-  Nonfinite samples are rejected in this mode because removing them would change sample timing.
+- [x] `fit(curve, starts) * visual(Lines)` fits a curve to the header's points, once for each
+  group of its categorical roles, and draws it on the header's axes and roles. Each group is a
+  `Computation` of the workspace, which computes it again when one of its items changes;
+  `name = fit(...)` keeps the results for later lines.
+- [x] `scales(color = ...)` and `legend(color = "$(:Chip): Rc = $(contacts.Rc) Ω")` lines in
+  `@plot`. The legend has a section per role; roles share a section when one determines the
+  others; `legend(merge = (:color, :linestyle))` or `merge = true` merges them on request. A text
+  reads any value the entry determines, mapped or not; `legend(position = :bottom)` and Makie's
+  `Legend` settings go in the same line.
 
-- [ ] More outputs, for example the marks the user brushed in a plot. "Live" for an input from
-  another window. Names for windows, so that the input menu can tell two tables apart.
-- [ ] Save the theme of the plots and the plot chosen for each type of item.
-- [ ] Label the control that chooses the transform of a window **Process** instead of "through".
-- [ ] Open and change windows from Julia with the functions the menus call (see 0.6.0).
 - [ ] Decide the open questions of the [group](plans/groupings.md),
   [processing](plans/processing.md) and [storage](plans/storage.md) plans.
-- [ ] Tabs: a Julia file together with its windows, which the user, the browser and an agent all
+- [ ] Tabs: a Julia file together with its windows, which the user, a client and an agent all
   work on ([plans/tabs.md](plans/tabs.md)). The plan is written; nothing of it is built.
 - [ ] Resolve tab loading and external editing without rerunning arbitrary top-level effects.
   Processing, analysis, and visualization edits still refresh affected active results automatically.
-- [ ] Move waiting I/O and expensive CPU preparation off the GUI frame path. Graphics-resource
-  updates stay on the required thread; pending work leaves unrelated windows usable.
 - [ ] Measure responsiveness on representative scientific projects through the existing benchmarks.
   Separate loading, warm presentation, interaction, copies, and work repeated after display-only
   edits. Choose workloads from actual use; illustrative dataset sizes are not product requirements.
 - [ ] Review the standalone graphics grammar, statistical results, shared attribute schemas, and
-  GUI/code editing proposal in [Graphics grammar and plot builder](plans/graphics-grammar.md).
-- [ ] Plot builder: a window that draws a plot written as code, for the selection. The user names
-  the plot in the header, and its code is the file `plots/<name>.jl`, shown under the figure and
-  edited there or in any other editor. It runs with `selection` set to the selected items, and its
-  last value is an AlgebraOfGraphics declaration, such as one written with `@plot`, or a Makie
-  figure. A new plot starts with code that draws the selection's columns. The browser offers the
-  builder when AlgebraOfGraphics is loaded.
-  - [x] Edit and save the code in the window; a saved file draws the plot again, and a change
-    from another editor is shown when the window has no unsaved code.
-  - [x] The file runs in a module of its own that uses AlgebraOfGraphics, Makie and
-    DataBrowserPlots; other packages are loaded with `using` in the file.
-  - [x] Names in `mapping` are paths into the selected items, such as `:device` and `:data.V`,
-    and formulas of them run once per item; `@plot` needs no `data(...)`. `unnest` puts values
-    of several items together in one table.
-  - [x] `fit(curve, starts) * visual(Lines)` fits a curve to the header's points, once for each
-    group of its categorical roles, and draws it on the header's axes and roles. Each group is a
-    `Computation` of the workspace, which computes it again when one of its items changes;
-    `name = fit(...)` keeps the results for later lines.
-  - [x] `scales(color = ...)` and `legend(color = "$(:Chip): Rc = $(contacts.Rc) Ω")` lines in
-    `@plot`. The legend has a section per role; roles share a section when one determines the
-    others; `legend(merge = (:color, :linestyle))` or `merge = true` merges them on request. A text
-    reads any value the entry determines, mapped or not; `legend(position = :bottom)` and Makie's
-    `Legend` settings go in the same line.
-  - [ ] The plot file's own grammar: `mapping`, `data`, `visual` and the statistics as our names,
-    without AlgebraOfGraphics in the plot file. Each statistic gives a value, drawn with `visual`,
-    such as `histogram(bins=20) * visual(Stairs)`.
-  - [ ] Inline controls on literal values, an inspector of the declaration, and fit results
-    ([plot-editor.md](plot-editor.md)).
-  - [ ] A draggable border between the figure and the code.
-- [ ] More ImPlot plots: scatter, a 2D histogram of two vectors, a heatmap of a matrix.
-- [ ] Failures in the Code visualizer: a window leaves out its failed items, so the visualizer never
-  receives them and its rows show no failures.
-- [ ] Show the line of code that called each function, under its row.
-- [ ] A great table:
-  - [x] Numbers right-aligned, with the decimal points lined up in each column; one format per
-    column chosen from its values; in a column with very small or very large numbers, each number
-    with a power of ten of its own, a multiple of 3.
-  - [ ] `missing`, `NaN` and `nothing` dimmed; booleans as checkmarks; dates in one fixed format.
-  - [ ] The element type under each column name.
-  - [ ] Long text cut with "…", and the full text on hover.
-  - [x] Columns fitted to their content when the data changes.
-  - [x] Hide columns, from the "Columns" list in the top line of the window or the header's menu.
-  - [x] Move columns by dragging their headers.
-  - [ ] Freeze the first column; an optional row-number column.
-  - [x] Sort by a column with the arrow in its header, and by several with Shift-click. With several
-    items, the rows of each item are sorted, under the row with its label.
-  - [x] Select columns by clicking their headers, with Shift-click and Cmd-click as for rows.
-  - [ ] Pass on the selected columns.
-  - [x] The items one after the other, each under a row with its label, which stays in place when
-    the table scrolls sideways.
-  - [x] Fold an item to the row with its label. "Expand all" and "Collapse all" in the menu of that
-    row; Enter folds the items whose rows with their labels are selected.
-  - [x] "Group by item", a checkbox in the top line of the window and in the menus, switches between
-    the rows under the labels of their items and a column `item`, which sorts with all rows.
-  - [x] Right-click menus: copy cells, rows and the labels of items; fold items; sort from the
-    header. Right-clicking a row that is not selected selects it first.
-  - [ ] Show an item in the tree, and open it in a new window, from the menu of its row.
-  - [x] The row with the label of an item stays below the column names while the item's rows scroll.
-  - [ ] A folded item shows how many values it has, in a way still to find.
-  - [x] Metadata columns that the user picks from the "Metadata" list in the top line of the window,
-    in one cell beside the rows of each item.
-  - [x] Every list of names to pick from narrows to the names that match what the user types, and
-    takes the arrow keys and Enter. The same list will pick plot types.
-  - [x] Nested values (`NamedTuple`, `Dict`) as groups of columns that unfold in place, with one
-    header row for each level. Data that is not a table shows in one row.
-  - [ ] Structs as groups of columns, once it is clear which types count.
-  - [x] A cell that holds a vector, a matrix, a table or a block of names zooms in place: the window
-    shows the value as a table, under a path back to the items. Data that is a vector or a matrix
-    shows its columns.
-  - [x] Right-clicking such a cell opens a new window that shows the same items, zoomed into it.
-  - [ ] The browser saves the zoom of a window.
-  - [x] A filter for each column, from a right-click on its header: a Julia function of the value.
-  - [ ] For a column with one value for each item, a checkbox for each value, which writes the
-    filter.
-  - [ ] A search box that filters rows.
-  - [ ] A summary of a column on hover over its header: minimum, maximum, mean, number missing,
-    number of distinct values.
-  - [ ] Optional cell colors on a numeric column, from a color scale.
-  - [ ] A cell holding a vector shows its type and length; clicking it opens it in a new window.
-  - [ ] One row, such as a `NamedTuple`, shown as a table of names and values.
-  - [ ] Copy with the header row, or as CSV or Markdown.
-- [ ] More visualizers:
-  - [ ] Inspector: a tree that expands nested values (`NamedTuple`, `Dict`, structs, vectors).
-  - [ ] Metadata table: one row for each selected item, one column for each metadata key.
-  - [ ] Summary: one row for each column of a table, with type, minimum, maximum, mean and
-    number missing.
-  - [ ] Image: PNG and JPEG files.
-  - [ ] Text and Markdown, for strings and notes.
-- [ ] Let users open several independent visualizer windows over different live selections.
-- [ ] Show the tree of groups in a visualizer of a group, like every other window. To settle first:
-  its input, since the items at the top of the tree are no group; how the
-  visualizer learns that a group with many members changed without preparing all
-  its members again; how selecting a group differs from selecting its members (see
-  [plans/tabs.md](plans/tabs.md#selection)).
-- [ ] Register every built-in visualizer by defining its type, as any package does.
+  the proposal for editing in a client and in code in [Graphics grammar and plot builder](plans/graphics-grammar.md).
+- [ ] Inline controls on literal values, an inspector of the declaration, and fit results
+  ([plot-editor.md](plot-editor.md)).
 
-## 0.12.0 — Array and image visualizers
+## 0.12.0 — Array and image views
 
-Add dedicated exploration for multidimensional data. These visualizers use the plot builder and
+Add dedicated exploration for multidimensional data. These views use the plot builder and
 figure composer where useful while retaining controls for dimensions, slicing, colour, and image
 presentation.
 
-- [ ] Add two-dimensional array and image visualizers.
+- [ ] Add two-dimensional array and image views.
 - [ ] Persist supported dense N-dimensional array payloads and verify warm delivery without rereading
   or reading their source items again.
 - [ ] Add heatmaps for gridded arrays and suitable tables.
 - [ ] Add dimension and slice controls for higher-dimensional arrays.
 - [ ] Add editable colour limits, scales, colormaps, and image display settings.
-- [ ] Offer every applicable visualizer for a value rather than assigning each value one exclusive
+- [ ] Offer every applicable view for a value rather than assigning each value one exclusive
   shape.
 
-## 0.13.0 — Comparison and summary visualizers
+## 0.13.0 — Comparison and summary views
 
-Add visualizers for comparing many items and groups. This release builds on filtered item views and
+Add views for comparing many items and groups. This release builds on filtered item views and
 the plot builder so overlays and summaries remain attached to the selections that created them.
 
 - [ ] Add enhanced table plots and multi-trace overlays.
@@ -767,7 +601,7 @@ the plot builder so overlays and summaries remain attached to the selections tha
 ## 0.14.0 — Pipeline inspection
 
 Let users inspect the values produced throughout a project pipeline. The workspace supplies the
-chosen value through its normal data-access path; inspectors and visualizers continue to consume the
+chosen value through its normal data-access path; views continue to consume the
 payload they are given rather than learning special pipeline logic.
 
 - [x] Share `Computation` definitions between project calls and interactive operations; expose input
@@ -780,18 +614,15 @@ payload they are given rather than learning special pipeline logic.
   stores. Replay uncached values without rescanning the source.
 - [x] Record execution duration, completion date and success for each computation revision,
   independently of retained data. Expose these records without evaluating or loading results.
-- [x] Evaluate visualizer computation references in background preparation without creating catalog
-  entries. Share type-selected caching and input-revision checks for unindexed graph nodes.
 - [x] Return Recipes `read` callback values unchanged; resolve their registration during expansion.
-- [x] Make Code selection output the selected computation through normal visualizer composition.
-  Show step information below the list, including `Last execution: duration (date)` and cache usage.
 - [x] Expose the results of `read`, `expand`, `process`, `analyze`, collection `process`, and
   collection `analyze` through the shared application API.
 
 - [ ] Move input preparation, scheduling and cache addressing to the computation runtime, and add
   native restoration across workspace openings.
 
-- [ ] Use the public API vocabulary for the GUI control and skip operations absent from a project.
+- [ ] Show the computations of an item in a view, with the public API vocabulary, and skip
+  operations absent from a project.
 - [ ] Coalesce sibling items when moving to a source-level result, and the members of a group when
   moving to a group-level result.
 - [ ] Show metadata added by analysis operations beside the corresponding data.
@@ -800,7 +631,7 @@ payload they are given rather than learning special pipeline logic.
   capture requests/results through the public API, identify invocation/input/code revisions, and
   never repeat acquisition merely to populate a debug window.
 - [ ] Move shared window controls into window menus: input, **Process**, following selection,
-  export and arrangement. Keep visualizer settings visible where useful.
+  export and arrangement. Keep the settings of a view visible where useful.
 
 ## 0.15.0 — Project configuration
 
@@ -808,21 +639,20 @@ Consolidate the existing project-local state into `dbproject.toml`. Entry code r
 for starting the project: Julia or Python code loads or creates the config, defines the project, and
 opens the workspace. Reopening means rerunning the same entry code.
 
-- [x] Persist tree, item, filter, and plot-view state in the current `databrowser.toml`.
-  ([#2](https://github.com/digiefel/MeasurementBrowser/pull/2),
-  [#7](https://github.com/digiefel/MeasurementBrowser/pull/7))
+- [x] Keep the views, the values of their outputs and states, and the layout of the windows in
+  `databrowser.toml`.
 - [x] `tags.txt` and `databrowser.toml` live beside `values.duckdb`, in the folder of the Julia
   environment that is active when the workspace opens. The projects of that environment share one
   file of each kind, with one section per project. The directory scan no longer skips their names.
   The notes file is not connected to items yet; when it is, it goes in the same folder.
 
 - [ ] Define the TOML schema for sources, cache settings, extension state, and reopening analysis
-  tabs. Analysis definitions belong in ordinary tab files; browser layout is separate presentation
-  state. The exact loading/persistence contract is open ([plans/tabs.md](plans/tabs.md)).
-- [ ] Only the browser and commands write `dbproject.toml`; entry code reads it. A setting is set in
-  code or in the file, never in both, so rerunning entry code never undoes browser changes.
+  tabs. Analysis definitions belong in ordinary tab files; the layout of a client is separate
+  presentation state. The exact loading/persistence contract is open ([plans/tabs.md](plans/tabs.md)).
+- [ ] Only clients and commands write `dbproject.toml`; entry code reads it. A setting is set in
+  code or in the file, never in both, so rerunning entry code never undoes changes made in a client.
 - [ ] Load or create the config from Julia and Python entry code.
-- [ ] Edit project settings through the API and GUI and write them back predictably.
+- [ ] Edit project settings through the API and a client and write them back predictably.
 - [ ] Reopen the saved analysis tabs and layout when the same entry code reopens the project.
 - [ ] Keep cache reuse and source changes correct across repeated openings.
 
@@ -830,7 +660,7 @@ opens the workspace. Reopening means rerunning the same entry code.
 
 Add a real shell interface over the shared application API. It runs project entry code, obtains the
 workspace that code creates, and performs the same data and project operations available from Julia,
-Python, and the GUI. Startup strategy is chosen from measured Julia startup and reuse behavior.
+Python, and clients. Startup strategy is chosen from measured Julia startup and reuse behavior.
 
 - [ ] Define how a CLI invocation identifies and runs project entry code.
 - [ ] Add commands for inspecting projects and workspaces, querying and selecting items, running
@@ -843,21 +673,21 @@ Python, and the GUI. Startup strategy is chosen from measured Julia startup and 
 ## 0.17.0 — Integration and release preparation
 
 Exercise the complete application as one system, keep performance visible, and make installation and
-first use straightforward. This version is for repairing the seams found when the Julia API, GUI,
+first use straightforward. This version is for repairing the seams found when the Julia API, the client,
 Python API, CLI, project configuration, and visual tools are used together on real projects.
 
 - [ ] Install DataBrowser as an ordinary Julia package without hand-assembling its component
   environment.
 - [ ] Run the documented examples and at least one substantial real project through the supported
   interfaces.
-- [ ] Validate first-party add-on packages can provide types, processing, visualizers, windows, and
+- [ ] Validate first-party add-on packages can provide types, processing, views, renderers, and
   project scaffolding while project environments pin them normally.
 - [ ] Exercise at least one substantial scientific domain package before 1.0 to prove that the public
   extension boundary supports a specialized application. Paid distribution and broad domain coverage
   can follow; agents must be able to reuse the same operations and saved results.
 - [ ] Keep browse-while-building, warm reopen, item views, filtering, plotting, and figure editing
   responsive at realistic scales.
-- [ ] Complete user documentation for installation, project setup, GUI use, Julia, Python, and the
+- [ ] Complete user documentation for installation, project setup, the client, Julia, Python, and the
   CLI.
 - [ ] Resolve the cross-interface inconsistencies and reliability failures found by that use.
 
@@ -866,17 +696,17 @@ Python API, CLI, project configuration, and visual tools are used together on re
 DataBrowser 1.0 is a cohesive scientific data application built around live Julia projects. A user
 can install the package, define a project in ordinary code, browse and organize its items, inspect
 the pipeline, query and filter metadata, process data, build and compose figures, and return to the
-same project state. The same application capabilities are available through Julia, the GUI, Python,
+same project state. The same application capabilities are available through Julia, a client, Python,
 and the command line.
 
-- [ ] Tags and notes are dependable project features with complete API and GUI use.
-- [ ] Queries and visual item views support concrete programmatic results and live GUI selections.
+- [ ] Tags and notes are dependable project features with complete API and client use.
+- [ ] Queries and visual item views support concrete programmatic results and live selections in a client.
 - [ ] The workspace engine remains responsive and observable while sources and project code change.
-- [ ] The figure composer, plot builder, figure annotations, and generic visualizers cover common
-  interactive analysis without project-specific GUI code.
-- [ ] Pipeline results are inspectable through the API and GUI using the project's own operation
+- [ ] The figure composer, plot builder, figure annotations, and generic views cover common
+  interactive analysis without project-specific client code.
+- [ ] Pipeline results are inspectable through the API and a client using the project's own operation
   vocabulary.
-- [ ] Julia, GUI, Python, and CLI callers share the same application capabilities.
+- [ ] Julia, client, Python, and CLI callers share the same application capabilities.
 - [ ] Entry code can create or reopen `dbproject.toml`, its project state, tags, notes, cache, and
   saved views.
 - [ ] Installation, documentation, examples, diagnostics, and realistic performance checks support
@@ -891,13 +721,12 @@ environment, entry code, configuration, data, tags, notes, and optional cache. T
 shareable unit, gives the packaged application one clear entry point, and may instantiate its Julia
 environment through Pkg when opened.
 
-### GUI-authored workflows
+### Workflows authored in a client
 
 Extend the basic shared definitions, saved work, and tabs of 0.6/0.11 with richer graphical editing
-of analysis workflows. Basic agent/GUI interplay and reopenable work are earlier requirements.
+of analysis workflows. Basic agent/client interplay and reopenable work are earlier requirements.
 Full editing of arbitrary Julia programs is not promised; recognized expressions remain editable
-through both code and menus. See [plans/tabs.md](plans/tabs.md) and
-[plans/visualizers.md](plans/visualizers.md).
+through both code and menus. See [plans/tabs.md](plans/tabs.md).
 
 ### Production streaming and acquisition
 
@@ -906,7 +735,7 @@ Implement bounded recording and arrival queues, lag/overflow reporting, the memb
 from a stream, as a snapshot or a window, multiple-source routing, and shared communication infrastructure for source packages.
 Separate per-connection ordering, timeout/cancellation, and observable failure handling from
 instrument-specific protocols and scientific measurement procedures. Acquisition controls use the
-same public operations as scripts and agents; ordinary data visualizers remain source-independent.
+same public operations as scripts and agents; ordinary data views remain source-independent.
 The precise release scope is not assigned yet.
 
 ### First-party analysis add-ons

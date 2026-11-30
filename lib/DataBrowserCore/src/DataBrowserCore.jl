@@ -1,6 +1,6 @@
 """
-Headless workspace engine: the catalog of rows and jobs, and the workspace lifecycle over it and
-the `DataBrowserCache` store.
+Headless workspace engine: the tables of the computations and their jobs, and the workspace
+lifecycle over them and the `DataBrowserCache` stores.
 """
 module DataBrowserCore
 
@@ -9,7 +9,6 @@ using DataBrowserSources
 using DataBrowserAPI: @timed_dbg
 import DataBrowserAPI: Computation, computation, inputs, evaluate, last_execution
 
-include("Catalogs.jl")
 include("Computation.jl")
 include("CodeRevisions.jl")
 include("Workspace.jl")
@@ -25,14 +24,18 @@ using .Workspace:
     selection,
     Selection,
     unnest,
-    materialize_items,
     Tag,
     tags,
     tag!,
     untag!,
+    TableView,
+    TreeView,
+    MetadataCondition,
+    ValueView,
+    AllItems,
     visualize!,
-    LiveSelection,
-    FixedItems
+    subscribe,
+    write!
 
 export Computation,
     ComputationExecution,
@@ -51,13 +54,17 @@ export Computation,
     selection,
     Selection,
     unnest,
-    materialize_items,
     Tag,
     tags,
     tag!,
     untag!,
+    TableView,
+    TreeView,
+    MetadataCondition,
+    ValueView,
+    AllItems,
     visualize!,
-    LiveSelection,
-    FixedItems
+    subscribe,
+    write!
 
 end

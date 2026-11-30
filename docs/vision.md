@@ -10,14 +10,14 @@ visualization, inspection, and interactive analysis. It is built for domain expe
 software as a scientific instrument, making messy, heterogeneous data easier to load, inspect,
 process, visualize, cache, automate, and package into reusable analysis workflows.
 
-The near-term product is a Julia package family with a GUI, REPL access, GLMakie-based
-visualization, CImGui-based interaction, DuckDB-backed caching where appropriate, and a registration
+The near-term product is a Julia package family with a desktop client, REPL access, Makie-based
+visualization, DuckDB-backed caching where appropriate, and a registration
 API for user-defined analysis code. Over the long term, the toolkit will support specialized
 scientific analysis packages, multiple interfaces, scripts, agents, and an explicit internal
 protocol.
 
 The core design goal is to preserve the freedom of arbitrary scientific code while progressively
-adding structure around the parts that benefit from it: workspace state, datasets, visualizers,
+adding structure around the parts that benefit from it: workspace state, datasets, views,
 pipelines, cache metadata, inspection, provenance, command execution, and packaging.
 
 Projects and domain packages define the science: file interpretation, instrument commands,
@@ -34,7 +34,7 @@ A user starts with files, a workbook, images, a remote dataset, an acquisition s
 combination of sources, inspects what is available, loads the data with minimal ceremony, views
 common structures at once, and adds specialized analysis logic gradually. New users get useful plots
 without writing custom setup or draw functions, while advanced users can define custom loaders,
-processors, visualizers, UI panels, and domain-specific analysis packages.
+processors, views, renderers, and domain-specific analysis packages.
 
 The intended blend brings together ordinary scientific programming as in MATLAB, visible
 dependencies and intermediate results as in Enso, direct visual exploration as in Tableau, and
@@ -43,13 +43,13 @@ projects, workspaces, sources, items, and public operations across every interfa
 
 The system supports both exploratory and repeatable work, so a user can click around interactively
 and also replay, script, inspect, export, and automate what happened. The workspace already holds
-its source items, the function calls it ran with their argument types, and its visualizers. The goal
+its source items, the function calls it ran with their argument types, and its views. The goal
 is for it to retain the local values inside those calls as well, so neither a scientist nor an agent
 writes code blind: from any visual they can jump to the code that produced it and inspect the local
 variables held during that run ([code editor](plans/code-editor.md)).
 
 The toolkit also aims to make open, modifiable analysis packages easy to distribute. These packages
-may include loaders, processors, visualizers, custom UI components, examples, documentation, and
+may include loaders, processors, views, renderers, examples, documentation, and
 templates, letting domain authors deliver high-quality workflows while leaving the underlying code
 readable and editable.
 
@@ -60,7 +60,7 @@ business model under separate licensing and distribution terms.
 
 The near-term strategy keeps the system Julia-native, flexible, and practical without premature
 commitments that would slow down the core product. Julia stays the primary implementation and
-extension language for now, because its GUI, Makie integration, package system, and extension model
+extension language for now, because its Makie integration, package system, and extension model
 already work together.
 
 Language neutrality remains open for later, emerging from a stable workspace model, command model,
@@ -74,28 +74,28 @@ supported alongside them.
 Arbitrary user code stays central: structure is added progressively only where it helps with
 inspection, visualization, caching, reproducibility, automation, and packaging.
 
-Low-level protocols, browser frontends, multiplayer sessions, alternative backends, and aggressive
+Compiled exports, multiplayer sessions, alternative backends, and aggressive
 binary trimming wait until the workspace model, command layer, generic plotter, and extension-package
 model are mature. The near-term priority is a strong Julia foundation that leaves those directions
 open.
 
 ## 4. Core Principles
 
-- **Julia-native first.** The most complete experience lives in Julia, where the GUI, Makie
-  integration, package system, and extension model fit naturally.
+- **Julia-native first.** The most complete experience lives in Julia, where Makie integration,
+  the package system, and the extension model fit naturally.
 - **Arbitrary user code is supported.** Scientific work involves custom data structures, irregular
   files, special corrections, device conventions, notes, and one-off processing. The app adds
   inspection, caching, visualization, and structure around arbitrary code.
 - **Progressive structure.** Users begin with callbacks and arbitrary data. As data is recognized
   as arrays, tables, spectra, images, signals, parameter sweeps, nested records, Makie figures, or
   file collections, the app offers richer generic tools while keeping unknown data inspectable.
-- **Visualization layers over any data.** A visualizer can accept an array, nested structure, table,
+- **Visualization layers over any data.** A view can accept an array, nested structure, table,
   image, spectrum, trace collection, graph, file-backed data, simulation result, or custom struct.
-- **One command model behind every interface (GUI/API parity).** GUI actions, REPL commands, CLI
+- **One command model behind every interface (client/API parity).** Client actions, REPL commands, CLI
   commands, Python calls, and agent/MCP tools operate on the same underlying workspace operations
-  (the API described in §5 and §9). The GUI calls the same workspace operations as scripts and
+  (the API described in §5 and §9). A client calls the same workspace operations as scripts and
   agents.
-- **Non-blocking REPL.** Opening the browser keeps the Julia REPL free so the user can inspect data,
+- **Non-blocking REPL.** Serving a workspace to clients keeps the Julia REPL free so the user can inspect data,
   run helpers, edit project code, and drive the app in the same session.
 - **Live workspace.** Edits to visualization, processing, and analysis code automatically refresh
   affected active results without restarting the app or rebuilding everything, reusing unaffected
@@ -106,24 +106,24 @@ open.
   safe to repeat under their contract.
 - **Source-independent data views.** Tables, plots, and inspectors read requested values and
   revisions through shared data access. Source setup, recording controls, and communication status
-  expose source capabilities directly, keeping data visualizers independent of acquisition logic.
+  expose source capabilities directly, keeping data views independent of acquisition logic.
 - **Nothing hangs.** Project code runs in a separate process from every client, so garbage-collection
   pauses or infinite loops in user code never freeze the UI or drop frames. A saved edit to a
   `process` method updates at once, prioritized by what clients show.
 - **Scale with what is visible.** Opening a workspace takes constant time regardless of item count,
   and memory stays bounded even at millions of items. Frame work and queries scale with what is
-  shown, while per-row engine overhead stays small compared to the cheapest `read` or `process`.
+  shown, while the engine overhead per item stays small compared to the cheapest `read` or `process`.
 - **Responsive default views.** Common scientific values stay fast to explore without custom
   acceleration code; built-ins own bounded loading, reusable preparation, and rendering reduction.
   Cold loading, warm presentation, and interaction latency are measured separately.
 - **Execution is separate from inspection.** Users run arbitrary analysis code, while the app makes
   it easy to stop, inspect, visualize, cache, compare, replay, and export intermediate and final
   results.
-- **Generic tools first.** Built-in visualizers cover common work (tables, X-vs-Y plots, overlays,
+- **Generic tools first.** Built-in views cover common work (tables, X-vs-Y plots, overlays,
   heatmaps, histograms, summaries, fit inspection), and project code extends those tools within the
-  shared browser and composition system.
+  shared view contract and composition system.
 - **Persistent work as code.** Saved workflows are replayable, editable, inspectable sets of actions
-  drivable from both GUI and API; one-off script export is secondary.
+  drivable from both a client and the API; one-off script export is secondary.
 - **Composable figures.** Figures are editable objects in the app, backed either by live data
   selections or by self-contained snapshots.
 - **Coarse-grained interoperability.** Foreign-language APIs exchange whole data structures, files,
@@ -131,7 +131,7 @@ open.
 
 ## 5. Conceptual Model
 
-The model rests on a small set of named concepts shared by the GUI and every programmatic API.
+The model rests on a small set of named concepts shared by every client and every programmatic API.
 Keeping them distinct is what makes caching, reproducibility, and packaging coherent.
 
 **Project.** The durable entity the user means by "this analysis": data plus the code that
@@ -153,7 +153,7 @@ visualization independent of where the data came from. Multiple sources can feed
 their identities and origins remain distinguishable.
 
 **Package.** A distributable extension containing reusable, data-free behavior (loaders,
-processors, data types, visualizers, commands, UI windows, examples, docs, and templates). Many
+processors, data types, views, renderers, commands, examples, docs, and templates). Many
 projects can share one installed package by pinning its version; domain analysis packages (§11)
 are the primary example.
 
@@ -167,17 +167,16 @@ index, summarizes it, and exposes actions even when the payload type is opaque.
 
 A **Core-supported data shape** is a type the toolkit handles out of the box — tables and vectors
 of numbers today, with arrays and image-like values later — so caching, summaries, and default
-visualizers work without custom code. A payload's shape comes directly from its Julia type without
-a separate declaration step, and shapes overlap freely: every visualizer whose `prepare!` methods
-accept the payload is offered, so one matrix can open as a grid, an image, or a heatmap depending
-on the chosen visualizer.
+views work without custom code. A payload's shape comes directly from its Julia type without
+a separate declaration step, and shapes overlap freely: every view whose inputs accept the payload
+is offered, so one matrix can open as a grid, an image, or a heatmap depending on the chosen view.
 
 Inspection, computation, persistence, and reconstruction are separate capabilities. A value may be
 inspectable without a persistent encoding, while a live instrument connection differs from a saved
 measurement; unsupported recording must be reported rather than silently dropping non-repeatable
-input. A visualizer given data it cannot handle fails cleanly on that view so the user can add
-custom support. Generic shapes that pull in heavy dependencies (such as audio codecs) belong in
-extension packages on the same host/extension pattern as the GUI.
+input. A view given data it cannot handle fails cleanly, so the user can add custom support.
+Generic shapes that pull in heavy dependencies (such as audio codecs) belong in extension
+packages.
 
 **Group.** An item whose members are other items. Its own result is reusable independently of its
 members, and selecting the group or its members are separate actions. Members behave as links: an
@@ -195,33 +194,27 @@ Concrete selections reproduce exact item sets, whereas live rules keep views upd
 arrive, change, or leave. Both are lazy: a selection stores which items it refers to and loads
 labels, metadata, and data only when code accesses them.
 
-**Command.** A stable operation on a workspace serving GUI actions, REPL, CLI, Python, and
+**Command.** A stable operation on a workspace serving client actions, REPL, CLI, Python, and
 agent/MCP tools. Every command has a name, inputs, outputs, errors, help text, and predictable
 effects, and is inspectable so agents can discover available actions.
 
-**Visualizer.** A *visualizer* renders or interacts with a kind of data (generic built-ins or
-package-supplied), optionally exposing declarative state. At runtime, a visualizer appears as zero
-or more windows that the user can spawn, toggle, minimize, and close. Each client displays the
-workspace's visualizers in its own way, such as a browser window or a picture or text of its
-current state in the REPL; the table and the plot are the first two visualizers. Registered plot
-APIs such as `register_plot!` add plots that the plot visualizer offers for one type of item as a
-convenience over the visualizer contract.
+**View.** A *view* shows a part of the workspace: its state, its inputs and outputs, or the code
+that runs it. A view is declared in Julia with its kind, its inputs, its outputs and its persisted
+state, and it stays in the workspace whether or not it is on screen. A *renderer* draws one kind of
+view, and each client shows the kinds of view it has a renderer for; a *window* is a view shown on
+screen. [Views](views.md) describes the views built today, and the
+[embeddable visualization plan](plans/DataBrowser%20embeddable%20visualization%20plan.md) describes where views, renderers and clients are going. Registered plot APIs such as
+`register_plot!` add plots for one type of item, which a `PlotView` shows.
 
-**Figure.** A *figure* is a composed visual artifact containing visualizer outputs, layout, styling,
+**Figure.** A *figure* is a composed visual artifact containing plots, layout, styling,
 annotations, and optional embedded data.
 
 **Workflow and tabs.** A *workflow* is the persisted graph of views — selections, transforms,
-visualizers, fits, annotations, and export definitions — captured as ordinary Julia code in
+plots, fits, annotations, and export definitions — captured as ordinary Julia code in
 workspace or tab files. Opening saved work restores definitions and available results without
 replaying physical effects. Tabs organize source code and windows over the shared workspace
-engine. Each client arranges the visualizers in its own layout while `DataBrowserCore` holds only
-the named visualizers, their settings, and links between them. In the browser, a tab is a live
-Julia file whose `@layout` block declares windows with `Window(name, visualizer; input)` and
-`Split(direction, ratio, first, second)`, passing another visualizer's output as
-`VisualizerOutput(name)`. Core holds one visualizer for each name once the file loads, with or
-without a browser. Because `@layout` defines a method, Revise updates only the layout when that
-block changes, and deleting the block closes the tab. A window placed by `@layout` stays fixed
-until dragging later writes changes back into the file.
+engine. A *layout* decides where windows go, and the workspace stores which windows exist and where,
+so the arrangement survives a restart.
 
 **Annotation.** An *annotation* is user-authored metadata on an item (tags, notes, coordinates,
 spatial position), and a *figure annotation* is a visual mark on a figure (arrow, region, fit label,
@@ -245,7 +238,6 @@ plans):
 config    = ProjectConfig(sources=[DirectorySource("data")])
 project   = define_project("ruo2.toml"; config)
 workspace = open_workspace(project)           # one live opening
-browser   = open_browser(workspace; wait=false)   # non-blocking; REPL stays free
 
 items = select(workspace, (id, m) -> get(m, :polarity, nothing) == "up")
 select!(workspace, items)                     # views explicitly following shared selection update
@@ -258,17 +250,17 @@ annotate!(fig, Arrow(fit; label="linear region"))
 save_workspace("pund_review.jl")
 ```
 
-The GUI dispatches the same kinds of actions when users click, drag, or edit plot options, so saved
+A client dispatches the same kinds of actions when users click, drag, or edit plot options, so saved
 workflows store actions in package-owned terms rather than private widget state.
 
-Workspace actions such as `select!(workspace, ids)` modify shared state and work without a GUI.
-Views connected to the shared selection follow updates from either the REPL or the GUI, while tab
+Workspace actions such as `select!(workspace, ids)` modify shared state and work without a client.
+Views connected to the shared selection follow updates from either the REPL or a client, while tab
 trees can keep independent selections unaffected by shared-selection changes. Public operations
-identify the target selection explicitly without relying on GUI focus. `select(workspace, ids)`
+identify the target selection explicitly without relying on the focus of a client. `select(workspace, ids)`
 changes nothing and returns a selection at once; reading its `.data` moves any unprocessed items
-ahead of other work, waits for them, and throws if an item failed. Because Core has no GUI
-dependency, REPL code and GUI controls share the live workspace directly instead of copying its
-state.
+ahead of other work, waits for them, and throws if an item failed. Because the workspace
+holds the views and their values, REPL code and the controls of a client share the live workspace
+instead of copying its state.
 
 Calling `define_project(project_file; config)` creates or reopens the project file before
 registering callbacks and plots. Rerunning the script points at the same project file; if an
@@ -277,14 +269,14 @@ existing file disagrees with the passed config, `define_project` fails unless as
 ## 6. Near-Term Architecture: the DataBrowser package family
 
 Packages are split along function boundaries because functionality and heavy dependencies coincide —
-plotting requires GLMakie, caching requires DuckDB, and loaders require format libraries. Grouping
+plotting requires Makie, caching requires DuckDB, and loaders require format libraries. Grouping
 code by responsibility keeps heavy dependencies isolated for fast recompiles and places package
 edges right at extension hooks: **`DataBrowserAPI` holds the contracts every extension implements,
 and `DataBrowserCore` holds the workspace and commands every interface calls.**
 
 ```
 DataBrowserAPI     the surface every extension implements: the contracts of a project, a source,
-                   an item, a group, a computation, a store and a visualizer, the pipeline
+                   an item, a group, a computation, a store and a view, the pipeline
                    contract (`read` and `process`), and the generic functions that several
                    packages extend, such as `evaluate`, `select!` and `selection`.
                    Payload-agnostic; tiny deps.
@@ -295,32 +287,31 @@ DataBrowserRecipes → API, Sources, Cache : the callback dialect (define_projec
                    as a client of the pipeline contract, plus premade recipes (CSV first)
 DataBrowserCache   → API : persistence (DuckDB where it fits); keyed by project
 DataBrowserCore    → API, Annotations, Sources, Cache : the workspace and its commands
-                   (open_workspace, select, select!, tag!, sort!, visualize!, …), the catalog,
+                   (open_workspace, select, select!, tag!, …), the catalog, the views with
+                   their values (visualize!, subscribe, read, write!),
                    background work, project save/load, provenance, REPL, and the runtime that
                    drives a project's callbacks through read → process; base support
                    for common data shapes such as tables, vectors, arrays, and image-like data; shapes
                    needing heavy dependencies (audio, say) live in extension packages
-DataBrowserGUI     → API, Cache, Core (+ CImGui/GLFW) : the host shell, panels, browser, shared widgets,
-                   the window registry, and lightweight visualizers for Core-supported data shapes
-DataBrowserPlots   → API, Core, Fitting : plot registration and high-level plot APIs. Registering a
-                   plot needs no backend; its setup function returns a Makie figure. Two package
-                   extensions: `figure` draws AlgebraOfGraphics declarations, loaded with AoG; the
-                   plot windows and the plot builder (Makie embedding), loaded with DataBrowserGUI
-                   and GLMakie. The browser loads GLMakie on a worker thread after its first
-                   frame, and the plot builder loads AoG when it first runs a plot
-DataBrowserFitting (+ NonlinearSolve, ForwardDiff) : the least-squares solver of `fit`. It has
-                   no dependency on the other packages, and DataBrowserPlots loads it on the
-                   first fit, so a session without fits does not load the solver
+DataBrowserPlots   → API, Core, Grafico : plot registration, high-level plot APIs and the plot view.
+                   Registering a plot needs no Makie backend
+Grafico            (+ NonlinearSolve) : the grammar of `@plot` and the least-squares solver of `fit`
 DataBrowserCLI     → API, Core : a command-line frontend over the same commands (may come later)
-DataBrowser        → GUI, default extensions : umbrella / install target; re-exports the API
-                   and the recipes dialect, and wires defaults
+DataBrowser        → the packages above : umbrella / install target for projects of the recipes
+                   dialect; exports that dialect, opening a workspace and the browser, and plot
+                   registration, and offers a workspace to clients with `serve`,
+                   the runtime interface on a Unix domain socket
+DataBrowserLive    the Tauri desktop client: a window manager, commands and key bindings, and
+                   renderers that draw the views declared in Julia
 ```
 
-The dependency graph stays acyclic with `DataBrowserAPI` at the bottom and GUI hosts or extensions
-at the top. Heavy dependencies live alongside their features — DuckDB in `DataBrowserCache`,
-CImGui/GLFW in `DataBrowserGUI`, and GLMakie as a weak dependency of `DataBrowserPlots` — so
-headless engine work never triggers GUI or GPU recompilation and `using DataBrowser` skips loading
-Makie.
+Views are declared in Julia and drawn by the renderers of each client: [Views](views.md) and
+[the runtime interface](runtime-interface.md) describe what is built, and the
+[embeddable visualization plan](plans/DataBrowser%20embeddable%20visualization%20plan.md) describes the direction.
+
+The dependency graph stays acyclic with `DataBrowserAPI` at the bottom and clients or extensions
+at the top. Heavy dependencies live alongside their features, such as DuckDB in `DataBrowserCache`,
+so headless engine work never compiles plotting or GPU code.
 
 `DataBrowserAPI` stays a clean leaf under one rule: every declaration placed there must be shared by
 at least two packages and consist solely of data or declarations — abstract extension types,
@@ -367,43 +358,37 @@ callbacks added only for processing steps. Packages can instead build domain-spe
 and configuration APIs directly over the type layer.
 
 Python callbacks are supported where practical, especially for loading and processing; Python
-visualizers can return supported data structures, plot specs, or Makie-compatible objects via
+views can return supported data structures, plot specs, or Makie-compatible objects via
 JuliaCall, while full cross-language registration of new Makie recipes is deferred.
 
 ## 8. Generic Plotter, Figures, and Workflows
 
-The generic Makie plotter (`DataBrowserPlots`) is a near-term priority and default GUI extension:
-it makes DataBrowser useful before users write custom visualizers while exercising the same window
-registry used by external packages, leaving lightweight inspectors for Core shapes (such as tables)
-in the base GUI. The plotter is designed around scientific questions: what data shape is present,
+The generic Makie plotter (`DataBrowserPlots`) is a near-term priority and the default set of plots:
+it makes DataBrowser useful before users write custom views while using the same view contract as
+external packages; Core supplies the views of Core shapes, such as the table. The plotter is designed around scientific questions: what data shape is present,
 what axes or dimensions exist, what metadata describes it, which natural views apply, and which
 comparisons matter.
 
-Initial Makie visualizers target X-vs-Y scatter and line plots, overlays grouped by item, device,
+Initial Makie views target X-vs-Y scatter and line plots, overlays grouped by item, device,
 tag, or parameter, enhanced table plots, 2D arrays and images, heatmaps for gridded or pivoted
 tables, summaries and histograms, scalar metadata views, nested structures, fit views starting with
-linear fits, and composed Makie figures. Visualizers read data through package data-access functions
-rather than touching source files, cache files, or GUI internals.
+linear fits, and composed Makie figures. Views read data through package data-access functions
+rather than touching source files, cache files, or the internals of a client.
 
 Support layers progressively: unknown data opens in a basic inspector, recognized shapes gain generic
-visualizers, domain types gain specialized visualizers, and domain packages add richer workflows.
-Project-specific visualizers declare what data they need and draw into a figure or panel while the
+views, domain types gain specialized views, and domain packages add richer workflows.
+Project-specific views declare what data they need, and a renderer draws them, while the
 package owns selection, composition, persistence, and background execution.
 
-Visualizers come from two origins. *Runtime visualizers*, such as Makie plots, run in the host and
-appear in any client able to display their output, whereas *client visualizers* use one client's
-native UI and appear only there. The runtime holds the settings, outputs, and links for both so they
-combine seamlessly in one client (and each client arranges them in its own layout). Values reach
-client visualizers via *representations* — images, tables, fields, or text — where each visualizer
-declares the representations it accepts and large values stay in the runtime, sending slices on
-demand. Anyone can register a representation for a type via `show(io, MIME, x)` or Makie's
-`convert_arguments`, and every value always has at least generic fields, text, and pictures from
-runtime visualizers.
+A view is a declaration in Julia, and how it is drawn is separate: a renderer draws one kind of
+view, so a view drawn with Makie appears in every client that has a Makie backend. A view reaches
+the workspace only through the runtime interface, the protocol between a client and the Julia host
+([embeddable visualization plan](plans/DataBrowser%20embeddable%20visualization%20plan.md)).
 
-**Editable state.** Every visualizer exposes editable state — selected x/y columns, visible traces,
+**Editable state.** Every view exposes editable state — selected x/y columns, visible traces,
 normalization, offsets, filters, colormaps, axis scales, labels, annotations, linked selections, and
 export options — through the same public operations used by scripts and agents. Shared figure,
-selection, and analysis definitions work without an open browser, leaving drawing to frontends.
+selection, and analysis definitions work without a connected client, leaving drawing to renderers.
 
 **Figures, live and self-contained.** A *live* figure references a workspace and selections and
 updates automatically when matching items, data, or project code change. A *self-contained* figure
@@ -413,10 +398,10 @@ arrows, regions of interest, and text callouts attached to points or axes — se
 annotations such as tags or notes on a measurement.
 
 **Workflows.** Workflows capture analysis intent as replayable code: open project, select by rule,
-load or process, create visualizer, map columns to axes, style and group traces, fit, annotate, and
-export. The first requirement is a stable action model shared by GUI and API, with a text DSL
+load or process, create view, map columns to axes, style and group traces, fit, annotate, and
+export. The first requirement is a stable action model shared by clients and the API, with a text DSL
 possible later. Workflows support both concrete selections and live rules, and save the full set of
-open visualizer windows with their inputs and states so reopening restores all of them — restoring
+views with their inputs and states, and the open windows, so reopening restores all of them — restoring
 definitions and retained results without repeating instrument commands or external side effects.
 Local-variable capture for debugging requires explicit execution capture in addition to pipeline
 inspection, since source lookup alone cannot recover locals from completed runs.
@@ -430,23 +415,21 @@ annotations live in workflow files, figure files, or a shared store.
 The REPL and CLI are first-class interfaces built on one shared command model.
 
 Every major user action maps to a command function in `DataBrowserCore`, with shared generic
-functions declared in `DataBrowserAPI`. The GUI invokes those commands internally, the REPL exposes
+functions declared in `DataBrowserAPI`. A client invokes those commands, the REPL exposes
 them as Julia functions, the CLI exposes them as shell subcommands, and an MCP server exposes them
-as agent tools, keeping every interface consistent by construction. Each client displays the shared
-visualizers in its own way: the browser in windows that can close while the visualizer stays alive,
-the REPL as an image or text summary, and an MCP server by id with an image for the agent.
+as agent tools, keeping every interface consistent by construction. Each client shows the shared
+views with the renderers it has: the desktop client in windows that can close while the view stays
+in the workspace, and a terminal as text or images.
 
-Scripts can drive an open browser using the exact functions wired to UI controls, such as
-`select!(workspace, ids)`, `visualize!(browser, v)`, and `close(w)`, enabling unattended automated
-checks of GUI behavior and frame times.
+Scripts call the same functions as the controls of a client, such as `select!(workspace, ids)`.
 
 Commands cover opening projects, scanning files, loading and listing items, inspecting summaries,
-running processors, creating and updating visualizers, exporting figures and data, querying cache
+running processors, creating and updating views, exporting figures and data, querying cache
 state, and reading logs. Commands are self-describing so agents can discover what is possible without
-automating mouse or keyboard UI clicks; the GUI is for humans, while the command model serves
+automating mouse or keyboard UI clicks; a client is for humans, while the command model serves
 scripts and agents.
 
-An agent-created headless analysis must attach cleanly to the GUI or reopen from saved work with
+An agent-created headless analysis must attach cleanly to a client or reopen from saved work with
 its code, retained intermediate results, and figure definitions intact. Establishing this on the
 public Julia API first keeps MCP and CLI thin wrappers over the same workspace model, while
 reproducing missing results still depends on retained inputs and matching code environments.
@@ -464,9 +447,9 @@ Python is deferred; the package presents itself explicitly as a smooth Python in
 ## 11. Analysis Packages
 
 Analysis packages extend the toolkit for a specific domain, instrument, file format, or workflow
-with reusable loaders, data types, processing steps, visualizers, UI windows, templates, examples,
+with reusable loaders, data types, processing steps, views, renderers, templates, examples,
 and documentation. Each package depends on `DataBrowserAPI` to register behavior, plus
-`DataBrowserGUI` if it adds windows and `DataBrowserPlots` if it adds Makie visualizers.
+`DataBrowserPlots` if it adds plots.
 
 The base toolkit supplies shared infrastructure for source access, worker lifecycles, recording,
 caching, inspection, plotting, UI layout, export, commands, logging, workspace state, and agent
@@ -482,7 +465,7 @@ sustainable ecosystem of open, modifiable domain packages.
 
 **The cache belongs to the project.** A stable project identifies its storage, where each derived
 result is valid for specific input references, code/environment revisions, and parameters. This lets
-results survive restarts and share across GUI, REPL, Python, and agent sessions. A code edit
+results survive restarts and share across clients, REPL, Python, and agent sessions. A code edit
 invalidates affected derived results while keeping source identities and recorded inputs intact;
 conservative invalidation of everything reachable from an edit is an acceptable first step toward
 selective reuse.
@@ -529,19 +512,19 @@ that evicting store entries, editing `process`, restoring values, and reopening 
 consume an extra observation.
 
 **State ownership.** Clear ownership for each kind of state enables replayable workflows and a
-non-blocking REPL. `ui_state` holds transient rendering state rather than durable workspace data,
-loaded values, workflow definitions, or figures, while the workspace object owns shared state mutated
-through public operations:
+non-blocking REPL. A client holds transient rendering state only, while the workspace object owns
+the durable workspace data, the views and the shared state, mutated through public operations:
 
 | State | Owner | Persistence |
 |---|---|---|
 | Workspace state | Workspace object | Restored from saved definitions, retained input/results, and source metadata; missing non-repeatable input is explicit. |
 | Retained item values and metadata | Type-selected store, supplied by default | Project storage policy; Core mediates source/code changes. |
-| Internal metadata/index | Core and supplied storage | Rebuildable query/browser copy of stored item metadata. |
+| Internal metadata/index | Core and supplied storage | Rebuildable copy of stored item metadata, for queries and views. |
 | Recorded source input | Project store, coordinated through Core | Retained or removed according to project policy; kept under normal per-type storage rules. |
-| GUI state | Browser window | Mostly transient; per-project state in `databrowser.toml`, beside `values.duckdb`. App-wide prefs TBD with project-file persistence. |
+| Views and layout | Workspace | The views, the values of their outputs and states, and the layout of the windows, in `databrowser.toml`, beside `values.duckdb`. |
+| Client state | Each client | Transient, such as the focused window. App-wide prefs TBD with project-file persistence. |
 | Item annotations | Project storage | Hand-editable tags, notes, coordinates, spatial positions; a remote source need not have a writable root. |
-| Workflow state | Workspace, saved through public operations | Julia/tab files and result references, usable from GUI or API. |
+| Workflow state | Workspace, saved through public operations | Julia/tab files and result references, usable from a client or the API. |
 | Figure state | Figure / workflow model | Produced from workflows or exported separately. |
 
 Normal project persistence uses a small text project file plus generated cache files, while archive
@@ -553,9 +536,9 @@ Near-term packaging prioritizes reliability over binary size: the primary distri
 Julia package family, with a bundled desktop app (likely via PackageCompiler or app bundlers) as a
 secondary target for non-technical users.
 
-The full GUI application is a poor first target for `juliac --trim` because of ImGui, GLMakie,
+The full application is a poor first target for `juliac --trim` because of Makie,
 runtime callbacks, dynamic packages, and user code, whereas keeping headless engine and worker code
-separated below `DataBrowserGUI` leaves smaller CLI workers and import/export tools easy to trim
+separated from the clients leaves smaller CLI workers and import/export tools easy to trim
 later.
 
 ## 14. Long-Term Architecture Options
@@ -563,22 +546,22 @@ later.
 - **Internal protocol / ABI.** A command-oriented internal protocol exposing workspaces, commands,
   data handles, buffers, errors, and metadata while keeping Julia internals private.
 - **Client-server.** The runtime splits into two roles: *DBCore* holds workspace state (calls,
-  states, revisions, items, shared state, and visualizers), while a *host* (initially the Julia
-  host) loads *providers* (project code, sources, stores, and visualizers) and executes them on
+  states, revisions, items, shared state, and views), while a *host* (initially the Julia
+  host) loads *providers* (project code, sources, stores, and views) and executes them on
   request, keeping each store in the host that created its values. Clients talk to DBCore via the
   client API, and code-editing clients also talk to the host's Julia language server over LSP. Every
   part keeps one role — DBCore, host with providers, client, or contract — with pure declarations in
-  the client and provider contracts and thin transport servers; drawing belongs solely to clients,
-  so `draw!`, `draw_header!`, and `initial_size` sit on the browser contract. Multiple clients
-  (desktop browser, web UI, terminal UI, agents, notebooks, and foreign-language bindings) share one
+  the client and provider contracts and thin transport servers; drawing belongs solely to the renderers of each client.
+  Multiple clients
+  (desktop client, web client, terminal UI, agents, notebooks, and foreign-language bindings) share one
   live runtime via the same third-party contracts, and while project code needs a full Julia
   process with a compiler, every other component can live in another language.
-- **Lessons from Jupyter.** Each client satisfies one tested contract: every visualizer either draws
+- **Lessons from Jupyter.** Each client satisfies one tested contract: every view either draws
   as specified or falls back cleanly. Settings, outputs, and selections are versioned, synchronized
   protocol state, and clients apply one consistent theme. Every displayed result links back to the
   code and inputs in the dependency graph that produced it, while source files remain plain text
   separate from stored outputs.
-- **Browser frontend.** A web client served first by a local runtime and later remotely, built over
+- **Web client.** A web client served first by a local runtime and later remotely, built over
   the [client API](plans/client-api.md) and starting with a Hazel-inspired structural
   [code editor](plans/code-editor.md) that shows live inferred types, local variable values from a
   selected run, and safe structural drags — using an in-browser tolerant parser, the host's LSP for
@@ -597,7 +580,7 @@ later.
 - **Broader computation acceleration.** Built-in operations may gain threaded, distributed, or GPU
   backends where needed, without blocking responsive default visualization.
 - **Editable figure bundles.** Saved figures carrying figure state, data snapshots or access links,
-  visualizer identity, package versions, annotations, layout, and provenance so they can reopen and
+  view identity, package versions, annotations, layout, and provenance so they can reopen and
   remain editable.
 
 ## 15. Roadmap
@@ -607,9 +590,9 @@ The concrete release breakdown lives in [roadmap.md](roadmap.md); the broader se
 1. **Architectural cleanup.** Split the package into the functional family of §6, fix the workspace /
    project / package / command vocabulary, and establish `DataBrowserAPI` as the extension-contracts
    surface alongside `DataBrowserCore` as the shared command surface.
-2. **Generic plotter.** Deliver strong default visualizers for common data shapes before users write
+2. **Generic plotter.** Deliver strong default views for common data shapes before users write
    custom draw functions.
-3. **Command unification.** Route GUI and REPL actions through the shared command layer with
+3. **Command unification.** Route client and REPL actions through the shared command layer with
    discovery, help text, structured inputs/outputs, and clear errors.
 4. **Project persistence and cache discipline.** Make projects reopenable with provenance, cache
    entries, package versions, and command history tracked cleanly.
@@ -618,7 +601,7 @@ The concrete release breakdown lives in [roadmap.md](roadmap.md); the broader se
 6. **Analysis packages.** Validate the extension-package contract by shipping one or two real domain
    packages (XPS, ellipsometry).
 7. **Agent transport.** Expose the same commands over MCP for inspection, command discovery,
-   summaries, plots, exports, and reproducible headless runs attachable to the GUI.
+   summaries, plots, exports, and reproducible headless runs attachable to a client.
 8. **Packaging.** Ship a reliable desktop bundle via PackageCompiler and evaluate `juliac` for small
    headless tools.
 9. **Long-term protocol evaluation.** Once the command model stabilizes, evaluate client-server

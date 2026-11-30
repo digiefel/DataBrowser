@@ -1,6 +1,24 @@
-using DataBrowserAPI: open_source, close_source!, items, members, id, fingerprint, watch_source
+using DataBrowserAPI: open_source, members, id, fingerprint, watch_source, SourceError
 using Test, DataBrowserSources, DataBrowserAPI
-using CancellationTokens: CancellationTokenSource, get_token
+using CancellationTokens: CancellationTokenSource, cancel, get_token
+
+# Watch `source` in a task, and give a function that returns the source items of the next complete
+# listing: the batches up to the next one with `complete=true`. A walk that a removal interrupts
+# reports a `SourceError`, and the next change walks again.
+function watched(source)
+    batches, stop = Channel{Any}(Inf), CancellationTokenSource()
+    task = Threads.@spawn watch_source(source, batch -> put!(batches, batch); cancel_token=get_token(stop))
+    function listing()
+        found = AbstractDataSourceItem[]
+        while true
+            batch = take!(batches)
+            batch isa SourceError && (empty!(found); continue)
+            append!(found, batch.upserts)
+            batch.complete && return found
+        end
+    end
+    return listing, () -> (cancel(stop); wait(task))
+end
 
 @testset "directory discovery, members and fingerprints" begin
     mktempdir() do dir
@@ -11,24 +29,28 @@ using CancellationTokens: CancellationTokenSource, get_token
         write(joinpath(dir, ".hidden"), "hidden")
         mkpath(joinpath(dir, ".git"))
         write(joinpath(dir, ".git", "HEAD"), "hidden")
-        cancel_token = get_token(CancellationTokenSource())
         source = open_source(DirectorySource(dir))
         @test id(DirectorySource(dir * "/")) == id(source)
+        listing, stop = watched(source)
         try
-            found = items(source; cancel_token)
-            @test Set(id.(found)) == Set(["a.dat", "nested", "nested/b.dat"])
+            found = listing()
+            # A folder comes before its members.
+            @test id.(found) == ["a.dat", "nested", "nested/b.dat"]
             with_id(name) = only(filter(item -> id(item) == name, found))
             @test id.(members(source, with_id("nested"))) == ["nested/b.dat"]
             @test isempty(members(source, with_id("a.dat")))
             original = with_id("a.dat")
             write(joinpath(dir, "a.dat"), "changed value")
-            changed = only(filter(f -> id(f) == "a.dat", items(source; cancel_token)))
-            @test id(changed) == id(original)
+            changed = only(filter(f -> id(f) == "a.dat", listing()))
             @test fingerprint(changed) != fingerprint(original)
-            shallow = DirectorySource(dir; recursive=false)
-            @test id.(items(shallow; cancel_token)) == ["a.dat"]
         finally
-            close_source!(source)
+            stop()
+        end
+        listing, stop = watched(DirectorySource(dir; recursive=false))
+        try
+            @test id.(listing()) == ["a.dat"]
+        finally
+            stop()
         end
     end
 end
@@ -38,34 +60,15 @@ end
         mkpath(joinpath(dir, "nested"))
         write(joinpath(dir, "a.dat"), "1")
         write(joinpath(dir, "nested", "b.dat"), "2")
-        source = open_source(DirectorySource(dir))
-        changes = Channel{Any}(Inf)
-        watch_source(source, change -> put!(changes, change); cancel_token=get_token(CancellationTokenSource()))
-        # Make `change` again until `done(upserts, removals)` holds for the ids that the watcher
-        # reported: the watcher starts in the background, so the first change can come before it.
-        function reported(change, done)
-            upserts, removals = Set{String}(), Set{String}()
-            timedwait(10) do
-                change()
-                while isready(changes)
-                    batch = take!(changes)
-                    union!(upserts, id.(batch.upserts))
-                    union!(removals, batch.removals)
-                end
-                done(upserts, removals)
-            end
-            return upserts, removals
-        end
+        listing, stop = watched(open_source(DirectorySource(dir)))
         try
-            upserts, removals = reported(() -> write(joinpath(dir, "nested", "c.dat"), "3"),
-                (upserts, _) -> "nested/c.dat" in upserts)
-            @test ["nested", "nested/c.dat"] ⊆ upserts
-            @test isempty(removals)
-            upserts, removals = reported(() -> rm(joinpath(dir, "nested"); recursive=true, force=true),
-                (_, removals) -> "nested" in removals)
-            @test ["nested", "nested/b.dat", "nested/c.dat"] ⊆ removals
+            @test Set(id.(listing())) == Set(["a.dat", "nested", "nested/b.dat"])
+            write(joinpath(dir, "nested", "c.dat"), "3")
+            @test timedwait(() -> "nested/c.dat" in id.(listing()), 10) === :ok
+            rm(joinpath(dir, "nested"); recursive=true, force=true)
+            @test timedwait(() -> id.(listing()) == ["a.dat"], 10) === :ok
         finally
-            close_source!(source)
+            stop()
         end
     end
 end

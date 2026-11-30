@@ -10,9 +10,9 @@ abstract type AbstractDataItem end
 The id of `item`, which names it in the tree, in the selection, in annotations and in the cache,
 exactly as returned. Every item type defines `id`: there is no default.
 
-A `process` result with the id of its input is a later version of that value. Besides that, two
-values with the same id are an error, which the workspace reports. Source items have ids under the
-same rules.
+A `process` result with the id of its input is a later version of that value. Besides that, when
+several calls return values with the same id, the values are one value if they are `isequal`, and
+otherwise the workspace reports a conflict. Source items have ids under the same rules.
 """
 id(item::AbstractDataItem)::String = error(
     "Item type $(typeof(item)) must implement id(::$(typeof(item)))::String")
@@ -34,25 +34,48 @@ label(project::AbstractProject, item::AbstractDataItem)::String = label(item)
 
 label(item::AbstractDataItem)::String = id(item)
 
-"""Display name for one item type."""
+"""Display name for one item type, as plots, the status of the workspace and the messages of stores show it."""
 label(T::Type{<:AbstractDataItem})::Symbol = nameof(T)
 
 """
-Supertype for the items that have members, whose ids [`members`](@ref) gives. A group has its own
+Supertype for the items that have members, as [`members`](@ref) and [`groups`](@ref) state them. A group has its own
 data and metadata, as any item does: the members of a fit are the items whose points it fits, and
 its data is the curve.
 """
 abstract type AbstractGroup <: AbstractDataItem end
 
 """
-    members(group::AbstractGroup) -> Vector{String}
+    members(group::AbstractGroup) -> collection of ids
 
-The ids of the members of `group`, as the code that made the group gave them: a `read` of a source
-item, a `process` method, or the workspace, for a [`SourceGroup`](@ref). An id names a
-value, or a source item, which stands for the values that it gives. Every group type defines
-`members`: there is no default.
+The ids of the members that `group` lists. Each id names an item, or a source item, which stands
+for the items read from it that belong to no group of their own: a group that lists a file holds
+the file until it is read, and then the items of the file, except those that name a group with
+`groups`. The members of a group are these ids together with the ids of the items
+whose [`groups`](@ref) name the group; neither their order nor repeats count. `members` and
+`groups` state the same fact, that an item belongs to a group, from its two sides.
+
+There is no default: a group type without a `members` method gets its members only from
+`groups`.
 """
 members(::AbstractGroup)
+
+"""
+    groups(item::AbstractDataItem) -> collection of ids
+
+The ids of the groups that `item` belongs to, such as the device that a measurement names in its
+metadata. `item` is then a member of each of these groups, as if the group listed the id of `item`
+in its [`members`](@ref); neither their order nor repeats count. The default gives no ids. This is
+a method of the same function as `groups(workspace, id)`, which gives the groups that hold an item
+in a workspace.
+
+An id can name any item as a group, and the tree shows `item` under it, but only a value of a
+subtype of `AbstractGroup` is taken by a group `process`. A group id that no call returns is a
+group without a value: the tree shows it with its members, and no `process` method takes it. To
+make the group a value, return it from the call that makes the item, as in
+`read(project, source, s)` returning `[Item(...), Group("D1")]`. Several calls can return the same
+group when the groups are `isequal`.
+"""
+groups(::AbstractDataItem) = ()
 
 """Return the metadata of a data item. The default is an empty `Dict`."""
 metadata(::AbstractDataItem)::Dict = Dict()
@@ -70,15 +93,31 @@ function data end
     hash(item::AbstractDataItem, h::UInt) -> UInt
 
 Two items are equal when they have the same type, `isequal` [`data`](@ref) and `isequal`
-[`metadata`](@ref); their ids are not compared. Two groups are equal when, in addition, they have
-equal [`members`](@ref). `hash` gives equal items the same hash, as Julia requires of `isequal`.
+[`metadata`](@ref); their ids are not compared, and neither are the [`members`](@ref) of a group.
+`hash` gives equal items the same hash, as Julia requires of `isequal`.
 
-Define `isequal` and `hash` for an item type that needs another notion of an unchanged value, such as
-a tolerance on its data. A type whose `data` is the item itself must define both: the default
-methods would call themselves without end.
+`isequal` decides two things. When several calls return values with the same id, equal values are
+one value, whose members are those of all of them, such as the group of a device that the read of
+each of its measurements returns. When a `process` returns a value equal to the version that it
+took, the chain of versions ends there, and the members of the result do not count. Define
+`isequal` and `hash` for an item type that needs another notion of an unchanged value, such as a
+tolerance on its data, or a group whose `process` changes only its members. A type whose `data` is
+the item itself must define both: the default methods would call themselves without end.
 """
 Base.isequal(a::AbstractDataItem, b::AbstractDataItem) = typeof(a) === typeof(b) && isequal((data(a), metadata(a)), (data(b), metadata(b)))
 Base.hash(item::AbstractDataItem, h::UInt) = hash((typeof(item), data(item), metadata(item)), h)
-Base.isequal(a::AbstractGroup, b::AbstractGroup) = typeof(a) === typeof(b) && isequal((data(a), metadata(a), members(a)), (data(b), metadata(b), members(b)))
-Base.hash(group::AbstractGroup, h::UInt) = hash((typeof(group), data(group), metadata(group), members(group)), h)
 
+
+"""
+    select!(workspace, ids)
+
+Select the items with the ids `ids` in `workspace`. Every client shows the same selection.
+"""
+function select! end
+
+"""
+    selection(workspace) -> Selection
+
+The items selected in `workspace`.
+"""
+function selection end

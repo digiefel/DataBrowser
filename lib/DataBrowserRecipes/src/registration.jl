@@ -33,8 +33,10 @@ end
 """
 Create an empty project. Register item and collection recipes into it afterwards.
 
-Results are kept in the file `values.duckdb`, in the folder of the Julia environment that is active
-when the project is defined, so they stay available when the workspace opens again.
+The values of the project are kept in the file `values.duckdb`, in the folder of the Julia
+environment that is active when the project is defined, so they stay available when the workspace
+opens again. An item that `read` gives is not kept, unless the `process` or `analyze` of an `eager`
+registration takes it: a view that needs it reads its source item again.
 
 Each registration defines methods of `read`, `process` and `label` for the type of the project,
 which holds the name of the project. So projects with the same name share these methods. Also, a
@@ -54,7 +56,7 @@ end
 const UNNAMED_ITEM_REGISTRATION = Symbol("#unnamed")
 
 """
-    register_item!(project, [kind]; read, detect, expand, process, analyze, label, id, collection) -> project
+    register_item!(project, [kind]; read, detect, expand, process, analyze, label, id, collection, eager=false) -> project
 
 Register or replace one item pipeline: the callbacks that make the items of `kind` from source
 items, such as files. `read` is the only required callback. The callbacks after `read` receive the
@@ -69,8 +71,7 @@ data and the metadata of an item.
 - `expand(data, metadata)` returns a vector of entries, each data or `(data=..., metadata=...)`, for
   a source item that holds several items, such as a file with a table for each channel. Each entry
   is an item, with the metadata of `read` and its own, and the source item is not an item of `kind`.
-  The entries are items once `process` runs for their source item: when the browser shows the source
-  item or a script asks for it, or in the background with `background_processing=true`.
+  `expand` runs right after `read`.
 - `id(data, metadata)` returns the key of an entry, such as its channel number, so that the entry
   keeps its id when the order of the entries changes. The default is the position of the entry.
   The id of an entry is the id of its source item, the kind and the key, such as `a.csv#trace:2`.
@@ -83,7 +84,14 @@ data and the metadata of an item.
 - `collection(data, metadata)` returns a named tuple that names the collections of the item from the
   top level down, such as `(wafer = metadata[:wafer], device = metadata[:device])`.
   [`register_collection!`](@ref) registers the callbacks that run in the collections of a level.
-  Without `collection`, the item is in no collection.
+  Without `collection`, the item is in no collection. When any registration of the project has a
+  `collection` callback, the collections are the groups of the tree, and folders are no groups: the
+  group of the source holds the collections of the top level, and each file until its read puts
+  its items in collections.
+
+With `eager=true`, the `process` and `analyze` callbacks run as soon as the item is read, and the
+items take the results of their collections at once. Otherwise they run when the browser shows an
+item or a script asks for it.
 
 Returned metadata may be a dictionary, named tuple, single pair, or any iterable accepted
 by `Dict`. Keys are converted to symbols and values must be supported metadata values.
@@ -102,10 +110,11 @@ function register_item!(
     label=nothing,
     id=nothing,
     collection=nothing,
+    eager::Bool=false,
 )::Project
     mod, line = caller()
     recipe = ItemRecipe(
-        kind, detect, read, expand, process, analyze, label, collection, id, mod, line)
+        kind, detect, read, expand, process, analyze, label, collection, id, eager, mod, line)
     index = findfirst(r -> r.kind === kind, project.recipes)
     index === nothing ? push!(project.recipes, recipe) : (project.recipes[index] = recipe)
     define!(project, recipe)
@@ -118,7 +127,7 @@ function register_item!(project::Project; kwargs...)::Project
 end
 
 """
-    register_collection!(project, level; members=nothing, process=nothing, analyze=nothing) -> project
+    register_collection!(project, level; members=nothing, process=nothing, analyze=nothing, eager=false) -> project
 
 Register the callbacks that run in every collection of one level, such as `:device`: a level that
 the `collection` callback of [`register_item!`](@ref) names.
@@ -134,6 +143,10 @@ metadata under the same name, the higher level wins.
 receive every item below the collection. Registering the same level and `members` again replaces
 the callbacks.
 
+With `eager=true`, the callbacks run as soon as the items below the collection are ready, and in
+the collections of the level as soon as the collection above has its results. Otherwise they run
+when the browser shows the collection or an item below it, or a script asks for it.
+
 Each collection is a group whose members are the collections and the items directly below it. Its id
 names its levels from the top down: `wafer:W1/device:A` for `(wafer = "W1", device = "A")`.
 """
@@ -143,9 +156,10 @@ function register_collection!(
     members::Union{Nothing,Symbol}=nothing,
     process=nothing,
     analyze=nothing,
+    eager::Bool=false,
 )::Project
     mod, line = caller()
-    recipe = CollectionRecipe(level, members, process, analyze)
+    recipe = CollectionRecipe(level, members, process, analyze, eager)
     index = findfirst(r -> r.level === level && r.members === members, project.collections)
     index === nothing ? push!(project.collections, recipe) : (project.collections[index] = recipe)
     define!(project, mod, line)

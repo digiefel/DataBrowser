@@ -3,17 +3,33 @@ using DataBrowserCache: MemoryStore, DuckDBStore
 import DataBrowserAPI as API
 import DataBrowserCore.Workspace as Workspace
 using Statistics: cov, median, var
+using TOML
 
 const BENCH_TIMEOUT = 120.0
-const PAYLOAD_ITEMS = 400
+# 200 items keep the peak memory of the benchmark below 3 GB.
+const PAYLOAD_ITEMS = 200
 const PAYLOAD_ROWS = 10_000
 # Numbers of one-row items in the scaling sweep. Times per item are recorded at the largest.
 const SCALING_ITEMS = (2_500, 10_000, 40_000)
+# The stores of the items in the scaling sweep: the default `MemoryStore`, and a `DuckDBStore` file.
+const SCALING_STORES = (:memory, :duckdb)
 # An exponent of 1 is time proportional to the number of items, 2 is quadratic growth. Timing noise
 # and n log n growth (about 1.1 over these sizes) stay below this limit.
 const MAX_EXPONENT = 1.3
+# The overhead of the workspace for each item of the scaling sweep, whose `read` and `process` do
+# nearly nothing: the time and the bytes allocated by all threads, at the largest size. Allocations
+# do not depend on the machine, so they fail the benchmark above their limit; time is noisy, so it
+# fails only above twice its limit. The limits are the budget of the workspace: a fixed cost for
+# each item, whatever the project's code does and whatever the size of its results.
+const OVERHEAD_LIMITS = (scan_us_per_item=3.0, scan_bytes_per_item=2_000.0,
+    reopen_us_per_item=3.0, reopen_bytes_per_item=2_000.0)
 const SELECTION_SIZE = 10
 const SELECTION_REPEATS = 5
+# The items of the scan whose `process` works for `WORK_NS` nanoseconds on each item.
+const WORK_ITEMS = 2_000
+const WORK_NS = 1_000_000
+# The environment of the benchmark, which the processes of `measure_startup` load.
+const BENCH_PROJECT = Base.active_project()
 
 """
 Prepared user value: the benchmark times engine work, not generating or analyzing this data. `S` is
@@ -45,20 +61,25 @@ struct PreparedSource <: API.AbstractDataSource
 end
 API.id(::PreparedSource) = "prepared-benchmark"
 API.label(::PreparedSource) = "Prepared benchmark data"
-API.items(source::PreparedSource; kwargs...) = source.items
+API.watch_source(source::PreparedSource, on_change; cancel_token) = on_change(API.SourceChanges(source.items; complete=true))
 
 """
 Callback counts are correctness checks, not performance measurements. With `values`, the items are
-kept in a DuckDB file at that path, so that they remain after a reopen.
+kept in a DuckDB file at that path, so that they remain after a reopen. With `eager`, every item is
+processed as soon as it is read.
 """
 Base.@kwdef struct BenchProject <: API.AbstractProject
     reads::Threads.Atomic{Int} = Threads.Atomic{Int}(0)
     processes::Threads.Atomic{Int} = Threads.Atomic{Int}(0)
     values::Union{Nothing,String} = nothing
+    eager::Bool = false
+    ## The nanoseconds that each `process` works for.
+    work_ns::Int = 0
 end
-# The 128 MiB of tables of the cache workload fit in memory with their metadata.
+API.eager(project::BenchProject, ::BenchItem) = project.eager
+# The 64 MiB of tables of the cache workload fit in memory with their metadata.
 API.storage(project::BenchProject, ::Type{<:BenchItem}) = project.values === nothing ?
-    MemoryStore(; max_bytes=512 * 1024^2) : DuckDBStore(project.values; max_bytes=512 * 1024^2)
+    MemoryStore() : DuckDBStore(project.values)
 
 function API.read(project::BenchProject, ::PreparedSource, item::BenchSourceItem)
     Threads.atomic_add!(project.reads, 1)
@@ -66,9 +87,18 @@ function API.read(project::BenchProject, ::PreparedSource, item::BenchSourceItem
 end
 function API.process(project::BenchProject, item::BenchItem{:read})
     Threads.atomic_add!(project.processes, 1)
+    work(project.work_ns)
     return BenchItem{:processed}(item.identity, item.data, item.metadata)
 end
 callback_counts(project::BenchProject) = (project.reads[], project.processes[])
+
+# Work for `ns` nanoseconds that allocates, as the code of a project does.
+function work(ns)
+    started = time_ns()
+    while time_ns() - started < ns
+        sort!(rand(256))
+    end
+end
 
 """Fixed four-column Float64 tables, prepared before timing and shared by source items."""
 function prepared_source(n, rows)
@@ -109,45 +139,56 @@ function timed_materialize(ws, ids, rows)
     return sample.time
 end
 
-"""Give each scenario a fresh data cache without changing the package depot used for loading code."""
+"""
+Give each scenario a fresh catalog and store: a workspace keeps them in the folder of the active
+environment, so a new temporary folder is the active environment while the scenario runs.
+"""
 function with_benchmark_cache(f)
-    mktempdir() do depot
-        pushfirst!(DEPOT_PATH, depot)
+    environment = Base.active_project()
+    mktempdir() do folder
+        Base.set_active_project(joinpath(folder, "Project.toml"))
         try
             return f()
         finally
-            popfirst!(DEPOT_PATH)
+            Base.set_active_project(environment)
         end
     end
 end
 
-# TODO: give the per-frame work of the browser (bench/browser.jl) the same scaling check.
 """
-Time of the first scan, including saving the index at close, and of a reopen from that index, for
-sources of increasing size; callbacks only return prepared data. Each exponent is the least-squares
-slope of log(time) against log(number of items).
+Time of the first opening, which reads and processes every item and saves the index at close, and
+of a reopen from that index, for sources of increasing size; callbacks only return prepared data.
+`store` is `:memory` to keep the items in a `MemoryStore`, or `:duckdb` to keep them in a
+`DuckDBStore` file. Each exponent is the least-squares slope of log(time) against log(number of
+items). The time and the bytes allocated for each item are those of the largest source. The name of
+each measurement ends with `store`.
 """
-function measure_scaling(sources)
-    scan_s, reopen_s = Float64[], Float64[]
+function measure_scaling(sources, store::Symbol)
+    scan_s, reopen_s, scan_bytes, reopen_bytes = Float64[], Float64[], Int[], Int[]
     for source in sources
         ids = sort([API.id(x.item) for x in source.items])
         with_benchmark_cache() do
             ws = nothing
+            file = store === :duckdb ? joinpath(dirname(Base.active_project()), "values.duckdb") : nothing
             try
-                project = BenchProject()
+                project = BenchProject(; values=file, eager=true)
+                allocated = Base.gc_bytes()
                 scan = @elapsed begin
                     ws = Workspace.open_workspace(project, source)
                     settle!(ws)
                 end
                 sort(setdiff(Workspace.query_items(ws), [id(ws.source)])) == ids || error("Incorrect indexed items")
                 push!(scan_s, scan + @elapsed(Workspace.close_workspace!(ws)))
-                callback_counts(project) == (length(ids), 0) || error("Unexpected scan callbacks")
-                project = BenchProject()
+                push!(scan_bytes, Base.gc_bytes() - allocated)
+                callback_counts(project) == (length(ids), length(ids)) || error("Unexpected scan callbacks")
+                project = BenchProject(; values=file, eager=true)
+                allocated = Base.gc_bytes()
                 reopen = @elapsed begin
                     ws = Workspace.open_workspace(project, source)
                     settle!(ws)
                 end
                 push!(reopen_s, reopen)
+                push!(reopen_bytes, Base.gc_bytes() - allocated)
                 sort(setdiff(Workspace.query_items(ws), [id(ws.source)])) == ids || error("Reopen lost items")
                 callback_counts(project) == (0, 0) || error("Reopen reran user callbacks")
             finally
@@ -156,16 +197,61 @@ function measure_scaling(sources)
         end
     end
     items = [length(source.items) for source in sources]
-    return (scan_exponent=cov(log.(items), log.(scan_s)) / var(log.(items)),
+    measured = (scan_exponent=cov(log.(items), log.(scan_s)) / var(log.(items)),
         scan_us_per_item=last(scan_s) * 1e6 / last(items),
+        scan_bytes_per_item=last(scan_bytes) / last(items),
         reopen_exponent=cov(log.(items), log.(reopen_s)) / var(log.(items)),
-        reopen_us_per_item=last(reopen_s) * 1e6 / last(items))
+        reopen_us_per_item=last(reopen_s) * 1e6 / last(items),
+        reopen_bytes_per_item=last(reopen_bytes) / last(items))
+    return NamedTuple{Symbol.(keys(measured), "_", store)}(Tuple(measured))
+end
+
+"""
+The time per item that a scan takes beyond a plain loop of the same `process` calls on the same
+threads, when each call works for `WORK_NS`. The scan goes from the opening of the workspace until
+it is idle.
+"""
+function measure_work(source)
+    loop = @elapsed Threads.@threads :dynamic for x in source.items
+        work(WORK_NS)
+    end
+    with_benchmark_cache() do
+        project = BenchProject(; eager=true, work_ns=WORK_NS)
+        ws = nothing
+        try
+            scan = @elapsed begin
+                ws = Workspace.open_workspace(project, source)
+                settle!(ws)
+            end
+            callback_counts(project) == (length(source.items), length(source.items)) || error("Unexpected work callbacks")
+            return (work_overhead_us_per_item=(scan - loop) * 1e6 / length(source.items),)
+        finally
+            ws === nothing || Workspace.close_workspace!(ws)
+        end
+    end
+end
+
+"""
+The compile time of `startup.jl` in a new Julia process: the first opening of its project, then the
+opening of the same workspace again in another process.
+"""
+function measure_startup()
+    script = joinpath(@__DIR__, "startup.jl")
+    julia = `$(Base.julia_cmd()) --startup-file=no --project=$BENCH_PROJECT --threads=$(Threads.nthreads(:default)),$(Threads.nthreads(:interactive))`
+    return mktempdir() do folder
+        seconds = map(("open", "reopen")) do opening
+            output = joinpath(folder, "$opening.toml")
+            run(`$julia $script $folder $output`)
+            TOML.parsefile(output)["compile_s"]
+        end
+        (open_compile_s=seconds[1], reopen_compile_s=seconds[2])
+    end
 end
 
 """Cache throughput and materialization latency, with identity processing."""
 function measure_cache(source)
     with_benchmark_cache() do
-        project = BenchProject(; values=joinpath(first(DEPOT_PATH), "values.duckdb"))
+        project = BenchProject(; values=joinpath(dirname(Base.active_project()), "values.duckdb"))
         ids = [API.id(x.item) for x in source.items]
         selected, remaining = ids[1:SELECTION_SIZE], ids[SELECTION_SIZE+1:end]
         ws = nothing
@@ -221,23 +307,42 @@ end
 
 """
 Warm each operation once, then measure identical workloads with fresh caches. Return the median of
-each measurement; fail when time grows faster than the number of items.
+each measurement, and under `failed` the measurements that fail their check, each with its limit:
+time that grows faster than the number of items, or an overhead for each item above
+`OVERHEAD_LIMITS`.
 """
 function run_benchmark(repeats::Int)
     payload_source = prepared_source(PAYLOAD_ITEMS, PAYLOAD_ROWS)
     scaling_sources = [prepared_source(n, 1) for n in SCALING_ITEMS]
+    work_source = prepared_source(WORK_ITEMS, 1)
     measure_cache(payload_source)
-    measure_scaling(scaling_sources)
+    foreach(store -> measure_scaling(scaling_sources, store), SCALING_STORES)
+    measure_work(work_source)
     samples = NamedTuple[]
     for _ in 1:repeats
         GC.gc()
-        push!(samples, merge(measure_cache(payload_source), measure_scaling(scaling_sources)))
+        push!(samples, merge(measure_cache(payload_source),
+            (measure_scaling(scaling_sources, store) for store in SCALING_STORES)..., measure_work(work_source)))
     end
-    result = Dict(String(name) => median(getproperty.(samples, name))
+    result = Dict{String,Any}(String(name) => median(getproperty.(samples, name))
         for name in keys(first(samples)))
-    for name in ("scan_exponent", "reopen_exponent")
-        result[name] <= MAX_EXPONENT || error("$name is $(round(result[name]; digits=2)), above " *
-            "$MAX_EXPONENT: time grows faster than the number of items")
+    ## Compile time is the same in each new process: one measurement.
+    merge!(result, Dict(String(name) => value for (name, value) in pairs(measure_startup())))
+    failed = Dict{String,Float64}()
+    for store in SCALING_STORES
+        for name in ("scan_exponent_$store", "reopen_exponent_$store")
+            result[name] <= MAX_EXPONENT || (failed[name] = MAX_EXPONENT)
+        end
+        for (name, limit) in pairs(OVERHEAD_LIMITS)
+            ## Time fails only above twice its limit.
+            limit = endswith(String(name), "us_per_item") ? 2limit : limit
+            name = "$(name)_$store"
+            result[name] <= limit || (failed[name] = limit)
+        end
     end
+    ## The overhead of the workspace has the budget of a scan, whatever the time of each call.
+    limit = 2OVERHEAD_LIMITS.scan_us_per_item
+    result["work_overhead_us_per_item"] <= limit || (failed["work_overhead_us_per_item"] = limit)
+    result["failed"] = failed
     return result
 end

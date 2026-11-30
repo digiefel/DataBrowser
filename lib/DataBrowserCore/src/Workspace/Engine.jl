@@ -1,0 +1,1156 @@
+# The *engine* of a workspace runs its computations. Two kinds of tasks share the work:
+#
+# - the *bookkeeper*, one task, the only one that writes the tables of the workspace
+#   ([`Tables.jl`](Tables.md)): it decides which computations run, gives them to the workers as
+#   jobs, and applies their results;
+# - the *workers*, one for each Julia thread that runs project code, which run the code of the
+#   project. A worker never reads or writes the tables.
+#
+# ```text
+#   source, windows, scripts ──▶ inbox: functions for the bookkeeper to run
+#                                                │
+#                       ┌────────────────────────▼─────────────────────────┐
+#                       │ bookkeeper: applies the functions and the results │
+#                       │ of the jobs to the tables, gives the next jobs     │
+#                       └──┬──────────────▲─────────────────────────┬──────┘
+#               jobs (ring)│              │ results (ring)          │ results to keep
+#                          ▼              │                         ▼
+#                       worker 1 … worker n: run read,         write! tasks: write them
+#                       process, evaluate                      to their stores
+# ```
+#
+# Each worker has three queues of fixed size, each with one task that pushes and one task that pops,
+# so that neither takes a lock: the jobs that the bookkeeper gives it, the jobs that it gives back,
+# and the values of these jobs. A result wakes the bookkeeper at once. Other tasks change the
+# tables by giving the bookkeeper a function to run: `post!` gives it and returns, `onbookkeeper`
+# waits for its result. Windows and scripts read the columns of the tables without a lock, and the
+# bookkeeper publishes a [`Version`](@ref) after each pass that changed something.
+#
+# A computation runs when something wants or requests it, it is missing or stale, and its inputs
+# are current. Jobs run in this order of priority, highest first:
+#
+# 1. what a window shows and what a script asks for (`VIEWED_ITEM`);
+# 2. the reads of source items (`SOURCES_FIRST`);
+# 3. the calls of `process` on the values that the project makes [`eager`](@ref), in the background
+#    (`BACKGROUND_ITEM`).
+#
+# A computation whose input is not current yet requests it with its own priority, and waits for it.
+# A group process waits only for the member computations that are queued or run already: it takes
+# the latest version of each member that has a result, or that will have one soon.
+#
+# Before a computation runs, the bookkeeper computes its *revision*, a hash of its code and of the
+# revisions of its inputs (see [`Evaluate.jl`](Evaluate.md)). When the revision is the one it had
+# when it last ran, its result is still current: the computation becomes current again without a
+# job. So a computation can be marked stale freely, as all the computations below one whose code
+# changed are, and only those whose inputs really changed run again.
+#
+# When a computation becomes stale while its job runs, the job keeps its result, the computation is
+# stale again, and one more job follows. So a group process whose members keep changing runs once
+# more after each run, never once for each change, and takes the latest members when it starts.
+#
+# The results go to their stores in the background, and a store can save more slowly than the
+# workers compute, as a `DuckDBStore` does with large tables. While more than `UNWRITTEN` results
+# wait to go to their stores, the bookkeeper gives the workers only the jobs of what a window shows
+# or a script asks for, so that the values that wait take bounded memory.
+#
+# When a job of a worker runs for more than `REVOKE_SECONDS`, the bookkeeper takes back the jobs
+# that wait behind it and gives them to another worker, so that a long computation holds up no
+# other one: a computation that waits for another one, as a visualizer that reads items, finds it run
+# by another worker.
+
+# The jobs in the queue of a worker, at most.
+const DEPTH = 32
+# The results that wait to go to their stores, above which only the jobs of `VIEWED_ITEM` run.
+const UNWRITTEN = 256
+# How long a job runs before the bookkeeper gives the jobs that wait behind it to another worker.
+const REVOKE_SECONDS = 0.05
+# How long a task that finds no work looks again before it sleeps.
+const SPIN_NS = 50_000
+# The values that the queue `outs` of a worker holds.
+const OUTS = 4096
+# The states of a job in the queue of a worker: waiting, taken by the worker, taken back by the
+# bookkeeper.
+const QUEUED, CLAIMED, REVOKED = 0x00, 0x01, 0x02
+
+# ## The queues
+
+function trypush!(ring::Ring{T}, x::T)::Int where {T}
+    head = @atomic :monotonic ring.head.value
+    if head - ring.head.seen > ring.mask
+        ring.head.seen = @atomic :acquire ring.tail.value
+        head - ring.head.seen > ring.mask && return 0
+    end
+    slot = (head & ring.mask) + 1
+    @inbounds ring.buffer[slot] = x
+    @atomic :release ring.head.value = head + 1
+    return slot
+end
+
+# The next entry and its slot, or `nothing`. The slot keeps `empty`, so that the queue keeps no
+# reference to a value that left it.
+function trypop!(ring::Ring{T}, empty::T)::Union{Nothing,Tuple{T,Int}} where {T}
+    tail = @atomic :monotonic ring.tail.value
+    if tail == ring.tail.seen
+        ring.tail.seen = @atomic :acquire ring.head.value
+        tail == ring.tail.seen && return nothing
+    end
+    slot = (tail & ring.mask) + 1
+    x = @inbounds ring.buffer[slot]
+    @inbounds ring.buffer[slot] = empty
+    @atomic :release ring.tail.value = tail + 1
+    return (x, slot)
+end
+
+Base.isempty(ring::Ring)::Bool = (@atomic :acquire ring.head.value) == (@atomic :acquire ring.tail.value)
+
+# ## The inbox
+
+"""
+    post!(f, workspace)
+
+Give the bookkeeper the function `f` to run, with no argument, and return at once. The functions
+run in the order they were given, between two passes of the bookkeeper. Before the bookkeeper
+starts, and after [`stop_workers!`](@ref), `f` runs at once. While the bookkeeper stops, and after
+it failed, `post!` throws: the error of the bookkeeper, or an error that says the workspace closed.
+"""
+function post!(f, workspace::Workspace)::Nothing
+    if workspace.bookkeeper === nothing
+        f()
+        propagate!(workspace)
+        return nothing
+    end
+    @lock workspace.inbox_lock begin
+        workspace.failure === nothing || throw(workspace.failure)
+        push!(workspace.inbox, f)
+    end
+    wake_bookkeeper!(workspace)
+    return nothing
+end
+
+"""
+    onbookkeeper(f, workspace)
+
+Run `f()` on the bookkeeper, between two of its passes, and return its result, or throw its error.
+The tables do not change while `f` runs.
+"""
+function onbookkeeper(f, workspace::Workspace)
+    current_task() === workspace.bookkeeper && return f()
+    if workspace.bookkeeper === nothing
+        result = f()
+        propagate!(workspace)
+        return result
+    end
+    result = Ref{Any}(nothing)
+    done = Base.Event()
+    post!(workspace) do
+        try
+            result[] = Some(f())
+        catch error
+            result[] = CapturedException(error, catch_backtrace())
+        finally
+            notify(done)
+        end
+    end
+    wait(done)
+    found = result[]
+    found isa CapturedException && throw(found.ex)
+    return something(found)
+end
+
+# ## Starting and stopping
+
+"""
+    start_workers!(workspace)
+
+Start the bookkeeper and the workers of the workspace: one worker for each Julia thread that runs
+project code, and at least one. The bookkeeper runs on the interactive thread when Julia has one,
+where no project code runs, so that a long job never holds up the results of the others.
+"""
+function start_workers!(workspace::Workspace)::Nothing
+    interactive = Threads.nthreads(:interactive) > 0
+    interactive || @warn("Julia runs without an interactive thread: a client waits while a computation runs. Start Julia with `--threads=auto,1`.", maxlog=1)
+    for _ in 1:max(1, Threads.nthreads(:default) - !interactive)
+        worker = Worker(Ring{Job}(2DEPTH, NO_JOB), Ring{Done}(4DEPTH, NO_DONE), Ring{Out}(OUTS, NO_OUT),
+            Base.Event(true), false, false, 0, 0, NO_JOB, AtomicMemory{UInt8}(undef, 2DEPTH), 0, Tuple{Int,Job}[], Out[], nothing)
+        worker.task = Threads.@spawn work!(workspace, worker)
+        push!(workspace.workers, worker)
+    end
+    @atomic workspace.stopping = false
+    workspace.failure = nothing
+    workspace.bookkeeper = interactive ? (Threads.@spawn :interactive bookkeep!(workspace)) : (Threads.@spawn bookkeep!(workspace))
+    return nothing
+end
+
+"""
+    stop_workers!(workspace)
+
+Stop the bookkeeper and wait until each worker has finished its job and the bookkeeper has applied
+the results, and the results have gone to their stores.
+"""
+function stop_workers!(workspace::Workspace)::Nothing
+    @atomic workspace.stopping = true
+    notify(workspace.wake)
+    workspace.bookkeeper === nothing || wait(workspace.bookkeeper)
+    workspace.bookkeeper = nothing
+    empty!(workspace.workers)
+    return nothing
+end
+
+# Wake a task that sleeps, or that is about to: the fence orders the push of a job before the read
+# of `sleeping`, as the sleeping task orders the write of `sleeping` before its last look.
+function wake!(worker::Worker)::Nothing
+    Threads.atomic_fence()
+    (@atomic :monotonic worker.sleeping) && (@atomicswap worker.sleeping = false) && notify(worker.wake)
+    return nothing
+end
+function wake_bookkeeper!(workspace::Workspace)::Nothing
+    Threads.atomic_fence()
+    (@atomic :monotonic workspace.sleeping) && (@atomicswap workspace.sleeping = false) && notify(workspace.wake)
+    return nothing
+end
+
+# ## The workers
+
+"""
+    work!(workspace, worker)
+
+The loop of one worker: run the jobs of its queue in their order, give each back to the bookkeeper,
+and sleep while it has none, until the bookkeeper stops it. A job that the bookkeeper took back is
+skipped. Between two jobs, the worker lets the other tasks of its thread run.
+"""
+function work!(workspace::Workspace, worker::Worker)::Nothing
+    yielded, idle = time_ns(), UInt64(0)
+    while true
+        ## The other tasks of the default threads, such as `answer!` and the task that draws a
+        ## plot, run between two jobs, every 10 ms at most.
+        time_ns() - yielded >= 10_000_000 && (yield(); yielded = time_ns())
+        (@atomic worker.stop) && return nothing
+        found = trypop!(worker.jobs, NO_JOB)
+        if found === nothing
+            now = time_ns()
+            idle == 0 && (idle = now)
+            now - idle < SPIN_NS && (yield(); continue)
+            @atomic worker.sleeping = true
+            Threads.atomic_fence()
+            isempty(worker.jobs) && !(@atomic worker.stop) && wait(worker.wake)
+            @atomic worker.sleeping = false
+            idle = UInt64(0)
+            continue
+        end
+        idle = UInt64(0)
+        job, slot = found
+        (@atomicreplace worker.claims[slot] QUEUED => CLAIMED).success || continue
+        started = time_ns()
+        @atomic worker.started = started
+        ## The latest world, so that a job runs the code defined after the worker started. The job
+        ## goes in the worker, since an argument of `invokelatest` would be allocated on the heap.
+        ## Fewer than `DEPTH` jobs of the worker are out, so its queue of jobs given back has room.
+        worker.job = job
+        Base.invokelatest(run!, workspace, worker) == 0 && error("The queue of a worker is full")
+        @atomic :monotonic worker.busy += time_ns() - started
+        @atomic worker.started = UInt64(0)
+        wake_bookkeeper!(workspace)
+    end
+end
+
+# Run the job of the worker and give its end back to the bookkeeper, in the queue `done` of the
+# worker: the slot, or 0 when the queue is full. The `Done` is pushed here, since a `Done` that
+# `invokelatest` returned would be allocated on the heap.
+run!(workspace::Workspace, worker::Worker)::Int = trypush!(worker.done, run_job!(workspace, worker, worker.job))
+
+"""
+    run_job!(workspace, worker, job) -> Done
+
+Run `job` on a worker: call its function, describe the values that it gives (their ids, labels,
+members, groups, metadata and `eager`, which are the project's code too) into the queue `outs` of the worker, and
+give its end. A value `isequal` to the version that a `process` takes is no new version: the chain
+of versions of its id ends there. A result of the wrong type fails the job: a `read` or a `process`
+must return an `AbstractDataItem`, or a vector of them. So does a result that gives one id twice.
+A result `isequal` to the last result of the computation is the `same`: the computation keeps the
+revision of its last result.
+"""
+function run_job!(workspace::Workspace, worker::Worker, job::Job)::Done
+    started = time_ns()
+    arguments = map(x -> fetch_argument(workspace, x), job.arguments)
+    previous = job.previous === nothing ? nothing : only(read_stored(workspace, [job.previous]))
+    output = try
+        ## A job that only describes the values again calls the function when they left their stores.
+        ## A call without keywords skips the allocation of the keyword call.
+        job.kind == DESCRIBE && previous !== nothing ? something(previous) : isempty(job.settings) ?
+            Base.invokelatest(job.f, arguments...) : Base.invokelatest(job.f, arguments...; job.settings...)
+    catch
+        return Done(job, true, 0, nothing, nothing, current_exceptions(), false,
+            ComputationExecution((time_ns() - started) / 1.0e9, now(), false))
+    end
+    execution = job.kind == DESCRIBE ? nothing : ComputationExecution((time_ns() - started) / 1.0e9, now(), true)
+    ## A `Bool`, so that the `Done` below is built without a dynamic call.
+    same = previous !== nothing && try Base.invokelatest(isequal, something(previous), output) === true catch; false end
+    job.kind == EVALUATE && return Done(job, false, 0, nothing, output, nothing, same, execution)
+    given = output isa AbstractVector ? output : (output,)
+    ## The value whose version a `process` takes, for the end of the chain of its id.
+    taken = job.kind in (PROCESS, GROUP, MEMBER) ? arguments[2] : nothing
+    count, seen, more = 0, length(given) > 1 ? Set{String}() : nothing, nothing
+    try
+        all(x -> x isa AbstractDataItem, given) ||
+            error("$(function_name(job.f)) returned a $(typeof(output)), not an item or a vector of items")
+        for x in given
+            value_id = String(id(x))::String
+            seen === nothing || (value_id in seen ? error("it gives the id \"$value_id\" twice") : push!(seen, value_id))
+            taken !== nothing && value_id == id(taken) && Base.invokelatest(isequal, x, taken) && continue
+            ## A group type without a method of `members` gets its members only from `groups`.
+            listed = x isa AbstractGroup && applicable(members, x) ? distinct_ids(members(x)) : nothing
+            ## Values that several computations may give, with an id that is not that of the value
+            ## that the call takes, are one value when their hashes are equal. Only groups, which
+            ## reads often share, get their hash at once: the bookkeeper asks for the hash of
+            ## another value by describing it again (see `count_root!`). 0 is no hash.
+            shared = (x isa AbstractGroup || job.kind == DESCRIBE) && (taken === nothing || value_id != id(taken)) ?
+                Base.invokelatest(hash, x)::UInt64 : UInt64(0)
+            out = Out(x, value_id, String(label(workspace.project, x)), listed, distinct_ids(groups(x)), shared,
+                metadata_dict(metadata(x))::Dict{Symbol,Any}, eager(workspace.project, x)::Bool)
+            ## Once the queue is full, the values go with the end of the job: the bookkeeper takes
+            ## them out of the queue only then.
+            if more !== nothing || trypush!(worker.outs, out) == 0
+                more === nothing && (more = Out[])
+                push!(more, out)
+            end
+            count += 1
+        end
+    catch
+        ## The values pushed already stay in the queue: the bookkeeper takes them out.
+        return Done(job, true, count, more, nothing, current_exceptions(), false, execution)
+    end
+    return Done(job, false, count, more, typeof(output), nothing, same, execution)
+end
+
+# The ids of a collection that `members` or `groups` gave, each once.
+distinct_ids(found)::Vector{String} = isempty(found) ? NO_IDS : unique!(collect(String, found))
+
+# ## The bookkeeper
+
+"""
+    bookkeep!(workspace)
+
+The loop of the bookkeeper: run the functions of the inbox, apply the results that the workers give
+back, give the workers the jobs of highest priority that can run, and sleep when there is nothing
+to do, until the workspace stops. Then it stops the workers, waits for their last jobs, applies
+them, and waits for the results to go to their stores.
+"""
+function bookkeep!(workspace::Workspace)::Nothing
+    idle, failure = UInt64(0), ErrorException("The workspace was closed")
+    try
+        counters = workspace.timeline.counters
+        while !(@atomic workspace.stopping)
+            started = time_ns()
+            if pass!(workspace)
+                ## The time of a pass that did something, and the queues after it, for the timeline.
+                took = time_ns() - started
+                @atomic :monotonic counters.bookkeeper += took
+                @atomic :monotonic counters.pass max took
+                @atomic :monotonic counters.queued max length(workspace.engine.queue)
+                @atomic :monotonic counters.given max sum(worker -> worker.out, workspace.workers)
+                @atomic :monotonic counters.unwritten max length(workspace.unwritten)
+                idle = UInt64(0)
+                continue
+            end
+            ## A worker that gives back a job wakes the bookkeeper; until it sleeps, it looks again.
+            now = time_ns()
+            idle == 0 && (idle = now)
+            now - idle < SPIN_NS && (yield(); continue)
+            idle = UInt64(0)
+            @atomic workspace.sleeping = true
+            Threads.atomic_fence()
+            if all(worker -> isempty(worker.done), workspace.workers) && isempty(workspace.inbox) && !(@atomic workspace.stopping)
+                ## Items that changed are published after `PUBLISH_INTERVAL`, and a job that waits behind
+                ## a long one goes to another worker after `REVOKE_SECONDS`.
+                delay = !isempty(workspace.changed) ? PUBLISH_INTERVAL : any(worker -> worker.out > 1, workspace.workers) ? REVOKE_SECONDS : 0.0
+                timer = delay > 0 ? Timer(_ -> notify(workspace.wake), delay) : nothing
+                wait(workspace.wake)
+                timer === nothing || close(timer)
+            end
+            @atomic workspace.sleeping = false
+        end
+    catch error
+        @error "The bookkeeper of the workspace stopped" exception=(error, catch_backtrace())
+        failure = CapturedException(error, catch_backtrace())
+    finally
+        for worker in workspace.workers
+            @atomic worker.stop = true
+            notify(worker.wake)
+        end
+        ## Until the workers stop and the results reach their stores, the bookkeeper applies the jobs
+        ## that end and runs the functions given meanwhile, also by the jobs and the `write!` tasks.
+        try
+            while !all(worker -> worker.task === nothing || istaskdone(worker.task), workspace.workers) ||
+                    (@atomic workspace.writing) > 0 || !isempty(workspace.writes) || !isempty(workspace.inbox)
+                pass!(workspace; dispatch=false) || sleep(0.001)
+            end
+        catch error
+            @error "The bookkeeper of the workspace stopped" exception=(error, catch_backtrace())
+            failure isa CapturedException || (failure = CapturedException(error, catch_backtrace()))
+        end
+        ## The functions given from now on throw, and the pass below runs the ones given before.
+        @lock workspace.inbox_lock workspace.failure = failure
+        failure isa CapturedException && changed!(workspace)
+        try
+            pass!(workspace; dispatch=false)
+        catch error
+            @error "The bookkeeper of the workspace stopped" exception=(error, catch_backtrace())
+        end
+        foreach(worker -> worker.task === nothing || wait(worker.task), workspace.workers)
+    end
+    return nothing
+end
+
+"""
+    pass!(workspace; dispatch=true) -> Bool
+
+One pass of the bookkeeper: run the functions of the inbox, apply the results that the workers
+gave back, follow the changes through the computations that read them (see [`propagate!`](@ref)),
+give the jobs that wait behind a long job to another worker, and fill the queue of each
+worker with the jobs of highest priority that can run. Then hand the results to keep to a `write!`
+task, and publish a version when something changed. Return whether anything happened.
+"""
+function pass!(workspace::Workspace; dispatch::Bool=true)::Bool
+    engine, reports = workspace.engine, Any[]
+    busy = false
+    if !isempty(workspace.inbox)
+        functions = @lock workspace.inbox_lock (found = copy(workspace.inbox); empty!(workspace.inbox); found)
+        for f in functions
+            try
+                ## The latest world, so that a function defined after the bookkeeper started runs.
+                Base.invokelatest(f)
+            catch error
+                @error "A change of the workspace failed" exception=(error, catch_backtrace())
+            end
+        end
+        busy = true
+    end
+    for worker in workspace.workers
+        while (found = trypop!(worker.done, NO_DONE)) !== nothing
+            done = first(found)
+            worker.out -= 1
+            ## The jobs taken back left `sent`, so this is the first one.
+            popfirst!(worker.sent)
+            apply_done!(workspace, worker, done, reports)
+            busy = true
+        end
+    end
+    propagate!(workspace)
+    if dispatch
+        busy |= revoke!(workspace)
+        ## While many results wait for their stores, only the jobs of what is viewed or asked for run.
+        floor = length(workspace.unwritten) > UNWRITTEN ? VIEWED_ITEM : 0x00
+        for worker in workspace.workers
+            given = false
+            started = @atomic worker.started
+            ## A worker whose job runs for long gets no other job.
+            started != 0 && time_ns() - started > REVOKE_SECONDS * 1e9 && continue
+            ## A worker that ran every job of its queue keeps up: the next workers get jobs only
+            ## while the ones before them do not, and the others sleep.
+            drained = isempty(worker.jobs)
+            while worker.out < DEPTH
+                c = pop!(engine.queue)
+                ## A job taken back runs first when its priority is as high.
+                if !isempty(workspace.revoked) && (c == 0 || engine.priority[last(workspace.revoked).computation] >= engine.priority[c])
+                    c == 0 || enqueue!(engine, c)
+                    c = pop!(workspace.revoked)
+                end
+                c isa Job || c == 0 && break
+                if c isa Integer && engine.priority[c] < floor
+                    enqueue!(engine, c)
+                    @atomic :monotonic workspace.timeline.counters.held += 1
+                    break
+                end
+                job = c isa Job ? c : prepare_job!(workspace, c, reports)
+                job === NO_JOB && continue
+                ## The slot that the job takes waits before the worker can see the job.
+                ring = worker.jobs
+                head = @atomic :monotonic ring.head.value
+                slot = (head & ring.mask) + 1
+                if head - (@atomic :acquire ring.tail.value) > ring.mask
+                    push!(workspace.revoked, job)
+                    break
+                end
+                @atomic worker.claims[slot] = QUEUED
+                trypush!(ring, job)
+                push!(worker.sent, (slot, job))
+                worker.out += 1
+                given = true
+            end
+            given && (wake!(worker); busy = true)
+            drained && break
+        end
+        ## A computation that failed as it started is followed in the next pass.
+        busy |= propagate!(workspace)
+    end
+    flush!(workspace)
+    save_changes!(workspace)
+    if busy || !isempty(workspace.changed)
+        @atomic workspace.work = (workspace.completed, workspace.completed + workspace.running + length(engine.queue), workspace.running)
+        publish!(workspace)
+    end
+    foreach(report -> DataBrowserAPI.report_error(report...), reports)
+    record_pass!(workspace, busy)
+    return busy
+end
+
+# Take back the jobs that wait behind a job that runs for longer than `REVOKE_SECONDS`, to give
+# them to another worker. A worker skips a job taken back.
+function revoke!(workspace::Workspace)::Bool
+    revoked = false
+    for worker in workspace.workers
+        started = @atomic worker.started
+        (started != 0 && worker.out > 1 && time_ns() - started > REVOKE_SECONDS * 1e9) || continue
+        filter!(worker.sent) do (slot, job)
+            (@atomicreplace worker.claims[slot] QUEUED => REVOKED).success || return true
+            pushfirst!(workspace.revoked, job)
+            worker.out -= 1
+            revoked = true
+            return false
+        end
+    end
+    ## The last job runs first: the one of highest priority, and the first taken back among equals.
+    sort!(workspace.revoked; by=job -> workspace.engine.priority[job.computation], alg=Base.Sort.DEFAULT_STABLE)
+    return revoked
+end
+
+"""
+    flush!(workspace)
+
+Hand the results that wait to go to their stores to a new `write_to_stores!` task, unless one runs:
+it takes them all, and the next pass hands what came meanwhile.
+"""
+function flush!(workspace::Workspace)::Nothing
+    isempty(workspace.writes) && return nothing
+    (@atomic workspace.writing) == 0 || return nothing
+    ## A copy, so that the vector of the bookkeeper keeps its room for the next results.
+    writes = copy(workspace.writes)
+    empty!(workspace.writes)
+    @atomic workspace.writing = 1
+    Threads.@spawn try
+        write_to_stores!(workspace, writes)
+    finally
+        @atomic workspace.writing = 0
+        wake_bookkeeper!(workspace)
+    end
+    return nothing
+end
+
+"""
+    write_to_stores!(workspace, writes)
+
+Write each result of `writes` to its store, or delete it from its store, in their order. When a
+store refuses a result, as a `DuckDBStore` refuses metadata that it cannot save, the computation of
+the result fails, until the workspace opens again. Once written, the bookkeeper lets go of the
+results that no job waits for.
+"""
+function write_to_stores!(workspace::Workspace, writes::Vector{Write})::Nothing
+    started, refused = time_ns(), Tuple{Int32,Base.ExceptionStack}[]
+    for (; place, type, at, value, computation) in writes
+        try
+            value === nothing ? delete!(place, type, at) : write(place, at, value)
+        catch
+            value === nothing || push!(refused, (computation, current_exceptions()))
+        end
+    end
+    counters = workspace.timeline.counters
+    @atomic :monotonic counters.store += time_ns() - started
+    @atomic :monotonic counters.written += length(writes)
+    post!(() -> finish_store_writes!(workspace, writes, refused), workspace)
+    return nothing
+end
+
+# After the results `writes` went to their stores: the engine lets go of the values that no job
+# waits for, and the computations whose result a store refused fail.
+function finish_store_writes!(workspace::Workspace, writes::Vector{Write}, refused)::Nothing
+    engine, reports = workspace.engine, Any[]
+    ## The key may hold another value by now.
+    for (; at, value, key) in writes
+        value === nothing && continue
+        engine.value_revision[key] == at && engine.held[key] === value && (delete!(workspace.unwritten, key); release_held!(workspace, key))
+    end
+    for (c, errors) in refused
+        engine.state[c] == REMOVED && continue
+        fail_computation!(workspace, c, errors, reports; saved=false)
+        ## A computation whose job runs follows when its job ends.
+        engine.running[c] || settle!(workspace, c, true)
+    end
+    foreach(report -> DataBrowserAPI.report_error(report...), reports)
+    return nothing
+end
+
+# Count one more pass of the bookkeeper, idle or not, for `wait_workspace_idle!`.
+function record_pass!(workspace::Workspace, busy::Bool)::Nothing
+    items = workspace.items
+    quiet = !busy && workspace.running == 0 && isempty(workspace.engine.queue) && isempty(workspace.writes) &&
+        (@atomic workspace.writing) == 0 && workspace.listed
+    ## Without a reader that waits, a pass takes no lock.
+    (quiet || busy) || return nothing
+    @lock items.lock begin
+        items.passes += 1
+        quiet && (items.idle = items.passes)
+        notify(items.published)
+    end
+    return nothing
+end
+
+# ## Edges
+
+# The edges of the computations that `c` reads, and of the computations that read `c`.
+input_edges(engine::Engine, c::Integer) = Chain(engine.next_input, engine.first_input[c])
+reader_edges(engine::Engine, c::Integer) = Chain(engine.next_reader, engine.first_reader[c])
+
+"""
+    add_edge!(engine, input, reader; weak=false) -> Int32
+
+A new edge: the computation `reader` reads the result of the computation `input`. A weak edge goes
+from a member version to a group process. The reader waits for the input when the input may give
+another result (see [`mark_edge_pending!`](@ref)).
+"""
+function add_edge!(engine::Engine, input::Integer, reader::Integer; weak::Bool=false)::Int32
+    e = isempty(engine.free_edges) ? (engine.edges += Int32(1)) : pop!(engine.free_edges)
+    engine.edge_input[e], engine.edge_reader[e], engine.weak[e] = input, reader, weak
+    link!(engine.first_input, engine.next_input, engine.prev_input, reader, e)
+    link!(engine.first_reader, engine.next_reader, engine.prev_reader, input, e)
+    mark_edge_pending!(engine, e)
+    raise_height!(engine, reader, engine.height[input] + Int32(1))
+    return e
+end
+
+# The edge `e` now goes from the computation `input`.
+function retarget_edge!(engine::Engine, e::Integer, input::Integer)::Nothing
+    clear_edge_pending!(engine, e)
+    unlink!(engine.first_reader, engine.next_reader, engine.prev_reader, engine.edge_input[e], e)
+    engine.edge_input[e] = input
+    link!(engine.first_reader, engine.next_reader, engine.prev_reader, input, e)
+    mark_edge_pending!(engine, e)
+    raise_height!(engine, engine.edge_reader[e], engine.height[input] + Int32(1))
+    return nothing
+end
+
+# Make the height of `c` at least `height`, and the heights of its readers above it. A height never
+# goes down. One above the number of computations means that two computations read each other.
+function raise_height!(engine::Engine, c::Integer, height::Int32)::Nothing
+    engine.height[c] >= height && return nothing
+    engine.height[c] = height
+    next = Int32[c]
+    while !isempty(next)
+        c = pop!(next)
+        engine.height[c] > engine.computations && error("computations read each other without end")
+        for e in reader_edges(engine, c)
+            reader = engine.edge_reader[e]
+            engine.height[reader] > engine.height[c] && continue
+            engine.height[reader] = engine.height[c] + Int32(1)
+            push!(next, reader)
+        end
+    end
+    return nothing
+end
+
+# The edge `e` leaves, and its key goes to a later edge.
+function remove_edge!(engine::Engine, e::Integer)::Nothing
+    clear_edge_pending!(engine, e)
+    unlink!(engine.first_input, engine.next_input, engine.prev_input, engine.edge_reader[e], e)
+    unlink!(engine.first_reader, engine.next_reader, engine.prev_reader, engine.edge_input[e], e)
+    engine.edge_input[e] = engine.edge_reader[e] = 0
+    engine.weak[e] = false
+    push!(engine.free_edges, e)
+    return nothing
+end
+
+# Put the edge `e` first in the list of `c`, or take it out, in a list linked both ways.
+function link!(first::Column{Int32}, next::Column{Int32}, prev::Column{Int32}, c::Integer, e::Integer)::Nothing
+    next[e], prev[e] = first[c], 0
+    first[c] == 0 || (prev[first[c]] = e)
+    first[c] = e
+    return nothing
+end
+function unlink!(first::Column{Int32}, next::Column{Int32}, prev::Column{Int32}, c::Integer, e::Integer)::Nothing
+    prev[e] == 0 ? (first[c] = next[e]) : (next[prev[e]] = next[e])
+    next[e] == 0 || (prev[next[e]] = prev[e])
+    next[e] = prev[e] = 0
+    return nothing
+end
+
+"""
+    mark_edge_pending!(engine, e) -> Bool
+
+Make the reader of the edge `e` wait for its input, when the input may give another result: it is
+missing or stale, or its job runs. A group process waits for a member version only when the
+version will run: it has a priority, or its job runs. The input runs with the priority of its
+reader. Return whether the reader waits for it now and did not before.
+
+TODO: a group process whose members keep getting new work, with no gap, waits without end. It could
+wait only for the member versions that will run when it became stale, and run once more for the
+later ones.
+"""
+function mark_edge_pending!(engine::Engine, e::Integer)::Bool
+    input, reader = engine.edge_input[e], engine.edge_reader[e]
+    engine.pending[e] && return false
+    engine.running[input] || engine.state[input] in (MISSING, STALE) || return false
+    engine.weak[e] && !engine.running[input] && engine.priority[input] == 0 && return false
+    engine.pending[e] = true
+    engine.waiting[reader] += Int32(1)
+    !engine.weak[e] && engine.priority[reader] > engine.priority[input] && request!(engine, input, engine.priority[reader])
+    return true
+end
+
+# The reader of the edge `e` waits no more for its input, and may be decided when it waits for no
+# other input.
+function clear_edge_pending!(engine::Engine, e::Integer)::Nothing
+    engine.pending[e] || return nothing
+    reader = engine.edge_reader[e]
+    engine.pending[e] = false
+    engine.waiting[reader] -= Int32(1)
+    engine.waiting[reader] == 0 && push!(engine.ready, reader)
+    return nothing
+end
+
+# ## Priorities
+
+"""
+    enqueue!(engine, c)
+
+Put the computation `c` in the priority queue at its priority, when it is missing or stale, has a
+priority, and no job runs for it; take it out when it has no priority now.
+"""
+function enqueue!(engine::Engine, c::Integer)::Nothing
+    (engine.running[c] || !(engine.state[c] in (MISSING, STALE))) && return nothing
+    push!(engine.queue, c, engine.priority[c])
+    return nothing
+end
+
+"""
+    want!(engine, c, priority)
+    request!(engine, c, priority)
+
+Want the computation `c` with `priority`, as background work wants it, or with 0 no longer, or
+request it, as a window or a script does. A want lasts; a request ends when the computation is
+current or failed. The
+computation runs at the highest of the two, and so do the inputs that it waits for. A request of a
+group process also requests its members (see [`ask_members!`](@ref)), and it runs once they are
+all computed; a want runs it with the member versions that are current or run anyway.
+"""
+function want!(engine::Engine, c::Integer, p::UInt8)::Nothing
+    engine.want[c] = p
+    demand!(engine, c)
+    return nothing
+end
+function request!(engine::Engine, c::Integer, p::UInt8)::Nothing
+    engine.state[c] in (COMPUTED, ERRORED, REMOVED) && return nothing
+    engine.request[c] = max(engine.request[c], p)
+    demand!(engine, c)
+    return nothing
+end
+
+# Give `c` the priority of its want and request, and the inputs that it waits for the same priority:
+# a computation that waits for nothing is decided (see `decide!`).
+function demand!(engine::Engine, c::Integer)::Nothing
+    demanded = push!(engine.demanded, c)
+    while !isempty(demanded)
+        c = pop!(demanded)
+        p = engine.priority[c] = max(engine.want[c], engine.request[c])
+        engine.kind[c] == GROUP && engine.request[c] > 0 && push!(engine.asks, c)
+        if engine.waiting[c] == 0
+            push!(engine.ready, c)
+            continue
+        end
+        for e in input_edges(engine, c)
+            input = engine.edge_input[e]
+            (engine.pending[e] && !engine.weak[e] && engine.priority[input] < p) || continue
+            engine.request[input] = max(engine.request[input], p)
+            push!(demanded, input)
+        end
+    end
+    return nothing
+end
+
+# ## States
+
+"""
+    set_state!(workspace, c, state)
+
+Set the state of the computation `c`, and keep the counts of each kind of computation in each
+state, and for the pipeline, of each type of value that its computations take (see `TypeCounts`).
+"""
+function set_state!(workspace::Workspace, c::Integer, state::State)::Nothing
+    engine = workspace.engine
+    before = engine.state[c]
+    before == state && return nothing
+    ## The readiness of the item whose latest version `c` is changes with it.
+    engine.kind[c] != EVALUATE && engine.versions.latest[engine.target[c]] == c && push!(workspace.changed, engine.target[c])
+    kind = Int(engine.kind[c]) + 1
+    kind <= size(engine.counts, 1) || (kind = size(engine.counts, 1))
+    before == REMOVED || (engine.counts[kind, Int(before) + 1] -= 1)
+    state == REMOVED || (engine.counts[kind, Int(state) + 1] += 1)
+    if engine.kind[c] != EVALUATE
+        ## `c` leaves the counts of the type that it was counted under, and joins those of the type
+        ## that it takes now: the type of its source item, or of the value that it takes.
+        read, t = engine.kind[c] == READ, engine.tally[c]
+        before == REMOVED || t == 0 || ((read ? engine.type_counts[t].reads : engine.type_counts[t].processes)[Int(before) + 1] -= 1)
+        argument = engine.argument[c]
+        t = state == REMOVED ? Int32(0) : read ? type_number!(workspace, source_item_type(engine.source_item[engine.target[c]])) :
+            argument == 0 ? Int32(0) : engine.type_number[argument]
+        t == 0 || ((read ? type_counts!(engine, t).reads : type_counts!(engine, t).processes)[Int(state) + 1] += 1)
+        engine.tally[c] = t
+    end
+    engine.state[c] = state
+    ## The catalog keeps only whether a computation is removed: opening turns the others stale.
+    (before == REMOVED) == (state == REMOVED) || mark!(engine.written.computations, c)
+    ## A source item whose read fails, or runs again after it failed, moves between the inbox and
+    ## the failed reads.
+    engine.kind[c] == READ && filed!(workspace, engine.target[c])
+    return nothing
+end
+
+"""
+    mark_stale!(workspace, c; downstream=true)
+
+Make the computation `c` stale, because what it reads may have changed: before it runs, it computes
+its revision, and becomes current without a job when its inputs did not change after all. With
+`downstream`, every computation that reads its result waits for it. A computation whose job runs
+gets one more job after it.
+"""
+function mark_stale!(workspace::Workspace, c::Integer; downstream::Bool=true)::Nothing
+    engine = workspace.engine
+    engine.state[c] == REMOVED && return nothing
+    engine.changed[c] = true
+    mark_dirty!(workspace, c; downstream)
+    engine.waiting[c] == 0 && push!(engine.ready, c)
+    return nothing
+end
+
+# The computation `c` may give another result: a current or failed one becomes stale, and with
+# `downstream`, its readers wait for it (see `propagate!`); one whose job runs gets one more job.
+function mark_dirty!(workspace::Workspace, c::Integer; downstream::Bool=true)::Nothing
+    engine = workspace.engine
+    state = engine.state[c]
+    state == REMOVED && return nothing
+    engine.changes[c] += UInt32(1)
+    if engine.running[c]
+        engine.again[c] = true
+    elseif state in (COMPUTED, ERRORED)
+        set_state!(workspace, c, STALE)
+        engine.priority[c] = max(engine.want[c], engine.request[c])
+        downstream && push!(engine.marks, c)
+    end
+    return nothing
+end
+
+"""
+    propagate!(workspace) -> Bool
+
+Follow the changes of this pass through the pipeline and the computations, in this order, until
+none is left:
+
+1. *the pipeline*: the calls of each version whose values changed follow them (see
+   [`sync_downstream!`](@ref)), the memberships of each id follow its latest value (see
+   [`restate!`](@ref)), and the groups hold each value that they name, directly or through its
+   source item, or no longer (see [`rejoin!`](@ref));
+2. *marks*: the readers of each computation that became stale wait for it, and become stale too;
+3. *settles*: the readers of each computation that is current or failed now wait for it no more,
+   and when its result changed, they compute their revision before they run;
+4. *asks*: each group process that a request reached asks for its members (see
+   [`ask_members!`](@ref)), so that it waits for them before it is decided;
+5. *ready*: each computation that waits for no input is decided (see [`decide!`](@ref)).
+
+The marks come before the settles, so that a computation that waits for no input waits for none
+until the next pass. Return whether anything happened.
+"""
+function propagate!(workspace::Workspace)::Bool
+    engine = workspace.engine
+    busy = false
+    while true
+        if !isempty(engine.refreshes)
+            c, x = pop!(engine.refreshes)
+            engine.state[c] == REMOVED || sync_downstream!(workspace, c, x)
+        elseif !isempty(engine.restates)
+            restate!(workspace, pop!(engine.restates))
+        elseif !isempty(engine.moves)
+            join!(workspace, pop!(engine.moves)...)
+        elseif !isempty(engine.joins)
+            rejoin!(workspace, pop!(engine.joins))
+        elseif !isempty(engine.marks)
+            c = pop!(engine.marks)
+            for e in reader_edges(engine, c)
+                mark_edge_pending!(engine, e) && mark_dirty!(workspace, engine.edge_reader[e])
+            end
+        elseif !isempty(engine.settles)
+            c, change = pop!(engine.settles)
+            for e in reader_edges(engine, c)
+                reader = engine.edge_reader[e]
+                clear_edge_pending!(engine, e)
+                change || continue
+                ## A reader that did not wait for `c`, as a group process for a member version that
+                ## got a priority after the group process became stale, runs once more.
+                engine.changed[reader] = true
+                mark_dirty!(workspace, reader)
+                engine.waiting[reader] == 0 && push!(engine.ready, reader)
+            end
+        elseif !isempty(engine.asks)
+            ask_members!(workspace, pop!(engine.asks))
+        elseif !isempty(engine.ready)
+            decide!(workspace, pop!(engine.ready))
+        else
+            return busy
+        end
+        busy = true
+    end
+end
+
+"""
+    decide!(workspace, c)
+
+Decide the computation `c`, missing or stale, which waits for no input: it becomes current, or
+failed, again without a job when its revision is the one of its last run (see
+[`reuse_if_unchanged!`](@ref)); it fails with an input that failed; or it goes to the bucket of its
+priority, when it has one, to run.
+"""
+function decide!(workspace::Workspace, c::Integer)::Nothing
+    engine = workspace.engine
+    (engine.state[c] in (MISSING, STALE) && engine.waiting[c] == 0 && !engine.running[c]) || return nothing
+    reuse_if_unchanged!(workspace, c) && return nothing
+    for e in input_edges(engine, c)
+        input = engine.edge_input[e]
+        if engine.state[input] == ERRORED
+            fail_computation!(workspace, c, nothing, Any[]; from=input)
+            settle!(workspace, c, true)
+            return nothing
+        end
+    end
+    enqueue!(engine, c)
+    return nothing
+end
+
+# The computation `c` is current or failed now: its request ends, and its readers wait for it no
+# more. `change` says whether its result changed.
+function settle!(workspace::Workspace, c::Integer, change::Bool)::Nothing
+    engine = workspace.engine
+    engine.changed[c] = false
+    engine.request[c] = 0x00
+    engine.priority[c] = engine.want[c]
+    delete!(engine.queue, c)
+    push!(engine.settles, (Int32(c), change))
+    return nothing
+end
+
+"""
+    prepare_job!(workspace, c, reports) -> Job
+
+Start the computation `c`, which waited in the queue: the job for a worker, or `NO_JOB` when it no
+longer needs one, as when an input became stale since.
+"""
+function prepare_job!(workspace::Workspace, c::Int32, reports::Vector{Any})::Job
+    engine = workspace.engine
+    (engine.state[c] in (MISSING, STALE) && !engine.running[c] && engine.waiting[c] == 0) || return NO_JOB
+    ## A read waits for its source item, which `upsert_source_item!` asks for again.
+    engine.kind[c] == READ && !given(engine, engine.target[c]) && return NO_JOB
+    job = try
+        build_job(workspace, c)
+    catch
+        fail_computation!(workspace, c, current_exceptions(), reports; saved=false)
+        settle!(workspace, c, true)
+        return NO_JOB
+    end
+    job === NO_JOB && return NO_JOB
+    engine.running[c] = true
+    workspace.running += 1
+    return job
+end
+
+"""
+    apply_done!(workspace, worker, done, reports)
+
+Apply the end of a job: the computation becomes current with the revision of its result, its values
+take their places in the pipeline, and its results go to the stores; or it fails. A computation
+that became stale while the job ran keeps the result, and runs once more: its readers wait until
+then.
+"""
+function apply_done!(workspace::Workspace, worker::Worker, done::Done, reports::Vector{Any})::Nothing
+    engine, job = workspace.engine, done.job
+    c = job.computation
+    ## The values of the job, which leave the queue in any case.
+    outs = empty!(worker.popped_outs)
+    for _ in 1:done.outputs - (done.more === nothing ? 0 : length(done.more))
+        push!(outs, first(something(trypop!(worker.outs, NO_OUT))))
+    end
+    done.more === nothing || append!(outs, done.more)
+    workspace.running -= 1
+    workspace.completed += 1
+    counters = workspace.timeline.counters
+    job.kind == READ ? (@atomic :monotonic counters.reads += 1) :
+        job.kind in (PROCESS, GROUP, MEMBER) && (@atomic :monotonic counters.processes += 1)
+    done.execution === nothing || @atomic :monotonic counters.job max round(UInt64, done.execution.duration * 1e9)
+    engine.running[c] = false
+    again = engine.again[c]
+    engine.again[c] = false
+    if engine.state[c] == REMOVED
+        recycle_computation!(workspace, c)
+        return nothing
+    end
+    if done.execution !== nothing
+        engine.execution[c] = done.execution
+        t = engine.tally[c]
+        t == 0 || (found = engine.type_counts[t]; found.seconds += done.execution.duration; found.jobs += 1)
+    end
+    ## The computation takes the revision of the job only now: one whose job did not end before the
+    ## workspace closed keeps the revision of its last result.
+    engine.revision[c] = job.revision
+    if done.failed
+        fail_computation!(workspace, c, done.errors, reports)
+    elseif job.kind == EVALUATE
+        set_evaluate_result!(workspace, c, done.result, done.same)
+    else
+        job.kind == DESCRIBE || (engine.result_type[c] = done.result)
+        set_outputs!(workspace, c, outs; same=job.kind == DESCRIBE || done.same)
+    end
+    ## The value that the job took leaves the memory of the engine once no other job waits for it.
+    job.kind in (PROCESS, GROUP, MEMBER) && release_held!(workspace, engine.argument[c])
+    if again
+        set_state!(workspace, c, STALE)
+        engine.changed[c] = true
+        engine.priority[c] = max(engine.want[c], engine.request[c])
+        engine.waiting[c] == 0 && push!(engine.ready, c)
+    else
+        settle!(workspace, c, done.failed || !(job.kind == DESCRIBE || done.same))
+    end
+    return nothing
+end
+
+"""
+    fail_computation!(workspace, c, errors, reports; saved=true, from=0)
+
+Fail the computation `c` with `errors`, as `current_exceptions()` gives them, or with the failure of
+its input `from`. Its message says which call failed (see [`failed_call`](@ref)), then gives the
+error with its stack trace. It goes to the errors of the workspace, which the status panel of the
+browser shows next to its value, and to `reports`, which the bookkeeper logs. A computation that
+fails gives no values. With `saved`, the failure stays until the revision of `c` changes, also in the next
+session; else the next session runs `c` again.
+"""
+function fail_computation!(workspace::Workspace, c::Integer, errors, reports::Vector{Any}; saved::Bool=true, from::Integer=0)::Nothing
+    engine = workspace.engine
+    kind = engine.kind[c]
+    message = if from != 0
+        ## The computation shows the error of the input that failed.
+        last(engine.errors[from])
+    else
+        push!(reports, (failed_call(workspace, c), errors))
+        failed_call(workspace, c) * "\n" * DataBrowserAPI.error_summary(errors)
+    end
+    engine.errors = Base.PersistentDict(engine.errors, Int32(c) => subject(workspace, c) => message)
+    mark!(engine.written.computations, c)
+    set_state!(workspace, c, ERRORED)
+    engine.result[c] = 0
+    ## A failure that the next session must not take keeps no revision.
+    saved && from == 0 || (engine.revision[c] = 0)
+    if kind == EVALUATE
+        engine.first_value[c] == 0 || free_value!(workspace, engine.first_value[c])
+        engine.first_value[c], engine.outputs[c] = 0, -1
+    else
+        clear_outputs!(workspace, c)
+    end
+    return nothing
+end
+
+# The computation `c` given to `evaluate` is current, with `result`, `isequal` to its last result
+# when `same`. The result is its one value, which goes to its store, unless it comes from `view` or
+# `pick`, which are made again when needed.
+function set_evaluate_result!(workspace::Workspace, c::Integer, result, same::Bool)::Nothing
+    engine = workspace.engine
+    haskey(engine.errors, c) && (engine.errors = Base.delete(engine.errors, c); mark!(engine.written.computations, c))
+    set_state!(workspace, c, COMPUTED)
+    same && return nothing
+    engine.result[c], engine.result_type[c] = engine.revision[c], typeof(result)
+    v = engine.first_value[c]
+    v == 0 && (v = engine.first_value[c] = alloc_value!(workspace, c, Int32(0)); engine.outputs[c] = 1)
+    engine.computation[c].f in (view, pick) ? (engine.value_revision[v] = engine.revision[c]) :
+        hold_value!(workspace, c, v, result, engine.revision[c])
+    engine.value_type[v] = typeof(result)
+    return nothing
+end
+
+# Let go of the value `v`, which the engine holds for the jobs that take it, unless it waits to go to
+# its store, or a call of `process` that takes it waits to run.
+function release_held!(workspace::Workspace, v::Integer)::Nothing
+    engine = workspace.engine
+    (engine.held[v] === nothing || v in workspace.unwritten) && return nothing
+    any(call -> engine.argument[call] == v && engine.state[call] in (MISSING, STALE) && engine.priority[call] > 0,
+        calls_of(engine, engine.maker[v])) && return nothing
+    engine.held[v] = nothing
+    return nothing
+end
+
+"""
+    recycle_computation!(workspace, c)
+
+Recycle the computation `c`, whose job ended or which has none: its key goes to a later
+computation.
+"""
+function recycle_computation!(workspace::Workspace, c::Integer)::Nothing
+    engine = workspace.engine
+    engine.running[c] && return nothing
+    for column in (engine.kind, engine.target, engine.input, engine.argument, engine.group, engine.group_value, engine.depth, engine.origin, engine.height,
+            engine.priority, engine.want, engine.request, engine.revision, engine.result, engine.result_type,
+            engine.described, engine.first_value, engine.outputs, engine.first_call, engine.next_call, engine.execution)
+        column[c] = column.default
+    end
+    haskey(engine.errors, c) && (engine.errors = Base.delete(engine.errors, c); mark!(engine.written.computations, c))
+    push!(engine.free_computations, c)
+    return nothing
+end
+
+"""
+    alloc_computation!(workspace, kind, x, argument=0) -> Int32
+
+A new computation of `kind`, which takes a version of the value with the number `x`, the value with
+the key `argument`, or reads the source item `x`: missing, with no priority.
+"""
+function alloc_computation!(workspace::Workspace, kind::UInt8, x::Integer, argument::Integer=0)::Int32
+    engine = workspace.engine
+    c = isempty(engine.free_computations) ? (engine.computations += Int32(1)) : pop!(engine.free_computations)
+    engine.kind[c] = kind
+    engine.target[c] = x
+    engine.argument[c] = argument
+    engine.state[c] = REMOVED
+    set_state!(workspace, c, MISSING)
+    engine.changes[c] += UInt32(1)
+    engine.changed[c] = true
+    return c
+end
+
+"""
+    delete_computation!(workspace, c)
+
+Remove the computation `c` from the workspace. When its job runs, its key stays taken until the job
+ends, and the job's result is dropped.
+"""
+function delete_computation!(workspace::Workspace, c::Integer)::Nothing
+    engine = workspace.engine
+    delete!(engine.queue, c)
+    engine.changes[c] += UInt32(1)
+    while engine.first_input[c] != 0
+        remove_edge!(engine, engine.first_input[c])
+    end
+    ## The computations that waited for it wait no more.
+    while engine.first_reader[c] != 0
+        e = engine.first_reader[c]
+        ## A group process that still takes a version from `c` takes none from it now.
+        members_state = get(engine.group_members, engine.edge_reader[e], nothing)
+        if members_state !== nothing
+            mark!(engine.written.computations, engine.edge_reader[e])
+            for (x, t) in members_state.versions
+                t.edge == e || continue
+                members_state.versions[x] = (edge=Int32(0), term=t.term, paths=t.paths)
+                push!(engine.written.taken, (engine.edge_reader[e], x))
+            end
+        end
+        remove_edge!(engine, e)
+    end
+    if haskey(engine.computation, c)
+        delete!(engine.evaluated, engine.computation[c])
+        delete!(engine.computation, c)
+    end
+    set_state!(workspace, c, REMOVED)
+    recycle_computation!(workspace, c)
+    return nothing
+end

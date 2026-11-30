@@ -1,23 +1,48 @@
 """
-DataBrowser and all its parts. `using DataBrowser` loads DataBrowserAPI, DataBrowserRecipes,
-DataBrowserSources, DataBrowserCore, DataBrowserPlots and DataBrowserGUI, and exports the names
-that each of them exports.
+DataBrowser and all its parts, for a project described with the functions of DataBrowserRecipes.
+`using DataBrowser` exports what such a project script calls:
+
+- `define_project`, `register_item!`, `register_collection!` and `register_csv!` of
+  DataBrowserRecipes, which describe the project;
+- `open_workspace` and `close_workspace!` of DataBrowserCore, which open the project on a source
+  and close it, and [`open_browser`](@ref), which shows a workspace in the desktop application
+  DataBrowserLive;
+- `register_plot!` of DataBrowserPlots, which adds a plot for a kind of item.
+
+The other packages export the rest of the API: the types and methods of a project
+(DataBrowserAPI), the selection and the views of a workspace (DataBrowserCore), and the plot
+declarations of Grafico. Load them by name when you need them, as in
+`using DataBrowser, DataBrowserCore`.
+
+`using DataBrowser` also loads WGLMakie, which draws the plot views, and WGLMakie becomes the
+active Makie backend. To display figures of your own with another backend, load that backend after
+DataBrowser, as in `using DataBrowser, GLMakie`, or call its `activate!`. The plot views are drawn
+with WGLMakie whichever backend is active.
 """
 module DataBrowser
 
 using PrecompileTools
-using Reexport
 
-@reexport using DataBrowserAPI
-@reexport using DataBrowserRecipes
-@reexport using DataBrowserSources
-@reexport using DataBrowserCore
-@reexport using DataBrowserPlots
-@reexport using DataBrowserGUI
+using DataBrowserAPI
+using DataBrowserRecipes
+using DataBrowserSources
+using DataBrowserCore
+using DataBrowserPlots
 
-include("PlotWindows.jl")
+# WGLMakie draws the figure of each plot view in a web page that Bonito serves. Loading the two
+# gives `serve_plots` of DataBrowserPlots its method.
+import Bonito, WGLMakie
+
+include("REPLs.jl")
+include("RuntimeInterface.jl")
+include("Browser.jl")
 include("Precompile.jl")
 
-__init__() = DataBrowserGUI.register_gui_extension!(PlotWindowsLoader)
+# The project
+export define_project, register_item!, register_collection!, register_csv!
+# The workspace and the desktop application
+export open_workspace, close_workspace!, open_browser
+# Plots
+export register_plot!
 
 end

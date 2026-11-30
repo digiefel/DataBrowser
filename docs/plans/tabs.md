@@ -1,8 +1,8 @@
 # Tabs and analysis files
 
-[Architecture](../ARCHITECTURE.md#visualizers) describes the windows built today, and the
-[vision](../vision.md) defines tabs as live Julia files whose `@layout` block declares their
-windows. How tab files declare analysis, reuse other files, own windows, target per-tab selections,
+The [vision](../vision.md) defines tabs as Julia files that organize code and windows, and the
+[embeddable visualization plan](DataBrowser%20embeddable%20visualization%20plan.md) describes
+windows and layouts. How tab files declare analysis, reuse other files, own windows, target per-tab selections,
 capture local values for debugging, and persist state remains open.
 
 ## A workflow to support

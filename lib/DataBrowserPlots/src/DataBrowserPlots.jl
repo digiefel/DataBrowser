@@ -1,15 +1,13 @@
 """
-Plots of ordinary Julia data and of selected items.
+Plots of selected items. A project adds plots for a kind of item with `register_plot!`, and a
+`PlotView` shows them in a workspace.
 
-`@plot` writes a plot declaration in [`Grafico`](@ref) syntax, and `figure` draws it. A project can
-also add plots for a kind of item with `register_plot!`. The plot windows of the browser and its
-plot builder are an extension of this package, which loads with DataBrowserGUI and GLMakie.
+A plot declaration of [`Grafico`](@ref), which `@plot` writes and `figure` draws, also takes the
+selected items of a workspace as its data, after `using Grafico`.
 """
 module DataBrowserPlots
 
-using Reexport: @reexport
-@reexport using Grafico
-
+import DataBrowserAPI
 import DataBrowserAPI: @timed_dbg
 import DataBrowserCore.Workspace
 using DataBrowserCore: Selection
@@ -19,6 +17,7 @@ using Grafico: Analysis, Fit, ITEM, PlotTheme, Points, Result, Graphic,
 import Tables
 
 include("plots.jl")
+include("plot_view.jl")
 
 Grafico.is_item_source(::Selection) = true
 
@@ -83,5 +82,6 @@ end
 
 # TODO: move to DataBrowserRecipes with plots.jl.
 export register_plot!
+export PlotView
 
 end

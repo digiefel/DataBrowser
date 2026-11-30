@@ -1,9 +1,10 @@
 using DataBrowserAPI: AbstractDataSource, AbstractDataSourceItem, process, reconstruct, id, label, data, metadata, members
 using Test, DataBrowserRecipes, DataBrowserAPI
+using DataFrames: DataFrame
 import DataBrowserSources
+import DataBrowserCache
 using DataBrowserSources: DirectorySource
-using DataBrowserCore: open_workspace, close_workspace!, wait_workspace_idle!, materialize_items
-using CancellationTokens: CancellationTokenSource, get_token
+using DataBrowserCore: open_workspace, close_workspace!, wait_workspace_idle!, select, visualize!, write!, TreeView, workspace_status
 
 struct RecipeSource <: AbstractDataSource end
 struct RecipeFile <: AbstractDataSourceItem
@@ -21,9 +22,9 @@ DataBrowserAPI.label(f::RecipeFile) = basename(f.filepath)
             expand=(data, _) -> [(; data, metadata=result)],
             analyze=(_, _) -> result)
         # A registration defines methods, which a running function calls with `@invokelatest`.
-        value = @invokelatest read(project, RecipeSource(), RecipeFile("trace.dat"))
+        value = only(@invokelatest read(project, RecipeSource(), RecipeFile("trace.dat")))
         @test metadata(value)[:length] == 5
-        @test metadata(only(@invokelatest process(project, value)))[:length] == 5
+        @test metadata(@invokelatest process(project, value))[:length] == 5
     end
 end
 
@@ -35,7 +36,7 @@ end
         id=(_, meta) -> meta[:channel],
         process=(data, meta) -> (x=data.x .* meta[:scale],),
         analyze=(data, _) -> Dict(:total => sum(data.x)))
-    items = process(project, read(project, RecipeSource(), RecipeFile("trace.dat")))
+    items = [process(project, item) for item in read(project, RecipeSource(), RecipeFile("trace.dat"))]
     @test length(unique(id.(items))) == 2
     for item in items
         @test data(item).x == [3, 6]
@@ -49,7 +50,7 @@ end
     mktempdir() do dir
         write(joinpath(dir, "sample.csv"), "x,y\n1,2\n3,4\n")
         source = open_source(DirectorySource(dir))
-        file = only(filter(item -> endswith(id(item), ".csv"), items(source; cancel_token=get_token(CancellationTokenSource()))))
+        file = DataBrowserSources.index_source_file(joinpath(dir, "sample.csv"), dir)
         # A registration defines methods, which a running function calls with `@invokelatest`.
         project = register_csv!(define_project("csv"))
         item = @invokelatest read(project, source, file)
@@ -64,7 +65,6 @@ end
 
         register_csv!(project; label=nothing)
         @test @invokelatest(label(project, item)) == id(item)
-        close_source!(source)
     end
 end
 
@@ -83,29 +83,82 @@ end
 @testset "collection callbacks give the items below them new data and metadata" begin
     mktempdir() do root
         write(joinpath(root, "a.dat"), "1 2")
-        write(joinpath(root, "b.dat"), "3")
+        mkdir(joinpath(root, "sub"))
+        write(joinpath(root, "sub", "b.dat"), "3")
+        ## A file whose read fails has no collection.
+        write(joinpath(root, "bad.dat"), "x")
+        ## A file read as one item, whose id is the id of the file.
+        write(joinpath(root, "c.one"), "5")
         project = define_project("collections")
-        register_item!(project, :trace;
+        ## `detect` takes only files: a folder has no field `filename`.
+        register_item!(project, :trace; detect=file -> endswith(file.filename, ".dat"),
             read=file -> parse.(Int, split(read(file.filepath, String))),
             expand=(data, _) -> [(data=(x=[n],), metadata=Dict(:channel => n)) for n in data],
             id=(_, meta) -> meta[:channel],
-            collection=(_, meta) -> (wafer="W1", device=meta[:filename]))
-        register_collection!(project, :wafer; analyze=(data, _) -> [Dict(:wafer_count => length(data)) for _ in data])
-        register_collection!(project, :device; members=:trace,
+            collection=(_, meta) -> (wafer="W1", device=meta[:filename]), eager=true)
+        register_item!(project, :single; detect=file -> endswith(file.filename, ".one"),
+            read=file -> parse(Int, read(file.filepath, String)), collection=(_, meta) -> (wafer="W1", device=meta[:filename]))
+        register_collection!(project, :wafer; analyze=(data, _) -> [Dict(:wafer_count => length(data)) for _ in data], eager=true)
+        register_collection!(project, :device; members=:trace, eager=true,
             process=(data, _) -> [(x=d.x .+ length(data),) for d in data],
             analyze=(data, meta) -> [(count=length(data), rank=count(n -> n[:channel] < m[:channel], meta) + 1) for m in meta])
-        workspace = open_workspace(project, DirectorySource(root); cache=false, background_processing=true)
+        workspace = open_workspace(project, DirectorySource(root); cache=false)
         try
-            wait_workspace_idle!(workspace; timeout=20)
-            wafer = only(materialize_items(workspace, ["wafer:W1"]))
-            @test Set(members(wafer)) == Set(["wafer:W1/device:a.dat", "wafer:W1/device:b.dat"])
-            entries = materialize_items(workspace, ["a.dat#trace:1", "a.dat#trace:2", "b.dat#trace:3"])
+            wait_workspace_idle!(workspace; timeout=60)
+            @test read(workspace, "errors").total == 1
+            @test Set(select(workspace, row -> "wafer:W1" in row.groups).id) == Set(["wafer:W1/device:a.dat", "wafer:W1/device:b.dat", "wafer:W1/device:c.one"])
+            ## The tree shows each item once, under its collection, and the collections under the
+            ## group of the source; the file that failed is a failed read: the folder `sub` is no group.
+            source = DataBrowserAPI.id(DirectorySource(root))
+            visualize!(workspace, TreeView(); id="tree")
+            @test read(workspace, "view/tree/input/items").table.id == [source]
+            write!(workspace, "view/tree/state/expanded",
+                [source, "wafer:W1", "wafer:W1/device:a.dat", "wafer:W1/device:b.dat", "wafer:W1/device:c.one", "sub"])
+            tree = read(workspace, "view/tree/input/items").table
+            @test Dict(zip(tree.id, tree.depth)) == Dict(source => 0, "wafer:W1" => 1,
+                "wafer:W1/device:a.dat" => 2, "a.dat#trace:1" => 3, "a.dat#trace:2" => 3,
+                "wafer:W1/device:b.dat" => 2, "sub/b.dat#trace:3" => 3, "wafer:W1/device:c.one" => 2, "c.one" => 3)
+            @test length(tree.id) == 9
+            @test read(workspace, "failed").table.id == ["bad.dat"] && read(workspace, "inbox").total == 0
+            entries = items(select(workspace, ["a.dat#trace:1", "a.dat#trace:2", "sub/b.dat#trace:3"]))
             @test [data(entry).x for entry in entries] == [[3], [4], [4]]
             @test [metadata(entry)[:count] for entry in entries] == [2, 2, 1]
             @test [metadata(entry)[:rank] for entry in entries] == [1, 2, 1]
-            @test all(metadata(entry)[:wafer_count] == 3 for entry in entries)
+            @test all(metadata(entry)[:wafer_count] == 4 for entry in entries)
         finally
             close_workspace!(workspace)
+            rm(joinpath(dirname(Base.active_project()), "databrowser.toml"); force=true)
+        end
+    end
+end
+
+@testset "a DuckDBStore keeps items and collections in columns, as they were" begin
+    mktempdir() do root
+        project = define_project("stored")
+        ## The data of an item: a table and numbers.
+        register_item!(project, :sweep; read=_ -> (data=DataFrame(V=[0.0, 0.5], I=[1.0, missing]), vstart=0.0, vend=0.5))
+        item = @invokelatest read(project, RecipeSource(), RecipeFile("sweep.dat"))
+        C = DataBrowserRecipes.NamedCollection{:device,:processed}
+        empty, full = C("wafer:W1/device:A", "A", "wafer:W1"), C("wafer:W1/device:B", "B", "wafer:W1")
+        full.data["a.dat"], full.data["b.dat"] = [1, 2], (x=[3.0],)
+        full.member_metadata["a.dat"] = Dict{Symbol,Any}(:count => 2, :name => "a")
+        ## The store saves every value without Julia's Serialization, so it warns of nothing.
+        logs, _ = Test.collect_test_logs() do
+            store = DataBrowserCache.DuckDBStore(joinpath(root, "values.duckdb"))
+            write(store, 1, empty)
+            write(store, 2, full)
+            write(store, 3, item)
+            close(store)
+        end
+        @test all(log -> log._module !== DataBrowserCache, logs)
+        store = DataBrowserCache.DuckDBStore(joinpath(root, "values.duckdb"))
+        try
+            a, b = read(store, C, [1, 2])
+            @test (id(a), label(a), data(a)) == ("wafer:W1/device:A", "A", nothing)
+            @test (label(b), data(b)) == ("B", data(full))
+            @test isequal(data(read(store, typeof(item), 3)), data(item))
+        finally
+            close(store)
         end
     end
 end
@@ -122,6 +175,22 @@ end
             @test [label(workspace, "a.dat") for workspace in workspaces] == ["first", "second"]
         finally
             foreach(close_workspace!, workspaces)
+        end
+    end
+end
+
+@testset "the error of a callback says which callback threw, on which item" begin
+    mktempdir() do root
+        write(joinpath(root, "a.dat"), "1")
+        project = register_item!(define_project("failing"), :pulses;
+            read=_ -> 1, expand=(_, _) -> error("found 4 pulses"))
+        workspace = open_workspace(project, DirectorySource(root); cache=false)
+        try
+            wait_workspace_idle!(workspace; timeout=20)
+            message = last(only(workspace_status(workspace).errors))
+            @test all(name -> occursin(name, message), ("a.dat", "`expand`", "`pulses`", "found 4 pulses"))
+        finally
+            close_workspace!(workspace)
         end
     end
 end

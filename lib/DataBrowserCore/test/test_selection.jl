@@ -6,13 +6,14 @@ import DataBrowserCore.Workspace as W
 
 
 struct ChipsProject <: AbstractProject end
+DataBrowserAPI.eager(::ChipsProject, ::DataBrowserAPI.AbstractDataItem) = true
 DataBrowserAPI.project_name(::ChipsProject) = "chips"
 struct ChipsSource <: AbstractDataSource end
 struct ChipsFile <: AbstractDataSourceItem end
 DataBrowserAPI.id(::ChipsSource) = "chips"
 DataBrowserAPI.label(::ChipsSource) = "chips"
 DataBrowserAPI.label(::ChipsFile) = "file"
-DataBrowserAPI.items(::ChipsSource; kwargs...) = [ChipsFile()]
+DataBrowserAPI.watch_source(::ChipsSource, on_change; cancel_token) = on_change(DataBrowserAPI.SourceChanges([ChipsFile()]; complete=true))
 DataBrowserAPI.id(::ChipsFile) = "file"
 DataBrowserAPI.fingerprint(::ChipsFile) = 1
 
@@ -37,7 +38,7 @@ DataBrowserAPI.process(::ChipsProject, ::Sweep{:read}) = [
 ]
 
 @testset "select gives the items as a table" begin
-    workspace = W.open_workspace(ChipsProject(), ChipsSource(); cache=false, background_processing=true)
+    workspace = W.open_workspace(ChipsProject(), ChipsSource(); cache=false)
     try
         W.wait_workspace_idle!(workspace; timeout=20)
         selection = W.select(workspace, ["IV_A", "IV_B"])
@@ -68,30 +69,13 @@ DataBrowserAPI.process(::ChipsProject, ::Sweep{:read}) = [
     end
 end
 
-@testset "select(workspace, f) follows the items and the order of sort!" begin
-    workspace = W.open_workspace(ChipsProject(), ChipsSource(); cache=false, background_processing=true)
+@testset "select(workspace, f) follows the items" begin
+    workspace = W.open_workspace(ChipsProject(), ChipsSource(); cache=false)
     try
         W.wait_workspace_idle!(workspace; timeout=20)
         sweeps() = W.select(workspace, row -> startswith(row.id, "IV") && !("bad" in row.tags)).id
         follows(ids) = timedwait(() -> sweeps() == ids, 20) === :ok
         @test sweeps() == ["IV_A", "IV_B"]
-        # IV_B has no gap: its field is `missing`, which sorts last, and first in reverse.
-        sort!(workspace; by=row -> row.gap, rev=true)
-        @test follows(["IV_B", "IV_A"])
-        # The order of the Sort menu leaves an item without the key last in both directions.
-        order = W.SortKeys([:gap => true])
-        sort!(workspace; by=order, lt=order)
-        @test follows(["IV_A", "IV_B"])
-        sort!(workspace; by=row -> row.gap, rev=true)
-        @test follows(["IV_B", "IV_A"])
-        # Without `by`, the labels are in order again.
-        sort!(workspace)
-        @test follows(["IV_A", "IV_B"])
-        sort!(workspace; by=row -> row.gap, rev=true)
-        @test follows(["IV_B", "IV_A"])
-        # An order that fails leaves the labels in order.
-        sort!(workspace; by=row -> error("no order"))
-        @test follows(["IV_A", "IV_B"])
         W.tag!(workspace, W.Tag("bad"))
         W.tag!(workspace, "IV_A", "bad")
         @test follows(["IV_B"])
@@ -101,7 +85,7 @@ end
 end
 
 @testset "a computation reads items of the workspace" begin
-    workspace = W.open_workspace(ChipsProject(), ChipsSource(); cache=false, background_processing=true)
+    workspace = W.open_workspace(ChipsProject(), ChipsSource(); cache=false)
     try
         W.wait_workspace_idle!(workspace; timeout=20)
         sweeps = W.materialize_items(workspace, ["IV_A", "IV_B"])

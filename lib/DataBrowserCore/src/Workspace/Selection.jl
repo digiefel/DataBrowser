@@ -102,14 +102,13 @@ To put the entries of several items together in one table, use [`unnest`](@ref).
 """
 struct ItemData <: AbstractVector{Any}
     workspace::Workspace
-    ## The id of each item, or, in a `Selection` of the results that a window computed, the
-    ## `Computation` of each result: the function call that gives it, which `evaluate` runs.
-    items::Vector
+    ## The id of each item.
+    items::Vector{String}
     ## The names of the path inside the data of each item, outermost first; empty for the data
     ## itself.
     path::Vector{Symbol}
 end
-ItemData(workspace, items::Vector) = ItemData(workspace, items, Symbol[])
+ItemData(workspace, items::Vector{String}) = ItemData(workspace, items, Symbol[])
 
 # A property of an `ItemData` follows a path into the data, so the methods below read its own
 # fields with `getfield`.
@@ -118,28 +117,18 @@ Base.getproperty(data::ItemData, name::Symbol) =
 Base.size(data::ItemData) = size(getfield(data, :items))
 function Base.getindex(data::ItemData, index::Int)
     items = getfield(data, :items)[index:index]
-    return follow(getfield(data, :workspace), only(loaded(getfield(data, :workspace), items)), getfield(data, :path))
+    return follow(only(materialize_items(getfield(data, :workspace), items)), getfield(data, :path))
 end
 # Going through every entry, as `map` and `collect` do, asks for all the items together.
 function Base.iterate(data::ItemData, (items, index)=(nothing, 1))
-    items === nothing && (items = loaded(getfield(data, :workspace), getfield(data, :items)))
+    items === nothing && (items = materialize_items(getfield(data, :workspace), getfield(data, :items)))
     index > length(items) && return nothing
-    return follow(getfield(data, :workspace), items[index], getfield(data, :path)), (items, index + 1)
+    return follow(items[index], getfield(data, :path)), (items, index + 1)
 end
 
-# `loaded` gives the items themselves. For ids, `materialize_items` asks the workspace for all these
-# items together, waits for those whose latest version is not computed yet, and reads them from
-# their stores. A `Computation` stays as it is, and `follow` evaluates it.
-loaded(workspace::Workspace, items::Vector{String}) = materialize_items(workspace, items)
-loaded(::Workspace, items::Vector) = items
-
-# The part at `path` inside the data of `item`. The data of a computation is its result, which
-# `evaluate` gives, or the data of that result when it is an item.
-# TODO: `follow` evaluates a computation each time code reads its entry, which reads its result from
-# its store again, one item at a time.
-function follow(workspace::Workspace, item, path::Vector{Symbol})
-    value = item isa Computation ? evaluate(workspace, item) : item
-    value isa AbstractDataItem && (value = data(value))
+# The part at `path` inside the data of `item`.
+function follow(item, path::Vector{Symbol})
+    value = data(item)
     for (depth, name) in enumerate(path)
         ## A column of a table, or a field of other data.
         if Tables.istable(value) && name in Tables.columnnames(Tables.columns(value))
@@ -260,14 +249,14 @@ To change the shared selection of the workspace, the items selected in the brows
 """
 function select(workspace::Workspace, ids::AbstractVector{<:AbstractString})::Selection
     version = wait_processed(workspace, ids)
-    return Selection(workspace, version, (@atomic workspace.shared), Int32[version.index[x] for x in ids])
+    return Selection(workspace, version, (@atomic workspace.shared), Int32[number(version, x) for x in ids])
 end
 
 """
     select(workspace, f) -> Selection
 
-The items for which `f` returns `true`, as a [`Selection`](@ref), in the order that
-`sort!(workspace; by)` sets, which is also the order of the tree of the browser. `select` calls `f`
+The items for which `f` returns `true`, as a [`Selection`](@ref), in the order of their rows in
+the table of the items, which is the order in which they came to the workspace. `select` calls `f`
 once for each item, with its id, label, groups, tags and metadata, but without its data, so that
 `f` never waits for processing. A metadata key that the item does not have gives `missing`, and
 any value other than `true`, such as the `missing` that `x.gap > 1` gives for an item without
@@ -282,7 +271,7 @@ select(workspace, x -> "run1" in x.groups && !("bad" in x.tags))
 `f` sees each item as the workspace shows it, computed or not, with the label and metadata of its
 latest version that has a result. The `Selection` shows every change that the workspace published
 before the call, that is, made visible to its windows and scripts. These changes include the
-script's own `tag!`, `untag!` and `sort!`, which the workspace publishes before they return, and the
+script's own `tag!` and `untag!`, which the workspace publishes before they return, and the
 results of its work, which it publishes shortly after they come, and before a call of
 `select(workspace, ids)` that waits for them returns.
 
@@ -339,9 +328,7 @@ end
 
 # A `Selection` from its columns: `id`, `label`, `groups` and `tags`, then the `metadata` columns,
 # as `key => values` pairs with `missing` where an item does not have the key, and `data`, the
-# `ItemData` of the items. A browser window whose input is a list of `Computation`s, function calls
-# with their inputs, makes the `Selection` of their results this way. A metadata key with the name
-# of one of the other columns is left out.
+# `ItemData` of the items. A metadata key with the name of one of the other columns is left out.
 # TODO: show such a key under another name, once the user has a case for it.
 function Selection(data::ItemData, ids, labels, groups, tags, metadata)
     metadata = filter(column -> !(column.first in (:id, :label, :groups, :tags, :data)), metadata)
@@ -357,14 +344,13 @@ end
 # items has, in alphabetical order; with `every=true`, the metadata columns are all the metadata
 # keys of `version`, as `select(workspace, f)` gives them to `f`. The columns are copies
 # of the cells, and of each vector in them, so that a change to the `Selection` leaves the version
-# as it is. The metadata of an item sits in each metadata column at its *cache key*, the column
-# `key` of the table `items`: the number under which the cache keeps its latest version that has a
-# result. An item without such a version has the cache key 0, where every metadata column holds
-# `missing`.
+# as it is. The metadata of an item sits in each metadata column at the `ItemKey` of its latest
+# value that has a result, the column `value` of the table `items`. An item without such a value has
+# the key `NO_RESULT`, where every metadata column holds `missing`.
 function Selection(workspace::Workspace, version::Version, shared::Shared, numbers::Vector{Int32}; every::Bool=false)
     copied(cells, at=numbers) = eltype(cells)[(cell = cells[n]; cell isa Vector ? copy(cell) : cell) for n in at]
     columns, ids = version.columns, copied(version.columns.id)
-    at = copied(columns.key)
+    at = copied(columns.value)
     names = sort!([name for (name, cells) in version.metadata if every || any(key -> cells[key] !== missing, at)])
     return Selection(ItemData(workspace, copy(ids)), ids, copied(columns.label), copied(columns.groups),
         [[tag.name for tag in tags(shared.tags, x)] for x in ids], [name => copied(version.metadata[name], at) for name in names])
@@ -389,14 +375,12 @@ selection(workspace::Workspace)::Selection =
 The items of `selection`, in the same order, each read from its store as `selection.data` does. As
 `collect(selection.data)` does, `items` waits for the items that are not computed yet, and throws
 the error of an item that failed. Each item is the object that the `read` or `process` of the
-project made, and its `data` is its entry of `selection.data`. In a `Selection` of the results that
-a window computed, `items` gives instead the `Computation` of each result unchanged: the function
-call that gives the result, which [`evaluate`](@ref) runs.
+project made, and its `data` is its entry of `selection.data`.
 """
 function items(selection::Selection)::Vector
     data = selection.data::ItemData
     ## Narrow the element type, so that methods can dispatch on the type of the items.
-    return identity.(loaded(getfield(data, :workspace), getfield(data, :items)))
+    return identity.(materialize_items(getfield(data, :workspace), getfield(data, :items)))
 end
 
 """
