@@ -1,4 +1,6 @@
 using Test, DataBrowserPlots, Grafico, Makie
+# Base exports a `mark` of its own, for streams: this picks the graphic mark of Grafico.
+using Grafico: mark
 
 plotted(drawn, type) = [p for p in only(filter(c -> c isa Axis, drawn.content)).scene.plots if p isa type]
 
