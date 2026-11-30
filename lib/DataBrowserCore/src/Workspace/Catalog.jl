@@ -725,7 +725,7 @@ end
 """
     load_catalog(catalog, project) -> Engine
 
-The engine that `catalog` saved, with every computation stale and nothing asked for; a new engine
+The engine that `catalog` saved, with every computation that ran stale and nothing asked for; a new engine
 when the catalog has none, or cannot be read, which then is emptied.
 """
 function load_catalog(catalog::Catalog, project::AbstractProject)::Engine
@@ -766,10 +766,9 @@ function load_catalog(catalog::Catalog, project::AbstractProject)::Engine
     ## `hash` can differ from one session to the next, so the hashes of the catalog compare only
     ## with each other (see `count_root!`).
     union!(engine.earlier_hash, keys(engine.value_hash))
-    ## Each computation is stale, and waits for its inputs, and the computations given to
-    ## `evaluate` that were not read leave.
-    ## TODO(catalog): a computation that never ran turns stale too, and `catalog.duckdb` then shows
-    ## it as `stale` rather than `missing`; step 2 of docs/plans/catalog.md keeps the saved states.
+    ## Each computation that has a result, or failed, is stale until opening confirms it; one that
+    ## never ran stays missing. Each waits for its inputs, and the computations given to `evaluate`
+    ## that were not read leave.
     fill!(engine.counts, 0)
     for c in Int32(1):engine.computations
         state = engine.state[c]
@@ -781,10 +780,11 @@ function load_catalog(catalog::Catalog, project::AbstractProject)::Engine
             foreach(e -> remove_edge!(engine, e), reader_edges(engine, c))
             continue
         end
-        engine.state[c], engine.changed[c] = STALE, true
-        engine.counts[engine.kind[c] + 1, Int(STALE) + 1] += 1
+        state = state in (COMPUTED, ERRORED) ? STALE : state
+        engine.state[c], engine.changed[c] = state, true
+        engine.counts[engine.kind[c] + 1, Int(state) + 1] += 1
         t = engine.tally[c]
-        t == 0 || ((engine.kind[c] == READ ? type_counts!(engine, t).reads : type_counts!(engine, t).processes)[Int(STALE) + 1] += 1)
+        t == 0 || ((engine.kind[c] == READ ? type_counts!(engine, t).reads : type_counts!(engine, t).processes)[Int(state) + 1] += 1)
     end
     ## A group process waits for no member version: none has a priority yet.
     for e in 1:engine.edges

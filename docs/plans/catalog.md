@@ -150,7 +150,7 @@ show the last publish.
 The only periodic event is DuckDB's own checkpoint, which moves its log into the file when the log
 reaches 16 MB. It holds up neither the engine nor the tree, since both read LMDB.
 
-TODO(catalog): opening makes every computation stale, and each one becomes computed again without
+TODO(catalog): opening makes every computation that ran stale, and each one becomes computed again without
 running, so the writer writes every row again at each opening. Step 2 removes that.
 
 ### Measured speeds

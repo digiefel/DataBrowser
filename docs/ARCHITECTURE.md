@@ -556,13 +556,16 @@ work in the same way.
 Each signature `(f, argtypes...)` has a *code revision*, a SHA-1 content hash of all changeable
 code reachable from that call (`CodeRevisions.jl`). For `read` and `process`, `code_roots` starts
 from the argument types after `project` and the matching project methods; for item descriptions, it
-starts from the item type and its `label`, `id`, `members`, `metadata`, and `eager` methods; for
-`EVALUATE`, it starts from `f` (or `typeof(f)` and its callable methods). The walker hashes lowered
-ASTs, referenced globals, captured closure fields, struct layouts, and methods added by changeable
-modules to external functions (such as `Base` methods on project types). Modules count as
-changeable when they live in `Main`, in a package developed from a local path (`Pkg.develop`), or
-in a package that an environment on `Base.load_path()` is itself, excluding `DataBrowser*`, `Base`,
-and `Core`; all other packages enter the hash through the Julia `VERSION` and `Manifest.toml`.
+starts from the item type and its `label`, `id`, `members`, `groups`, `hash`, `metadata`, and
+`eager` methods; for `EVALUATE`, it starts from `f` (or `typeof(f)` and its callable methods). The
+walker hashes lowered ASTs, referenced globals, captured closure fields, struct layouts, and methods
+added by changeable modules to external functions (such as `Base` methods on project types).
+Modules count as changeable when they live in `Main`, in a package developed from a local path
+(`Pkg.develop`), or in a package that an environment on `Base.load_path()` is itself. DataBrowser's
+own packages count too when the environment develops them: an edit of DataBrowser code that a
+computation reaches gives that computation a new code revision. Any other package that the code
+reaches enters the hash through its `Manifest.toml` entry and those of its dependencies, and `Base`
+and the standard library through the Julia `VERSION`.
 
 While a workspace is open, `watch_code` (`Operations.jl`) checks `Revise.revision_queue` 50 times a
 second (`0.02` s) and calls `Revise.revise()` even while the REPL is idle. It runs `check_code!`
@@ -742,7 +745,8 @@ cannot read it, the databases of the source are emptied, all but `selections`, a
 warns and starts with an empty `Engine`.
 
 When the next session opens on `source`, `load_catalog` reads the databases of the project and
-`source`: it restores that source's `Engine` with every non-removed computation set to `STALE` and
+`source`: it restores that source's `Engine` with every `COMPUTED` or `ERRORED` computation set to
+`STALE`, every other computation in its saved state (a `MISSING` one stays `MISSING`), and
 `changed = true`, rebuilds `ProcessMethods` for each saved type, and sets `pending = true` on every
 strong edge while counting `waiting` for each reader (if the databases are empty, it starts with an
 empty `Engine`), and `restore_selections!` assigns each kept selection to its item again. `Workspace` then
