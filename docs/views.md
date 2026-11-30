@@ -83,8 +83,12 @@ struct NoteView <: AbstractView
     items::ViewInput
     text::String
 end
+NoteView(; items::ViewInput=LiveSelection(), text::AbstractString="") = NoteView(items, text)
 DataBrowserAPI.kind(::Type{NoteView}) = :note
 ```
+
+The keyword constructor gives each field its default. When a view was saved before its type got a
+new field, the workspace gives that field the value of `NoteView()` as it opens the view again.
 
 A client shows a `NoteView` once it has a renderer for the kind `note`;
 [the runtime interface](runtime-interface.md#Writing-a-renderer) describes how to write one.

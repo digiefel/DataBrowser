@@ -1245,6 +1245,10 @@ const SETTINGS_FILENAME = "databrowser.toml"
 # and TOML hold it as a list of lists of two values, `[["label", false]]`, which StructUtils would
 # otherwise read as a dictionary, without its order.
 struct ViewStyle <: StructUtils.StructStyle end
+# A field that a saved view lacks, such as an output added to its type after the view was saved,
+# takes the value that the view gets from its keyword constructor called with no arguments.
+StructUtils.fielddefaults(::ViewStyle, ::Type{T}) where {T<:AbstractView} =
+    (view = T(); NamedTuple{fieldnames(T)}(ntuple(i -> getfield(view, i), fieldcount(T))))
 StructUtils.dictlike(::ViewStyle, ::Type{<:AbstractVector{<:Pair}}) = false
 
 # A value as `databrowser.toml` keeps it, made from what `StructUtils.lower` gives: numbers and
