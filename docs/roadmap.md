@@ -411,6 +411,9 @@ selection model.
 - [x] Set the order of a tree view in the client, and keep it with the view.
 - [x] Filter a tree view by text, tags and metadata conditions, with the groups that hold what
   passes opened above it: the states `filter`, `tags` and `conditions` of `TreeView`.
+- [x] Choose the kinds of groups that a tree view groups by, flat by default unless the project
+  says otherwise: the state `groupby` of `TreeView`, `DataBrowserAPI.groupby`, and the Group by
+  menu of the tree in DataBrowserLive.
 - [ ] Support flattening, grouping, sorting, and filtering without copying item state into a client.
 - [ ] Group across a level of groups, for example "group across wafer": the groups whose values are
   equal once that level is left out form one group, and the group `process` runs on each. The

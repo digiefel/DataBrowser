@@ -964,7 +964,7 @@ renders each `PlotView` with WGLMakie and Bonito in a web page embedded by the p
 | [The runtime interface](runtime-interface.md) | Socket framing, MessagePack messages, Arrow tables, terminals, and writing renderers |
 | [`view_contract.jl`](code/lib/DataBrowserAPI/src/view_contract.md) | `AbstractView`, `ViewInput`, `ViewOutput`, `LiveSelection`, `FixedItems`, `Link`, and `Computed` |
 | [`Views.jl`](code/lib/DataBrowserCore/src/Workspace/Views.md) | `TableView`, `ValueView`, `visualize!`, `tell!`, `loaded`, `read`, `write!`, and `databrowser.toml` |
-| [`Tree.jl`](code/lib/DataBrowserCore/src/Workspace/Tree.md) | `TreeView`, `AllItems`, incremental group membership in `Trees`, and windowed tree line reads |
+| [`Tree.jl`](code/lib/DataBrowserCore/src/Workspace/Tree.md) | `TreeView`, `AllItems`, the groups that a tree groups by, incremental group membership in `Trees`, and windowed tree line reads |
 | [`RuntimeInterface.jl`](code/src/RuntimeInterface.md) | `serve` and Unix-socket client handling |
 
 ## Subpackages

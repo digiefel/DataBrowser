@@ -65,6 +65,7 @@ DataBrowserAPI.metadata
 Base.isequal(::DataBrowserAPI.AbstractDataItem, ::DataBrowserAPI.AbstractDataItem)
 DataBrowserAPI.members(::DataBrowserAPI.AbstractGroup)
 DataBrowserAPI.groups(::DataBrowserAPI.AbstractDataItem)
+DataBrowserAPI.groupby
 Base.view(::DataBrowserAPI.AbstractDataItem, ::Any...)
 DataBrowserAPI.SubItem
 DataBrowserAPI.Selection

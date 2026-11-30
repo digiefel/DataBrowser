@@ -344,7 +344,9 @@ end
 # sorted in `orders`; and the filters `filters` of the view, with what they found for each item in
 # `verdicts`: whether they hide the item, and whether it passes them. Under the key of a list in
 # `members`, `orders` holds what the list was sorted from, the ids in the order of the view and the
-# sort key of each. A sorted table view keeps its `sort` and, under `:rows`, the order of its rows.
+# sort key of each. Under the same key, `nested` holds the ids that show in the list, as the state
+# `groupby` of the view says, with what they were made from (see `lines`). A sorted table view keeps
+# its `sort` and, under `:rows`, the order of its rows.
 mutable struct ViewTree
     key::Any
     shape::Shown
@@ -352,9 +354,10 @@ mutable struct ViewTree
     orders::Dict{Any,Tuple{Any,Vector{String},Vector{Any}}}
     filters::Any
     verdicts::Dict{String,Tuple{Bool,Bool}}
+    nested::Dict{Any,Tuple{Vector{String},Any}}
 end
 ViewTree() = ViewTree(nothing, Shown(String[], 0, Int[], Shown[], Int[], 0, true), Pair{Symbol,Bool}[],
-    Dict{Any,Tuple{Any,Vector{String},Vector{Any}}}(), nothing, Dict{String,Tuple{Bool,Bool}}())
+    Dict{Any,Tuple{Any,Vector{String},Vector{Any}}}(), nothing, Dict{String,Tuple{Bool,Bool}}(), Dict{Any,Tuple{Vector{String},Any}}())
 
 struct Trees
     members::Dict{Any,Vector{String}}

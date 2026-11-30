@@ -357,8 +357,8 @@ The revision of the value at `address`: a number that increases each time the va
 - `viewtypes` counts the methods defined in the Julia process, at the next change of the
   workspace.
 - `layout`, an output, a state or a label counts its writes.
-- `status`, `types`, `errors`, `inbox`, `failed` and `selection` count the changes of the
-  workspace: a read, a `process`, a batch of source items or a change of the selection.
+- `status`, `types`, `errors`, `inbox`, `failed`, `selection` and `grouptypes` count the changes
+  of the workspace: a read, a `process`, a batch of source items or a change of the selection.
 - `timeline` counts its windows, one each second.
 - An input counts its changes: other ids, as after `select!` for a `LiveSelection` or after a write
   to the output that a `Link` names, and a new result, label, tags, metadata, readiness or
@@ -369,7 +369,7 @@ function revision(workspace::Workspace, address::AbstractString)::Int
     views = workspace.views
     @lock views.lock begin
         ## An address without a value throws here.
-        address in ("views", "viewtypes", "layout", "status", "types", "errors", "inbox", "failed", "selection", "tags", "metadata", "timeline") ||
+        address in ("views", "viewtypes", "layout", "status", "types", "errors", "inbox", "failed", "selection", "tags", "metadata", "grouptypes", "timeline") ||
             labeled(views, address) !== nothing || viewed(views, address) !== nothing || located(views, address)
         return get(views.revisions, address, 0)
     end
@@ -572,7 +572,7 @@ function tell!(views::Views, workspace::Workspace)::Nothing
         ## The next pass gives these inputs their new revisions.
         again && notify(views.event)
         @lock views.lock begin
-            for address in ("status", "types", "errors", "inbox", "failed", "selection", "tags", "metadata")
+            for address in ("status", "types", "errors", "inbox", "failed", "selection", "tags", "metadata", "grouptypes")
                 views.revisions[address] = generation(workspace)
             end
             ## A view type that a package or a script defines is a new method of `kind`.
@@ -835,6 +835,7 @@ whether a later value is on its way.
 | `selection` | the ids of the items selected in the workspace, as JSON text | `:text` |
 | `tags` | one row for each tag, with its `name`, `color` as `"#rrggbb"` and `priority`, the highest priority first | `:table` |
 | `metadata` | one row for each metadata key, with whether its values have a `range`, as numbers and dates do | `:table` |
+| `grouptypes` | one row for each kind of the groups of the workspace, sorted by `label`: the `kind` that the state `groupby` of a [`TreeView`](@ref) names, its `label` in the browser, and `groupby`, whether the project groups by it | `:table` |
 
 **The kinds of value.** The kind comes from the type of the value. Every range counts from 1, and
 a request without a range asks for the whole value.
@@ -1068,6 +1069,23 @@ function read(workspace::Workspace, address::AbstractString; path=(), rows=nothi
         catalog = sort((@atomic workspace.shared).tags.catalog; by=tag -> -tag.priority)
         found = part((; name=String[tag.name for tag in catalog], color=String["#" * bytes2hex(collect(tag.color)) for tag in catalog],
             priority=Int[tag.priority for tag in catalog]); rows, columns)
+    elseif address == "grouptypes"
+        ## The kinds of the groups with members, each with one of its types.
+        ## TODO(scale): a read goes through every group of the workspace.
+        version = @atomic workspace.items.version
+        types = Dict{String,Type}()
+        @lock workspace.trees begin
+            moved!(workspace.trees[])
+            for list in keys(workspace.trees[].members)
+                x = list isa Tuple ? last(list) : list
+                n = x isa String ? number(version, x) : 0
+                n == 0 || !(version.columns.type[n] <: AbstractDataItem) || (types[String(DataBrowserAPI.label(version.columns.type[n]))] = version.columns.type[n])
+            end
+        end
+        named = Dict(kind => DataBrowserAPI.kind_label(workspace.project, Symbol(kind)) for kind in keys(types))
+        kinds = sort!(collect(keys(types)); by=kind -> named[kind])
+        found = part((; kind=kinds, label=String[named[kind] for kind in kinds],
+            groupby=Bool[Base.invokelatest(DataBrowserAPI.groupby, workspace.project, types[kind]) for kind in kinds]); rows, columns)
     elseif address == "metadata"
         ## The metadata keys in alphabetical order, each with whether its values have a range: whether
         ## Julia reads them from text and compares them, as numbers and dates.

@@ -19,6 +19,21 @@ The name that the browser shows for the item type whose `label` is `kind`. The d
 """
 kind_label(::AbstractProject, kind::Symbol)::String = string(kind)
 
+"""
+    groupby(project, T::Type) -> Bool
+
+Whether a tree view groups the items of `project` by the groups whose value has the type `T`: it
+shows each of these groups with its members under it. The state `groupby` of a tree view chooses
+for each kind of group, and a kind that it does not name takes the answer of this function. The
+default is `false`, so the tree shows a flat list of the items. A method for a type makes the tree
+group by every group of that type:
+
+```julia
+DataBrowserAPI.groupby(::MyProject, ::Type{<:Sample}) = true
+```
+"""
+groupby(::AbstractProject, ::Type)::Bool = false
+
 # TODO: no package reads `PROJECTS` or `DEFAULT_PROJECT`. Use them for the choice of a project in
 # the browser, or delete them.
 """

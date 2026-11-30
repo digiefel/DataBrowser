@@ -26,6 +26,8 @@ API.id(::Run) = "run"
 API.data(::Run) = nothing
 API.members(::Run) = ["a", "b"]
 API.read(::TreeProject, ::TreeSource, file::TreeFile) = file.name == "run" ? Run() : Sample(file.name)
+# The tree groups by every group.
+API.groupby(::TreeProject, ::Type{<:API.AbstractGroup}) = true
 
 @testset "tree view: lines, counts and selection" begin
     workspace = W.open_workspace(TreeProject(), TreeSource(); cache=false)
@@ -63,6 +65,29 @@ API.read(::TreeProject, ::TreeSource, file::TreeFile) = file.name == "run" ? Run
         # The output selects in the workspace.
         W.write!(workspace, "view/tree/output/selection", ["b", "c"])
         @test W.selection(workspace).id == ["b", "c"]
+    finally
+        W.close_workspace!(workspace)
+        rm(joinpath(dirname(Base.active_project()), "databrowser.toml"); force=true)
+    end
+end
+
+@testset "the state groupby chooses the groups that the tree shows" begin
+    workspace = W.open_workspace(TreeProject(), TreeSource(); cache=false)
+    try
+        W.wait_workspace_idle!(workspace; timeout=20)
+        W.visualize!(workspace, W.TreeView(; expanded=["samples", "run"]); id="tree")
+        lines() = read(workspace, "view/tree/input/items").table
+        @test read(workspace, "grouptypes").table.kind == ["Run", "SourceGroup"]
+
+        # Without `run`, its members show in its place.
+        W.write!(workspace, "view/tree/state/groupby", Dict("Run" => false))
+        @test lines().id == ["samples", "a", "b", "c"] && lines().count[1] == 3
+        # Without any group, the tree is a flat list of the items.
+        W.write!(workspace, "view/tree/state/groupby", Dict("Run" => false, "SourceGroup" => false))
+        @test lines().id == ["a", "b", "c"]
+        # By `run` alone, `c` shows beside it at the first level.
+        W.write!(workspace, "view/tree/state/groupby", Dict("SourceGroup" => false))
+        @test lines().id == ["c", "run", "a", "b"]
     finally
         W.close_workspace!(workspace)
         rm(joinpath(dirname(Base.active_project()), "databrowser.toml"); force=true)
@@ -145,6 +170,7 @@ function API.read(project::InboxProject, ::InboxSource, file::TreeFile)
     return Measured(file.name, false)
 end
 API.process(::InboxProject, x::Measured) = x.done ? x : Measured(x.name, true)
+API.groupby(::InboxProject, ::Type{API.SourceGroup}) = true
 
 @testset "the inbox, the failed reads and the place of an item" begin
     project = InboxProject(Base.Event())

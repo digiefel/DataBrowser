@@ -98,16 +98,15 @@ DataBrowser provides four view types:
 | View type | Kind | Input | Output | State |
 | --- | --- | --- | --- | --- |
 | `TableView` | `:table` | `rows` | `selection` | `scrollTop`, `widths`, `order`, `hidden`, `sortBy`, `descending` |
-| `TreeView` | `:tree` | `items` | `selection` | `expanded`, `failed`, `scrollTop`, `sort`, `filter`, `tags`, `conditions`, `collapsed` |
+| `TreeView` | `:tree` | `items` | `selection` | `expanded`, `failed`, `scrollTop`, `groupby`, `sort`, `filter`, `tags`, `conditions`, `collapsed` |
 | `PlotView` | `:plot` | `items` | | `plot`, `url` |
 | `ValueView` | `:value` | `items` | `selection` | `image`, `expanded` |
 
 A `TableView` shows one row for each item of its input, with the metadata of the item in the
-columns. A `TreeView` shows items as a tree in which each group holds its members. A source item
-whose read has given no result yet shows in no tree, but in the list at the address `inbox`;
-one whose read failed shows in the list at `failed`, and in the tree when its state `failed` is
-`"show"` or `"only"`. A `PlotView`
-shows a plot that `register_plot!` added for the type of its items. A `ValueView` shows the data
+columns. A `TreeView` shows items as a tree in which a group holds its members, for the groups
+that its state `groupby` chooses. A source item whose read has given no result yet shows in no
+tree, but in the list at the address `inbox`; one whose read failed shows in the list at `failed`,
+and in the tree when its state `failed` is `"show"` or `"only"`. A `PlotView` shows a plot that `register_plot!` added for the type of its items. A `ValueView` shows the data
 of each item, which is a value of any type: a table, an array, a text, a struct, or a function.
 
 ## Adding a view to a workspace
@@ -163,8 +162,8 @@ says where the list comes from:
 | `Link(view, output)` | the items selected in the output `output` of the view with the id `view`; see [Outputs that hold a selection](#Outputs-that-hold-a-selection) |
 
 `TableView()` and `PlotView()` take `LiveSelection()` unless you give another value, and
-`TreeView()` takes `AllItems()`. In a tree, `AllItems()` puts the items that are in no group at
-the first level, so every other item shows under its groups.
+`TreeView()` takes `AllItems()`. In a tree, `AllItems()` puts at the first level the items that are
+in no group that the tree groups by, so every other item shows under its groups.
 
 ```julia
 visualize!(workspace, TableView(; rows=FixedItems(files[1:1])); id="reference")
@@ -324,6 +323,7 @@ What `read` returns depends on the address:
 | `views` | `:views` | `table`, with one row for each view, in the order in which they were added, and the columns `id`, `label`, `kind`, and `inputs`, `outputs` and `state`, each a dictionary from the name of a field to its address |
 | `viewtypes` | `:table` | `table`, with one row for each view type that a client can add, sorted by kind, and the columns `type`, the name of the type with its modules, such as `"DataBrowserPlots.PlotView"`, and `kind` |
 | `layout` | `:text` | `text`, the layout as JSON text; `missing` before the first write |
+| `grouptypes` | `:table` | `table`, with one row for each kind of the groups of the workspace, sorted by label, and the columns `kind`, the name that the state `groupby` of a tree takes, `label`, the name that the browser shows, and `groupby`, whether the project groups by it |
 
 The data of an item is a value of any type, and a read gives a part of it in the terms of its
 kind: rows and columns of a table, a range for each dimension of an array, a range of bytes of a
@@ -382,6 +382,38 @@ lines = read(workspace, "view/tree/input/items").table
 write!(workspace, "view/tree/state/expanded", [lines.id[1]])
 read(workspace, "view/tree/input/items").total    # 3: the group and its two members
 ```
+
+The state `groupby` says which groups the tree shows. Each group has a *kind*, the name of the type
+of its value, as `label(T)` gives it. An item shows under its nearest groups of a kind that the tree
+groups by, and a group of any other kind does not show: its members take its place, at any depth.
+The state maps a kind to `true` or `false`, and a kind that it does not name follows the project,
+through `DataBrowserAPI.groupby`. A project groups by no kind unless it says otherwise, so the tree
+is then a flat list of the items. For a folder `run`, a group of kind `Folder`, that holds a file
+`a.dat`, a group of kind `File` that lists the two items read from it:
+
+```text
+    groupby                                   the tree
+    ───────                                   ────────
+    Dict()                                    a.dat#1
+                                              a.dat#2
+
+    Dict("File" => true)                      ▾ a.dat
+                                                  a.dat#1
+                                                  a.dat#2
+
+    Dict("Folder" => true, "File" => true)    ▾ run
+                                                  ▾ a.dat
+                                                      a.dat#1
+                                                      a.dat#2
+```
+
+```julia
+write!(workspace, "view/tree/state/groupby", Dict("Folder" => true, "File" => true))
+```
+
+The address `grouptypes` lists the kinds of the groups of the workspace, each with its label and
+whether the project groups by it. A project groups by the groups of a type `T` when it defines
+`DataBrowserAPI.groupby(project, ::Type{<:T}) = true`.
 
 The state `sort` orders the members of each group, and the first level, by a list of keys, each
 `key => descending`. The key is `:label`, `:id` or a metadata key:
