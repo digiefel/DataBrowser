@@ -2,8 +2,8 @@
 
 This page lists the public functions and types of DataBrowser.
 
-The runtime, DataBrowserCore, reads the data of a source with the code of a project, processes the
-data and keeps the results. Code that uses the API is either a provider or a client:
+The runtime, DataBrowserCore, reads the data of the sources of a project with its code, processes
+the data and keeps the results. Code that uses the API is either a provider or a client:
 
 - A *provider* is called by DataBrowser. A project is a provider: the runtime calls it to read and
   process data.
@@ -18,7 +18,7 @@ surface is a provider surface or a client surface.
 | [Type API](#Type-API)             | provider | Types and methods that describe a project: its items, processing and storage | DataBrowserAPI |
 | [Sources](#Sources)               | provider | Types and methods that find source items and report their changes        | DataBrowserAPI, DataBrowserSources |
 | [View types](#View-types)         | provider | Types that declare a view: its inputs, its outputs and its state         | DataBrowserAPI |
-| [Workspace](#Workspace)           | client   | Functions that open a project on a source, select items and return their data | DataBrowserCore |
+| [Workspace](#Workspace)           | client   | Functions that open a project, select items and return their data | DataBrowserCore |
 | [Views](#Views)                   | client   | Functions that add views to a workspace, and read and write their values | DataBrowserCore |
 | [Runtime interface](#Runtime-interface) | client | The function that offers a workspace to clients in other programs    | DataBrowser |
 
@@ -49,6 +49,9 @@ as their arguments are ready, and keeps their results.
 
 ```@docs
 DataBrowserAPI.AbstractProject
+DataBrowserAPI.sources
+DataBrowserAPI.project_name
+DataBrowserAPI.project_folder
 ```
 
 #### Items
@@ -143,8 +146,8 @@ DataBrowserAPI.ViewOutput
 
 ### Workspace
 
-`open_workspace(project, source)` gives the runtime your project and your source, and returns a
-workspace. You use the workspace to select items and get their data.
+`open_workspace(project)` opens your project and returns its *workspace*, the project while it is
+open. You use the workspace to select items and get their data.
 
 ```@docs
 DataBrowserCore.open_workspace

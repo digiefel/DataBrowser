@@ -3,9 +3,8 @@
 # with one entry for each item, each computation, each edge and each value, under its number, and
 # one entry for each member of a group and for each item that a group process takes, under the pair
 # of their numbers. So an entry has the same size whatever the size of a group. The
-# catalog keeps the tables of each project and source that opened in that folder, each in databases
-# of its own, and the next session of a project on a source opens its own: each computation is
-# stale, and computes its revision before it runs (see [`Evaluate.jl`](Evaluate.md)). When the
+# catalog keeps the tables of each project that opened in that folder, each in databases
+# of its own, and the next session of a project opens its own: each computation is stale, and computes its revision before it runs (see [`Evaluate.jl`](Evaluate.md)). When the
 # revision is the one that the catalog saved, the computation is computed, or failed, again without
 # running, and its values come from their stores when something needs them. So a source item that
 # did not change is not read again, and its items are not processed again, as long as their stores
@@ -43,7 +42,7 @@
 const CATALOG_FILENAME = "catalog.lmdb"
 
 # The version of the layout of the entries; a catalog of another version is emptied.
-const CATALOG_VERSION = UInt32(6)
+const CATALOG_VERSION = UInt32(7)
 
 # The version of the layout of an entry of the selections, the first bytes of the entry; an entry
 # of another version is dropped.
@@ -234,7 +233,7 @@ catalog_type(catalog::Catalog, n::UInt32)::Type = catalog.numbered_types[n]
 # in this order, then what the dictionaries of the engine hold for it.
 
 item_columns(engine::Engine) = (engine.ids.to_id, engine.value, engine.label, engine.type, engine.source,
-    engine.read, engine.fingerprint, engine.claims)
+    engine.read, engine.fingerprint, engine.owner, engine.claims)
 computation_columns(engine::Engine) = (engine.kind, engine.target, engine.input, engine.argument, engine.group,
     engine.group_value, engine.depth, engine.origin, engine.height, engine.state, engine.changes, engine.revision,
     engine.result, engine.result_type, engine.described, engine.first_value, engine.outputs, engine.first_call,
@@ -673,9 +672,26 @@ end
 
 # ## Opening
 
-# Open the catalog at `path` for `project` on `source`, with its databases, which a rebuild empties,
-# all but the selections.
-function open_catalog(path::AbstractString, project::AbstractProject, source::AbstractDataSource; rebuild::Bool)::Catalog
+# The start of the names of the databases and of the lock of `project` in `catalog.lmdb`.
+catalog_prefix(project::AbstractProject)::String = bytes2hex(sha1(project_name(project)))[1:16]
+
+# Lock `project` in `folder` until the file that this function returns closes, or the process ends
+# in any way. The operating system keeps the lock, so it holds for every process.
+# TODO: Windows, with `LockFileEx`.
+function lock_project(folder::AbstractString, project::AbstractProject)::IOStream
+    file = open(joinpath(mkpath(joinpath(folder, CATALOG_FILENAME)), catalog_prefix(project) * ".lock"), "w")
+    Sys.iswindows() && return file
+    ## `LOCK_EX | LOCK_NB`: no other holder, and no wait for one.
+    @ccall(flock(fd(file)::Cint, 6::Cint)::Cint) == 0 && return file
+    failure = Libc.errno()
+    close(file)
+    failure == Libc.EAGAIN && error("The project '$(project_name(project))' of '$folder' is already open: close its workspace first, with `close_workspace!`")
+    throw(SystemError("The project '$(project_name(project))' of '$folder' cannot be locked", failure))
+end
+
+# Open the catalog at `path` for `project`, with its databases, which a rebuild empties, all but the
+# selections.
+function open_catalog(path::AbstractString, project::AbstractProject; rebuild::Bool)::Catalog
     env = @lock ENVIRONMENTS_LOCK begin
         env, users = get(ENVIRONMENTS, path) do
             mkpath(path)
@@ -686,8 +702,7 @@ function open_catalog(path::AbstractString, project::AbstractProject, source::Ab
         ENVIRONMENTS[path] = (env, users + 1)
         env
     end
-    ## The databases of each project and source start with a name of their own.
-    prefix = bytes2hex(sha1(project_name(project) * "\n" * id(source)))[1:16]
+    prefix = catalog_prefix(project)
     dbs = @lock WRITE_LOCK LMDB.Transaction(env) do txn
         integer = LMDB.MDB_CREATE | LMDB.MDB_INTEGERKEY
         dbs = [LMDB.Database(txn, "$prefix $name"; flags=name == "info" ? LMDB.MDB_CREATE : integer)
@@ -697,7 +712,7 @@ function open_catalog(path::AbstractString, project::AbstractProject, source::Ab
         if rebuild || version != CATALOG_VERSION
             foreach(db -> LMDB.drop(txn, db), dbs)
             LMDB.put!(txn, info, "version", Ref(CATALOG_VERSION))
-            LMDB.put!(txn, info, "workspace", "$(project_name(project)) on $(id(source))")
+            LMDB.put!(txn, info, "project", project_name(project))
         end
         push!(dbs, LMDB.Database(txn, "$prefix selections"; flags=LMDB.MDB_CREATE))
     end
@@ -867,9 +882,9 @@ end
 const QUERY_FILENAME = "catalog.duckdb"
 
 # The tables of the items for queries, in `catalog.duckdb`, or in memory without a catalog or when
-# another process holds the file, under a schema named after the project and its source.
-function item_table(folder::AbstractString, project::AbstractProject, source::AbstractDataSource, catalog::Union{Nothing,Catalog})::ItemDatabase
-    schema = "$(project_name(project)) on $(id(source))"
+# another process holds the file, under the schema `project <name>`.
+function item_table(folder::AbstractString, project::AbstractProject, catalog::Union{Nothing,Catalog})::ItemDatabase
+    schema = "project $(project_name(project))"
     catalog === nothing && return ItemDatabase(nothing, schema, UInt64(0))
     stamp = LMDB.Transaction(txn -> LMDB.get(txn, catalog.info, "closed", UInt64, UInt64(0)), catalog.env; flags=LMDB.MDB_RDONLY)
     try
@@ -983,8 +998,8 @@ A predicate can also read the other tables of the items:
 - `tags`: the `tag` of each tagged item `id`.
 
 For example, `"id IN (SELECT id FROM states WHERE state = 'errored')"` gives the items that failed.
-`catalog.duckdb` holds these tables under a schema named after the project and its source, as in
-`"RuO2 on /data/RuO2".items`, and any DuckDB tool can read them while no workspace has the file
+`catalog.duckdb` holds these tables under the schema `project <name>`, as in
+`"project RuO2".items`, and any DuckDB tool can read them while no workspace has the file
 open.
 """
 function query_items(workspace::Workspace, predicate::AbstractString)::Vector{String}

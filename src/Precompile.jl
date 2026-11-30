@@ -5,7 +5,7 @@ using DataFrames: DataFrame, nrow
 # a user's project compile when the project first runs; this project runs the package code around
 # them: the source, read, process, analyze, the groups and the cache.
 function _precompile_project()
-    project = define_project("Precompile")
+    project = define_project("Precompile"; sources=[PRECOMPILE_FIXTURES])
     register_item!(project, :iv;
         detect=file -> endswith(file.filename, ".csv"),
         read=file -> DataFrame(CSV.File(file.filepath; ntasks=1)),
@@ -99,15 +99,13 @@ end
 # Open a workspace of the precompile project on the fixtures, read its processed items, select
 # every item and serve it as `open_browser` does; then open it again from the cache.
 function _precompile_engine()::Nothing
-    project = _precompile_project()
-    # A workspace keeps its catalog and its settings beside the active environment, which is the
-    # user's, and so does the project with its results: a temporary environment keeps them away from
-    # the user's files.
+    # A project keeps its saved data beside the active environment, which is the user's: a temporary
+    # environment keeps it away from the user's files.
     environment = Base.active_project()
     mktempdir() do folder
         Base.set_active_project(joinpath(folder, "Project.toml"))
-        project.values = joinpath(folder, "values.duckdb")
-        workspace = open_workspace(project, PRECOMPILE_FIXTURES)
+        project = _precompile_project()
+        workspace = open_workspace(project)
         wait_workspace_idle!(workspace)
         workspace_status(workspace)
         ids = query_items(workspace)
@@ -117,7 +115,7 @@ function _precompile_engine()::Nothing
         _precompile_browser(workspace, ids)
         close_workspace!(workspace)
         # Open the folder again: now the items come from the cache.
-        workspace = open_workspace(project, PRECOMPILE_FIXTURES)
+        workspace = open_workspace(project)
         wait_workspace_idle!(workspace)
         items(workspace[query_items(workspace)])
         close_workspace!(workspace)

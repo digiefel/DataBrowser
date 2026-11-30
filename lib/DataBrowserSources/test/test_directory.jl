@@ -29,26 +29,26 @@ end
         write(joinpath(dir, ".hidden"), "hidden")
         mkpath(joinpath(dir, ".git"))
         write(joinpath(dir, ".git", "HEAD"), "hidden")
-        source = open_source(DirectorySource(dir))
-        @test id(DirectorySource(dir * "/")) == id(source)
+        source = open_source(DirectorySource(dir; name="data"))
+        @test id(DirectorySource(dir * "/")) == basename(dir)
         listing, stop = watched(source)
         try
             found = listing()
             # A folder comes before its members.
-            @test id.(found) == ["a.dat", "nested", "nested/b.dat"]
+            @test id.(found) == ["data/a.dat", "data/nested", "data/nested/b.dat"]
             with_id(name) = only(filter(item -> id(item) == name, found))
-            @test id.(members(source, with_id("nested"))) == ["nested/b.dat"]
-            @test isempty(members(source, with_id("a.dat")))
-            original = with_id("a.dat")
+            @test id.(members(source, with_id("data/nested"))) == ["data/nested/b.dat"]
+            @test isempty(members(source, with_id("data/a.dat")))
+            original = with_id("data/a.dat")
             write(joinpath(dir, "a.dat"), "changed value")
-            changed = only(filter(f -> id(f) == "a.dat", listing()))
+            changed = only(filter(f -> id(f) == "data/a.dat", listing()))
             @test fingerprint(changed) != fingerprint(original)
         finally
             stop()
         end
-        listing, stop = watched(DirectorySource(dir; recursive=false))
+        listing, stop = watched(DirectorySource(dir; name="data", recursive=false))
         try
-            @test id.(listing()) == ["a.dat"]
+            @test id.(listing()) == ["data/a.dat"]
         finally
             stop()
         end
@@ -60,13 +60,13 @@ end
         mkpath(joinpath(dir, "nested"))
         write(joinpath(dir, "a.dat"), "1")
         write(joinpath(dir, "nested", "b.dat"), "2")
-        listing, stop = watched(open_source(DirectorySource(dir)))
+        listing, stop = watched(open_source(DirectorySource(dir; name="data")))
         try
-            @test Set(id.(listing())) == Set(["a.dat", "nested", "nested/b.dat"])
+            @test Set(id.(listing())) == Set(["data/a.dat", "data/nested", "data/nested/b.dat"])
             write(joinpath(dir, "nested", "c.dat"), "3")
-            @test timedwait(() -> "nested/c.dat" in id.(listing()), 10) === :ok
+            @test timedwait(() -> "data/nested/c.dat" in id.(listing()), 10) === :ok
             rm(joinpath(dir, "nested"); recursive=true, force=true)
-            @test timedwait(() -> id.(listing()) == ["a.dat"], 10) === :ok
+            @test timedwait(() -> id.(listing()) == ["data/a.dat"], 10) === :ok
         finally
             stop()
         end

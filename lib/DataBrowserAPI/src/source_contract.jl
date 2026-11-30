@@ -1,9 +1,9 @@
 using CancellationTokens: CancellationToken
 
 """
-Supertype for sources: the origins of the source items of a workspace, such as a database, an
-instrument or a set of measurement files. A source reports its source items, and each change of
-them, with [`watch_source`](@ref).
+Supertype for sources: the origins of the source items of a project, such as a database, an
+instrument or a set of measurement files. A project gives its sources with `sources(project)`. A
+source reports its source items, and each change of them, with [`watch_source`](@ref).
 """
 abstract type AbstractDataSource end
 
@@ -39,7 +39,8 @@ are gone. The workspace reads a source item of `upserts` again only when its
 
 With `complete=true`, the source items reported since `watch_source` started, or since the last
 batch with `complete=true`, are every source item that the source has. The workspace then removes
-each other source item that it knows, such as a file deleted while the workspace was closed.
+each other source item that it has from this source, such as a file deleted while the project was
+closed.
 """
 struct SourceChanges{S<:AbstractDataSourceItem}
     upserts::Vector{S}
@@ -101,7 +102,7 @@ every source item that `source` has, the last batch with `complete=true`, then e
 watch_source(s::MySource, on_change; cancel_token) = on_change(SourceChanges(s.items; complete=true))
 ```
 
-The workspace calls `watch_source` once when it opens, in a task of its own, and applies every batch
+The workspace calls `watch_source` once for each source when it opens, in a task of its own, and applies every batch
 in the same way, whether it holds the source items found at the start or one that arrives a day
 later. `on_change` returns when the workspace has applied the batch, so a source is never more than
 one batch ahead of the workspace. A source may report a source item that did not change: the
@@ -120,7 +121,8 @@ function watch_source end
 
 The id of `value`, used exactly as returned. Sources, source items and data items each define `id`:
 there is no default. An id stays the same when the workspace lists the source again or opens again.
-The cache of a workspace saves the id of its source, and opens only for a source with that id.
+The sources of a project have different ids, and so do the source items of all its sources. A source
+can make the ids of its source items start with its own id, as `measurements/run1/a.csv`.
 """
 function id end
 

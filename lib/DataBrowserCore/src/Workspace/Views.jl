@@ -1022,7 +1022,7 @@ function read(workspace::Workspace, address::AbstractString; path=(), rows=nothi
         completed, total, _ = work_counts(workspace)
         ## The counts of the source items found and read, of the items, and of the calls done and
         ## asked for; the workers, and those with a job now.
-        found = part(JSON.json((; label, busy, finding=!workspace.listed,
+        found = part(JSON.json((; label, busy, finding=!sources_listed(workspace),
             version.counts.sources, version.counts.read, version.counts.items, completed, total,
             errors=length(version.errors), workers=length(workspace.workers),
             working=count(worker -> (@atomic worker.started) != 0, workspace.workers), heap=Base.gc_live_bytes())); asked...)
@@ -1137,9 +1137,9 @@ end
 # The name of the type `T` that a computation of the pipeline takes, as `types` shows it: the
 # `label` of an item type, which DataBrowserRecipes makes the name of a registration, such as
 # `trace`; any other type as Julia writes it, without the names of modules. The read of the whole
-# source takes the ids of its source items, and shows the type of the source.
+# source takes the ids of its source items, and shows the types of the sources.
 type_name(workspace::Workspace, T::Type)::String = T <: AbstractDataItem ? String(label(T)) :
-    replace(string(T === Vector{String} ? typeof(workspace.source) : T), r"\b(?:[A-Za-z_][A-Za-z0-9_!]*\.)+(?=[A-Za-z_])" => "")
+    replace(T === Vector{String} ? join(unique(string(typeof(opened.source)) for opened in workspace.sources), ", ") : string(T), r"\b(?:[A-Za-z_][A-Za-z0-9_!]*\.)+(?=[A-Za-z_])" => "")
 
 # ## Outputs that hold a selection
 #

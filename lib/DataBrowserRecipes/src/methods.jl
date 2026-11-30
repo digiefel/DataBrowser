@@ -14,9 +14,15 @@ define(mod::Module, line::LineNumberNode, f::Symbol, arguments::Vector, body) = 
     Expr(:function, Expr(:call, Expr(:., DataBrowserAPI, QuoteNode(f)), arguments...),
         Expr(:block, line, body)))
 
-# Delete the method of `f` for exactly the argument types `types`, when there is one.
-forget(f, types::Type...) = foreach(Base.delete_method,
-    [m for m in methods(f, Tuple{types...}) if m.sig == Tuple{typeof(f),types...}])
+# Delete the method of `f` for exactly the argument types `types`, when there is one. Deleting a
+# method brings back the one that it replaced, so this goes on until none is left.
+function forget(f, types::Type...)::Nothing
+    while true
+        found = [m for m in @invokelatest(methods(f, Tuple{types...})) if m.sig == Tuple{typeof(f),types...}]
+        isempty(found) && return nothing
+        foreach(Base.delete_method, found)
+    end
+end
 
 """
 Define the methods of one item registration, and delete those it no longer has: the `process` of

@@ -26,12 +26,16 @@ struct FileFingerprint
 end
 
 """
-    DirectorySource(root_path; recursive=true)
+    DirectorySource(root_path; name=basename(root_path), recursive=true)
 
-A data source that lists the files in the folder `root_path`. Each file is one source item, a
-[`SourceFile`](@ref). With `recursive=true`, the files and folders below `root_path` are source items
-too: each folder is a [`SourceDirectory`](@ref), whose members are the files and folders directly in
-it. An empty folder is not a source item.
+A data source that lists the files in the folder `root_path`. Its id is `name`, and the ids of its
+source items start with it: the file `run1/a.csv` of the source `measurements` has the id
+`measurements/run1/a.csv`. So the ids stay the same when the folder moves, and two sources of one
+project can hold files with the same path, as long as their names differ. A name has no `/`.
+
+Each file is one source item, a [`SourceFile`](@ref). With `recursive=true`, the files and folders
+below `root_path` are source items too: each folder is a [`SourceDirectory`](@ref), whose members
+are the files and folders directly in it. An empty folder is not a source item.
 
 Hidden files and folders, whose names start with `.`, are not source items.
 
@@ -40,33 +44,36 @@ that are added, changed or removed. A folder changes when a member is added or r
 """
 struct DirectorySource <: AbstractDataSource
     root_path::String
+    name::String
     recursive::Bool
 end
 
-function DirectorySource(root_path::AbstractString; recursive::Bool=true)::DirectorySource
-    ## `dirname(joinpath(path, ""))` removes a trailing `/`. With it, the same folder would have
-    ## another id, and so another cache.
+function DirectorySource(root_path::AbstractString; name::Union{Nothing,AbstractString}=nothing, recursive::Bool=true)::DirectorySource
+    ## `dirname(joinpath(path, ""))` removes a trailing `/`, with which `basename` gives `""`.
     root = dirname(joinpath(abspath(expanduser(root_path)), ""))
-    return DirectorySource(root, recursive)
+    name = something(name, basename(root))
+    isempty(name) && throw(ArgumentError("Give a name to the DirectorySource of '$root'"))
+    occursin('/', name) && throw(ArgumentError("The name of a DirectorySource cannot contain '/', as in '$name'"))
+    return DirectorySource(root, name, recursive)
 end
 
 """
 One file of a [`DirectorySource`](@ref).
 
 `filepath` is the absolute path of the file, and `filename` is its name with the extension.
-`relative_path` is the path below the folder of the source. It is the `id` and the `label` of the
-file. The metadata of the file is its `:filename`.
+`relative_path` is the path below the folder of the source, and the `label` of the file. Its `id` is
+the name of the source and this path, as `measurements/run1/a.csv`. The metadata of the file is its
+`:filename`.
 """
 struct SourceFile <: AbstractDataSourceItem
+    id::String
     filepath::String
     filename::String
     relative_path::String
     fingerprint::FileFingerprint
 end
 
-# The id is the path below the folder of the source: it is unique within the source, short enough to
-# show as it is, and stays the same when the folder is moved or copied.
-id(file::SourceFile)::String = file.relative_path
+id(file::SourceFile)::String = file.id
 label(file::SourceFile)::String = file.relative_path
 fingerprint(file::SourceFile)::FileFingerprint = file.fingerprint
 metadata(file::SourceFile)::Dict = Dict{Symbol,Any}(:filename => file.filename)
@@ -76,15 +83,16 @@ A folder below the folder of a [`DirectorySource`](@ref), with `recursive=true`.
 [`members`](@ref) are the source items directly in it.
 
 `path` is the absolute path of the folder. `relative_path` is its path below the folder of the
-source. It is the `id` and the `label` of the folder.
+source, and the `label` of the folder. Its `id` is the name of the source and this path.
 """
 struct SourceDirectory <: AbstractDataSourceItem
+    id::String
     path::String
     relative_path::String
     members::Vector{AbstractDataSourceItem}
 end
 
-id(directory::SourceDirectory)::String = directory.relative_path
+id(directory::SourceDirectory)::String = directory.id
 label(directory::SourceDirectory)::String = directory.relative_path
 # The fingerprint of a folder changes when a member is added, removed or renamed. A member that
 # changes has a fingerprint of its own. Each id is hashed in turn: the `hash` of a long vector reads
@@ -92,21 +100,23 @@ label(directory::SourceDirectory)::String = directory.relative_path
 fingerprint(directory::SourceDirectory)::UInt64 = foldl((h, member) -> hash(id(member), h), directory.members; init=UInt64(0))
 members(::DirectorySource, directory::SourceDirectory)::Vector{AbstractDataSourceItem} = directory.members
 
-id(source::DirectorySource)::String = source.root_path
-label(source::DirectorySource)::String = basename(source.root_path)
+id(source::DirectorySource)::String = source.name
+label(source::DirectorySource)::String = source.name
 
 """
-    index_source_file(path, root) -> SourceFile
+    index_source_file(source, path) -> SourceFile
 
-The source item of the file at `path`, identified by its path relative to the folder `root`.
+The source item of the file at `path`, a path below the folder of `source`.
 """
-function index_source_file(path::AbstractString, root::AbstractString)::SourceFile
+function index_source_file(source::DirectorySource, path::AbstractString)::SourceFile
     filepath = abspath(expanduser(path))
+    relative_path = relpath(filepath, source.root_path)
     info = stat(filepath)
     return SourceFile(
+        "$(source.name)/$relative_path",
         filepath,
         basename(filepath),
-        relpath(filepath, expanduser(root)),
+        relative_path,
         FileFingerprint(filepath, info.size, Int64(info.mtime * 1_000_000_000)),
     )
 end
@@ -127,12 +137,13 @@ function walk!(found::Vector{AbstractDataSourceItem}, source::DirectorySource, f
             below = AbstractDataSourceItem[]
             inside = walk!(below, source, path, cancel_token)
             isempty(inside) && continue
-            directory = SourceDirectory(path, relpath(path, source.root_path), inside)
+            relative_path = relpath(path, source.root_path)
+            directory = SourceDirectory("$(source.name)/$relative_path", path, relative_path, inside)
             push!(folder_members, directory)
             push!(found, directory)
             append!(found, below)
         elseif isfile(path)
-            file = index_source_file(path, source.root_path)
+            file = index_source_file(source, path)
             push!(folder_members, file)
             push!(found, file)
         end
@@ -173,6 +184,3 @@ function watch_source(source::DirectorySource, on_change::Function; cancel_token
     end
     return nothing
 end
-
-# A `DirectorySource` holds no open resource, so a workspace that opens again can take it as it is.
-Base.copy(source::DirectorySource) = source

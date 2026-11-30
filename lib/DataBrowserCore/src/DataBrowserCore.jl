@@ -5,7 +5,6 @@ lifecycle over them and the `DataBrowserCache` stores.
 module DataBrowserCore
 
 using DataBrowserAPI
-using DataBrowserSources
 using DataBrowserAPI: @timed_dbg
 import DataBrowserAPI: Computation, computation, inputs, evaluate, last_execution
 

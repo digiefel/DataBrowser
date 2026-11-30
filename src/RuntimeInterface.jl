@@ -164,7 +164,7 @@ every connection. `serve` opens no window.
 
 ```julia
 using DataBrowser, DataBrowserCore
-workspace = open_workspace(project, "data")
+workspace = open_workspace(project)
 visualize!(workspace, TableView())
 server = DataBrowser.serve(workspace)
 # ...

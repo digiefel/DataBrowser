@@ -564,7 +564,7 @@ weakdeps = ["DataFrames"]
     DataBrowserCacheDataFramesExt = "DataFrames"
 
 [[deps.DataBrowserCore]]
-deps = ["CancellationTokens", "DataBrowserAPI", "DataBrowserAnnotations", "DataBrowserCache", "DataBrowserSources", "Dates", "InteractiveUtils", "JSON", "LMDB", "PrettyTables", "Printf", "Revise", "SHA", "StructArrays", "StructUtils", "TOML", "Tables"]
+deps = ["CancellationTokens", "DataBrowserAPI", "DataBrowserAnnotations", "DataBrowserCache", "Dates", "InteractiveUtils", "JSON", "LMDB", "PrettyTables", "Printf", "Revise", "SHA", "StructArrays", "StructUtils", "TOML", "Tables"]
 path = "lib/DataBrowserCore"
 uuid = "d1e2f3a4-b5c6-7d8e-9f0a-1b2c3d4e5f6a"
 version = "0.1.0"

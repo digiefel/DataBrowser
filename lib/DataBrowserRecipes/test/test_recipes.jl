@@ -17,7 +17,7 @@ DataBrowserAPI.label(f::RecipeFile) = basename(f.filepath)
     for result in (Dict(:length => 5), (; length=5), :length => 5,
         [:length => 5], (:length => 5,), (("length", 5),),
         (key => value for (key, value) in ((:length, 5),)))
-        project = define_project("metadata")
+        project = define_project("metadata"; sources=[])
         register_item!(project; read=_ -> (data=[1], metadata=result),
             expand=(data, _) -> [(; data, metadata=result)],
             analyze=(_, _) -> result)
@@ -30,7 +30,7 @@ DataBrowserAPI.label(f::RecipeFile) = basename(f.filepath)
 end
 
 @testset "registered callbacks implement the type API" begin
-    project = define_project("recipe")
+    project = define_project("recipe"; sources=[])
     register_item!(project, :trace;
         read=_ -> (data=[1, 2], metadata=Dict(:scale => 3)),
         expand=(data, _) -> [(data=(x=data,), metadata=Dict(:channel => n)) for n in 1:2],
@@ -55,9 +55,9 @@ end
     mktempdir() do dir
         write(joinpath(dir, "sample.csv"), "x,y\n1,2\n3,4\n")
         source = open_source(DirectorySource(dir))
-        file = DataBrowserSources.index_source_file(joinpath(dir, "sample.csv"), dir)
+        file = DataBrowserSources.index_source_file(source, joinpath(dir, "sample.csv"))
         # A registration defines methods, which a running function calls with `@invokelatest`.
-        project = register_csv!(define_project("csv"))
+        project = register_csv!(define_project("csv"; sources=[source]))
         item = @invokelatest read(project, source, file)
         @test data(item).x == [1, 3]
         @test data(item).y == [2, 4]
@@ -74,7 +74,7 @@ end
 end
 
 @testset "read gives the callback value as the data of the item" begin
-    project = define_project("native read output")
+    project = define_project("native read output"; sources=[])
     signal = (signal=[1.0, 2.0],)
     register_item!(project, :trace; read=_ -> signal)
     file = RecipeFile("trace.dat")
@@ -94,7 +94,7 @@ end
         write(joinpath(root, "bad.dat"), "x")
         ## A file read as one item, whose id is the id of the file.
         write(joinpath(root, "c.one"), "5")
-        project = define_project("collections")
+        project = define_project("collections"; sources=[DirectorySource(root; name="files")])
         ## `detect` takes only files: a folder has no field `filename`.
         register_item!(project, :trace; detect=file -> endswith(file.filename, ".dat"),
             read=file -> parse.(Int, split(read(file.filepath, String))),
@@ -107,38 +107,38 @@ end
         register_collection!(project, :device; members=:trace, eager=true,
             process=(data, _) -> [(x=d.x .+ length(data),) for d in data],
             analyze=(data, meta) -> [(count=length(data), rank=count(n -> n[:channel] < m[:channel], meta) + 1) for m in meta])
-        workspace = open_workspace(project, DirectorySource(root); cache=false)
+        workspace = open_workspace(project; cache=false)
         try
             wait_workspace_idle!(workspace; timeout=60)
             @test read(workspace, "errors").total == 1
-            @test Set(filter(row -> "wafer:W1" in row.groups, workspace).id) == Set(["wafer:W1/device:a.dat", "wafer:W1/device:b.dat", "wafer:W1/device:c.one"])
+            @test Set(filter(row -> "files/wafer:W1" in row.groups, workspace).id) == Set(["files/wafer:W1/device:a.dat", "files/wafer:W1/device:b.dat", "files/wafer:W1/device:c.one"])
             ## The depth of each line of the tree, once the workspace has placed the items under
             ## their groups, a batch at a time after a read; the group of the source is left out.
             function placed()
                 read(workspace, "view/tree/input/items")
                 wait_workspace_idle!(workspace; timeout=60)
                 tree = read(workspace, "view/tree/input/items").table
-                return Dict(x => depth for (x, depth) in zip(tree.id, tree.depth) if !startswith(x, "/"))
+                return Dict(x => depth for (x, depth) in zip(tree.id, tree.depth) if x != "files")
             end
             ## The tree groups by the collections at first, and shows each item once, under its
             ## collection; the folders and the files show as items at the first level, and the
             ## file that failed is a failed read.
             visualize!(workspace, TreeView(); id="tree")
             write!(workspace, "view/tree/state/expanded",
-                ["wafer:W1", "wafer:W1/device:a.dat", "wafer:W1/device:b.dat", "wafer:W1/device:c.one", "sub", "a.dat"])
-            @test placed() == Dict("wafer:W1" => 0, "a.dat" => 0, "sub" => 0, "sub/b.dat" => 0,
-                "wafer:W1/device:a.dat" => 1, "a.dat#trace:1" => 2, "a.dat#trace:2" => 2,
-                "wafer:W1/device:b.dat" => 1, "sub/b.dat#trace:3" => 2, "wafer:W1/device:c.one" => 1, "c.one" => 2)
+                ["files/wafer:W1", "files/wafer:W1/device:a.dat", "files/wafer:W1/device:b.dat", "files/wafer:W1/device:c.one", "files/sub", "files/a.dat"])
+            @test placed() == Dict("files/wafer:W1" => 0, "files/a.dat" => 0, "files/sub" => 0, "files/sub/b.dat" => 0,
+                "files/wafer:W1/device:a.dat" => 1, "files/a.dat#trace:1" => 2, "files/a.dat#trace:2" => 2,
+                "files/wafer:W1/device:b.dat" => 1, "files/sub/b.dat#trace:3" => 2, "files/wafer:W1/device:c.one" => 1, "files/c.one" => 2)
             ## Grouped by the folders and the files instead, each item shows under the file that
             ## holds it, the folder `sub` holds its file, and the collections show as items.
             write!(workspace, "view/tree/state/groupby", Dict("SourceItemGroup" => true, "wafer" => false, "device" => false))
-            @test placed() == Dict("a.dat" => 0, "a.dat#trace:1" => 1, "a.dat#trace:2" => 1, "c.one" => 0, "sub" => 0, "sub/b.dat" => 1,
-                "wafer:W1" => 0, "wafer:W1/device:a.dat" => 0, "wafer:W1/device:b.dat" => 0, "wafer:W1/device:c.one" => 0)
-            write!(workspace, "view/tree/state/expanded", ["sub", "sub/b.dat"])
-            @test placed() == Dict("a.dat" => 0, "c.one" => 0, "sub" => 0, "sub/b.dat" => 1, "sub/b.dat#trace:3" => 2,
-                "wafer:W1" => 0, "wafer:W1/device:a.dat" => 0, "wafer:W1/device:b.dat" => 0, "wafer:W1/device:c.one" => 0)
-            @test read(workspace, "failed").table.id == ["bad.dat"] && read(workspace, "inbox").total == 0
-            entries = items(workspace[["a.dat#trace:1", "a.dat#trace:2", "sub/b.dat#trace:3"]])
+            @test placed() == Dict("files/a.dat" => 0, "files/a.dat#trace:1" => 1, "files/a.dat#trace:2" => 1, "files/c.one" => 0, "files/sub" => 0, "files/sub/b.dat" => 1,
+                "files/wafer:W1" => 0, "files/wafer:W1/device:a.dat" => 0, "files/wafer:W1/device:b.dat" => 0, "files/wafer:W1/device:c.one" => 0)
+            write!(workspace, "view/tree/state/expanded", ["files/sub", "files/sub/b.dat"])
+            @test placed() == Dict("files/a.dat" => 0, "files/c.one" => 0, "files/sub" => 0, "files/sub/b.dat" => 1, "files/sub/b.dat#trace:3" => 2,
+                "files/wafer:W1" => 0, "files/wafer:W1/device:a.dat" => 0, "files/wafer:W1/device:b.dat" => 0, "files/wafer:W1/device:c.one" => 0)
+            @test read(workspace, "failed").table.id == ["files/bad.dat"] && read(workspace, "inbox").total == 0
+            entries = items(workspace[["files/a.dat#trace:1", "files/a.dat#trace:2", "files/sub/b.dat#trace:3"]])
             @test [data(entry).x for entry in entries] == [[3], [4], [4]]
             @test [metadata(entry)[:count] for entry in entries] == [2, 2, 1]
             @test [metadata(entry)[:rank] for entry in entries] == [1, 2, 1]
@@ -152,7 +152,7 @@ end
 
 @testset "a DuckDBStore keeps items and collections in columns, as they were" begin
     mktempdir() do root
-        project = define_project("stored")
+        project = define_project("stored"; sources=[])
         ## The data of an item: a table and numbers.
         register_item!(project, :sweep; read=_ -> (data=DataFrame(V=[0.0, 0.5], I=[1.0, missing]), vstart=0.0, vend=0.5))
         item = @invokelatest read(project, RecipeSource(), RecipeFile("sweep.dat"))
@@ -184,13 +184,13 @@ end
 @testset "projects with different names keep their own registrations" begin
     mktempdir() do root
         write(joinpath(root, "a.dat"), "1")
-        projects = map(name -> register_item!(define_project(name), :trace;
+        projects = map(name -> register_item!(define_project(name; sources=[DirectorySource(root; name="files")]), :trace;
             read=_ -> 1, label=(_, _) -> name), ("first", "second"))
-        workspaces = [open_workspace(project, DirectorySource(root); cache=false)
+        workspaces = [open_workspace(project; cache=false)
             for project in projects]
         try
             foreach(workspace -> wait_workspace_idle!(workspace; timeout=20), workspaces)
-            @test [label(workspace, "a.dat") for workspace in workspaces] == ["first", "second"]
+            @test [label(workspace, "files/a.dat") for workspace in workspaces] == ["first", "second"]
         finally
             foreach(close_workspace!, workspaces)
         end
@@ -200,9 +200,9 @@ end
 @testset "the error of a callback says which callback threw, on which item" begin
     mktempdir() do root
         write(joinpath(root, "a.dat"), "1")
-        project = register_item!(define_project("failing"), :pulses;
+        project = register_item!(define_project("failing"; sources=[root]), :pulses;
             read=_ -> 1, expand=(_, _) -> error("found 4 pulses"))
-        workspace = open_workspace(project, DirectorySource(root); cache=false)
+        workspace = open_workspace(project; cache=false)
         try
             wait_workspace_idle!(workspace; timeout=20)
             message = last(only(workspace_status(workspace).errors))

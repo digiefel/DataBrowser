@@ -101,16 +101,14 @@ data(collection::NamedCollection) = isempty(collection.data) && isempty(collecti
     nothing : (data=collection.data, member_metadata=collection.member_metadata)
 
 """
-Rebuild a collection below the top level from its id and its data. Its name is the value of the
-last level in its id, as `A` in `wafer:W1/device:A`, and its group the id without that level. So a
-store keeps only the results of the callbacks of such a collection, and nothing for a collection
-without any. A collection at the top level cannot be rebuilt, since its id does not name the
-source, so a store keeps it whole.
+Rebuild a collection from its id and its data. Its name is the value of the last level in its id, as
+`A` in `measurements/wafer:W1/device:A`, and its group the id without that level, which is the id of
+the source for a collection at the top level. So a store keeps only the results of the callbacks of
+a collection, and nothing for a collection without any.
 """
 function reconstruct(::Type{NamedCollection{L,S}}, id::AbstractString, data, ::Dict) where {L,S}
-    at = findlast('/', id)
-    at === nothing && return nothing
-    name, group = chopprefix(id[nextind(id, at):end], "$L:"), id[1:prevind(id, at)]
+    at = findlast("/$L:", id)
+    name, group = id[nextind(id, last(at)):end], id[1:prevind(id, first(at))]
     data === nothing && return NamedCollection{L,S}(id, name, group)
     return NamedCollection{L,S}(String(id), String(name), group, data.data, data.member_metadata)
 end

@@ -50,7 +50,7 @@ Publish a new [`Version`](@ref) of the items, with the next generation, when an 
 """
 function publish!(workspace::Workspace)::Nothing
     engine, items = workspace.engine, workspace.items
-    working = workspace.running > 0 || !isempty(engine.queue) || !workspace.listed
+    working = workspace.running > 0 || !isempty(engine.queue) || !sources_listed(workspace)
     ## The status of the workspace follows the start and the end of the work.
     changed = !isempty(workspace.changed) || engine.errors !== (@atomic items.version).errors || working != items.working
     (changed && (!(working && items.working) || time() - items.published_at >= PUBLISH_INTERVAL)) || return nothing

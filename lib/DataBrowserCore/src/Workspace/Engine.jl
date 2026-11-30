@@ -592,7 +592,7 @@ end
 function record_pass!(workspace::Workspace, busy::Bool)::Nothing
     items = workspace.items
     quiet = !busy && workspace.running == 0 && isempty(workspace.engine.queue) && isempty(workspace.writes) &&
-        (@atomic workspace.writing) == 0 && workspace.listed
+        (@atomic workspace.writing) == 0 && sources_listed(workspace)
     ## Without a reader that waits, a pass takes no lock.
     (quiet || busy) || return nothing
     @lock items.lock begin

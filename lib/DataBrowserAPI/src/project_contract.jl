@@ -1,14 +1,54 @@
 """
-Supertype of every DataBrowser project.
+Supertype for projects: an analysis, with its code, its name, its sources and its saved data.
 
-A project defines methods of `read` and `process` for its item types, and may define the
-functions below. The workspace keeps the caches, the jobs and the state of the browser, so a project
-holds only what its own methods need. `DataBrowserRecipes.Project` is one project type.
+A project type defines [`sources`](@ref), and methods of `read` and `process` for its item types. It
+may also define the other functions below. Its [`project_folder`](@ref) and [`project_name`](@ref)
+identify a project, so it stays the same project when its script runs again or its sources change.
+While a project is open, its workspace keeps the jobs and the state of the browser.
+`DataBrowserRecipes.Project` is one project type.
+
+```julia
+struct MyProject <: AbstractProject
+    name::String
+    folder::String
+    sources::Vector{AbstractDataSource}
+end
+DataBrowserAPI.project_name(project::MyProject) = project.name
+DataBrowserAPI.project_folder(project::MyProject) = project.folder
+DataBrowserAPI.sources(project::MyProject) = project.sources
+```
 """
 abstract type AbstractProject end
 
-"""Return the stable name used to identify a project. Defaults to the project type's name."""
+"""
+    sources(project) -> Vector{<:AbstractDataSource}
+
+The sources of `project`: the origins of its source items, such as a folder of files or a database.
+`open_workspace(project)` opens each of them and reads its source items. Each source has an `id` of
+its own, and each source item has an `id` that no other source item of the project has.
+
+The workspace calls this function when the project opens and when the workspace is rebuilt. The
+source items of a source that the project no longer has then leave, with their values. There is no
+default.
+"""
+function sources end
+
+"""
+    project_name(project) -> String
+
+The name of `project`, which no other project with the same [`project_folder`](@ref) has. The
+default is the name of its type, so a type with several projects in one folder defines a method.
+"""
 project_name(project::AbstractProject)::String = string(nameof(typeof(project)))
+
+"""
+    project_folder(project) -> String
+
+The folder that holds the saved data of `project`: its catalog, views and tags. The workspace asks
+for it once, when the project opens. The default is the folder of the Julia environment that is
+active at that moment, so a project that always opens in the same folder defines a method.
+"""
+project_folder(::AbstractProject)::String = dirname(Base.active_project())
 
 """Return a short human-readable description of a project."""
 project_description(::AbstractProject)::String = ""

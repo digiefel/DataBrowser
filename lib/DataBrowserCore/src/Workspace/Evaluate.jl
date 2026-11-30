@@ -112,28 +112,29 @@ function signature(workspace::Workspace, c::Integer)::Type
     engine, kind = workspace.engine, workspace.engine.kind[c]
     if kind in (EVALUATE, ASSIGNED)
         value = engine.computation[c]
-        return engine.signatures[(EVALUATE, Int32(c))] = Tuple{typeof(value.f),map(x -> argument_type(workspace, taken(workspace, c, x)), value.args)...}
+        return engine.signatures[(EVALUATE, Int32(c), Int32(0))] = Tuple{typeof(value.f),map(x -> argument_type(workspace, taken(workspace, c, x)), value.args)...}
     end
     item = engine.source_item[engine.target[c]]
     T = kind == READ ? type_number!(workspace, source_item_type(item)) : engine.type_number[engine.argument[c]]
-    return get!(engine.signatures, (kind, T)) do
+    return get!(engine.signatures, (kind, T, kind == READ ? engine.owner[engine.target[c]] : Int32(0))) do
         P, V = typeof(workspace.project), engine.process_methods[T].T
-        kind == READ && return Tuple{typeof(read),P,typeof(workspace.source),item isa Vector{String} ? Vector{AbstractDataSourceItem} : V}
+        kind == READ && return Tuple{typeof(read),P,typeof(source_of(workspace, engine.target[c])),item isa Vector{String} ? Vector{AbstractDataSourceItem} : V}
         kind == PROCESS ? Tuple{typeof(process),P,V} : kind == GROUP ? Tuple{typeof(process),P,V,Members{engine.process_methods[T].member_type}} :
             Tuple{typeof(process),P,V,Any}
     end
 end
 
-# The code that the computation `c` runs. A read or a process finds it by its kind and the type
-# number of the value that it takes.
+# The code that the computation `c` runs. A read or a process finds it by its kind, the type number
+# of the value that it takes and, for a read, its source.
 function code!(workspace::Workspace, c::Integer)::Code
     engine, kind = workspace.engine, workspace.engine.kind[c]
     kind in (EVALUATE, ASSIGNED) && return code!(workspace, signature(workspace, c), engine.computation[c].f)
     item = engine.source_item[engine.target[c]]
     T = kind == READ ? type_number!(workspace, source_item_type(item)) : engine.type_number[engine.argument[c]]
-    found = get(engine.codes, (kind, T), nothing)
+    key = (kind, T, kind == READ ? engine.owner[engine.target[c]] : Int32(0))
+    found = get(engine.codes, key, nothing)
     found === nothing || return found
-    return engine.codes[(kind, T)] = code!(workspace, signature(workspace, c), kind == READ ? read : process)
+    return engine.codes[key] = code!(workspace, signature(workspace, c), kind == READ ? read : process)
 end
 
 """
@@ -179,10 +180,10 @@ end
 # `members`, `groups`, `hash`, `metadata` and `eager` methods of their types, which it finds by their type numbers.
 description_revision(workspace::Workspace, c::Integer)::UInt64 = foldl(values_of(workspace.engine, c); init=UInt64(0)) do seed, v
     engine, T = workspace.engine, workspace.engine.type_number[v]
-    found = get(engine.codes, (DESCRIBE, T), nothing)
+    found = get(engine.codes, (DESCRIBE, T, Int32(0)), nothing)
     if found === nothing
-        signature = get!(() -> Tuple{typeof(label),typeof(workspace.project),engine.process_methods[T].T}, engine.signatures, (DESCRIBE, T))
-        found = engine.codes[(DESCRIBE, T)] = code!(workspace, signature, label)
+        signature = get!(() -> Tuple{typeof(label),typeof(workspace.project),engine.process_methods[T].T}, engine.signatures, (DESCRIBE, T, Int32(0)))
+        found = engine.codes[(DESCRIBE, T, Int32(0))] = code!(workspace, signature, label)
     end
     hash(found.revision.hash, seed)
 end
@@ -241,7 +242,7 @@ function Job(workspace::Workspace, c::Integer, kind::UInt8, previous, at::UInt64
         end
         return Job(c, kind, value.f, arguments, value.settings, previous, at)
     elseif engine.kind[c] == READ
-        return Job(c, kind, read, (project, workspace.source, read_item(workspace, engine.target[c])), (;), previous, at)
+        return Job(c, kind, read, (project, source_of(workspace, engine.target[c]), read_item(workspace, engine.target[c])), (;), previous, at)
     end
     value = prepare_argument(workspace, ItemKey(engine.argument[c]))
     arguments = engine.kind[c] == PROCESS ? (project, value) : engine.kind[c] == MEMBER ?
@@ -655,7 +656,7 @@ function key(workspace::Workspace, value::Computation)::Int32
     if value.f === read && length(args) == 3 && args[3] isa AbstractDataSourceItem
         return engine.read[engine.ids[id(args[3])]]
     elseif value.f === read && length(args) == 3 && args[3] isa AbstractVector{<:AbstractDataSourceItem}
-        return engine.read[engine.ids[id(workspace.source)]]
+        return engine.read[engine.ids[id(args[2])]]
     elseif value.f === process && length(args) >= 2 && args[2] isa ItemKey
         v = args[2].index
         kind, group = length(args) == 2 ? (PROCESS, 0) : args[3] isa MemberValues ? (GROUP, 0) :
@@ -725,7 +726,7 @@ function public(workspace::Workspace, c::Integer)::Computation
     engine, project = workspace.engine, workspace.project
     kind, x = engine.kind[c], engine.target[c]
     kind in (EVALUATE, ASSIGNED) && return public(workspace, engine.computation[c])
-    kind == READ && return Computation(read, project, workspace.source, read_item(workspace, x))
+    kind == READ && return Computation(read, project, source_of(workspace, x), read_item(workspace, x))
     value = public(workspace, ItemKey(engine.argument[c]))
     kind == PROCESS && return Computation(process, project, value)
     kind == GROUP && return Computation(process, project, value, MemberValues{engine.group_members[c].T}(engine.ids[x]))

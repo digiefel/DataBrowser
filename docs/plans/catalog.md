@@ -134,7 +134,7 @@ with the number of items runs afterwards, in the background, and only turns resu
 
 ### `catalog.duckdb`: queries over every item
 
-DuckDB keeps the facts that queries ask about, under a schema for each project and source: a
+DuckDB keeps the facts that queries ask about, under a schema for each project: a
 table of items with their id, label and metadata in columns, as `StructUtils.lower` gives them; a
 table of their states, with the type of the value, the state of the latest version (`computed`,
 `errored`, `stale` or `missing`) and the error text; and tables of members, inputs and tags. The table of tags is a copy of

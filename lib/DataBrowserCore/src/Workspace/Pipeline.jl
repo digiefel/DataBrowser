@@ -109,18 +109,19 @@ const MAX_VERSIONS = 100
 stable_hash(text::AbstractString)::UInt64 = reinterpret(UInt64, sha1(text)[1:8])[1]
 
 """
-    upsert_source_item!(workspace, source_item)
+    upsert_source_item!(workspace, opened, source_item)
 
-Add the read of a source item that the source reports for the first time. A source item that has a
+Add the read of a source item that the source `opened` reports for the first time. A source item that has a
 read already makes it stale when its *fingerprint*, the value that a source gives to tell whether a
 source item changed, such as the modification time of a file, changed.
 """
-function upsert_source_item!(workspace::Workspace, source_item::AbstractDataSourceItem)::Nothing
+function upsert_source_item!(workspace::Workspace, opened::OpenSource, source_item::AbstractDataSourceItem)::Nothing
     engine = workspace.engine
     x = get!(engine.ids, id(source_item))
     at = stable_hash(repr(fingerprint(source_item)))
-    push!(workspace.reported, x)
+    push!(opened.reported, x)
     engine.source_item[x] = source_item
+    engine.owner[x] == opened.number || (engine.owner[x] = opened.number)
     c = engine.read[x]
     if c == 0
         c = add_read!(workspace, x)
@@ -144,18 +145,17 @@ function add_read!(workspace::Workspace, x::Int32)::Int32
 end
 
 """
-    read_source!(workspace, ids)
+    read_source!(workspace, opened, ids)
 
-Make the read of the whole source take the source items `ids`, in their order: it runs again when
+Make the read of the whole source `opened` take the source items `ids`, in their order: it runs again when
 they change.
 """
-function read_source!(workspace::Workspace, ids::Vector{String})::Nothing
-    engine = workspace.engine
-    x = get!(engine.ids, id(workspace.source))
+function read_source!(workspace::Workspace, opened::OpenSource, ids::Vector{String})::Nothing
+    engine, x = workspace.engine, opened.number
     ## The ids, which the catalog saves without their source items, are the fingerprint. The same
     ## ids are not written again, so that the catalog does not save them again.
     isequal(engine.source_item[x], ids) || (engine.source_item[x] = ids)
-    engine.label[x] = label(workspace.source)
+    engine.label[x] = label(opened.source)
     at, engine.fingerprint[x] = engine.fingerprint[x], stable_hash(join(ids, '\n'))
     engine.read[x] == 0 ? add_read!(workspace, x) : at == engine.fingerprint[x] || mark_stale!(workspace, engine.read[x])
     ## It runs before the reads queued earlier, which the queue takes last in first out, so that
@@ -169,7 +169,8 @@ end
 """
     remove_source_item!(workspace, source_item_id)
 
-Remove a source item that the source no longer has, with its read: its values leave the workspace,
+Remove a source item that its source no longer has, or a source that the project no longer has,
+with its read: its values leave the workspace,
 the groups and the selection.
 """
 function remove_source_item!(workspace::Workspace, read_id::AbstractString)::Nothing
@@ -180,6 +181,7 @@ function remove_source_item!(workspace::Workspace, read_id::AbstractString)::Not
     delete_pipeline_tree!(workspace, c)
     engine.read[x] = 0
     engine.source_item[x] = nothing
+    engine.owner[x] = 0
     filed!(workspace, x)
     ## The group processes that take it no longer take its read.
     foreach(group -> sync_group_call_member!(workspace, group, x), collect(engine.group_calls[x]))
@@ -187,33 +189,61 @@ function remove_source_item!(workspace::Workspace, read_id::AbstractString)::Not
 end
 
 """
-    apply!(workspace, changes::SourceChanges)
+    apply!(workspace, opened, changes::SourceChanges)
 
-Apply one batch of changes that the source reported: the source items that were removed, and the
-source items that are new or may have changed (the field `upserts`). After a complete batch, the
-source items that the source did not report since the last complete batch leave. The read of the
-whole source follows them.
+Apply one batch of changes that the source `opened` reported: the source items that were removed,
+and the source items that are new or may have changed (the field `upserts`). After a complete batch,
+the source items that this source did not report since its last complete batch leave. The read of
+the whole source follows them.
+
+Two sources cannot give one id. A source item that another source gave in this session keeps its
+source: the one reported later is not read, and is an error of its source. A source item that the
+catalog has from another source moved between them while the project was closed.
 """
-function apply!(workspace::Workspace, changes::SourceChanges)::Nothing
+function apply!(workspace::Workspace, opened::OpenSource, changes::SourceChanges)::Nothing
     engine = workspace.engine
-    workspace.source_error = ""
-    foreach(source -> remove_source_item!(workspace, source), changes.removals)
-    foreach(source_item -> upsert_source_item!(workspace, source_item), changes.upserts)
+    moved = Int32[]
+    upserts = filter(changes.upserts) do source_item
+        x = engine.ids[id(source_item)]
+        x == 0 && return true
+        delete!(opened.conflicts, x)
+        engine.owner[x] in (0, opened.number) && return true
+        engine.source_item[x] isa Type && (push!(moved, x); return true)
+        ## TODO: once the other source removes its source item, this one stays unread until its
+        ## source reports it again.
+        push!(opened.conflicts, x)
+        push!(opened.reported, x)
+        return false
+    end
+    for other in workspace.sources
+        ids = String[engine.ids[x] for x in moved if engine.owner[x] == other.number]
+        isempty(ids) && continue
+        foreach(x -> remove_source_item!(workspace, x), ids)
+        read_source!(workspace, other, setdiff(something(engine.source_item[other.number], String[]), ids))
+    end
+    foreach(x -> delete!(opened.conflicts, engine.ids[x]), changes.removals)
+    removals = filter(changes.removals) do source_item_id
+        x = engine.ids[source_item_id]
+        x != 0 && engine.owner[x] == opened.number
+    end
+    foreach(x -> remove_source_item!(workspace, x), removals)
+    foreach(source_item -> upsert_source_item!(workspace, opened, source_item), upserts)
     gone = String[]
     if changes.complete
         for x in 1:length(engine.ids)
-            engine.read[x] != 0 && engine.source_item[x] isa Union{Type,AbstractDataSourceItem} && !(x in workspace.reported) &&
-                push!(gone, engine.ids[x])
+            engine.owner[x] == opened.number && x != opened.number && !(x in opened.reported) && push!(gone, engine.ids[x])
         end
         foreach(x -> remove_source_item!(workspace, x), gone)
-        empty!(workspace.reported)
-        workspace.listed = true
+        intersect!(opened.conflicts, opened.reported)
+        empty!(opened.reported)
+        opened.listed = true
     end
     ## TODO(scale): the read of the source runs again over every source item for each batch of
     ## changes, so each added file costs the time of all of them; this needs an incremental design.
-    x = engine.ids[id(workspace.source)]
-    ids = x == 0 ? String[] : something(engine.source_item[x], String[])
-    read_source!(workspace, union(setdiff(ids, changes.removals, gone), String[id(x) for x in changes.upserts]))
+    ids = something(engine.source_item[opened.number], String[])
+    read_source!(workspace, opened, union(setdiff(ids, removals, gone), String[id(x) for x in upserts]))
+    opened.error = isempty(opened.conflicts) ? "" :
+        "$(length(opened.conflicts)) source items are not read, because another source has their ids, such as $(engine.ids[first(opened.conflicts)])"
     return nothing
 end
 

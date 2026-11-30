@@ -31,7 +31,7 @@ Show `workspace` in the desktop application DataBrowserLive, and return at once.
 runs as a process of its own, so the REPL stays free while its window is open.
 
 ```julia
-workspace = open_workspace(project, "data")
+workspace = open_workspace(project)
 browser = open_browser(workspace)
 # ...
 close(browser)

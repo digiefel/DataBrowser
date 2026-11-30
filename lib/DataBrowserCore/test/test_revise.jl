@@ -16,7 +16,7 @@ API.fingerprint(::SourceItem) = 1
         path = joinpath(root, "process.jl")
         write(path, "saved_process(data) = (x=data.x .* 2,)\n")
         Revise.includet(@__MODULE__, path)
-        project = define_project("saved code")
+        project = define_project("saved code"; sources=[Source()])
         register_item!(project, :sample;
             detect = _ -> true,
             read = _ -> (x=[2],),
@@ -24,10 +24,10 @@ API.fingerprint(::SourceItem) = 1
             analyze = (data, _) -> Dict(:total => sum(data.x)),
             eager = true,
         )
-        workspace = open_workspace(project, Source(); cache=false)
+        workspace = open_workspace(project; cache=false)
         try
             wait_workspace_idle!(workspace; timeout=20)
-            ids = setdiff(query_items(workspace), [API.id(workspace.source)])
+            ids = setdiff(query_items(workspace), ["saved code"])
             @test length(ids) == 1
             @test API.data(only(API.items(workspace[ids]))).x == [4]
             @test workspace[ids].total == [4]

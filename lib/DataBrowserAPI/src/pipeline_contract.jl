@@ -1,13 +1,13 @@
 """
-The calls of a project: `read` for the source and for each of its source items, and `process` for
-the values that they give.
+The calls of a project: `read` for each of its sources and for each of their source items, and
+`process` for the values that they give.
 
-The workspace reads each source item that the source reports, `read(project, source, item)`, and
-the whole source, `read(project, source, source_items)`, which takes every source item reported so
-far. `read` is the only function that sees the source. `process` makes
-values from values. Each value that a call gives can go through `process` again, as long as a
-method of the project takes it. A project defines only the methods that it needs: a value that no
-method takes stays as it is.
+The workspace reads each source item that a source reports, `read(project, source, item)`, and
+each whole source, `read(project, source, source_items)`, which takes every source item that the
+source reported so far. `read` is the only function that sees a source. `process` makes values from
+values. Each value that a call gives can go through `process` again, as long as a method of the
+project takes it. A project defines only the methods that it needs: a value that no method takes
+stays as it is.
 
 The workspace keeps the value that a call returns, so the project's code must not change that value
 after returning it.

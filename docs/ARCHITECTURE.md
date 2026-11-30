@@ -56,7 +56,6 @@ flowchart TB
     plots -->|"ItemTable<br/>Computation<br/>evaluate"| core
     plots --> grafico
     plots --> api
-    core --> src
     core --> cache
     core --> ann
     core --> api
@@ -101,15 +100,17 @@ flowchart TB
 
 ## How an item moves through the workspace
 
-A *workspace* is one live opening of a project (`AbstractProject`) on a data source
-(`AbstractDataSource`). The source lists *source items*, individual inputs such as files in a
-folder or records in a database. One task, the *bookkeeper*, owns the engine's tables in memory: it
+A *project* (`AbstractProject`) is an analysis: its code, its name, its sources and its saved data.
+The folder of the project (`project_folder`) and its name (`project_name`) identify it. A
+*workspace* is one live opening of a project, and a project has at most one at a time. Each of the
+project's `sources` (`AbstractDataSource`) lists *source items*, individual inputs such as files in
+a folder or records in a database. One task, the *bookkeeper*, owns the engine's tables in memory: it
 is the only task that writes them, decides which calls run, and applies their results. A pool of
 *workers*, tasks running on Julia's default threads, execute project code and pass results back
 through fixed-size queues. Computed values go to *stores*, objects chosen per Julia type that keep
 results in memory or on disk. While the workspace runs, it saves its tables to the *catalog*, the
 LMDB database `catalog.lmdb` next to `databrowser.toml`, which keeps databases of their own for each
-project and source opened in that folder.
+project opened in that folder.
 
 ```text
     source scan, source watcher, code watcher, scripts, views
@@ -128,29 +129,40 @@ project and source opened in that folder.
         and evaluate                                         views, DataBrowserLive
 ```
 
-`open_workspace(project, source)` opens a workspace, and `open_workspace(project, path)` wraps
-`path` in a `DirectorySource`. `close_workspace!` finishes in-flight worker jobs and store writes,
-writes the last changes to the catalog, and closes the stores and source; an `atexit` hook
-closes any workspace still open when Julia exits. Inside `DataBrowserCore.Workspace`,
-`modify_workspace!` replaces the engine on a new source or with new options, and `rebuild_cache!`
-rebuilds the workspace after emptying the catalog's tables for its source, all but its selections,
-while keeping the shared selection, tags, sort order, and views.
+`open_workspace(project)` locks the project, opens its sources and loads its catalog. The lock is a
+`flock` on the file `<hash>.lock` in `catalog.lmdb`, whose name is the hash of `project_name`. A
+second `open_workspace` therefore throws before it reads the catalog, in any process, and the
+operating system releases the lock when a process ends in any way. Each source has its own watcher
+task, complete batches and error, kept in an `OpenSource`, so one failed source leaves the others
+running. `close_workspace!` finishes in-flight worker jobs and store writes, writes the last changes
+to the catalog, closes the stores and the sources, and releases the lock; an `atexit` hook closes
+any workspace still open when Julia exits. Inside `DataBrowserCore.Workspace`, `modify_workspace!`
+asks for `sources(project)` again and replaces the engine, and `rebuild_cache!` rebuilds the
+workspace after emptying the catalog's tables for its project, all but its selections. Both keep the
+shared selection, tags, sort order, views, folder and lock.
+
+The engine keeps the source of each source item in its column `owner`, and the catalog saves it.
+When a project opens, the source items of a source that it no longer has leave, with the
+`SourceGroup` of that source. A complete batch removes only source items of the source that sent it.
+When two sources report one id, the workspace reads the source item reported first, and shows an
+error for the source that reported it later. A source item known only from the catalog goes to the
+source that reports it now.
 
 Each measurement or derived result is an *item*, a value of a subtype of `AbstractDataItem` with an
 *id* (a string chosen by the project that stays the same across sessions), a label, data, and
 metadata. For one file `"a.csv"`, five steps lead from discovery to a client read:
 
-1. **Discovery (`scan_source!`, `upsert_source_item!`).** When the workspace opens, a scan task
-   calls `items(source)` to list every source item before scheduling reads, avoiding disk
-   contention during traversal. It then hands batches of 256 source items to the bookkeeper. For
+1. **Discovery (`watch!`, `apply!`, `upsert_source_item!`).** When the workspace opens, each source
+   has a task that runs `watch!`, which calls `watch_source`. The source reports its source items in
+   batches, and the bookkeeper applies each batch with `apply!`. For
    `"a.csv"`, `upsert_source_item!` assigns the string `"a.csv"` integer position `1` in
    `engine.ids`, hashes its *fingerprint* (a change token from the source, such as a file's path,
    size, and modification time), and adds a *computation*, a function call tracked in the engine's
    tables before and after it runs, for `read(project, source, file)`. Before `read` finishes,
-   entry `1` already appears in `items` under the label `label(file)` from the source. Once all
-   batches are added, `read_source!` adds the `read` computation of the whole source,
-   `read(project, source, source_items)`, from which the reads of the source items hang; by default
-   it gives the `SourceGroup` holding every source-item id.
+   entry `1` already appears in `items` under the label `label(file)` from the source. After each
+   batch, `read_source!` adds the `read` computation of the whole source,
+   `read(project, source, source_items)`, or makes it stale; by default it gives the `SourceGroup`
+   holding every id that the source reported so far.
 2. **Dispatch (`pass!`, `prepare_job!`, `build_job`).** On its next pass, the bookkeeper pops
    computation `1` from `engine.queue`, computes the hash that will identify its result, packs
    `read(project, source, file)` into a *job* (a struct carrying the function, its prepared
@@ -207,7 +219,7 @@ numbers and keys, converting back to string ids only at public boundaries:
 | Table | Columns and auxiliary maps | What they hold |
 | --- | --- | --- |
 | `items` | `ids`, `versions`, `value`, `label`, `type`, `source` | `IdTable` mapping string ids and numbers; `VersionTable` holding `latest` (`ComputationKey` of the deepest version, `0` when absent), `older` (shallower versions ordered deepest-first), and `items_count`; `ItemKey` of the deepest version that already has a result (`0` before any version finishes); label, Julia type, and origin source-item number. |
-| | `read`, `source_item`, `fingerprint` | For a source item (or the source), its `READ` computation key, the `AbstractDataSourceItem` (or, for the source, the vector of the ids of its source items), and the `UInt64` hash of its fingerprint. |
+| | `read`, `source_item`, `fingerprint`, `owner` | For a source item (or a source), its `READ` computation key, the `AbstractDataSourceItem` (or, for the source, the vector of the ids of its source items), the `UInt64` hash of its fingerprint, and the number of its source (for a source, its own number). |
 | | `claims`, `groups`, `parents`, `group_calls`, `members`, `subitems` | Head `ItemKey` of values claiming this id; groups containing this item, groups naming this id in `members(g)`, group computations reading this id, and member numbers of a group; the `ItemKey`s of the values that are parts of its data (`SubItem`s), a new vector at each change so that views read it without the bookkeeper. |
 | `computations` | `kind`, `target`, `input`, `argument`, `group`, `group_value`, `depth`, `origin`, `height` | Call kind (`READ`, `PROCESS`, `GROUP`, `MEMBER`, `EVALUATE`, `ASSIGNED` for an item that `workspace[id] = …` gives); target id number; upstream computation and input `ItemKey`; group id number and group `ItemKey` (for `MEMBER`); chain depth (`0` for `READ`, `-1` for `EVALUATE`); origin source-item number; topological `height` strictly above every input computation's height. |
 | | `state`, `running`, `again`, `waiting`, `changed`, `priority`, `want`, `request`, `changes` | Current `State`; whether a worker runs it; whether it turned stale mid-run; count of pending input edges (`waiting`); whether what it reads may have changed since its last run (`changed`); effective, wanted, and requested priority (`0..3`); count of staleness transitions. |
@@ -640,14 +652,16 @@ A workspace separates engine tables, computed values, tags, and view settings ac
 
 | State | Where it lives | Across Julia restarts |
 | --- | --- | --- |
-| Engine tables (`Engine`) | Saved after each pass to `<env_folder>/catalog.lmdb`, in LMDB databases of their own for each `project_name` and `id(source)`; skipped with `open_workspace(...; cache=false)` | Restored for the same project and `id(source)` when `cache=true` (and `rebuild=false`) |
+| Engine tables (`Engine`) | Saved after each pass to `<folder>/catalog.lmdb`, in LMDB databases of their own for each `project_name`; skipped with `open_workspace(...; cache=false)` | Restored for the same project when `cache=true` (and `rebuild=false`) |
 | Selections (`workspace[id] = …` and view outputs) | The `selections` database of the same catalog; in `databrowser.toml` with `cache=false` | Kept, also by `rebuild=true` and a new catalog version |
 | `MemoryStore` (default `storage(project, T)`) | `RecentValues` dictionary in Julia RAM | Lost; computations re-execute on demand when results are read |
-| `DuckDBStore` (`DataBrowserRecipes` default) | `<env_folder>/values.duckdb` (or project-chosen path), shared across projects in that Julia environment | Kept on disk (even when `open_workspace` receives `cache=false`, since `workspace.stores[T]` calls `storage(project, T)` unconditionally) |
-| Tags (`tags.txt`) | `<env_folder>/tags.txt`, one section per `project_name` | Written immediately by `tag!` and `untag!` |
-| Views and window layout (`databrowser.toml`) | `<env_folder>/databrowser.toml`, one section per `project_name` | Written ~1 s after `visualize!` or `write!`, and on close |
+| `DuckDBStore` (`DataBrowserRecipes` default) | `<folder>/<project name>.values.duckdb` (or project-chosen path) | Kept on disk (even when `open_workspace` receives `cache=false`, since `workspace.stores[T]` calls `storage(project, T)` unconditionally) |
+| Tags (`tags.txt`) | `<folder>/tags.txt`, one section per `project_name` | Written immediately by `tag!` and `untag!` |
+| Views and window layout (`databrowser.toml`) | `<folder>/databrowser.toml`, one section per `project_name` | Written ~1 s after `visualize!` or `write!`, and on close |
 
-`<env_folder>` is `dirname(Base.active_project())` when the workspace opens.
+`<folder>` is `project_folder(project)`, which Core asks for once, when the project opens. The
+default is `dirname(Base.active_project())` at that moment. `define_project` of DataBrowserRecipes
+keeps the folder of the environment that is active when it is called.
 
 ### Live retention (`held`), stores, and recomputing lost values
 
@@ -731,26 +745,26 @@ encoded or written, the workspace warns and stops saving, and the next session r
 that was written. Runtime-only fields (`held`, `process_methods`, `code`, `signatures`, `codes`,
 `execution`, running, wait, priority, queue, and propagation worklists) are never saved.
 
-Each project and source keep their own databases in `catalog.lmdb` (`items`, `computations`,
+Each project keeps its own databases in `catalog.lmdb` (`items`, `computations`,
 `edges`, `values`, `members`, `taken`, `types`, `info`, and `selections`), named by a hash of
-`project_name(project)` and `id(source)`. An entry holds the cells of one item, computation, edge
+`project_name(project)`. An entry holds the cells of one item, computation, edge
 or value under its number, with types named by a number of the catalog (`types`), metadata values
 in the form that `StructUtils.lower` gives them, and the call of an `EVALUATE` or `ASSIGNED`
 computation as its function's name and its arguments. An `EVALUATE` computation whose call cannot
 be read back is marked `REMOVED`, and its edges are unlinked. When the catalog's
 `CATALOG_VERSION` differs from the code's — as after upgrading DataBrowser — or `load_catalog`
-cannot read it, the databases of the source are emptied, all but `selections`, and the workspace
+cannot read it, the databases of the project are emptied, all but `selections`, and the workspace
 warns and starts with an empty `Engine`.
 
-When the next session opens on `source`, `load_catalog` reads the databases of the project and
-`source`: it restores that source's `Engine` with every `COMPUTED` or `ERRORED` computation set to
+When the next session opens the project, `load_catalog` reads the databases of the project: it
+restores its `Engine` with every `COMPUTED` or `ERRORED` computation set to
 `STALE`, every other computation in its saved state (a `MISSING` one stays `MISSING`), and
 `changed = true`, rebuilds `ProcessMethods` for each saved type, and sets `pending = true` on every
 strong edge while counting `waiting` for each reader (if the databases are empty, it starts with an
 empty `Engine`), and `restore_selections!` assigns each kept selection to its item again. `Workspace` then
 populates `Items(engine)` and `workspace.trees` (`shown!` and `listed!`) so restored items and tree
-views display keys, labels, groups, and metadata at once. Next, `scan_source!` walks the source and
-runs `upsert_source_item!` in batches of 256:
+views display keys, labels, groups, and metadata at once. Next, the `watch!` task of each source
+passes on its batches, and `apply!` runs `upsert_source_item!` on their source items:
 
 - For each unchanged source item, `fingerprint[x]` matches the saved hash, so when `propagate!`
   reaches its `READ` computation in `decide!`, `reuse_if_unchanged!` sees the same `revision` and
@@ -760,12 +774,12 @@ runs `upsert_source_item!` in batches of 256:
   `process`, or view actually reads their data.
 - Changed source items have a new `fingerprint[x]`, keeping their `READ` and downstream calls
   `STALE` to run again (with `isequal` cutting off downstream calls whose inputs end up unchanged).
-- Source items absent from the walk are deleted by `remove_source_item!`, freeing their computations,
-  values, and store entries.
+- When a source sends its complete batch, `remove_source_item!` deletes the source items of that
+  source that it did not report, freeing their computations, values, and store entries.
 
-Opening with `rebuild=true` (or calling `rebuild_cache!`) empties the databases of `source`, all
+Opening with `rebuild=true` (or calling `rebuild_cache!`) empties the databases of the project, all
 but `selections`, so the workspace starts from an empty `Engine` and executes every computation
-again, while the databases of other sources stay intact. Existing `DuckDBStore` files stay in place and overwrite entries as computations run, unless
+again, while the databases of other projects stay intact. Existing `DuckDBStore` files stay in place and overwrite entries as computations run, unless
 opening a store throws `ProjectCacheSchemaError`, in which case `workspace.stores[T]` removes the
 outdated DuckDB file and its `.wal` log first.
 
@@ -979,7 +993,9 @@ each documentation build.
 (and `SourceDirectory` entries for non-empty subfolders when `recursive=true`, skipping hidden
 `.`-prefixed names and symbolic links to directories) and watches the folder for changes. Each
 `SourceDirectory` lists its direct children via `members(source, dir)` so a project's `read` can
-turn folders into groups, and each `SourceFile` carries a `FileFingerprint` (absolute path, byte
+turn folders into groups. The id of a `DirectorySource` is its `name`, by default the name of its
+folder, and the ids of its source items start with it, as `measurements/run1/a.csv`. Each
+`SourceFile` carries a `FileFingerprint` (absolute path, byte
 size, and nanosecond modification time). Extending `DataBrowserAPI` generics (`id`, `label`,
 `fingerprint`, `members`, `metadata`) lets `DataBrowserCore`, `DataBrowserCache`, and
 `DataBrowserPlots` work with source items without depending on `DataBrowserSources` directly.
@@ -987,7 +1003,7 @@ size, and nanosecond modification time). Extending `DataBrowserAPI` generics (`i
 ### DataBrowserRecipes
 
 `DataBrowserRecipes` builds projects from plain functions of `(data, metadata)` over the public
-type API: `define_project(name)`, `register_item!`, `register_collection!`, and `register_csv!`
+type API: `define_project(name; sources)`, `register_item!`, `register_collection!`, and `register_csv!`
 generate standard `read`, `process`, and `label` methods on `Project{Name}` (`methods.jl`). `read` runs
 the `detect`, `read` and `expand` callbacks. When an item registration includes `process` or
 `analyze` callbacks, `read` gives `RegisteredDataItem{kind,:read}` items, and these callbacks run
@@ -998,7 +1014,9 @@ source items in it; the read of a source item that `expand` turns into several i
 `SourceItemGroup`, with the id of the source item, that lists these items; and the read of the whole
 source gives the `SourceGroup` of the source items at the top, which no other source item holds. A
 `collection` callback makes each read also give the item's chain of `NamedCollection{level,state}`
-groups, each naming the one above it with `groups`, the top one naming the group of the source.
+groups, each naming the one above it with `groups`, the top one naming the group of the source. The
+ids of these groups start with the id of the source, as `measurements/wafer:W1/device:A`, so each
+source has its own.
 Collection callbacks also define a group `process` per collection level that computes updated
 member data and metadata, and member `process` methods that pass those results down into
 `RegisteredDataItem{kind,:collected}` items. `DataBrowserAPI.groupby` makes a tree view group by the

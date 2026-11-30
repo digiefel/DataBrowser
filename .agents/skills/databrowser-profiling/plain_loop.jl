@@ -13,7 +13,7 @@
 using DataBrowser, Printf
 # The project's environment has DataBrowser only, so its packages are reached through it.
 using DataBrowser.DataBrowserAPI: metadata_dict, metadata, AbstractDataSourceItem
-using DataBrowser.DataBrowserSources: DataBrowserSources, DirectorySource, SourceFile
+using DataBrowser.DataBrowserSources: DataBrowserSources, SourceFile
 
 script = abspath(ARGS[1])
 tasks = length(ARGS) >= 2 ? parse(Int, ARGS[2]) : 1
@@ -38,14 +38,13 @@ Core.eval(Project, :(include(path) = Base.include($plain, $Project, path)))
 Core.eval(Project, :(using DataBrowser))
 Base.include(plain, Project, script)
 project = Project.project
-root = only(unique(m.captures[1] for m in eachmatch(r"root = expanduser\(\"([^\"]+)\"\)", read(script, String))))
 recipes = project.recipes
 any(r -> r.eager, recipes) && println("Eager registrations: ", join([r.kind for r in recipes if r.eager], ", "))
 any(c -> c.eager, project.collections) && @warn "An eager collection runs in a scan, and not in this loop"
 
 # The files of the folder, in the order of the source, without the folders.
 found = AbstractDataSourceItem[]
-source = DirectorySource(expanduser(root))
+source = only(project.sources)
 DataBrowserSources.walk!(found, source, source.root_path, DataBrowserSources.CancellationToken(parentmodule(DataBrowserSources.CancellationToken).CancellationTokenSource()))
 files = first(filter(x -> x isa SourceFile, found), limit)
 

@@ -8,10 +8,10 @@ using DataFrames: DataFrame
 wide(_) = NamedTuple{Tuple(Symbol("c$i") for i in 1:10)}(Tuple(rand(100_000) for _ in 1:10))
 
 Base.set_active_project(joinpath(ARGS[1], "Project.toml"))
-project = define_project("Measure")
+project = define_project("Measure"; sources=[joinpath(@__DIR__, "..", "..", "..", "..", "test", "fixtures", "TASE")])
 register_item!(project, :iv; detect=file -> endswith(file.filename, ".csv"),
     read=file -> DataFrame(CSV.File(file.filepath; ntasks=1)), label=(data, metadata) -> metadata[:filename])
-workspace = open_workspace(project, joinpath(@__DIR__, "..", "..", "..", "..", "test", "fixtures", "TASE"); cache=false)
+workspace = open_workspace(project; cache=false)
 wait_workspace_idle!(workspace)
 visualize!(workspace, TableView(); id="table")
 visualize!(workspace, TableView(; rows=Computed(wide, Link("table", :selection))); id="wide")

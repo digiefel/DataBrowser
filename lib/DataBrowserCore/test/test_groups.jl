@@ -6,7 +6,9 @@ import DataBrowserCore.Workspace as W
 struct GroupProject <: API.AbstractProject
     # The file that keeps the readings across openings.
     values::String
+    root::String
 end
+API.sources(project::GroupProject) = [DirectorySource(project.root)]
 API.eager(::GroupProject, ::API.AbstractDataItem) = true
 API.project_name(::GroupProject) = "groups"
 
@@ -110,7 +112,7 @@ end
 # `f(workspace)` for a workspace of the files in `root`, with its cache and readings in `depot`.
 function in_workspace(f, root, depot)
     Base.set_active_project(joinpath(depot, "Project.toml"))
-    ws = open_workspace(GroupProject(joinpath(depot, "values.duckdb")), DirectorySource(root))
+    ws = open_workspace(GroupProject(joinpath(depot, "values.duckdb"), root))
     try
         wait_workspace_idle!(ws; timeout=20)
         f(ws)
@@ -122,7 +124,7 @@ end
 
 total(ws, x) = get(W.metadata(ws, x), :total, nothing)
 # The id of the source group of the workspace.
-whole(ws) = API.id(ws.source)
+whole(ws) = API.id(only(ws.sources).source)
 share(ws, x) = get(W.metadata(ws, x), :share, nothing)
 
 @testset "folders and the source are groups whose group and member processes follow their files" begin
@@ -130,22 +132,22 @@ share(ws, x) = get(W.metadata(ws, x), :share, nothing)
         root, depot = mkpath(joinpath(dir, "files")), mkpath(joinpath(dir, "depot"))
         write_files(root)
         in_workspace(root, depot) do ws
-            @test Set(query_items(ws)) == Set([whole(ws), "run/a.dat", "run/b.dat", "c.dat", "run"])
+            @test Set(query_items(ws)) == Set([whole(ws), "files/run/a.dat", "files/run/b.dat", "files/c.dat", "files/run"])
             @test filter(row -> isempty(row.groups), ws).id == [whole(ws)]
             # The folder holds the readings of the files in it.
-            @test filter(row -> "run" in row.groups, ws).id == ["run/a.dat", "run/b.dat"]
-            @test total(ws, whole(ws)) == 8 && total(ws, "run") == 4
-            @test share(ws, "run/a.dat") == 0.125 && share(ws, "c.dat") == 0.5
+            @test filter(row -> "files/run" in row.groups, ws).id == ["files/run/a.dat", "files/run/b.dat"]
+            @test total(ws, whole(ws)) == 8 && total(ws, "files/run") == 4
+            @test share(ws, "files/run/a.dat") == 0.125 && share(ws, "files/c.dat") == 0.5
 
             write(joinpath(root, "run", "a.dat"), "a 9")
             # The shares and the totals come from different rows, which may finish in any order.
-            @test timedwait(() -> share(ws, "run/b.dat") == 0.1875 && share(ws, "c.dat") == 0.25 &&
-                total(ws, whole(ws)) == 16 && total(ws, "run") == 12, 20) === :ok
+            @test timedwait(() -> share(ws, "files/run/b.dat") == 0.1875 && share(ws, "files/c.dat") == 0.25 &&
+                total(ws, whole(ws)) == 16 && total(ws, "files/run") == 12, 20) === :ok
 
             # A file that comes and a file that goes change the totals of the groups that hold them.
             write(joinpath(root, "run", "d.dat"), "d 2")
             rm(joinpath(root, "run", "a.dat"))
-            @test timedwait(() -> total(ws, "run") == 5, 20) === :ok
+            @test timedwait(() -> total(ws, "files/run") == 5, 20) === :ok
             @test total(ws, whole(ws)) == 9
         end
     end
@@ -166,13 +168,13 @@ end
                     write(joinpath(root, "run", file), line)
                     sleep(0.3)
                 end
-                @test timedwait(() -> share(ws, "run/a.dat") == 7 / 19 && share(ws, "run/b.dat") == 8 / 19, 20) === :ok
+                @test timedwait(() -> share(ws, "files/run/a.dat") == 7 / 19 && share(ws, "files/run/b.dat") == 8 / 19, 20) === :ok
             finally
                 notify(FOLDER_GATE[])
             end
             wait_workspace_idle!(ws; timeout=20)
             @test FOLDER_RUNS[] == runs + 2
-            @test total(ws, "run") == 15 * total_scale()
+            @test total(ws, "files/run") == 15 * total_scale()
         end
     end
 end
@@ -188,7 +190,7 @@ end
             @test W.readiness(ws, whole(ws)) == W.FAILED
 
             write(joinpath(root, "c.dat"), "c 4")
-            @test timedwait(() -> share(ws, "c.dat") == 0.5, 20) === :ok
+            @test timedwait(() -> share(ws, "files/c.dat") == 0.5, 20) === :ok
             @test total(ws, whole(ws)) == 8
             @test timedwait(() -> isempty(workspace_status(ws).errors), 20) === :ok
         end
@@ -200,10 +202,10 @@ end
     Base.CoreLogging.with_logger(Base.CoreLogging.NullLogger()) do; mktempdir() do dir
         root, depot = mkpath(joinpath(dir, "files")), mkpath(joinpath(dir, "depot"))
         write(joinpath(root, "a.dat"), "a 1\na 2")
-        in_workspace(ws -> (@test Set(query_items(ws)) == Set([whole(ws), "a.dat"]) && !isempty(workspace_status(ws).errors)), root, depot)
+        in_workspace(ws -> (@test Set(query_items(ws)) == Set([whole(ws), "files/a.dat"]) && !isempty(workspace_status(ws).errors)), root, depot)
         reads = READS[]
         in_workspace(root, depot) do ws
-            @test Set(query_items(ws)) == Set([whole(ws), "a.dat"]) && !isempty(workspace_status(ws).errors)
+            @test Set(query_items(ws)) == Set([whole(ws), "files/a.dat"]) && !isempty(workspace_status(ws).errors)
             @test READS[] == reads
         end
     end; end
@@ -216,11 +218,11 @@ end
         in_workspace(_ -> nothing, root, depot)
         reads, processes = READS[], (GROUP_PROCESSES[], MEMBER_PROCESSES[])
         in_workspace(root, depot) do ws
-            @test total(ws, whole(ws)) == 8 && share(ws, "run/a.dat") == 0.125
+            @test total(ws, whole(ws)) == 8 && share(ws, "files/run/a.dat") == 0.125
             @test (READS[], (GROUP_PROCESSES[], MEMBER_PROCESSES[])) == (reads, processes)
 
             @eval total_scale() = 2
-            @test timedwait(() -> total(ws, whole(ws)) == 16 && share(ws, "run/a.dat") == 0.0625, 20) === :ok
+            @test timedwait(() -> total(ws, whole(ws)) == 16 && share(ws, "files/run/a.dat") == 0.0625, 20) === :ok
             @test READS[] == reads
         end
     end
@@ -229,7 +231,9 @@ end
 # A project whose calls of `process` conflict: `ROUND` chooses the conflict.
 struct ConflictProject <: API.AbstractProject
     values::String
+    root::String
 end
+API.sources(project::ConflictProject) = [DirectorySource(project.root)]
 API.eager(::ConflictProject, ::API.AbstractDataItem) = true
 API.project_name(::ConflictProject) = "conflicts"
 API.storage(project::ConflictProject, ::Type{Reading}) = DuckDBStore(project.values)
@@ -267,7 +271,7 @@ function conflict_workspace(f, round)
         root, depot = mkpath(joinpath(dir, "files", "run")), mkpath(joinpath(dir, "depot"))
         write(joinpath(root, "a.dat"), "1")
         Base.set_active_project(joinpath(depot, "Project.toml"))
-        ws = open_workspace(ConflictProject(joinpath(depot, "values.duckdb")), DirectorySource(dirname(root)))
+        ws = open_workspace(ConflictProject(joinpath(depot, "values.duckdb"), dirname(root)))
         try
             wait_workspace_idle!(ws; timeout=20)
             f(ws)
@@ -281,7 +285,7 @@ end
 @testset "two calls that give a version of one item at one depth both show the conflict" begin
     conflict_workspace(false) do ws
         @test length(workspace_status(ws).errors) == 2
-        @test API.data(ws["run/a.dat"]).value == [1.0]
+        @test API.data(ws["files/run/a.dat"]).value == [1.0]
     end
 end
 

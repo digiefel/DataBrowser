@@ -73,7 +73,7 @@ selection set before a scan finishes keeps items that arrive later. Today it thr
 With these changes, a script can tag the items of one device and read back its update at once:
 
 ```julia
-workspace = open_workspace(project, source)
+workspace = open_workspace(project)
 wait_workspace_idle!(workspace)
 d2 = filter((id, m) -> get(m, :device, nothing) == "D2", workspace)
 tag!(workspace, Tag("check"))

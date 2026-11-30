@@ -286,7 +286,7 @@ DataBrowserSources → API : file discovery, loading, metadata extraction, data 
 DataBrowserRecipes → API, Sources, Cache : the callback dialect (define_project, register_*) implemented
                    as a client of the pipeline contract, plus premade recipes (CSV first)
 DataBrowserCache   → API : persistence (DuckDB where it fits); keyed by project
-DataBrowserCore    → API, Annotations, Sources, Cache : the workspace and its commands
+DataBrowserCore    → API, Annotations, Cache : the workspace and its commands
                    (open_workspace, getindex, filter, select!, tag!, …), the catalog, the views with
                    their values (visualize!, subscribe, read, write!),
                    background work, project save/load, provenance, REPL, and the runtime that
@@ -521,7 +521,7 @@ the durable workspace data, the views and the shared state, mutated through publ
 | Retained item values and metadata | Type-selected store, supplied by default | Project storage policy; Core mediates source/code changes. |
 | Internal metadata/index | Core and supplied storage | Rebuildable copy of stored item metadata, for queries and views. |
 | Recorded source input | Project store, coordinated through Core | Retained or removed according to project policy; kept under normal per-type storage rules. |
-| Views and layout | Workspace | The views, the values of their outputs and states, and the layout of the windows, in `databrowser.toml`, beside `values.duckdb`. |
+| Views and layout | Workspace | The views, the values of their outputs and states, and the layout of the windows, in `databrowser.toml`, in the folder of the project. |
 | Client state | Each client | Transient, such as the focused window. App-wide prefs TBD with project-file persistence. |
 | Item annotations | Project storage | Hand-editable tags, notes, coordinates, spatial positions; a remote source need not have a writable root. |
 | Workflow state | Workspace, saved through public operations | Julia/tab files and result references, usable from a client or the API. |

@@ -2,9 +2,12 @@ using Test, DataBrowserCore, DataBrowserSources
 import DataBrowserAPI as API
 
 # The ids of the items of `ws`, besides the group of its whole source.
-items_of(ws) = setdiff(query_items(ws), [API.id(ws.source)])
+items_of(ws) = setdiff(query_items(ws), [API.id(opened.source) for opened in ws.sources])
 
-struct FileProject <: API.AbstractProject end
+struct FileProject <: API.AbstractProject
+    root::String
+end
+API.sources(project::FileProject) = [DirectorySource(project.root; name="files")]
 API.eager(::FileProject, ::API.AbstractDataItem) = true
 API.project_name(::FileProject) = "file updates"
 
@@ -42,7 +45,7 @@ end
         a, b = joinpath(root, "a.dat"), joinpath(root, "b.dat")
         write(a, "a 4")
         write(b, "b 9")
-        ws = open_workspace(FileProject(), DirectorySource(root); cache=false)
+        ws = open_workspace(FileProject(root); cache=false)
         try
             wait_workspace_idle!(ws; timeout=20)
             @test [API.data(item).value for item in API.items(ws[["a", "b"]])] == [[2.0], [3.0]]
@@ -71,7 +74,7 @@ end
     mktempdir() do root
         path = joinpath(root, "sample.dat")
         write(path, "sample -1")
-        ws = open_workspace(FileProject(), DirectorySource(root); cache=false)
+        ws = open_workspace(FileProject(root); cache=false)
         try
             wait_workspace_idle!(ws; timeout=20)
             @test !isempty(workspace_status(ws).errors)
@@ -90,8 +93,8 @@ end
             @test isempty(workspace_status(ws).errors)
 
             write(path, "sample invalid")
-            @test timedwait(() -> items_of(ws) == ["sample.dat"] && !isempty(workspace_status(ws).errors), 20) === :ok
-            @test occursin("Failed to read sample", last(only(workspace_status(ws).errors)))
+            @test timedwait(() -> items_of(ws) == ["files/sample.dat"] && !isempty(workspace_status(ws).errors), 20) === :ok
+            @test occursin("Failed to read files/sample.dat", last(only(workspace_status(ws).errors)))
             @test_throws ErrorException API.items(ws[["sample"]])
 
             write(path, "sample 16")
@@ -108,15 +111,15 @@ end
         a, b = joinpath(root, "a.dat"), joinpath(root, "b.dat")
         write(a, "sample 4")
         write(b, "sample 9")
-        ws = open_workspace(FileProject(), DirectorySource(root); cache=false)
+        ws = open_workspace(FileProject(root); cache=false)
         try
             wait_workspace_idle!(ws; timeout=20)
             # The tree shows each file in place of the item in conflict.
-            @test Set(first.(workspace_status(ws).errors)) == Set(["a.dat", "b.dat"])
+            @test Set(first.(workspace_status(ws).errors)) == Set(["files/a.dat", "files/b.dat"])
             # A client reads the count of the errors in the status.
             status = DataBrowserCore.Workspace.JSON.parse(read(ws, "status").text)
             @test (status["label"], status["errors"]) == ("Errors", 2)
-            @test items_of(ws) == ["a.dat", "b.dat"]
+            @test items_of(ws) == ["files/a.dat", "files/b.dat"]
             rm(b)
             write(a, "sample 16")
             @test timedwait(() -> reading_is(ws, "sample", 4.0), 20) === :ok

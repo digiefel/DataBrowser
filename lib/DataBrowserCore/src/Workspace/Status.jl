@@ -19,7 +19,7 @@ function workspace_status(workspace::Workspace)::WorkspaceStatus
 end
 
 """
-Fold the work of a workspace, the failure of its source and whether some work `failed` into the
+Fold the work of a workspace, the failures of its sources and whether some work `failed` into the
 `level`, `label`, `detail`, `busy` and `progress` of a [`WorkspaceStatus`](@ref). It takes no time
 that grows with the work or the errors.
 """
@@ -30,9 +30,10 @@ function activity(workspace::Workspace, counts::WorkspaceCounts, failed::Bool)::
     completed, total, active = work_counts(workspace)
     active > 0 && return (:busy, "Working", @sprintf("Processing %d/%d tasks", completed, total),
         true, total > 0 ? Float32(clamp(completed / total, 0, 1)) : nothing)
-    ## The source reports its source items until it sends a complete batch.
-    workspace.listed || return (:busy, "Working", @sprintf("Finding source items… (%d found)", counts.sources), true, nothing)
-    isempty(workspace.source_error) || return (:error, "Source Error", workspace.source_error, false, nothing)
+    ## A source reports its source items until it sends a complete batch.
+    sources_listed(workspace) || return (:busy, "Working", @sprintf("Finding source items… (%d found)", counts.sources), true, nothing)
+    failures = [label(opened.source) * ": " * opened.error for opened in workspace.sources if !isempty(opened.error)]
+    isempty(failures) || return (:error, "Source Error", join(failures, "\n"), false, nothing)
     failed && return (:error, "Errors", "Some work failed.", false, nothing)
     return (:fresh, "Ready", "Every item is up to date.", false, nothing)
 end
@@ -56,7 +57,7 @@ values of its members, or of a member with the value of its group; or the comput
 function failed_call(workspace::Workspace, c::Integer)::String
     engine, x = workspace.engine, subject(workspace, c)
     kind = engine.kind[c]
-    kind == READ && return "Failed to read $x from $(DataBrowserAPI.source_description(workspace.source))"
+    kind == READ && return "Failed to read $x from $(DataBrowserAPI.source_description(source_of(workspace, engine.target[c])))"
     kind == GROUP && return "Failed to process the group $x with the values of its members"
     kind == MEMBER && return "Failed to process $x with the value of its group $(engine.ids[engine.group[c]])"
     kind in (EVALUATE, ASSIGNED) && return "Failed to compute $x"

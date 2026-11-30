@@ -738,8 +738,9 @@ mutable struct Engine
     const versions::VersionTable
     ## For each number: the key of its latest value that has a result; the label and the type of
     ## that value; the number of the source item that it comes from; the read of a source item, its
-    ## source item and the `stable_hash` of its fingerprint; the first value of the id among the values of
-    ## the computations, the others following through `next_claim`.
+    ## source item and the `stable_hash` of its fingerprint; the number of the source that gives the
+    ## source item, which is its own number for a source, and 0 for any other id; the first value of
+    ## the id among the values of the computations, the others following through `next_claim`.
     const value::Column{Int32}
     const label::Column{String}
     const type::Column{Type}
@@ -747,6 +748,7 @@ mutable struct Engine
     const read::Column{Int32}
     const source_item::Column{Any}
     const fingerprint::Column{UInt64}
+    const owner::Column{Int32}
     const claims::Column{Int32}
     ## The *memberships*, pairs of a member and a group, both by their numbers (see
     ## [`Pipeline.jl`](Pipeline.md)): for each one that more than one value states, how many do;
@@ -875,13 +877,14 @@ mutable struct Engine
     const metadata::MetadataTable
 
     ## The number of each type of value, and what the methods of `process` say about each; the code
-    ## of each signature; the signature, and the code, of the read or the process of each kind and
-    ## type number, so that a computation finds its code without a method lookup.
+    ## of each signature; the signature, and the code, of the read or the process of each kind, type
+    ## number and, for a read, number of the source, whose type can differ from that of another
+    ## source with the same source items. So a computation finds its code without a method lookup.
     const type_numbers::IdDict{Type,Int32}
     process_methods::Vector{ProcessMethods}
     const code::IdDict{Type,Code}
-    const signatures::Dict{Tuple{UInt8,Int32},Type}
-    const codes::Dict{Tuple{UInt8,Int32},Code}
+    const signatures::Dict{Tuple{UInt8,Int32,Int32},Type}
+    const codes::Dict{Tuple{UInt8,Int32,Int32},Code}
     ## The subject and the message of each failed computation; see `subject`.
     errors::Base.PersistentDict{Int32,Pair{String,String}}
     ## The computations that can run, by priority, the last one first.

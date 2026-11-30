@@ -11,7 +11,6 @@ import JSON, LMDB, StructUtils, TOML
 using PrettyTables: @text__no_horizontal_lines, @text__no_vertical_lines, TextTableFormat, pretty_table
 using StructArrays: LazyRow, LazyRows, StructArray
 using DataBrowserAPI: @timed_dbg
-using DataBrowserSources
 using CancellationTokens:
     CancellationToken,
     CancellationTokenSource,
@@ -59,7 +58,9 @@ import DataBrowserAPI:
     read,
     reconstruct,
     open_source,
+    project_folder,
     project_name,
+    sources,
     items,
     select!,
     selection,
@@ -115,7 +116,7 @@ cached value instead of rebuilding strings every frame.
 - `level` drives the watcher's color/emphasis: `:busy`, `:fresh` or `:error`.
 - `label` is a short word for a button or chip ("Working", "Ready", "Errors").
 - `detail` is the one merged human line: the live activity while `busy`, otherwise a short state.
-- `busy` is true until the source reported every source item, and while any work runs.
+- `busy` is true until each source reported every source item, and while any work runs.
 - `progress` is a determinate fraction when counts are known, or `nothing` for an indeterminate or
   absent bar.
 - `counts` carries the numbers shown by status watchers.
@@ -134,7 +135,7 @@ end
 
 WorkspaceStatus() =
     WorkspaceStatus(
-        :none, "Opening", "Opening the source…", true, nothing,
+        :none, "Opening", "Opening the project…", true, nothing,
         WorkspaceCounts(), Pair{String,String}[])
 
 include("Workspace/Tables.jl")
@@ -148,7 +149,7 @@ function Engine()
     links(changes) = Links(ints(changes), ints(changes), Dict{Int32,Vector{Int32}}())
     return Engine(IdTable(Dict{String,Int32}(), column(String, "", items), ReentrantLock()), VersionTable(links(items)),
         ints(items), column(String, "", items), column(Type, Any, items), ints(items), ints(items), column(Any, nothing, items),
-        column(UInt64, UInt64(0), items), ints(items),
+        column(UInt64, UInt64(0), items), ints(items), ints(items),
         Dict{Tuple{Int32,Int32},Int32}(), Dict{Int32,Vector{Tuple{Int32,Int32}}}(), links(items), Dict{Int32,Set{Int32}}(), links(items), links(nothing), column(Vector{Int32}, NO_SUBITEMS), Dict{Int32,SharedRoots}(), Dict{Int32,Int32}(), Dict{Int32,UInt64}(), Set{Int32}(),
         column(UInt8, 0x00, computations), ints(computations), ints(computations), ints(computations), ints(computations), ints(computations),
         column(Int32, Int32(-1), computations), ints(computations), ints(computations),
@@ -164,7 +165,7 @@ function Engine()
         ints(values), column(Vector{Vector{StepRange{Int,Int}}}, NO_PARENTINDICES, values), column(UInt64, UInt64(0), values),
         column(Any, nothing), ints(values), ints(values), ints(values),
         Int32[], Int32(0), MetadataTable(values),
-        IdDict{Type,Int32}(NoResult => Int32(1)), ProcessMethods[], IdDict{Type,Code}(), Dict{Tuple{UInt8,Int32},Type}(), Dict{Tuple{UInt8,Int32},Code}(),
+        IdDict{Type,Int32}(NoResult => Int32(1)), ProcessMethods[], IdDict{Type,Code}(), Dict{Tuple{UInt8,Int32,Int32},Type}(), Dict{Tuple{UInt8,Int32,Int32},Code}(),
         Base.PersistentDict{Int32,Pair{String,String}}(),
         PriorityQueue(VIEWED_ITEM), Int32[], Tuple{Int32,Bool}[], Int32[], Int32[], Int32[],
         Tuple{Int32,Int32}[], Int32[], Int32[], Tuple{Int32,Int32}[], Tuple{Int32,Int32}[], Int32[], Int32[], Int32[], zeros(Int, 6, 5), TypeCounts[],
@@ -398,17 +399,38 @@ Trees() = Trees(Dict{Any,Vector{String}}(), Dict{Any,Vector{Int32}}(), Dict{Any,
     Set{String}(), Set{String}(), Ref(0), Dict{String,ViewTree}(), Dict{String,Placement}())
 
 """
-One open project/source pair and all package-managed state belonging to it.
+    OpenSource(source, number)
+
+A source of the project while the project is open: the source as `open_source` gave it, and the
+number of its id; the numbers of the source items that it reported since its last complete batch
+(see `SourceChanges`), and those that are not read, because another source has their ids; whether
+it sent a complete batch yet, or stopped; and its error, the last failure that it reported until
+its next batch, which says whether it has source items that are not read.
+"""
+mutable struct OpenSource
+    const source::AbstractDataSource
+    const number::Int32
+    const reported::BitSet
+    const conflicts::BitSet
+    listed::Bool
+    error::String
+end
+OpenSource(source::AbstractDataSource, number::Integer) = OpenSource(source, number, BitSet(), BitSet(), false, "")
+
+"""
+One open project and all package-managed state belonging to it.
 
 The bookkeeper alone writes `engine`; other tasks change it by giving the bookkeeper a function to
 run, with `post!` or `onbookkeeper` (see [`Engine.jl`](Workspace/Engine.md)).
 """
 mutable struct Workspace
     project::AbstractProject
-    source::AbstractDataSource
-    ## The folder of the Julia environment that was active when the workspace opened; it holds
-    ## `tags.txt` and `databrowser.toml`, the settings of the workspace.
+    sources::Vector{OpenSource}
+    ## The folder of the project, which holds its saved data, such as `tags.txt` and
+    ## `databrowser.toml`; and the file whose lock says that the project is open (see
+    ## `lock_project`).
     folder::String
+    locked::IOStream
     engine::Engine
     ## The workers and the bookkeeper task; whether it sleeps, and the event that wakes it; the
     ## functions that other tasks give it to run, under `inbox_lock`; whether it stops; and, once it
@@ -450,12 +472,6 @@ mutable struct Workspace
     cache::WorkspaceCache
     ## The catalog that saves the tables of `engine`, while the workspace runs with a cache.
     catalog::Union{Nothing,Catalog}
-    ## The numbers of the source items that the source reported since its last complete batch (see
-    ## `SourceChanges`), and whether it sent a complete batch yet.
-    reported::BitSet
-    listed::Bool
-    ## The last failure that the source reported; the next batch clears it.
-    source_error::String
     ## Requested disk cache. Kept even when a schema error falls back to a memory cache, so a
     ## rebuild can open a real disk cache again.
     disk_cache::Bool
@@ -477,34 +493,35 @@ mutable struct Workspace
 end
 
 """
-Create the empty state for one project-owned source, with the tables that the cache saved for it.
+Create the state of `project` with its sources `opened`, with the tables that the cache saved in
+`folder`. The lock of the project, `locked`, is held already.
 Nothing runs until [`start!`](@ref).
 """
 function Workspace(
     project::AbstractProject,
-    source::AbstractDataSource;
+    opened::Vector{AbstractDataSource},
+    folder::String,
+    locked::IOStream;
     rebuild::Bool=false,
     cache::Bool=true,
 )::Workspace
-    folder = dirname(Base.active_project())
-    ## A rebuild empties the tables that the catalog saved for this source.
-    catalog = cache ? open_catalog(joinpath(folder, CATALOG_FILENAME), project, source; rebuild) : nothing
+    ## A rebuild empties the tables that the catalog saved for this project.
+    catalog = cache ? open_catalog(joinpath(folder, CATALOG_FILENAME), project; rebuild) : nothing
     engine = catalog === nothing ? Engine() : load_catalog(catalog, project)
     catalog === nothing && push!(engine.process_methods, ProcessMethods(project, NoResult))
     cache_state = WorkspaceCache(cache, nothing, rebuild ? :rebuild : :update)
     workspace = Workspace(
-        project, source, folder, engine,
+        project, OpenSource[OpenSource(source, get!(engine.ids, id(source))) for source in opened], folder, locked, engine,
         Worker[], nothing, false, Base.Event(true), Any[], Threads.SpinLock(), false, nothing, Job[], Int32[], 0, 0, (0, 0, 0),
         Write[], 0, Set{Int32}(),
         Stores(project, cache_state),
         ## Opening `catalog.duckdb` takes milliseconds, which opening does not wait for.
-        Items(engine, Threads.@spawn item_table(folder, project, source, catalog)),
+        Items(engine, Threads.@spawn item_table(folder, project, catalog)),
         (; selection=String[], tags(project, folder)..., generation=0),
         ReentrantLock(),
         Views(project, folder),
         Base.Lockable(Trees()),
         cache_state, catalog,
-        BitSet(), false, "",
         cache,
         Base.Lockable(Task[]), ReentrantLock(),
         Base.Threads.Atomic{Int}(0), -1 => WorkspaceStatus(),
@@ -517,9 +534,24 @@ function Workspace(
         shown!(workspace, x)
         listed!(workspace, x)
     end
+    ## The sources that the project no longer has leave, with their source items.
+    for x in 1:length(engine.ids)
+        engine.owner[x] == 0 || any(opened -> opened.number == engine.owner[x], workspace.sources) ||
+            remove_source_item!(workspace, engine.ids[x])
+    end
+    foreach(opened -> engine.owner[opened.number] = opened.number, workspace.sources)
     catalog === nothing || restore_selections!(workspace)
     reselected!(workspace)
     return workspace
+end
+
+# Whether the workspace has every source item that its sources had when it opened.
+sources_listed(workspace::Workspace)::Bool = all(opened -> opened.listed, workspace.sources)
+
+# The source that gives the source item with the number `x`, or the source with that number.
+function source_of(workspace::Workspace, x::Integer)::AbstractDataSource
+    owner = workspace.engine.owner[x]
+    return workspace.sources[findfirst(opened -> opened.number == owner, workspace.sources)].source
 end
 
 # ---------------------------------------------------------------------------
@@ -528,15 +560,14 @@ end
 
 Base.show(io::IO, workspace::Workspace) = print(
     io,
-    "Workspace(", project_name(workspace.project), ", ", label(workspace.source),
-    ", ", length(items(workspace)), " items)",
+    "Workspace(", project_name(workspace.project), ", ", length(items(workspace)), " items)",
 )
 
 function Base.show(io::IO, ::MIME"text/plain", workspace::Workspace)
     println(io, "Workspace · ", project_name(workspace.project))
-    println(io, "  source label: ", label(workspace.source))
-    println(io, "  source:       ", id(workspace.source))
-    println(io, "  listed:       ", workspace.listed)
+    println(io, "  folder:       ", workspace.folder)
+    println(io, "  sources:      ", join((id(opened.source) for opened in workspace.sources), ", "))
+    println(io, "  listed:       ", sources_listed(workspace))
     println(io, "  items:        ", length(items(workspace)))
     print(io,   "  failures:     ", length((@atomic workspace.items.version).errors))
     workspace.closed && print(io, "\n  (closed)")
@@ -556,15 +587,5 @@ include("Workspace/Values.jl")
 include("Workspace/Views.jl")
 include("Workspace/Tree.jl")
 include("Workspace/MemoryDiagnostics.jl")
-
-function open_workspace(
-    project::AbstractProject,
-    root_path::AbstractString;
-    recursive::Bool=true,
-    rebuild::Bool=false,
-    cache::Bool=true,
-)::Workspace
-    return open_workspace(project, DataBrowserSources.DirectorySource(root_path; recursive); rebuild, cache)
-end
 
 end

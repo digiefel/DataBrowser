@@ -73,6 +73,8 @@ end
 
 project_name(project::Project)::String = project.name
 project_description(project::Project)::String = project.description
+project_folder(project::Project)::String = project.folder
+sources(project::Project)::Vector{AbstractDataSource} = project.sources
 
 """
 Process one item of a registration with its `process` callback, then its `analyze` callback, whose
@@ -116,8 +118,9 @@ end
 Put each of `items` in the collection that the `collection` callback names for it, through its
 metadata `collection`, and return the collections that they name, each once, with those above them.
 A collection of one of the `levels` waits for the callbacks of its level. The id of a collection
-names its levels from the top down, as `wafer:W1/device:A`, and the collections at the top level
-are in the group `source`.
+starts with the id `source` of the source and names its levels from the top down, as
+`measurements/wafer:W1/device:A`, so each source has collections of its own. The collections at the
+top level are in the group of the source.
 """
 function _collections!(items::AbstractVector, collection, levels::Tuple, source::String)::Vector{NamedCollection}
     found = Dict{String,NamedCollection}()
@@ -126,13 +129,12 @@ function _collections!(items::AbstractVector, collection, levels::Tuple, source:
         path isa NamedTuple || throw(ArgumentError(
             "a register_item! collection callback must return a named tuple that names each level, " *
             "such as (wafer = \"W1\", device = \"A\"); got $(repr(path))"))
-        x = ""
+        x = source
         for (level, name) in pairs(path)
-            above = isempty(x) ? source : x
-            x = (isempty(x) ? "" : x * "/") * "$level:$name"
+            above, x = x, "$x/$level:$name"
             haskey(found, x) || (found[x] = NamedCollection{level,level in levels ? :made : :processed}(x, string(name), above))
         end
-        isempty(x) || (item.metadata[:collection] = x)
+        isempty(path) || (item.metadata[:collection] = x)
     end
     return collect(values(found))
 end

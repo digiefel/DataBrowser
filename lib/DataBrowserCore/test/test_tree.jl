@@ -2,7 +2,10 @@ using Test
 import DataBrowserAPI as API
 import DataBrowserCore.Workspace as W
 
-struct TreeProject <: API.AbstractProject end
+struct TreeProject <: API.AbstractProject
+    source::API.AbstractDataSource
+end
+API.sources(project::TreeProject) = [project.source]
 API.project_name(::TreeProject) = "tree"
 struct TreeSource <: API.AbstractDataSource end
 struct TreeFile <: API.AbstractDataSourceItem
@@ -38,7 +41,7 @@ function placed(workspace; rows=nothing)
 end
 
 @testset "tree view: lines, counts and selection" begin
-    workspace = W.open_workspace(TreeProject(), TreeSource(); cache=false)
+    workspace = W.open_workspace(TreeProject(TreeSource()); cache=false)
     try
         W.wait_workspace_idle!(workspace; timeout=20)
         W.visualize!(workspace, W.TreeView(); id="tree")
@@ -80,7 +83,7 @@ end
 end
 
 @testset "the state groupby chooses the groups that the tree shows" begin
-    workspace = W.open_workspace(TreeProject(), TreeSource(); cache=false)
+    workspace = W.open_workspace(TreeProject(TreeSource()); cache=false)
     try
         W.wait_workspace_idle!(workspace; timeout=20)
         W.visualize!(workspace, W.TreeView(; expanded=["samples", "run"]); id="tree")
@@ -107,7 +110,7 @@ end
         Base.set_active_project(joinpath(depot, "Project.toml"))
         try
             for _ in 1:2
-                workspace = W.open_workspace(TreeProject(), TreeSource())
+                workspace = W.open_workspace(TreeProject(TreeSource()))
                 try
                     W.wait_workspace_idle!(workspace; timeout=20)
                     W.visualize!(workspace, W.TreeView(); id="tree")
@@ -133,7 +136,7 @@ API.read(project::TreeProject, ::LiveTreeSource, file::TreeFile) = API.read(proj
 
 @testset "the tree stays as it is when the source has reported every source item, and takes later ones alike" begin
     source = LiveTreeSource(Channel{API.SourceChanges}(Inf))
-    workspace = W.open_workspace(TreeProject(), source; cache=false)
+    workspace = W.open_workspace(TreeProject(source); cache=false)
     try
         # Without a sort, the members show in the order in which they came to the workspace.
         W.visualize!(workspace, W.TreeView(; sort=[]); id="tree")
@@ -162,6 +165,7 @@ struct InboxProject <: API.AbstractProject
     opened::Base.Event
 end
 API.project_name(::InboxProject) = "inbox"
+API.sources(::InboxProject) = [InboxSource()]
 struct Measured <: API.AbstractDataItem
     name::String
     done::Bool
@@ -182,7 +186,7 @@ API.groupby(::InboxProject, ::Type{API.SourceGroup}) = true
 
 @testset "the inbox, the failed reads and the place of an item" begin
     project = InboxProject(Base.Event())
-    workspace = W.open_workspace(project, InboxSource(); cache=false)
+    workspace = W.open_workspace(project; cache=false)
     try
         W.visualize!(workspace, W.TreeView(; expanded=["samples"]); id="tree")
         tree() = read(workspace, "view/tree/input/items").table

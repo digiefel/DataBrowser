@@ -310,8 +310,10 @@ workloads, completed disk writes, cache reads and process memory measurements.
 
 - [ ] Audit source fingerprinting and document exactly what each change token invalidates across
   live updates and workspace reopen.
-- [ ] Specify source identity and origin ownership for multiple sources, finite discovery versus
-  ongoing arrival, recoverability, and optional command capabilities. Keep ordinary data access
+- [x] A project owns its sources: `sources(project)` gives one or more, each source item keeps its
+  source, and a source added or removed between two sessions changes only its own items.
+- [ ] Specify finite discovery versus ongoing arrival, recoverability, and optional command
+  capabilities. Keep ordinary data access
   independent of source type; production transport and instrument implementations follow separately.
 - [ ] The `DirectorySource` watcher rescans the whole tree and fingerprints every file on each
   event; `readdir` order is not sorted; two concurrent `watch_source` calls race and a crashed

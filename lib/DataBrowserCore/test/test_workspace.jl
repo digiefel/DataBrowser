@@ -8,9 +8,11 @@ mutable struct EngineProject <: AbstractProject
     reads::Int
     # The file that keeps processed items across openings, or `nothing` to keep them in memory.
     values::Union{Nothing,String}
+    source::AbstractDataSource
 end
-EngineProject(name, reads) = EngineProject(name, reads, nothing)
+EngineProject(name, reads, values=nothing) = EngineProject(name, reads, values, EngineSource("engine", 1, false))
 DataBrowserAPI.project_name(p::EngineProject) = p.name
+DataBrowserAPI.sources(p::EngineProject) = [p.source]
 struct EngineSource <: AbstractDataSource
     name::String
     version::Int
@@ -50,7 +52,11 @@ DataBrowserAPI.process(::EngineProject, i::EngineItem{:read}) =
     [EngineItem{:processed}(string(n), (x=i.data.x .* 2,), merge(i.meta, Dict(:total => sum(i.data.x .* 2)))) for n in 1:only(i.data.x)]
 DataBrowserAPI.eager(::EngineProject, ::EngineItem) = true
 
-struct TypedProject <: AbstractProject end
+struct TypedProject <: AbstractProject
+    version::Int
+end
+TypedProject() = TypedProject(1)
+DataBrowserAPI.sources(p::TypedProject) = [EngineSource("engine", p.version, false)]
 DataBrowserAPI.project_name(::TypedProject) = "typed"
 DataBrowserAPI.read(::TypedProject, ::EngineSource, s::EngineSourceItem) =
     EngineItem("only", (x=[s.version],), Dict(:input => s.version))
@@ -64,6 +70,7 @@ struct ObservedProject <: AbstractProject
     eager::Bool
 end
 DataBrowserAPI.project_name(::ObservedProject) = "observed"
+DataBrowserAPI.sources(::ObservedProject) = [EngineSource("engine", 1, false)]
 DataBrowserAPI.eager(project::ObservedProject, ::EngineItem) = project.eager
 DataBrowserAPI.read(::ObservedProject, source::EngineSource, item::EngineSourceItem) =
     DataBrowserAPI.read(TypedProject(), source, item)
@@ -74,6 +81,7 @@ end
 
 struct TagProject <: AbstractProject end
 DataBrowserAPI.project_name(::TagProject) = "tag"
+DataBrowserAPI.sources(::TagProject) = [EngineSource("engine", 1, false)]
 DataBrowserAPI.process(::TagProject, i::EngineItem{:read}) = [EngineItem{:processed}(key, i.data, Dict()) for key in ("a", "b")]
 DataBrowserAPI.eager(::TagProject, ::EngineItem) = true
 
@@ -81,8 +89,10 @@ DataBrowserAPI.read(::TagProject, ::EngineSource, s::EngineSourceItem) = EngineI
 
 struct GatedProject <: AbstractProject
     gate::Base.Event
+    source::AbstractDataSource
 end
 DataBrowserAPI.project_name(::GatedProject) = "gated"
+DataBrowserAPI.sources(p::GatedProject) = [p.source]
 struct GatedSource <: AbstractDataSource end
 struct GatedSourceItem <: AbstractDataSourceItem
     name::String
@@ -99,7 +109,7 @@ function DataBrowserAPI.read(p::GatedProject, ::GatedSource, s::GatedSourceItem)
 end
 
 # The ids of the items of `ws`, besides the group of its whole source.
-items_of(ws) = setdiff(W.query_items(ws), [id(ws.source)])
+items_of(ws) = setdiff(W.query_items(ws), [id(opened.source) for opened in ws.sources])
 
 function settled(ws)
     W.wait_workspace_idle!(ws; timeout=20)
@@ -110,7 +120,7 @@ end
     busy = Ref(false)
     # `process` runs only after `ws` below is assigned.
     project = ObservedProject(() -> (busy[] = W.workspace_status(ws).busy), false)
-    ws = W.open_workspace(project, EngineSource("engine", 1, false);
+    ws = W.open_workspace(project;
         cache=false)
     try
         settled(ws)
@@ -123,7 +133,7 @@ end
 end
 
 @testset "reading and writing the workspace do not wait for a busy bookkeeper" begin
-    ws = W.open_workspace(EngineProject("held", 0), EngineSource("engine", 1, false); cache=false)
+    ws = W.open_workspace(EngineProject("held", 0); cache=false)
     try
         settled(ws)
         held, release = Base.Event(), Base.Event()
@@ -158,6 +168,7 @@ struct RetypedProject <: AbstractProject
     input::Any
 end
 DataBrowserAPI.project_name(::RetypedProject) = "retyped"
+DataBrowserAPI.sources(::RetypedProject) = [EngineSource("engine", 1, false)]
 DataBrowserAPI.read(p::RetypedProject, ::EngineSource, ::EngineSourceItem) =
     EngineItem("source", (x=[1],), Dict(:input => p.input))
 DataBrowserAPI.process(::RetypedProject, i::EngineItem{:read}) = [i, EngineItem{:processed}("other", i.data, Dict(:input => 1))]
@@ -168,10 +179,10 @@ DataBrowserAPI.eager(::RetypedProject, ::EngineItem) = true
         Base.set_active_project(joinpath(depot, "Project.toml"))
         try
             project = RetypedProject("one")
-            ws = W.open_workspace(project, EngineSource("engine", 1, false))
+            ws = W.open_workspace(project)
             settled(ws)
             W.close_workspace!(ws)
-            ws = W.open_workspace(project, EngineSource("engine", 1, false))
+            ws = W.open_workspace(project)
             try
                 settled(ws)
                 @test isempty(W.workspace_status(ws).errors)
@@ -188,11 +199,12 @@ end
 
 struct LateProject <: AbstractProject end
 DataBrowserAPI.project_name(::LateProject) = "late"
+DataBrowserAPI.sources(::LateProject) = [EngineSource("engine", 1, false)]
 DataBrowserAPI.read(::LateProject, source::EngineSource, item::EngineSourceItem) =
     DataBrowserAPI.read(TypedProject(), source, item)
 
 @testset "processing code defined and changed after the workspace opens updates its results" begin
-    ws = W.open_workspace(LateProject(), EngineSource("engine", 1, false); cache=false)
+    ws = W.open_workspace(LateProject(); cache=false)
     processed() = data(only(W.materialize_items(ws, ["only"]))).x
     try
         settled(ws)
@@ -210,7 +222,7 @@ end
 @testset "a process method changed for another project leaves the results current" begin
     calls = Threads.Atomic{Int}(0)
     project = ObservedProject(() -> Threads.atomic_add!(calls, 1), true)
-    ws = W.open_workspace(project, EngineSource("engine", 1, false); cache=false)
+    ws = W.open_workspace(project; cache=false)
     try
         settled(ws)
         @test calls[] == 1
@@ -226,6 +238,7 @@ end
 
 struct HelperProject <: AbstractProject end
 DataBrowserAPI.project_name(::HelperProject) = "helper"
+DataBrowserAPI.sources(::HelperProject) = [EngineSource("engine", 1, false)]
 DataBrowserAPI.read(::HelperProject, source::EngineSource, item::EngineSourceItem) =
     DataBrowserAPI.read(TypedProject(), source, item)
 helper_scale() = 2
@@ -234,7 +247,7 @@ DataBrowserAPI.process(::HelperProject, i::EngineItem{:read}) = EngineItem{:proc
     (x=i.data.x .* helper_scale(),), metadata(i))
 
 @testset "a function that a `process` calls, changed after the workspace opens, replaces its results" begin
-    ws = W.open_workspace(HelperProject(), EngineSource("engine", 1, false); cache=false)
+    ws = W.open_workspace(HelperProject(); cache=false)
     processed() = data(only(W.materialize_items(ws, ["only"]))).x
     try
         settled(ws)
@@ -287,7 +300,7 @@ print(before, ' ', off_path, ' ', revision())
 end
 
 @testset "a read may return the item itself" begin
-    ws = W.open_workspace(TypedProject(), EngineSource("engine", 1, false); cache=false)
+    ws = W.open_workspace(TypedProject(); cache=false)
     try
         settled(ws)
         @test data(only(W.materialize_items(ws, items_of(ws)))).x == [1]
@@ -301,8 +314,7 @@ end
         Base.set_active_project(joinpath(depot, "Project.toml"))
         try
             for _ in 1:2
-                ws = W.open_workspace(
-                    TypedProject(), EngineSource("engine", 3, false))
+                ws = W.open_workspace(TypedProject(3))
                 try
                     settled(ws)
                     @test W.label(ws, "only") == "only · total 3"
@@ -322,6 +334,7 @@ mutable struct LabeledProject <: AbstractProject
     reads::Int
 end
 DataBrowserAPI.project_name(::LabeledProject) = "labeled"
+DataBrowserAPI.sources(::LabeledProject) = [EngineSource("engine", 1, false)]
 DataBrowserAPI.storage(p::LabeledProject, ::Type{<:EngineItem}) = p.stored ? MemoryStore() : nothing
 function DataBrowserAPI.read(p::LabeledProject, ::EngineSource, ::EngineSourceItem)
     p.reads += 1
@@ -331,7 +344,7 @@ DataBrowserAPI.label(::LabeledProject, ::EngineItem) = "first"
 
 @testset "an edited label method labels the items again, and reads them only when their store lost them (stored=$stored)" for stored in (true, false)
     project = LabeledProject(stored, 0)
-    ws = W.open_workspace(project, EngineSource("engine", 1, false); cache=false)
+    ws = W.open_workspace(project; cache=false)
     try
         settled(ws)
         @eval DataBrowserAPI.label(::LabeledProject, ::EngineItem) = $("label $stored")
@@ -349,7 +362,7 @@ end
             project = LabeledProject(true, 0)
             @eval DataBrowserAPI.label(::LabeledProject, ::EngineItem) = error("no label")
             for _ in 1:2
-                ws = W.open_workspace(project, EngineSource("engine", 1, false))
+                ws = W.open_workspace(project)
                 try
                     settled(ws)
                     @test !isempty(W.workspace_status(ws).errors)
@@ -369,12 +382,13 @@ module ReexportsScale; using ..ExportsScale: ExportsScale; const shared_scale = 
 using .ExportsScale, .ReexportsScale
 struct SharedNameProject <: AbstractProject end
 DataBrowserAPI.project_name(::SharedNameProject) = "shared name"
+DataBrowserAPI.sources(::SharedNameProject) = [EngineSource("engine", 1, false)]
 DataBrowserAPI.read(::SharedNameProject, source::EngineSource, item::EngineSourceItem) =
     DataBrowserAPI.read(TypedProject(), source, item)
 DataBrowserAPI.process(::SharedNameProject, i::EngineItem{:read}) = EngineItem{:processed}(id(i), (x=shared_scale(i.data.x),), metadata(i))
 
 @testset "a `process` may call a name that two modules export" begin
-    ws = W.open_workspace(SharedNameProject(), EngineSource("engine", 1, false); cache=false)
+    ws = W.open_workspace(SharedNameProject(); cache=false)
     try
         settled(ws)
         @test data(only(W.materialize_items(ws, ["only"]))).x == [3]
@@ -386,6 +400,7 @@ end
 const CLOSED_READS = Threads.Atomic{Int}(0)
 struct ClosedProject <: AbstractProject end
 DataBrowserAPI.project_name(::ClosedProject) = "closed"
+DataBrowserAPI.sources(::ClosedProject) = [EngineSource("engine", 1, false)]
 closed_count() = 1
 closed_scale() = 2
 function DataBrowserAPI.read(::ClosedProject, ::EngineSource, ::EngineSourceItem)
@@ -401,7 +416,7 @@ DataBrowserAPI.eager(::ClosedProject, ::EngineItem) = true
     mktempdir() do depot
         Base.set_active_project(joinpath(depot, "Project.toml"))
         function reopened(check)
-            ws = W.open_workspace(ClosedProject(), EngineSource("engine", 1, false))
+            ws = W.open_workspace(ClosedProject())
             try
                 settled(ws)
                 check(ws)
@@ -429,8 +444,8 @@ end
     mktempdir() do depot
         Base.set_active_project(joinpath(depot, "Project.toml"))
         try
-            project = EngineProject("engine", 0, joinpath(depot, "values.duckdb"))
-            ws = W.open_workspace(project, EngineSource("engine", 2, false); cache)
+            project = EngineProject("engine", 0, joinpath(depot, "values.duckdb"), EngineSource("engine", 2, false))
+            ws = W.open_workspace(project; cache)
             try
                 settled(ws)
                 @test items_of(ws) == ["1", "2", "source"]
@@ -439,19 +454,21 @@ end
             finally
                 W.close_workspace!(ws)
             end
-            ws = W.open_workspace(project, EngineSource("engine", 2, false); cache)
+            ws = W.open_workspace(project; cache)
             try
                 settled(ws)
                 @test metadata(only(W.materialize_items(ws, ["1"])))[:total] == 4
                 @test project.reads == (cache ? 1 : 2)
                 W.select!(ws, ["1", "2"])
-                W.modify_workspace!(ws; source=EngineSource("engine", 1, false))
+                project.source = EngineSource("engine", 1, false)
+                W.modify_workspace!(ws)
                 settled(ws)
                 @test items_of(ws) == ["1", "source"]
                 # The item that the source still produces stays selected.
                 @test W.selection(ws).id == ["1"]
                 @test data(only(W.materialize_items(ws, ["1"]))).x == [2]
-                W.modify_workspace!(ws; source=EngineSource("engine", 0, false))
+                project.source = EngineSource("engine", 0, false)
+                W.modify_workspace!(ws)
                 settled(ws)
                 @test isempty(items_of(ws))
                 @test isempty(W.workspace_status(ws).errors)
@@ -468,36 +485,14 @@ end
     end
 end
 
-@testset "the catalog keeps the results of each source of a project" begin
-    mktempdir() do depot
-        Base.set_active_project(joinpath(depot, "Project.toml"))
-        try
-            project = EngineProject("sources", 0, joinpath(depot, "values.duckdb"))
-            # Each source is read once: opening the other source keeps the results of the first.
-            for (name, reads) in (("a", 1), ("b", 2), ("a", 2), ("b", 2))
-                ws = W.open_workspace(project, EngineSource(name, 1, false))
-                try
-                    settled(ws)
-                    @test items_of(ws) == ["1", "source"]
-                    @test project.reads == reads
-                finally
-                    W.close_workspace!(ws)
-                end
-            end
-        finally
-            Base.set_active_project(ENVIRONMENT)
-        end
-    end
-end
-
 @testset "failure reuse and recovery (cache=$cache)" for cache in (true, false)
     # The failing read is expected: its error log is hidden.
     Base.CoreLogging.with_logger(Base.CoreLogging.NullLogger()) do; mktempdir() do depot
         Base.set_active_project(joinpath(depot, "Project.toml"))
         try
-            project = EngineProject("failure", 0)
+            project = EngineProject("failure", 0, nothing, EngineSource("engine", 1, true))
             for _ in 1:2
-                ws = W.open_workspace(project, EngineSource("engine", 1, true); cache)
+                ws = W.open_workspace(project; cache)
                 try
                     settled(ws)
                     @test !isempty(W.workspace_status(ws).errors)
@@ -509,7 +504,7 @@ end
                 end
             end
             @test project.reads == (cache ? 1 : 2)
-            ws = W.open_workspace(project, EngineSource("engine", 1, true); cache)
+            ws = W.open_workspace(project; cache)
             try
                 settled(ws)
                 @test !isempty(W.workspace_status(ws).errors)
@@ -519,7 +514,8 @@ end
             finally
                 W.close_workspace!(ws)
             end
-            ws = W.open_workspace(project, EngineSource("engine", 1, false); cache)
+            project.source = EngineSource("engine", 1, false)
+            ws = W.open_workspace(project; cache)
             try
                 settled(ws)
                 @test isempty(W.workspace_status(ws).errors)
@@ -534,8 +530,8 @@ end
 end
 
 @testset "a source item is an item until its read gives items" begin
-    project = GatedProject(Base.Event())
-    ws = W.open_workspace(project, GatedSource(); cache=false)
+    project = GatedProject(Base.Event(), GatedSource())
+    ws = W.open_workspace(project; cache=false)
     try
         @test timedwait(() -> length(items_of(ws)) == 2, 20) === :ok
         @test sort(items_of(ws)) == ["folder/a", "folder/b"]
@@ -550,8 +546,8 @@ end
 end
 
 @testset "waiting for an idle workspace throws when its timeout passes while work remains" begin
-    project = GatedProject(Base.Event())
-    ws = W.open_workspace(project, GatedSource(); cache=false)
+    project = GatedProject(Base.Event(), GatedSource())
+    ws = W.open_workspace(project; cache=false)
     try
         @test_throws ErrorException W.wait_workspace_idle!(ws; timeout=0.1)
         notify(project.gate)
@@ -573,15 +569,15 @@ DataBrowserAPI.read(p::GatedProject, ::ManyGatedSource, s::GatedSourceItem) = Da
     mktempdir() do depot
         Base.set_active_project(joinpath(depot, "Project.toml"))
         try
-            project = GatedProject(Base.Event())
-            ws = W.open_workspace(project, ManyGatedSource())
+            project = GatedProject(Base.Event(), ManyGatedSource())
+            ws = W.open_workspace(project)
             @test timedwait(() -> length(items_of(ws)) == 40, 20) === :ok
             # The workers hold the reads that wait at the gate, and close after the one that runs.
             closing = Threads.@spawn W.close_workspace!(ws)
             sleep(0.5)
             notify(project.gate)
             wait(closing)
-            ws = W.open_workspace(project, ManyGatedSource())
+            ws = W.open_workspace(project)
             try
                 settled(ws)
                 @test sort(items_of(ws)) == sort(string.("item", 1:40, "/1"))
@@ -598,7 +594,7 @@ end
 # The tags file is in the folder of the active environment: under `Pkg.test`, a temporary folder.
 @testset "tags apply to items and are kept in tags.txt" begin
     names(found) = [tag.name for tag in found]
-    ws = W.open_workspace(TagProject(), EngineSource("engine", 1, false); cache=false)
+    ws = W.open_workspace(TagProject(); cache=false)
     try
         settled(ws)
         a, b = "a", "b"
@@ -619,7 +615,7 @@ end
         W.close_workspace!(ws)
     end
     @test isfile(joinpath(dirname(Base.active_project()), "tags.txt"))
-    ws = W.open_workspace(TagProject(), EngineSource("engine", 1, false); cache=false)
+    ws = W.open_workspace(TagProject(); cache=false)
     try
         settled(ws)
         @test names(tags(ws)) == ["leaky", "bad"]
@@ -634,10 +630,11 @@ end
 
 struct ManyProject <: AbstractProject end
 DataBrowserAPI.project_name(::ManyProject) = "many"
+DataBrowserAPI.sources(::ManyProject) = [EngineSource("engine", 1, false)]
 DataBrowserAPI.read(::ManyProject, ::EngineSource, ::EngineSourceItem) = [EngineItem("item-$n", (x=[n],), Dict()) for n in 1:5000]
 
 @testset "a read may give more items than the queue of a worker holds" begin
-    ws = W.open_workspace(ManyProject(), EngineSource("engine", 1, false); cache=false)
+    ws = W.open_workspace(ManyProject(); cache=false)
     try
         settled(ws)
         @test issubset(["item-1", "item-5000"], W.items(ws))

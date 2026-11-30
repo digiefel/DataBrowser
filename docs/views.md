@@ -28,14 +28,14 @@ using DataBrowserPlots: PlotView
 using CSV
 using DataFrames: DataFrame
 
-project = define_project("Live")
+project = define_project("Live"; sources=["test/fixtures/TASE"])
 register_item!(project, :iv;
     detect=file -> endswith(file.filename, ".csv"),
     read=file -> DataFrame(CSV.File(file.filepath)),
     label=(data, metadata) -> metadata[:filename],
 )
 
-workspace = open_workspace(project, "test/fixtures/TASE"; cache=false)
+workspace = open_workspace(project; cache=false)
 wait_workspace_idle!(workspace)
 files = filter(endswith(".csv"), query_items(workspace))    # the ids of the items read from the files
 select!(workspace, files)
@@ -196,30 +196,30 @@ A client writes what a person selects in a view to an output of the view, in one
 tree or a table writes the ids of the items:
 
 ```julia
-write!(workspace, "view/all/output/selection", ["a.csv", "b.csv"])
+write!(workspace, "view/all/output/selection", ["TASE/a.csv", "TASE/b.csv"])
 ```
 
 A value view writes the part of the data of each item that a person selects: for the id of each
 item, one index for each dimension of its data. An index is a list of positions, `":"` for all of
 them, or a value with the name of its type under `type`, such as
 `Dict("type" => "Grafico.Within", "x" => "V", "from" => 0.2, "to" => 0.5)`. Rows 3 to 5 of the
-table of `a.csv`, with all its columns, are:
+table of `TASE/a.csv`, with all its columns, are:
 
 ```julia
-write!(workspace, "view/value/output/selection", Dict("a.csv" => [[3, 4, 5], ":"]))
+write!(workspace, "view/value/output/selection", Dict("TASE/a.csv" => [[3, 4, 5], ":"]))
 ```
 
 The workspace makes either form an item of the workspace, a *selection*: a group of type
 `Selection` with the id `"<view>/<output>"`, which belongs to no tree. Its members are the items
 themselves, or, for indices, one *subitem* for each item, with the id `"<view>/<output>/<item id>"`.
-A subitem is the item `view(workspace["a.csv"], [3, 4, 5], :)`: its data is a view of the data of
+A subitem is the item `view(workspace["TASE/a.csv"], [3, 4, 5], :)`: its data is a view of the data of
 its item, and it follows the latest version of that item.
 
 ```text
-    write!(workspace, "view/value/output/selection", Dict("a.csv" => [[3, 4, 5], ":"]))
+    write!(workspace, "view/value/output/selection", Dict("TASE/a.csv" => [[3, 4, 5], ":"]))
 
-    "value/selection"          Selection   members: ["value/selection/a.csv"]
-    "value/selection/a.csv"    SubItem     data: view(data(workspace["a.csv"]), [3, 4, 5], :)
+    "value/selection"               Selection   members: ["value/selection/TASE/a.csv"]
+    "value/selection/TASE/a.csv"    SubItem     data: view(data(workspace["TASE/a.csv"]), [3, 4, 5], :)
 ```
 
 A `Link` to the output gives the members of the selection. A table linked to the value view
@@ -227,7 +227,7 @@ therefore shows one row for each subitem, and a plot linked to it draws the subi
 plots registered for their items:
 
 ```julia
-visualize!(workspace, ValueView(; items=FixedItems(["a.csv"])); id="value")
+visualize!(workspace, ValueView(; items=FixedItems(["TASE/a.csv"])); id="value")
 visualize!(workspace, PlotView(; items=Link("value", :selection)); id="part")
 ```
 
@@ -244,8 +244,8 @@ assigned, removed or follows a new version of the item, each input that holds th
 revision, so the window reads again:
 
 ```julia
-read(workspace, "view/other/input/items"; path=["a.csv", "subitems"]).subitems
-# [(id = "value/selection/a.csv", indices = [[3:1:5], [1:1:2]])]: rows 3 to 5, both columns
+read(workspace, "view/other/input/items"; path=["TASE/a.csv", "subitems"]).subitems
+# [(id = "value/selection/TASE/a.csv", indices = [[3:1:5], [1:1:2]])]: rows 3 to 5, both columns
 ```
 
 ## Outputs that select in the workspace

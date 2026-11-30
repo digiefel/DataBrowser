@@ -29,6 +29,7 @@ const NAMES = sort!([collect(keys(VALUES)); "huge"])
 
 struct ValuesProject <: AbstractProject end
 DataBrowserAPI.project_name(::ValuesProject) = "values"
+DataBrowserAPI.sources(::ValuesProject) = [ValuesSource()]
 struct ValuesSource <: AbstractDataSource end
 struct ValueFile <: AbstractDataSourceItem
     name::String
@@ -61,7 +62,7 @@ function DataBrowserAPI.process(::ValuesProject, sample::Holder)
 end
 
 @testset "values: the data of an item is read through an input" begin
-    workspace = W.open_workspace(ValuesProject(), ValuesSource(); cache=false)
+    workspace = W.open_workspace(ValuesProject(); cache=false)
     try
         W.wait_workspace_idle!(workspace; timeout=60)
         W.visualize!(workspace, W.ValueView(; items=FixedItems(NAMES)); id="value")
