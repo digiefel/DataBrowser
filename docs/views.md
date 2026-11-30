@@ -337,7 +337,7 @@ its field.
 browser = open_browser(workspace)
 ```
 
-[`open_browser`](api.md) says how to build the client. It calls
+[`open_browser`](@ref DataBrowser.open_browser) says how to build the client. It calls
 `serve(workspace)`, which lets a client connect to the workspace, and then starts the client:
 
 ```text
