@@ -470,15 +470,16 @@ DATABROWSER_WORKSPACE=FOLDER npm run tauri dev
                                                          └──────────────────────────────┘
 ```
 
-The client shows each view in a *window*, a part of the screen with a title bar, and one view can
-show in several windows. Closing a window leaves the view and its values in the workspace. The
-command `window.open-view` (Alt+O) shows another view in a window, or a new view: `New plot` adds
-a plot view of its own, with its own choice of plot, beside the view `plot`. The client offers
-`New <kind>` for each kind that a view type of the workspace declares and that the client has a
-renderer for, so a view type that a script defines while the client runs joins the list. The
-command `view.remove` removes the view of a window from the workspace, and closes its windows. The
-client keeps the arrangement of its windows at the address `layout`, so the arrangement is the
-same after a restart. `DataBrowserLive/README.md` lists the commands and the keys of the client.
+The client shows each view in a *window*, a part of the screen with a title bar, and a view lives
+as long as a window shows it. A view that a script adds with `visualize!` gets a window, and
+closing the last window of a view removes the view, as `unvisualize!` does; undo (Cmd+Z) brings
+both back as they were. Splitting a window gives the new window a copy of the view, with its own
+choice of plot, columns and sort. The command `window.open-view` (Alt+O) replaces the view of a
+window with a new one: `New plot` adds a plot view. The client offers `New <kind>` for each kind
+that a view type of the workspace declares and that the client has a renderer for, so a view type
+that a script defines while the client runs joins the list. The client keeps the arrangement of
+its windows at the address `layout`, so the arrangement is the same after a restart.
+`DataBrowserLive/README.md` lists the commands and the keys of the client.
 
 A window can also show a *terminal*, a shell of the user that starts in the folder of the
 workspace. The command `terminal.new` (Alt+T) opens one in a new window, and closing its last

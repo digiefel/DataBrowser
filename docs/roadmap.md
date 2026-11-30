@@ -540,8 +540,10 @@ Views are declared in Julia and drawn by the renderers of each client. [Views](v
   and the plot.
 - [x] Move a window by dragging its title bar: beside another window, to a half of the whole
   screen, or in the place of another window, with a preview of where it lands.
+- [x] Remove a view from a workspace, and add it back as it was. In the client, a view lives as
+  long as a window shows it: a split copies the view, closing its last window removes it, and
+  undo brings back the window with its view.
 
-- [ ] Remove a view from a workspace.
 - [ ] Draw a plot view from values that arrive through the runtime interface. Today the host draws
   it with WGLMakie in a web page, which the client shows.
 - [ ] Let a client of another machine connect, with a token.

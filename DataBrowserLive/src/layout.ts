@@ -49,21 +49,12 @@ export function insert(node: Layout, target: Layout, leaf: Leaf, side: Direction
   return replace(node, target, { split, ratio: 0.5, first, second })
 }
 
-/** The layout `node` without the window `leaf`: the other side of its split takes its place. The last window stays. */
-export function remove(node: Layout, leaf: Leaf): Layout {
+/** The layout `node` without the window `leaf`: the other side of its split takes its place. Without its only window, the layout is `undefined`. */
+export function remove(node: Layout, leaf: Leaf): Layout | undefined {
+  if (node === leaf) return undefined
   const parent = ancestors(node, leaf.id)?.[0]
   if (!parent) return node
   return replace(node, parent, parent.first === leaf ? parent.second : parent.first)
-}
-
-/** A layout with one window for each view: the first takes the left half, the others share the right half. */
-export function tile(views: string[]): Layout | undefined {
-  const stack = (ids: string[]): Layout => {
-    const leaf = { id: `w-${ids[0]}`, view: ids[0] }
-    return ids.length === 1 ? leaf : { split: 'down', ratio: 1 / ids.length, first: leaf, second: stack(ids.slice(1)) }
-  }
-  if (views.length < 2) return views.length ? stack(views) : undefined
-  return { split: 'right', ratio: 0.5, first: stack(views.slice(0, 1)), second: stack(views.slice(1)) }
 }
 
 /** Divide `rect` among the windows of `node`: fill `rects` by window id, and list each split with its area in `borders`. */

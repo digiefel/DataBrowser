@@ -12,10 +12,15 @@ export type Command = { title: string; run: () => void }
 /** Every command, by name, for example `window.split-right`. */
 export const commands = new Map<string, Command>()
 
+// The modifier of undo and redo: Cmd on a Mac, Ctrl elsewhere.
+const mod = /Mac/.test(navigator.userAgent) ? 'Cmd' : 'Ctrl'
+
 /** The key bindings: the name of the command that each key runs. `Alt+Shift+H` is a key. */
 export const keys = new Map<string, string>(
   Object.entries({
     'Alt+P': 'palette.open',
+    [`${mod}+Z`]: 'window.undo',
+    [`${mod}+Shift+Z`]: 'window.redo',
     'Alt+O': 'window.open-view',
     'Alt+V': 'window.split-right',
     'Alt+S': 'window.split-down',
@@ -64,7 +69,7 @@ export function keyOf(name: string): string | undefined {
 /** The key of a keyboard event, as the key bindings write it: the modifiers, then the key by its place on the keyboard. */
 export function keyName(event: KeyboardEvent): string {
   const key = event.code.replace(/^(Key|Digit|Arrow)/, '')
-  return [event.ctrlKey && 'Ctrl', event.altKey && 'Alt', event.shiftKey && 'Shift', event.metaKey && 'Meta', key].filter(Boolean).join('+')
+  return [event.ctrlKey && 'Ctrl', event.altKey && 'Alt', event.metaKey && 'Cmd', event.shiftKey && 'Shift', key].filter(Boolean).join('+')
 }
 
 // The command palette lists every command with its key.
@@ -73,10 +78,13 @@ commands.set('palette.open', {
   run: () => pick('Command', [...commands].map(([name, command]) => ({ label: command.title, detail: name, hint: keyOf(name), value: name })), run),
 })
 
-// A key with a binding runs its command. The picker takes every key while it is open.
+// A key with a binding runs its command. The picker takes every key while it is open, and a key
+// that a window took runs nothing, as Ctrl+Z in a terminal. A text field keeps the keys without
+// Alt, as Cmd+Z, which undoes typing there.
 document.addEventListener('keydown', event => {
   const name = keys.get(keyName(event))
-  if (!name || document.querySelector('db-picker')) return
+  if (!name || document.querySelector('db-picker') || event.defaultPrevented) return
+  if (!event.altKey && (event.target as HTMLElement).closest?.('input')) return
   event.preventDefault()
   run(name)
 })
