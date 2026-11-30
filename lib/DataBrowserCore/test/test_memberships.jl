@@ -156,6 +156,20 @@ end
     end
 end
 
+@testset "the process of a group receives the members of the group" begin
+    memberships() do workspace, write_file
+        write_file("x.dat", "point x.dat 1 C\nbag C 0")
+        write_file("y.dat", "point y 2 C\nbag B 0 x.dat")
+        timedwait(() -> haskey(workspace, "B:names") && haskey(workspace, "C:names"), 20)
+        wait_workspace_idle!(workspace; timeout=20)
+        members_of = Dict("B" => ["x.dat"], "C" => ["x.dat", "y"])
+        for (group, members) in members_of
+            received_by_process = split(API.data(workspace["$group:names"]), ",")
+            @test received_by_process == members
+        end
+    end
+end
+
 @testset "reopening gives the same groups without calls" begin
     depot = mktempdir()
     memberships(; depot) do ws, write_file

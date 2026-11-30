@@ -22,14 +22,27 @@ API.metadata(reading::Reading) = reading.metadata
 API.reconstruct(::Type{Reading}, name::AbstractString, data, metadata::Dict) = Reading(String(name), data, metadata)
 API.storage(project::GroupProject, ::Type{Reading}) = DuckDBStore(project.values)
 
+# A file of several readings is a group that lists them.
+struct ReadingFile <: API.AbstractGroup
+    name::String
+    members::Vector{String}
+end
+API.id(file::ReadingFile) = file.name
+API.members(file::ReadingFile) = file.members
+API.data(::ReadingFile) = nothing
+
 const READS = Threads.Atomic{Int}(0)
 function API.read(::GroupProject, ::DirectorySource, file::SourceFile)
     Threads.atomic_add!(READS, 1)
-    ## A file of another kind, such as a note, gives no readings, and a file of several lines gives
-    ## a vector of readings, one for each line.
+    ## A file of another kind, such as a note, gives no readings. A file of one line gives a reading
+    ## with the id of the file, and a file of several lines a reading for each line, named in the
+    ## line, and the group of the file that lists them.
     endswith(file.filename, ".dat") || return Reading[]
-    readings = [Reading(name, (value=[parse(Float64, value)],), Dict{Symbol,Any}()) for (name, value) in split.(eachline(file.filepath))]
-    return length(readings) == 1 ? only(readings) : readings
+    lines = split.(eachline(file.filepath))
+    reading(name, value) = Reading(name, (value=[parse(Float64, value)],), Dict{Symbol,Any}())
+    length(lines) == 1 && return reading(API.id(file), last(only(lines)))
+    readings = [reading(name, value) for (name, value) in lines]
+    return API.AbstractDataItem[readings; ReadingFile(API.id(file), API.id.(readings))]
 end
 
 # A folder is a group of the files and folders in it, and its `process` gives it the total of the
@@ -117,16 +130,16 @@ share(ws, x) = get(W.metadata(ws, x), :share, nothing)
         root, depot = mkpath(joinpath(dir, "files")), mkpath(joinpath(dir, "depot"))
         write_files(root)
         in_workspace(root, depot) do ws
-            @test Set(query_items(ws)) == Set([whole(ws), "a", "b", "c", "run"])
+            @test Set(query_items(ws)) == Set([whole(ws), "run/a.dat", "run/b.dat", "c.dat", "run"])
             @test filter(row -> isempty(row.groups), ws).id == [whole(ws)]
-            # The folder names the files in it, and holds the readings read from them.
-            @test filter(row -> "run" in row.groups, ws).id == ["a", "b"]
+            # The folder holds the readings of the files in it.
+            @test filter(row -> "run" in row.groups, ws).id == ["run/a.dat", "run/b.dat"]
             @test total(ws, whole(ws)) == 8 && total(ws, "run") == 4
-            @test share(ws, "a") == 0.125 && share(ws, "c") == 0.5
+            @test share(ws, "run/a.dat") == 0.125 && share(ws, "c.dat") == 0.5
 
             write(joinpath(root, "run", "a.dat"), "a 9")
             # The shares and the totals come from different rows, which may finish in any order.
-            @test timedwait(() -> share(ws, "b") == 0.1875 && share(ws, "c") == 0.25 &&
+            @test timedwait(() -> share(ws, "run/b.dat") == 0.1875 && share(ws, "c.dat") == 0.25 &&
                 total(ws, whole(ws)) == 16 && total(ws, "run") == 12, 20) === :ok
 
             # A file that comes and a file that goes change the totals of the groups that hold them.
@@ -153,7 +166,7 @@ end
                     write(joinpath(root, "run", file), line)
                     sleep(0.3)
                 end
-                @test timedwait(() -> share(ws, "a") == 7 / 19 && share(ws, "b") == 8 / 19, 20) === :ok
+                @test timedwait(() -> share(ws, "run/a.dat") == 7 / 19 && share(ws, "run/b.dat") == 8 / 19, 20) === :ok
             finally
                 notify(FOLDER_GATE[])
             end
@@ -175,7 +188,7 @@ end
             @test W.readiness(ws, whole(ws)) == W.FAILED
 
             write(joinpath(root, "c.dat"), "c 4")
-            @test timedwait(() -> share(ws, "c") == 0.5, 20) === :ok
+            @test timedwait(() -> share(ws, "c.dat") == 0.5, 20) === :ok
             @test total(ws, whole(ws)) == 8
             @test timedwait(() -> isempty(workspace_status(ws).errors), 20) === :ok
         end
@@ -203,11 +216,11 @@ end
         in_workspace(_ -> nothing, root, depot)
         reads, processes = READS[], (GROUP_PROCESSES[], MEMBER_PROCESSES[])
         in_workspace(root, depot) do ws
-            @test total(ws, whole(ws)) == 8 && share(ws, "a") == 0.125
+            @test total(ws, whole(ws)) == 8 && share(ws, "run/a.dat") == 0.125
             @test (READS[], (GROUP_PROCESSES[], MEMBER_PROCESSES[])) == (reads, processes)
 
             @eval total_scale() = 2
-            @test timedwait(() -> total(ws, whole(ws)) == 16 && share(ws, "a") == 0.0625, 20) === :ok
+            @test timedwait(() -> total(ws, whole(ws)) == 16 && share(ws, "run/a.dat") == 0.0625, 20) === :ok
             @test READS[] == reads
         end
     end
@@ -221,7 +234,7 @@ API.eager(::ConflictProject, ::API.AbstractDataItem) = true
 API.project_name(::ConflictProject) = "conflicts"
 API.storage(project::ConflictProject, ::Type{Reading}) = DuckDBStore(project.values)
 API.read(::ConflictProject, ::DirectorySource, file::SourceFile) =
-    Reading(first(split(file.filename, '.')), (value=[parse(Float64, read(file.filepath, String))],), Dict{Symbol,Any}())
+    Reading(API.id(file), (value=[parse(Float64, read(file.filepath, String))],), Dict{Symbol,Any}())
 API.read(::ConflictProject, source::DirectorySource, folder::SourceDirectory) =
     Folder(API.id(folder), API.id.(API.members(source, folder)), nothing)
 
@@ -268,7 +281,7 @@ end
 @testset "two calls that give a version of one item at one depth both show the conflict" begin
     conflict_workspace(false) do ws
         @test length(workspace_status(ws).errors) == 2
-        @test API.data(ws["a"]).value == [1.0]
+        @test API.data(ws["run/a.dat"]).value == [1.0]
     end
 end
 

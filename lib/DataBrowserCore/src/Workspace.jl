@@ -311,11 +311,10 @@ end
 #   group, the list holds its members, and under `(:failed, id)`, its members that are source items
 #   whose read failed. Under `:inbox`, the list holds the source items whose read has given no
 #   result yet, and under `:failed`, those whose read failed: these show in no other list, except
-#   their own list of each group. A member that names a source item stands for the values that it
-#   gives, so these are values of the workspace. `numbers` holds the number of each id in the
-#   table `items`, which gives that order. `moved` holds, for each list, the values that joined or
-#   left it since the last read, with their numbers; a read applies them, so that a value takes no
-#   time to join or leave.
+#   their own list of each group. `numbers` holds the number of each id in the table `items`,
+#   which gives that order. `moved` holds, for each list, the values that joined or left it since
+#   the last read, with their numbers; a read applies them, so that a value takes no time to join
+#   or leave.
 # - `filed`, the list of each source item, by its number, that shows in the inbox (`:inbox`) or with
 #   the failed reads (`:failed`); every other value shows in the tree. Only the bookkeeper uses it.
 # - `roots`, the items that are in no group, which a tree of every item shows at its first level,

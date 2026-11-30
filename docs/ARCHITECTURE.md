@@ -342,12 +342,10 @@ numerical tolerances.
 ### Groups and members
 
 A *group* is an item with *members*, a subtype of `AbstractGroup` where `members(g)` returns a
-vector of member ids. When a member id names a source item (`engine.read[m] != 0`),
-`sync_downstream!` expands that entry to all items produced by reading and processing that source
-item (or the source item itself before `read` produces items), updating membership automatically as
-new items appear or disappear. Consequently, `read` on a `SourceDirectory` or multi-measurement
-container can return a group naming child source-item ids, and `SourceGroup` automatically holds
-every item from the source.
+vector of member ids. A membership is a pair of ids: a group lists the id with `members`, or the
+item names the group with `groups`, and the membership holds while some value states it. The members
+of a group are exactly those ids, each with its own value; an id that also names a source item
+stands for nothing more than the item with that id.
 
 Every call takes its secondary inputs at their deepest version that does not depend (directly or
 transitively via `reads`) on the call's own output. Each computation keeps a topological `height`

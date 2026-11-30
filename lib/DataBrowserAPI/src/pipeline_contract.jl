@@ -27,9 +27,8 @@ item that holds several items, such as a table with one item per cycle, gives on
 value, such as a file the project does not use, gives an empty vector.
 
 A source item with [`members`](@ref) can give a group of the project's own type,
-whose `members` are the ids that `members(source, item)` gives, or some of them. Each of these ids
-names a source item, which stands for the values that it gives. The source item can also give any
-other value, or none.
+whose `members` are the ids that `members(source, item)` gives, or some of them. The group then
+holds the items with these ids. The source item can also give any other value, or none.
 
 There is no default: the workspace reads only the source items that a method of the project takes.
 """
@@ -55,9 +54,8 @@ read(::AbstractProject, source::AbstractDataSource, source_items::AbstractVector
     SourceGroup(id, label, members)
 
 The group of a source: the read of the whole source gives it by default, with the `id` and the
-`label` of the source, and its members are the ids of every source item of the source, which stand
-for the values that they give. Its `data` is `nothing`. A group `process` method on `SourceGroup`
-works on every item of a source, whatever the structure of the source.
+`label` of the source, and its members are the ids of every source item of the source. So it holds
+the items with these ids. Its `data` is `nothing`.
 """
 struct SourceGroup <: AbstractGroup
     id::String
@@ -97,9 +95,8 @@ process(::AbstractProject, ::AbstractDataItem)
 
 Process `group` with the values of its members, such as a fit through the points of every member.
 For each member in `members(group)`, `members` holds its latest value of type `T`. A member that is
-a source item gives the values of type `T` that it gives, and a member that is a group gives the
-values of its own members when it has no value of type `T`, so a method on the group at the top
-reaches every item below it. A member with no such value is left out. Write `T` in the signature of
+a group gives the values of its own members when it has no value of type `T`, so a method on the
+group at the top reaches every item below it. A member with no such value is left out. Write `T` in the signature of
 the method: the workspace finds it there before it calls the method. The workspace calls the
 method again when a member gets a later value of type `T`. Results are as for `process(project,
 item)`.

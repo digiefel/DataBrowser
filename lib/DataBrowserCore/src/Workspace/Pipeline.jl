@@ -74,11 +74,6 @@
 # member process of `G`: a member process that names other groups does not take its member out of
 # `G`, which would take the member process away with it.
 #
-# A member that names a source item stands for the items that it gives that are in no group of
-# their own: a folder that lists its files holds the items read from them, and the group of the
-# source that lists every file holds the files not read yet, but not the items that a read puts in
-# a device. A group that a source item gives shows only under its own groups.
-#
 # A group process takes the values of its members of the type `T` that its method takes: for each
 # member, its latest version of type `T`, in the order of their ids. A member that is a
 # group with no value of type `T` gives the values of type `T` of its own members instead, and so
@@ -330,29 +325,6 @@ function taken(workspace::Workspace, c::Integer, x::Latest)::ItemKey
     return n == 0 ? NO_RESULT : ItemKey(find_value(workspace, latest(workspace, n; skip=c), n))
 end
 taken(::Workspace, ::Integer, x) = x
-
-"""
-    values(workspace, source_item) -> Vector{Int32}
-
-The numbers of the values of a source item, by its number: the values that reading it gives, and
-the new values that the calls of `process` give from them, at any depth. Until its read has a
-result, the source item is a value of its own.
-"""
-function Base.values(workspace::Workspace, x::Int32)::Vector{Int32}
-    engine = workspace.engine
-    read = engine.read[x]
-    found = Int32[]
-    read == 0 && return found
-    engine.outputs[read] < 0 && engine.versions.latest[x] != 0 && push!(found, x)
-    ## `found` grows while the loop walks it, so the loop reaches the new values too.
-    pending = Int32[read]
-    while !isempty(pending)
-        c = pop!(pending)
-        foreach(v -> engine.number[v] in found || push!(found, engine.number[v]), values_of(engine, c))
-        append!(pending, calls_of(engine, c))
-    end
-    return found
-end
 
 # ## Values and their versions
 
@@ -929,9 +901,9 @@ processes of its members take its latest version: this takes the time of the num
 function sync_downstream!(workspace::Workspace, c::Integer, x::Int32)::Nothing
     engine = workspace.engine
     sync_process_calls!(workspace, x, c)
-    for m in collect(get(engine.members, x, ())), v in each_value(workspace, m)
-        x in engine.groups[v] || continue
-        foreach(version -> sync_member_call!(workspace, v, version, x), collect(engine.versions[v]))
+    for m in collect(get(engine.members, x, ()))
+        x in engine.groups[m] || continue
+        foreach(version -> sync_member_call!(workspace, m, version, x), collect(engine.versions[m]))
     end
     return nothing
 end
@@ -1063,8 +1035,8 @@ end
     join!(workspace, m, g)
 
 Make the membership of `m` in the group `g` follow its count, by their numbers: `m` joins `g` when
-some value states it, and leaves it when none does. The values that `m` stands for, and the group
-processes of `g`, follow.
+some value states it, and leaves it when none does. The trees and the group processes of `g`
+follow.
 """
 function join!(workspace::Workspace, m::Int32, g::Int32)::Nothing
     engine = workspace.engine
@@ -1075,40 +1047,20 @@ function join!(workspace::Workspace, m::Int32, g::Int32)::Nothing
     held ? push!(members, m) : delete!(members, m)
     isempty(members) && delete!(engine.members, g)
     push!(engine.written.members, (g, m))
-    ## A member without values of its own, such as a source item not read yet, stands for itself.
-    engine.read[m] == 0 || engine.outputs[engine.read[m]] < 0 ? set_group_membership!(workspace, m, g, holds(engine, m, g)) :
-        foreach(v -> set_group_membership!(workspace, v, g, holds(engine, v, g)), values(workspace, m))
+    set_group_membership!(workspace, m, g, holds(engine, m, g))
     for version in engine.versions[g]
         call = find_call(engine, GROUP, g, version)
         call == 0 || sync_group_call_member!(workspace, call, m, held ? 1 : -1)
     end
     ## A group that no call gives shows while it has members.
     had == haskey(engine.members, g) || (sync_item_row!(workspace, g); push!(engine.joins, g))
-    ## A group of `m` can decide whether its other memberships hold (see `holds`).
-    (engine.read[m] != 0 || engine.source[m] != 0 && engine.source[m] != m) && rejoin!(workspace, m)
     return nothing
 end
 
-# The values that the member `m` stands for: those that its source item gives, or else `m` itself.
-each_value(workspace::Workspace, m::Int32) = workspace.engine.read[m] != 0 ? values(workspace, m) : (m,)
-
 # Whether the value `v` is in the group `g`, by their numbers: `v` exists, as a value or as a group
-# with members, and a value states the membership of `v` in `g`, or, when no value states a group of
-# `v` and `v` is no group that a source item gives, of the source item of `v`. A source item stands
-# only for the items in no group of their own, so when `v` has the id of a source item and its own
-# value names groups, `v` is in those groups only, whatever group lists the source item.
-function holds(engine::Engine, v::Int32, g::Int32)::Bool
-    (engine.versions.latest[v] != 0 || haskey(engine.members, v)) || return false
-    if g in engine.parents[v]
-        engine.read[v] == 0 && return true
-        w = get(engine.stating, v, Int32(0))
-        own = w == 0 ? () : engine.stated[w]
-        return !any(((m, _),) -> m == v, own) || (v, g) in own
-    end
-    source = engine.source[v]
-    return source != 0 && source != v && isempty(engine.parents[v]) && !(engine.type[v] <: AbstractGroup) &&
-        g in engine.parents[source]
-end
+# with members, and a value states the membership of `v` in `g`.
+holds(engine::Engine, v::Int32, g::Int32)::Bool =
+    (engine.versions.latest[v] != 0 || haskey(engine.members, v)) && g in engine.parents[v]
 
 """
     rejoin!(workspace, x)
@@ -1120,7 +1072,6 @@ function rejoin!(workspace::Workspace, x::Int32)::Nothing
     engine = workspace.engine
     ## Joining changes only `groups[x]`, so the other lists need no copy.
     foreach(g -> set_group_membership!(workspace, x, g, holds(engine, x, g)), engine.parents[x])
-    engine.source[x] == 0 || foreach(g -> set_group_membership!(workspace, x, g, holds(engine, x, g)), engine.parents[engine.source[x]])
     any(g -> !holds(engine, x, g), engine.groups[x]) &&
         foreach(g -> set_group_membership!(workspace, x, g, holds(engine, x, g)), collect(engine.groups[x]))
     rooted!(workspace, x)
@@ -1142,8 +1093,8 @@ function set_group_membership!(workspace::Workspace, x::Int32, group::Int32, hol
         shown!(workspace, x)
         rooted!(workspace, x)
         ## The members of `x` that `group` also holds show under `group` only through `x` now.
-        for m in get(engine.members, x, ()), v in each_value(workspace, m)
-            group in engine.groups[v] && shown!(workspace, v)
+        for m in get(engine.members, x, ())
+            group in engine.groups[m] && shown!(workspace, m)
         end
     end
     for version in collect(engine.versions[x])
@@ -1378,9 +1329,9 @@ end
     member_values(workspace, c) -> Vector{Pair{Int32,Int32}}
 
 The numbers of the values that a group process takes, each with the computation of the version that
-it takes, in the order of their ids: each member, the values that it gives when it is a source
-item, and the members of a group that stands for its members. It takes the time of the number of
-members and of sorting them, as the call that reads these values does.
+it takes, in the order of their ids: each member, and the members of a group that stands for its
+members. It takes the time of the number of members and of sorting them, as the call that reads
+these values does.
 """
 function member_values(workspace::Workspace, c::Integer)::Vector{Pair{Int32,Int32}}
     engine = workspace.engine
@@ -1389,7 +1340,6 @@ function member_values(workspace::Workspace, c::Integer)::Vector{Pair{Int32,Int3
         (x in seen || !haskey(versions, x)) && return
         push!(seen, x)
         versions[x].edge == 0 ? foreach(visit, get(engine.members, x, ())) : push!(found, x => engine.edge_input[versions[x].edge])
-        foreach(visit, values(workspace, x))
     end
     foreach(visit, get(engine.members, engine.target[c], ()))
     return sort!(found; by=((x, _),) -> engine.ids[x])
@@ -1402,9 +1352,9 @@ Follow the value with the number `x` among the values that the group process `gr
 its versions changed, or after one more (`change` 1) or one fewer (`change` -1) of the ids above it
 lead to it. The group process takes the latest version of the type `T` of its member values that
 does not come from its own result (see [`latest`](@ref)), or a later version that did not run yet
-but will: it has a priority or runs, or it failed, and the group fails with it. A source item stands for
-the values that it gives, and for its read while that will run, and a group without such a version
-stands for its members. The revision of the group process follows the revisions of what it takes;
+but will: it has a priority or runs, or it failed, and the group fails with it. A member that has no
+value yet stands for its read while that will run, and a group without such a version stands for
+its members. The revision of the group process follows the revisions of what it takes;
 when it changes, the group process is stale.
 """
 function sync_group_call_member!(workspace::Workspace, group::Integer, x::Int32, change::Int=0)::Nothing
@@ -1452,10 +1402,7 @@ function sync_group_call_member!(workspace::Workspace, group::Integer, x::Int32,
             delete!(engine.group_calls, x, group)
         end
         term == before.term && after == taken_before || mark_stale!(workspace, group)
-        ## The members of `x` come next, then the values of a source item, each in its order.
-        if read != 0 && (before.paths > 0) != (paths > 0)
-            foreach(v -> v == x || push!(followed, (v, paths > 0 ? 1 : -1)), Iterators.reverse(values(workspace, x)))
-        end
+        ## The members of `x` come next, in their order.
         if stands(taken_before, before.paths) != stands(after, paths)
             foreach(m -> push!(followed, (m, stands(after, paths) ? 1 : -1)), get(engine.members, x, ()))
         end
