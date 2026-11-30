@@ -45,8 +45,9 @@ reconstruct(::Type{<:RegisteredDataItem{K,S}}, id::AbstractString, data, metadat
     RegisteredDataItem{K,S}(String(id), data, metadata_dict(metadata))
 
 """
-The group of a source item with members: its members are the ids of the source items that it
-holds, as the source gives them. It has the id and the label of the source item.
+The group of a source item. A source item with members, such as a folder, lists the source items
+that it holds, as the source gives them, and a source item that the `expand` callback turns into
+several items lists these items. It has the id and the label of the source item.
 """
 struct SourceItemGroup <: AbstractGroup
     ## The label comes from the source item when it is needed, so that the `read` that makes the

@@ -21,8 +21,9 @@ DataBrowserAPI.label(f::RecipeFile) = basename(f.filepath)
         register_item!(project; read=_ -> (data=[1], metadata=result),
             expand=(data, _) -> [(; data, metadata=result)],
             analyze=(_, _) -> result)
-        # A registration defines methods, which a running function calls with `@invokelatest`.
-        value = only(@invokelatest read(project, RecipeSource(), RecipeFile("trace.dat")))
+        # A registration defines methods, which a running function calls with `@invokelatest`. The
+        # read gives the item of the entry, then the group of the file that lists it.
+        value = first(@invokelatest read(project, RecipeSource(), RecipeFile("trace.dat")))
         @test metadata(value)[:length] == 5
         @test metadata(@invokelatest process(project, value))[:length] == 5
     end
@@ -36,8 +37,12 @@ end
         id=(_, meta) -> meta[:channel],
         process=(data, meta) -> (x=data.x .* meta[:scale],),
         analyze=(data, _) -> Dict(:total => sum(data.x)))
-    items = [process(project, item) for item in read(project, RecipeSource(), RecipeFile("trace.dat"))]
+    values = read(project, RecipeSource(), RecipeFile("trace.dat"))
+    # The file is the group of the items that `expand` gives.
+    group = only(filter(value -> value isa AbstractGroup, values))
+    items = [process(project, item) for item in values if !(item isa AbstractGroup)]
     @test length(unique(id.(items))) == 2
+    @test id(group) == "trace.dat" && members(group) == ["trace.dat#trace:1", "trace.dat#trace:2"]
     for item in items
         @test data(item).x == [3, 6]
         @test metadata(item)[:total] == 9
@@ -107,18 +112,24 @@ end
             wait_workspace_idle!(workspace; timeout=60)
             @test read(workspace, "errors").total == 1
             @test Set(filter(row -> "wafer:W1" in row.groups, workspace).id) == Set(["wafer:W1/device:a.dat", "wafer:W1/device:b.dat", "wafer:W1/device:c.one"])
-            ## The tree shows each item once, under its collection, and the collections under the
-            ## group of the source; the file that failed is a failed read: the folder `sub` is no group.
-            source = DataBrowserAPI.id(DirectorySource(root))
+            ## The tree groups by the collections at first, and shows each item once, under its
+            ## collection; the file that failed is a failed read.
             visualize!(workspace, TreeView(); id="tree")
-            @test read(workspace, "view/tree/input/items").table.id == [source]
+            @test read(workspace, "view/tree/input/items").table.id == ["wafer:W1"]
             write!(workspace, "view/tree/state/expanded",
-                [source, "wafer:W1", "wafer:W1/device:a.dat", "wafer:W1/device:b.dat", "wafer:W1/device:c.one", "sub"])
+                ["wafer:W1", "wafer:W1/device:a.dat", "wafer:W1/device:b.dat", "wafer:W1/device:c.one", "sub", "a.dat"])
             tree = read(workspace, "view/tree/input/items").table
-            @test Dict(zip(tree.id, tree.depth)) == Dict(source => 0, "wafer:W1" => 1,
-                "wafer:W1/device:a.dat" => 2, "a.dat#trace:1" => 3, "a.dat#trace:2" => 3,
-                "wafer:W1/device:b.dat" => 2, "sub/b.dat#trace:3" => 3, "wafer:W1/device:c.one" => 2, "c.one" => 3)
-            @test length(tree.id) == 9
+            @test Dict(zip(tree.id, tree.depth)) == Dict("wafer:W1" => 0,
+                "wafer:W1/device:a.dat" => 1, "a.dat#trace:1" => 2, "a.dat#trace:2" => 2,
+                "wafer:W1/device:b.dat" => 1, "sub/b.dat#trace:3" => 2, "wafer:W1/device:c.one" => 1, "c.one" => 2)
+            @test length(tree.id) == 8
+            ## Grouped by the folders and the files instead, each item shows under the file that
+            ## holds it, and the folder `sub` holds its file.
+            write!(workspace, "view/tree/state/groupby", Dict("SourceItemGroup" => true, "wafer" => false, "device" => false))
+            tree = read(workspace, "view/tree/input/items").table
+            @test tree.id == ["a.dat", "a.dat#trace:1", "a.dat#trace:2", "c.one", "sub", "sub/b.dat"]
+            write!(workspace, "view/tree/state/expanded", ["sub", "sub/b.dat"])
+            @test read(workspace, "view/tree/input/items").table.id == ["a.dat", "c.one", "sub", "sub/b.dat", "sub/b.dat#trace:3"]
             @test read(workspace, "failed").table.id == ["bad.dat"] && read(workspace, "inbox").total == 0
             entries = items(workspace[["a.dat#trace:1", "a.dat#trace:2", "sub/b.dat#trace:3"]])
             @test [data(entry).x for entry in entries] == [[3], [4], [4]]

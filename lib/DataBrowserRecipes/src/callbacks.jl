@@ -88,26 +88,28 @@ end
 """
 Run the `read` callback of the registration of kind `K` on a source item, and make its items in the
 state `S`. Without an `expand` callback, the one item has the id of the source item, and the data
-and the metadata of what `read` gave; with one, `expand` and `id` make the items. The metadata of
-each item also holds the metadata of the source item. With a `collection` callback, each item also
-names its collection, and the collections above it come with the items (see [`_collections!`](@ref)),
-under the group of `source`.
+and the metadata of what `read` gave; with one, `expand` and `id` make the items, and the source item
+is a [`SourceItemGroup`](@ref) of them. The metadata of each item also holds the metadata of the
+source item. With a `collection` callback, each item also names its collection, and the collections
+above it come with the items (see [`_collections!`](@ref)), under the group of `source`.
 """
 function _read(::Val{K}, ::Val{S}, read, expand, id_callback, collection, levels::Tuple, source::AbstractDataSource,
         source_item::AbstractDataSourceItem) where {K,S}
     data, read_metadata = _data_and_metadata(@timed_dbg "read" _call(read, CallbackError(:read, K), source_item))
     item_metadata = merge(metadata_dict(metadata(source_item)), read_metadata)
-    items = if expand === nothing
-        [RegisteredDataItem{K,S}(id(source_item), data, item_metadata)]
+    if expand === nothing
+        items = [RegisteredDataItem{K,S}(id(source_item), data, item_metadata)]
+        found = AbstractDataItem[]
     else
         entries = @timed_dbg "expand" _call(expand, CallbackError(:expand, K), data, item_metadata)
         entries isa AbstractVector || error(
             "expand callback for registration $K must return a vector; got $(typeof(entries))")
-        RegisteredDataItem{K,S}[_registered_item(K, S, id_callback, entry, item_metadata, id(source_item), position)
+        items = RegisteredDataItem{K,S}[_registered_item(K, S, id_callback, entry, item_metadata, id(source_item), position)
             for (position, entry) in pairs(entries)]
+        found = AbstractDataItem[SourceItemGroup(source_item, map(id, items))]
     end
-    collection === nothing && return expand === nothing ? only(items) : items
-    return AbstractDataItem[items; _collections!(items, collection, levels, id(source))]
+    collection === nothing || append!(found, _collections!(items, collection, levels, id(source)))
+    return isempty(found) ? only(items) : AbstractDataItem[items; found]
 end
 
 """

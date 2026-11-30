@@ -69,3 +69,6 @@ function DataBrowserAPI.storage(project::Project, ::Type{<:RegisteredDataItem{K,
 end
 # The groups of the source and of its source items take nothing to make again.
 DataBrowserAPI.storage(::Project, ::Type{<:Union{SourceGroup,SourceItemGroup}}) = nothing
+# A tree groups the items by their collections at first, and a person can also group them by the
+# folders and the files that hold them.
+DataBrowserAPI.groupby(::Project, ::Type{<:NamedCollection}) = true

@@ -992,11 +992,16 @@ generate standard `read`, `process`, and `label` methods on `Project{Name}` (`me
 the `detect`, `read` and `expand` callbacks. When an item registration includes `process` or
 `analyze` callbacks, `read` gives `RegisteredDataItem{kind,:read}` items, and these callbacks run
 inside `process` (scheduled at `VIEWED_ITEM` priority, or `BACKGROUND_ITEM` for an `eager` item)
-to produce `RegisteredDataItem{kind,:made}` items. A `collection(source_item)` callback defines the
-read of the whole source, which creates `NamedCollection{level,state}` groups from the source items
-along with the `SourceGroup`, so the collections exist before any `process`; then folders are not
-groups. Collection callbacks also define a group `process` per collection level that computes updated
+to produce `RegisteredDataItem{kind,:made}` items. A registered project has two hierarchies of
+groups side by side: the source items and the collections. The read of a source item with members, such as a folder, gives a `SourceItemGroup` that lists the
+source items in it; the read of a source item that `expand` turns into several items also gives a
+`SourceItemGroup`, with the id of the source item, that lists these items; and the read of the whole
+source gives the `SourceGroup` of the source items at the top, which no other source item holds. A
+`collection` callback makes each read also give the item's chain of `NamedCollection{level,state}`
+groups, each naming the one above it with `groups`, the top one naming the group of the source.
+Collection callbacks also define a group `process` per collection level that computes updated
 member data and metadata, and member `process` methods that pass those results down into
-`RegisteredDataItem{kind,:collected}` items. `DataBrowserAPI.project_name(project)` defaults to a
+`RegisteredDataItem{kind,:collected}` items. `DataBrowserAPI.groupby` makes a tree view group by the
+collections at first. `DataBrowserAPI.project_name(project)` defaults to a
 project type's name and returns `project.name` for `DataBrowserRecipes.Project`, naming its
 databases in `catalog.lmdb` and its sections in `tags.txt` and `databrowser.toml`.

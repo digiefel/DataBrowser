@@ -37,14 +37,8 @@ end
 Define the methods of the whole project: the `read` of a source item, which asks the `detect`
 callback of each item registration, in the order of registration, and whose read also gives the
 collections of its items; and the group `process` of a collection, which runs the callbacks of its
-level. Without collection callbacks, the project has no group `process` of a collection.
-
-When no registration has a `collection` callback, a source item with members, such as a folder, is
-a [`SourceItemGroup`](@ref). Otherwise the collections are the only groups below the group of the
-source: a source item with members gives nothing, and the read of the whole source gives a
-[`SourceGroup`](@ref) of all the source items. The collections at the top level are members of that
-group, and so is each source item until its read puts its items in collections: a source item not
-read yet, or whose read failed, shows directly under the group of the source.
+level. Without collection callbacks, the project has no group `process` of a collection. A source
+item with members, such as a folder, is a [`SourceItemGroup`](@ref) of them.
 """
 function define!(project::Project{N}, mod::Module, line::LineNumberNode) where {N}
     P, C, V = Project{N}, NamedCollection{<:Any,:made}, AbstractVector{RegisteredDataItem{<:Any,:made}}
@@ -53,16 +47,9 @@ function define!(project::Project{N}, mod::Module, line::LineNumberNode) where {
     asks = [Expr(:block, r.registered, :($_call($(r.detect), $(CallbackError(:detect, r.kind)), item)::Bool && return $_read(
         $(Val(r.kind)), $(Val(r.process === r.analyze === nothing ? :made : :read)),
         $(r.read), $(r.expand), $(r.id), $(r.collection), $waiting, source, item))) for r in project.recipes]
-    collected = any(r -> r.collection !== nothing, project.recipes)
-    group = :(isempty($members(source, item)) || return $(collected ? :($AbstractDataItem[]) :
-        :($SourceItemGroup(item, map($id, $members(source, item))))))
+    group = :(isempty($members(source, item)) || return $SourceItemGroup(item, map($id, $members(source, item))))
     define(mod, line, :read, [:(::$P), :(source::$AbstractDataSource), :(item::$AbstractDataSourceItem)],
         Expr(:block, group, asks..., :(return $AbstractDataItem[])))
-    ## A source item with members, such as a folder, gives no item, as in its own `read`.
-    S = AbstractVector{<:AbstractDataSourceItem}
-    collected ? define(mod, line, :read, [:(::$P), :(source::$AbstractDataSource), :(source_items::$S)],
-        :($SourceGroup($id(source), $label(source), map($id, source_items)))) :
-        forget(read, P, AbstractDataSource, S)
     levels = [:(($(QuoteNode(c.level)), $(QuoteNode(c.members)), $(c.process), $(c.analyze)))
         for c in project.collections]
     isempty(waiting) ? forget(process, P, C, V) : define(mod, line, :process,
@@ -73,4 +60,13 @@ function define!(project::Project{N}, mod::Module, line::LineNumberNode) where {
             define(mod, line, :eager, [:(::$P), :(::$L)], true) : forget(eager, P, L)
     end
     return nothing
+end
+
+"""
+The group of the source lists the source items that no other source item holds, such as the files
+and folders at the top of a folder, as a [`SourceItemGroup`](@ref) lists the source items in it.
+"""
+function read(::Project, source::AbstractDataSource, source_items::AbstractVector{<:AbstractDataSourceItem})
+    held = Set(id(member) for x in source_items for member in members(source, x))
+    return SourceGroup(id(source), label(source), String[id(x) for x in source_items if !(id(x) in held)])
 end
