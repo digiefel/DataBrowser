@@ -1,13 +1,16 @@
-# Serve a small workspace to a client such as DataBrowserLive:
+# Open a small workspace in the desktop application DataBrowserLive:
 #
-#     julia --project=examples --threads=auto examples/live.jl [FOLDER]
+#     julia --project=examples --threads=auto examples/live.jl
+#
+# The script ends when the window closes. With a folder as argument, it opens no window, and serves
+# the workspace in that folder to a client that you start yourself.
 #
 # The workspace reads the CSV files of `test/fixtures/TASE`, selects them, and holds two views
 # of the selected items, a table and a plot, beside a tree of every item. Ctrl-C
 # stops the script; with `julia -i`, the REPL stays open on `workspace` instead.
 using DataBrowser
 # The functions that a client of the workspace calls, beside those of a project script.
-using DataBrowser: wait_workspace_idle!, query_items, select!, selection, visualize!, TreeView, TableView, PlotView, serve
+using DataBrowser: wait_workspace_idle!, query_items, select!, selection, visualize!, TreeView, TableView, PlotView, open_browser, serve
 using CSV
 using DataFrames: DataFrame
 using Makie
@@ -45,8 +48,8 @@ visualize!(workspace, TreeView(); id="tree")
 visualize!(workspace, TableView(); id="table")
 visualize!(workspace, PlotView(); id="plot")
 
-server = serve(workspace)
+running = isempty(ARGS) ? open_browser(workspace) : serve(workspace)
 println("Runtime interface of ", folder)
-while !isinteractive() && isopen(server)
+while !isinteractive() && isopen(running)
     sleep(1)
 end
