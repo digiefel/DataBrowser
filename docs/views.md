@@ -352,6 +352,8 @@ npm install
 DATABROWSER_WORKSPACE=FOLDER npm run tauri dev
 ```
 
+`DataBrowserLive/README.md` also shows how to open the client as a page in a browser.
+
 ```text
     julia examples/live.jl FOLDER                        npm run tauri dev
     ┌──────────────────────────┐    the socket named     ┌──────────────────────────────┐

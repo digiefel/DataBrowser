@@ -1,8 +1,7 @@
 // Checks the client against the Julia host: starts `examples/live.jl`, shows its table view and
 // its plot view in headless Chromium, and changes the selection and the code of the plot in Julia. Run with `npm test`.
 //
-// The page is `test/index.html`, where `rust-side.ts` takes the place of the Rust side of the
-// client, and `rust-side.mjs` does its work.
+// The page reaches the host through `databrowser-web`, which `router.mjs` starts.
 
 import { chromium } from 'playwright'
 import { createServer } from 'vite'
@@ -12,7 +11,7 @@ import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { strict as assert } from 'node:assert'
 import { fileURLToPath } from 'node:url'
-import { rustSide } from './rust-side.mjs'
+import { startRouter } from './router.mjs'
 
 const root = fileURLToPath(new URL('../..', import.meta.url))
 // The folder of the workspace, where the host writes the path of its socket.
@@ -24,7 +23,7 @@ const julia = spawn('julia', ['--project=examples', '--threads=auto', '-i', 'exa
 const vite = await createServer({ root: fileURLToPath(new URL('..', import.meta.url)), logLevel: 'error', server: { port: 0, strictPort: false } })
 // The full Chromium without a window: its headless shell has no WebGPU, which draws the plots.
 const browser = await chromium.launch({ channel: 'chromium', headless: true, args: ['--enable-unsafe-webgpu'] })
-let rust
+let router
 try {
   // The host prints the folder once it serves.
   await new Promise(resolve => julia.stdout.on('data', text => String(text).includes('Runtime interface') && resolve()))
@@ -33,8 +32,8 @@ try {
   const errors = []
   page.on('pageerror', error => errors.push(String(error)))
 
-  rust = await rustSide(page, [{ prefix: '', file: join(folder, 'databrowser.socket') }])
-  await page.goto(`${vite.resolvedUrls.local[0]}test/index.html`)
+  router = await startRouter(page, folder, vite)
+  await page.goto(vite.resolvedUrls.local[0])
 
   // What a screenshot of a plot shows: the number of its colours, the colour of its background,
   // and the colours of its two series, which are the two most frequent colours that are not grey.
@@ -123,8 +122,10 @@ try {
   if (errors.length) throw new Error(errors.join('\n'))
   console.log('ok')
 } finally {
-  rust?.close()
+  router?.close()
   await browser.close()
   await vite.close()
   julia.kill('SIGKILL')
 }
+// The runtime client of the check would otherwise connect again without end.
+process.exit()

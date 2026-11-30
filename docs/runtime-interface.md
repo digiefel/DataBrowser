@@ -30,30 +30,33 @@ Every value has an *address*, a string such as `views` or `view/table/input/rows
 *revision*, a number that increases each time the value changes;
 [Addresses and revisions](views.md#Addresses-and-revisions) lists them.
 
-DataBrowserLive, the desktop client, has two sides. Its Rust side connects to the socket, and its
-web page, which draws the views, reaches the Rust side through the commands of Tauri. The Rust
-side holds a list of *hosts*, each with the prefix of the addresses that it owns, and sends each
-message to the host with the longest prefix that the address starts with. The list has two hosts.
-The Julia host has the prefix `""`, so it owns every address that no other host owns. The
-*terminal server*, a program that runs the processes of the terminals and keeps their output, has
-the prefix `terminal/`; [Terminals](#Terminals) describes its addresses.
+A web page cannot connect to this socket. The web page of DataBrowserLive, which draws the views,
+therefore connects over a WebSocket to the *router*, a part of the client written in Rust that
+connects to the socket. The router holds a list of *hosts*, each with the prefix of the addresses
+that it owns, and sends each message to the host with the longest prefix that the address starts
+with. The list has two hosts. The Julia host has the prefix `""`, so it owns every address that no
+other host owns. The *terminal server*, a program that runs the processes of the terminals and
+keeps their output, has the prefix `terminal/`; [Terminals](#Terminals) describes its addresses.
 
 ```text
-    web page ── subscribe, read, write, ──▶ Rust side ──┬── socket ──▶ the Julia host, prefix ""
-    (renderers)   request                   (router)    └── socket ──▶ the terminal server, prefix "terminal/"
-                  commands of Tauri
+    web page ── subscribe, read, write, ──▶ router ──┬── socket ──▶ the Julia host, prefix ""
+    (renderers)   request                            └── socket ──▶ the terminal server, prefix "terminal/"
+                  WebSocket
 ```
 
-The crate `DataBrowserLive/src-tauri/router` is the Rust side without a window: `Router` has the
-same four operations for Rust code.
+The router runs inside the desktop application. For the same page in a browser, it runs in the
+program `databrowser-web`. Both use the crate `DataBrowserLive/src-tauri/router`, where `Router`
+has the same four operations for Rust code, and `src/websocket.rs` describes the messages of the
+WebSocket. The router sends a large reply in parts of 1 MB, and the replies that wait take turns,
+so a small reply does not wait for the end of a large one.
 
-The Rust side starts the terminal server itself, at the first message for an address that starts
+The router starts the terminal server itself, at the first message for an address that starts
 with `terminal/`, and again whenever the server does not answer. The server keeps its files in the
 folder `databrowser.terminals` of the folder of the workspace, and writes the path of its socket
 to the file `terminal.socket` there, as the Julia host does in `databrowser.socket`.
 
 A value travels as bytes in the reply to a read, also a large array.
-TODO: the Rust side reads a stored array in place, from a file that the host and the client both
+TODO: the router reads a stored array in place, from a file that the host and the client both
 map. No store has such a file today: a `DuckDBStore` keeps values inside `values.duckdb`, as
 compressed columns, and a `MemoryStore` has no file.
 
@@ -503,6 +506,6 @@ same fields.
 
 ### Connections that close
 
-The Rust side of the client tries to connect again every 200 ms after a connection closes. On the
+The router tries to connect to a host again every 200 ms after a connection closes. On the
 new connection it subscribes again to every address, so every subscriber is called again, and it
 sends again each read and each request that has no reply yet. A write made while the connection is closed is lost.

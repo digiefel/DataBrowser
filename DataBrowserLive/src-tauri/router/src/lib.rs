@@ -1,4 +1,4 @@
-//! The runtime interface, for the Rust side of a client.
+//! The router: the runtime interface for a client, between its views and the hosts.
 //!
 //! A *host* is a process that holds values, such as the Julia process of a workspace. Each value
 //! has an *address*, a string such as `views` or `view/table/input/rows`, and a host owns the
@@ -6,12 +6,15 @@
 //! `subscribe`, `read`, `write` and `request` to the host that owns its address:
 //!
 //! ```text
-//!     webview ── Tauri commands ──▶ Router ──┬── Unix socket ──▶ the Julia host, prefix ""
-//!     native renderers ───────────▶          └── Unix socket ──▶ the terminal server, prefix "terminal/"
+//!     web page ── WebSocket ──▶ Router ──┬── Unix socket ──▶ the Julia host, prefix ""
+//!     native renderers ───────▶          └── Unix socket ──▶ the terminal server, prefix "terminal/"
 //! ```
 //!
 //! On a socket, each frame is a 4-byte little-endian length followed by one MessagePack map, whose
 //! field `op` names the operation. `docs/runtime-interface.md` lists the maps.
+//!
+//! [`websocket`] connects web pages to a router: the page of the desktop client, and a page in a
+//! browser, through the program `databrowser-web`.
 //!
 //! A router connects again, every 200 ms, to a host that is away. On the new connection it
 //! subscribes again to every address of that host and sends again each read and each request
@@ -28,6 +31,8 @@
 // which one process opens at a time. It takes a store that writes each array to an uncompressed
 // Arrow IPC file, chosen with `storage(project, T)`, and a read reply that names the file, the
 // offset and the length in place of the bytes; the router then maps that range.
+
+pub mod websocket;
 
 use rmpv::{Value, ValueRef};
 use std::collections::HashMap;
@@ -50,6 +55,35 @@ pub struct Host {
     pub prefix: String,
     pub socket: PathBuf,
     pub start: Option<Box<dyn Fn() + Send + Sync>>,
+}
+
+/// The hosts of the workspace in the folder that the environment variable `DATABROWSER_WORKSPACE`
+/// names, or in the current folder: the Julia host, and the terminal server. The folder holds
+/// `databrowser.toml` and `databrowser.socket`, the file with the path of the socket of the Julia host.
+///
+/// The terminal server keeps the output of the terminals in the folder `databrowser.terminals`
+/// there, where it also writes the path of its socket. A terminal without a folder of its own
+/// starts in the folder of the workspace. Its program is the file `terminal-server` beside the
+/// running program.
+// TODO: bundle the terminal server with the application.
+pub fn workspace_hosts() -> Vec<Host> {
+    let folder = PathBuf::from(std::env::var("DATABROWSER_WORKSPACE").unwrap_or_else(|_| ".".into()));
+    let terminals = folder.join("databrowser.terminals");
+    let start_terminals = {
+        let (workspace, terminals) = (folder.clone(), terminals.clone());
+        move || {
+            let program = std::env::current_exe().expect("the client has a path").with_file_name("terminal-server");
+            match std::process::Command::new(&program).arg("--folder").arg(&terminals).current_dir(&workspace).spawn() {
+                // The server leaves the session of the client, and this thread takes its exit.
+                Ok(mut server) => drop(std::thread::spawn(move || server.wait())),
+                Err(error) => eprintln!("{} does not start: {error}", program.display()),
+            }
+        }
+    };
+    vec![
+        Host { prefix: "".into(), socket: folder.join("databrowser.socket"), start: None },
+        Host { prefix: "terminal/".into(), socket: terminals.join("terminal.socket"), start: Some(Box::new(start_terminals)) },
+    ]
 }
 
 /// The reply to a read or to a request: the bytes of the MessagePack map that the host sent, or

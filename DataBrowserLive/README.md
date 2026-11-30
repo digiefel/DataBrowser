@@ -13,7 +13,7 @@ data of its own. The design is in
 | `src/layout.ts` | The layout as a value: a tree of splits |
 | `src/commands.ts` | Commands, key bindings and the command palette |
 | `src/picker.ts` | The picker: a list that filters as the user types |
-| `src/runtime.ts` | The runtime client: `subscribe`, `read` and `write`, through the commands of the Rust side |
+| `src/runtime.ts` | The runtime client: `subscribe`, `read`, `write` and `request`, over a WebSocket to the router |
 | `src/renderer.ts` | The renderers of this client, one for each kind of view |
 | `src/table.ts` | The renderer of the kind `table` |
 | `src/plot.ts` | The renderer of the kind `plot`: it opens a plot window of the host, and draws its messages with the viewer of WgpuMakie, `lib/WgpuMakie/web/viewer.js` |
@@ -21,9 +21,9 @@ data of its own. The design is in
 | `src/terminal.ts` | The renderer of the kind `terminal`: it starts the process, draws what the process prints, and sends it the keys |
 | `src/ghostty.ts` | The terminal emulator: the program that turns the bytes printed by a process into a screen of cells with colors. It is libghostty-vt, the emulator of the terminal Ghostty, compiled to WebAssembly |
 | `fetch-ghostty-vt.mjs` | Downloads `src/ghostty-vt.wasm`, the release 1.0.1 of libghostty-vt, at `npm install`, and checks its SHA-256 |
-| `src-tauri/` | The Tauri application: one OS window that loads the shell, and the Rust side, which offers the runtime interface to the shell as commands |
-| `src-tauri/router/` | The crate `databrowser-router`: it sends each address to the host that owns it, on that host's socket |
-| `terminal-server/` | The terminal server: the program that runs the processes of the terminals and keeps their output, which the Rust side starts when a terminal needs it |
+| `src-tauri/` | The Tauri application: one OS window that loads the shell, and a router |
+| `src-tauri/router/` | The crate `databrowser-router`: it connects web pages over a WebSocket, and sends each address to the host that owns it, on that host's socket. Its program `databrowser-web` is the router for a page in a browser |
+| `terminal-server/` | The terminal server: the program that runs the processes of the terminals and keeps their output, which the router starts when a terminal needs it |
 | `test/` | A check of the shell and the renderers against the Julia host |
 
 ## Windows
@@ -146,15 +146,24 @@ julia --project=examples --threads=auto examples/live.jl /tmp/live    # from the
 DATABROWSER_WORKSPACE=/tmp/live npm run tauri dev
 ```
 
-The web page of the client reaches the workspace only through its Rust side:
+The client also runs as a page in a browser that supports WebGPU, which draws the plots. The
+program `databrowser-web` takes the place of the desktop application:
 
-```text
-    web page ── commands of Tauri ──▶ Rust side ──┬── Unix socket ──▶ Julia host
-    (shell, renderers)                (src-tauri/ └── Unix socket ──▶ terminal server
-                                       router)
+```bash
+sh ../lib/WgpuMakie/web/build.sh
+(cd src-tauri && cargo build -p databrowser-router -p terminal-server)
+DATABROWSER_WORKSPACE=/tmp/live src-tauri/target/debug/databrowser-web
+npm run dev    # in another terminal; then open http://localhost:1420
 ```
 
-The Rust side starts the terminal server when the first terminal needs it. The server keeps the
+In both, the web page reaches the workspace only through the router:
+
+```text
+    web page ── WebSocket ──▶ router ──┬── Unix socket ──▶ Julia host
+    (shell, renderers)                 └── Unix socket ──▶ terminal server
+```
+
+The router starts the terminal server when the first terminal needs it. The server keeps the
 output of the terminals in the folder `databrowser.terminals` of the workspace, and keeps their
 processes running while the client restarts; `terminal-server/README.md` describes it.
 
@@ -176,12 +185,11 @@ closing its last window stops the REPL.
 ```bash
 npm test                                          # the shell and the renderers
 node test/check-terminal.mjs pictures             # the terminal alone, with pictures in the folder `pictures`
-(cd src-tauri && cargo test -p databrowser-router)    # the Rust side
+(cd src-tauri && cargo test -p databrowser-router)    # the router
 ```
 
 Both checks start the Julia host of `examples/live.jl` on a temporary folder. `npm test` checks
-the types, then drives the shell in headless Chromium: `test/index.html` loads the shell with
-`test/rust-side.ts` in place of the Rust side, which Tauri provides only inside the application.
+the types, then drives the page in headless Chromium, with the router of `databrowser-web`.
 `test/check-host.mjs` checks the shell, the tree, the table, the plot and the value, and
 `test/check-terminal.mjs` checks the terminal against the terminal server: typing, a new size,
 50 MB of output, a page that loads again, and a terminal server that starts again.

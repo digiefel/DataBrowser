@@ -537,8 +537,12 @@ Views are declared in Julia and drawn by the renderers of each client. [Views](v
   screen, or in the place of another window, with a preview of where it lands.
 
 - [ ] Remove a view from a workspace.
-- [ ] Draw a plot view from values that arrive through the runtime interface. Today the host sends
-  the messages that draw the figure, and DataBrowserLive does not draw them yet.
+- [x] Draw a plot view from messages that arrive through the runtime interface, with zooming and
+  panning.
+- [x] Open the client as a page in a browser, which reaches the workspace over the same WebSocket
+  as the desktop client.
+- [ ] Serve the files of that page from `databrowser-web`, without Vite.
+- [ ] Show the tooltips and the editor panel of a plot in the client.
 - [ ] Let a client of another machine connect, with a token.
 - [ ] The code view, the terminal and the REPL as kinds of view.
 - [ ] Give each output a type, which the workspace restores when it opens.
