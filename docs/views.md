@@ -475,7 +475,7 @@ as long as a window shows it. A view that a script adds with `visualize!` gets a
 closing the last window of a view removes the view, as `unvisualize!` does; undo (Cmd+Z) brings
 both back as they were. Splitting a window gives the new window a copy of the view, with its own
 choice of plot, columns and sort. The command `window.open-view` (Alt+O) replaces the view of a
-window with a new one: `New plot` adds a plot view. The client offers `New <kind>` for each kind
+window with a new one: choosing `plot` adds a plot view. The client offers each kind
 that a view type of the workspace declares and that the client has a renderer for, so a view type
 that a script defines while the client runs joins the list. The client keeps the arrangement of
 its windows at the address `layout`, so the arrangement is the same after a restart.

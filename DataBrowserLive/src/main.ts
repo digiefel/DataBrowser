@@ -188,7 +188,11 @@ class DBTiling extends HTMLElement {
     read()
     rt.subscribe('layout', read)
 
-    // Follow the status of the workspace.
+    // Follow the status of the workspace. The text and the bar change in place: an element replaced
+    // between the press and the release of the mouse would lose the click.
+    const words = document.createElement('span')
+    const bar = document.createElement('progress')
+    this.work.replaceChildren(words, bar)
     this.work.className = 'work'
     this.work.title = 'Status'
     this.work.onclick = () => toggleStatus(rt, this.work.classList.contains('failed'))
@@ -202,8 +206,9 @@ class DBTiling extends HTMLElement {
         s.busy && s.read < s.sources ? ['Reading', s.read, s.sources] :
         s.busy ? ['Processing', s.completed, s.total] :
         s.errors ? ['Errors', s.errors, 0] : ['Ready', s.items, 0]
-      this.work.textContent = all ? `${word} ${done}/${all}` : `${word} ${done}`
-      if (all) this.work.append(Object.assign(document.createElement('progress'), { max: all, value: done }))
+      words.textContent = all ? `${word} ${done}/${all}` : `${word} ${done}`
+      bar.hidden = !all
+      if (all) Object.assign(bar, { max: all, value: done })
       this.work.classList.toggle('failed', !s.busy && s.errors > 0)
     })
 
@@ -324,7 +329,8 @@ class DBTiling extends HTMLElement {
       })
     }
 
-    // Choose what the focused window shows: a new view of a kind, a running terminal or REPL, or a new one.
+    // Choose what the focused window shows: a new view of a kind, a running terminal or REPL, or a
+    // new one. Each kind is listed by its name alone; a running terminal or REPL by its own label.
     // A new view can be of each kind that a view type of the host declares and that a renderer of this client draws.
     commands.set('window.open-view', {
       title: 'Open view',
@@ -333,8 +339,8 @@ class DBTiling extends HTMLElement {
         // The host gives the id of the new view. Two view types of one kind are told apart by the name of the type.
         const drawn = types.filter(({ kind }) => renderers.has(kind))
         const kinds = drawn.map(({ type, kind }) => ({
-          label: `New ${kind}`,
-          detail: drawn.filter(other => other.kind === kind).length > 1 ? type : kind,
+          label: kind,
+          detail: drawn.filter(other => other.kind === kind).length > 1 ? type : '',
           value: async () => {
             const { id } = await rt.request('views', 'view.add', { type })
             await this.list()
@@ -351,8 +357,8 @@ class DBTiling extends HTMLElement {
         const choices = [
           ...kinds,
           ...running,
-          { label: 'New terminal', detail: 'terminal', value: () => `terminal/${fresh()}` },
-          { label: 'New REPL', detail: 'REPL', value: () => `repl/${fresh()}` },
+          { label: 'terminal', detail: '', value: () => `terminal/${fresh()}` },
+          { label: 'REPL', detail: '', value: () => `repl/${fresh()}` },
         ]
         pick('View', choices, show)
       },

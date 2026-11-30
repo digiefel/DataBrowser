@@ -80,7 +80,7 @@ type, and runs the chosen command with Enter. Alt is the Option key on a Mac, an
 | Key | Command | What it does |
 | --- | --- | --- |
 | `Alt+P` | `palette.open` | Open the command palette |
-| `Alt+O` | `window.open-view` | Pick what the focused window shows in place of its view: `New <kind>`, a new view of that kind, for each kind that a view type of the host declares and that this client has a renderer for; a running terminal or REPL; or a new one. The old view goes, as with `window.close` |
+| `Alt+O` | `window.open-view` | Pick what the focused window shows in place of its view: a kind, such as `plot`, for a new view of that kind, for each kind that a view type of the host declares and that this client has a renderer for; a running terminal or REPL; or a new one. The old view goes, as with `window.close` |
 | `Alt+V` | `window.split-right` | Split the focused window; the new window is on the right, with a copy of the view, or a new terminal or REPL |
 | `Alt+S` | `window.split-down` | Split the focused window; the new window is below |
 | | `window.mirror` | Show the view of the focused window in a second window, on the right |
