@@ -462,8 +462,9 @@ opens. After such a change, the workspace writes the file again, within about a 
 ## Showing the views in a client
 
 `serve(workspace)` offers the workspace to clients on a Unix domain socket, and returns the
-server at once. It writes the path of the socket to the file `databrowser.socket` in the folder
-of the workspace, where a client finds it. `close` on the server ends every connection.
+server at once. It also logs two environment variables, with which a client finds the project.
+`close` on the server ends every connection. [Connecting](runtime-interface.md#Connecting)
+describes the socket.
 
 ```julia
 server = serve(workspace)
@@ -477,21 +478,21 @@ using WGLMakie, Bonito
 server = serve(workspace)
 ```
 
-DataBrowserLive, the desktop client, is in the folder `DataBrowserLive` of the repository. It
-connects to the host of the workspace in the folder that the environment variable
-`DATABROWSER_WORKSPACE` names, or in the current folder:
+DataBrowserLive, the desktop client, is in the folder `DataBrowserLive` of the repository.
+`open_browser` starts it with the two variables. To start it by hand, give it the values that
+`serve` logged, here `FOLDER` and `SOCKETS`:
 
 ```bash
 cd DataBrowserLive
 npm install
-DATABROWSER_WORKSPACE=FOLDER npm run tauri dev
+DATABROWSER_WORKSPACE=FOLDER DATABROWSER_SOCKETS=SOCKETS npm run tauri dev
 ```
 
 ```text
     julia examples/live.jl FOLDER                        npm run tauri dev
-    ┌──────────────────────────┐    the socket named     ┌──────────────────────────────┐
-    │ the workspace            │◀─ in FOLDER/        ───▶│ DataBrowserLive              │
-    │                          │   databrowser.socket    │                              │
+    ┌──────────────────────────┐                         ┌──────────────────────────────┐
+    │ the workspace            │◀── SOCKETS-host.sock ──▶│ DataBrowserLive              │
+    │                          │                         │                              │
     │   tree, table, plot      │                         │ ┌─────────┬────────────────┐ │
     │                          │                         │ │ tree    │ table          │ │
     │ serve(workspace)         │                         │ │         ├────────────────┤ │

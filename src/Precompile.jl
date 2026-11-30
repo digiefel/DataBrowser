@@ -70,8 +70,7 @@ function _precompile_browser(workspace, ids)::Nothing
         Dict("op" => "read", "address" => "view/value/input/items", "path" => [first(filter(id -> endswith(id, ".csv"), ids)), "subitems"]),
     ]
     server = serve(workspace)
-    found = joinpath(workspace.folder, SOCKET_FILENAME)
-    socket = Sockets.connect(read(found, String))
+    socket = Sockets.connect(sockets(workspace) * "-host.sock")
     ## A server that stops answering ends the workload with an error, rather than precompilation
     ## waiting for ever.
     timer = Timer(_ -> close(socket), 60)
@@ -87,13 +86,13 @@ function _precompile_browser(workspace, ids)::Nothing
         reply = MsgPack.unpack(read(socket, ltoh(read(socket, UInt32))))
         reply["op"] in ("read", "error") && get(reply, "request", nothing) !== nothing && (answered += 1)
     end
-    close(timer)
-    close(socket)
     ## The subitem of the selection is made by a job, which compiles once it ends.
     wait_workspace_idle!(workspace)
     close(server)
-    ## The task of `serve` ends once `close` has ended its `accept`, and removes the file last.
-    timedwait(() -> !isfile(found), 10)
+    ## The task of `serve` disconnects its clients last, which ends this read.
+    read(socket)
+    close(timer)
+    close(socket)
     return nothing
 end
 

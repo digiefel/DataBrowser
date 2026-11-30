@@ -3,13 +3,12 @@
 // and answers the five commands that the runtime client calls through `rust-side.ts`.
 
 import { decode, encode } from '@msgpack/msgpack'
-import { readFileSync } from 'node:fs'
 import net from 'node:net'
 
 /**
- * Serve `page`. A host is `{ prefix, file }`: the prefix of the addresses that it owns, and the
- * file where it writes the path of its socket. The result has `read` and `request`, with which
- * a check reaches a host itself, and `close`.
+ * Serve `page`. A host is `{ prefix, path }`: the prefix of the addresses that it owns, and the
+ * path of its socket. The result has `read` and `request`, with which a check reaches a host
+ * itself, and `close`.
  */
 export async function rustSide(page, hosts) {
   // The address of each subscription, by its number, and the reads and requests without a reply, by their request number.
@@ -44,12 +43,8 @@ export async function rustSide(page, hosts) {
   // every address, and sends again each read and request without a reply.
   const connect = host => {
     if (closed) return
-    let socket
-    try {
-      socket = net.createConnection(readFileSync(host.file, 'utf8'))
-    } catch {
-      return setTimeout(connect, 100, host)
-    }
+    // A connection that fails closes the socket, which connects again.
+    const socket = net.createConnection(host.path)
     let received = Buffer.alloc(0)
     socket.on('connect', () => {
       host.socket = socket

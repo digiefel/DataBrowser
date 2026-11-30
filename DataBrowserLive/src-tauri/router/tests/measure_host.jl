@@ -16,7 +16,7 @@ wait_workspace_idle!(workspace)
 visualize!(workspace, TableView(); id="table")
 visualize!(workspace, TableView(; rows=Computed(wide, Link("table", :selection))); id="wide")
 server = DataBrowser.serve(workspace)
-println("ready")
+println("Runtime interface at ", DataBrowser.sockets(workspace))
 for line in eachline(stdin)
     times = Float64[]
     before = read(workspace, "view/table/state/scrollTop").revision

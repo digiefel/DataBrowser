@@ -6,9 +6,10 @@
 import { chromium } from 'playwright'
 import { createServer } from 'vite'
 import { execFileSync, spawn } from 'node:child_process'
-import { mkdtempSync, writeFileSync } from 'node:fs'
+import { mkdtempSync, rmSync, writeFileSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
+import { createInterface } from 'node:readline'
 import { strict as assert } from 'node:assert'
 import { fileURLToPath } from 'node:url'
 import { rustSide } from './rust-side.mjs'
@@ -17,25 +18,32 @@ const root = fileURLToPath(new URL('../..', import.meta.url))
 const pictures = process.argv[2]
 const folder = mkdtempSync(join(tmpdir(), 'databrowser-'))
 const terminals = join(folder, 'databrowser.terminals')
+const terminalSocket = join(folder, 'terminal.sock')
 // The terminal server is built beside the client, and starts its processes in the repository. A
 // terminal runs the shell of the user, which here is `sh` with a plain prompt.
 const cargo = fileURLToPath(new URL('../src-tauri/Cargo.toml', import.meta.url))
 execFileSync('cargo', ['build', '--quiet', '--manifest-path', cargo, '-p', 'terminal-server'], { stdio: 'inherit' })
-const serve = () => spawn(fileURLToPath(new URL('../src-tauri/target/debug/terminal-server', import.meta.url)), ['--folder', terminals], { cwd: root, stdio: 'inherit', env: { ...process.env, SHELL: '/bin/sh', PS1: '$ ', ENV: '' } })
-let server = serve()
+const serve = () => spawn(fileURLToPath(new URL('../src-tauri/target/debug/terminal-server', import.meta.url)), ['--folder', terminals, '--socket', terminalSocket], { cwd: root, stdio: 'inherit', env: { ...process.env, SHELL: '/bin/sh', PS1: '$ ', ENV: '' } })
+let server
 const julia = spawn('julia', ['--project=examples', '--threads=auto', '-i', 'examples/live.jl', folder], { cwd: root, stdio: ['pipe', 'pipe', 'inherit'] })
 const vite = await createServer({ root: fileURLToPath(new URL('..', import.meta.url)), logLevel: 'error', server: { port: 0, strictPort: false } })
 const browser = await chromium.launch({ headless: true })
 let rust
 try {
-  await new Promise(resolve => julia.stdout.on('data', text => String(text).includes('Runtime interface') && resolve()))
+  // The host prints the start of the path of its socket once it serves.
+  const sockets = await new Promise(resolve => createInterface(julia.stdout).on('line', line => {
+    const found = line.match(/Runtime interface at (.*)/)
+    if (found) resolve(found[1])
+  }))
+  // The terminal server ends after 60 seconds without a client, and Julia can take longer to start.
+  server = serve()
   await vite.listen()
   const page = await browser.newPage({ viewport: { width: 1400, height: 900 }, deviceScaleFactor: 2, colorScheme: 'dark' })
   const errors = []
   page.on('pageerror', error => errors.push(String(error)))
   rust = await rustSide(page, [
-    { prefix: '', file: join(folder, 'databrowser.socket') },
-    { prefix: 'terminal/', file: join(terminals, 'terminal.socket') },
+    { prefix: '', path: `${sockets}-host.sock` },
+    { prefix: 'terminal/', path: terminalSocket },
   ])
   await page.goto(`${vite.resolvedUrls.local[0]}test/index.html`)
   // Alt+T opens a new terminal, whose address is in the layout.
@@ -185,6 +193,9 @@ try {
   rust?.close()
   await browser.close()
   await vite.close()
-  julia.kill('SIGKILL')
-  server.kill('SIGKILL')
+  // SIGTERM lets Julia remove its socket and its temporary folders. The socket of the terminal
+  // server is in the folder of the check.
+  if (julia.kill()) await new Promise(resolve => julia.on('exit', resolve))
+  if (server?.kill('SIGKILL')) await new Promise(resolve => server.on('exit', resolve))
+  rmSync(folder, { recursive: true, force: true })
 }

@@ -58,20 +58,27 @@ async fn request(router: State<'_, Router>, address: String, name: String, argum
 }
 
 fn main() {
-    // The folder of the workspace, which holds `databrowser.toml` and `databrowser.socket`, the
-    // file with the path of the socket of the Julia host.
-    let folder = std::path::PathBuf::from(std::env::var("DATABROWSER_WORKSPACE").unwrap_or_else(|_| ".".into()));
-    // The terminal server keeps the output of the terminals of the workspace in a folder beside
-    // `databrowser.toml`, and writes the path of its socket there. A terminal without a folder of
-    // its own starts in the folder of the workspace. The program is the file `terminal-server`
-    // beside this one.
+    // `open_browser` sets these variables, and `serve` logs them: the folder of the project, which
+    // holds `databrowser.toml`, and the start of the path of each socket of the project, such as
+    // `/tmp/databrowser-501/0f3a…`.
+    let (Some(folder), Ok(sockets)) = (std::env::var_os("DATABROWSER_WORKSPACE"), std::env::var("DATABROWSER_SOCKETS")) else {
+        eprintln!("Set DATABROWSER_WORKSPACE and DATABROWSER_SOCKETS to the values that `serve(workspace)` logs in Julia");
+        std::process::exit(2);
+    };
+    let folder = std::path::PathBuf::from(folder);
+    let host_socket = format!("{sockets}-host.sock").into();
+    let terminal_socket = std::path::PathBuf::from(format!("{sockets}-terminal.sock"));
+    // The terminal server of the project keeps the output of its terminals in a folder of their
+    // own beside `databrowser.toml`, named as the sockets are. A terminal without a folder of its
+    // own starts in the folder of the project. The program is the file `terminal-server` beside
+    // this one.
     // TODO: bundle the terminal server with the application.
-    let terminals = folder.join("databrowser.terminals");
     let start_terminals = {
-        let (workspace, terminals) = (folder.clone(), terminals.clone());
+        let terminals = folder.join("databrowser.terminals").join(sockets.rsplit('/').next().unwrap_or_default());
+        let socket = terminal_socket.clone();
         move || {
             let program = std::env::current_exe().expect("the client has a path").with_file_name("terminal-server");
-            match std::process::Command::new(&program).arg("--folder").arg(&terminals).current_dir(&workspace).spawn() {
+            match std::process::Command::new(&program).arg("--folder").arg(&terminals).arg("--socket").arg(&socket).current_dir(&folder).spawn() {
                 // The server leaves the session of the client, and this thread takes its exit.
                 Ok(mut server) => drop(std::thread::spawn(move || server.wait())),
                 Err(error) => eprintln!("{} does not start: {error}", program.display()),
@@ -80,8 +87,8 @@ fn main() {
     };
     // The hosts, each with the prefix of the addresses that it owns.
     let hosts = vec![
-        Host { prefix: "".into(), socket: folder.join("databrowser.socket"), start: None },
-        Host { prefix: "terminal/".into(), socket: terminals.join("terminal.socket"), start: Some(Box::new(start_terminals)) },
+        Host { prefix: "".into(), socket: host_socket, start: None },
+        Host { prefix: "terminal/".into(), socket: terminal_socket, start: Some(Box::new(start_terminals)) },
     ];
 
     tauri::Builder::default()

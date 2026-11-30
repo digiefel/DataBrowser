@@ -7,15 +7,16 @@
 import { chromium } from 'playwright'
 import { createServer } from 'vite'
 import { spawn } from 'node:child_process'
-import { mkdtempSync } from 'node:fs'
+import { mkdtempSync, rmSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
+import { createInterface } from 'node:readline'
 import { strict as assert } from 'node:assert'
 import { fileURLToPath } from 'node:url'
 import { rustSide } from './rust-side.mjs'
 
 const root = fileURLToPath(new URL('../..', import.meta.url))
-// The folder of the workspace, where the host writes the path of its socket.
+// The folder of the project.
 const folder = mkdtempSync(join(tmpdir(), 'databrowser-'))
 const julia = spawn('julia', ['--project=examples', '--threads=auto', '-i', 'examples/live.jl', folder], {
   cwd: root,
@@ -25,14 +26,17 @@ const vite = await createServer({ root: fileURLToPath(new URL('..', import.meta.
 const browser = await chromium.launch({ headless: true })
 let rust
 try {
-  // The host prints the folder once it serves.
-  await new Promise(resolve => julia.stdout.on('data', text => String(text).includes('Runtime interface') && resolve()))
+  // The host prints the start of the path of its socket once it serves.
+  const sockets = await new Promise(resolve => createInterface(julia.stdout).on('line', line => {
+    const found = line.match(/Runtime interface at (.*)/)
+    if (found) resolve(found[1])
+  }))
   await vite.listen()
   const page = await browser.newPage({ viewport: { width: 1000, height: 600 }, colorScheme: 'light' })
   const errors = []
   page.on('pageerror', error => errors.push(String(error)))
 
-  rust = await rustSide(page, [{ prefix: '', file: join(folder, 'databrowser.socket') }])
+  rust = await rustSide(page, [{ prefix: '', path: `${sockets}-host.sock` }])
   await page.goto(`${vite.resolvedUrls.local[0]}test/index.html`)
 
   // What a screenshot of a plot shows: the number of its colours, the colour of its background,
@@ -133,5 +137,7 @@ try {
   rust?.close()
   await browser.close()
   await vite.close()
-  julia.kill('SIGKILL')
+  // SIGTERM lets Julia remove its socket and its temporary folders.
+  if (julia.kill()) await new Promise(resolve => julia.on('exit', resolve))
+  rmSync(folder, { recursive: true, force: true })
 }

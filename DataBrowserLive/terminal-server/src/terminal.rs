@@ -5,6 +5,7 @@
 use std::collections::BTreeMap;
 use std::fs;
 use std::io::{Read, Write};
+use std::os::unix::fs::MetadataExt;
 use std::path::PathBuf;
 use std::sync::{mpsc, Arc, Mutex};
 use std::thread;
@@ -86,13 +87,12 @@ fn text(error: impl ToString) -> String {
     error.to_string()
 }
 
-/// The name of the file, in the folder of the server, that holds the path of the socket.
-pub const SOCKET_FILENAME: &str = "terminal.socket";
-
 /// Everything the server holds, shared by all its threads.
 pub struct Server {
     pub folder: PathBuf,
     pub socket: PathBuf,
+    /// The number of the file of the socket, which differs from that of a later server.
+    pub inode: u64,
     pub terminals: Mutex<BTreeMap<String, Arc<Terminal>>>,
     pub clients: Mutex<Vec<Arc<Client>>>,
 }
@@ -225,13 +225,10 @@ impl Server {
         for terminal in self.terminals.lock().unwrap().values() {
             terminal.kill();
         }
-        // The file with the path of the socket may belong to a later server of the same folder.
-        let found = self.folder.join(SOCKET_FILENAME);
-        if fs::read_to_string(&found).is_ok_and(|path| self.socket == PathBuf::from(path)) {
-            let _ = fs::remove_file(found);
+        // If something deleted the socket of this server, the path may lead to that of a later one.
+        if fs::metadata(&self.socket).is_ok_and(|file| file.ino() == self.inode) {
+            let _ = fs::remove_file(&self.socket);
         }
-        let _ = fs::remove_file(&self.socket);
-        let _ = self.socket.parent().map(fs::remove_dir);
         std::process::exit(0)
     }
 }

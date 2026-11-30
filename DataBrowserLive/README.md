@@ -169,19 +169,25 @@ and the commands are the table `commands`.
 
 ## Run
 
+`open_browser(workspace)` in Julia starts the built client. To start a development version, serve
+a workspace first, such as the one of `examples/live.jl`:
+
 ```bash
-npm install
-npm run tauri dev
+mkdir -p /tmp/live
+julia --project=examples --threads=auto examples/live.jl /tmp/live    # from the repository
 ```
 
-The client shows the workspace whose folder the environment variable `DATABROWSER_WORKSPACE`
-names, or the workspace of the current folder. The folder is the one that holds
-`databrowser.toml`: `serve(workspace)` in Julia writes there, in `databrowser.socket`, the path of
-the socket that the client connects to. For example, with the workspace of `examples/live.jl`:
+`serve` logs two environment variables, with which the client finds the project:
+
+- `DATABROWSER_WORKSPACE` is the folder of the project, which holds `databrowser.toml`.
+- `DATABROWSER_SOCKETS` is the start of the paths of the sockets of the project, such as
+  `/tmp/databrowser-501/0f3a9c…`.
+
+Start the client with the values of the log. They stay the same each time the project opens:
 
 ```bash
-julia --project=examples --threads=auto examples/live.jl /tmp/live    # from the repository
-DATABROWSER_WORKSPACE=/tmp/live npm run tauri dev
+npm install
+DATABROWSER_WORKSPACE=/tmp/live DATABROWSER_SOCKETS=SOCKETS npm run tauri dev
 ```
 
 The web page of the client reaches the workspace only through its Rust side:
@@ -193,7 +199,7 @@ The web page of the client reaches the workspace only through its Rust side:
 ```
 
 The Rust side starts the terminal server when the first terminal needs it. The server keeps the
-output of the terminals in the folder `databrowser.terminals` of the workspace, and keeps their
+output of the terminals in a folder of the project, inside `databrowser.terminals`, and keeps their
 processes running while the client restarts; `terminal-server/README.md` describes it.
 
 A window that shows a terminal reads the last 1 MiB of its output, then the bytes that the process

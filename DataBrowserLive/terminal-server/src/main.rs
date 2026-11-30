@@ -5,49 +5,44 @@ mod client;
 mod output;
 mod terminal;
 
-use std::ffi::{CString, OsString};
-use std::os::unix::ffi::{OsStrExt, OsStringExt};
+use std::os::unix::fs::MetadataExt;
 use std::os::unix::net::{UnixListener, UnixStream};
 use std::path::PathBuf;
 use std::sync::Arc;
 use std::thread;
 use std::time::{Duration, Instant};
 
-use terminal::{Server, SOCKET_FILENAME};
+use terminal::Server;
 
 // TODO: Windows. A named pipe replaces the Unix domain socket, and `output.rs` needs a ranged read.
 fn main() {
-    // Read the settings: `--folder <path>` and `--idle-seconds <number>`.
+    // Read the settings: `--folder <path>`, `--socket <path>` and `--idle-seconds <number>`.
     let arguments: Vec<String> = std::env::args().collect();
     let setting = |name: &str| {
         let index = arguments.iter().position(|argument| argument == name)?;
         arguments.get(index + 1).cloned()
     };
-    let Some(folder) = setting("--folder").map(PathBuf::from) else {
-        eprintln!("usage: terminal-server --folder <path> [--idle-seconds <number>]");
+    let path = |name: &str| setting(name).map(PathBuf::from);
+    let (Some(folder), Some(socket)) = (path("--folder"), path("--socket")) else {
+        eprintln!("usage: terminal-server --folder <path> --socket <path> [--idle-seconds <number>]");
         std::process::exit(2);
     };
     let idle = setting("--idle-seconds").and_then(|text| text.parse().ok()).unwrap_or(60);
     let idle = Duration::from_secs(idle);
-    std::fs::create_dir_all(&folder).expect("the folder cannot be made");
 
-    // One server for each folder: a socket that answers belongs to a server that runs. The file
-    // `terminal.socket` of the folder holds the path of the socket.
-    let found = folder.join(SOCKET_FILENAME);
-    if std::fs::read_to_string(&found).is_ok_and(|path| UnixStream::connect(path).is_ok()) {
-        eprintln!("a terminal server already runs in {}", folder.display());
+    // One server for each socket: a socket that answers belongs to a server that runs, and any
+    // other is left from a server that ended without `stop`.
+    if UnixStream::connect(&socket).is_ok() {
+        eprintln!("a terminal server already listens on {}", socket.display());
         return;
     }
-    // The operating system limits a socket path to about 100 bytes, so the socket is in a new
-    // temporary folder, which only this user can open, as the socket of the Julia host is.
-    let template = std::env::temp_dir().join("databrowser_XXXXXX");
-    let template = CString::new(template.as_os_str().as_bytes()).expect("a path has no zero byte");
-    let made = unsafe { libc::mkdtemp(template.into_raw()) };
-    assert!(!made.is_null(), "the temporary folder cannot be made");
-    let made = unsafe { CString::from_raw(made) };
-    let socket = PathBuf::from(OsString::from_vec(made.into_bytes())).join("terminal.sock");
+    std::fs::create_dir_all(&folder).expect("the folder cannot be made");
+    if let Some(parent) = socket.parent() {
+        std::fs::create_dir_all(parent).expect("the folder of the socket cannot be made");
+    }
+    let _ = std::fs::remove_file(&socket);
     let listener = UnixListener::bind(&socket).expect("the socket cannot be made");
-    std::fs::write(&found, socket.as_os_str().as_bytes()).expect("the path of the socket cannot be written");
+    let inode = std::fs::metadata(&socket).expect("the socket has an inode").ino();
 
     unsafe {
         // Leave the session of the process that started the server, so the server outlives it.
@@ -61,6 +56,7 @@ fn main() {
     let server = Arc::new(Server {
         folder,
         socket,
+        inode,
         terminals: Default::default(),
         clients: Default::default(),
     });

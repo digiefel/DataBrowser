@@ -1,6 +1,5 @@
 # The *runtime interface* is the protocol between a client, which shows the views of a workspace,
-# and the Julia process that holds the workspace. `serve` offers it on a Unix domain socket, and
-# writes the path of the socket to the file `databrowser.socket` in the folder of the workspace.
+# and the Julia process that holds the workspace. `serve` offers it on a Unix domain socket.
 # Each frame is a 4-byte little-endian length followed by one MessagePack map with a field `op`:
 #
 # ```text
@@ -72,8 +71,14 @@ held(cell) = JSON.json(cell)
 # Whether `held` gives the JSON text of `cell`.
 encoded(cell) = !(cell isa Union{Missing,Real,AbstractString,Symbol,AbstractVector})
 
-# The name of the file, in the folder of the workspace, that holds the path of the socket.
-const SOCKET_FILENAME = "databrowser.socket"
+# The start of the path of each socket of the project that `workspace` opened, such as
+# `/tmp/databrowser-501/0f3a…`, where 501 is the number of the user. A project has the same sockets
+# each time it opens. The operating system limits the path of a socket to about 100 bytes, so the
+# path holds a hash of the folder and the name of the project, whatever their length.
+function sockets(workspace)::String
+    project = realpath(workspace.folder) * "\n" * DataBrowserAPI.project_name(workspace.project)
+    return "/tmp/databrowser-$(Libc.getuid())/" * bytes2hex(DataBrowserCore.Workspace.sha1(project))[1:16]
+end
 
 # Bytes that MessagePack writes as one binary field: a vector, or the bytes of an `IOBuffer` from its
 # start, which a frame takes with no copy. A `Vector{UInt8}` alone would become a list of numbers.
@@ -166,29 +171,32 @@ server = DataBrowser.serve(workspace)
 close(server)
 ```
 
-The operating system limits the path of a socket to about 100 bytes, so the socket is the file
-`host.sock` in a new temporary folder, which only the user of this process can open. `serve`
-writes the path of the socket to the text file `databrowser.socket` in the folder of the
-workspace, next to `databrowser.toml`: a client reads that file to find the host of a workspace.
-`close` removes both files. `serve` throws when another process serves the workspace.
+The socket is the file `/tmp/databrowser-<user number>/<hash>-host.sock`, where the hash stands for
+the folder and the name of the project. `serve` logs the two environment variables with which
+DataBrowserLive finds the project when it is started by hand. `close` on the server removes the
+socket, and so does the end of the Julia process. After a crash, the next `serve` of the project
+replaces the socket. `serve` throws when the project is already served.
 
 `serve` also calls `serve_plots` of DataBrowserPlots, which draws each `PlotView` of the workspace
 in a web page. `close` on the returned server also ends these pages.
 """
 function serve(workspace)
     ## TODO: a named pipe on Windows.
-    found = joinpath(workspace.folder, SOCKET_FILENAME)
+    path = sockets(workspace) * "-host.sock"
     served = try
-        close(Sockets.connect(read(found, String)))
+        close(Sockets.connect(path))
         true
     catch
-        ## No file, or the file of a host that ended without `close`.
+        ## No socket, or the socket of a host that ended without `close`.
         false
     end
-    served && error("Another process serves the workspace: see '$found'")
-    path = joinpath(mktempdir(; prefix="databrowser_"), "host.sock")
+    served && error("The project '$(DataBrowserAPI.project_name(workspace.project))' of '$(workspace.folder)' is already served: close its browser or its server first")
+    mkpath(dirname(path))
+    rm(path; force=true)
     server = Sockets.listen(path)
-    write(found, path)
+    ## `close` removes the socket.
+    atexit(() -> close(server))
+    @info "Serving the project: DATABROWSER_WORKSPACE='$(workspace.folder)' DATABROWSER_SOCKETS='$(sockets(workspace))'"
     plots = DataBrowserPlots.serve_plots(workspace)
     repls = REPLs()
     errormonitor(Threads.@spawn begin
@@ -211,10 +219,10 @@ function serve(workspace)
             ## `close` on the server ends `accept` with an error.
             isopen(server) && rethrow()
         finally
-            foreach(close, clients)
             close(repls)
-            rm(found; force=true)
             close(plots)
+            ## The clients disconnect last: precompilation waits for that to know that this task ends.
+            foreach(close, clients)
         end
     end)
     return server

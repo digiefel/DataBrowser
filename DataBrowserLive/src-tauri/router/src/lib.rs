@@ -38,10 +38,8 @@ use std::path::PathBuf;
 use std::sync::{Arc, Mutex, Weak};
 use std::time::Duration;
 
-/// A host: the prefix of the addresses that it owns, and the socket that it listens on.
-/// The prefix `""` owns every address that no longer prefix owns. `socket` is the path of the
-/// socket, or of a text file that holds the path of the socket, as the Julia host writes in
-/// `databrowser.socket`: the router reads that file before each connection.
+/// A host: the prefix of the addresses that it owns, and the path of the socket that it listens
+/// on. The prefix `""` owns every address that no longer prefix owns.
 ///
 /// With `start`, the router connects to the host only once a message is sent to one of its
 /// addresses, and calls `start` when the host does not answer, and again every 2 seconds while it
@@ -154,7 +152,7 @@ fn serve(shared: Weak<Shared>, host: usize) {
         let Host { socket, start, .. } = &router.hosts[host];
         // A host that the router starts waits for its first message.
         let wanted = start.is_none() || router.state.lock().unwrap().wanted[host];
-        let stream = wanted.then(|| UnixStream::connect(std::fs::read_to_string(socket).map_or(socket.clone(), PathBuf::from)).ok()).flatten();
+        let stream = wanted.then(|| UnixStream::connect(socket).ok()).flatten();
         let Some(mut stream) = stream else {
             // The process gets 2 seconds to listen before the next start.
             if let Some(start) = start.as_ref().filter(|_| wanted && failed % 10 == 0) {

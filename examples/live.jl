@@ -14,9 +14,9 @@ using DataFrames: DataFrame
 # With these two packages loaded, `serve` draws each plot view in a web page.
 using WGLMakie, Bonito
 
-# The workspace keeps its views in `databrowser.toml`, in the folder of the active Julia environment,
-# and `serve` writes the path of its socket there. This example uses the folder given as its first argument, or
-# a temporary folder, where each run starts without views.
+# The project keeps its views in `databrowser.toml`, in the folder of the active Julia environment.
+# This example uses the folder given as its first argument, or a temporary folder, where each run
+# starts without views.
 folder = isempty(ARGS) ? mktempdir() : ARGS[1]
 Base.set_active_project(joinpath(folder, "Project.toml"))
 
@@ -53,7 +53,8 @@ visualize!(workspace, ValueView(); id="value")
 visualize!(workspace, TableView(; rows=Link("value", :selection)); id="part")
 
 server = serve(workspace)
-println("Runtime interface of ", folder)
+# The checks of DataBrowserLive read the start of the paths of the sockets from this line.
+println("Runtime interface at ", DataBrowser.sockets(workspace))
 while !isinteractive() && isopen(server)
     sleep(1)
 end

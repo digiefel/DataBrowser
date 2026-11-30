@@ -12,19 +12,25 @@ the protocol through four functions and never builds a message itself.
 
 ## Connecting
 
-`serve(workspace)` offers the runtime interface on a Unix domain socket. The operating system
-limits the path of a socket to about 100 bytes, so the socket is the file `host.sock` in a new
-temporary folder, and `serve` writes its path to the text file `databrowser.socket` in the folder
-of the workspace, next to `databrowser.toml`. A client reads that file to find the host of a
-workspace, and any program of the same user can connect. `close` on the server removes both files.
+`serve(workspace)` offers the runtime interface on a Unix domain socket, a file through which two
+programs on one computer exchange messages. The messages stay in memory. Each project has two
+sockets, with the same paths each time it opens:
 
 ```text
-    the folder of the workspace           a temporary folder
-    ┌──────────────────────────────┐      ┌───────────────────────┐
-    │ databrowser.toml             │      │ host.sock             │◀── a client connects here
-    │ databrowser.socket ──────────┼─────▶│                       │
-    └──────────────────────────────┘      └───────────────────────┘
+    /tmp/databrowser-501/0f3a9c…-host.sock        the Julia host
+    /tmp/databrowser-501/0f3a9c…-terminal.sock    the terminal server, which runs the terminals
+                     │   └─ a hash of the folder and the name of the project
+                     └─ the number of the user, which `id -u` prints
 ```
+
+The operating system limits the path of a socket to about 100 bytes. The hash has 16 characters
+however long the path of the project's folder is, so every path fits.
+
+`open_browser` gives DataBrowserLive the part of the paths before `-host.sock` in the environment
+variable `DATABROWSER_SOCKETS`, and `serve` logs it for a client that you start by hand. Any
+program of the same user can connect. `close` on the server removes the socket of the host, and
+so does the end of the Julia process. If Julia crashes, the next `serve` of the project replaces
+the socket. A project that is already served cannot be served again.
 
 Every value has an *address*, a string such as `views` or `view/table/input/rows`, and a
 *revision*, a number that increases each time the value changes;
@@ -48,9 +54,9 @@ The crate `DataBrowserLive/src-tauri/router` is the Rust side without a window: 
 same four operations for Rust code.
 
 The Rust side starts the terminal server itself, at the first message for an address that starts
-with `terminal/`, and again whenever the server does not answer. The server keeps its files in the
-folder `databrowser.terminals` of the folder of the workspace, and writes the path of its socket
-to the file `terminal.socket` there, as the Julia host does in `databrowser.socket`.
+with `terminal/`, and again whenever the server does not answer. Each project has its own terminal
+server, which keeps the output of the terminals in `databrowser.terminals/<hash>` in the folder of
+the project, where the hash is the one in the paths of the sockets.
 
 A value travels as bytes in the reply to a read, also a large array.
 TODO: the Rust side reads a stored array in place, from a file that the host and the client both
