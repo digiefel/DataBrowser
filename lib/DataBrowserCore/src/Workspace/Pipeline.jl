@@ -252,9 +252,9 @@ function assign!(workspace::Workspace, x::String, value::Computation)::Int32
     end
     before = get(engine.computation, c, nothing)
     isequal(before, value) && return c
-    before === nothing || follow_items!(workspace, c, before, false)
+    before === nothing || follow_items!(engine, c, before, false)
     engine.computation[c] = value
-    follow_items!(workspace, c, value, true)
+    follow_items!(engine, c, value, true)
     push!(engine.written.selections, n)
     follow!(workspace, c)
     mark_stale!(workspace, c)
@@ -273,7 +273,7 @@ function unassign!(workspace::Workspace, x::AbstractString)::Nothing
     c = n == 0 ? Int32(0) : assigned(engine, n)
     c == 0 && error("The workspace has no item with the id \"$x\" that a computation assigned to it gives")
     value = get(engine.computation, c, nothing)
-    value === nothing || follow_items!(workspace, c, value, false)
+    value === nothing || follow_items!(engine, c, value, false)
     push!(engine.written.selections, n)
     delete_pipeline_tree!(workspace, c)
     return nothing
@@ -289,20 +289,15 @@ function assigned(engine::Engine, x::Integer)::Int32
 end
 
 # The computation `c`, assigned to an item, joins the followers of each item among the arguments of
-# `value`, or with `on = false`, leaves them. Each change makes a new dictionary of followers, which
-# a window reads without the bookkeeper (see `selected_positions`), and gives the inputs that hold
-# the item a new revision, through `tell!`, so that a window highlights the parts of its subitems again.
-function follow_items!(workspace::Workspace, c::Int32, value::Computation, on::Bool)::Nothing
-    engine, items = workspace.engine, workspace.items
+# `value`, or with `on = false`, leaves them.
+function follow_items!(engine::Engine, c::Int32, value::Computation, on::Bool)::Nothing
     for arg in value.args
         arg isa Latest || continue
         n = get!(engine.ids, arg.id)
-        found = filter(f -> first(f) != c, get(engine.followers, n, Pair{Int32,Computation}[]))
-        on && push!(found, c => value)
-        engine.followers = isempty(found) ? Base.delete(engine.followers, n) : Base.PersistentDict(engine.followers, n => found)
-        @lock items.lock push!(items.untold, n)
+        found = get!(Vector{Int32}, engine.followers, n)
+        on ? (c in found || push!(found, c)) : filter!(!=(c), found)
+        isempty(found) && delete!(engine.followers, n)
     end
-    notify(workspace.views.event)
     return nothing
 end
 
@@ -439,6 +434,7 @@ function replace_outputs!(workspace::Workspace, c::Integer, outs::Union{Nothing,
         engine.value_members[v] = out.members
         engine.value_groups[v] = out.groups
         engine.value_eager[v] = out.eager
+        set_parent!(workspace, v, isempty(out.parent) ? Int32(0) : get!(engine.ids, out.parent), out.parentindices)
         engine.metadata[ItemKey(v)] = out.metadata
         delete!(engine.earlier_hash, v)
         if at === nothing || get(engine.value_hash, v, UInt64(0)) != out.hash
@@ -541,7 +537,7 @@ function sync_versions!(workspace::Workspace, c::Integer, x::Int32, given::Vecto
     if gives != (c in engine.versions[x])
         gives ? push!(engine.versions, x, c, engine.depth) : delete!(engine.versions, x, c)
         ## The computations assigned to items that take the latest version of `x` follow it.
-        isempty(engine.followers) || foreach(f -> follow!(workspace, first(f)), get(engine.followers, x, ()))
+        isempty(engine.followers) || foreach(f -> follow!(workspace, f), get(engine.followers, x, ()))
     end
     if had != (engine.versions.latest[x] != 0)
         origin = engine.origin[c]
@@ -762,6 +758,7 @@ function free_value!(workspace::Workspace, v::Int32)::Nothing
             engine.next_claim[at] = engine.next_claim[v]
         end
     end
+    set_parent!(workspace, v, Int32(0), NO_PARENTINDICES)
     forget!(workspace, engine.value_type[v], engine.value_revision[v], engine.maker[v])
     delete!(workspace.unwritten, v)
     delete!(engine.metadata, ItemKey(v))
@@ -773,6 +770,31 @@ function free_value!(workspace::Workspace, v::Int32)::Nothing
     end
     ## TODO: a key that a computation given to `evaluate` takes stays taken until the workspace closes.
     engine.uses[v] == 0 ? (engine.number[v] = 0; push!(engine.free_values, v)) : (engine.number[v] = x)
+    return nothing
+end
+
+"""
+    set_parent!(workspace, v, parent, indices)
+
+Make the value `v` a part of the data of the item with the number `parent`, at `indices`, or with
+`parent = 0`, a part of no item: `v` leaves the subitems of the item before, and joins those of
+`parent`. An item whose subitems or their `indices` change counts as changed, so the inputs that
+hold it get a new revision at the next publish, and the windows that show it highlight them again.
+"""
+function set_parent!(workspace::Workspace, v::Int32, parent::Int32, indices::Vector{Vector{StepRange{Int,Int}}})::Nothing
+    engine = workspace.engine
+    before = engine.value_parent[v]
+    before == parent == 0 && return nothing
+    before == parent && engine.value_parentindices[v] == indices && return nothing
+    ## Each change puts a new vector in the cell, which a window may be reading.
+    if before != parent && before != 0
+        found = filter(!=(v), engine.subitems[before])
+        engine.subitems[before] = isempty(found) ? NO_SUBITEMS : found
+        push!(workspace.changed, before)
+    end
+    before != parent && parent != 0 && (engine.subitems[parent] = push!(copy(engine.subitems[parent]), v))
+    engine.value_parent[v], engine.value_parentindices[v] = parent, indices
+    parent == 0 || push!(workspace.changed, parent)
     return nothing
 end
 

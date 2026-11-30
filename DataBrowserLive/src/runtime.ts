@@ -54,6 +54,8 @@ export type Reply = { revision: number; working: boolean; type?: string; represe
   | { kind: 'scalar'; value: unknown }
   | { kind: 'failure'; message: string }
   | { kind: 'structure'; fields: Field[]; total: number }
+  /** For each subitem of an item, its id, and for each dimension of the data, the positions that it holds, as sorted ranges. */
+  | { kind: 'subitems'; subitems: { id: string; indices: Span[][] }[] }
   | { kind: 'representation'; mime: string; bytes: Uint8Array }
 )
 

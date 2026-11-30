@@ -43,7 +43,7 @@
 const CATALOG_FILENAME = "catalog.lmdb"
 
 # The version of the layout of the entries; a catalog of another version is emptied.
-const CATALOG_VERSION = UInt32(5)
+const CATALOG_VERSION = UInt32(6)
 
 # The version of the layout of an entry of the selections, the first bytes of the entry; an entry
 # of another version is dropped.
@@ -129,6 +129,14 @@ function encode(io::IO, catalog::Catalog, ::Type{Vector{T}}, x::AbstractVector) 
     return nothing
 end
 decode(io::IO, catalog::Catalog, ::Type{Vector{T}}) where {T} = T[decode(io, catalog, T) for _ in 1:read(io, UInt32)]
+
+encode(io::IO, ::Catalog, ::Type{StepRange{Int,Int}}, x::StepRange{Int,Int}) = (write(io, first(x), step(x), last(x)); nothing)
+decode(io::IO, ::Catalog, ::Type{StepRange{Int,Int}}) = read(io, Int):read(io, Int):read(io, Int)
+# A value that is a part of no item shares the one empty vector.
+function decode(io::IO, catalog::Catalog, ::Type{Vector{Vector{StepRange{Int,Int}}}})
+    n = read(io, UInt32)
+    return n == 0 ? NO_PARENTINDICES : Vector{StepRange{Int,Int}}[decode(io, catalog, Vector{StepRange{Int,Int}}) for _ in 1:n]
+end
 
 function encode(io::IO, catalog::Catalog, ::Type{Union{Nothing,T}}, x) where {T}
     write(io, x !== nothing)
@@ -234,7 +242,8 @@ computation_columns(engine::Engine) = (engine.kind, engine.target, engine.input,
 edge_columns(engine::Engine) = (engine.edge_input, engine.edge_reader, engine.next_input, engine.prev_input,
     engine.next_reader, engine.prev_reader, engine.weak)
 value_columns(engine::Engine) = (engine.number, engine.maker, engine.value_type, engine.type_number, engine.value_label,
-    engine.value_members, engine.value_groups, engine.value_eager, engine.value_revision, engine.next_value,
+    engine.value_members, engine.value_groups, engine.value_eager, engine.value_parent, engine.value_parentindices,
+    engine.value_revision, engine.next_value,
     engine.next_claim, engine.uses)
 
 # One cell after the other, through the tuple, so that each call knows the type of its column.
@@ -445,6 +454,9 @@ end
 
 function decode_value!(io::IO, catalog::Catalog, engine::Engine, v::Int32)::Nothing
     decode_cells!(io, catalog, value_columns(engine), v)
+    ## The subitems of each item follow from the values (see `set_parent!`).
+    parent = engine.value_parent[v]
+    parent == 0 || (engine.subitems[parent] = push!(copy(engine.subitems[parent]), v))
     n = read(io, UInt32)
     n == 0 || (engine.stated[v] = Tuple{Int32,Int32}[(read(io, Int32), read(io, Int32)) for _ in 1:n])
     h = read(io, UInt64)

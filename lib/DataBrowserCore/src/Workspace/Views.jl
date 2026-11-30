@@ -39,7 +39,7 @@
 #
 # One task of the workspace, `tell!`, gives each input its revisions and calls the functions given
 # to `subscribe`. An input gets a new revision when it holds other ids, or when one of its items
-# gets a new result, label, tags, metadata or readiness, so a change of an item wakes only the subscribers of
+# gets a new result, label, tags, metadata, readiness or subitems, so a change of an item wakes only the subscribers of
 # the inputs that hold it. The task sleeps until a value may have changed: `select!` and `tag!` wake it when they publish the shared state,
 # the publishing task `keep!` ([`Items.jl`](Items.md)) wakes it when it publishes a version of the
 # table `items`, which also follows a change of the project's code, and `write!` and `visualize!`
@@ -258,8 +258,8 @@ The revision of the value at `address`: a number that increases each time the va
   workspace: a read, a `process`, a batch of source items or a change of the selection.
 - `timeline` counts its windows, one each second.
 - An input counts its changes: other ids, as after `select!` for a `LiveSelection` or after a write
-  to the output that a `Link` names, and a new result, label, tags, metadata or readiness of one
-  of its items. A `Computed` input also counts each time its computation starts, and each time its
+  to the output that a `Link` names, and a new result, label, tags, metadata, readiness or
+  subitems of one of its items. A `Computed` input also counts each time its computation starts, and each time its
   result is ready. The task [`tell!`](@ref) counts them, shortly after each change.
 """
 function revision(workspace::Workspace, address::AbstractString)::Int
@@ -314,9 +314,8 @@ given to [`subscribe`](@ref), until the workspace stops. The workspace starts th
 opens. The task sleeps until `views.event` wakes it, and then
 
 1. takes the items that changed since it last woke: the items that `keep!` gave it, which were
-   added or removed, or got a new result, label, groups, metadata or readiness; the items whose
-   tags changed; and the items of which a subitem was assigned or removed (see
-   [The parts of an item that subitems hold](#The-parts-of-an-item-that-subitems-hold));
+   added or removed, or got a new result, label, groups, metadata, readiness or subitems (see
+   [The subitems of an item](#The-subitems-of-an-item)); and the items whose tags changed;
 2. gives a new revision to each input that holds one of these items, and to each input whose ids
    come from another list than before: another selection for a `LiveSelection`, a write to the
    output that a `Link` names, or another result
@@ -658,82 +657,55 @@ function loaded(workspace::Workspace, address::AbstractString, id::AbstractStrin
     end
 end
 
-# ## The parts of an item that subitems hold
+# ## The subitems of an item
 #
 # A window that shows the data of an item highlights the parts that its subitems hold: the subitems
 # that a view makes of the item when a person selects a part of its data (see
 # [Outputs that hold a selection](#Outputs-that-hold-a-selection)), and those that a script
-# assigns, as `workspace["peak"] = view(a, 3:5, :)`. A read with the path `[id, "selected"]` gives
-# these parts as an array of `Bool` of the size of the data, `true` at each position of a subitem,
-# as `parentindices` gives it:
+# assigns, as `workspace["peak"] = view(a, 3:5, :)`. A read with the path `[id, "subitems"]` gives,
+# for each subitem, its id and where it is in the data of the item, as its value gives it with
+# `parentindices`: for each dimension, the positions as sorted ranges.
 #
 # ```text
 #     write!(workspace, "view/value/output/selection", Dict("a.csv" => [[3, 4, 5], ":"]))
 #
-#     read(workspace, "view/other/input/items"; path=["a.csv", "selected"], ranges=[1:6, 1:2])
-#         values  false  false  true  true  true  false     column 1
-#                 false  false  true  true  true  false     column 2
+#     read(workspace, "view/other/input/items"; path=["a.csv", "subitems"]).subitems
+#         [(id = "value/selection/a.csv", indices = [[3:1:5], [1:1:2]])]
 # ```
 #
-# The subitems of an item are among the computations that follow it (`followers` of the engine; see
-# [Items assigned to computations](Pipeline.md#Items-assigned-to-computations)), which the
-# bookkeeper keeps in a dictionary that it replaces at each change, so a read takes them without
-# waiting for the bookkeeper. The array holds no element: each element that a read asks for is
-# computed from the positions of the subitems, so a read takes the time of the part that it returns,
-# beside the time of `view` and `parentindices` on the data. An item without subitems gives
-# `nothing` after one look in the dictionary. When a subitem is assigned or removed, the inputs that
-# hold its item get a new revision (see [`tell!`](@ref)), so the windows that show it read again.
+# A worker finds these positions once, when it describes the value of the subitem, and the engine
+# keeps them with the value, and the values of the subitems of each item (see `set_parent!`). A read
+# takes them from there, without the data of the item, so it takes the time of the number of
+# subitems and of their ranges, whatever the size of the data; an item without subitems costs one
+# cell of a column. A change of the subitems of an item is a change of the item, which gives the
+# inputs that hold it a new revision (see [`tell!`](@ref)).
 
 """
-    SelectedPositions{N} <: AbstractArray{Bool,N}
+    subitems(workspace, id) -> NamedTuple
 
-Internal. The positions of the data of an item that its subitems hold: an array of the size of the
-data, `true` at each position that is in the `parentindices` of a subitem.
+Internal. The reply to a read of `[id, "subitems"]`: of the kind `:subitems`, with `subitems`, one
+entry for each subitem of the item `id`, its `id` and its `indices`, for each dimension of the data
+the positions of the subitem as sorted ranges. The read asks for the subitems whose value is stale
+ahead of background work, as after a new version of the item; until then, they keep the positions
+of their last value.
 """
-struct SelectedPositions{N} <: AbstractArray{Bool,N}
-    size::NTuple{N,Int}
-    ## The positions of each subitem in each dimension. A list of positions is a `BitSet`, so that
-    ## an element takes the same time for a subitem of any size.
-    parts::Vector{NTuple{N,Any}}
-end
-Base.size(x::SelectedPositions) = x.size
-Base.getindex(x::SelectedPositions{N}, i::Vararg{Int,N}) where {N} = any(p -> all(d -> i[d] in p[d], 1:N), x.parts)
-
-"""
-    selected_positions(workspace, item) -> Union{Nothing,SelectedPositions}
-
-Internal. The positions of the data of `item` that its subitems hold, or `nothing` when it has no
-subitem, or when the data has no size. A subitem whose `view` or `parentindices` throws is left out.
-"""
-function selected_positions(workspace::Workspace, item::AbstractDataItem)
+function subitems(workspace::Workspace, x::AbstractString)
     engine = workspace.engine
-    n = engine.ids[id(item)]
-    following = n == 0 ? nothing : get(engine.followers, n, nothing)
-    following === nothing && return nothing
-    found = data(item)
-    ## TODO: the characters of a text, which has no `size`.
-    applicable(size, found) || return nothing
-    dims = size(found)
-    ## TODO(scale): each read makes the view of each subitem again, and a `BitSet` of its positions,
-    ## which takes the time of the number of positions: about 1.4 ms for 500 000 rows.
-    parts = NTuple{length(dims),Any}[]
-    for (_, value) in following
-        ## `Computation(SubItem, id, Latest(parent), indices)`
-        value.f === SubItem || continue
-        at = try
-            parentindices(view(found, value.args[3]...))
-        catch
-            ## Data without a method of `view` or of `parentindices`, and indices that no longer
-            ## fit the data: the subitem shows the error, and the windows that show its item draw
-            ## no highlight.
-            continue
-        end
-        length(at) == length(dims) &&
-            push!(parts, map(p -> p isa AbstractVector{<:Integer} && !(p isa AbstractRange) ? BitSet(p) : p, at))
+    n = engine.ids[x]
+    n == 0 && error("The workspace has no item with the id '$x'")
+    found = @NamedTuple{id::String, indices::Vector{Vector{StepRange{Int,Int}}}}[]
+    stale = Int32[]
+    ## The bookkeeper replaces the cell at each change, so the vector stays as it is read; a value
+    ## freed in the meantime has no number.
+    for v in engine.subitems[n]
+        m = engine.number[v]
+        m == 0 && continue
+        push!(found, (; id=engine.ids[m], indices=engine.value_parentindices[v]))
+        engine.state[engine.maker[v]] in (MISSING, STALE) && push!(stale, engine.maker[v])
     end
-    return isempty(parts) ? nothing : SelectedPositions(dims, parts)
+    isempty(stale) || post!(() -> foreach(c -> request!(engine, c, VIEWED_ITEM), stale), workspace)
+    return (; kind=:subitems, subitems=found)
 end
-selected_positions(::Workspace, failure::Failure) = failure
 
 """
     read(workspace, address; path=[], asked...) -> NamedTuple
@@ -817,17 +789,18 @@ holds `missing` as a scalar with `working=true`, and the input gets a new revisi
 is there. The workspace computes the item ahead of background work, and keeps the items that
 the reads loaded last; see [`loaded`](@ref).
 
-**The parts that subitems hold.** With `path=[id, "selected"]`, `read` gives the parts of the data
-of the item that its subitems hold, which a window highlights: an array of `Bool` of the size of
-the data, `true` at each position of a subitem, as `parentindices` gives it. A subitem is made by a
-view when a person selects a part of the data (see [`write!`](@ref)), or by a script, as
-`workspace["peak"] = view(item, 3:5, :)`. `ranges` reads a part of the array, as for any array. An
-item without subitems gives `nothing`, and so does data without a method of `view` or of
-`parentindices`, or without a `size`:
+**The subitems of an item.** With `path=[id, "subitems"]`, `read` gives the subitems of the item,
+whose parts of its data a window highlights: a reply of the kind `:subitems`, which holds
+`subitems`, one entry for each subitem, with its `id` and its `indices`. `indices` holds, for each
+dimension of the data, the positions of the subitem as sorted ranges, from `parentindices` of its
+value. A subitem is made by a view when a person selects a part of the data (see [`write!`](@ref)),
+or by a script, as `workspace["peak"] = view(item, 3:5, :)`. A subitem whose data has no method
+of `parentindices` is left out:
 
 ```julia
 write!(workspace, "view/value1/output/selection", Dict("map 3" => [[3, 4, 5], ":"]))
-read(workspace, "view/value2/input/items"; path=["map 3", "selected"], ranges=[1:30, 1:8])
+read(workspace, "view/value2/input/items"; path=["map 3", "subitems"]).subitems
+# [(id = "value1/selection/map 3", indices = [[3:1:5], [1:1:8]])]
 ```
 
 **An item that failed.** When the computation of the latest version of the item failed, as its
@@ -979,13 +952,12 @@ function read(workspace::Workspace, address::AbstractString; path=(), rows=nothi
             found = part(value; path, rows, columns, asked...)
         elseif computed !== nothing && computed.ids === nothing
             found = part(computed.value; path, rows, columns, asked...)
+        elseif length(path) == 2 && path[2] == "subitems"
+            found = subitems(workspace, first(path))
         elseif !isempty(path)
             item = loaded(workspace, address, first(path))
             working |= item === nothing
-            found = item === nothing ? part(missing) :
-                length(path) > 1 && path[2] == "selected" ?
-                part(selected_positions(workspace, something(item)); path=path[3:end], rows, columns, asked...) :
-                part(something(item); path=path[2:end], rows, columns, asked...)
+            found = item === nothing ? part(missing) : part(something(item); path=path[2:end], rows, columns, asked...)
         elseif view isa TreeView
             total, table = lines(workspace, view, split(address, '/')[2], rows; group=get(asked, :group, nothing))
             found = (; kind=:items, table, total)
@@ -1075,10 +1047,12 @@ function assign_selection!(workspace::Workspace, address::AbstractString, value)
     c = n == 0 ? Int32(0) : assigned(engine, n)
     before = c != 0 && haskey(engine.computation, c) ? engine.computation[c].args[2]::Vector{String} : String[]
     members = selects(value) ? selected(address, value) : String[]
+    ## Each subitem is made ahead of background work, so that the windows that show its parent
+    ## highlight it.
     if value isa AbstractDict
         for (parent, indices) in value
             m = "$x/$parent"
-            assign!(workspace, m, Computation(SubItem, m, Latest(parent), Tuple(index.(indices))))
+            request!(engine, assign!(workspace, m, Computation(SubItem, m, Latest(parent), Tuple(index.(indices)))), VIEWED_ITEM)
         end
     end
     selects(value) ? assign!(workspace, x, Computation(Selection, x, members)) : c == 0 || unassign!(workspace, x)

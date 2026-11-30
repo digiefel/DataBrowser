@@ -215,13 +215,15 @@ wrote.
 
 Every window that shows the data of an item highlights the parts that its subitems hold, whether a
 view or a script, as `workspace["peak"] = view(item, 3:5, :)`, made them. A read of
-`[id, "selected"]` through the input of the window gives them: an array of `Bool` of the size of
-the data, `true` at each position of a subitem, as `parentindices` gives it. When a subitem is
-assigned or removed, each input that holds its item gets a new revision, so the window reads again:
+`[id, "subitems"]` through the input of the window gives, for each subitem, its id and its
+`indices`: for each dimension of the data, the positions of the subitem as sorted ranges, from
+`parentindices` of the subitem. When the subitems of an item change, as when a subitem is
+assigned, removed or follows a new version of the item, each input that holds the item gets a new
+revision, so the window reads again:
 
 ```julia
-read(workspace, "view/other/input/items"; path=["a.csv", "selected"], ranges=[1:6, 1:2])
-# values: rows 3 to 5 are true, in both columns
+read(workspace, "view/other/input/items"; path=["a.csv", "subitems"]).subitems
+# [(id = "value/selection/a.csv", indices = [[3:1:5], [1:1:2]])]: rows 3 to 5, both columns
 ```
 
 ## Outputs that select in the workspace

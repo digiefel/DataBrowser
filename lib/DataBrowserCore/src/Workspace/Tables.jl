@@ -611,7 +611,8 @@ const DESCRIBE = 0x06
 One value that a job gave, as the worker describes it: the value, its id and label; the ids that
 [`members`](@ref) gives, or `nothing` for a value without a `members` method, and the ids that
 [`groups`](@ref) gives, each sorted without repeats; its metadata, and whether it is
-[`eager`](@ref).
+[`eager`](@ref). For a `SubItem`, also the id of its parent, or `""`, and where it is in the data
+of its parent (see [`positions`](@ref)).
 """
 struct Out
     value::Any
@@ -622,10 +623,43 @@ struct Out
     hash::UInt64
     metadata::Dict{Symbol,Any}
     eager::Bool
+    parent::String
+    parentindices::Vector{Vector{StepRange{Int,Int}}}
 end
-# The ids of no groups, shared by the values that name none.
+# The ids of no groups, shared by the values that name none; the place of a value that is a part
+# of no item; and the subitems of an item without subitems.
 const NO_IDS = String[]
-const NO_OUT = Out(nothing, "", "", nothing, NO_IDS, UInt64(0), Dict{Symbol,Any}(), false)
+const NO_PARENTINDICES = Vector{StepRange{Int,Int}}[]
+const NO_SUBITEMS = Int32[]
+const NO_OUT = Out(nothing, "", "", nothing, NO_IDS, UInt64(0), Dict{Symbol,Any}(), false, "", NO_PARENTINDICES)
+
+"""
+    positions(index) -> Vector{StepRange{Int,Int}}
+
+The positions of `index`, one index of what `parentindices` gives, as sorted ranges without
+repeats: a range stays one range, and a list of positions becomes one range for each run of evenly
+spaced positions, so `[1, 3, 5, 6]` becomes `[1:2:5, 6:1:6]`, and an integer one range of one
+position.
+"""
+positions(index::Integer) = [Int(index):1:Int(index)]
+positions(index::AbstractRange{<:Integer}) = isempty(index) ? StepRange{Int,Int}[] :
+    [step(index) > 0 ? (Int(first(index)):Int(step(index)):Int(last(index))) : (Int(last(index)):Int(-step(index)):Int(first(index)))]
+function positions(index::AbstractVector{<:Integer})
+    ## Once sorted, `unique!` compares neighbours, and a list already sorted takes one pass of each.
+    sorted = unique!(sort!(Vector{Int}(index)))
+    found = StepRange{Int,Int}[]
+    at = 1
+    while at <= length(sorted)
+        ## A run takes the step to the next position, and every later position at that step.
+        stop = at == length(sorted) ? at : at + 1
+        while stop < length(sorted) && sorted[stop + 1] - sorted[stop] == sorted[at + 1] - sorted[at]
+            stop += 1
+        end
+        push!(found, sorted[at]:(stop == at ? 1 : sorted[at + 1] - sorted[at]):sorted[stop])
+        at = stop + 1
+    end
+    return found
+end
 
 """
 The end of a job, as the worker gives it back: the job, whether it failed, how many values it gave
@@ -725,6 +759,10 @@ mutable struct Engine
     const members::Dict{Int32,Set{Int32}}
     const groups::Links
     const group_calls::Links
+    ## For each id, the values of its *subitems*, the values whose `value_parent` it is (see
+    ## `set_parent!`). The bookkeeper puts a new vector in the cell at each change, so a window reads
+    ## it without the bookkeeper.
+    const subitems::Column{Vector{Int32}}
     ## For each id that several computations give without taking a version of it, their counts
     ## (see `count_root!`); for each id whose latest value states memberships, that value (see
     ## `restate!`); the hash of each value that has one, a group or a value described again; and
@@ -789,9 +827,8 @@ mutable struct Engine
     const evaluated::Dict{Computation,Int32}
     const computation::Dict{Int32,Computation}
     ## For each item that computations assigned to other items take (see `Latest`), these
-    ## computations, each with its call. The bookkeeper replaces the dictionary at each change, so
-    ## that a window reads it without the bookkeeper, as it reads `errors`.
-    followers::Base.PersistentDict{Int32,Vector{Pair{Int32,Computation}}}
+    ## computations.
+    const followers::Dict{Int32,Vector{Int32}}
     ## The *edges*: each says that a computation, the reader, reads the result of another, the input.
     ## For each computation, the first of the edges of its inputs and the first of the edges of its
     ## readers; for each edge, its input and its reader, and the next and the previous edge of the
@@ -812,9 +849,11 @@ mutable struct Engine
 
     ## For each value: the number of its id; the computation that gave it; its type and the number
     ## of the type; its label; the ids that its `members` and its `groups` give; whether the calls of
-    ## `process` that take it run without being asked (see `eager`); its revision, under which
-    ## the store of its type keeps it; the value itself while a job may take it; the next value of
-    ## its computation and of its id; how many computations given to `evaluate` take it.
+    ## `process` that take it run without being asked (see `eager`); for a `SubItem`, the number of
+    ## its parent and where it is in the data of the parent (see `positions`), or 0 and no ranges;
+    ## its revision, under which the store of its type keeps it; the value itself while a job may
+    ## take it; the next value of its computation and of its id; how many computations given to
+    ## `evaluate` take it.
     const number::Column{Int32}
     const maker::Column{Int32}
     const value_type::Column{Type}
@@ -823,6 +862,8 @@ mutable struct Engine
     const value_members::Column{Union{Nothing,Vector{String}}}
     const value_groups::Column{Vector{String}}
     const value_eager::Column{Bool}
+    const value_parent::Column{Int32}
+    const value_parentindices::Column{Vector{Vector{StepRange{Int,Int}}}}
     const value_revision::Column{UInt64}
     const held::Column{Any}
     const next_value::Column{Int32}

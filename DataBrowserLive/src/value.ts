@@ -19,9 +19,9 @@
 // the selection or removes one. Cmd-A selects every row of every table, and Escape or a click
 // beside the rows clears the selection. While the mouse drags, only this window marks the rows;
 // at the release, the view writes the selection to its output once. The workspace makes it a
-// subitem of the item, and the path [id, 'selected'] gives the positions of every subitem of an
-// item, also of one that a script made, so every window that shows the item highlights them, in a
-// table or a grid.
+// subitem of the item. The path [id, 'subitems'] gives every subitem of an item, also one that a
+// script made, with its positions in each dimension as ranges; the view reads it once for each
+// revision of its input, and tints the cells on screen that a subitem holds, in a table or a grid.
 // TODO: select elements of an array, a rectangle of an image, characters of a text and fields of a structure.
 
 import './value.css'
@@ -55,6 +55,8 @@ export default renderer('value', (el, rt, view) => {
   // Each table or grid on screen, by its element: the item whose data it shows, whether a person
   // selects its rows, and the function that marks its rows and cells again.
   const grids = new Map<HTMLElement, { id: string; selectable: boolean; mark: () => void }>()
+  // For each item on screen, whether a subitem holds the cell at a row and a column, counted from 0.
+  const held = new Map<string, (row: number, column: number) => boolean>()
 
   const read = (path: string[], part: Part = {}) => rt.read(view.inputs.items, { path, ...part })
   const element = (tag: string, className: string, text = '') => Object.assign(document.createElement(tag), { className, textContent: text })
@@ -75,20 +77,32 @@ export default renderer('value', (el, rt, view) => {
     rt.write(view.outputs.selection, Object.fromEntries([...chosen].map(([id, rows]) => [id, [rows === 'all' ? ':' : [...rows].sort((a, b) => a - b).map(row => row + 1), ':']])))
     markAll()
   }
-  // Which cells of a part of the data of the item `id` a view selected, in this window or another
-  // one; `ranges` names the part, as in a read of the data.
-  const selectedPart = async (id: string, ranges: Span[]) => {
-    const reply = await read([id, 'selected'], { ranges }).catch(() => undefined)
-    if (reply?.kind !== 'array') return undefined
-    const height = reply.shape[0]
-    return (row: number, column: number) => Boolean(reply.values[row + column * height])
+  // Whether one of `spans`, sorted ranges that do not overlap, holds the position `at`.
+  const within = (spans: Span[], at: number) => {
+    // The last range that starts at or before `at`.
+    let low = 0
+    let high = spans.length
+    while (low < high) {
+      const middle = (low + high) >> 1
+      if (spans[middle][0] <= at) low = middle + 1
+      else high = middle
+    }
+    const span = spans[low - 1]
+    return span !== undefined && at < span[1] && (at - span[0]) % (span[2] ?? 1) === 0
+  }
+  // Read the subitems of the item `id`, and keep which cells they hold: a cell at a row and a
+  // column, and at the first element of every other dimension.
+  const readSubitems = async (id: string) => {
+    const reply = await read([id, 'subitems']).catch(() => undefined)
+    if (reply?.kind !== 'subitems' || !reply.subitems.length) return held.delete(id)
+    const { subitems } = reply
+    held.set(id, (row, column) => subitems.some(({ indices }) => indices.every((spans, d) => within(spans, d === 0 ? row : d === 1 ? column : 0))))
   }
 
   // Draw the rows and the columns on screen of a table of `total` rows, where `names(from, to)`
   // gives the names of the columns from the number `from` up to `to`, and `read` the cells.
   // Every column has the same width, so the columns on screen follow from the scroll position.
-  // For the data of an item, `item` gives its id, whether a person selects its rows, and the
-  // ranges of the data that the rows and the columns on screen take, to mark the selected cells.
+  // For the data of an item, `item` gives its id and whether a person selects its rows.
   const grid = (
     body: HTMLElement,
     total: number,
@@ -96,7 +110,7 @@ export default renderer('value', (el, rt, view) => {
     names: (from: number, to: number) => string[],
     read: (rows: [number, number], columns: [number, number]) => Promise<(row: number, column: number) => unknown>,
     numbers: boolean,
-    item?: { id: string; selectable: boolean; ranges: (rows: [number, number], columns: [number, number]) => Span[] },
+    item?: { id: string; selectable: boolean },
   ) => {
     const header = element('div', 'header row')
     const spacer = element('div', 'spacer')
@@ -109,16 +123,17 @@ export default renderer('value', (el, rt, view) => {
     let drawing = false
     let again = false
     let drawn: [number, number] = [0, 0] // the rows drawn, `[first, last)`
+    let leftmost = 0 // the first column drawn
     let left = 0 // the horizontal scroll position drawn
-    let marked: ((row: number, column: number) => boolean) | undefined // the selected cells among those drawn
-    // Mark the rows that this view selects, and the cells that a view selected.
+    // Mark the rows that this view selects, and the cells that a subitem holds.
     const mark = () => {
+      const holds = item && held.get(item.id)
       for (const [i, row] of [...rows.children].entries()) {
         row.classList.toggle('selected', !!item?.selectable && isChosen(item.id, drawn[0] + i))
         // The first cell is the number of the row, which is marked with any cell of its row.
         let any = false
         for (let column = 1; column < row.children.length; column++) {
-          const on = marked?.(i, column - 1) ?? false
+          const on = holds?.(drawn[0] + i, leftmost + column - 1) ?? false
           row.children[column].classList.toggle('marked', on)
           any ||= on
         }
@@ -181,7 +196,7 @@ export default renderer('value', (el, rt, view) => {
           left = body.scrollLeft
           const from = Math.max(0, Math.floor(body.scrollLeft / WIDTH) - 1)
           const to = Math.min(count, from + Math.ceil(body.clientWidth / WIDTH) + 2)
-          const [at, selected] = await Promise.all([read([first, last], [from, to]), item && selectedPart(item.id, item.ranges([first, last], [from, to]))])
+          const at = await read([first, last], [from, to])
           // The first column holds the number of each row, counted from 1 as in Julia.
           const columns: Column[] = [
             { name: '', left: body.scrollLeft, width: WIDTH / 2, number: true },
@@ -191,7 +206,7 @@ export default renderer('value', (el, rt, view) => {
           header.firstElementChild?.classList.add('index')
           for (const row of rows.children) row.firstElementChild?.classList.add('index')
           drawn = [first, last]
-          marked = selected
+          leftmost = from
           mark()
         }
       } finally {
@@ -255,7 +270,7 @@ export default renderer('value', (el, rt, view) => {
         const reply = await read(path, { rows, columns: columns.slice(from, to) })
         const found = reply.kind === 'table' ? columns.slice(from, to).map(name => reply.table.getChild(name)) : []
         return (row, column) => found[column]?.get(row)
-      }, false, id === undefined ? undefined : { id, selectable: true, ranges: (rows, columns) => [rows, columns] })
+      }, false, id === undefined ? undefined : { id, selectable: true })
     }
     if (probe.kind === 'array') {
       const size = probe.size
@@ -270,7 +285,7 @@ export default renderer('value', (el, rt, view) => {
         const height = reply.shape[0]
         const element = reply.json ? (value: unknown) => JSON.parse(String(value)) : (value: unknown) => value
         return (row, column) => element(reply.values[row + column * height])
-      }, true, id === undefined ? undefined : { id, selectable: false, ranges })
+      }, true, id === undefined ? undefined : { id, selectable: false })
     }
     if (probe.kind === 'text') {
       // The text is read in pieces: the next piece follows when the end of the last one scrolls into sight.
@@ -435,6 +450,9 @@ export default renderer('value', (el, rt, view) => {
       if (reply.kind === 'items' && reply.total > ITEMS) el.append(element('div', 'value-note', `${reply.total} items`))
       if (!rows.length) el.append(element('div', 'value-note', 'No items'))
     }
+    // The subitems first, so that the cells on screen show them before the data is read again.
+    await Promise.all(shown.map(item => item.id && readSubitems(item.id)))
+    markAll()
     await Promise.all(shown.map(item => item.redraw()))
   }
 

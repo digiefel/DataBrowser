@@ -306,8 +306,16 @@ function run_job!(workspace::Workspace, worker::Worker, job::Job)::Done
             ## another value by describing it again (see `count_root!`). 0 is no hash.
             shared = (x isa AbstractGroup || job.kind == DESCRIBE) && (taken === nothing || value_id != id(taken)) ?
                 Base.invokelatest(hash, x)::UInt64 : UInt64(0)
+            ## A subitem says once where it is in the data of its parent, so that the windows that
+            ## show the parent highlight it without its value (see `set_parent!`). Data without a
+            ## method of `parentindices` makes it a part of no item.
+            within, indices = x isa SubItem ? try
+                String(parent(x)), Vector{StepRange{Int,Int}}[positions(index) for index in parentindices(x)]
+            catch
+                "", NO_PARENTINDICES
+            end : ("", NO_PARENTINDICES)
             out = Out(x, value_id, String(label(workspace.project, x)), listed, distinct_ids(groups(x)), shared,
-                metadata_dict(metadata(x))::Dict{Symbol,Any}, eager(workspace.project, x)::Bool)
+                metadata_dict(metadata(x))::Dict{Symbol,Any}, eager(workspace.project, x)::Bool, within, indices)
             ## Once the queue is full, the values go with the end of the job: the bookkeeper takes
             ## them out of the queue only then.
             if more !== nothing || trypush!(worker.outs, out) == 0

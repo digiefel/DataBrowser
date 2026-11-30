@@ -271,13 +271,12 @@ new value, and the next publish gives a new revision to each input that holds it
 
 **What a client reads.** `read` with `path=[id, "subitems"]` through an input that holds the item
 gives one entry for each subitem: its `id`, and its `indices`, one vector of ranges for each
-dimension. Over the runtime interface, each range is `[first, last]` or `[first, last, step]`, as
-in a read request:
+dimension. Over the runtime interface, each range is `[first, last, step]`, as in a read request:
 
 ```text
     {"op":"read","request":8,"address":"view/other/input/items","path":["a.csv","subitems"]}   ─▶
                                 ◀─ {"op":"read","request":8,"kind":"subitems","revision":14,"working":false,
-                                    "subitems":[{"id":"value/selection/a.csv","indices":[[[2,5]],[[0,2]]]}]}
+                                    "subitems":[{"id":"value/selection/a.csv","indices":[[[2,5,1]],[[0,2,1]]]}]}
 ```
 
 The read needs no data of the item, and takes the time of the number of subitems and of their

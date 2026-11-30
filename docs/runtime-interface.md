@@ -176,24 +176,24 @@ never waits for the data: while the item is computed, or read from its store, th
 `missing` as a scalar with `working` true, and the input gets a new revision when the data is
 there.
 
-The name `selected` in place of `data` reads the parts of the data that the subitems of the item
-hold, which a window highlights: an array of `Bool` of the size of the data, `true` at each
-position of a subitem, as `parentindices` gives it in Julia. A subitem is made by the output of a
-view when a person selects a part of the data (see [Writing](#Writing)), or by a script, as
-`workspace["peak"] = view(item, 3:5, :)` in Julia. A read names the part on screen with `ranges`,
-as for the data. An item without subitems reads as a scalar null, and so does data without a
-method of `view` or `parentindices` in Julia. When a subitem is assigned or removed, every input
-that holds its item gets a new revision, so a client reads again:
+The name `subitems` in place of `data` reads the subitems of the item, whose parts of the data a
+window highlights. The reply has the kind `subitems`, and holds `subitems`, one entry for each
+subitem: its `id`, and its `indices`, which hold for each dimension of the data the positions of
+the subitem, as a list of ranges `[first, last, step]` that are sorted and do not overlap. A
+subitem is made by the output of a view when a person selects a part of the data (see
+[Writing](#Writing)), or by a script, as `workspace["peak"] = view(item, 3:5, :)` in Julia. The
+read takes the time of the number of subitems and of their ranges, whatever the size of the data.
+When the subitems of an item change, every input that holds the item gets a new revision, so a
+client reads again:
 
 ```text
-    {"op":"read","request":8,"address":"view/other/input/items",
-     "path":["a.csv","selected"],"ranges":[[0,6],[0,2]]}            ─▶
-                                                      ◀─ {"op":"read","request":8,"kind":"array","size":[200,2],
-                                                          "ranges":[[0,6],[0,2]],"shape":[6,2],"values":<binary>,...}
+    {"op":"read","request":8,"address":"view/other/input/items","path":["a.csv","subitems"]}   ─▶
+                                ◀─ {"op":"read","request":8,"kind":"subitems","revision":14,"working":false,
+                                    "subitems":[{"id":"value/selection/a.csv","indices":[[[2,5,1]],[[0,2,1]]]}]}
 ```
 
-Here `values` holds false, false, true, true, true, false for each of the two columns, after a
-write of `{"a.csv":[[3,4,5],":"]}`.
+Here the subitem holds the rows 3 to 5 and both columns, after a write of
+`{"a.csv":[[3,4,5],":"]}`.
 
 #### The values at each address
 
@@ -212,7 +212,7 @@ write of `{"a.csv":[[3,4,5],":"]}`.
 | `metadata` | `table` | one row for each metadata key, in alphabetical order, with the columns `key` and `range`, whether Julia reads its values from text and compares them, as numbers and dates |
 | an input, such as `view/table/input/rows` | `items` | one row for each item, with the columns `id`, `label`, `groups`, `tags`, one for each metadata key of the workspace, and `readiness` |
 | the input of a tree view | `items` | one row for each line of the tree, with the columns `id`, `label`, `depth`, `group`, `expanded`, `count`, `readiness`, `passes` and `color`; a read with `group`, the id of a group, gives one line for each of its members; the source items of `inbox` show in no tree, and those of `failed` only as the state `failed` of the view says |
-| an input with a `path` | the kind of the value that the path reaches | an item, its data, its metadata, or the parts of its data that its subitems hold |
+| an input with a `path` | the kind of the value that the path reaches | an item, its data, its metadata, or its subitems, as the kind `subitems` |
 | an input with a `path` that starts with the id of an item that failed | `failure` | `message`, the text of the error |
 | an output or a state | the kind of what was written | a scalar null for an output that was never written |
 | the label of a view, such as `view/tree/label` | `text` | the label |
@@ -458,9 +458,10 @@ same fields.
 In a table, a person selects rows with the mouse, and the renderer writes them to the output
 `selection` once, at the release of the mouse: `{"a.csv":[[3,4,5],":"]}` for rows 3 to 5 with
 every column, counted from 1, `{"a.csv":[":",":"]}` for every row, and `{}` for none. In each
-table and grid, the renderer also reads `[id, "selected"]` for the rows and the columns on screen,
-and tints the cells of the subitems of the item: those that a view selected, in this window or
-another one, and those that a script made.
+table and grid, the renderer also tints the cells of the subitems of the item: those that a view
+selected, in this window or another one, and those that a script made. It reads
+`[id, "subitems"]` once for each revision of the input, and looks up the cells on screen in the
+ranges of each subitem.
 
 ### Connections that close
 

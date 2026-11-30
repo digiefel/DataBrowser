@@ -208,14 +208,14 @@ numbers and keys, converting back to string ids only at public boundaries:
 | --- | --- | --- |
 | `items` | `ids`, `versions`, `value`, `label`, `type`, `source` | `IdTable` mapping string ids and numbers; `VersionTable` holding `latest` (`ComputationKey` of the deepest version, `0` when absent), `older` (shallower versions ordered deepest-first), and `items_count`; `ItemKey` of the deepest version that already has a result (`0` before any version finishes); label, Julia type, and origin source-item number. |
 | | `read`, `source_item`, `fingerprint` | For a source item (or the source), its `READ` computation key, the `AbstractDataSourceItem` (or, for the source, the vector of the ids of its source items), and the `UInt64` hash of its fingerprint. |
-| | `claims`, `groups`, `parents`, `group_calls`, `members` | Head `ItemKey` of values claiming this id; groups containing this item, groups naming this id in `members(g)`, group computations reading this id, and member numbers of a group. |
+| | `claims`, `groups`, `parents`, `group_calls`, `members`, `subitems` | Head `ItemKey` of values claiming this id; groups containing this item, groups naming this id in `members(g)`, group computations reading this id, and member numbers of a group; the `ItemKey`s of the values that are parts of its data (`SubItem`s), a new vector at each change so that views read it without the bookkeeper. |
 | `computations` | `kind`, `target`, `input`, `argument`, `group`, `group_value`, `depth`, `origin`, `height` | Call kind (`READ`, `PROCESS`, `GROUP`, `MEMBER`, `EVALUATE`, `ASSIGNED` for an item that `workspace[id] = …` gives); target id number; upstream computation and input `ItemKey`; group id number and group `ItemKey` (for `MEMBER`); chain depth (`0` for `READ`, `-1` for `EVALUATE`); origin source-item number; topological `height` strictly above every input computation's height. |
 | | `state`, `running`, `again`, `waiting`, `changed`, `priority`, `want`, `request`, `changes` | Current `State`; whether a worker runs it; whether it turned stale mid-run; count of pending input edges (`waiting`); whether what it reads may have changed since its last run (`changed`); effective, wanted, and requested priority (`0..3`); count of staleness transitions. |
 | | `revision`, `result`, `result_type`, `described` | Hash written when its job ends; hash of its current result (`0` before running or when `ERRORED`); Julia return type; combined code hash of `id`, `label`, `members`, `metadata`, and `eager` for its returned item types. |
 | | `first_value`, `outputs`, `first_call`, `next_call`, `execution` | Head `ItemKey` of its outputs (`outputs == -1` before running or when `ERRORED`, `>= 0` when `COMPUTED`); linked list of downstream pipeline calls; `ComputationExecution` duration and end time from this session. |
 | | `conflicts`, `group_members`, `evaluated`, `computation`, `errors`, `queue` | Conflicting id numbers; `GroupCallMembers` state for `GROUP` calls; `Computation` structs for `EVALUATE` calls; `PersistentDict` of error messages; `PriorityQueue` of ready computations. |
 | `edges` | `first_input`, `first_reader`, `edge_input`, `edge_reader`, `next_input`, `prev_input`, `next_reader`, `prev_reader`, `weak`, `pending` | Doubly-linked input and reader edge lists per computation; whether an edge is *weak* (from a member version to a `GROUP` process) and whether its reader currently waits for it (`pending`). |
-| `values` | `number`, `maker`, `value_type`, `type_number`, `value_label`, `value_members`, `value_eager`, `value_revision` | Id number (`0` for `EVALUATE`); producing computation; Julia type and index into `process_methods`; display label; group member ids (or `nothing`); `eager` flag; `UInt64` store key. |
+| `values` | `number`, `maker`, `value_type`, `type_number`, `value_label`, `value_members`, `value_eager`, `value_parent`, `value_parentindices`, `value_revision` | Id number (`0` for `EVALUATE`); producing computation; Julia type and index into `process_methods`; display label; group member ids (or `nothing`); `eager` flag; for a `SubItem`, the number of its parent and its `parentindices` as sorted ranges per dimension, described once by the worker; `UInt64` store key. |
 | | `held`, `next_value`, `next_claim`, `uses` | Live value kept in memory while unwritten or awaited by downstream `process` calls; next `ItemKey` of the same computation; next `ItemKey` claiming the same id; count of `EVALUATE` computations referencing this `ItemKey`. |
 | | `metadata` | `MetadataTable` wrapping `Dict{Symbol,Column}` with one `Column` per metadata key, indexed by `ItemKey` (`missing` where an item lacks that key). |
 
@@ -874,7 +874,11 @@ sequenceDiagram
   for each item whose indices it writes; the output then holds the id of the `Selection`, and a
   `Link` gives its members. The catalog keeps each assigned computation in its `selections`
   database, which a rebuild and a new catalog version keep, and `restore_selections!` assigns them
-  again when the workspace opens.
+  again when the workspace opens. A view or a script that assigns a `SubItem` requests it at
+  `VIEWED_ITEM`; the worker that makes it describes its `parent` and `parentindices`, which
+  `set_parent!` keeps in the `subitems` of the parent, and the parent goes to `workspace.changed`,
+  so the inputs that hold it get a new revision. A read of `[id, "subitems"]` gives them to a
+  client, and requests the subitems that are stale ([selections](plans/selections.md#Highlighting-the-subitems-of-an-item)).
 - **Waiting for idle (`wait_workspace_idle!`).** Blocks until a bookkeeper pass completes with zero
   running jobs, zero queued computations, zero pending or active store `write_to_stores!` tasks,
   and no running source scan, throwing on timeout.

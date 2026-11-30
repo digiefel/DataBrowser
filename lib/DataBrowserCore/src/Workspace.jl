@@ -149,7 +149,7 @@ function Engine()
     return Engine(IdTable(Dict{String,Int32}(), column(String, "", items), ReentrantLock()), VersionTable(links(items)),
         ints(items), column(String, "", items), column(Type, Any, items), ints(items), ints(items), column(Any, nothing, items),
         column(UInt64, UInt64(0), items), ints(items),
-        Dict{Tuple{Int32,Int32},Int32}(), Dict{Int32,Vector{Tuple{Int32,Int32}}}(), links(items), Dict{Int32,Set{Int32}}(), links(items), links(nothing), Dict{Int32,SharedRoots}(), Dict{Int32,Int32}(), Dict{Int32,UInt64}(), Set{Int32}(),
+        Dict{Tuple{Int32,Int32},Int32}(), Dict{Int32,Vector{Tuple{Int32,Int32}}}(), links(items), Dict{Int32,Set{Int32}}(), links(items), links(nothing), column(Vector{Int32}, NO_SUBITEMS), Dict{Int32,SharedRoots}(), Dict{Int32,Int32}(), Dict{Int32,UInt64}(), Set{Int32}(),
         column(UInt8, 0x00, computations), ints(computations), ints(computations), ints(computations), ints(computations), ints(computations),
         column(Int32, Int32(-1), computations), ints(computations), ints(computations),
         column(State, REMOVED), column(Bool, false), column(Bool, false), ints(), column(Bool, false), column(UInt8, 0x00), column(UInt8, 0x00),
@@ -157,10 +157,11 @@ function Engine()
         column(UInt64, UInt64(0), computations), column(UInt64, UInt64(0), computations), column(Type, Nothing, computations), column(UInt64, UInt64(0), computations),
         ints(computations), column(Int32, Int32(-1), computations), ints(computations), ints(computations), column(Union{Nothing,ComputationExecution}, nothing), ints(computations),
         Int32[], Int32(0), Dict{Int32,Vector{Int32}}(), Dict{Int32,GroupCallMembers}(),
-        Dict{Computation,Int32}(), Dict{Int32,Computation}(), Base.PersistentDict{Int32,Vector{Pair{Int32,Computation}}}(),
+        Dict{Computation,Int32}(), Dict{Int32,Computation}(), Dict{Int32,Vector{Int32}}(),
         ints(computations), ints(computations), ints(edges), ints(edges), ints(edges), ints(edges), ints(edges), ints(edges), column(Bool, false, edges), column(Bool, false), Int32[], Int32(0),
         ints(values), ints(values), column(Type, NoResult, values), column(Int32, Int32(1), values), column(String, "", values),
-        column(Union{Nothing,Vector{String}}, nothing, values), column(Vector{String}, NO_IDS, values), column(Bool, false, values), column(UInt64, UInt64(0), values),
+        column(Union{Nothing,Vector{String}}, nothing, values), column(Vector{String}, NO_IDS, values), column(Bool, false, values),
+        ints(values), column(Vector{Vector{StepRange{Int,Int}}}, NO_PARENTINDICES, values), column(UInt64, UInt64(0), values),
         column(Any, nothing), ints(values), ints(values), ints(values),
         Int32[], Int32(0), MetadataTable(values),
         IdDict{Type,Int32}(NoResult => Int32(1)), ProcessMethods[], IdDict{Type,Code}(), Dict{Tuple{UInt8,Int32},Type}(), Dict{Tuple{UInt8,Int32},Code}(),
@@ -229,8 +230,7 @@ mutable struct Items
     const published::Threads.Condition
     ## Under `lock`: the answer for each function given to `filter`, with the generation that it
     ## shows and the time when it was last asked for; the items whose cells shown by `filter` changed
-    ## in the versions that `answer!` did not answer from yet; and the same items for `tell!`, with
-    ## the items of which a subitem was assigned or removed (see `follow_items!`).
+    ## in the versions that `answer!` did not answer from yet; and the same items for `tell!`.
     const answers::Dict{Any,@NamedTuple{selection::Any, generation::Int, asked::Float64}}
     pending::Set{Int32}
     untold::Set{Int32}

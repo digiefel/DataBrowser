@@ -795,7 +795,8 @@ The item is an item of the workspace like any other: it has versions, the calls 
 it, and windows and scripts read it by its id. It follows the latest version of `item`: when `item`
 gets a later version, so does the item `id`. Assigning other indices to the same id gives the item
 a new version too, and the calls of `process` that take it become stale. The workspace makes the
-item when something needs it, as a window that shows it, and so does a `process` that takes it.
+item at once, ahead of background work, so that every window that shows the data of `item`
+highlights the part that it holds.
 
 The workspace keeps the item until `delete!(workspace, id)`, also in the next session. The item
 belongs to no group of `item`, and goes to no store: the workspace makes it again from `item`
@@ -803,7 +804,7 @@ when something needs it.
 """
 function Base.setindex!(workspace::Workspace, sub::SubItem, x::AbstractString)::Workspace
     value = Computation(SubItem, String(x), Latest(parent(sub)), sub.indices)
-    onbookkeeper(() -> (assign!(workspace, String(x), value); nothing), workspace)
+    onbookkeeper(() -> (request!(workspace.engine, assign!(workspace, String(x), value), VIEWED_ITEM); nothing), workspace)
     return workspace
 end
 
