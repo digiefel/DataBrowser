@@ -189,11 +189,11 @@ scatter_layer = data(rows) * mapping(:V, :I) * visual(Scatter)
 figure(scatter_layer + tilted_component)
 ```
 
-You can also add a mark directly onto any plot with `plt + badge`, or map a function `(x, y, ...) -> mark` over the rows of a layer with `mark(f)`:
+You can also add a mark directly onto any plot with `plt + badge`, or map a function `(x, y, ...) -> mark` over the rows of a layer with `visual(f)`:
 
 ```julia
 glyphs = data(rows) * mapping(:V, :I; color = :Chip) *
-    mark((v, i) -> T(v, i) * (CircleMark(r = 0.08) + Segment((-0.12, 0.0), (0.12, 0.0))))
+    visual((v, i) -> T(v, i) * (CircleMark(r = 0.08) + Segment((-0.12, 0.0), (0.12, 0.0))))
 
 figure(glyphs)
 ```
@@ -210,7 +210,7 @@ scalebar = Segment((0, 0), (1, 0); linewidth = 3) + T(0.5, 0) * T(0, 4px) * Text
     T(4.2, 1.6) * TextMark("peak")                       # at a point of the data
     T(0.85rel, 0.06rel) * scalebar                       # in the corner of the panel, 1 s long
     mapping(:time, :signal, :angle) *
-        mark((x, y, θ) -> T(x, y) * R(θ) * Segment((0, 0), (14px, 0)))   # 14 px long, once per row
+        visual((x, y, θ) -> T(x, y) * R(θ) * Segment((0, 0), (14px, 0)))   # 14 px long, once per row
     VSpanMark(3, 5)                                      # from x = 3 to 5, over the whole height
     VSpanMark(0rel, 1)                                   # from the left edge of the panel to x = 1
 end
@@ -296,10 +296,11 @@ editor drags and `Grafico.move_mark(mark, handle, x, y)` moves one of them.
 
 ## Complete charts in graphic compositions
 
-`mark(plot)` makes a complete chart, including its axes and guides, available to
-the graphic algebra. `a + b` still combines GoG layers in one chart;
-`mark(a) + T(0.55, 0.55) * U(0.4) * mark(b)` places a smaller independent chart
-over the first. Coordinates describe the chart's outer rectangle in its parent
+`T` and `U` also place a complete chart, including its axes and guides. `a + b`
+combines the layers of two charts in one chart;
+`T(0, 0) * a + T(0.55, 0.55) * U(0.4) * b` places a smaller independent chart
+over the first. A chart written in place needs parentheses, as in
+`T(0.55, 0.55) * (data(rows) * mapping(:x, :y))`. Coordinates describe the chart's outer rectangle in its parent
 frame: `(0, 0)` is the lower left and `(1, 1)` the upper right.
 
 Placement can be an ordinary Observable:
@@ -307,7 +308,7 @@ Placement can be an ordinary Observable:
 ```julia
 window = Observable((0.0, 10.0))
 placement = Observable(T(0, 0) * U(1))
-detail = mark(signal + coord(x = (limits = window,)))
+detail = signal + coord(x = (limits = window,))
 fig = figure(signal + placement * detail)
 
 story = Grafico.plan(sequence(
@@ -322,8 +323,7 @@ Makie measures the decorations and lays out the chart at its new size, keeping i
 theme and text size. An ordinary host remains part of its parent's axis linking
 and guide hiding; the placed chart keeps its independent coordinates.
 
-`beside(mark(a), mark(b))` and `above(mark(a), mark(b))` also compose complete
-charts. A diagram expands its initial frame to enclose charts beyond the unit
+`beside(a, b)` and `above(a, b)` also compose complete charts. A diagram expands its initial frame to enclose charts beyond the unit
 square, then keeps that frame fixed during playback. An overlay uses its host's
 measured outer bounds, including the native decorations.
 

@@ -15,27 +15,6 @@ struct _PlotOverlay{P,M<:AbstractMark} <: _SpatialPlot
     graphic::M
 end
 
-"""
-    mark(plot)
-
-Treat a complete Grafico plot, including its axes and guides, as a graphic.
-`T(x, y) * U(w, h) * mark(plot)` places its outer rectangle in a unit-square
-parent frame. For `base + placed_chart`, that frame encloses the base chart's
-axes and decorations. `mark(a) + mark(b)` places both in the figure's frame.
-For diagrams extending beyond the unit square, the initial frame expands to
-enclose their starting bounds, then stays fixed during playback.
-
-A placement can be an ordinary `Observable(T(0, 0) * U(1))`. Changing it moves
-and resizes the native chart without repeating its analyses. Makie lays out
-the chart again at its new size, preserving its theme and readable text.
-
-The current native layout backend supports positive rectangular translation
-and resizing of 2D charts. Rotating or reflecting a complete chart, and placing
-3D axes this way, raise an error. Primitive marks keep their affine transforms.
-"""
-mark(plot::ComposablePlot) = _PlotMark(plot, MarkTransform())
-mark(plot::Makie.Observable) = _PlotMark(plot, MarkTransform())
-
 _identity_placement(::Any) = false
 _identity_placement(t::MarkTransform) =
     t.a == t.d == 1 && iszero(t.b) && iszero(t.c) &&
@@ -52,6 +31,29 @@ Base.:*(placement::MarkTransform, m::_MovingMark) =
     _MovingMark(_compose_placement(placement, m.placement), m.child)
 Base.:*(placement::Makie.Observable{<:MarkTransform}, m::AbstractMark) =
     _MovingMark(placement, m)
+
+"""
+    T(x, y) * U(w, h) * plot
+
+Place a whole plot, including its axes and guides, as a mark: its outer rectangle takes this place
+in a unit-square frame. In `base + T(x, y) * U(w, h) * plot`, the frame encloses the axes and
+decorations of `base`. In `T(0, 0) * a + T(x, y) * U(w, h) * b`, it is the frame of the figure. When
+marks reach beyond the unit square, the frame first expands to enclose them, then stays fixed while
+they move. `plot` can also be an `Observable` that holds a plot.
+
+`*` goes from left to right, so a plot written in place needs parentheses:
+`T(0.5, 0.5) * U(0.4) * (data(df) * mapping(:x, :y) * visual(Lines))`.
+
+The placement can be an `Observable`, such as `Observable(T(0, 0) * U(1))`. Changing it moves and
+resizes the plot without repeating its analyses. Makie lays out the plot again at its new size and
+keeps its theme and text size.
+
+A plot can be moved and resized by positive factors, and only when its axes are 2D: rotating or
+reflecting a plot, and placing 3D axes, raise an error.
+"""
+Base.:*(placement::MarkTransform, plot::Union{WholePlot,Makie.Observable}) = _PlotMark(plot, placement)
+Base.:*(placement::Makie.Observable{<:MarkTransform}, plot::Union{WholePlot,Makie.Observable}) =
+    _MovingMark(placement, MarkTransform() * plot)
 
 primitives(m::_MovingMark) = primitives(_unobserve(m.placement) * m.child)
 
@@ -76,13 +78,13 @@ _snapshot(m::CompositeMark) = CompositeMark(AbstractMark[_snapshot(child) for ch
 Base.:+(plot::Makie.Observable, m::AbstractMark) =
     _contains_plot(m) ? _PlotOverlay(plot, m) : _lift_call(+, plot, m)
 function Base.:+(m::AbstractMark, plot::Graphic)
-    _contains_plot(m) && return m + mark(plot)
+    _contains_plot(m) && return m + MarkTransform() * plot
     return Accessors.@set plot.lines = [PlotLine(InputLine(m, nothing, ()), Symbol[], true); plot.lines]
 end
 Base.:+(m::AbstractMark, plot::Makie.Observable) =
-    _contains_plot(m) ? m + mark(plot) : _lift_call((value, annotation) -> annotation + value, plot, m)
+    _contains_plot(m) ? m + MarkTransform() * plot : _lift_call((value, annotation) -> annotation + value, plot, m)
 Base.:+(plot::_PlotOverlay, m::AbstractMark) = _PlotOverlay(plot.base, plot.graphic + m)
-Base.:+(m::AbstractMark, plot::_PlotOverlay) = m + mark(plot)
+Base.:+(m::AbstractMark, plot::_PlotOverlay) = m + MarkTransform() * plot
 Base.:+(plot::Union{ComposedFigure,Makie.GridLayoutSpec}, m::AbstractMark) = _PlotOverlay(plot, m)
 
 # Lower graphic leaves only after retaining the transform tree. The same chart

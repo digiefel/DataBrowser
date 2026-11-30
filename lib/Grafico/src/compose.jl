@@ -124,7 +124,8 @@ end
 abstract type AbstractMark end
 abstract type _SpatialPlot end
 
-const ComposablePlot = Union{AbstractMark, _SpatialPlot, AbstractAlgebraic, Result, Graphic, ComposedFigure, Makie.GridLayoutSpec}
+const WholePlot = Union{_SpatialPlot, AbstractAlgebraic, Result, Graphic, ComposedFigure, Makie.GridLayoutSpec}
+const ComposablePlot = Union{AbstractMark, WholePlot}
 
 function Base.hcat(plots::ComposablePlot...)
     return ComposedFigure([(1, j) => p for (j, p) in enumerate(plots)])

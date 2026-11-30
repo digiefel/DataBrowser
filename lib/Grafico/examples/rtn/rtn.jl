@@ -39,9 +39,9 @@ trace_coordinates = coord(
     y = (limits = current_limits,),
 )
 overview = raw_trace + switching_trace + trace_coordinates
-detail = mark(raw_trace + switching_trace + coord(
+detail = raw_trace + switching_trace + coord(
     x = (limits = time_window,), y = (limits = current_limits,),
-))
+)
 raw_panel = overview + detail_placement * detail
 residual_panel = data((time = trace.t, current = residual)) *
     time_current * visual(Lines; color = Cycled(4)) + trace_coordinates

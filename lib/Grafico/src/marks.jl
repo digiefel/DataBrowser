@@ -5,7 +5,7 @@ import Makie: boundingbox
 import Makie.SpecApi as S
 
 # Graphic mark algebra inspired by Vizagrams: geometric primitives, 2D affine transforms
-# (`T`, `U`, `R`), styling (`Style`), superposition (`+`), and data-driven marks (`mark`).
+# (`T`, `U`, `R`), styling (`Style`), superposition (`+`), and a mark for each row (`visual(f)`).
 
 _contains_plot(::AbstractMark) = false
 
@@ -401,7 +401,7 @@ drawable(m::AbstractMark) = mark_layers(m)
 Base.:+(plot::AbstractAlgebraic, m::AbstractMark) =
     _contains_plot(m) ? _PlotOverlay(plot, m) : plot + mark_layers(m)
 Base.:+(m::AbstractMark, plot::AbstractAlgebraic) =
-    _contains_plot(m) ? m + mark(plot) : mark_layers(m) + plot
+    _contains_plot(m) ? m + MarkTransform() * plot : mark_layers(m) + plot
 function Base.:+(plot::Graphic, m::AbstractMark)
     _contains_plot(m) && return _PlotOverlay(plot, m)
     return Accessors.@set plot.lines = [plot.lines; PlotLine(InputLine(m, nothing, ()), Symbol[], true)]
@@ -409,7 +409,7 @@ end
 
 function spec(m::AbstractMark, args...; axis=nothing, options...)
     _contains_plot(m) && return _spatial_spec(m, args...; axis=something(axis, (;)), options...)
-    isempty(args) || throw(ArgumentError("Bind input data to a chart or use mark(f) for data-driven glyphs."))
+    isempty(args) || throw(ArgumentError("Bind input data to a chart or use visual(f) to draw a mark for each row."))
     settings = something(axis, (; aspect = DataAspect()))
     return S.GridLayout([(1, 1) => S.Axis(; plots=mark_plotspecs(m), pairs(settings)...)])
 end
@@ -476,9 +476,11 @@ end
 """
     beside(a, b; spacing=0.0)
 
-Place mark `b` immediately to the right of mark `a`, with optional horizontal `spacing`.
+Place `b` immediately to the right of `a`, with optional horizontal `spacing`. Each is a mark or a
+whole plot.
 """
-function beside(a::AbstractMark, b::AbstractMark; spacing::Real=0.0)
+function beside(a::Union{ComposablePlot,Makie.Observable}, b::Union{ComposablePlot,Makie.Observable}; spacing::Real=0.0)
+    a, b = MarkTransform() * a, MarkTransform() * b
     bba = boundingbox(a)
     bbb = boundingbox(b)
     dx = bba.xmax - bbb.xmin + Float64(spacing)
@@ -488,9 +490,10 @@ end
 """
     above(a, b; spacing=0.0)
 
-Place mark `a` immediately above mark `b`, with optional vertical `spacing`.
+Place `a` immediately above `b`, with optional vertical `spacing`. Each is a mark or a whole plot.
 """
-function above(a::AbstractMark, b::AbstractMark; spacing::Real=0.0)
+function above(a::Union{ComposablePlot,Makie.Observable}, b::Union{ComposablePlot,Makie.Observable}; spacing::Real=0.0)
+    a, b = MarkTransform() * a, MarkTransform() * b
     bba = boundingbox(a)
     bbb = boundingbox(b)
     dy = bbb.ymax - bba.ymin + Float64(spacing)
@@ -573,11 +576,10 @@ function (mt::MarkTransformation)(input::ProcessedLayer)
 end
 
 """
-    mark(f)
-    graphic_mark(f)
+    visual(f)
 
-Map each row's positional arguments `(x, y, ...)` (and named mappings as keywords) through `f` to an
-[`AbstractMark`](@ref), such as `mark((x, y) -> T(x, y) * CircleMark(r=0.2))`.
+Draw each row as the mark that `f` returns, such as
+`visual((x, y) -> T(x, y) * CircleMark(r=0.2))`. `f` takes the positional mappings of the row, and
+its named mappings as keywords.
 """
-mark(f::Function) = transformation(MarkTransformation(f))
-const graphic_mark = mark
+visual(f::Function) = transformation(MarkTransformation(f))

@@ -1036,7 +1036,7 @@ end
 
 function Base.:*(result::Result, layer::Layer)
     layer.transformation isa Visual ||
-        error("A result is drawn by multiplying it with a visual")
+        error("A result is drawn by multiplying it with the visual of a plot type, such as `visual(Lines)`")
     plottype = layer.transformation.plottype
     if !isempty(getfield(result, :scaled))
         groups = getfield(result, :groups)

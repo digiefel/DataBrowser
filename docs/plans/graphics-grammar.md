@@ -225,16 +225,16 @@ spec = @plot data(df) * mapping(:time, :signal) begin
     visual(Lines)
     T(4.2, 2.5) * TextMark("peak")                                # at a point of the data
     T(0.85rel, 0.06rel) * scalebar                                # in the corner of the panel
-    mapping(:time, :signal, :angle) * mark((x, y, θ) -> T(x, y) * R(θ) * Segment((0, 0), (14px, 0)))
+    mapping(:time, :signal, :angle) * visual((x, y, θ) -> T(x, y) * R(θ) * Segment((0, 0), (14px, 0)))
 end
 
-figure(spec + T(0.6, 0.55) * U(0.35) * mark(zoomed))              # over the whole figure
+figure(spec + T(0.6, 0.55) * U(0.35) * zoomed)                    # over the whole figure
 ```
 
 | Where the code writes the mark | What its numbers are | Drawn |
 |---|---|---|
 | a line of `@plot` | values on the axes, `rel` or `px` | once |
-| `mapping(…) * mark(f)` | values on the axes, `rel` or `px` | once for each row |
+| `mapping(…) * visual(f)` | values on the axes, `rel` or `px` | once for each row |
 | `figure(plot + mark)` | 0 to 1 of the figure | once |
 
 `scalebar` stands for a mark built from shapes, such as
@@ -285,11 +285,7 @@ Only marks can be combined and animated. The work, in order:
 
 1. A mark line shows the result of a fit, such as `T(0.04rel, 0.94rel) * TextMark(f)` for the fit
    `f` of the same plot, and `annotate` gives way to marks.
-2. `InsetSpec` gives way to `mark(plot)`.
-
-The function `mark` adds methods to `Base.mark`, which remembers a position in a stream, for
-`Function` and `Makie.Observable`, two types Grafico does not own. The functions that turn a
-function or a plot into a mark still need a name of Grafico's own.
+2. `InsetSpec` gives way to a placed plot, such as `T(0.6, 0.55) * U(0.35) * plot`.
 
 ## Open design and implementation work
 

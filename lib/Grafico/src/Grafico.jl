@@ -14,7 +14,7 @@ public mark_handles
 public graphic, set_line, set_visual, set_plottype, set_visible, add_line, remove_line, move_line
 public set_mapping, set_analysis, set_scale, set_coord, set_legend, set_theme, set_inspector
 public add_inset, set_inset, remove_inset, set_layout, set_colorbar, move_mark
-export AbstractMark, CircleMark, RectMark, PolygonMark, LineMark, Segment, TextMark, T, U, R, Style, mark, graphic_mark
+export AbstractMark, CircleMark, RectMark, PolygonMark, LineMark, Segment, TextMark, T, U, R, Style
 export VSpanMark, HSpanMark, VLineMark, HLineMark, ArrowMark, rel, px
 export SectorMark, Wedge, RibbonMark
 export boundingbox, anchor, beside, above, atop

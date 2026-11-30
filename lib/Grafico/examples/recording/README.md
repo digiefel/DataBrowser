@@ -48,7 +48,7 @@ The scientific RTN authoring example remains `../rtn/rtn.jl`; `../rtn/export.jl`
 uses the same recording method.
 
 `composition.jl` uses the same environment for a chart that zooms and becomes an
-inset through `mark(plot)` and an Observable placement. Run it in Julia, then run
+inset: `placement * plot`, where `placement` is an Observable. Run it in Julia, then run
 `npm run test:composition` to check the retained canvas, forward and backward
 seeking, and playback without network access.
 

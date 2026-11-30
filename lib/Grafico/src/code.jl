@@ -64,7 +64,7 @@ Base.show(io::IO, a::HistogramAnalysis{P}) where {P} =
 Base.show(io::IO, a::ContoursAnalysis) = _call(io, "contours", (), [:levels => a.levels; collect(pairs(a.kwargs))])
 Base.show(io::IO, a::FilledContoursAnalysis) = _call(io, "filled_contours", (),
     [[k => getfield(a, k) for k in (:bands, :levels) if getfield(a, k) !== nothing]; collect(pairs(a.kwargs))])
-Base.show(io::IO, m::MarkTransformation) = _call(io, "mark", (m.f,))
+Base.show(io::IO, m::MarkTransformation) = _call(io, "visual", (m.f,))
 
 # The data of a layer: a table prints as the code that gave it in a `@plot` block, such as `rows`,
 # or else as a comment with the names of its columns.
