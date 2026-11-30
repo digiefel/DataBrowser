@@ -81,8 +81,8 @@ one of the arguments changes. An argument can be another input, and `f` then rec
 that input:
 
 - for a [`Link`](@ref), the value written to the output, or `missing` before the first write;
-- for a [`LiveSelection`](@ref), a [`FixedItems`](@ref) or any other input, its items as a
-  `Selection`.
+- for a [`LiveSelection`](@ref), a [`FixedItems`](@ref) or any other input, its items as an
+  `ItemTable`.
 
 An argument can also be a `Computation`, and any other value, which `f` receives as it is. For
 example, a table of the points inside the rectangle that a person draws in the plot `plot`:
@@ -91,7 +91,7 @@ example, a table of the points inside the rectangle that a person draws in the p
 TableView(; rows=Computed(points_in, LiveSelection(), Link("plot", :brush)))
 ```
 
-When `f` returns a `Selection` or a vector of ids, the input has these items, as a `FixedItems`
+When `f` returns an `ItemTable` or a vector of ids, the input has these items, as a `FixedItems`
 has. Any other result is the value of the input as it is: a table, an array, a text or any other
 Julia value, which a client reads by its kind (see `read` of DataBrowserCore).
 

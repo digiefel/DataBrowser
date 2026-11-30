@@ -856,15 +856,15 @@ const QUERY_FILENAME = "catalog.duckdb"
 
 # The tables of the items for queries, in `catalog.duckdb`, or in memory without a catalog or when
 # another process holds the file, under a schema named after the project and its source.
-function item_table(folder::AbstractString, project::AbstractProject, source::AbstractDataSource, catalog::Union{Nothing,Catalog})::ItemTable
+function item_table(folder::AbstractString, project::AbstractProject, source::AbstractDataSource, catalog::Union{Nothing,Catalog})::ItemDatabase
     schema = "$(project_name(project)) on $(id(source))"
-    catalog === nothing && return ItemTable(nothing, schema, UInt64(0))
+    catalog === nothing && return ItemDatabase(nothing, schema, UInt64(0))
     stamp = LMDB.Transaction(txn -> LMDB.get(txn, catalog.info, "closed", UInt64, UInt64(0)), catalog.env; flags=LMDB.MDB_RDONLY)
     try
-        return ItemTable(joinpath(folder, QUERY_FILENAME), schema, stamp)
+        return ItemDatabase(joinpath(folder, QUERY_FILENAME), schema, stamp)
     catch error
         @warn "The workspace cannot write $QUERY_FILENAME, and queries read a copy in memory" exception=error
-        return ItemTable(nothing, schema, UInt64(0))
+        return ItemDatabase(nothing, schema, UInt64(0))
     end
 end
 

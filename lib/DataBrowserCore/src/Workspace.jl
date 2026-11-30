@@ -25,7 +25,7 @@ using DataBrowserAPI: metadata_dict
 
 using DataBrowserCache: ProjectCacheSchemaError
 import DataBrowserCache
-import DataBrowserCache: query_items, edit!, ItemTable, ItemRow
+import DataBrowserCache: query_items, edit!, ItemDatabase, ItemRow
 import DataBrowserAnnotations: Tags
 import DataBrowserAnnotations.Tags: Tag, TagState, Untagged
 import ..DataBrowserCore
@@ -45,6 +45,7 @@ import DataBrowserAPI:
     SourceError,
     SourceGroup,
     SubItem,
+    Selection,
     close_source!,
     fingerprint,
     id,
@@ -488,6 +489,7 @@ function Workspace(
         rooted!(workspace, x)
     end
     catalog === nothing || restore_selections!(workspace)
+    reselected!(workspace)
     return workspace
 end
 
@@ -513,7 +515,7 @@ end
 
 include("Workspace/Items.jl")
 include("Workspace/Tags.jl")
-include("Workspace/Selection.jl")
+include("Workspace/ItemTable.jl")
 include("Workspace/Engine.jl")
 include("Workspace/Pipeline.jl")
 include("Workspace/Evaluate.jl")

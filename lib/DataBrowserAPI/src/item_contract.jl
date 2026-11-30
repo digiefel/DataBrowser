@@ -116,11 +116,33 @@ Select the items with the ids `ids` in `workspace`. Every client shows the same 
 function select! end
 
 """
-    selection(workspace) -> Selection
+    selection(workspace) -> ItemTable
 
 The items selected in `workspace`.
 """
 function selection end
+
+"""
+    Selection(members)
+
+What a person selected in a view, as a group whose members are the ids `members`: the items
+selected in a tree or a table, or the subitems selected in the data of items. Its data is
+`nothing`. A selection has no id yet, `""`, until the workspace gives it one, with
+`workspace[id] = Selection(members)`; a view whose output a client writes gets one by itself (see
+`write!` of DataBrowserCore).
+
+The workspace keeps a selection out of the groups of its members: the tree, `groups(workspace, id)`
+and the calls of `process` on groups leave it out, so that selecting an item never moves it.
+"""
+struct Selection <: AbstractGroup
+    id::String
+    members::Vector{String}
+end
+Selection(members::AbstractVector{<:AbstractString}) = Selection("", members)
+
+id(selection::Selection) = selection.id
+members(selection::Selection) = selection.members
+data(::Selection) = nothing
 
 """
     view(item::AbstractDataItem, indices...) -> SubItem

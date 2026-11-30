@@ -143,7 +143,9 @@ process(project::MyProject, peak::SubItem{<:SpectrumItem}) = PeakFit(...)
 ## From the client to a Julia value
 
 A client writes what the person selected to the output of the view. The workspace makes it a Julia
-value, so that Julia chooses the method, and the output then holds the id of the selection.
+value, so that Julia chooses the method, and the output then holds the id of the selection. The
+first two rows of the table below are built, and `ValueView` has the output `selection`; the
+client of the value view does not write it yet.
 
 | View | The client writes | The workspace makes |
 | --- | --- | --- |
@@ -242,13 +244,14 @@ other windows highlight it.
 An input linked to a selection, `Link("value", :selection)`, takes the members of its group: the
 selected items, or the subitems. `PlotView` looks for the plots of the kind of its items, and a
 subitem has the kind of its parent, so the plot of `a.csv` draws its subitem with the selected rows.
+This is built.
 
 ## Open
 
 - The ids: `"<view>/<output>"` for a selection and `"<view>/<output>/<parent id>"` for a subitem can
   meet a project's own ids, which may hold `/` too.
-- Whether the tree shows selection items, and where. Today it shows each subitem at its root.
-- `Selection` is also the name of the type of Core for the items of the shared selection,
-  `selection(workspace)`. The shared selection could become a `Selection` item, and the type of Core
-  go.
+- Whether the tree shows selection items, and where. Today it shows no item assigned with
+  `workspace[id] = ...`, and a `Selection` is in no group of its members.
+- The shared selection, `selection(workspace)`, which gives an `ItemTable`, could become a
+  `Selection` item.
 - Highlighting in other windows while the person drags.

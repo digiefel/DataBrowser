@@ -48,7 +48,7 @@ DataBrowserAPI.process(::ChipsProject, ::Sweep{:read}) = [
         @test [x.data.V for x in selection] == [[0.0, 1.0], [0.0, 2.0]]
 
         on_d2 = filter(x -> x.device == "D2", selection)
-        @test on_d2 isa W.Selection && on_d2.label == ["IV_A"]
+        @test on_d2 isa W.ItemTable && on_d2.label == ["IV_A"]
         @test only(on_d2.data).V == [0.0, 1.0]
         @test occursin("IV_B", sprint(show, MIME"text/plain"(), selection))
 

@@ -279,8 +279,9 @@ function unassign!(workspace::Workspace, x::AbstractString)::Nothing
     return nothing
 end
 
-# The computation assigned to the item with the number `x`, or 0.
+# The computation assigned to the item with the number `x`, or 0, also for `x = 0`.
 function assigned(engine::Engine, x::Integer)::Int32
+    x == 0 && return Int32(0)
     for version in engine.versions[x]
         engine.kind[version] == ASSIGNED && engine.target[version] == x && return version
     end

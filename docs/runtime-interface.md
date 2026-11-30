@@ -219,6 +219,17 @@ of a tree view, `[:label => false, :pulse => true]` in Julia, is `[["label", fal
 field, as `{"key":"pulse","text":"","from":"2","to":"5","show":"only"}` for a `MetadataCondition`.
 A write to an input fails, because an input takes its value from its declaration.
 
+A write to an output of a selection, in one of two forms, also makes the selection an item of the
+workspace, which a `Link` to the output gives to another view (see
+[Outputs that hold a selection](views.md#Outputs-that-hold-a-selection)):
+
+- a list of ids, as a tree or a table writes: `["a.csv","b.csv"]`;
+- for the id of each item, a list with one index for each dimension of its data, as a value view
+  writes: `{"a.csv":[[3,4,5],":"]}` for rows 3 to 5 with all the columns. An index is a list of
+  positions, `":"` for all of them, or an object with the name of its type under `type`.
+
+A read of the output gives back the value written.
+
 The address `layout` holds one value for the client, in which it keeps which windows it shows,
 and where. The host keeps this value as the client wrote it and returns it in a read as JSON
 text. DataBrowserLive writes a tree of splits there, which `DataBrowserLive/README.md` describes.

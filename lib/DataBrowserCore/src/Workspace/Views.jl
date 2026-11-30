@@ -103,7 +103,7 @@ TableView(; rows::ViewInput=LiveSelection(), selection::ViewOutput=ViewOutput(),
 DataBrowserAPI.kind(::Type{TableView}) = :table
 
 """
-    ValueView(; items=LiveSelection(), image=false, expanded=String[])
+    ValueView(; items=LiveSelection(), selection=ViewOutput(), image=false, expanded=String[])
 
 A view of kind `:value`: it shows the data of each item of its input `items`, which is what
 `data(item)` returns, whatever its type. A client draws the data by its kind (see
@@ -112,7 +112,9 @@ text, a structure as a list of its fields, and any other value through a represe
 an image or the text that the REPL shows. The client asks for the part that it shows, with
 `read(workspace, "view/<id>/input/items"; path=[id, "data"], asked...)`.
 
-The other fields are the state of the view:
+A client writes the rows that a person selects in the data of an item to the output `selection`,
+for the id of each item: `{"a.csv": [[3, 4, 5], ":"]}` (see [`write!`](@ref)). The other fields are
+the state of the view:
 
 - `image` says whether an array of two or three dimensions shows as an image, in place of a grid
   of numbers.
@@ -127,10 +129,12 @@ write!(workspace, "view/value/state/image", true)
 """
 struct ValueView <: AbstractView
     items::ViewInput
+    selection::ViewOutput
     image::Bool
     expanded::Vector{String}
 end
-ValueView(; items::ViewInput=LiveSelection(), image::Bool=false, expanded::Vector{String}=String[]) = ValueView(items, image, expanded)
+ValueView(; items::ViewInput=LiveSelection(), selection::ViewOutput=ViewOutput(), image::Bool=false,
+    expanded::Vector{String}=String[]) = ValueView(items, selection, image, expanded)
 DataBrowserAPI.kind(::Type{ValueView}) = :value
 
 # What a table sorts a cell by: numbers come before text, and any other value counts as its text.
@@ -146,7 +150,7 @@ function sorted(workspace::Workspace, version::Version, ids::Vector{String}, id:
     views = workspace.views
     by, descending = @lock views.lock (views.values["view/$id/state/sortBy"], views.values["view/$id/state/descending"])
     isempty(by) && return ids
-    found = Selection(workspace, version, (@atomic workspace.shared), Int32[number(version, x) for x in ids]; every=true)
+    found = ItemTable(workspace, version, (@atomic workspace.shared), Int32[number(version, x) for x in ids]; every=true)
     cells = get(merge(Tables.columns(found), (; id=ids)), Symbol(by), nothing)
     cells === nothing && return ids
     present = findall(!ismissing, cells)
@@ -226,15 +230,16 @@ end
     items(workspace, input::ViewInput) -> Vector{String}
 
 The ids of the items that `input` gives: the selection of the workspace, the ids of a `FixedItems`,
-the ids written to the output that a `Link` names, or the ids in the last result of a `Computed`.
-An output that holds another value than ids, and a result that is no list of items, give no items.
+the members of the selection that the output named by a `Link` holds, or the ids in the last result
+of a `Computed`. An output that holds no selection, and a result that is no list of items, give no
+items.
 """
 items(workspace::Workspace, ::LiveSelection)::Vector{String} = (@atomic workspace.shared).selection
 items(::Workspace, input::FixedItems)::Vector{String} = input.ids
 function items(workspace::Workspace, input::Link)::Vector{String}
-    views = workspace.views
-    value = @lock views.lock get(views.values, "view/$(input.view)/output/$(input.output)", nothing)
-    return value isa AbstractVector && all(x -> x isa AbstractString, value) ? convert(Vector{String}, value) : String[]
+    views, address = workspace.views, "view/$(input.view)/output/$(input.output)"
+    value = @lock views.lock get(views.values, address, nothing)
+    return selects(value) ? selected(address, value) : String[]
 end
 function items(workspace::Workspace, input::Computed)::Vector{String}
     views = workspace.views
@@ -445,7 +450,7 @@ function tell!(views::Views, workspace::Workspace)::Nothing
                     Threads.@spawn begin
                         result = try
                             value = fetch_argument(workspace, onbookkeeper(() -> Stored(workspace, found), workspace); copy=true)
-                            ids = value isa Selection ? collect(String, value.id) :
+                            ids = value isa ItemTable ? collect(String, value.id) :
                                 value isa AbstractVector && all(x -> x isa AbstractString, value) ? collect(String, value) : nothing
                             (; value, ids, failure="", working=later, asked=at)
                         catch error
@@ -537,7 +542,7 @@ bound_argument(::Workspace, x::ViewInput, _, _) = Computation(identity, x)
 
 # The value of an input, as `identity(input)` receives it when it runs: the value written to the
 # output that a `Link` names, or `missing` before the first write, and the items of any other input
-# that the workspace has, as a `Selection`.
+# that the workspace has, as an `ItemTable`.
 function fetch_argument(workspace::Workspace, input::Link)
     views = workspace.views
     return @lock views.lock get(views.values, "view/$(input.view)/output/$(input.output)", missing)
@@ -545,7 +550,7 @@ end
 function fetch_argument(workspace::Workspace, input::ViewInput)
     version = @atomic workspace.items.version
     numbers = filter!(!iszero, Int32[number(version, x) for x in items(workspace, input)])
-    return Selection(workspace, version, (@atomic workspace.shared), numbers)
+    return ItemTable(workspace, version, (@atomic workspace.shared), numbers)
 end
 
 # The revision of an input among the arguments of `identity(input)`: the number of writes of the
@@ -710,7 +715,7 @@ function, still shows as text and through its fields.
 
 **The items of an input.** A reply of the kind `:items` holds `table`, with one row for each item
 in the range `rows` and one column for each name in `columns`, and `total`, the number of items of
-the input. The columns are those of a [`Selection`](@ref), `id`, `label`, `groups`, `tags` and one
+the input. The columns are those of an [`ItemTable`](@ref), `id`, `label`, `groups`, `tags` and one
 for each metadata key of the workspace, and the column `readiness`, which holds `"CURRENT"`,
 `"WORKING"`, `"UNPROCESSED"`, `"OUTDATED"` or `"FAILED"` (see [`readiness`](@ref)). A request for the column `id`
 alone reads no other cell. This table is one way to show the items; the items
@@ -739,7 +744,7 @@ the reads loaded last; see [`loaded`](@ref).
 the rest of `path` and `asked`. A client shows the message where it would show the data.
 
 **The result of a computation.** A `Computed` input gives its last result that is ready, at once,
-and `working` tells whether a later result is being computed. A result that is a `Selection` or a
+and `working` tells whether a later result is being computed. A result that is an `ItemTable` or a
 vector of ids gives these items, as any other input does, and any other result is read as the
 value that it is. Before the first result, the input has no items. When the computation failed,
 `read` throws its error. The workspace computes the input only while a function subscribes to its
@@ -899,7 +904,7 @@ function read(workspace::Workspace, address::AbstractString; path=(), rows=nothi
                 ## A client asks for the ids of a range of rows that a person selects.
                 found = (; kind=:items, table=(; id=ids), total)
             else
-                selected = Selection(workspace, version, (@atomic workspace.shared), Int32[number(version, x) for x in ids]; every=true)
+                selected = ItemTable(workspace, version, (@atomic workspace.shared), Int32[number(version, x) for x in ids]; every=true)
                 ## An id that the workspace does not have keeps its row, with the default cells.
                 state = String[string(readiness(version, x)) for x in ids]
                 found = (; kind=:items, table=merge(Tables.columns(selected), (; id=ids, readiness=state)), total)
@@ -918,6 +923,104 @@ end
 type_name(workspace::Workspace, T::Type)::String = T <: AbstractDataItem ? String(label(T)) :
     replace(string(T === Vector{String} ? typeof(workspace.source) : T), r"\b(?:[A-Za-z_][A-Za-z0-9_!]*\.)+(?=[A-Za-z_])" => "")
 
+# ## Outputs that hold a selection
+#
+# A client writes what a person selected in a view to an output of the view, in one of two forms:
+#
+# - the ids of the items, as a tree or a table does: `["a.csv", "b.csv"]`;
+# - for the id of each item, the indices of the part of its data, one for each dimension, as a value
+#   view does: `{"a.csv": [[3, 4, 5], ":"]}`. Each index is a list of positions, `":"` for all of
+#   them, or a value with the name of its type under `type`, such as
+#   `{"type": "Grafico.Within", "x": "V", "from": 0.2, "to": 0.5}`, built as `rebuilt` builds it.
+#
+# The workspace makes the selection an item, a `Selection` with the id `"<view>/<output>"`. Its
+# members are the items, or, for indices, one `SubItem` for each item, with the id
+# `"<view>/<output>/<item id>"`. A `Link` to the output gives these members. For the output `selection`
+# of the value view `value`:
+#
+# ```text
+#     write!(workspace, "view/value/output/selection", Dict("a.csv" => [[3, 4, 5], ":"]))
+#
+#     item "value/selection"          Selection, members: ["value/selection/a.csv"]
+#     item "value/selection/a.csv"    SubItem of a.csv at ([3, 4, 5], :), which follows a.csv
+# ```
+#
+# The output keeps the value that the client wrote, which `read` gives back, and `databrowser.toml`
+# keeps only the id of the selection. When the workspace opens, the catalog gives the selection
+# back (see `restore_selections!`), and the workspace writes its value to the output again (see
+# `reselected!`). A workspace without a catalog, as with `cache=false`, keeps the value itself in
+# `databrowser.toml`, and makes the selection from it again when it opens.
+
+# Whether `value`, written to an output, is a selection: a list of ids, or indices for each id.
+selects(value) = value isa AbstractVector && all(x -> x isa AbstractString, value) ||
+    value isa AbstractDict && !isempty(value) && all(((x, indices),) -> x isa AbstractString && indices isa AbstractVector, value)
+
+# The id of the selection of the output at `address`, `"<view>/<output>"`.
+selection_id(address::AbstractString)::String = let parts = split(address, '/')
+    "$(parts[2])/$(parts[4])"
+end
+
+# The ids of the members of the selection that `value`, written to the output at `address`, makes.
+selected(address::AbstractString, value::AbstractVector)::Vector{String} = convert(Vector{String}, value)
+selected(address::AbstractString, value::AbstractDict)::Vector{String} = ["$(selection_id(address))/$x" for x in keys(value)]
+
+# An index as Julia takes it, from what a client writes, and back.
+index(x::AbstractString) = x == ":" ? Colon() : error("An index is a list of positions, \":\" or a value with a type, not \"$x\"")
+index(x::AbstractVector) = Int[i for i in x]
+index(x::AbstractDict) = rebuilt(x)
+written(::Colon) = ":"
+written(x::AbstractVector{<:Integer}) = collect(Int, x)
+written(x) = stored(x)
+
+# Make `value`, written to the output at `address`, the selection item of the output, with its
+# subitems, on the bookkeeper; a value that is no selection removes them.
+function assign_selection!(workspace::Workspace, address::AbstractString, value)::Nothing
+    engine, x = workspace.engine, selection_id(address)
+    ## The subitems of the selection before.
+    n = engine.ids[x]
+    c = n == 0 ? Int32(0) : assigned(engine, n)
+    before = c != 0 && haskey(engine.computation, c) ? engine.computation[c].args[2]::Vector{String} : String[]
+    members = selects(value) ? selected(address, value) : String[]
+    if value isa AbstractDict
+        for (parent, indices) in value
+            m = "$x/$parent"
+            assign!(workspace, m, Computation(SubItem, m, Latest(parent), Tuple(index.(indices))))
+        end
+    end
+    selects(value) ? assign!(workspace, x, Computation(Selection, x, members)) : c == 0 || unassign!(workspace, x)
+    for m in before
+        startswith(m, "$x/") && !(m in members) && assigned(engine, engine.ids[m]) != 0 && unassign!(workspace, m)
+    end
+    return nothing
+end
+
+"""
+    reselected!(workspace)
+
+Write to each output whose selection the catalog gave back, which `databrowser.toml` keeps by its
+id, the value that a client wrote to make it, so that `read` gives that value. An output that
+`databrowser.toml` keeps with its value, as a workspace without a catalog keeps it, makes its
+selection again. The workspace calls `reselected!` once, when it opens.
+"""
+function reselected!(workspace::Workspace)::Nothing
+    engine, views = workspace.engine, workspace.views
+    @lock views.lock for (address, value) in views.values
+        startswith(address, "view/") && endswith(dirname(address), "/output") || continue
+        selects(value) && (assign_selection!(workspace, address, value); continue)
+        value isa AbstractString && value == selection_id(address) || continue
+        n = engine.ids[value]
+        c = n == 0 ? Int32(0) : assigned(engine, n)
+        (c != 0 && haskey(engine.computation, c) && engine.computation[c].f === Selection) || continue
+        members = engine.computation[c].args[2]::Vector{String}
+        parts = map(members) do m
+            found = startswith(m, "$value/") ? get(engine.computation, assigned(engine, engine.ids[m]), nothing) : nothing
+            found !== nothing && found.f === SubItem ? found.args[2].id => Any[written(i) for i in found.args[3]] : nothing
+        end
+        views.values[address] = !isempty(parts) && all(!isnothing, parts) ? Dict{String,Any}(parts) : members
+    end
+    return nothing
+end
+
 """
     write!(workspace, address, value)
 
@@ -925,9 +1028,23 @@ Make `value` the value of the output or the state at `address`, with a new revis
 returns at once: the subscribers of the address, and of each input with a `Link` to it, are called
 afterwards, and the value reaches the file `databrowser.toml` within about a second. A state takes
 `value` made into the type of its field, as `StructUtils.make` makes it, with a pair as a list of
-its two values: `["label", false]` for `:label => false`. A write to an output declared with
-`ViewOutput(LiveSelection())` also selects in the workspace the items that the workspace has
-among `value`, as `select!` does.
+its two values: `["label", false]` for `:label => false`.
+
+An output takes `value` as it is. When `value` is a selection, the ids of items or, for the id of
+each item, a list of indices, the workspace also makes it an item, a [`Selection`](@ref) with the
+id `"<view>/<output>"`, whose members a `Link` to the output gives:
+
+```julia
+write!(workspace, "view/table/output/selection", ["a.csv", "b.csv"])
+write!(workspace, "view/value/output/selection", Dict("a.csv" => [[3, 4, 5], ":"]))
+members(workspace["value/selection"])    # ["value/selection/a.csv"], a part of the data of a.csv
+```
+
+For indices, each member is a subitem, `view(workspace["a.csv"], [3, 4, 5], :)` here, which
+follows the latest version of its item. An index is a list of positions, `":"` for all of them, or
+a value with the name of its type under `type`. A write to an output declared with
+`ViewOutput(LiveSelection())` also selects in the workspace the members that the workspace has, as
+`select!` does.
 
     write!(workspace, "selection", ids)
 
@@ -960,10 +1077,15 @@ function write!(workspace::Workspace, address::AbstractString, value)::Nothing
             T = fieldtype(typeof(view), name)
             T <: ViewInput && error("'$address' is an input, which takes its value from $(getfield(view, name))")
             views.values[address] = T === ViewOutput || value isa T ? value : StructUtils.make(T, value, ViewStyle())
-            ## An output that is the selection of the workspace selects the ids that the
-            ## workspace has.
-            T === ViewOutput && getfield(view, name).to isa LiveSelection &&
-                select!(workspace, filter(x -> haskey(workspace, x), convert(Vector{String}, value)))
+            if T === ViewOutput
+                ## The indices are checked before the bookkeeper makes the items.
+                value isa AbstractDict && selects(value) && foreach(indices -> foreach(index, indices), values(value))
+                post!(() -> assign_selection!(workspace, address, value), workspace)
+                ## An output that is the selection of the workspace selects the members that the
+                ## workspace has.
+                getfield(view, name).to isa LiveSelection && selects(value) &&
+                    select!(workspace, filter(x -> haskey(workspace, x), selected(address, value)))
+            end
         end
         views.revisions[address] = get(views.revisions, address, 0) + 1
         views.unsaved = true
@@ -1128,7 +1250,11 @@ function save(views::Views, workspace::Workspace)::Nothing
         end
         ## The value and the revision at each address of a view go to the table of the view.
         for (address, value) in views.values
-            parts, saved = split(address, '/'), stored(value)
+            ## An output that holds a selection keeps only the id of the selection, which the
+            ## catalog keeps.
+            parts = split(address, '/')
+            saved = workspace.catalog !== nothing && length(parts) == 4 && parts[3] == "output" && selects(value) ?
+                selection_id(address) : stored(value)
             length(parts) == 4 && haskey(views.views, parts[2]) && saved !== nothing && saved !== missing &&
                 (get!(Dict{String,Any}, entries[parts[2]], parts[3])[parts[4]] = saved)
         end

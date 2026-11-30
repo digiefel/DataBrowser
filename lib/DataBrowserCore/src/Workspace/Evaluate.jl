@@ -50,10 +50,10 @@
 # its value. When `storage` throws, as when another Julia process has the file of a `DuckDBStore`
 # open, the workspace warns and keeps the values of that type in a `MemoryStore`. A value that its
 # store cannot read counts as lost. A store receives each value as the project's code returned it,
-# and gives copies, so that a reader that changes its copy never changes the stored value. Four
-# kinds of results never go to a store: `nothing`; a `Selection`, which reads the workspace each time
-# something takes an item from it; a `SubItem`, and the results of `view` and `pick`, which are made
-# again from their parent when needed.
+# and gives copies, so that a reader that changes its copy never changes the stored value. Five
+# kinds of results never go to a store: `nothing`; an `ItemTable`, which reads the workspace each time
+# something takes an item from it; a `Selection`, which holds only ids; a `SubItem`, and the results
+# of `view` and `pick`, which are made again from their parent when needed.
 #
 # The engine also holds each new value in memory until the jobs that take it have started, so that
 # the `process` of a value takes it as the project's code returned it, without a copy from its
@@ -92,7 +92,7 @@ argument_revision(workspace::Workspace, x::ComputationKey)::UInt64 = workspace.e
 argument_revision(workspace::Workspace, x::ItemKey)::UInt64 = workspace.engine.value_revision[x]
 argument_revision(workspace::Workspace, x::Union{Tuple,AbstractVector{<:Union{ComputationKey,ItemKey}}})::UInt64 =
     foldl((seed, v) -> hash(argument_revision(workspace, v), seed), x; init=UInt64(0))
-argument_revision(workspace::Workspace, x::Selection)::UInt64 =
+argument_revision(workspace::Workspace, x::ItemTable)::UInt64 =
     foldl((seed, c) -> hash(workspace.engine.result[c], seed), inputs(workspace, x); init=hash(argument_id(x)))
 argument_revision(::Workspace, x::AbstractDataSourceItem)::UInt64 = hash(id(x), hash(repr(fingerprint(x))))
 argument_revision(::Workspace, x)::UInt64 = hash(argument_id(x))
@@ -288,7 +288,7 @@ prepare_argument(workspace::Workspace, x::Tuple) = map(v -> prepare_argument(wor
 prepare_argument(workspace::Workspace, x::AbstractVector) =
     any(v -> v isa Union{ComputationKey,ItemKey,Tuple,AbstractVector}, x) ? map(v -> prepare_argument(workspace, v), x) : x
 prepare_argument(::Workspace, x) = x
-prepare_argument(::Workspace, x::Selection) = x
+prepare_argument(::Workspace, x::ItemTable) = x
 
 """
     read_stored(workspace, stored::Vector{Stored}; copy=false) -> Vector{Union{Nothing,Some}}
@@ -345,7 +345,7 @@ fetch_argument(workspace::Workspace, x::Tuple) = map(v -> fetch_argument(workspa
 fetch_argument(workspace::Workspace, x::AbstractVector) =
     any(v -> v isa Union{Stored,Tuple,AbstractVector}, x) ? map(v -> fetch_argument(workspace, v), x) : x
 fetch_argument(::Workspace, x) = x
-fetch_argument(::Workspace, x::Selection) = x
+fetch_argument(::Workspace, x::ItemTable) = x
 
 """
     Members{T}
@@ -433,15 +433,15 @@ end
     stores[type] -> Union{Nothing,AbstractStore}
 
 The store that the project chooses for values of `type`, asked once for each type. It is `nothing`
-for the types of values that never go to a store, `Nothing`, `Selection` and `SubItem`, and when
-`storage` gives `nothing`. When `storage` throws, it is a `MemoryStore`, with a warning.
+for the types of values that never go to a store, `Nothing`, `ItemTable`, `Selection` and
+`SubItem`, and when `storage` gives `nothing`. When `storage` throws, it is a `MemoryStore`, with a warning.
 
 A store file written by an older version of DataBrowser is handled as an old cache file: while the
 cache rebuilds, its file is deleted and the store starts over; otherwise, the values stay in
 memory, and the workspace keeps the error, so that the browser offers a rebuild.
 """
 function Base.getindex(stores::Stores, type::Type)::Union{Nothing,AbstractStore}
-    type <: Union{Nothing,Selection,SubItem} && return nothing
+    type <: Union{Nothing,ItemTable,Selection,SubItem} && return nothing
     ## The store of a type asked before, without the closure below.
     found = @lock stores.lock get(stores.by_type, type, missing)
     found === missing || return found
@@ -605,7 +605,7 @@ end
 #   Computation(fit, item)  ──bound──▶  fit(the latest value a/1 that has a result)
 # ```
 #
-# A `Selection` can hold computations, as the values that a visualizer passes through a function:
+# An `ItemTable` can hold computations, as the values that a visualizer passes through a function:
 # the data of each is its result. `computation(workspace, id)` gives the computation of the latest
 # version of a value. A visualizer computes its value again when the `revision` of its input
 # changes.
@@ -634,7 +634,7 @@ bound(workspace::Workspace, x::Tuple) = map(v -> bound(workspace, v), x)
 bound(workspace::Workspace, x::AbstractVector) =
     any(v -> v isa Union{AbstractDataItem,Computation}, x) ? map(v -> bound(workspace, v), x) : x
 bound(::Workspace, x) = x
-bound(::Workspace, x::Selection) = x
+bound(::Workspace, x::ItemTable) = x
 
 """
     key(workspace, computation) -> Int32
@@ -689,14 +689,14 @@ end
 # The computations whose results the arguments `x` read.
 input_keys(workspace::Workspace, x::ComputationKey) = Int32[x.index]
 input_keys(workspace::Workspace, x::ItemKey) = Int32[workspace.engine.maker[x]]
-input_keys(workspace::Workspace, x::Selection) = inputs(workspace, x)
+input_keys(workspace::Workspace, x::ItemTable) = inputs(workspace, x)
 input_keys(workspace::Workspace, x::Union{Tuple,AbstractVector}) = isempty(x) ? Int32[] : unique!(reduce(vcat, map(v -> input_keys(workspace, v), x); init=Int32[]))
 input_keys(::Workspace, x) = Int32[]
 
 # A selection reads the latest version of each of its values, and the result of each of its
 # computations. TODO: a computation that takes a selection does not follow the later versions of its
 # values that it did not read when it was added.
-function inputs(workspace::Workspace, selection::Selection)::Vector{Int32}
+function inputs(workspace::Workspace, selection::ItemTable)::Vector{Int32}
     data = selection.data::ItemData
     found = Int32[]
     for x in getfield(data, :items)
@@ -705,8 +705,8 @@ function inputs(workspace::Workspace, selection::Selection)::Vector{Int32}
     end
     return found
 end
-DataBrowserCore.computation_inputs(selection::Selection) = Computation[computation(selection, i) for i in eachindex(selection)]
-DataBrowserCore.evaluated(selection::Selection) = selection
+DataBrowserCore.computation_inputs(selection::ItemTable) = Computation[computation(selection, i) for i in eachindex(selection)]
+DataBrowserCore.evaluated(selection::ItemTable) = selection
 
 """
     public(workspace, c) -> Computation
@@ -808,10 +808,31 @@ function Base.setindex!(workspace::Workspace, sub::SubItem, x::AbstractString)::
 end
 
 """
+    workspace[id] = Selection(members)
+
+Make a selection of the items `members` an item of `workspace` with the id `id`, as a view does
+with what a person selects in it. The selection belongs to no group of its members.
+
+```julia
+workspace["picked"] = Selection(["a.csv", "b.csv"])
+members(workspace["picked"])               # ["a.csv", "b.csv"]
+delete!(workspace, "picked")
+```
+
+The workspace keeps the item until `delete!(workspace, id)`, also in the next session.
+"""
+function Base.setindex!(workspace::Workspace, selection::Selection, x::AbstractString)::Workspace
+    value = Computation(Selection, String(x), copy(selection.members))
+    onbookkeeper(() -> (assign!(workspace, String(x), value); nothing), workspace)
+    return workspace
+end
+
+"""
     delete!(workspace, id)
 
-Remove the item `id` that `workspace[id] = view(item, indices...)` gave, with the results of the
-calls of `process` that took it.
+Remove the item `id` that `workspace[id] = view(item, indices...)` or
+`workspace[id] = Selection(members)` gave, with the results of the calls of `process` that took
+it.
 """
 function Base.delete!(workspace::Workspace, x::AbstractString)::Workspace
     onbookkeeper(() -> unassign!(workspace, x), workspace)
@@ -840,7 +861,7 @@ end
 
 The computation that gives one value of a selection, without loading its data.
 """
-function computation(selection::Selection, index::Integer)::Computation
+function computation(selection::ItemTable, index::Integer)::Computation
     data = selection.data::ItemData
     item = getfield(data, :items)[index]
     item isa Computation && return item
@@ -918,7 +939,7 @@ argument_id(x::AbstractProject) = project_name(x)
 argument_id(x::Union{AbstractDataSource,AbstractDataSourceItem}) = id(x)
 # A computation in a selection is named by its own id: the item it gives may have the id of an item
 # of the workspace, as a part of an item that a table passes on.
-argument_id(selection::Selection) = "[" * join(map(selection.id, getfield(selection.data::ItemData, :items)) do name, x
+argument_id(selection::ItemTable) = "[" * join(map(selection.id, getfield(selection.data::ItemData, :items)) do name, x
     x isa Computation ? id(x) : name
 end, ", ") * "]"
 argument_id(xs::Union{AbstractVector,Tuple}) = "[" * join(map(argument_id, xs), ", ") * "]"

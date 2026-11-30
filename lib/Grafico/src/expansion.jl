@@ -105,7 +105,7 @@ function layers(expression)
 end
 
 # Whether `data(value)` is a collection of items whose paths can be unnested, rather than an
-# ordinary table. Packages such as DataBrowserPlots specialize this for `Selection`.
+# ordinary table. Packages such as DataBrowserPlots specialize this for `ItemTable`.
 is_item_source(_) = false
 
 # The table of the values that the `mapping` of `layer` names, and the layer with each value

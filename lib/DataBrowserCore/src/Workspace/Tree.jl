@@ -272,13 +272,15 @@ end
 Internal. Make the trees of `workspace` show the item with the number `x` at their first level when
 the workspace has it, as a value or as a group with members, and it is in no group, and not
 otherwise. A failed read in no group shows at the first level only with the failed reads shown, and
-a source item in the inbox never. `sync_item_row!` and `set_group_membership!` call it, on the
+a source item in the inbox never; neither does an item assigned to a computation, such as a
+selection of a view (see `assign!`). `sync_item_row!` and `set_group_membership!` call it, on the
 bookkeeper, each time the versions or the groups of an item change. The next read of a tree applies
 the change.
 """
 function rooted!(workspace::Workspace, number::Int32)::Nothing
     engine = workspace.engine
-    alone = (engine.versions.latest[number] != 0 || haskey(engine.members, number)) && isempty(engine.groups[number])
+    alone = (engine.versions.latest[number] != 0 || haskey(engine.members, number)) && isempty(engine.groups[number]) &&
+        assigned(engine, number) == 0
     x = engine.ids[number]
     @lock workspace.trees begin
         trees = workspace.trees[]

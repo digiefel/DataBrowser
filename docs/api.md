@@ -31,10 +31,12 @@ Two packages are built on these surfaces and add functions of their own:
 
 `using DataBrowser` loads every package of this page, and exports the names that a project script
 of DataBrowserRecipes calls: `define_project`, `register_item!`, `register_collection!`,
-`register_csv!`, `open_workspace`, `close_workspace!`, `open_browser` and `register_plot!`. For the
-other names, load their package by name, as in
+`register_csv!`, `open_workspace`, `close_workspace!`, `open_browser`, `register_plot!` and `data`.
+For the other names, load their package by name, as in
 `using DataBrowser, DataBrowserCore`, or write the name with its package, as in
-`DataBrowserAPI.data`.
+`DataBrowserCore.select!`. Grafico also exports a function `data`, which starts a plot declaration:
+a script that loads both picks one by name, as in `using DataBrowser: data`, and writes the other
+as `Grafico.data`.
 
 ## Provider surfaces
 
@@ -65,6 +67,7 @@ DataBrowserAPI.members(::DataBrowserAPI.AbstractGroup)
 DataBrowserAPI.groups(::DataBrowserAPI.AbstractDataItem)
 Base.view(::DataBrowserAPI.AbstractDataItem, ::Any...)
 DataBrowserAPI.SubItem
+DataBrowserAPI.Selection
 ```
 
 #### Reading and processing
@@ -156,8 +159,8 @@ Base.getindex(::DataBrowserCore.Workspace.Workspace, ::AbstractString)
 Base.filter(::Function, ::DataBrowserCore.Workspace.Workspace)
 DataBrowserCore.select!(::DataBrowserCore.Workspace.Workspace, ::AbstractVector{<:AbstractString})
 DataBrowserCore.selection(::DataBrowserCore.Workspace.Workspace)
-DataBrowserCore.Selection
-DataBrowserAPI.data(::DataBrowserCore.Selection)
+DataBrowserCore.ItemTable
+DataBrowserAPI.data(::DataBrowserCore.ItemTable)
 DataBrowserCore.query_items
 Base.haskey(::DataBrowserCore.Workspace.Workspace, ::AbstractString)
 DataBrowserCore.unnest
@@ -172,6 +175,7 @@ result it keeps.
 DataBrowserAPI.Computation
 DataBrowserAPI.evaluate
 Base.setindex!(::DataBrowserCore.Workspace.Workspace, ::DataBrowserAPI.SubItem, ::AbstractString)
+Base.setindex!(::DataBrowserCore.Workspace.Workspace, ::DataBrowserAPI.Selection, ::AbstractString)
 Base.delete!(::DataBrowserCore.Workspace.Workspace, ::AbstractString)
 DataBrowserAPI.computation
 DataBrowserAPI.inputs

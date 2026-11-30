@@ -81,7 +81,7 @@ end
 # ## The answers of `filter(f, workspace)`
 #
 # `filter(f, workspace)` gives the items for which `f` returns `true`, such as the items with a
-# tag, in the order of their rows in the table ([`Selection.jl`](Selection.md)). Its *answer* is a `Selection`,
+# tag, in the order of their rows in the table ([`ItemTable.jl`](ItemTable.md)). Its *answer* is an `ItemTable`,
 # a table with one row for each of these items, as in a spreadsheet. The answer comes from a task of
 # the workspace, which runs `f` again only on the items that change. For example, with
 #
@@ -165,7 +165,7 @@ function answer!(items::Items, workspace::Workspace)::Nothing
                 ## TODO(scale): a new function runs on every item.
                 asked = any(f -> !haskey(passed, f), functions) ? filter(present, Int32(1):Int32(length(version.columns.id))) :
                     filter(present, collect(changed))
-                table = Selection(workspace, version, shared, asked; every=true)
+                table = ItemTable(workspace, version, shared, asked; every=true)
                 ## The functions of a script run in the latest world, so that they can call the code
                 ## that the script defined after the workspace opened.
                 for f in functions
@@ -192,7 +192,7 @@ function answer!(items::Items, workspace::Workspace)::Nothing
             end
             ## The answers that are new, or whose items or cells changed, copy the cells of this
             ## version. Typed, so that a new function compiles nothing here.
-            answers = Dict{Any,Any}(f => Selection(workspace, version, shared, passed[f]) for f in remade)
+            answers = Dict{Any,Any}(f => ItemTable(workspace, version, shared, passed[f]) for f in remade)
             @lock items.lock begin
                 for f in functions
                     answer = items.answers[f]
@@ -281,7 +281,7 @@ Base.haskey(workspace::Workspace, x::AbstractString)::Bool = number((@atomic wor
     groups(workspace, id) -> Vector{String}
 
 Internal. The ids of the groups that hold the item `id` among their members, as in the column
-`groups` of a [`Selection`](@ref).
+`groups` of an [`ItemTable`](@ref).
 """
 groups(workspace::Workspace, x::AbstractString)::Vector{String} = copy(cell(workspace, x, :groups, String[]))
 
@@ -302,7 +302,7 @@ groups(workspace::Workspace, x::AbstractString)::Vector{String} = copy(cell(work
 """
     label(workspace, id) -> String
 
-The label of the item `id`, as in the column `label` of a [`Selection`](@ref), or the id itself
+The label of the item `id`, as in the column `label` of an [`ItemTable`](@ref), or the id itself
 while no version of the item has a result, and for an id that the workspace does not have.
 """
 label(workspace::Workspace, x::AbstractString)::String = cell(workspace, x, :label, String(x))
@@ -326,9 +326,9 @@ source_item_id(workspace::Workspace, x::AbstractString)::String = cell(workspace
 """
     metadata(workspace, id) -> Dict{Symbol,Any}
 
-The metadata of the item `id`, as in the metadata columns of a [`Selection`](@ref), in a new
+The metadata of the item `id`, as in the metadata columns of an [`ItemTable`](@ref), in a new
 dictionary that the caller may change. The dictionary leaves out the keys that the item does not
-have, where a `Selection` has `missing`. An id that the workspace does not have gives an empty
+have, where an `ItemTable` has `missing`. An id that the workspace does not have gives an empty
 dictionary.
 """
 function metadata(workspace::Workspace, x::AbstractString)::Dict{Symbol,Any}

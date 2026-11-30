@@ -297,8 +297,9 @@ function run_job!(workspace::Workspace, worker::Worker, job::Job)::Done
             value_id = String(id(x))::String
             seen === nothing || (value_id in seen ? error("it gives the id \"$value_id\" twice") : push!(seen, value_id))
             taken !== nothing && value_id == id(taken) && Base.invokelatest(isequal, x, taken) && continue
-            ## A group type without a method of `members` gets its members only from `groups`.
-            listed = x isa AbstractGroup && applicable(members, x) ? distinct_ids(members(x)) : nothing
+            ## A group type without a method of `members` gets its members only from `groups`. A
+            ## `Selection` joins no group of the workspace, so that selecting an item never moves it.
+            listed = x isa AbstractGroup && !(x isa Selection) && applicable(members, x) ? distinct_ids(members(x)) : nothing
             ## Values that several computations may give, with an id that is not that of the value
             ## that the call takes, are one value when their hashes are equal. Only groups, which
             ## reads often share, get their hash at once: the bookkeeper asks for the hash of

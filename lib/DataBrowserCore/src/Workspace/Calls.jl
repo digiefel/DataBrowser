@@ -36,7 +36,7 @@ calls(workspace::Workspace, ids::AbstractVector{<:AbstractString})::Vector{Call}
     calls(workspace, Computation[computation(workspace, x) for x in ids if haskey(workspace, x)])
 
 """The calls that made the values of `selection`, and the results of its computations."""
-calls(workspace::Workspace, selection::Selection) =
+calls(workspace::Workspace, selection::ItemTable) =
     calls(workspace, Computation[computation(selection, i) for i in eachindex(selection)])
 
 """How computations were made, without computing them or adding them to the workspace."""
