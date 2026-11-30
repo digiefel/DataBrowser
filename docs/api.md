@@ -195,11 +195,12 @@ DataBrowserCore.untag!
 
 ### Views
 
-`visualize!` adds a view to a workspace. `subscribe`, `read` and `write!` then read and write the
+`visualize!` adds a view to a workspace, and `unvisualize!` removes it. `subscribe`, `read` and `write!` then read and write the
 values of its inputs, outputs and state by their addresses, as [Views](views.md) explains.
 
 ```@docs
 DataBrowserCore.visualize!
+DataBrowserCore.unvisualize!
 DataBrowserCore.subscribe
 Base.read(::DataBrowserCore.Workspace.Workspace, ::AbstractString)
 DataBrowserCore.write!

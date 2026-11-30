@@ -195,20 +195,17 @@ The workspace holds the view from then on, whether or not a client shows it, and
 closes and opens again. When the workspace already has a view with the id `id`, `view` replaces it,
 and each output, state and label of `view` keeps the value that the earlier view had.
 So a script that runs at each start gives each of its views an id, and finds the values of the
-last session. Adding a view gives the address `views` a new revision.
-
-TODO: nothing removes a view yet.
+last session. Adding a view gives the address `views` a new revision. [`unvisualize!`](@ref)
+removes a view.
 """
 function visualize!(workspace::Workspace, view::AbstractView; id::Union{Nothing,AbstractString}=nothing,
     label::Union{Nothing,AbstractString}=nothing)::String
     views = workspace.views
     id === nothing || !occursin('/', id) || error("The id of a view cannot hold a '/': '$id'")
     @lock views.lock begin
-        taken = union(keys(views.views), first.(views.lost))
-        id === nothing && (id = first(x for x in ("$(kind(view))$n" for n in Iterators.countfrom(length(views.order) + 1)) if !(x in taken)))
+        id === nothing && (id = first(x for x in ("$(kind(view))$n" for n in Iterators.countfrom(length(views.order) + 1)) if !haskey(views.views, x)))
         haskey(views.views, id) || push!(views.order, id)
         views.views[id] = view
-        filter!(kept -> kept.first != id, views.lost)
         label === nothing || isempty(label) || get!(views.values, "view/$id/label", String(label))
         ## Each state starts with the value of its field, unless it has a value of its type already.
         for (name, T) in zip(fieldnames(typeof(view)), fieldtypes(typeof(view)))
@@ -224,6 +221,42 @@ function visualize!(workspace::Workspace, view::AbstractView; id::Union{Nothing,
     notify(views.event)
     notify(views.changed)
     return id
+end
+
+"""
+    unvisualize!(workspace, id)
+
+Remove the view `id` from `workspace`, with the values of its outputs, its states and its label,
+also from `databrowser.toml`. The selection that an output of the view made leaves the
+workspace, and an input with a `Link` to that output has no items. Removing a view gives the
+address `views` a new revision.
+
+```julia
+visualize!(workspace, PlotView(); id="second")
+unvisualize!(workspace, "second")
+```
+"""
+function unvisualize!(workspace::Workspace, id::AbstractString)::Nothing
+    views = workspace.views
+    @lock views.lock begin
+        view = get(views.views, id, nothing)
+        view === nothing && error("The workspace has no view with the id '$id'")
+        delete!(views.views, id)
+        filter!(!=(id), views.order)
+        delete!(views.values, "view/$id/label")
+        ## The revisions stay, so that a view added later under the same id counts on from them.
+        for (name, T) in zip(fieldnames(typeof(view)), fieldtypes(typeof(view)))
+            address = "view/$id/$(role(T))/$name"
+            T === ViewOutput && haskey(views.values, address) && post!(() -> assign_selection!(workspace, address, nothing), workspace)
+            delete!(views.values, address)
+        end
+        views.revisions["views"] = get(views.revisions, "views", 0) + 1
+        views.unsaved = true
+    end
+    @lock workspace.trees delete!(workspace.trees[].views, id)
+    notify(views.event)
+    notify(views.changed)
+    return nothing
 end
 
 """
@@ -252,7 +285,9 @@ end
 
 The revision of the value at `address`: a number that increases each time the value changes.
 
-- `views` counts the views added and the labels written.
+- `views` counts the views added and removed, and the labels written.
+- `viewtypes` counts the methods defined in the Julia process, at the next change of the
+  workspace.
 - `layout`, an output, a state or a label counts its writes.
 - `status`, `types`, `errors`, `inbox`, `failed` and `selection` count the changes of the
   workspace: a read, a `process`, a batch of source items or a change of the selection.
@@ -266,7 +301,7 @@ function revision(workspace::Workspace, address::AbstractString)::Int
     views = workspace.views
     @lock views.lock begin
         ## An address without a value throws here.
-        address in ("views", "layout", "status", "types", "errors", "inbox", "failed", "selection", "tags", "metadata", "timeline") ||
+        address in ("views", "viewtypes", "layout", "status", "types", "errors", "inbox", "failed", "selection", "tags", "metadata", "timeline") ||
             labeled(views, address) !== nothing || located(views, address)
         return get(views.revisions, address, 0)
     end
@@ -472,6 +507,8 @@ function tell!(views::Views, workspace::Workspace)::Nothing
             for address in ("status", "types", "errors", "inbox", "failed", "selection", "tags", "metadata")
                 views.revisions[address] = generation(workspace)
             end
+            ## A view type that a package or a script defines is a new method of `kind`.
+            views.revisions["viewtypes"] = Int(Base.get_world_counter())
             for (address, input, _) in declared
                 input in moved && (views.revisions[address] = get(views.revisions, address, 0) + 1)
             end
@@ -839,6 +876,13 @@ of the list, of the length of the list.
 in which they were added: its `id`, its `kind`, and `inputs`, `outputs` and `state`, each a
 dictionary from the name of a field to its address; and `total`, the number of views.
 
+**The view types.** The address `viewtypes` gives a table of the view types that a client can add
+to the workspace, with one row for each: `type`, its name with the modules that hold it, such as
+`"DataBrowserCore.Workspace.TableView"`, and `kind`. These are the concrete subtypes of
+`AbstractView`, in the loaded modules, that have a method of `kind` and that their keyword
+constructor makes with no arguments, sorted by kind. A read goes through the names of every loaded
+module, and the address gets a new revision when a method is defined.
+
 `read` takes the time of the part that it returns, whatever the number of items and the size of
 the value, with these exceptions:
 
@@ -867,6 +911,21 @@ function read(workspace::Workspace, address::AbstractString; path=(), rows=nothi
             outputs=[addresses(x, view, "output") for (x, view) in declared],
             state=[addresses(x, view, "state") for (x, view) in declared])
         found = (; kind=:views, table, total)
+    elseif address == "viewtypes"
+        ## The concrete subtypes of `AbstractView`, in every loaded module, that `kind` names and
+        ## that their keyword constructor makes with no arguments. A script may have defined the
+        ## type and its methods after this task started, so the search runs in the latest world.
+        types = Base.invokelatest() do
+            types, parents = Pair{String,String}[], Any[AbstractView]
+            while !isempty(parents)
+                for T in InteractiveUtils.subtypes(pop!(parents))
+                    isabstracttype(T) ? push!(parents, T) :
+                        isconcretetype(T) && hasmethod(T, Tuple{}) && hasmethod(kind, Tuple{Type{T}}) && push!(types, String(kind(T)) => qualified(T))
+                end
+            end
+            sort!(types)
+        end
+        found = part((; type=last.(types), kind=first.(types)); rows, columns)
     elseif address == "layout"
         value = @lock views.lock get(views.values, address, missing)
         found = part(value === missing ? missing : JSON.json(value); asked...)
@@ -1219,11 +1278,11 @@ const SETTINGS_FILENAME = "databrowser.toml"
 # and TOML hold it as a list of lists of two values, `[["label", false]]`, which StructUtils would
 # otherwise read as a dictionary, without its order.
 struct ViewStyle <: StructUtils.StructStyle end
-# A field that a saved view lacks, such as an output added to its type after the view was saved,
-# takes the value that the view gets from its keyword constructor called with no arguments.
-StructUtils.fielddefaults(::ViewStyle, ::Type{T}) where {T<:AbstractView} =
-    (view = T(); NamedTuple{fieldnames(T)}(ntuple(i -> getfield(view, i), fieldcount(T))))
 StructUtils.dictlike(::ViewStyle, ::Type{<:AbstractVector{<:Pair}}) = false
+
+# The name of a type or a function with the modules that hold it, such as "DataBrowserAPI.Link",
+# which `named` finds again.
+qualified(x)::String = join((fullname(parentmodule(x))..., nameof(x)), '.')
 
 # A value as `databrowser.toml` keeps it, made from what `StructUtils.lower` gives: numbers and
 # strings as they are, a symbol as its text, a function as its name, a list element by element,
@@ -1231,19 +1290,18 @@ StructUtils.dictlike(::ViewStyle, ::Type{<:AbstractVector{<:Pair}}) = false
 # under `type`, such as "DataBrowserAPI.Link", so that `rebuilt` finds the type of an input. A
 # field, a key or an element that holds `nothing` is left out.
 function stored(value)
-    name(x) = join((fullname(parentmodule(x))..., nameof(x)), '.')
     ## The type of a computation holds the type of its function, which has no fields: the file
     ## keeps the name of the function, so the function of a `Computed` has a name.
-    value isa Computed && return stored((; type=name(Computed), var"function"=value.computation.f,
+    value isa Computed && return stored((; type=qualified(Computed), var"function"=value.computation.f,
         arguments=collect(Any, value.computation.args), settings=value.computation.settings))
     lowered = StructUtils.lower(value)
     lowered isa Symbol && return String(lowered)
     lowered isa Union{Nothing,Missing,Real,AbstractString} && return lowered
-    lowered isa Function && return name(lowered)
+    lowered isa Function && return qualified(lowered)
     lowered isa Pair && return Any[stored(lowered.first), stored(lowered.second)]
     lowered isa Union{AbstractVector,Tuple} && return Any[stored(x) for x in lowered if x !== nothing && x !== missing]
     fields = lowered isa Union{AbstractDict,NamedTuple} ? pairs(lowered) :
-        merge(StructUtils.make(Dict{String,Any}, lowered), Dict("type" => name(typeof(lowered))))
+        merge(StructUtils.make(Dict{String,Any}, lowered), Dict("type" => qualified(typeof(lowered))))
     return Dict{String,Any}(string(key) => stored(field) for (key, field) in fields if field !== nothing && field !== missing)
 end
 
@@ -1269,42 +1327,80 @@ function rebuilt(kept)
     return StructUtils.make(T, fields, ViewStyle())
 end
 
-# The views of `project` in the `databrowser.toml` of `folder`, with their values and revisions. A
-# view that cannot be rebuilt, such as one whose type is not defined any more, is left out with a
-# warning, and stays in the file as it is until a view with its id replaces it.
+# The views of `project` in the `databrowser.toml` of `folder`, with their values and revisions.
+# The code decides which views can exist, and the file gives their settings: a view whose type is
+# not defined is dropped with a warning, and a setting that cannot be read, such as a field that
+# the file lacks, a value of another type or an input whose type was renamed, takes the value that
+# the keyword constructor of the type gives, with a warning that names it. After such a repair, the
+# workspace writes the file again at its next save.
 function Views(project::AbstractProject, folder::String)
     views = Views(ReentrantLock(), Dict{String,AbstractView}(), String[], Dict{String,Any}(), Dict{String,Int}(),
-        Dict{String,Vector{Subscription}}(), Dict{Computed,Any}(), Any[], Pair{String,Any}[], false, nothing => Int32[], Base.Event(true), Base.Event(true), false)
+        Dict{String,Vector{Subscription}}(), Dict{Computed,Any}(), Any[], false, nothing => Int32[], Base.Event(true), Base.Event(true), false)
     path = joinpath(folder, SETTINGS_FILENAME)
     kept = isfile(path) ? get(TOML.parsefile(path), project_name(project), nothing) : nothing
     kept === nothing && return views
     haskey(kept, "layout") && (views.values["layout"] = JSON.parse(kept["layout"]))
     merge!(views.revisions, get(kept, "revisions", Dict{String,Int}()))
     for x in get(kept, "order", String[])
-        entry = kept["views"][x]
-        try
-            view = rebuilt(entry["view"])::AbstractView
-            ## Each state takes the type of its field again, and the value of its field when it
-            ## was never written.
-            states = Dict("view/$x/state/$name" => haskey(get(entry, "state", Dict()), String(name)) ?
-                    StructUtils.make(T, entry["state"][String(name)], ViewStyle()) : getfield(view, name)
-                for (name, T) in zip(fieldnames(typeof(view)), fieldtypes(typeof(view))) if role(T) == "state")
-            merge!(views.values, states, Dict("view/$x/output/$name" => value for (name, value) in get(entry, "output", Dict())))
-            haskey(entry, "label") && (views.values["view/$x/label"] = entry["label"])
-            for (part, revisions) in get(entry, "revisions", Dict())
-                ## The label has one revision; an output and a state have one for each field.
-                part == "label" && (views.revisions["view/$x/label"] = revisions; continue)
-                for (name, revision) in revisions
-                    views.revisions["view/$x/$part/$name"] = revision
-                end
-            end
-            views.views[x] = view
-            push!(views.order, x)
-        catch error
-            @warn "The view '$x' of $path is left out: it could not be rebuilt" exception = error
-            push!(views.lost, x => entry)
+        entry = get(get(kept, "views", Dict()), x, Dict{String,Any}())
+        declared = get(entry, "view", Dict{String,Any}())
+        T = try
+            named(declared["type"])
+        catch
+            nothing
         end
+        if !(T isa DataType && T <: AbstractView && isconcretetype(T) && hasmethod(T, Tuple{}))
+            @warn "The view '$x' of $path is dropped: its type $(repr(get(declared, "type", nothing))) is not a view type of the loaded code"
+            views.unsaved = true
+            continue
+        end
+        defaults = T()
+        ## The value of the field `name`, of type `F`, from what the file keeps, or `default`.
+        function setting(name, F, saved, default)
+            try
+                value = rebuilt(saved)
+                return value isa F ? value : StructUtils.make(F, saved, ViewStyle())
+            catch error
+                @warn "The setting '$name' of the view '$x' of $path takes its default: it cannot be read" exception = error
+                views.unsaved = true
+                return default
+            end
+        end
+        names = fieldnames(T)
+        for name in setdiff(keys(declared), ["type", String.(names)...])
+            @warn "The setting '$name' of the view '$x' of $path is left out: the type $T has no such field"
+            views.unsaved = true
+        end
+        for name in setdiff(String.(names), keys(declared))
+            @warn "The setting '$name' of the view '$x' of $path takes its default: the file does not have it"
+            views.unsaved = true
+        end
+        view = T((haskey(declared, String(name)) ? setting(name, F, declared[String(name)], getfield(defaults, name)) : getfield(defaults, name)
+            for (name, F) in zip(names, fieldtypes(T)))...)
+        ## Each state takes the type of its field again, and the value of its field when it was
+        ## never written.
+        written = get(entry, "state", Dict())
+        for (name, F) in zip(names, fieldtypes(T))
+            role(F) == "state" || continue
+            views.values["view/$x/state/$name"] = haskey(written, String(name)) ?
+                setting(name, F, written[String(name)], getfield(view, name)) : getfield(view, name)
+        end
+        for (name, value) in get(entry, "output", Dict())
+            Symbol(name) in names && role(fieldtype(T, Symbol(name))) == "output" && (views.values["view/$x/output/$name"] = value)
+        end
+        haskey(entry, "label") && (views.values["view/$x/label"] = entry["label"])
+        for (part, revisions) in get(entry, "revisions", Dict())
+            ## The label has one revision; an output and a state have one for each field.
+            part == "label" && (views.revisions["view/$x/label"] = revisions; continue)
+            for (name, revision) in revisions
+                views.revisions["view/$x/$part/$name"] = revision
+            end
+        end
+        views.views[x] = view
+        push!(views.order, x)
     end
+    ## `save!` writes the repaired file once the workspace runs.
+    views.unsaved && notify(views.changed)
     return views
 end
 
@@ -1314,7 +1410,7 @@ function save(views::Views, workspace::Workspace)::Nothing
     kept = @lock views.lock begin
         views.unsaved || return nothing
         views.unsaved = false
-        entries = Dict{String,Any}(views.lost)
+        entries = Dict{String,Any}()
         for x in views.order
             entries[x] = Dict{String,Any}("view" => stored(views.views[x]), "revisions" => Dict{String,Any}())
             haskey(views.values, "view/$x/label") && (entries[x]["label"] = views.values["view/$x/label"])
@@ -1335,7 +1431,7 @@ function save(views::Views, workspace::Workspace)::Nothing
             length(parts) == 4 && haskey(views.views, parts[2]) &&
                 (get!(Dict{String,Any}, entries[parts[2]]["revisions"], parts[3])[parts[4]] = revision)
         end
-        kept = Dict{String,Any}("order" => [views.order; first.(views.lost)], "views" => entries,
+        kept = Dict{String,Any}("order" => views.order, "views" => entries,
             "revisions" => Dict{String,Any}(address => views.revisions[address] for address in ("views", "layout") if haskey(views.revisions, address)))
         haskey(views.values, "layout") && (kept["layout"] = JSON.json(views.values["layout"]))
         kept

@@ -93,7 +93,7 @@ new field, the workspace gives that field the value of `NoteView()` as it opens 
 A client shows a `NoteView` once it has a renderer for the kind `note`;
 [the runtime interface](runtime-interface.md#Writing-a-renderer) describes how to write one.
 
-DataBrowser provides five view types:
+DataBrowser provides four view types:
 
 | View type | Kind | Input | Output | State |
 | --- | --- | --- | --- | --- |
@@ -126,6 +126,20 @@ and a number, such as `table1`.
 When the workspace already has a view with the same id, the new view replaces it, and each output
 and state keeps the value that it had under the same name. A script that runs at each start
 therefore gives each of its views an id: the views then keep the values of the last session.
+
+`unvisualize!(workspace, id)` removes the view `id`, with its values. The selection that an output
+of the view made leaves the workspace:
+
+```julia
+unvisualize!(workspace, "reference")
+```
+
+A client adds and removes views in the same way, through the requests `view.add` and `view.remove`
+of [the runtime interface](runtime-interface.md#Adding-and-removing-views). It adds a view of any
+type that the address `viewtypes` lists: each type of the loaded code that has a method of `kind`
+and a keyword constructor that takes no arguments, such as `NoteView` below. The new view takes
+the default of each field, and its id is its kind and a number, as a `visualize!` without `id`
+gives it.
 
 ## Where the items of an input come from
 
@@ -257,7 +271,8 @@ For the view `table` of the example:
 
 | Address | Value | Gets a new revision when |
 | --- | --- | --- |
-| `views` | one row for each view | `visualize!` adds or replaces a view, or a view gets a new label |
+| `views` | one row for each view | `visualize!` adds or replaces a view, `unvisualize!` removes one, or a view gets a new label |
+| `viewtypes` | one row for each view type that a client can add | a method is defined, such as by a package that loads |
 | `layout` | the value that a client wrote last | a client writes it |
 | `view/table/input/rows` | the items of the input, one row for each | the input has other items, or one of its items gets a new result, label, tags or metadata |
 | `view/table/output/selection` | the value that the view wrote last | the view writes it |
@@ -296,6 +311,7 @@ What `read` returns depends on the address:
 | an output or a state | the kind of what was written | that value; `missing` for an output that was never written |
 | the label of a view | `:text` | `value`, the label |
 | `views` | `:views` | `table`, with one row for each view, in the order in which they were added, and the columns `id`, `label`, `kind`, and `inputs`, `outputs` and `state`, each a dictionary from the name of a field to its address |
+| `viewtypes` | `:table` | `table`, with one row for each view type that a client can add, sorted by kind, and the columns `type`, the name of the type with its modules, such as `"DataBrowserPlots.PlotView"`, and `kind` |
 | `layout` | `:text` | `text`, the layout as JSON text; `missing` before the first write |
 
 The data of an item is a value of any type, and a read gives a part of it in the terms of its
@@ -390,10 +406,13 @@ back the value that made it. A workspace opened with `cache=false` has no catalo
 the value of each output, and the workspace makes the selections again from it. After a `visualize!` or a `write!`, the workspace writes the file within about a
 second, and it writes the file again when it closes.
 
-A workspace rebuilds each view from the name of its type, so the type has to be defined before
-the workspace opens. A view whose type is not defined is left out with a warning, and it stays in
-the file until a view with its id replaces it. A state comes back from the file with the type of
-its field.
+The code decides which views can exist, and the file only gives their settings. A workspace
+rebuilds each view from the name of its type, so the type has to be defined before the workspace
+opens: a view whose type is not defined is dropped, with a warning. Each setting of a view comes back from the file with the type of its field. A setting that
+the file lacks, holds with another type, or names with a type that is not defined takes the value
+that the keyword constructor of the view type gives, with a warning that names the setting, and a
+setting whose field the type no longer has is dropped with a warning too. The view itself always
+opens. After such a change, the workspace writes the file again, within about a second.
 
 ## Showing the views in a client
 
@@ -440,6 +459,11 @@ DATABROWSER_WORKSPACE=FOLDER npm run tauri dev
 
 The client shows each view in a *window*, a part of the screen with a title bar, and one view can
 show in several windows. Closing a window leaves the view and its values in the workspace. The
+command `window.open-view` (Alt+O) shows another view in a window, or a new view: `New plot` adds
+a plot view of its own, with its own choice of plot, beside the view `plot`. The client offers
+`New <kind>` for each kind that a view type of the workspace declares and that the client has a
+renderer for, so a view type that a script defines while the client runs joins the list. The
+command `view.remove` removes the view of a window from the workspace, and closes its windows. The
 client keeps the arrangement of its windows at the address `layout`, so the arrangement is the
 same after a restart. `DataBrowserLive/README.md` lists the commands and the keys of the client.
 

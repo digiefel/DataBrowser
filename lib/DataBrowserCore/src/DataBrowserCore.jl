@@ -33,6 +33,7 @@ using .Workspace:
     ValueView,
     AllItems,
     visualize!,
+    unvisualize!,
     subscribe,
     write!
 
@@ -62,6 +63,7 @@ export Computation,
     ValueView,
     AllItems,
     visualize!,
+    unvisualize!,
     subscribe,
     write!
 
