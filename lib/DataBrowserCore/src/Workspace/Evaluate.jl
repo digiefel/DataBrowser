@@ -785,9 +785,9 @@ Make the item `id` of `workspace` the result of `computation`, which gives one i
 
 ```julia
 measurement = only(materialize_items(workspace, ["a.csv"]))
-workspace["rows of a.csv"] = Computation(SubItem, "rows of a.csv", measurement, ([3, 4, 5], :))
-rows = only(select(workspace, ["rows of a.csv"]).data)    # view(data(measurement), [3, 4, 5], :)
-workspace["rows of a.csv"] = Computation(SubItem, "rows of a.csv", measurement, ([8, 9], :))
+workspace["rows of a.csv"] = Computation(SubItem, "rows of a.csv", measurement, (3:5, :))
+rows = only(select(workspace, ["rows of a.csv"]).data)    # view(data(measurement), 3:5, :)
+workspace["rows of a.csv"] = Computation(SubItem, "rows of a.csv", measurement, (8:9, :))
 delete!(workspace, "rows of a.csv")
 ```
 

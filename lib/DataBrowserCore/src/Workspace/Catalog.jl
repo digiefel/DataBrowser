@@ -30,7 +30,7 @@
 #
 # The *selections* are the exception: what a person did, which nothing computes again. For each
 # item that `workspace[id] = computation` gives, the catalog keeps its computation in a database of
-# its own, `selections`, under the id: the function and the arguments, each named by the name of its
+# its own, `selections`, under the id: the function and the arguments, each with the name of its
 # type (see `encode_call`). The engine saves the rest of the computation, as for any other. Emptying
 # the catalog keeps the selections, and opening assigns each computation to its item again, as the
 # source gives each source item again (see `restore_selections!`). A selection is lost when the
@@ -43,11 +43,11 @@
 const CATALOG_FILENAME = "catalog.lmdb"
 
 # The version of the layout of the entries; a catalog of another version is emptied.
-const CATALOG_VERSION = UInt32(4)
+const CATALOG_VERSION = UInt32(5)
 
 # The version of the layout of an entry of the selections, the first bytes of the entry; an entry
 # of another version is dropped.
-const SELECTIONS_VERSION = UInt32(1)
+const SELECTIONS_VERSION = UInt32(2)
 
 # The environment of each catalog file that a workspace of this process opened, with the number
 # of workspaces that use it: LMDB opens one environment for each file in a process.
@@ -294,20 +294,16 @@ function decode_item!(io::IO, catalog::Catalog, engine::Engine, x::Int32)::Nothi
 end
 
 # A call (see `Computation`): its function, by the name that binds it, then its arguments and its
-# settings, each as the name of its type and the form that `StructUtils.lower` gives it. The names
-# keep their meaning whatever the numbers of the types in the catalog, so the selections keep it
-# when the catalog is emptied. A function that no name binds, as a closure, throws.
-# TODO: a range is saved as the vector of its elements, from which `StructUtils.make` cannot build
-# the range again: a call that takes `3:5` cannot be read in the next session; `[3, 4, 5]` can.
+# settings, as `encode_value` writes them. The names keep their meaning whatever the numbers of the
+# types in the catalog, so the selections keep it when the catalog is emptied. A function that no
+# name binds, as a closure, throws.
 function encode_call(io::IO, catalog::Catalog, value::Computation)::Nothing
     f = value.f
     place, name = parentmodule(f), nameof(f)
     (isdefined(place, name) && getglobal(place, name) === f) || error("no name binds $f")
     encode(io, catalog, String, join([string.(fullname(place))...; string(name)], "."))
-    for x in (value.args, value.settings)
-        encode(io, catalog, String, DataBrowserCache._type_name(typeof(x)))
-        encode_form(io, DataBrowserCache._saved(x))
-    end
+    encode_value(io, catalog, value.args)
+    encode_value(io, catalog, value.settings)
     return nothing
 end
 
@@ -315,13 +311,64 @@ function decode_call(io::IO, catalog::Catalog)::Computation
     names = Symbol.(split(decode(io, catalog, String), "."))
     top = names[1] === :Main ? Main : only(filter(m -> nameof(m) === names[1], Base.loaded_modules_array()))
     f = foldl(getglobal, names[2:end]; init=top)
-    args, settings = map(1:2) do _
-        T = DataBrowserCache._named_type(decode(io, catalog, String))
-        T === nothing && error("the call names a type that is not defined")
-        form = decode_form(io)
-        form isa T ? form : StructUtils.make(T, form)
+    return Computation(f, decode_value(io, catalog), decode_value(io, catalog))
+end
+
+# The values that `encode_form` writes as they are: numbers, text, symbols, `nothing` and `missing`.
+const PlainValue = Union{Nothing,Missing,Bool,Base.BitInteger,Base.IEEEFloat,String,Symbol}
+
+# A value of any type, with the name of its type (see `DataBrowserCache._type_name`), so that the
+# next session builds a value of the same type, such as `3:5`, `Base.OneTo(4)`, `CartesianIndices`
+# or an index type of an extension:
+#
+# - a plain value as `encode_form` writes it, a symbol as its text;
+# - an `Array` or a `BitArray` as its size, then its elements;
+# - a tuple, a named tuple or a struct as its fields, each written as a value;
+# - a dictionary as its keys and values.
+#
+# `decode_value` builds a struct with the constructor that takes its fields in order, which Julia
+# defines for every struct; a struct without one cannot be read.
+# TODO: a struct whose inner constructors replace that constructor, such as `LinRange`.
+function encode_value(io::IO, catalog::Catalog, x)::Nothing
+    T = typeof(x)
+    encode(io, catalog, String, DataBrowserCache._type_name(T))
+    if x isa PlainValue
+        encode_form(io, x isa Symbol ? String(x) : x)
+    elseif x isa Union{Array,BitArray}
+        encode_form(io, collect(size(x)))
+        ## The elements of a plain type need no type of their own.
+        eltype(x) <: PlainValue && isconcretetype(eltype(x)) ? encode_form(io, eltype(x) === Symbol ? String.(vec(x)) : vec(x)) :
+            foreach(element -> encode_value(io, catalog, element), x)
+    elseif x isa AbstractDict
+        write(io, UInt32(length(x)))
+        foreach(((key, element),) -> (encode_value(io, catalog, key); encode_value(io, catalog, element)), x)
+    else
+        write(io, UInt32(fieldcount(T)))
+        foreach(i -> encode_value(io, catalog, getfield(x, i)), 1:fieldcount(T))
     end
-    return Computation(f, args, settings)
+    return nothing
+end
+
+function decode_value(io::IO, catalog::Catalog)
+    T = DataBrowserCache._named_type(decode(io, catalog, String))
+    T === nothing && error("the catalog names a type that is not defined")
+    if T <: PlainValue
+        form = decode_form(io)
+        return T === Symbol ? Symbol(form) : convert(T, form)
+    elseif T <: Union{Array,BitArray}
+        value = T(undef, Int.(decode_form(io))...)
+        if eltype(T) <: PlainValue && isconcretetype(eltype(T))
+            copyto!(value, map(element -> eltype(T) === Symbol ? Symbol(element) : convert(eltype(T), element), decode_form(io)))
+        else
+            foreach(i -> value[i] = decode_value(io, catalog), eachindex(value))
+        end
+        return value
+    elseif T <: AbstractDict
+        return T(decode_value(io, catalog) => decode_value(io, catalog) for _ in 1:read(io, UInt32))
+    end
+    fields = Any[decode_value(io, catalog) for _ in 1:read(io, UInt32)]
+    T <: Union{Tuple,NamedTuple} && return T(Tuple(fields))
+    return Base.issingletontype(T) ? T.instance : T(fields...)
 end
 
 # A computation: the ids in conflict that it gives, the type and the revision of the member values

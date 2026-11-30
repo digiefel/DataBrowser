@@ -167,8 +167,8 @@ argument follows the latest version of its item, as the input of a `process` cal
 
 ```julia
 measurement = only(materialize_items(workspace, ["a.csv"]))
-workspace["value/selection/a.csv"] = Computation(SubItem, "value/selection/a.csv", measurement, ([3, 4, 5], :))
-workspace["value/selection/a.csv"] = Computation(SubItem, "value/selection/a.csv", measurement, ([8, 9], :))
+workspace["value/selection/a.csv"] = Computation(SubItem, "value/selection/a.csv", measurement, (3:5, :))
+workspace["value/selection/a.csv"] = Computation(SubItem, "value/selection/a.csv", measurement, (8:9, :))
 delete!(workspace, "value/selection/a.csv")
 ```
 
@@ -198,10 +198,9 @@ The rest is what the engine already does for every item:
   parent never counts it: a group `process` over that group takes the parent once.
 - **Removal.** A subitem that is no longer selected leaves the workspace as a removed source item
   does, with the calls that took it.
-- **Saving.** The catalog saves the computation, with `([3, 4, 5], :)` among its arguments. The data
-  comes again from the store of `a.csv`, so nothing is stored twice. A range such as `3:5` is saved
-  as the vector of its positions, from which the next session cannot build the range again yet: the
-  selection is dropped with a warning when the workspace opens.
+- **Saving.** The catalog saves the computation, with `(3:5, :)` among its arguments, each value
+  with the name of its type, so that `3:5` comes back as a range and an extension's index, such as
+  `Within`, as itself. The data comes again from the store of `a.csv`, so nothing is stored twice.
 
 ## Where a selection is kept
 
@@ -246,7 +245,6 @@ subitem has the kind of its parent, so the plot of `a.csv` draws its subitem wit
 
 ## Open
 
-- Ranges among the arguments of a saved selection (see Saving above).
 - The ids: `"<view>/<output>"` for a selection and `"<view>/<output>/<parent id>"` for a subitem can
   meet a project's own ids, which may hold `/` too.
 - Whether the tree shows selection items, and where. Today it shows each subitem at its root.
