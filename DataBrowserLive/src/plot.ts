@@ -1,5 +1,6 @@
 // The declaration is in Julia: kind :plot, input items, state plot and plots.
-// The state `plots` holds the labels of the plots that fit the items, and the command
+// The state `plot` holds a plot made by `@plot`, or the label of a registered plot. The state
+// `plots` holds the labels of the registered plots that fit the items, and the command
 // `plot.choose` writes the one that the user picks among them to the state `plot`.
 //
 // Each window that shows the view is a plot window of the host, with a figure of its own. The
@@ -40,10 +41,14 @@ export default renderer('plot', (el, rt, view) => {
     label()
   })
   rt.subscribe(view.state.plot, async () => {
-    plot = String(whole(await rt.read(view.state.plot)) ?? '')
+    const reply = await rt.read(view.state.plot)
+    // A plot made by `@plot` leaves nothing to choose.
+    chosen.hidden = reply.kind !== 'text'
+    plot = reply.kind === 'text' ? reply.text : ''
     label()
   })
   choosers.set(el, () =>
+    chosen.hidden ||
     pick('Plot', plots.map(value => ({ label: value, value })), value => rt.write(view.state.plot, value)),
   )
 

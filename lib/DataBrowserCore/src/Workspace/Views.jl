@@ -189,9 +189,11 @@ its label to the address `view/<id>/label`, and an empty label gives the view it
 
 The workspace holds the view from then on, whether or not a client shows it, and also after it
 closes and opens again. When the workspace already has a view with the id `id`, `view` replaces it,
-and each output, state and label of `view` keeps the value that the earlier view had.
+and each output, state and label of `view` keeps the value that the earlier view had. However, a
+state takes the value that `view` gives when the earlier view was declared with another one.
 So a script that runs at each start gives each of its views an id, and finds the values of the
-last session. Adding a view gives the address `views` a new revision.
+last session, and a change of the script shows. Adding a view gives the address `views` a new
+revision.
 
 TODO: nothing removes a view yet.
 """
@@ -203,16 +205,21 @@ function visualize!(workspace::Workspace, view::AbstractView; id::Union{Nothing,
         taken = union(keys(views.views), first.(views.lost))
         id === nothing && (id = first(x for x in ("$(kind(view))$n" for n in Iterators.countfrom(length(views.order) + 1)) if !(x in taken)))
         haskey(views.views, id) || push!(views.order, id)
+        before = get(views.views, id, nothing)
         views.views[id] = view
         filter!(kept -> kept.first != id, views.lost)
         label === nothing || isempty(label) || get!(views.values, "view/$id/label", String(label))
-        ## Each state starts with the value of its field, unless it has a value of its type already.
+        ## Each state starts with the value of its field. A state that has a value of its type
+        ## already keeps it, unless the view before was declared with another value.
         for (name, T) in zip(fieldnames(typeof(view)), fieldtypes(typeof(view)))
             address = "view/$id/$(role(T))/$name"
             ## An input counts as changed, for the subscribers of a view that `view` replaces.
             role(T) == "input" && (views.revisions[address] = get(views.revisions, address, 0) + 1)
-            role(T) == "state" && !(haskey(views.values, address) && views.values[address] isa T) &&
-                (views.values[address] = getfield(view, name))
+            role(T) == "state" || continue
+            declared = before !== nothing && hasfield(typeof(before), name) && !isequal(getfield(before, name), getfield(view, name))
+            haskey(views.values, address) && views.values[address] isa T && !declared && continue
+            views.values[address] = getfield(view, name)
+            views.revisions[address] = get(views.revisions, address, 0) + 1
         end
         views.revisions["views"] = get(views.revisions, "views", 0) + 1
         views.unsaved = true

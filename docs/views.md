@@ -102,8 +102,8 @@ A `TableView` shows one row for each item of its input, with the metadata of the
 columns. A `TreeView` shows items as a tree in which each group holds its members. A source item
 whose read has given no result yet shows in no tree, but in the list at the address `inbox`;
 one whose read failed shows in the list at `failed`, and in the tree when its state `failed` is
-`"show"` or `"only"`. A `PlotView`
-shows a plot that `register_plot!` added for the type of its items. A `ValueView` shows the data
+`"show"` or `"only"`. A `PlotView` shows a plot of its items: one made by `@plot` of Grafico, or one
+that `register_plot!` added for the type of the items. A `ValueView` shows the data
 of each item, which is a value of any type: a table, an array, a text, a struct, or a function.
 
 ## Adding a view to a workspace
@@ -116,12 +116,36 @@ visualize!(workspace, TableView(); id="table")
 visualize!(workspace, PlotView(); id="plot")
 ```
 
+`PlotView()` shows the plots that `register_plot!` added. A view can also show a plot made by
+`@plot`. The plot below shows the columns `time` and `brightness` of the data of each selected
+item, with a color for each value of the metadata `star`:
+
+```julia
+using Makie, Grafico
+plot = @plot mapping(:data.time, :data.brightness; color = :star) begin
+    visual(Scatter; markersize = 4)
+end
+visualize!(workspace, PlotView(plot); id="brightness")
+```
+
 The id names the view from then on, and it cannot hold a `/`. Without `id`, the view gets its kind
 and a number, such as `table1`.
 
 When the workspace already has a view with the same id, the new view replaces it, and each output
 and state keeps the value that it had under the same name. A script that runs at each start
 therefore gives each of its views an id: the views then keep the values of the last session.
+
+However, when the script declares a state with another value than before, such as another plot,
+the state takes the new value. In the example below, a person scrolls the table between the two
+calls. The second call hides other columns, and the table stays where it was scrolled:
+
+```julia
+visualize!(workspace, TableView(); id="table")
+visualize!(workspace, TableView(; hidden=["id", "groups"]); id="table")
+```
+
+The workspace saves its views in the file `databrowser.toml`, but not a plot made by `@plot`. The
+view shows that plot again once the script has added it.
 
 ## Where the items of an input come from
 

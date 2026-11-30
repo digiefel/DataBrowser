@@ -24,6 +24,7 @@ using DataBrowserCore: subscribe, write!
 using DataBrowserCore.CodeRevisions: code_revision
 using DataBrowserCore.Workspace: CODE_CHANGED, label, processed, revision
 using DataBrowserPlots: fitting
+using DataBrowserPlots.Grafico: Graphic, takes_input
 
 mutable struct PlotWindow
     # In logical pixels, and the physical pixels of each one.
@@ -209,24 +210,29 @@ function open!(windows::PlotWindows, id::String, view::AbstractString, size::Tup
         screen === nothing || close(screen)
     end
 
-    ## What the figure was drawn from: the ids of its items, the revision
-    ## of their results, the label and the code of its plot. `nothing` when there is no figure of these.
+    ## What the figure was drawn from: the ids of its items, the revision of their results, its
+    ## plot, by label for a registered one, and the code of the plot. `nothing` when there is no
+    ## figure of these.
     drawn = nothing
     ## The last answer of `fitting`, which the next one starts from, and the size of the figure.
     found, shown = nothing, size
     function draw()
-        ids = read(workspace, inputs["items"]; columns=[:id]).table.id
-        chosen = read(workspace, state["plot"]).text
+        ## The plot itself, or its label: `read` gives a client only a part of a plot.
+        chosen = @lock workspace.views.lock workspace.views.values[state["plot"]]
+        ## A plot with data of its own draws without items.
+        has_data = chosen isa Graphic && !takes_input(chosen)
+        ids = has_data ? String[] : read(workspace, inputs["items"]; columns=[:id]).table.id
         found = fitting(workspace, ids, chosen, found)
         ## A client offers these labels as the values of the state `plot`.
         found.labels == read(workspace, state["plots"]).values || write!(workspace, state["plots"], found.labels)
         isempty(found.asking) || processed(workspace, found.asking)
-        if !isempty(found.waiting) || found.plot === nothing || isempty(found.drawn)
+        if !isempty(found.waiting) || found.plot === nothing || (isempty(found.drawn) && !has_data)
             drawn = nothing
             clear!()
             return isempty(found.waiting) ? status!("no plot"; found.failed) : status!("loading")
         end
-        key = (found.drawn, revision(workspace, found.drawn), found.plot.label, code_revision(Any[found.plot.setup, found.plot.draw]).hash)
+        plot, roots = found.plot isa Graphic ? (found.plot, Any[found.plot]) : (found.plot.label, Any[found.plot.setup, found.plot.draw])
+        key = (found.drawn, revision(workspace, found.drawn), plot, code_revision(roots).hash)
         if key == drawn
             ## TODO: a new `px_per_unit` takes effect with the next figure only.
             if window.size != shown
@@ -239,7 +245,7 @@ function open!(windows::PlotWindows, id::String, view::AbstractString, size::Tup
         figure = try
             DataBrowserPlots.Grafico.figure(found.plot, workspace, found.drawn)
         catch error
-            @error "The plot '$(found.plot.label)' of the plot window '$id' failed" exception = (error, catch_backtrace())
+            @error "Failed to draw the view '$view' in the plot window '$id'" exception = (error, catch_backtrace())
             drawn = nothing
             clear!()
             return status!("failed"; message=String(first(split(sprint(showerror, error), '\n'))), found.failed)

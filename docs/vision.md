@@ -204,7 +204,8 @@ state, and it stays in the workspace whether or not it is on screen. A *renderer
 view, and each client shows the kinds of view it has a renderer for; a *window* is a view shown on
 screen. [Views](views.md) describes the views built today, and the
 [embeddable visualization plan](plans/DataBrowser%20embeddable%20visualization%20plan.md) describes where views, renderers and clients are going. Registered plot APIs such as
-`register_plot!` add plots for one type of item, which a `PlotView` shows.
+`register_plot!` add plots for one type of item. A `PlotView` shows one of these plots, or a plot
+made by `@plot`.
 
 **Figure.** A *figure* is a composed visual artifact containing plots, layout, styling,
 annotations, and optional embedded data.
