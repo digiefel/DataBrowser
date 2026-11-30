@@ -228,7 +228,8 @@ export default renderer('terminal', async (el, rt, view) => {
   rt.subscribe(`${address}/status`, async () => {
     const { state: now, code, signal } = whole(await rt.read(`${address}/status`))
     state = now
-    status.textContent = state === 'exited' ? (signal ?? `Exited ${code}`) : ''
+    // A REPL has no exit code.
+    status.textContent = state === 'exited' ? (signal ?? (code === undefined ? 'Exited' : `Exited ${code}`)) : ''
     if (state === 'absent') await start()
     // A terminal that starts has a size, and tells no subscriber of it.
     if (state === 'running') await sized()
