@@ -169,22 +169,34 @@ function located(views::Views, address::AbstractString)
     return view, name
 end
 
+# The id of the view whose label is at `address`, such as "view/table1/label", or `nothing`. The
+# caller holds the lock of the views.
+function labeled(views::Views, address::AbstractString)
+    parts = split(address, '/')
+    return length(parts) == 3 && parts[1] == "view" && parts[3] == "label" && haskey(views.views, parts[2]) ? String(parts[2]) : nothing
+end
+
 """
-    visualize!(workspace, view; id) -> String
+    visualize!(workspace, view; id, label) -> String
 
 Add `view` to `workspace` under `id`, and return the id. The id names the view in the addresses of
 its values, such as `view/<id>/input/rows`, and cannot hold a `/`. Without `id`, the view gets its
 kind and a number, such as `table1`, which is an id that no view of the workspace has.
 
+As an item does, a view also has a *label*, the name that a client shows for it, such as in the
+title of its window. The label is `label`, or the id without it. A client renames a view by writing
+its label to the address `view/<id>/label`, and an empty label gives the view its id again.
+
 The workspace holds the view from then on, whether or not a client shows it, and also after it
 closes and opens again. When the workspace already has a view with the id `id`, `view` replaces it,
-and each output and state of `view` keeps the value that the earlier view had under the same name.
+and each output, state and label of `view` keeps the value that the earlier view had.
 So a script that runs at each start gives each of its views an id, and finds the values of the
 last session. Adding a view gives the address `views` a new revision.
 
 TODO: nothing removes a view yet.
 """
-function visualize!(workspace::Workspace, view::AbstractView; id::Union{Nothing,AbstractString}=nothing)::String
+function visualize!(workspace::Workspace, view::AbstractView; id::Union{Nothing,AbstractString}=nothing,
+    label::Union{Nothing,AbstractString}=nothing)::String
     views = workspace.views
     id === nothing || !occursin('/', id) || error("The id of a view cannot hold a '/': '$id'")
     @lock views.lock begin
@@ -193,6 +205,7 @@ function visualize!(workspace::Workspace, view::AbstractView; id::Union{Nothing,
         haskey(views.views, id) || push!(views.order, id)
         views.views[id] = view
         filter!(kept -> kept.first != id, views.lost)
+        label === nothing || isempty(label) || get!(views.values, "view/$id/label", String(label))
         ## Each state starts with the value of its field, unless it has a value of its type already.
         for (name, T) in zip(fieldnames(typeof(view)), fieldtypes(typeof(view)))
             address = "view/$id/$(role(T))/$name"
@@ -234,8 +247,8 @@ end
 
 The revision of the value at `address`: a number that increases each time the value changes.
 
-- `views` counts the views added.
-- `layout`, an output or a state counts its writes.
+- `views` counts the views added and the labels written.
+- `layout`, an output, a state or a label counts its writes.
 - `status`, `types`, `errors`, `inbox`, `failed` and `selection` count the changes of the
   workspace: a read, a `process`, a batch of source items or a change of the selection.
 - `timeline` counts its windows, one each second.
@@ -249,7 +262,7 @@ function revision(workspace::Workspace, address::AbstractString)::Int
     @lock views.lock begin
         ## An address without a value throws here.
         address in ("views", "layout", "status", "types", "errors", "inbox", "failed", "selection", "tags", "metadata", "timeline") ||
-            located(views, address)
+            labeled(views, address) !== nothing || located(views, address)
         return get(views.revisions, address, 0)
     end
 end
@@ -779,7 +792,8 @@ function read(workspace::Workspace, address::AbstractString; path=(), rows=nothi
         total, declared = length(declared), listed(declared)
         addresses(x, view, asked) = Dict(String(name) => "view/$x/$asked/$name"
             for (name, T) in zip(fieldnames(typeof(view)), fieldtypes(typeof(view))) if role(T) == asked)
-        table = (id=String[x for (x, _) in declared], kind=String[String(kind(view)) for (_, view) in declared],
+        labels = @lock views.lock String[get(views.values, "view/$x/label", x) for (x, _) in declared]
+        table = (id=String[x for (x, _) in declared], label=labels, kind=String[String(kind(view)) for (_, view) in declared],
             inputs=[addresses(x, view, "input") for (x, view) in declared],
             outputs=[addresses(x, view, "output") for (x, view) in declared],
             state=[addresses(x, view, "state") for (x, view) in declared])
@@ -787,6 +801,8 @@ function read(workspace::Workspace, address::AbstractString; path=(), rows=nothi
     elseif address == "layout"
         value = @lock views.lock get(views.values, address, missing)
         found = part(value === missing ? missing : JSON.json(value); asked...)
+    elseif (x = @lock views.lock labeled(views, address)) !== nothing
+        found = part(@lock(views.lock, get(views.values, address, x)); asked...)
     elseif address == "status"
         ## The errors are counted, not listed: the address `errors` lists them.
         version = @atomic workspace.items.version
@@ -935,6 +951,10 @@ function write!(workspace::Workspace, address::AbstractString, value)::Nothing
     @lock views.lock begin
         if address == "layout"
             views.values[address] = value
+        elseif labeled(views, address) !== nothing
+            ## The label is part of the table `views`, which so has a new revision too.
+            isempty(value) ? delete!(views.values, address) : (views.values[address] = String(value))
+            views.revisions["views"] = get(views.revisions, "views", 0) + 1
         else
             view, name = located(views, address)
             T = fieldtype(typeof(view), name)
@@ -957,8 +977,8 @@ end
 #
 # The views live in `databrowser.toml`, the file of the settings of the workspace, in the folder of
 # the workspace, next to `tags.txt`. The file has one table for each project, by its name. That
-# table keeps the ids of the views in their order, the layout as JSON text, and one table for each view: the
-# view as it was declared, with the name of its type and of the type of each input, then the value
+# table keeps the ids of the views in their order, the layout as JSON text, and one table for each view: its
+# label, when it has one, the view as it was declared, with the name of its type and of the type of each input, then the value
 # written last to each output and each state, and the revision of each address. A value that was
 # never written has no key. For a project named `wafers`:
 #
@@ -971,6 +991,9 @@ end
 # [wafers.revisions]
 # layout = 1
 # views = 1
+#
+# [wafers.views.table1]
+# label = "Wafers"
 #
 # [wafers.views.table1.view]
 # type = "DataBrowserCore.Workspace.TableView"
@@ -985,6 +1008,7 @@ end
 # scrollTop = 240.0
 #
 # [wafers.views.table1.revisions]
+# label = 1
 # output = {selection = 1}
 # state = {scrollTop = 2}
 # ```
@@ -1072,8 +1096,13 @@ function Views(project::AbstractProject, folder::String)
                     StructUtils.make(T, entry["state"][String(name)], ViewStyle()) : getfield(view, name)
                 for (name, T) in zip(fieldnames(typeof(view)), fieldtypes(typeof(view))) if role(T) == "state")
             merge!(views.values, states, Dict("view/$x/output/$name" => value for (name, value) in get(entry, "output", Dict())))
-            for (part, revisions) in get(entry, "revisions", Dict()), (name, revision) in revisions
-                views.revisions["view/$x/$part/$name"] = revision
+            haskey(entry, "label") && (views.values["view/$x/label"] = entry["label"])
+            for (part, revisions) in get(entry, "revisions", Dict())
+                ## The label has one revision; an output and a state have one for each field.
+                part == "label" && (views.revisions["view/$x/label"] = revisions; continue)
+                for (name, revision) in revisions
+                    views.revisions["view/$x/$part/$name"] = revision
+                end
             end
             views.views[x] = view
             push!(views.order, x)
@@ -1094,6 +1123,8 @@ function save(views::Views, workspace::Workspace)::Nothing
         entries = Dict{String,Any}(views.lost)
         for x in views.order
             entries[x] = Dict{String,Any}("view" => stored(views.views[x]), "revisions" => Dict{String,Any}())
+            haskey(views.values, "view/$x/label") && (entries[x]["label"] = views.values["view/$x/label"])
+            haskey(views.revisions, "view/$x/label") && (entries[x]["revisions"]["label"] = views.revisions["view/$x/label"])
         end
         ## The value and the revision at each address of a view go to the table of the view.
         for (address, value) in views.values
