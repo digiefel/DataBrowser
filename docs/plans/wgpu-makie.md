@@ -17,7 +17,7 @@ Running out of process keeps macOS `winit` event handling on the viewer's main t
 ## Rust crate layout
 
 - **`wgpu-makie-proto`**: Wire messages, framing helpers, typed binary buffers, all 11 Makie atomic primitive payloads (`Lines`, `LineSegments`, `Scatter`, `Text`, `Mesh`, `MeshScatter`, `Image`, `Heatmap`, `Surface`, `Volume`, `Voxels`), scene/camera/axis state, and editor/inspector messages. Zero GPU or OS dependencies.
-- **`wgpu-makie-scene`**: Retained scene graph, 2D and 3D camera controllers, `AxisGestures.jl`-compatible hit testing and linked-axis zooming, local linear and `log10` tick/gridline generation, invisible M4/min-max line decimation and scatter level-of-detail (targeting 10M points and 60 Hz streaming), and declarative hover tooltip formatting. Compiles both natively and to `wasm32-unknown-unknown`.
+- **`wgpu-makie-scene`**: Retained scene graph, 2D and 3D camera controllers, `AxisGestures.jl`-compatible hit testing and linked-axis zooming, local linear and `log10` tick/gridline generation, line simplification to within half a pixel, for opaque lines with one color and one width and without dashes, and scatter level-of-detail (targeting 10M points and 60 Hz streaming), and declarative hover tooltip formatting. Compiles both natively and to `wasm32-unknown-unknown`.
 - **`wgpu-makie-render`**: `wgpu` 30 2D and 3D renderer with WGSL pipelines for screen-space lines, instanced SDF sprites (using Makie's glyph atlas), shaded/textured/colormapped meshes and surfaces, and instanced 3D mesh scatter, plus an offscreen `Rg32Uint` GPU picking pass and RGBA8 readback.
 - **`wgpu-makie-editor`**: Modular `egui` 0.37 editor panels decoupled behind an `EditorModel` so `DataBrowserLive` can embed them inside the plot window first and split them into separate tiled windows later.
 - **`wgpu-makie-native`**: Standalone viewer binary (`--socket` for interactive windows and `--headless --socket` for offscreen `colorbuffer`/`save`).
@@ -26,7 +26,7 @@ Running out of process keeps macOS `winit` event handling on the viewer's main t
 
 ## Milestones
 
-1. **Milestone 1**: Core `WgpuMakie` (native + WASM, 3D-ready architecture, core 2D and 3D primitives, GPU picking, 120 FPS camera and standard ticks, invisible 10M-point decimation and 60 Hz streaming) + `Grafico` editable spec and standalone code export + moved-up always-on editor (CImGui parity, `ƒ` expression mode, click-to-inspect) + standalone example gallery + `DataBrowserLive` embedding boundary.
+1. **Milestone 1**: Core `WgpuMakie` (native + WASM, 3D-ready architecture, core 2D and 3D primitives, GPU picking, 120 FPS camera and standard ticks, line simplification for 10M points and 60 Hz streaming) + `Grafico` editable spec and standalone code export + moved-up always-on editor (CImGui parity, `ƒ` expression mode, click-to-inspect) + standalone example gallery + `DataBrowserLive` embedding boundary.
 2. **Milestone 2**: Figure annotations and direct-manipulation layout/annotation tools (arrows, text, callouts, regions, fit labels, dragging subplot borders, legends, colorbars, insets, annotations, brushing, and round-tripping into Grafico code).
 3. **Milestone 3**: Remaining Makie primitives (`Volume`, `Voxels`, advanced 3D lighting and order-independent transparency), composition and animation timeline editor tools, single-file offline HTML export, and unified `WGLMakie` JS glue.
 4. **Milestone 4**: Rust SVG/PDF vector writer for direct publication export without `CairoMakie`.
