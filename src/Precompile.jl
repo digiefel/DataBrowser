@@ -1,5 +1,6 @@
 using CSV
 using DataFrames: DataFrame, nrow
+using Grafico: @plot, mapping, visual
 
 # A project for the precompile workload, on the CSV files of `PRECOMPILE_FIXTURES`. The functions of
 # a user's project compile when the project first runs; this project runs the package code around
@@ -28,7 +29,6 @@ const PRECOMPILE_FIXTURES = joinpath(@__DIR__, "..", "test", "fixtures", "TASE")
 # that DataBrowserLive sends: when it opens, while the workspace works, and as a person selects,
 # expands, scrolls and sorts. So the first replies to the application come from compiled code.
 # `ids` are the items of the workspace.
-# TODO: also open a plot window.
 function _precompile_browser(workspace, ids)::Nothing
     ## The views of `open_browser`, whose code `precompile` compiles without starting the application.
     visualize!(workspace, TreeView(); id="tree")
@@ -91,8 +91,25 @@ function _precompile_browser(workspace, ids)::Nothing
     return nothing
 end
 
+# Open a plot window that draws a plot of the selected items, as DataBrowserLive does, so that the
+# first plot of a session comes from compiled code.
+function _precompile_plot(workspace)::Nothing
+    plot = @plot mapping(:data.Current_A => "Current (A)", :data.VoltageHigh_V; color = :filename) begin
+        visual(WgpuMakie.Makie.Scatter; markersize = 4)
+    end
+    visualize!(workspace, PlotView(plot); id="plot")
+    windows = DataBrowserPlots.plot_windows(workspace)
+    DataBrowserCore.request(windows, "plot/precompile", "plot.open", Dict("view" => "plot", "width" => 600, "height" => 400))
+    state() = first(read(windows, "plot/precompile/status").fields).value
+    timedwait(() -> state() != "loading", 120)
+    state() == "drawn" || error("The plot window of the precompile workload is '$(state())'")
+    read(windows, "plot/precompile/output")
+    close(windows)
+    return nothing
+end
+
 # Open a workspace of the precompile project on the fixtures, read its processed items, select
-# every item and serve it as `open_browser` does; then open it again from the cache.
+# every item, serve it as `open_browser` does and draw a plot; then open it again from the cache.
 function _precompile_engine()::Nothing
     project = _precompile_project()
     # A workspace keeps its catalog and its settings beside the active environment, which is the
@@ -110,6 +127,8 @@ function _precompile_engine()::Nothing
         select!(workspace, ids)
         selection(workspace)
         _precompile_browser(workspace, ids)
+        select!(workspace, filter(endswith(".csv"), ids)[1:2])
+        _precompile_plot(workspace)
         close_workspace!(workspace)
         # Open the folder again: now the items come from the cache.
         workspace = open_workspace(project, PRECOMPILE_FIXTURES)
