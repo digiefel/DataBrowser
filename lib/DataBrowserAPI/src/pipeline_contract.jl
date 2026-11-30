@@ -151,12 +151,11 @@ eager(::AbstractProject, ::AbstractDataItem)::Bool = false
     reconstruct(::Type{T}, id, data, metadata::Dict) -> Union{Nothing,T}
 
 Make an item of type `T` again from its id, its data and its metadata. A store calls it to give
-back an item that it saved, and `view(item, selection)` and `item[selection]` call it to make an
-item with part of the data of `item`.
+back an item that it saved.
 
 The default returns `data` when it is already a `T`, as for an item type whose `data` is the item
 itself, and `nothing` otherwise. When `reconstruct` returns `nothing`, `DuckDBStore` saves the whole
-item as one value, and `view` and `getindex` throw an error.
+item as one value.
 
 The result depends only on `id`, `data` and `metadata`, so an item type keeps in these three
 everything that it needs to be made again.

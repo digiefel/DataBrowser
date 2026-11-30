@@ -47,32 +47,8 @@
 # ## A part of the data of one item
 #
 # Besides the items of a `Selection`, a window can show a part of the data of one item, such as the
-# rows of a table that a person selects in a table window. `view` and `getindex` give that part as
-# an item of the same type.
-
-"""
-    view(item, selection)
-    item[selection]
-
-An item of the same type as `item`, with the same id and metadata, that holds the part of the data
-of `item` at the index `selection`, such as a range `2:10` or the rows that a person selects in a
-table window. Both functions make the new item with `reconstruct`, the function of DataBrowserAPI
-that makes an item of a type from its id, data and metadata, as in
-`reconstruct(typeof(item), id, part, metadata)`. Here `part` is `view(data(item), selection)` for
-`view`, and the copy `data(item)[selection]` for `item[selection]`. When a field of the type cannot
-hold a view, the new item gets a copy of the part, so `view` also gives an item with a copy.
-
-However, the default method of `reconstruct` gives `nothing` for a part of the data, and then `view`
-and `getindex` throw an error. To use them, define `reconstruct` for the type of the item.
-"""
-Base.view(item::AbstractDataItem, selection) = made_again(item, view(data(item), selection))
-Base.getindex(item::AbstractDataItem, selection) = made_again(item, data(item)[selection])
-
-function made_again(item::AbstractDataItem, data)
-    made = reconstruct(typeof(item), id(item), data, Dict{Symbol,Any}(metadata(item)))
-    made === nothing && error("$(typeof(item)) has no reconstruct method for part of its data")
-    return made
-end
+# rows of a table that a person selects in a table window. A `SubItem` of DataBrowserAPI holds that
+# part, as an item with an id of its own.
 
 # ## The data of the items
 

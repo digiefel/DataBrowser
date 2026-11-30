@@ -121,3 +121,40 @@ function select! end
 The items selected in `workspace`.
 """
 function selection end
+
+"""
+    SubItem(id, item, indices)
+
+An item with the id `id` that holds the data of `item` at `indices`, `view(data(item), indices...)`,
+such as some rows of a table that a person selects in a window. As `view(A, i)` gives a `SubArray`
+of the array `A`, a `SubItem` is a view into its *parent*, `item`: `parent(sub)` gives the id of
+`item`, and `parentindices(sub)` where `sub` is in the data of `item`, as the data of `sub` gives
+it. `T` is the type of `item`, `I` the type of `indices` and `D` the type of the data.
+
+A subitem has the metadata of its parent, and counts as the same kind of item for plots, through
+[`label`](@ref) of its type. It belongs to no group of its parent: [`groups`](@ref) gives no ids.
+A `process` method takes the subitems of one item type with a signature such as
+`process(project::MyProject, sub::SubItem{<:MyMeasurement})`.
+
+`indices` holds one index for each dimension, as `view` takes them: `(3:5, :)` for rows of a
+`DataFrame`, `(10:50, 20:80)` for a rectangle of an image, `(7:11,)` for characters of a text.
+An index can also be a value of a type that a package defines, with a method of `view` for it.
+"""
+struct SubItem{T<:AbstractDataItem,I<:Tuple,D} <: AbstractDataItem
+    id::String
+    parent::String
+    indices::I
+    data::D
+    metadata::Dict{Symbol,Any}
+end
+function SubItem(id::AbstractString, item::T, indices::I) where {T<:AbstractDataItem,I<:Tuple}
+    part = view(data(item), indices...)
+    return SubItem{T,I,typeof(part)}(id, DataBrowserAPI.id(item), indices, part, Dict{Symbol,Any}(metadata(item)))
+end
+
+id(sub::SubItem) = sub.id
+data(sub::SubItem) = sub.data
+metadata(sub::SubItem) = sub.metadata
+label(::Type{<:SubItem{T}}) where {T} = label(T)
+Base.parent(sub::SubItem) = sub.parent
+Base.parentindices(sub::SubItem) = parentindices(sub.data)
