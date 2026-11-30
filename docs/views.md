@@ -331,43 +331,29 @@ its field.
 
 ## Showing the views in a client
 
-`serve(workspace)` offers the workspace to clients on a Unix domain socket, and returns the
-server at once. It writes the path of the socket to the file `databrowser.socket` in the folder
-of the workspace, where a client finds it. `close` on the server ends every connection.
+`open_browser(workspace)` shows the workspace in DataBrowserLive, the desktop client:
 
 ```julia
-server = serve(workspace)
+browser = open_browser(workspace)
 ```
 
-`serve` also draws the figure of each plot window; [Plot
-windows](runtime-interface.md#Plot-windows) describes how a client shows it.
-
-DataBrowserLive, the desktop client, is in the folder `DataBrowserLive` of the repository. It
-connects to the host of the workspace in the folder that the environment variable
-`DATABROWSER_WORKSPACE` names, or in the current folder:
-
-```bash
-cd DataBrowserLive
-npm install
-DATABROWSER_WORKSPACE=FOLDER npm run tauri dev
-```
-
-`DataBrowserLive/README.md` also shows how to open the client as a page in a browser.
+[`open_browser`](api.md) says how to build the client. It calls
+`serve(workspace)`, which lets a client connect to the workspace, and then starts the client:
 
 ```text
-    julia examples/live.jl FOLDER                        npm run tauri dev
-    ┌──────────────────────────┐    the socket named     ┌──────────────────────────────┐
-    │ the workspace            │◀─ in FOLDER/        ───▶│ DataBrowserLive              │
-    │                          │   databrowser.socket    │                              │
-    │   tree, table, plot      │                         │ ┌─────────┬────────────────┐ │
-    │                          │                         │ │ tree    │ table          │ │
-    │ serve(workspace)         │                         │ │         ├────────────────┤ │
-    └──────────────────────────┘                         │ │         │ plot           │ │
-                                                         │ │         ├────────────────┤ │
-                                                         │ │         │ terminal       │ │
-                                                         │ └─────────┴────────────────┘ │
-                                                         └──────────────────────────────┘
+    Julia                                    DataBrowserLive
+    ┌──────────────────────────┐             ┌──────────────────────────────┐
+    │ the workspace            │             │ ┌─────────┬────────────────┐ │
+    │                          │             │ │ tree    │ table          │ │
+    │   tree, table, plot      │◀── serve ──▶│ │         ├────────────────┤ │
+    │                          │             │ │         │ plot           │ │
+    │ open_browser(workspace)  │             │ └─────────┴────────────────┘ │
+    └──────────────────────────┘             └──────────────────────────────┘
 ```
+
+To start a client yourself, such as the page in a browser, call `DataBrowser.serve(workspace)` in
+place of `open_browser`. [The runtime interface](runtime-interface.md) describes how a client
+connects, and `DataBrowserLive/README.md` shows how to start one.
 
 The client shows each view in a *window*, a part of the screen with a title bar, and one view can
 show in several windows. Closing a window leaves the view and its values in the workspace. The

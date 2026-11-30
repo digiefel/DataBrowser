@@ -1,4 +1,4 @@
-// Checks the client against the Julia host: starts `examples/live.jl`, shows its table view and
+// Checks the client against the Julia host: starts `host.jl`, shows its table view and
 // its plot view in headless Chromium, and changes the selection and the code of the plot in Julia. Run with `npm test`.
 //
 // The page reaches the host through `databrowser-web`, which `router.mjs` starts.
@@ -16,7 +16,7 @@ import { startRouter } from './router.mjs'
 const root = fileURLToPath(new URL('../..', import.meta.url))
 // The folder of the workspace, where the host writes the path of its socket.
 const folder = mkdtempSync(join(tmpdir(), 'databrowser-'))
-const julia = spawn('julia', ['--project=examples', '--threads=auto', '-i', 'examples/live.jl', folder], {
+const julia = spawn('julia', ['--project=examples', '--threads=auto', '-i', 'DataBrowserLive/test/host.jl', folder], {
   cwd: root,
   stdio: ['pipe', 'pipe', 'inherit'],
 })

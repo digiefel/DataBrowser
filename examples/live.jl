@@ -2,24 +2,21 @@
 #
 #     julia --project=examples --threads=auto examples/live.jl
 #
-# The script ends when the window closes. With a folder as argument, it opens no window, and serves
-# the workspace in that folder to a client that you start yourself.
+# The script ends when the window closes.
 #
 # The workspace reads the CSV files of `test/fixtures/TASE`, selects them, and holds two views
 # of the selected items, a table and a plot, beside a tree of every item. Ctrl-C
 # stops the script; with `julia -i`, the REPL stays open on `workspace` instead.
 using DataBrowser
 # The functions that a client of the workspace calls, beside those of a project script.
-using DataBrowser: wait_workspace_idle!, query_items, select!, selection, visualize!, TreeView, TableView, PlotView, open_browser, serve
+using DataBrowser: wait_workspace_idle!, query_items, select!, selection, visualize!, TreeView, TableView, PlotView
 using CSV
 using DataFrames: DataFrame
 using Makie
 
-# The workspace keeps its views in `databrowser.toml`, in the folder of the active Julia environment,
-# and `serve` writes the path of its socket there. This example uses the folder given as its first argument, or
-# a temporary folder, where each run starts without views.
-folder = isempty(ARGS) ? mktempdir() : ARGS[1]
-Base.set_active_project(joinpath(folder, "Project.toml"))
+# The workspace keeps its views in `databrowser.toml`, in the folder of the active Julia environment.
+# This example uses a temporary folder, so each run starts without views.
+Base.set_active_project(joinpath(mktempdir(), "Project.toml"))
 
 project = define_project("Live")
 # The results of this project go to a temporary folder, away from the Julia environment.
@@ -48,8 +45,7 @@ visualize!(workspace, TreeView(); id="tree")
 visualize!(workspace, TableView(); id="table")
 visualize!(workspace, PlotView(); id="plot")
 
-running = isempty(ARGS) ? open_browser(workspace) : serve(workspace)
-println("Runtime interface of ", folder)
-while !isinteractive() && isopen(running)
+browser = open_browser(workspace)
+while !isinteractive() && isopen(browser)
     sleep(1)
 end

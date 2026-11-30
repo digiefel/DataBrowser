@@ -1,4 +1,4 @@
-// Checks a terminal against the Julia host and the terminal server: starts `examples/live.jl` and
+// Checks a terminal against the Julia host and the terminal server: starts `host.jl` and
 // the terminal server, opens a terminal with Alt+T in headless Chromium, types into it, floods it
 // with output, reloads the page, and restarts the terminal server.
 // Run with `npm test`. With a folder as argument, the check saves pictures of the terminal there.
@@ -16,7 +16,7 @@ import { startRouter } from './router.mjs'
 const root = fileURLToPath(new URL('../..', import.meta.url))
 const pictures = process.argv[2]
 const folder = mkdtempSync(join(tmpdir(), 'databrowser-'))
-const julia = spawn('julia', ['--project=examples', '--threads=auto', '-i', 'examples/live.jl', folder], { cwd: root, stdio: ['pipe', 'pipe', 'inherit'] })
+const julia = spawn('julia', ['--project=examples', '--threads=auto', '-i', 'DataBrowserLive/test/host.jl', folder], { cwd: root, stdio: ['pipe', 'pipe', 'inherit'] })
 const vite = await createServer({ root: fileURLToPath(new URL('..', import.meta.url)), logLevel: 'error', server: { port: 0, strictPort: false } })
 const browser = await chromium.launch({ headless: true })
 let router

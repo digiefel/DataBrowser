@@ -1,4 +1,4 @@
-//! Checks the router against the Julia host: starts `examples/live.jl` on a temporary folder,
+//! Checks the router against the Julia host: starts `DataBrowserLive/test/host.jl` on a temporary folder,
 //! and reaches it through the socket named in that folder. A second host, which this file runs itself,
 //! owns the prefix `other/`.
 
@@ -27,7 +27,7 @@ impl Drop for Julia {
 fn julia(folder: &Path) -> Julia {
     let root = Path::new(env!("CARGO_MANIFEST_DIR")).join("../../..");
     let mut host = Command::new("julia")
-        .args(["--project=examples", "--threads=auto", "examples/live.jl"])
+        .args(["--project=examples", "--threads=auto", "DataBrowserLive/test/host.jl"])
         .arg(folder)
         .current_dir(root)
         .stdout(Stdio::piped())
@@ -83,7 +83,7 @@ fn reaches_the_julia_host() {
 
     // Each address reaches the host that owns it.
     let views = read(&router, "views", Value::Nil).unwrap();
-    assert_eq!(field(&views, "total").as_u64(), Some(4));
+    assert_eq!(field(&views, "total").as_u64(), Some(3));
     // The table is binary, and starts as an Arrow IPC stream does.
     assert_eq!(&field(&views, "table").as_slice().unwrap()[..4], [0xff; 4]);
     assert_eq!(field(&read(&router, "other/value", Value::Nil).unwrap(), "host").as_str(), Some("other"));

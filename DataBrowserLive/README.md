@@ -127,23 +127,37 @@ and the commands are the table `commands`.
 
 ## Run
 
+`open_browser(workspace)` in Julia opens the client, once it is built. The example of the
+repository does so:
+
+```bash
+julia --project=examples --threads=auto examples/live.jl    # from the repository
+```
+
+Build the client once, and again after a change in this folder:
+
 ```bash
 npm install
-npm run tauri dev
+npm run tauri build -- --no-bundle
 ```
 
 The second command also builds the viewer of the plots, which needs the target
 `wasm32-unknown-unknown` of Rust (`rustup target add wasm32-unknown-unknown`), and
 `wasm-bindgen-cli` at the version of `wasm-bindgen` in `lib/WgpuMakie/crates/Cargo.lock`.
 
-The client shows the workspace whose folder the environment variable `DATABROWSER_WORKSPACE`
+### While you change the client
+
+`npm run tauri dev` opens the client and loads each change of the page at once. Start the Julia
+host separately, because `open_browser` opens the built client. The client
+shows the workspace whose folder the environment variable `DATABROWSER_WORKSPACE`
 names, or the workspace of the current folder. The folder is the one that holds
 `databrowser.toml`: `serve(workspace)` in Julia writes there, in `databrowser.socket`, the path of
-the socket that the client connects to. For example, with the workspace of `examples/live.jl`:
+the socket that the client connects to. For example, with the workspace of the checks in a new folder `/tmp/live`:
 
 ```bash
-julia --project=examples --threads=auto examples/live.jl /tmp/live    # from the repository
-DATABROWSER_WORKSPACE=/tmp/live npm run tauri dev
+mkdir /tmp/live
+julia --project=../examples --threads=auto test/host.jl /tmp/live
+DATABROWSER_WORKSPACE=/tmp/live npm run tauri dev    # in another terminal
 ```
 
 The client also runs as a page in a browser that supports WebGPU, which draws the plots. The
@@ -188,7 +202,7 @@ node test/check-terminal.mjs pictures             # the terminal alone, with pic
 (cd src-tauri && cargo test -p databrowser-router)    # the router
 ```
 
-Both checks start the Julia host of `examples/live.jl` on a temporary folder. `npm test` checks
+The checks start the Julia host `test/host.jl` on a temporary folder. `npm test` checks
 the types, then drives the page in headless Chromium, with the router of `databrowser-web`.
 `test/check-host.mjs` checks the shell, the tree, the table, the plot and the value, and
 `test/check-terminal.mjs` checks the terminal against the terminal server: typing, a new size,
