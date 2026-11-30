@@ -287,7 +287,7 @@ DataBrowserRecipes → API, Sources, Cache : the callback dialect (define_projec
                    as a client of the pipeline contract, plus premade recipes (CSV first)
 DataBrowserCache   → API : persistence (DuckDB where it fits); keyed by project
 DataBrowserCore    → API, Annotations, Sources, Cache : the workspace and its commands
-                   (open_workspace, select, select!, tag!, …), the catalog, the views with
+                   (open_workspace, getindex, filter, select!, tag!, …), the catalog, the views with
                    their values (visualize!, subscribe, read, write!),
                    background work, project save/load, provenance, REPL, and the runtime that
                    drives a project's callbacks through read → process; base support
