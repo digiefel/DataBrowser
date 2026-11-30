@@ -159,7 +159,8 @@ prints, and older output when the user scrolls back, up to 16 MiB. In a terminal
 table above run their commands, and every other key goes to the process.
 
 `terminal.new` opens a new terminal, which runs the shell of the user in the folder of the
-workspace, and closing the last window of a terminal stops it. The layout names the window of a
+workspace. Closing the last window of a terminal stops it, and a shell that exits, as after Ctrl+D,
+closes the windows that show it, also when it exits while the app is closed. The layout names the window of a
 terminal `terminal/<id>`.
 
 `repl.new` opens a new REPL of the workspace: the Julia REPL, which the Julia host runs in the

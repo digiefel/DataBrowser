@@ -300,6 +300,21 @@ class DBTiling extends HTMLElement {
       },
     })
 
+    // A terminal or a REPL whose process exited closes its windows. When it has the only window, that
+    // window shows the first view of the workspace instead.
+    this.addEventListener('db-exited', event => {
+      const view = this.root && leaves(this.root).find(leaf => leaf.id === (event.target as HTMLElement).closest<DBWindow>('db-window')?.dataset.id)?.view
+      if (!view) return
+      change(root => {
+        for (const leaf of leaves(root)) {
+          if (leaf.view !== view) continue
+          if (!isSplit(root)) return this.views.size ? { id: leaf.id, view: [...this.views.keys()][0] } : root
+          root = remove(root, leaf)
+        }
+        return root
+      })
+    })
+
     // The terminal renderer tells its window the title that the program sets.
     this.addEventListener('db-title', event => {
       const window = (event.target as HTMLElement).closest<DBWindow>('db-window')
