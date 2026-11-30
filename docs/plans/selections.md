@@ -144,8 +144,8 @@ process(project::MyProject, peak::SubItem{<:SpectrumItem}) = PeakFit(...)
 
 A client writes what the person selected to the output of the view. The workspace makes it a Julia
 value, so that Julia chooses the method, and the output then holds the id of the selection. The
-first two rows of the table below are built, and `ValueView` has the output `selection`; the
-client of the value view does not write it yet.
+first two rows of the table below are built: `ValueView` has the output `selection`, and the
+client of the value view writes the rows that a person selects in a table.
 
 | View | The client writes | The workspace makes |
 | --- | --- | --- |
@@ -237,7 +237,10 @@ arguments is no longer defined, or when the folder of the catalog is deleted.
 
 While the person drags, the client draws the highlight in its own window, and writes nothing. When
 the mouse is released, it writes the selection once, so the item gets one new version, and the
-other windows highlight it.
+other windows highlight it. A window that shows the data of an item reads `[id, "selected"]` from
+its input: the positions of the subitems of the item, from `parentindices`, as an array of `Bool`
+(see [the runtime interface](../runtime-interface.md#The-data-of-an-item)). This is built for the
+rows of a table.
 
 ## Views that take a selection
 

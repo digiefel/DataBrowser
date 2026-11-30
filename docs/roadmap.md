@@ -533,7 +533,7 @@ Views are declared in Julia and drawn by the renderers of each client. [Views](v
 - [x] What a view selects is an item: a `Selection` of the selected items, or of one `SubItem` for
   each item whose part is selected, which a `Link` gives to other views
   ([selections](plans/selections.md)). The catalog keeps it.
-- [ ] Select rows in the value view of the client, and highlight in other windows the part that
+- [x] Select rows in the value view of the client, and highlight in other windows the part that
   another view selected.
 - [x] `DataBrowserLive`, the desktop client: a shell with tiling windows, a layout kept in the
   workspace, commands, key bindings and a command palette, and renderers for the table, the tree

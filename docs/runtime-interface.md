@@ -454,6 +454,12 @@ a part with no entries, to learn the kind of the data. It then draws by kind:
 The state `expanded` holds the paths of the open fields, so every window of the view shows the
 same fields.
 
+In a table, a person selects rows with the mouse, and the renderer writes them to the output
+`selection` once, at the release of the mouse: `{"a.csv":[[3,4,5],":"]}` for rows 3 to 5 with
+every column, counted from 1, `{"a.csv":[":",":"]}` for every row, and `{}` for none. In each
+table and grid, the renderer also reads `[id, "selected"]` for the rows and the columns on screen,
+and tints the cells that a view selected, in this window or another one.
+
 ### Connections that close
 
 The Rust side of the client tries to connect again every 200 ms after a connection closes. On the

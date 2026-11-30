@@ -79,13 +79,13 @@ try {
   }
 
   // The table shows the two selected items, and the plot draws them.
-  const rows = page.locator('.rows .row')
+  const rows = page.locator('[data-id="w-table"] .rows .row')
   await rows.nth(1).waitFor()
   const first = await picture()
 
   // A selection made in Julia reaches the table and the plot without a request from the client.
   julia.stdin.write('select!(workspace, selection(workspace).id[1:1])\n')
-  await page.waitForFunction(() => document.querySelectorAll('.rows .row').length === 1)
+  await page.waitForFunction(() => document.querySelectorAll('[data-id="w-table"] .rows .row').length === 1)
   await changed(first)
 
   // New code of the plot, defined in Julia, reaches the plot without a request from the client.

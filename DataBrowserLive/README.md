@@ -122,6 +122,14 @@ a third time to remove the sort. Drag a header to move its column, and drag the 
 header to change the width of its column. The workspace keeps the widths, the order, the hidden
 columns and the sort, as the state of the view.
 
+In the table of an item in a value view: click a row to select it, drag across rows to select them,
+click with Shift to select every row from the last one clicked, and click with Cmd or Ctrl to add
+rows to the selection or remove one. Cmd-A or Ctrl-A selects every row of every table of the view,
+and Escape or a click beside the rows clears the selection. The value view writes the selection
+once, when you release the mouse; a table linked to it with `Link("value", :selection)` then shows
+one row for each item, and every window that shows the data of the item tints the selected rows.
+In `examples/live.jl`, the views `value` and `part` show this.
+
 The key bindings are the table `keys` in `src/commands.ts`, from a key to the name of a command,
 and the commands are the table `commands`.
 
