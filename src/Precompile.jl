@@ -55,6 +55,8 @@ function _precompile_browser(workspace, ids)::Nothing
         Dict("op" => "read", "address" => "view/tree/input/items", "rows" => [0, 99]),
         Dict("op" => "write", "address" => "view/tree/state/expanded", "value" => String[]),
         Dict("op" => "write", "address" => "view/tree/output/selection", "value" => first_ids),
+        ## A part of the data of an item that a person selects, which the other windows highlight.
+        Dict("op" => "write", "address" => "view/value/output/selection", "value" => Dict(first(filter(id -> endswith(id, ".csv"), ids)) => Any[[1, 2], ":"])),
         Dict("op" => "read", "address" => "view/tree/input/items", "rows" => [0, 2], "columns" => ["id"]),
         Dict("op" => "read", "address" => "view/tree/input/items", "rows" => [0, 20], "columns" => ["label"]),
         Dict("op" => "write", "address" => "view/tree/state/scrollTop", "value" => 0),
@@ -65,6 +67,7 @@ function _precompile_browser(workspace, ids)::Nothing
         Dict("op" => "read", "address" => "view/value/input/items", "rows" => [0, 20], "columns" => ["id", "label"]),
         (Dict("op" => "read", "address" => "view/value/input/items", "path" => [id], "rows" => [0, 0],
             "ranges" => [[0, 0]], "range" => [0, 0], "fields" => [0, 0]) for id in first_ids)...,
+        Dict("op" => "read", "address" => "view/value/input/items", "path" => [first(filter(id -> endswith(id, ".csv"), ids)), "subitems"]),
     ]
     server = serve(workspace)
     found = joinpath(workspace.folder, SOCKET_FILENAME)
@@ -86,6 +89,8 @@ function _precompile_browser(workspace, ids)::Nothing
     end
     close(timer)
     close(socket)
+    ## The subitem of the selection is made by a job, which compiles once it ends.
+    wait_workspace_idle!(workspace)
     close(server)
     ## The task of `serve` ends once `close` has ended its `accept`, and removes the file last.
     timedwait(() -> !isfile(found), 10)
