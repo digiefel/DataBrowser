@@ -7,7 +7,7 @@
 # stops the script; with `julia -i`, the REPL stays open on `workspace` instead.
 using DataBrowser
 # The functions that a client of the workspace calls, beside those of a project script.
-using DataBrowser: wait_workspace_idle!, query_items, select!, visualize!, TreeView, TableView, PlotView, serve
+using DataBrowser: wait_workspace_idle!, query_items, select!, selection, visualize!, TreeView, TableView, PlotView, serve
 using CSV
 using DataFrames: DataFrame
 # With these two packages loaded, `serve` draws each plot view in a web page.
@@ -29,11 +29,11 @@ register_item!(project, :iv;
 )
 # One line for each item: the voltage against the current.
 register_plot!(project, :iv; label="I–V",
-    setup=selection -> Figure(),
-    draw=function (selection, figure)
+    setup=(data, metadata) -> Figure(),
+    draw=function (data, metadata, figure)
         axis = Axis(figure[1, 1]; xlabel="Current (A)", ylabel="Voltage (V)")
-        for item in selection
-            lines!(axis, item.data.Current_A, item.data.VoltageHigh_V; label=item.label)
+        for (d, m) in zip(data, metadata)
+            lines!(axis, d.Current_A, d.VoltageHigh_V; label=m[:filename])
         end
     end)
 
