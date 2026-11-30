@@ -33,10 +33,46 @@ const buttons = Object.entries({
   'window.close': icon('<path d="M3 3l6 6M9 3l-6 6"/>'),
 })
 
-/** A window: one view on screen, under a thin title bar with the view's id and kind. */
+/** A window: one view on screen, under a thin title bar with the view's label and kind. */
 class DBWindow extends HTMLElement {
   stops: (() => void)[] = []
   declared = ''
+  // The title that the program of a terminal sets.
+  programTitle = ''
+
+  // Show `label` in the title bar. The view stays as it is drawn.
+  name(label: string) {
+    const name = this.querySelector('header .view')
+    if (name && name.textContent !== label) name.textContent = label
+  }
+
+  // Edit the label in the title bar. Enter or leaving the field gives a changed label to `done`; Escape keeps the old one.
+  rename(done: (label: string) => void) {
+    const name = this.querySelector<HTMLElement>('header .view')
+    if (!name) return
+    const input = document.createElement('input')
+    input.className = 'rename'
+    input.value = name.textContent ?? ''
+    input.spellcheck = false
+    let finished = false
+    const finish = (keep: boolean) => {
+      if (finished) return
+      finished = true
+      input.replaceWith(name)
+      if (keep && input.value.trim() !== name.textContent) done(input.value.trim())
+      this.focus()
+    }
+    // The keys go to the field, and run no command.
+    input.onkeydown = event => {
+      event.stopPropagation()
+      if (event.key === 'Enter') finish(true)
+      if (event.key === 'Escape') finish(false)
+    }
+    input.onblur = () => finish(true)
+    name.replaceWith(input)
+    input.focus()
+    input.select()
+  }
 
   // Draw the view `id`. A window keeps what it shows until the declaration of its view changes.
   show(id: string, view: View | undefined) {
@@ -50,7 +86,6 @@ class DBWindow extends HTMLElement {
     title.innerHTML =
       `<button class="view" data-command="window.open-view"></button><span class="kind"></span>` +
       buttons.map(([name, drawing]) => `<button data-command="${name}">${drawing}</button>`).join('')
-    title.querySelector('.view')!.textContent = id
     title.querySelector('.kind')!.textContent = view?.kind ?? 'Missing'
     this.tabIndex = 0
     this.replaceChildren(title, body)
@@ -80,6 +115,8 @@ class DBWindow extends HTMLElement {
 /** The tiling layout: it divides the screen among windows, as the tree of splits at the address `layout` says. */
 class DBTiling extends HTMLElement {
   views = new Map<string, View>()
+  // The label of each view, by its id.
+  labels = new Map<string, string>()
   // The layout stored in the workspace. Until the workspace has one, every view gets a window.
   layout: Layout | undefined
   // The layout on screen, and the place of each of its windows and splits.
@@ -113,8 +150,10 @@ class DBTiling extends HTMLElement {
     rt.subscribe('views', async () => {
       const reply = await rt.read('views')
       this.views.clear()
+      this.labels.clear()
       for (const row of reply.kind === 'views' ? reply.table.toArray() : []) {
         this.views.set(row.id, { id: row.id, kind: row.kind, inputs: JSON.parse(row.inputs), outputs: JSON.parse(row.outputs), state: JSON.parse(row.state) })
+        this.labels.set(row.id, row.label)
       }
       this.loaded.views = true
       this.render()
@@ -178,7 +217,7 @@ class DBTiling extends HTMLElement {
     // The new window shows the same view, as a split does in Vim, and takes the focus.
     const split = (direction: Split['split']) => () =>
       change((root, leaf) => {
-        const second = { id: crypto.randomUUID().slice(0, 8), view: leaf.view }
+        const second = { id: crypto.randomUUID().slice(0, 8), view: leaf.view, label: leaf.label }
         this.focused = second.id
         this.zoomed = ''
         return insert(root, leaf, second, direction)
@@ -214,10 +253,10 @@ class DBTiling extends HTMLElement {
         const windows = (id: string) => shown.filter(view => view === id).length
         const views = [...this.views.values()]
           .sort((a, b) => windows(a.id) - windows(b.id))
-          .map(view => ({ label: view.id, detail: view.kind, hint: windows(view.id) ? '' : 'No window', value: view.id }))
+          .map(view => ({ label: this.labels.get(view.id) ?? view.id, detail: view.kind, hint: windows(view.id) ? '' : 'No window', value: view.id }))
         // A terminal or a REPL runs while a window shows it.
         const running = [...new Set(shown.filter(view => /^(terminal|repl)\//.test(view)))].map(view => ({
-          label: view,
+          label: this.label(leaves(this.root!).find(leaf => leaf.view === view)!),
           detail: view.startsWith('repl/') ? 'REPL' : 'terminal',
           value: view,
         }))
@@ -231,10 +270,67 @@ class DBTiling extends HTMLElement {
         pick('View', choices, id =>
           change((root, leaf) => {
             leaf.view = id
+            // A terminal or a REPL keeps its label in each window that shows it.
+            leaf.label = leaves(root).find(other => other.view === id && other !== leaf)?.label
             return root
           }),
         )
       },
+    })
+
+    // Rename what the focused window shows. A view gets the label in the workspace, for every client; a
+    // terminal or a REPL keeps it in the layout. An empty label gives back the automatic one.
+    commands.set('window.rename', {
+      title: 'Rename window',
+      run: () => {
+        const view = this.root && leaves(this.root).find(leaf => leaf.id === this.focused)?.view
+        if (!view) return
+        this.windows.get(this.focused)?.rename(label => {
+          // The window shows the label of a view at once; the table `views` brings it back shortly after.
+          if (!/^(terminal|repl)\//.test(view)) {
+            this.labels.set(view, label || view)
+            this.render()
+            return rt.write(`view/${view}/label`, label)
+          }
+          change(root => {
+            for (const leaf of leaves(root)) if (leaf.view === view) leaf.label = label || undefined
+            return root
+          })
+        })
+      },
+    })
+
+    // A terminal or a REPL whose process exited closes its windows. When it has the only window, that
+    // window shows the first view of the workspace instead.
+    this.addEventListener('db-exited', event => {
+      const view = this.root && leaves(this.root).find(leaf => leaf.id === (event.target as HTMLElement).closest<DBWindow>('db-window')?.dataset.id)?.view
+      if (!view) return
+      change(root => {
+        for (const leaf of leaves(root)) {
+          if (leaf.view !== view) continue
+          if (!isSplit(root)) return this.views.size ? { id: leaf.id, view: [...this.views.keys()][0] } : root
+          root = remove(root, leaf)
+        }
+        return root
+      })
+    })
+
+    // The terminal renderer tells its window the title that the program sets.
+    this.addEventListener('db-title', event => {
+      const window = (event.target as HTMLElement).closest<DBWindow>('db-window')
+      if (!window) return
+      window.programTitle = (event as CustomEvent<string>).detail
+      this.render()
+    })
+
+    // A double click on a title bar, away from its buttons, renames the window. The title bar may have
+    // the pointer captured for a drag, so the window is found under the pointer.
+    this.addEventListener('dblclick', event => {
+      const under = document.elementFromPoint(event.clientX, event.clientY)
+      const id = under?.closest('header')?.closest<HTMLElement>('db-window')?.dataset.id
+      if (!id || under?.closest('button')) return
+      focus(id)
+      run('window.rename')
     })
 
     // Show a new terminal or REPL in a new window below the focused one. Its window starts the shell of the user, or the REPL.
@@ -389,6 +485,13 @@ class DBTiling extends HTMLElement {
 
   // Put every window and border of the layout in its place, and close the windows that left the layout.
   // Store the layout in the workspace.
+  // The label of what the window `leaf` shows. A terminal or a REPL without one shows the title
+  // that its program sets, as shells do, or else what it is.
+  label(leaf: Leaf): string {
+    if (!/^(terminal|repl)\//.test(leaf.view)) return this.labels.get(leaf.view) ?? leaf.view
+    return leaf.label || this.windows.get(leaf.id)?.programTitle || (leaf.view.startsWith('repl/') ? 'julia' : 'terminal')
+  }
+
   store() {
     this.written++
     this.echo = JSON.parse(JSON.stringify(this.layout))
@@ -421,6 +524,7 @@ class DBTiling extends HTMLElement {
       // A window shows a view of the workspace, or a terminal or a REPL, which the terminal renderer draws.
       const terminal = /^(terminal|repl)\//.test(leaf.view)
       window.show(leaf.view, terminal ? { id: leaf.view, kind: 'terminal', inputs: {}, outputs: {}, state: {} } : this.views.get(leaf.view))
+      window.name(this.label(leaf))
       const { x, y, w, h } = this.zoomed === leaf.id ? { x: 0, y: 0, w: 1, h: 1 } : this.rects.get(leaf.id)!
       box(window, Math.round(x * width), Math.round(y * height), Math.round((x + w) * width) - (x + w < 1 ? 1 : 0), Math.round((y + h) * height) - (y + h < 1 ? 1 : 0))
       window.hidden = this.zoomed !== '' && this.zoomed !== leaf.id

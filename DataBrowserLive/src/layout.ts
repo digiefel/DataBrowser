@@ -1,8 +1,12 @@
 // The tiling layout as a value: a tree of splits that divides the screen among windows.
 // The shell keeps this value in the workspace at the address `layout`.
 
-/** A window: `id` names the window, and `view` is the id of the view it shows. */
-export type Leaf = { id: string; view: string }
+/**
+ * A window: `id` names the window, and `view` is the id of the view it shows, or the address of a
+ * terminal or a REPL, such as `terminal/3f2a`. `label` is the label given to that terminal or REPL;
+ * a view keeps its label in the workspace.
+ */
+export type Leaf = { id: string; view: string; label?: string }
 
 /**
  * A split divides its area between two layouts: `second` is to the right of `first`, or below it.

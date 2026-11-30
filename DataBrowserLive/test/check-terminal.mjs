@@ -38,10 +38,16 @@ try {
     { prefix: 'terminal/', file: join(terminals, 'terminal.socket') },
   ])
   await page.goto(`${vite.resolvedUrls.local[0]}test/index.html`)
-  // Alt+T opens a new terminal, whose window names it in its title.
+  // Alt+T opens a new terminal, whose address is in the layout.
   await page.waitForSelector('db-window')
   await page.keyboard.press('Alt+T')
-  const address = await page.locator('db-window .view', { hasText: 'terminal/' }).textContent()
+  let address
+  while (!address) {
+    const layout = JSON.parse((await rust.read('layout').catch(() => ({ text: 'null' }))).text ?? 'null')
+    const views = layout ? JSON.stringify(layout).match(/"view":"(terminal\/[^"]+)"/) : null
+    address = views?.[1]
+    if (!address) await page.waitForTimeout(100)
+  }
 
   // What the process printed since the position `from`, once it holds `text`.
   const printed = async (text, from = 0) => {

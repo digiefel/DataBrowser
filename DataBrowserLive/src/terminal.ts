@@ -82,6 +82,8 @@ export default renderer('terminal', async (el, rt, view) => {
   let position = -1
   let kept = 0
   let live = false
+  // The title that the program set last.
+  let title = ''
   let size = fit()
   let state = ''
   // Start the emulator again, empty, to read the output from the position `from`.
@@ -175,6 +177,9 @@ export default renderer('terminal', async (el, rt, view) => {
       emulator.write(bytes)
       position = reply.range[1]
       draw()
+      // The window shows the title that the program sets, unless the terminal has a label.
+      const set = emulator.title()
+      if (set !== title) el.dispatchEvent(new CustomEvent('db-title', { bubbles: true, detail: (title = set) }))
       if (position >= reply.total) return (live = true)
       if (!reply.bytes.length) return
     }
@@ -225,11 +230,10 @@ export default renderer('terminal', async (el, rt, view) => {
     await started.catch(error => (status.textContent = error.message))
   }
   // The server holds no terminal after it starts, so the terminal starts again, and prints after its old output.
+  // A process that exited, also while no client ran, closes the windows that show it.
   rt.subscribe(`${address}/status`, async () => {
-    const { state: now, code, signal } = whole(await rt.read(`${address}/status`))
-    state = now
-    // A REPL has no exit code.
-    status.textContent = state === 'exited' ? (signal ?? (code === undefined ? 'Exited' : `Exited ${code}`)) : ''
+    state = whole(await rt.read(`${address}/status`)).state
+    if (state === 'exited') return void el.dispatchEvent(new CustomEvent('db-exited', { bubbles: true }))
     if (state === 'absent') await start()
     // A terminal that starts has a size, and tells no subscriber of it.
     if (state === 'running') await sized()
@@ -246,7 +250,7 @@ export default renderer('terminal', async (el, rt, view) => {
   observer.observe(el)
 
   // The keys go to the process, except the keys of the commands of the shell and the keys of
-  // the system, such as the one that pastes. Enter starts a process that exited again.
+  // the system, such as the one that pastes.
   const send = (text: string) => {
     if (!text) return
     if (emulator.scrolled().back) emulator.scroll('bottom')
@@ -258,7 +262,6 @@ export default renderer('terminal', async (el, rt, view) => {
     event.preventDefault()
     // The emulator exists once the window has read the first output.
     if (state === 'running' && emulator) send(emulator.key(event))
-    else if (event.key === 'Enter') start()
   })
   input.addEventListener('paste', event => {
     event.preventDefault()
