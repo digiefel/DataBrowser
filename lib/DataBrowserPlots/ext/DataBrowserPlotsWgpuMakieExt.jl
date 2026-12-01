@@ -27,9 +27,8 @@ using DataBrowserPlots: fitting
 using DataBrowserPlots.Grafico: Graphic, takes_input
 
 mutable struct PlotWindow
-    # In logical pixels, and the physical pixels of each one.
+    # In logical pixels. The client alone knows the pixels of its screen.
     size::Tuple{Int,Int}
-    px_per_unit::Float64
     # The messages that the client has not confirmed, and the number of messages before them.
     const messages::Vector{Vector{UInt8}}
     dropped::Int
@@ -112,8 +111,7 @@ function Base.read(windows::PlotWindows, address::AbstractString; range=nothing,
             fields = [field("state", "text", status.state), field("message", "text", status.message),
                 field("failed", "array", status.failed), field("failures", "scalar", status.failures)]
         elseif what == "size"
-            fields = [field("width", "scalar", window.size[1]), field("height", "scalar", window.size[2]),
-                field("px_per_unit", "scalar", window.px_per_unit)]
+            fields = [field("width", "scalar", window.size[1]), field("height", "scalar", window.size[2])]
         elseif what == "output"
             ## A range counts messages from 1, as a read request gives it. A client that has none of
             ## the messages of the current figure gets them from `start`, for a new viewer.
@@ -145,7 +143,7 @@ function DataBrowserCore.write!(windows::PlotWindows, address::AbstractString, v
         screen = window.screen
         screen === nothing || WgpuMakie.receive!(screen, Vector{UInt8}(value))
     elseif what == "size"
-        @lock windows.lock window.size, window.px_per_unit = size_of(value)
+        @lock windows.lock window.size = size_of(value)
         changed(windows, address; bump=true)
         notify(window.wake)
     else
@@ -160,13 +158,13 @@ function confirm!(windows::PlotWindows, window::PlotWindow)
     screen === nothing || WgpuMakie.confirm!(screen, count)
 end
 
-# The size that a client gives: the width and the height in logical pixels, and the physical pixels of each one.
-size_of(value) = (max(1, Int(value["width"])), max(1, Int(value["height"]))), Float64(get(value, "px_per_unit", 1))
+# The size that a client gives, in logical pixels.
+size_of(value) = (max(1, Int(value["width"])), max(1, Int(value["height"])))
 
 function DataBrowserCore.request(windows::PlotWindows, address::AbstractString, name::AbstractString, arguments)
     id, _ = parts(address)
     if name == "plot.open"
-        open!(windows, id, arguments["view"], size_of(arguments)...)
+        open!(windows, id, arguments["view"], size_of(arguments))
     elseif name == "plot.close"
         close!(windows, id)
     else
@@ -176,7 +174,7 @@ function DataBrowserCore.request(windows::PlotWindows, address::AbstractString, 
 end
 
 # Show the plot view `view` in the window `id`. A window that is open starts again with a new figure.
-function open!(windows::PlotWindows, id::String, view::AbstractString, size::Tuple{Int,Int}, px_per_unit::Float64)
+function open!(windows::PlotWindows, id::String, view::AbstractString, size::Tuple{Int,Int})
     workspace = windows.workspace
     views = read(workspace, "views").table
     at = findfirst(==(view), views.id)
@@ -186,7 +184,7 @@ function open!(windows::PlotWindows, id::String, view::AbstractString, size::Tup
     ## The numbers of the messages go on from those of the window before, so that a late
     ## confirmation of its messages drops none of the new ones.
     before = close!(windows, id)
-    window = PlotWindow(size, px_per_unit, Vector{UInt8}[], before, before,
+    window = PlotWindow(size, Vector{UInt8}[], before, before,
         (; state="loading", message="", failed=Tuple{String,String}[], failures=0), Base.Event(true), false, nothing, [])
     @lock windows.lock windows.windows[id] = window
     foreach(what -> changed(windows, "plot/$id/$what"; bump=what != "output"), ("status", "size", "output"))
@@ -234,7 +232,6 @@ function open!(windows::PlotWindows, id::String, view::AbstractString, size::Tup
         plot, roots = found.plot isa Graphic ? (found.plot, Any[found.plot]) : (found.plot.label, Any[found.plot.setup, found.plot.draw])
         key = (found.drawn, revision(workspace, found.drawn), plot, code_revision(roots).hash)
         if key == drawn
-            ## TODO: a new `px_per_unit` takes effect with the next figure only.
             if window.size != shown
                 shown = window.size
                 @lock WgpuMakie.FIGURE_LOCK WgpuMakie.Makie.resize!(window.screen.scene, shown...)
@@ -252,7 +249,7 @@ function open!(windows::PlotWindows, id::String, view::AbstractString, size::Tup
         end
         clear!()
         start, shown = window.start, window.size
-        screen = WgpuMakie.display_in_client(figure; size=shown, window.px_per_unit) do bytes
+        screen = WgpuMakie.display_in_client(figure; size=shown) do bytes
             ## A figure that was replaced sends nothing more.
             added = @lock windows.lock window.start == start && !(@atomic window.closed) && (push!(window.messages, bytes); true)
             added && changed(windows, "plot/$id/output")

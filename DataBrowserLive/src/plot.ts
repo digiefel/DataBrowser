@@ -53,7 +53,7 @@ export default renderer('plot', (el, rt, view) => {
   )
 
   const address = `plot/${crypto.randomUUID()}`
-  const size = () => ({ width: figure.clientWidth, height: figure.clientHeight, px_per_unit: devicePixelRatio })
+  const size = () => ({ width: figure.clientWidth, height: figure.clientHeight })
   // The viewer of the figure on screen, the number of messages that came before that figure, and
   // the number of messages applied.
   let viewer: Awaited<ReturnType<typeof openViewer>> | undefined
@@ -102,7 +102,7 @@ export default renderer('plot', (el, rt, view) => {
   }
 
   // The window has its size, changed it, or closed. A window hidden by a zoomed one has no size.
-  // TODO: follow a change of `devicePixelRatio`, as when the window moves to another screen.
+  // The viewer follows the size and the pixels of the screen; the figure in Julia needs the size alone.
   let opened = false
   const observer = new ResizeObserver(() => {
     if (!el.isConnected) {
@@ -115,7 +115,6 @@ export default renderer('plot', (el, rt, view) => {
       opened = true
       return open()
     }
-    viewer?.resize()
     rt.write(`${address}/size`, size())
   })
   observer.observe(figure)

@@ -397,18 +397,17 @@ these messages to the viewer of WgpuMakie. A plot window with the id `x` has fiv
 | `plot/x/output` | the messages for the viewer, as the kind `messages` | | the host adds a message; the revision is the number of messages so far |
 | `plot/x/confirmed` | | the number of messages that the viewer has applied | |
 | `plot/x/input` | | sends the bytes of a message from the viewer, such as the axis limits after a zoom | |
-| `plot/x/size` | a structure with the fields `width`, `height` and `px_per_unit` | a map with the same fields gives the figure that size | a client writes the size |
+| `plot/x/size` | a structure with the fields `width` and `height` | a map with the same fields gives the figure that size | a client writes the size |
 | `plot/x/status` | a structure with the fields `state`, `message`, `failed` and `failures` | | the status changes |
 
-`width` and `height` are in logical pixels, and `px_per_unit` is the number of physical pixels in
-each one.
-TODO: a new `px_per_unit` takes effect with the next figure.
+`width` and `height` are in logical pixels. The viewer chooses how many pixels of its screen it
+draws for each one, so the figure stays the same when the window moves to another screen.
 
 The requests for a plot window:
 
 | `name` | `address` | What the host does |
 | --- | --- | --- |
-| `plot.open` | `plot/x` | opens the window `x` for the plot view `view`, with the size `width`, `height` and `px_per_unit`; a window that is open starts again with a new figure |
+| `plot.open` | `plot/x` | opens the window `x` for the plot view `view`, with the size `width` and `height`; a window that is open starts again with a new figure |
 | `plot.close` | `plot/x` | closes the window, and deletes its figure and messages |
 
 Each message builds on those before it, so the viewer needs all of them, in order. The host keeps
@@ -457,7 +456,8 @@ The `state` of a status is one of these:
 holds 100 items at most, and `failures` is the number of all the items that failed.
 
 `openViewer` in `lib/WgpuMakie/web/viewer.js` is the viewer for a web page: it draws the messages
-on a canvas, and turns the mouse into messages for the input. A drag with the left button zooms to
+on a canvas, and turns the mouse into messages for the input. At each frame, it draws with the size
+of its element and the pixels of the screen. A drag with the left button zooms to
 a rectangle, a drag with the right button pans, and the wheel zooms.
 TODO: tooltips, and the editor panel.
 
