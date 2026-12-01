@@ -4,7 +4,7 @@
 //!     DATABROWSER_WORKSPACE=FOLDER DATABROWSER_SOCKETS=SOCKETS databrowser-web [PORT]
 //! ```
 //!
-//! `serve` in Julia logs the values of both variables. The program serves the runtime interface at
+//! In Julia, `FOLDER` is `workspace.folder`, and `SOCKETS` is `DataBrowser.sockets(workspace)`. The program serves the runtime interface at
 //! `ws://localhost:PORT`. The port is 1421 unless one is given, and 0 takes a free port.
 // TODO: also serve the files of the page. Today Vite serves them, with `npm run dev`.
 

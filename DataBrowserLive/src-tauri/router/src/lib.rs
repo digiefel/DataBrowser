@@ -56,7 +56,7 @@ pub struct Host {
 }
 
 /// The hosts of the project that two environment variables name: the Julia host, and the terminal
-/// server. `open_browser` sets these variables, and `serve` logs them. `DATABROWSER_WORKSPACE` is
+/// server. `open_browser` sets these variables. `DATABROWSER_WORKSPACE` is
 /// the folder of the project, which holds `databrowser.toml`, and `DATABROWSER_SOCKETS` the start
 /// of the path of each socket of the project, such as `/tmp/databrowser-501/0f3a…`.
 ///
@@ -67,7 +67,7 @@ pub struct Host {
 // TODO: bundle the terminal server with the application.
 pub fn workspace_hosts() -> Vec<Host> {
     let (Some(folder), Ok(sockets)) = (std::env::var_os("DATABROWSER_WORKSPACE"), std::env::var("DATABROWSER_SOCKETS")) else {
-        eprintln!("Set DATABROWSER_WORKSPACE and DATABROWSER_SOCKETS to the values that `serve(workspace)` logs in Julia");
+        eprintln!("Set DATABROWSER_WORKSPACE to `workspace.folder` and DATABROWSER_SOCKETS to `DataBrowser.sockets(workspace)` of Julia");
         std::process::exit(2);
     };
     let folder = PathBuf::from(folder);

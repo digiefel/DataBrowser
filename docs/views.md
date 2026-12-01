@@ -516,8 +516,9 @@ browser = open_browser(workspace)
 ```
 
 To start a client yourself, such as the page in a browser, call `DataBrowser.serve(workspace)` in
-place of `open_browser`. `serve` logs two environment variables, with which the client finds the
-project. [The runtime interface](runtime-interface.md) describes how a client connects, and
+place of `open_browser`. The client finds the project with two environment variables:
+`DATABROWSER_WORKSPACE` is `workspace.folder`, and `DATABROWSER_SOCKETS` is
+`DataBrowser.sockets(workspace)`. [The runtime interface](runtime-interface.md) describes how a client connects, and
 `DataBrowserLive/README.md` shows how to start one.
 
 The client shows each view in a *window*, a part of the screen with a title bar, and a view lives

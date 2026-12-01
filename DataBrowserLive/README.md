@@ -191,15 +191,17 @@ The second command also builds the viewer of the plots, which needs the target
 ### While you change the client
 
 `npm run tauri dev` opens the client and loads each change of the page at once. Start the Julia
-host separately, because `open_browser` opens the built client. `serve` logs two environment
-variables, with which the client finds the project:
+host separately, because `open_browser` opens the built client. The client finds the project with
+two environment variables:
 
-- `DATABROWSER_WORKSPACE` is the folder of the project, which holds `databrowser.toml`.
+- `DATABROWSER_WORKSPACE` is the folder of the project, which holds `databrowser.toml`. In Julia,
+  it is `workspace.folder`.
 - `DATABROWSER_SOCKETS` is the start of the paths of the sockets of the project, such as
-  `/tmp/databrowser-501/0f3a9c…`.
+  `/tmp/databrowser-501/0f3a9c…`. In Julia, it is `DataBrowser.sockets(workspace)`.
 
-Start the client with the values of the log, here `FOLDER` and `SOCKETS`. They stay the same each
-time the project opens. For example, with the workspace of the checks in a new folder `/tmp/live`:
+Start the client with these values, here `FOLDER` and `SOCKETS`. They stay the same each time the
+project opens. For example, `test/host.jl` serves the workspace of the checks in a new folder
+`/tmp/live`, and prints the value of `SOCKETS` after `Runtime interface at`:
 
 ```bash
 mkdir /tmp/live

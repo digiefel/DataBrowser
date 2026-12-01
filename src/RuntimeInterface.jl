@@ -175,10 +175,11 @@ close(server)
 ```
 
 The socket is the file `/tmp/databrowser-<user number>/<hash>-host.sock`, where the hash stands for
-the folder and the name of the project. `serve` logs the two environment variables with which
-DataBrowserLive finds the project when it is started by hand. `close` on the server removes the
-socket, and so does the end of the Julia process. After a crash, the next `serve` of the project
-replaces the socket. `serve` throws when the project is already served.
+the folder and the name of the project. To start DataBrowserLive by hand, set the environment
+variable `DATABROWSER_WORKSPACE` to `workspace.folder`, and `DATABROWSER_SOCKETS` to
+`DataBrowser.sockets(workspace)`. `close` on the server removes the socket, and so does the end of
+the Julia process. After a crash, the next `serve` of the project replaces the socket. `serve`
+throws when the project is already served.
 
 `serve` also calls `plot_windows` of DataBrowserPlots, which gives each plot window of a client a
 figure of its own. `close` on the returned server also closes these windows.
@@ -199,7 +200,6 @@ function serve(workspace)
     server = Sockets.listen(path)
     ## `close` removes the socket.
     atexit(() -> close(server))
-    @info "Serving the project: DATABROWSER_WORKSPACE='$(workspace.folder)' DATABROWSER_SOCKETS='$(sockets(workspace))'"
     windows = DataBrowserPlots.plot_windows(workspace)
     repls = REPLs()
     errormonitor(Threads.@spawn begin

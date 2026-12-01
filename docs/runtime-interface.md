@@ -27,8 +27,8 @@ The operating system limits the path of a socket to about 100 bytes. The hash ha
 however long the path of the project's folder is, so every path fits.
 
 `open_browser` gives DataBrowserLive the part of the paths before `-host.sock` in the environment
-variable `DATABROWSER_SOCKETS`, and `serve` logs it for a client that you start by hand. Any
-program of the same user can connect. `close` on the server removes the socket of the host, and
+variable `DATABROWSER_SOCKETS`. For a client that you start by hand, it is
+`DataBrowser.sockets(workspace)`. Any program of the same user can connect. `close` on the server removes the socket of the host, and
 so does the end of the Julia process. If Julia crashes, the next `serve` of the project replaces
 the socket. A project that is already served cannot be served again.
 
