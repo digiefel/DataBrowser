@@ -103,7 +103,8 @@ Decisions taken during the audit of September 2026:
   by that one backend. Establish recovery/retention requirements during 0.2.2/0.2.6; complete policy
   controls, production streaming, and pipeline inspection can follow. Do not assume every missing
   payload can be recovered by rerunning its producer.
-- `query_items(workspace, sql)` becomes internal until the query model of 0.5.0 replaces it.
+- `query_items` is deprecated: `filter(f, workspace)` and `items(workspace)` replace it. The query model
+  of 0.5.0 replaces the SQL conditions that `filter` does not cover yet.
 - Files a user may want to inspect with other tools — tags, notes, layout, later the project file —
   live in the project root. Only the cache lives in the depot (and that may change too).
 - The public API has two tiers, both public and both documented: **project authors** use
@@ -259,7 +260,7 @@ workloads, completed disk writes, cache reads and process memory measurements.
 - [x] Move the catalog file from the Julia depot to the workspace folder next to the project.
 - [ ] Let a store hand out a kept value without copying it, for callers that do not change it.
 - [ ] Generate the umbrella's `using`/`export` lists from one table instead of two hand-kept blocks.
-- [ ] Remove `query_items(workspace, sql)` once `filter(f, workspace)` covers its remaining callers.
+- [ ] Remove the deprecated `query_items` once `filter(f, workspace)` covers its remaining callers.
 - [ ] Add `errors(workspace)`, the failures of the workspace.
 - [ ] DataBrowserRecipes: select the group callback of an item by dispatch instead of a linear scan
   of registrations.

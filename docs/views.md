@@ -37,7 +37,7 @@ register_item!(project, :iv;
 
 workspace = open_workspace(project; cache=false)
 wait_workspace_idle!(workspace)
-files = filter(endswith(".csv"), query_items(workspace))    # the ids of the items read from the files
+files = sort(filter(x -> endswith(x.id, ".csv"), workspace).id)    # the ids of the items read from the files
 ```
 
 ## Declaring a view

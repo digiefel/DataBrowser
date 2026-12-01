@@ -10,7 +10,7 @@
 # on `workspace` instead.
 using DataBrowser
 # The functions that a client of the workspace calls, beside those of a project script.
-using DataBrowser: wait_workspace_idle!, query_items, Selection, selection, visualize!, TreeView, MetadataTable, PlotView, SmartView, TableView
+using DataBrowser: wait_workspace_idle!, Selection, selection, visualize!, TreeView, MetadataTable, PlotView, SmartView, TableView
 using CSV
 using DataFrames: DataFrame
 using Makie
@@ -39,7 +39,7 @@ register_plot!(project, :iv; label="I–V",
 
 workspace = open_workspace(project; cache=false)
 wait_workspace_idle!(workspace)
-files = filter(endswith(".csv"), query_items(workspace))
+files = sort(filter(x -> endswith(x.id, ".csv"), workspace).id)
 # The tree shows every item under its groups. The table shows the metadata of every item and selects
 # together with the tree, and the plot shows the selected items.
 tree = visualize!(workspace, TreeView(; selection=Selection(files)); id="tree")

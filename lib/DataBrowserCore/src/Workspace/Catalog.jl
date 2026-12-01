@@ -980,6 +980,10 @@ shown(items::Items, workspace::Workspace)::Int = max((@atomic items.version).gen
 """
     query_items(workspace, predicate) -> Vector{String}
 
+!!! warning "Deprecated"
+    Use [`filter`](@ref Base.filter(::Function, ::Workspace)) for conditions on ids, labels, groups,
+    tags and metadata. The tables `states`, `members` and `inputs` have no replacement yet.
+
 The ids of the items that satisfy `predicate`, a SQL condition on the columns `id`, `label` and one
 column for each metadata name, such as `"temperature > 300 AND sample = 'a'"`. A metadata value is
 in the column as `StructUtils.lower` gives it: numbers, strings and dates as they are, vectors
@@ -1003,6 +1007,7 @@ For example, `"id IN (SELECT id FROM states WHERE state = 'errored')"` gives the
 open.
 """
 function query_items(workspace::Workspace, predicate::AbstractString)::Vector{String}
+    Base.depwarn("`query_items(workspace, predicate)` is deprecated, use `filter(f, workspace)` instead.", :query_items)
     items = workspace.items
     @lock items.lock begin
         generation = shown(items, workspace)
@@ -1021,5 +1026,15 @@ function query_items(workspace::Workspace, predicate::AbstractString)::Vector{St
     return query_items(fetch(items.table), predicate)
 end
 
-"""Return the stable IDs of all values currently published in a workspace, sorted."""
-query_items(workspace::Workspace)::Vector{String} = sort!(items(workspace))
+"""
+    query_items(workspace) -> Vector{String}
+
+!!! warning "Deprecated"
+    Use `items(workspace)`, or [`filter`](@ref Base.filter(::Function, ::Workspace)) to choose items.
+
+The ids of the items of the workspace, sorted.
+"""
+function query_items(workspace::Workspace)::Vector{String}
+    Base.depwarn("`query_items(workspace)` is deprecated, use `items(workspace)` instead.", :query_items)
+    return sort!(items(workspace))
+end

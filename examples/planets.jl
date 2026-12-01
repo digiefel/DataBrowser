@@ -13,7 +13,7 @@
 # The script ends when the window closes. With `julia -i`, the REPL stays open on `workspace`.
 using DataBrowser
 # The functions that a client of the workspace calls, beside those of a project script.
-using DataBrowser: wait_workspace_idle!, query_items, Selection, selection, visualize!, write!, FixedItems, PlotView, TreeView
+using DataBrowser: wait_workspace_idle!, Selection, selection, visualize!, write!, FixedItems, PlotView, TreeView
 using CSV
 using DataFrames: DataFrame
 using Grafico, Makie
@@ -91,7 +91,7 @@ register_item!(project, :star; eager=true,
 
 workspace = open_workspace(project; cache=false)
 wait_workspace_idle!(workspace)
-all_stars = sort(filter(endswith(".csv"), query_items(workspace)))
+all_stars = sort(filter(x -> endswith(x.id, ".csv"), workspace).id)
 
 over_time = @plot mapping(:data.time => "Time (days)", :data.brightness => "Brightness"; color = :star => "Star") begin
     visual(Scatter; markersize = 4)

@@ -125,7 +125,7 @@ function _precompile_engine()::Nothing
         workspace = open_workspace(project)
         wait_workspace_idle!(workspace)
         workspace_status(workspace)
-        ids = query_items(workspace)
+        ids = sort!(items(workspace))
         items(workspace[ids])
         _precompile_browser(workspace, ids)
         select!(views(workspace)["tree"], filter(endswith(".csv"), ids)[1:2])
@@ -134,7 +134,7 @@ function _precompile_engine()::Nothing
         # Open the folder again: now the items come from the cache.
         workspace = open_workspace(project)
         wait_workspace_idle!(workspace)
-        items(workspace[query_items(workspace)])
+        items(workspace[items(workspace)])
         close_workspace!(workspace)
         Base.set_active_project(environment)
     end
