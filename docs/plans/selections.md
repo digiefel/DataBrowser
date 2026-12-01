@@ -8,13 +8,13 @@ such as with `cache=false`, the file keeps what the client wrote: the ids and in
 `databrowser.toml` never holds the data of a selection.
 
 ```text
- tree, item table                      value view                              plot
+ tree, item table                      table view                              plot
  selects a.csv and b.csv               selects rows 3:5 of a.csv, 1:2 of b.csv  none yet: Grafico adds it
         │                                        │
         ▼                                        ▼
  Selection                              Selection
- "view/tree/output/selection"           "view/value/output/selection"
-   members: a.csv, b.csv                  members: view/value/output/selection/a.csv, …/b.csv
+ "view/tree/output/selection"           "view/table/output/selection"
+   members: a.csv, b.csv                  members: view/table/output/selection/a.csv, …/b.csv
    (the items keep their own ids)               │                          │
                                                 ▼                          ▼
                                         SubItem of a.csv, (3:5, :)    SubItem of b.csv, (1:2, :)
@@ -147,14 +147,14 @@ process(project::MyProject, peak::SubItem{<:SpectrumItem}) = PeakFit(...)
 
 A client writes what the person selected to the output of the view. The workspace makes it a Julia
 value, so that Julia chooses the method, and assigns it to the id of the selection. The
-first two rows of the table below are built: `ValueView` has the output `selection`, and the
-client of the value view writes the rows that a person selects in a table.
+first two rows of the table below are built: `TableView` has the output `selection`, and the
+client of the table view writes the rows that a person selects in a table.
 
 | View | The client writes | The workspace makes |
 | --- | --- | --- |
 | tree, item table | `["a.csv", "b.csv"]` | a `Selection` with those members |
-| value view, rows | `{"a.csv": [[3, 4, 5], ":"]}` | one `SubItem` for each id, at `([3, 4, 5], :)`, and the `Selection` of them |
-| value view, by value | `{"a.csv": [{"type": "Grafico.Within", "x": "V", "from": 0.2, "to": 0.5}]}` | one `SubItem` for each id, at `(Within(:V, 0.2, 0.5),)` |
+| table view, rows | `{"a.csv": [[3, 4, 5], ":"]}` | one `SubItem` for each id, at `([3, 4, 5], :)`, and the `Selection` of them |
+| table view, by value | `{"a.csv": [{"type": "Grafico.Within", "x": "V", "from": 0.2, "to": 0.5}]}` | one `SubItem` for each id, at `(Within(:V, 0.2, 0.5),)` |
 
 Each index is a list of positions, `":"` for all of them, or a value with a `type`, which names a
 Julia type. The workspace builds such a value with the code that already rebuilds the views from
@@ -169,10 +169,10 @@ assignment gives it its id. `delete!(workspace, id)` removes the item. Both are 
 
 ```julia
 a = workspace["a.csv"]
-workspace["view/value/output/selection/a.csv"] = view(a, 3:5, :)
-data(workspace["view/value/output/selection/a.csv"])          # view(data(a), 3:5, :)
-workspace["view/value/output/selection/a.csv"] = view(a, 8:9, :)
-delete!(workspace, "view/value/output/selection/a.csv")
+workspace["view/table/output/selection/a.csv"] = view(a, 3:5, :)
+data(workspace["view/table/output/selection/a.csv"])          # view(data(a), 3:5, :)
+workspace["view/table/output/selection/a.csv"] = view(a, 8:9, :)
+delete!(workspace, "view/table/output/selection/a.csv")
 ```
 
 Inside, the assignment adds the computation `Computation(SubItem, id, ⟨a.csv⟩, (3:5, :))`, as
@@ -184,7 +184,7 @@ session of many selections uses no more memory than one selection.
 ```text
  Engine table   the selection of rows 3:5 of a.csv in the view `value`
  ────────────   ───────────────────────────────────────────────────────────────────────────────
- items          S = "view/value/output/selection"        S * "/a.csv"
+ items          S = "view/table/output/selection"        S * "/a.csv"
  computations   Computation(Selection, id, members)      Computation(SubItem, id, ⟨a.csv⟩, (3:5, :))
  edges          none                                     the latest version of a.csv ──▶ the SubItem
  values         an item, with members                    an item
@@ -279,7 +279,7 @@ dimension. Over the runtime interface, each range is `[first, last, step]`, as i
 ```text
     {"op":"read","request":8,"address":"view/other/input/items","path":["a.csv","subitems"]}   ─▶
                                 ◀─ {"op":"read","request":8,"kind":"subitems","revision":14,"working":false,
-                                    "subitems":[{"id":"view/value/output/selection/a.csv","indices":[[[2,5,1]],[[0,2,1]]]}]}
+                                    "subitems":[{"id":"view/table/output/selection/a.csv","indices":[[[2,5,1]],[[0,2,1]]]}]}
 ```
 
 The read needs no data of the item, and takes the time of the number of subitems and of their
@@ -292,7 +292,7 @@ screen that it finds there.
 
 ```text
  window A: mouse release ── write! {"a.csv": [[3, 4, 5], ":"]} ──▶ the bookkeeper assigns the
-     SubItem "view/value/output/selection/a.csv" and asks for it ahead of background work
+     SubItem "view/table/output/selection/a.csv" and asks for it ahead of background work
          ──▶ a worker makes the SubItem and describes it: parent "a.csv", indices ([3:5], [1:2])
          ──▶ the bookkeeper writes the value: subitems[a.csv] gets it, a.csv goes to workspace.changed
          ──▶ publish! ──▶ tell!: each input that holds a.csv gets a new revision

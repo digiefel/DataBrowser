@@ -45,7 +45,7 @@ export type Column = { name: string; left: number; width: number; number?: boole
 /**
  * Draw a part of a table: the names of `columns` in `header`, and in `rows` the `count` rows
  * from the row number `first`, where `at(row, column)` gives the value of a cell of the part.
- * The metadata table and the value view both draw their rows with it.
+ * The metadata table and the display `table` both draw their rows with it.
  */
 export function fill(header: HTMLElement, rows: HTMLElement, columns: Column[], first: number, count: number, at: (row: number, column: Column) => unknown) {
   const place = (div: HTMLElement, column: Column) => {

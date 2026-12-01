@@ -20,6 +20,10 @@
 # which a *path* reaches: `part(value; path=["points", "x"], ranges=[1:100])` gives the first 100
 # elements of the column `x` of the field `points`.
 #
+# A read can ask for a value as another kind, with `as`. `cast` then gives the value of that kind,
+# and the read gives a part of it: `part(Dict("gap" => 2.5); as="table")` gives a table with the
+# columns `name` and `value`.
+#
 # Every value also has *representations*: what `show` writes for the MIME types that the value
 # supports. A function or a figure has no parts worth reading, and a client shows it through
 # `text/plain` or `image/png`.
@@ -59,22 +63,49 @@ field(x, ::Val{:structure}, name) = getfield(x, Symbol(name))
 field(x, _, name) = error("A value of the type $(typeof(x)) has no part '$name'")
 
 """
-    part(value; path=[], mime=nothing, asked...) -> NamedTuple
+    part(value; path=[], mime=nothing, as=nothing, asked...) -> NamedTuple
 
 Internal. The part of `value` that `asked` names, as [`read`](@ref read(::Workspace, ::AbstractString)) returns it for the value
-at an address: `path` leads from `value` to the value to read, and `mime` asks for a
-representation in place of a part.
+at an address: `path` leads from `value` to the value to read, `as` names the kind to cast it to,
+and `mime` asks for a representation in place of a part. `type` and `representations` always
+describe the value before the cast.
 """
-function part(value; path=(), mime=nothing, asked...)
+function part(value; path=(), mime=nothing, as=nothing, asked...)
     for name in path
         value = field(value, name)
     end
     common = (; type=printed(typeof(value)), representations=[x for x in REPRESENTATIONS if showable(x, value)])
-    mime === nothing && return merge(part(value, Val(kindof(value)); asked...), common)
+    if mime === nothing
+        kind = kindof(value)
+        ## A method of `cast` can be newer than the task that reads.
+        as === nothing || kind in (:failure, Symbol(as)) || ((kind, value) = (Symbol(as), Base.invokelatest(DataBrowserAPI.cast, Val(Symbol(as)), value)))
+        return merge(part(value, Val(kind); asked...), common)
+    end
     mime in common.representations || error("A value of the type $(typeof(value)) has no representation '$mime'")
     bytes = sprint(io -> show(io, MIME(mime), value); context=(:limit => true, :displaysize => (60, 160)))
     return merge((; kind=:representation, mime, bytes=Vector{UInt8}(bytes)), common)
 end
+
+DataBrowserAPI.cast(to::Val, x) = casted(to, Val(kindof(x)), x)
+casted(::Val{to}, _, x) where {to} = throw(ArgumentError("A value of the type $(printed(typeof(x))) cannot be cast to the kind '$to'"))
+casted(::Val{:array}, ::Val{:table}, x) = TableCells(x)
+# A field that holds more than a short value shows its summary, as it does in the list of fields.
+function casted(::Val{:table}, ::Val{:structure}, x)
+    fields = part(x, Val(:structure)).fields
+    return (; name=String[field.name for field in fields], value=Any[something(field.value, field.summary) for field in fields])
+end
+
+# The cells of a table as a matrix, which reads each cell from its column.
+struct TableCells{T} <: AbstractMatrix{T}
+    columns::Vector{AbstractVector}
+end
+function TableCells(x)
+    table = Tables.columns(x)
+    columns = AbstractVector[Tables.getcolumn(table, name) for name in Tables.columnnames(table)]
+    return TableCells{mapreduce(eltype, promote_type, columns; init=Union{})}(columns)
+end
+Base.size(x::TableCells) = (isempty(x.columns) ? 0 : length(first(x.columns)), length(x.columns))
+Base.getindex(x::TableCells{T}, row::Int, column::Int) where {T} = convert(T, x.columns[column][row])
 
 # The part `range` of the `total` entries of a value, where `nothing` is all of them.
 within(range, total::Integer) = range === nothing ? (1:total) : intersect(range, 1:total)

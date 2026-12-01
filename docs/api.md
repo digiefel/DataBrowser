@@ -139,8 +139,10 @@ DataBrowserAPI.ViewInput
 DataBrowserAPI.SelectedItems
 DataBrowserAPI.FixedItems
 DataBrowserAPI.Link
+DataBrowserAPI.Computed
 DataBrowserAPI.SelectionOutput
 DataBrowserAPI.ViewOutput
+DataBrowserAPI.cast
 ```
 
 ## Client surfaces
@@ -216,14 +218,19 @@ DataBrowserCore.write!
 DataBrowserCore.MetadataTable
 DataBrowserCore.TreeView
 DataBrowserCore.MetadataCondition
-DataBrowserCore.ValueView
+DataBrowserCore.SmartView
+DataBrowserCore.TableView
+DataBrowserCore.ImageView
+DataBrowserCore.TextView
+DataBrowserCore.PageView
+DataBrowserCore.StructureView
 DataBrowserCore.AllItems
 ```
 
 ### The desktop application
 
-`open_browser` shows a workspace in DataBrowserLive. A workspace with no views gets a tree, a table, a
-plot and a value view; after that, the views are the ones kept in the workspace.
+`open_browser` shows a workspace in DataBrowserLive. A workspace with no views gets a tree, a
+table of the metadata of every item, a plot and a view of the data of the selected items; after that, the views are the ones kept in the workspace.
 
 ```@docs
 DataBrowser.open_browser

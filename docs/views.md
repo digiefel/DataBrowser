@@ -97,14 +97,19 @@ new field, the workspace gives that field the value of `NoteView()` as it opens 
 A client shows a `NoteView` once it has a renderer for the kind `note`;
 [the runtime interface](runtime-interface.md#Writing-a-renderer) describes how to write one.
 
-DataBrowser provides four view types:
+DataBrowser provides these view types:
 
 | View type | Kind | Input | Output | State |
 | --- | --- | --- | --- | --- |
 | `MetadataTable` | `:metadata` | `items` | `selection` | `scrollTop`, `widths`, `order`, `hidden`, `sort` |
 | `TreeView` | `:tree` | `items` | `selection` | `expanded`, `failed`, `scrollTop`, `groupby`, `sort`, `filter`, `tags`, `conditions`, `collapsed` |
 | `PlotView` | `:plot` | `items` | | `plot`, `plots` |
-| `ValueView` | `:value` | `items` | `selection` | `image`, `expanded` |
+| `SmartView` | `:smart` | `items` | `selection` | `views`, `expanded` |
+| `TableView` | `:table` | `items` | `selection` | |
+| `ImageView` | `:image` | `items` | | |
+| `TextView` | `:text` | `items` | | |
+| `PageView` | `:page` | `items` | | |
+| `StructureView` | `:structure` | `items` | | `expanded` |
 
 A `MetadataTable` shows one row for each item of the workspace, groups included, with the metadata
 of the item in the columns. With other `items`, it shows these. A `TreeView` shows items as a tree in which a group holds its members, for the kinds of
@@ -112,8 +117,14 @@ groups that its state `groupby` chooses. A source item whose read has given no r
 no tree, but in the list at the address `inbox`; one whose read failed shows in the list at `failed`,
 and in the tree when its state `failed` is `"show"` or `"only"`. A `PlotView` shows a plot of its
 items: one made by `@plot` of Grafico, or one that `register_plot!` added for the type of the
-items. A `ValueView` shows the data
-of each item, which is a value of any type: a table, an array, a text, a struct, or a function.
+items.
+
+The other view types show the data of each item, which is a value of any type. A `TableView` shows
+it as a table, or an array as a grid, an `ImageView` as an image, a `TextView` as text, a `PageView`
+as an HTML page, and a `StructureView` as a list of fields. A `SmartView` chooses one of these views
+for each value, and a person can choose another one for the values of a type. The section
+[Showing data as another kind](#Showing-data-as-another-kind) says what happens when a value does
+not suit a view.
 
 ## Adding a view to a workspace
 
@@ -197,7 +208,7 @@ The field of an input says where its items come from. It holds one of these valu
 | `AllItems()` | every item that the sources and `process` give, groups included. It leaves out the source items whose read has given no result yet, and the items that a script or a view assigns, such as a selection |
 | `Computed(f, args...)` | the items that `f` returns; `f` can also return a value of its own, such as a table (see `Computed` in [the API reference](api.md)) |
 
-`PlotView()` and `ValueView()` take no items unless you give them some, and `TreeView()` and
+`PlotView()` and the view types that show data take no items unless you give them some, and `TreeView()` and
 `MetadataTable()` take `AllItems()`. In a tree, `AllItems()` puts at the first level the items that are
 in no group that the tree groups by, so every other item shows under its groups.
 
@@ -252,33 +263,33 @@ input, it throws: use `FixedItems(ids)` for items that stay the same.
 
 ## Selecting parts of data
 
-In a value view, a person selects parts of the data of items, such as rows of a table. The members
+In a `TableView` or a `SmartView`, a person selects rows of the tables that items hold. The members
 of its selection are *subitems*, one for each item with a selected part. A subitem is an item whose
 data is a view of the data of its parent, as `view(item, indices...)` makes it, and it follows the
 latest version of the parent. Here, rows 3 to 5 of the table of one file are selected, with all its
 columns:
 
 ```julia
-value = visualize!(workspace, ValueView(; items=selection(tree)); id="value")
-select!(value, [view(workspace["TASE/a.csv"], 3:5, :)])
+table = visualize!(workspace, TableView(; items=selection(tree)); id="table")
+select!(table, [view(workspace["TASE/a.csv"], 3:5, :)])
 ```
 
 ```text
-    "view/value/output/selection"               Selection   members: ["view/value/output/selection/TASE/a.csv"]
-    "view/value/output/selection/TASE/a.csv"    SubItem     data: view(data(workspace["TASE/a.csv"]), 3:5, :)
+    "view/table/output/selection"               Selection   members: ["view/table/output/selection/TASE/a.csv"]
+    "view/table/output/selection/TASE/a.csv"    SubItem     data: view(data(workspace["TASE/a.csv"]), 3:5, :)
 ```
 
-A view that takes `selection(value)` shows the subitems. A table shows one row for each, and a plot
-draws them with the plots registered for their parents:
+A view that takes `selection(table)` shows the subitems. A `TableView` shows their data, which is the
+selected rows, a `MetadataTable` shows one row for each subitem, and a plot draws them with the plots registered for their parents:
 
 ```julia
-visualize!(workspace, PlotView(; items=selection(value)); id="part")
+visualize!(workspace, PlotView(; items=selection(table)); id="part")
 ```
 
 Each change of the selected part gives its subitem a new version, so these views update. A subitem
 leaves the workspace when its part is no longer selected.
 
-Every window that shows the data of an item highlights the parts that its subitems hold, whether a
+Every window that shows the data of an item as a table or a grid highlights the parts that its subitems hold, whether a
 view or a script, as `workspace["peak"] = view(item, 3:5, :)`, made them. A read of
 `[id, "subitems"]` through the input of the window gives, for each subitem, its id and its
 `indices`: for each dimension of the data, the positions of the subitem as sorted ranges, from
@@ -287,18 +298,18 @@ assigned, removed or follows a new version of the item, each input that holds th
 revision, so the window reads again:
 
 ```julia
-read(workspace, "view/value/input/items"; path=["TASE/a.csv", "subitems"]).subitems
-# [(id = "view/value/output/selection/TASE/a.csv", indices = [[3:1:5], [1:1:2]])]: rows 3 to 5, both columns
+read(workspace, "view/table/input/items"; path=["TASE/a.csv", "subitems"]).subitems
+# [(id = "view/table/output/selection/TASE/a.csv", indices = [[3:1:5], [1:1:2]])]: rows 3 to 5, both columns
 ```
 
-A client writes what a person selects to the output of the view. A tree or an item table writes the
-ids of the items. A value view writes the part of each item by its id: one index for each dimension
+A client writes what a person selects to the output of the view. A tree or a metadata table writes the
+ids of the items. A table view writes the part of each item by its id: one index for each dimension
 of the data. An index is a list of positions, `":"` for all of them, or a value with the name of its
 type under `type`, such as `Dict("type" => "Grafico.Within", "x" => "V", "from" => 0.2, "to" => 0.5)`:
 
 ```julia
 write!(workspace, "view/tree/output/selection", ["TASE/a.csv", "TASE/b.csv"])
-write!(workspace, "view/value/output/selection", Dict("TASE/a.csv" => [[3, 4, 5], ":"]))
+write!(workspace, "view/table/output/selection", Dict("TASE/a.csv" => [[3, 4, 5], ":"]))
 ```
 
 A read of the output gives the selection in the same form, whether a client or a script made it.
@@ -377,7 +388,7 @@ text, or a range of the fields of a struct. The names that follow `"data"` in `p
 field, a column or an element:
 
 ```julia
-at = "view/value/input/items"
+at = "view/table/input/items"
 read(workspace, at; path=["map 3", "data"], ranges=[1:30, 1:8]).values         # a 30×8 matrix
 read(workspace, at; path=["map 3", "data"], ranges=[1:10:4000, 1:10:3000])     # every tenth element
 read(workspace, at; path=["run 12", "data", "points"], rows=1:100)             # a field that is a table
@@ -385,6 +396,25 @@ read(workspace, at; path=["fit 2", "data"], mime="text/plain").bytes           #
 ```
 
 The docstring of `read` in [the API reference](api.md) describes each kind.
+
+### Showing data as another kind
+
+With `as`, a read first *casts* the value: it makes a value of another kind from it, such as a table
+from a struct. The read then gives a part of the result. For example, the table of a struct has one
+row for each field:
+
+```julia
+read(workspace, at; path=["fit 2", "data"], as="table", rows=1:10).table    # the columns name and value
+```
+
+A view casts a value that does not have the kind it shows. A `TableView` asks for a table, and an
+`ImageView` for an array. DataBrowser casts a table to an array of its cells, and a struct or a
+dictionary to a table of its fields. Any other cast fails, and the view shows the error. A project
+adds a method of `cast` for a type of its own:
+
+```julia
+DataBrowserAPI.cast(::Val{:table}, spectrum::Spectrum) = (; energy=spectrum.energy, counts=spectrum.counts)
+```
 
 `read` never waits for an item. An item that is not computed yet shows the label and metadata of
 its latest version that has a result, and an id that the workspace does not have shows empty

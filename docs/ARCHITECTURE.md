@@ -972,8 +972,8 @@ socket through the *runtime interface*, a length-prefixed MessagePack and Arrow 
 
 `DataBrowserLive` is the desktop client, built with TypeScript and Tauri. Its *shell* manages
 tiling *windows* (screen panes that each display one view), the *layout* (saved in the workspace at
-address `layout`), commands, and key bindings, while each *renderer* draws one view kind (`:table`,
-`:tree`, `:plot`, `:value`), or a terminal, which the client runs itself. The host gives each plot
+address `layout`), commands, and key bindings, while each *renderer* draws one view kind (such as
+`:tree`, `:plot` or `:table`), or a terminal, which the client runs itself. The host gives each plot
 window a figure, and sends it as the messages of WgpuMakie. The plot renderer draws them with the
 viewer of WgpuMakie, compiled to WebAssembly.
 
@@ -982,7 +982,7 @@ viewer of WgpuMakie, compiled to WebAssembly.
 | [Views](views.md) | Declaring views, inputs, links, addresses, and `subscribe`, `read`, and `write!` |
 | [The runtime interface](runtime-interface.md) | Socket framing, MessagePack messages, Arrow tables, terminals, and writing renderers |
 | [`view_contract.jl`](code/lib/DataBrowserAPI/src/view_contract.md) | `AbstractView`, `ViewInput`, `SelectedItems`, `FixedItems`, `Link`, `Computed`, `SelectionOutput`, and `ViewOutput` |
-| [`Views.jl`](code/lib/DataBrowserCore/src/Workspace/Views.md) | `MetadataTable`, `ValueView`, `visualize!`, `tell!`, `loaded`, `read`, `write!`, and `databrowser.toml` |
+| [`Views.jl`](code/lib/DataBrowserCore/src/Workspace/Views.md) | `MetadataTable`, `SmartView` and the other view types that show data, `visualize!`, `tell!`, `loaded`, `read`, `write!`, and `databrowser.toml` |
 | [`Tree.jl`](code/lib/DataBrowserCore/src/Workspace/Tree.md) | `TreeView`, `AllItems`, the inbox and the failed reads in `Trees`, the table of each tree view (`Placement`: the groups of each item and the items under each group and at the first level, which the bookkeeper keeps per change and fills again in batches after a change of `groupby`), and windowed tree line reads |
 | [`RuntimeInterface.jl`](code/src/RuntimeInterface.md) | `serve` and Unix-socket client handling |
 

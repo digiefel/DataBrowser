@@ -18,7 +18,10 @@ data of its own. The design is in
 | `src/metadata.ts` | The renderer of the kind `metadata`: the metadata of the items as one table |
 | `src/table.ts` | What every table draws with: its cells, its header and its rows |
 | `src/plot.ts` | The renderer of the kind `plot`: it opens a plot window of the host, and draws its messages with the viewer of WgpuMakie, `lib/WgpuMakie/web/viewer.js` |
-| `src/value.ts` | The renderer of the kind `value`: the data of items, whatever its type |
+| `src/data.ts` | What every view that shows the data of items shares, and the list of displays, the ways to show one value |
+| `src/rows.ts` | The rows that a person selects in a table of data, and the cells that subitems hold |
+| `src/grid.ts`, `src/image.ts`, `src/text.ts`, `src/page.ts`, `src/structure.ts` | One display each: a table or a grid, an image, text, an HTML page, and the fields of a structure |
+| `src/smart.ts` | The renderer of the kind `smart`, which chooses a display for each value |
 | `src/terminal.ts` | The renderer of the kind `terminal`: it starts the process, draws what the process prints, and sends it the keys |
 | `src/ghostty.ts` | The terminal emulator: the program that turns the bytes printed by a process into a screen of cells with colors. It is libghostty-vt, the emulator of the terminal Ghostty, compiled to WebAssembly |
 | `fetch-ghostty-vt.mjs` | Downloads `src/ghostty-vt.wasm`, the release 1.0.1 of libghostty-vt, at `npm install`, and checks its SHA-256 |
@@ -158,20 +161,25 @@ shows as a line like any other item, with nothing under it; with no kind checked
 flat list of every item. The project chooses the kinds checked at first, and the workspace keeps
 the choice as the state `groupby` of the view.
 
-In a table: click a row to select it, click with Cmd or Ctrl to add a row to the selection or
+In a metadata table: click a row to select it, click with Cmd or Ctrl to add a row to the selection or
 remove it, click with Shift to select every row from the last one clicked, and press Up or Down to
 move the selection. Click a header to sort the rows by its column, again to reverse the order, and
 a third time to remove the sort. Drag a header to move its column, and drag the right border of a
 header to change the width of its column. The workspace keeps the widths, the order, the hidden
 columns and the sort, as the state of the view.
 
-In the table of an item in a value view: click a row to select it, drag across rows to select them,
+In a `TableView` or a `SmartView`, on the table that an item holds: click a row to select it, drag across rows to select them,
 click with Shift to select every row from the last one clicked, and click with Cmd or Ctrl to add
 rows to the selection or remove one. Cmd-A or Ctrl-A selects every row of every table of the view,
-and Escape or a click beside the rows clears the selection. The value view writes the selection
-once, when you release the mouse; a table that follows the selection then shows one row for each
-item, and every window that shows the data of the item tints the selected rows.
-In `examples/live.jl`, the views `value` and `part` show this.
+and Escape or a click beside the rows clears the selection. The view writes the selection
+once, when you release the mouse. A `TableView` that follows the selection then shows the selected
+rows, and every window that shows the data of the item as a table tints them. In
+`examples/live.jl`, the views `data` and `part` show this.
+
+A `SmartView` shows each value as a table, an image, text, an HTML page or a list of fields. The
+button at the right of the title of an item shows which one, and a click on it opens the list to
+choose from. The choice then applies to every value of that type in the view. If a value cannot
+show in the chosen way, the view shows the error, and the button still changes the choice.
 
 The key bindings are the table `keys` in `src/commands.ts`, from a key to the name of a command,
 and the commands are the table `commands`.

@@ -5,12 +5,12 @@
 # The script ends when the window closes.
 #
 # The workspace reads the CSV files of `test/fixtures/TASE`. It holds a tree of every item, where
-# the files are selected, three views of the selected items, a table, a plot and their data, and a
-# table of the rows selected in the data. Ctrl-C stops the script; with `julia -i`, the REPL stays open
+# the files are selected, a table of the metadata of every item, a plot and the data of the
+# selected items, and a table of the rows selected in the data. Ctrl-C stops the script; with `julia -i`, the REPL stays open
 # on `workspace` instead.
 using DataBrowser
 # The functions that a client of the workspace calls, beside those of a project script.
-using DataBrowser: wait_workspace_idle!, query_items, Selection, selection, visualize!, TreeView, MetadataTable, PlotView, ValueView
+using DataBrowser: wait_workspace_idle!, query_items, Selection, selection, visualize!, TreeView, MetadataTable, PlotView, SmartView, TableView
 using CSV
 using DataFrames: DataFrame
 using Makie
@@ -45,11 +45,11 @@ files = filter(endswith(".csv"), query_items(workspace))
 tree = visualize!(workspace, TreeView(; selection=Selection(files)); id="tree")
 visualize!(workspace, MetadataTable(; selection=selection(tree)); id="metadata")
 visualize!(workspace, PlotView(; items=selection(tree)); id="plot")
-# The value view shows the data of the selected items. The rows selected in it make one subitem of
-# each item, which the table `part` shows, and every window that shows the data of an item
-# highlights the rows selected in it.
-value = visualize!(workspace, ValueView(; items=selection(tree)); id="value")
-visualize!(workspace, MetadataTable(; items=selection(value)); id="part")
+# The view `data` shows the data of the selected items. The rows selected in it make one subitem of
+# each item, whose data the table `part` shows. Every window that shows the data of an item as a
+# table highlights the rows selected in it.
+smart = visualize!(workspace, SmartView(; items=selection(tree)); id="data")
+visualize!(workspace, TableView(; items=selection(smart)); id="part")
 
 browser = open_browser(workspace)
 while !isinteractive() && isopen(browser)

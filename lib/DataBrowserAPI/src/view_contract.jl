@@ -102,7 +102,7 @@ An argument can also be a `Computation`, and any other value, which `f` receives
 example, a table of the points inside the rectangle that a person draws in the plot `plot`:
 
 ```julia
-MetadataTable(; items=Computed(points_in, selection(tree), Link("plot", :brush)))
+TableView(; items=Computed(points_in, selection(tree), Link("plot", :brush)))
 ```
 
 When `f` returns an `ItemTable` or a vector of ids, the input has these items, as a `FixedItems`
@@ -154,3 +154,25 @@ SelectionOutput{T}() where {T} = SelectionOutput{T}("", String[], "")
 Base.convert(::Type{SelectionOutput{T}}, selection::Selection) where {T} = isempty(id(selection)) ?
     SelectionOutput{T}("", members(selection), isempty(members(selection)) ? "" : string(foldr(hash, members(selection); init=UInt(0)); base=16)) :
     SelectionOutput{T}(id(selection), String[], "")
+
+"""
+    cast(::Val{kind}, value)
+
+`value` as a value of the kind `kind`, so that a view can show it: a `TableView` asks for a
+`:table` in place of a value that is neither a table nor an array, and an `ImageView` for an
+`:array` in place of a value that is no array and has no image of its own. `read` of
+DataBrowserCore lists the kinds. It calls `cast` when a read asks for another kind with the option
+`as`, and it then gives the part of the result that the read asks for.
+
+DataBrowserCore casts a table to an array, which holds its cells, and a structure, such as a struct
+or a dictionary, to a table with one row for each field. Any other cast throws. A project adds a
+method for a type of its own:
+
+```julia
+DataBrowserAPI.cast(::Val{:table}, spectrum::Spectrum) = (; energy=spectrum.energy, counts=spectrum.counts)
+```
+
+Each read that casts calls the method again, so let the result refer to the data of `value` where
+you can, as the vectors of this example do.
+"""
+function cast end

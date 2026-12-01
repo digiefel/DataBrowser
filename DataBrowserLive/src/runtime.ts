@@ -33,6 +33,8 @@ export type Part = {
   /** For a structure: a range of its fields. */
   fields?: Span
   mime?: string
+  /** The kind to cast the value to before the part is taken, such as `table` or `array`. */
+  as?: string
   /** For the input of a tree view: the id of a group, whose members the read gives, one on each line. */
   group?: string
 }

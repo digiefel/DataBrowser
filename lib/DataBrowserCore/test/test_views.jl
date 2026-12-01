@@ -105,7 +105,7 @@ slow_count(picked) = (sleep(0.3); (; count=[length(picked)]))
     try
         W.wait_workspace_idle!(workspace; timeout=20)
         W.visualize!(workspace, W.MetadataTable(); id="table")
-        W.visualize!(workspace, W.MetadataTable(; items=Computed(lots, FixedItems(["w1", "w2"]), Link("table", :selection))); id="lots")
+        W.visualize!(workspace, W.TableView(; items=Computed(lots, FixedItems(["w1", "w2"]), Link("table", :selection))); id="lots")
         W.write!(workspace, "view/table/output/selection", ["w1"])
         # Each time the subscriber wakes, it keeps the result that is ready.
         results = Channel{Any}(Inf)
@@ -127,7 +127,7 @@ slow_count(picked) = (sleep(0.3); (; count=[length(picked)]))
         @test last == (; lot=["Lw1", "Lw2"])
 
         # While the output is written more often than the function takes to run, results arrive.
-        W.visualize!(workspace, W.MetadataTable(; items=Computed(slow_count, Link("table", :selection))); id="slow")
+        W.visualize!(workspace, W.TableView(; items=Computed(slow_count, Link("table", :selection))); id="slow")
         counts = Channel{Any}(Inf)
         W.subscribe(workspace, "view/slow/input/items") do _
             found = read(workspace, "view/slow/input/items")
@@ -183,7 +183,7 @@ end
         W.visualize!(workspace, W.MetadataTable(; items=Link("other", :selection)); id="table")
         W.write!(workspace, "view/table/output/selection", ["w1"])
         W.write!(workspace, "view/table/state/scrollTop", 120)
-        W.visualize!(workspace, W.MetadataTable(; items=Computed(lots, FixedItems(["w1"]), Link("table", :selection))); id="lots")
+        W.visualize!(workspace, W.TableView(; items=Computed(lots, FixedItems(["w1"]), Link("table", :selection))); id="lots")
         W.write!(workspace, "view/table/state/widths", Dict("lot" => 200))
         # The layout has a revision for each write.
         told = Channel{Int}(Inf)

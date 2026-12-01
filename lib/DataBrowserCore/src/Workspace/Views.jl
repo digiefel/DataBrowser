@@ -59,7 +59,7 @@
 A view of kind `:metadata`: one table of the metadata of the items of its input `items`, which are
 every item of the workspace unless you give others. It has one row for each item, groups included,
 and one column for its id, its label, its groups, its tags, each metadata key of the workspace and
-its readiness. A client shows the row of an item that failed as failed. A [`ValueView`](@ref)
+its readiness. A client shows the row of an item that failed as failed. A [`SmartView`](@ref)
 shows the data of items. The output `selection` holds the ids of the items selected in the table,
 as a [`Selection`](@ref), which the table can share with a tree.
 
@@ -99,40 +99,115 @@ MetadataTable(; items=AllItems(), selection=SelectionOutput{AbstractDataItem}(),
 DataBrowserAPI.kind(::Type{MetadataTable}) = :metadata
 
 """
-    ValueView(; items=FixedItems([]), selection=Selection([]), image=false, expanded=String[])
+    SmartView(; items=FixedItems([]), selection=Selection([]), views=Dict(), expanded=String[])
 
-A view of kind `:value`: it shows the data of each item of its input `items`, which is what
-`data(item)` returns, whatever its type. A client draws the data by its kind (see
-[`read`](@ref read(::Workspace, ::AbstractString))): a table as a table, an array as a grid of numbers, a text as
-text, a structure as a list of its fields, and any other value through a representation, such as
-an image or the text that the REPL shows. The client asks for the part that it shows, with
-`read(workspace, "view/<id>/input/items"; path=[id, "data"], asked...)`.
+A view of kind `:smart`: it shows the data of each item of its input `items`, which is what
+`data(item)` returns, whatever its type. For each value, the client chooses one of the views that
+show data, such as a [`TableView`](@ref) for a table, and shows the value as that view does. A
+person can choose another view for the values of a type.
 
-The output `selection` holds the parts of the data that are selected, such as rows of a table, as
-the [`SubItem`](@ref DataBrowserAPI.SubItem)s of a [`Selection`](@ref). A client writes them for the id of each item:
-`{"a.csv": [[3, 4, 5], ":"]}` (see [`write!`](@ref)). The other fields are
+The output `selection` holds the selected rows, as in a [`TableView`](@ref). The other fields are
 the state of the view:
 
-- `image` says whether an array of two or three dimensions shows as an image, in place of a grid
-  of numbers.
-- `expanded` holds the fields of structures that show their own value under their name. Each
-  entry is the id of an item and the names that lead to the field, joined by `/`, such as
-  `"map 3/data/points"`.
+- `views` gives the kind of the view that a person chose for the values of a type, by the name of
+  the type.
+- `expanded` holds the open fields, as in a [`StructureView`](@ref).
 
 ```julia
-visualize!(workspace, ValueView(; items=selection(tree)); id="value")
-write!(workspace, "view/value/state/image", true)
+visualize!(workspace, SmartView(; items=selection(tree)); id="data")
+write!(workspace, "view/data/state/views", Dict("Matrix{Float64}" => "image"))
 ```
 """
-struct ValueView <: AbstractView
+struct SmartView <: AbstractView
     items::ViewInput
     selection::SelectionOutput{SubItem}
-    image::Bool
+    views::Dict{String,String}
     expanded::Vector{String}
 end
-ValueView(; items=FixedItems(String[]), selection=SelectionOutput{SubItem}(), image::Bool=false,
-    expanded::Vector{String}=String[]) = ValueView(items, selection, image, expanded)
-DataBrowserAPI.kind(::Type{ValueView}) = :value
+SmartView(; items=FixedItems(String[]), selection=SelectionOutput{SubItem}(), views::AbstractDict=Dict{String,String}(),
+    expanded::Vector{String}=String[]) = SmartView(items, selection, views, expanded)
+DataBrowserAPI.kind(::Type{SmartView}) = :smart
+
+"""
+    TableView(; items=FixedItems([]), selection=Selection([]))
+
+A view of kind `:table`: it shows the data of each item of its input `items` as a table, one below
+the other. An array shows as a grid of its elements, and any other value is cast to a table
+(see [`cast`](@ref DataBrowserAPI.cast)): a structure, such as a struct or a dictionary, has one
+row for each field. When `items` is a `Computed` whose result is a table, the view shows that table.
+
+A person can select rows of a value that is a table itself. The output `selection` holds them, as
+the [`SubItem`](@ref DataBrowserAPI.SubItem)s of a [`Selection`](@ref). A client writes them for
+the id of each item: `{"a.csv": [[3, 4, 5], ":"]}` (see [`write!`](@ref)).
+
+```julia
+table = visualize!(workspace, TableView(; items=selection(tree)); id="table")
+visualize!(workspace, PlotView(; items=selection(table)); id="part")    # plots the selected rows
+```
+"""
+struct TableView <: AbstractView
+    items::ViewInput
+    selection::SelectionOutput{SubItem}
+end
+TableView(; items=FixedItems(String[]), selection=SelectionOutput{SubItem}()) = TableView(items, selection)
+DataBrowserAPI.kind(::Type{TableView}) = :table
+
+"""
+    ImageView(; items=FixedItems([]))
+
+A view of kind `:image`: it shows the data of each item of its input `items` as an image. A value
+with a PNG or SVG representation shows as that image. Any other value shows as an array of two or
+three dimensions, with one pixel for each element, and is cast to an array when it is none (see
+[`cast`](@ref DataBrowserAPI.cast)), as a table is. A third dimension of 3 or 4 elements holds the
+colors red, green, blue and opacity. A large array shows at a lower resolution.
+"""
+struct ImageView <: AbstractView
+    items::ViewInput
+end
+ImageView(; items=FixedItems(String[])) = ImageView(items)
+DataBrowserAPI.kind(::Type{ImageView}) = :image
+
+"""
+    TextView(; items=FixedItems([]))
+
+A view of kind `:text`: it shows the data of each item of its input `items` as text. Bytes show as
+hexadecimal numbers, and any value that is no text, number or other single value shows as the text
+that the REPL prints for it.
+"""
+struct TextView <: AbstractView
+    items::ViewInput
+end
+TextView(; items=FixedItems(String[])) = TextView(items)
+DataBrowserAPI.kind(::Type{TextView}) = :text
+
+"""
+    PageView(; items=FixedItems([]))
+
+A view of kind `:page`: it shows the data of each item of its input `items` as the HTML page that
+`show` writes for the MIME type `text/html`. The page runs no script.
+"""
+struct PageView <: AbstractView
+    items::ViewInput
+end
+PageView(; items=FixedItems(String[])) = PageView(items)
+DataBrowserAPI.kind(::Type{PageView}) = :page
+
+"""
+    StructureView(; items=FixedItems([]), expanded=String[])
+
+A view of kind `:structure`: it shows the fields of the data of each item of its input `items`,
+which is a structure, such as a struct or a dictionary. A field that holds more than a short value
+opens to that value, which shows as in a [`SmartView`](@ref).
+
+The state `expanded` holds the open fields. Each entry is the id of an item and the names that lead
+to the field, joined by `/`, such as `"map 3/data/points"`.
+"""
+struct StructureView <: AbstractView
+    items::ViewInput
+    expanded::Vector{String}
+end
+StructureView(; items=FixedItems(String[]), expanded::Vector{String}=String[]) = StructureView(items, expanded)
+DataBrowserAPI.kind(::Type{StructureView}) = :structure
 
 # The ids in the rows `rows` of `input`, which is at `address`, and the number of all its rows, in the
 # order of the keys `by`, each `(key, descending)`, or of the input without keys. The workspace keeps
@@ -678,15 +753,15 @@ end
 # value of that input. The computation of `f` reads it as it reads any other computation:
 #
 # ```text
-#     MetadataTable(; items=Computed(points_in, selection(tree), Link("plot", :brush)))
+#     TableView(; items=Computed(points_in, selection(tree), Link("plot", :brush)))
 #
 #     identity(SelectedItems("view/tree/output/selection")) ──┐
-#                                                             ├─▶ points_in(...) ──▶ view/metadata1/input/items
+#                                                             ├─▶ points_in(...) ──▶ view/table1/input/items
 #     identity(Link("plot", :brush)) ─────────────────────────┘
 # ```
 #
 # When the output `brush` is written, `tell!` makes the computation of `points_in` stale, and the
-# computations that read it. While a function subscribes to `view/metadata1/input/items`,
+# computations that read it. While a function subscribes to `view/table1/input/items`,
 # `tell!` asks the workers for the result ahead of background work. The input gets a new revision
 # when the computation starts, so that `read` returns the last result with `working=true`, and a
 # second one when the result is ready. A job that has not started takes the latest values. A job
@@ -746,9 +821,9 @@ end
 # the same input, with a path that starts with the id of the item:
 #
 # ```text
-#     read(workspace, "view/value1/input/items")                               the items
-#     read(workspace, "view/value1/input/items"; path=["map 3"])               the item: data, metadata
-#     read(workspace, "view/value1/input/items"; path=["map 3", "data"],       the first 30 rows of
+#     read(workspace, "view/data1/input/items")                               the items
+#     read(workspace, "view/data1/input/items"; path=["map 3"])               the item: data, metadata
+#     read(workspace, "view/data1/input/items"; path=["map 3", "data"],       the first 30 rows of
 #         ranges=[1:30])                                                         its data, a matrix
 # ```
 #
@@ -837,10 +912,10 @@ end
 # `parentindices`: for each dimension, the positions as sorted ranges.
 #
 # ```text
-#     write!(workspace, "view/value/output/selection", Dict("a.csv" => [[3, 4, 5], ":"]))
+#     write!(workspace, "view/data/output/selection", Dict("a.csv" => [[3, 4, 5], ":"]))
 #
 #     read(workspace, "view/other/input/items"; path=["a.csv", "subitems"]).subitems
-#         [(id = "view/value/output/selection/a.csv", indices = [[3:1:5], [1:1:2]])]
+#         [(id = "view/data/output/selection/a.csv", indices = [[3:1:5], [1:1:2]])]
 # ```
 #
 # A worker finds these positions once, when it describes the value of the subitem, and the engine
@@ -934,6 +1009,14 @@ that the value supports among `text/plain`, `text/html`, `image/svg+xml` and `im
 value supports `text/plain`, so a value of a type that has no method of its own, such as a
 function, still shows as text and through its fields.
 
+**Another kind.** `read(workspace, address; path=[], as="table")` first casts the value to the kind
+`as`, with [`cast`](@ref DataBrowserAPI.cast), and then gives the part asked for. It throws when the
+value cannot be cast. `type` and `representations` still describe the value itself:
+
+```julia
+read(workspace, "view/data1/input/items"; path=["map 3", "data"], as="table", rows=1:30)
+```
+
 **The items of an input.** A reply of the kind `:items` holds `table`, a [`TablePart`](@ref) with
 one row for each item in the range `rows` and one column for each name in `columns`, and `total`,
 the number of items of the input. The columns are those of an [`ItemTable`](@ref), `id`, `label`,
@@ -962,8 +1045,8 @@ version of the item with the id `id`, which is the result of the project's `read
 `asked`, read a part of it:
 
 ```julia
-read(workspace, "view/value1/input/items"; path=["map 3", "data"], ranges=[1:30, 1:8])
-read(workspace, "view/value1/input/items"; path=["map 3", "metadata"])
+read(workspace, "view/data1/input/items"; path=["map 3", "data"], ranges=[1:30, 1:8])
+read(workspace, "view/data1/input/items"; path=["map 3", "metadata"])
 ```
 
 `read` never waits for the data. While the item is computed, or read from its store, the reply
@@ -980,9 +1063,9 @@ or by a script, as `workspace["peak"] = view(item, 3:5, :)`. A subitem whose dat
 of `parentindices` is left out:
 
 ```julia
-write!(workspace, "view/value1/output/selection", Dict("map 3" => [[3, 4, 5], ":"]))
-read(workspace, "view/value2/input/items"; path=["map 3", "subitems"]).subitems
-# [(id = "view/value1/output/selection/map 3", indices = [[3:1:5], [1:1:8]])]
+write!(workspace, "view/data1/output/selection", Dict("map 3" => [[3, 4, 5], ":"]))
+read(workspace, "view/data2/input/items"; path=["map 3", "subitems"]).subitems
+# [(id = "view/data1/output/selection/map 3", indices = [[3:1:5], [1:1:8]])]
 ```
 
 **An item that failed.** When the computation of the latest version of the item failed, as its
@@ -1040,6 +1123,8 @@ the value, with these exceptions:
 - a table whose type keeps its rows one by one, such as a vector of named tuples, is turned into
   columns whole at each read;
 - a dictionary is walked from its first entry to the last entry of `fields`;
+- with `as`, each read casts the whole value. A cast of a structure to a table goes through every
+  field, and a cast of a table to an array takes only the time of its columns;
 - `text/plain` shows an array or a dictionary cut to one screen, as the REPL does, and any other
   representation takes the time of the whole value;
 - the first read of items with a `sort`, and the first after another `sort`, sorts every item of
@@ -1225,17 +1310,17 @@ type_name(workspace::Workspace, T::Type)::String = T <: AbstractDataItem ? Strin
 #
 # - for a `SelectionOutput{AbstractDataItem}`, as of a tree or a table, the ids of the items:
 #   `["a.csv", "b.csv"]`;
-# - for a `SelectionOutput{SubItem}`, as of a value view, the indices of the part of the data of each
+# - for a `SelectionOutput{SubItem}`, as of a table view, the indices of the part of the data of each
 #   item, one for each dimension, by the id of the item: `{"a.csv": [[3, 4, 5], ":"]}`. Each index is
 #   a list of positions, `":"` for all of them, or a value with the name of its type under `type`,
 #   such as `{"type": "Grafico.Within", "x": "V", "from": 0.2, "to": 0.5}`, built as `rebuilt`
 #   builds it. The members of the selection are then one `SubItem` for each item:
 #
 # ```text
-#     write!(workspace, "view/value/output/selection", Dict("a.csv" => [[3, 4, 5], ":"]))
+#     write!(workspace, "view/data/output/selection", Dict("a.csv" => [[3, 4, 5], ":"]))
 #
-#     item "view/value/output/selection"          Selection, members: ["view/value/output/selection/a.csv"]
-#     item "view/value/output/selection/a.csv"    SubItem of a.csv at ([3, 4, 5], :), which follows a.csv
+#     item "view/data/output/selection"          Selection, members: ["view/data/output/selection/a.csv"]
+#     item "view/data/output/selection/a.csv"    SubItem of a.csv at ([3, 4, 5], :), which follows a.csv
 # ```
 #
 # The bookkeeper assigns these items, and a read of the output makes the written form from them
@@ -1422,7 +1507,7 @@ end
     select!(view::ViewHandle, parts)
 
 Select the items with the ids `ids` in `view`, in place of what was selected, or in a view that
-selects parts of the data of items, such as a [`ValueView`](@ref), the `parts`, each made by
+selects parts of the data of items, such as a [`TableView`](@ref), the `parts`, each made by
 `view(item, indices...)`. An empty list clears the selection. Every view that shares the selection
 or follows it changes too.
 
@@ -1475,7 +1560,7 @@ of indices for the id of each item:
 
 ```julia
 write!(workspace, "view/table/output/selection", ["a.csv", "b.csv"])
-write!(workspace, "view/value/output/selection", Dict("a.csv" => [[3, 4, 5], ":"]))
+write!(workspace, "view/data/output/selection", Dict("a.csv" => [[3, 4, 5], ":"]))
 ```
 
 An index is a list of positions, `":"` for all of them, or a value with the name of its type under

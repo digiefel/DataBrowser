@@ -34,18 +34,18 @@ function _precompile_browser(workspace, ids)::Nothing
     tree = visualize!(workspace, TreeView(); id="tree")
     visualize!(workspace, MetadataTable(; selection=selection(tree)); id="metadata")
     visualize!(workspace, PlotView(; items=selection(tree)); id="plot")
-    visualize!(workspace, ValueView(; items=selection(tree)); id="value")
+    visualize!(workspace, SmartView(; items=selection(tree)); id="data")
     precompile(open_browser, (typeof(workspace),))
     first_ids = first(ids, 2)
     messages = Dict{String,Any}[
         Dict("op" => "hello"),
         (Dict("op" => "subscribe", "address" => address) for address in
             ("views", "layout", "status", "failed", "inbox", "view/tree/input/items", "view/tree/output/selection",
-             "view/tree/state/expanded", "view/metadata/input/items", "view/value/input/items"))...,
+             "view/tree/state/expanded", "view/metadata/input/items", "view/data/input/items"))...,
         (Dict("op" => "read", "address" => address) for address in
             ("layout", "views", "status", "types", "view/tree/state/scrollTop", "view/tree/state/expanded",
              "view/tree/state/failed", "view/tree/output/selection", "view/metadata/state/scrollTop",
-             "view/value/state/image", "view/value/state/expanded", "view/plot/state/plots",
+             "view/data/state/views", "view/data/state/expanded", "view/plot/state/plots",
              "view/plot/state/plot"))...,
         Dict("op" => "read", "address" => "timeline", "columns" => ["time", "reads"]),
         Dict("op" => "read", "address" => "errors", "rows" => [0, 10], "columns" => ["id", "call", "summary"]),
@@ -55,7 +55,7 @@ function _precompile_browser(workspace, ids)::Nothing
         Dict("op" => "write", "address" => "view/tree/state/expanded", "value" => String[]),
         Dict("op" => "write", "address" => "view/tree/output/selection", "value" => first_ids),
         ## A part of the data of an item that a person selects, which the other windows highlight.
-        Dict("op" => "write", "address" => "view/value/output/selection", "value" => Dict(first(filter(id -> endswith(id, ".csv"), ids)) => Any[[1, 2], ":"])),
+        Dict("op" => "write", "address" => "view/data/output/selection", "value" => Dict(first(filter(id -> endswith(id, ".csv"), ids)) => Any[[1, 2], ":"])),
         Dict("op" => "read", "address" => "view/tree/input/items", "rows" => [0, 2], "columns" => ["id"]),
         Dict("op" => "read", "address" => "view/tree/input/items", "rows" => [0, 20], "columns" => ["label"]),
         Dict("op" => "write", "address" => "view/tree/state/scrollTop", "value" => 0),
@@ -64,10 +64,10 @@ function _precompile_browser(workspace, ids)::Nothing
         Dict("op" => "write", "address" => "view/metadata/state/sort", "value" => [["label", true]]),
         Dict("op" => "read", "address" => "view/metadata/state/sort"),
         Dict("op" => "read", "address" => "view/metadata/input/items", "rows" => [0, 50], "columns" => ["id", "readiness", "label"], "sort" => [["label", true]]),
-        Dict("op" => "read", "address" => "view/value/input/items", "rows" => [0, 20], "columns" => ["id", "label"]),
-        (Dict("op" => "read", "address" => "view/value/input/items", "path" => [id], "rows" => [0, 0],
+        Dict("op" => "read", "address" => "view/data/input/items", "rows" => [0, 20], "columns" => ["id", "label"]),
+        (Dict("op" => "read", "address" => "view/data/input/items", "path" => [id], "rows" => [0, 0],
             "ranges" => [[0, 0]], "range" => [0, 0], "fields" => [0, 0]) for id in first_ids)...,
-        Dict("op" => "read", "address" => "view/value/input/items", "path" => [first(filter(id -> endswith(id, ".csv"), ids)), "subitems"]),
+        Dict("op" => "read", "address" => "view/data/input/items", "path" => [first(filter(id -> endswith(id, ".csv"), ids)), "subitems"]),
     ]
     server = serve(workspace)
     socket = Sockets.connect(sockets(workspace) * "-host.sock")

@@ -1,4 +1,4 @@
-/* The value view: one section for each item, with its label over its data. The colors come from style.css. */
+/* The data views: one section for each item, with its label over its data. The colors come from style.css. */
 .value {
   display: flex;
   flex-direction: column;
@@ -48,22 +48,17 @@
   font: 11px var(--mono);
 }
 
-/* The button that shows arrays as images is marked while it is pressed. */
-.value-image {
+/* The button that picks how SmartView shows a value. */
+.value-pick {
   padding: 0 6px;
   border-radius: 4px;
   line-height: 18px;
   color: var(--dim);
 }
 
-.value-image:hover {
+.value-pick:hover {
   color: var(--text);
   background: var(--hover);
-}
-
-.value-image[aria-pressed='true'] {
-  color: var(--background);
-  background: var(--accent);
 }
 
 /* The data of an item: at most 320px high among other items, and scrolled inside. */

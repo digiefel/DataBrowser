@@ -172,7 +172,7 @@ The data of an item is reached through an input that holds the item, with a `pat
 with the id of the item and the name `data`. The names that follow lead into the data:
 
 ```text
-    {"op":"read","request":7,"address":"view/value/input/items",
+    {"op":"read","request":7,"address":"view/data/input/items",
      "path":["map 3","data"],"ranges":[[0,30],[0,8]]}                ─▶
                                                       ◀─ {"op":"read","request":7,"kind":"array","type":"Matrix{Float64}",
                                                           "size":[4000,3000],"ranges":[[0,30],[0,8]],"shape":[30,8],
@@ -184,6 +184,11 @@ The data is that of the latest version of the item, which is the result of `read
 never waits for the data: while the item is computed, or read from its store, the reply holds
 `missing` as a scalar with `working` true, and the input gets a new revision when the data is
 there.
+
+With the field `as`, such as `"as":"table"`, the host first casts the value to that kind, and then
+gives the part asked for (see [Showing data as another kind](views.md#Showing-data-as-another-kind)).
+`type` and `representations` still describe the value itself. The host replies with an error when it
+cannot cast the value.
 
 The name `subitems` in place of `data` reads the subitems of the item, whose parts of the data a
 window highlights. The reply has the kind `subitems`, and holds `subitems`, one entry for each
@@ -198,7 +203,7 @@ client reads again:
 ```text
     {"op":"read","request":8,"address":"view/other/input/items","path":["a.csv","subitems"]}   ─▶
                                 ◀─ {"op":"read","request":8,"kind":"subitems","revision":14,"working":false,
-                                    "subitems":[{"id":"view/value/output/selection/a.csv","indices":[[[2,5,1]],[[0,2,1]]]}]}
+                                    "subitems":[{"id":"view/data/output/selection/a.csv","indices":[[[2,5,1]],[[0,2,1]]]}]}
 ```
 
 Here the subitem holds the rows 3 to 5 and both columns, after a write of
@@ -561,32 +566,53 @@ it. The host sorts the rows, so after a click on the name of a column, the rende
 
 When a window closes, the client ends the subscriptions that its renderer made through `rt`.
 
-### The value renderer
+### Showing the data of items
 
-`DataBrowserLive/src/value.ts` draws the kind `value`, which a `ValueView` declares in Julia. It
-shows the data of each item of the input `items`, whatever its type, and asks only for the part
-on screen. It first reads `{ path: [id, 'data'], rows: [0, 0], ranges: [[0, 0]], range: [0, 0], fields: [0, 0] }`,
-a part with no entries, to learn the kind of the data. It then draws by kind:
+`DataBrowserLive/src/data.ts` draws the views that show the data of each item of the input `items`,
+whatever its type. It draws one section for each item, with its label and the type of its data. A
+*display*, a way to show one value, draws the data below them:
 
-| Kind | What the renderer shows | What it reads |
-| --- | --- | --- |
-| `table` | the rows and columns, drawn as the table renderer draws them | the rows and the columns on screen |
-| `array` | a grid of the first two dimensions, or an image when the state `image` is true | the elements on screen; for an image, one element for each pixel of the window, with a step |
-| `text` | the text | the first bytes |
-| `bytes` | the bytes in hexadecimal | the first bytes |
-| `structure` | one line for each field, which opens to show the value of the field | the fields, and the value under each open field with a longer `path` |
-| any other value | its best representation: `image/png` or `image/svg+xml` as an image, `text/html` in a sandboxed frame, or `text/plain` | that representation |
+| Display | View type | What it shows | What it reads |
+| --- | --- | --- | --- |
+| `table` | `TableView` | a table, or a grid of the first two dimensions of an array | the rows and columns, or the elements, on screen |
+| `image` | `ImageView` | the PNG or SVG image of the value, or an array with one pixel for each element | the image, or the elements of the array, with a step when it has more than 1024 in a dimension |
+| `text` | `TextView` | a text, bytes in hexadecimal, a single value, or what the REPL prints | the text in pieces as it scrolls, the first bytes, or the text of the REPL |
+| `page` | `PageView` | the HTML page of the value, in a sandboxed frame | the page |
+| `structure` | `StructureView` | one line for each field, which opens to show the value of the field | the first 200 fields, and the value under each open field with a longer `path` |
 
-The state `expanded` holds the paths of the open fields, so every window of the view shows the
-same fields.
+`data.ts` first reads `{ path: [id, 'data'], rows: [0, 0], ranges: [[0, 0]], range: [0, 0], fields: [0, 0] }`,
+a part with no entries, to learn the kind of the data. The function `as` of a display gives the kind
+to cast the value to, if any. Every read of the display then asks for that kind.
 
-In a table, a person selects rows with the mouse, and the renderer writes them to the output
-`selection` once, at the release of the mouse: `{"a.csv":[[3,4,5],":"]}` for rows 3 to 5 with
-every column, counted from 1, `{"a.csv":[":",":"]}` for every row, and `{}` for none. In each
-table and grid, the renderer also tints the cells of the subitems of the item: those that a view
-selected, in this window or another one, and those that a script made. It reads
-`[id, "subitems"]` once for each revision of the input, and looks up the cells on screen in the
-ranges of each subitem.
+A new display needs one call of the function `display`. This one shows any value as JSON:
+
+```ts
+import { display, element } from './data'
+import { whole } from './runtime'
+
+display('json', {
+  fits: () => false,
+  draw: (body, { read }) => async () => body.replaceChildren(element('pre', '', JSON.stringify(whole(await read({}))))),
+})
+```
+
+`draw` returns the function that draws the value again after a new revision. The call also adds a
+renderer for the views of the kind `json`, and adds `json` to the displays offered by a `SmartView`.
+For each value, a `SmartView` (`smart.ts`) uses the display that the person chose for its type, from
+the state `views`. Otherwise, it uses a display whose `fits` returns true for the value. When
+several do, it uses the one added last, so `main.ts` imports `structure`, which fits every value,
+before the other displays.
+
+The state `expanded` holds the paths of the open fields.
+
+`rows.ts` selects rows. A person selects the rows of a table with the mouse, and the view writes
+them to its output `selection` once, at the release of the mouse: `{"a.csv":[[3,4,5],":"]}` for rows
+3 to 5 with every column, counted from 1, `{"a.csv":[":",":"]}` for every row, and `{}` for none. A
+view without this output selects no rows, and neither does a table that is a cast of the data or a
+field of it. In each table and grid that shows the data of an item, the view also tints the cells of
+the subitems of the item: those that a view selected, in this window or another one, and those that
+a script made. It reads `[id, "subitems"]` once for each revision of the input, and looks up the
+cells on screen in the ranges of each subitem.
 
 ### Connections that close
 
