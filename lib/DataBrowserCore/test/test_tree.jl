@@ -2,7 +2,10 @@ using Test
 import DataBrowserAPI as API
 import DataBrowserCore.Workspace as W
 
-struct TreeProject <: API.AbstractProject end
+struct TreeProject <: API.AbstractProject
+    source::API.AbstractDataSource
+end
+API.sources(project::TreeProject) = [project.source]
 API.project_name(::TreeProject) = "tree"
 struct TreeSource <: API.AbstractDataSource end
 struct TreeFile <: API.AbstractDataSourceItem
@@ -26,16 +29,26 @@ API.id(::Run) = "run"
 API.data(::Run) = nothing
 API.members(::Run) = ["a", "b"]
 API.read(::TreeProject, ::TreeSource, file::TreeFile) = file.name == "run" ? Run() : Sample(file.name)
+# The tree groups by every group.
+API.groupby(::TreeProject, ::Type{<:API.AbstractGroup}) = true
+
+# The lines of the tree view `tree` once the workspace has placed its items under their groups: a
+# read asks the workspace to place them, and the workspace places them between its other work.
+function placed(workspace; rows=nothing)
+    read(workspace, "view/tree/input/items"; rows)
+    W.wait_workspace_idle!(workspace; timeout=20)
+    return read(workspace, "view/tree/input/items"; rows)
+end
 
 @testset "tree view: lines, counts and selection" begin
-    workspace = W.open_workspace(TreeProject(), TreeSource(); cache=false)
+    workspace = W.open_workspace(TreeProject(TreeSource()); cache=false)
     try
         W.wait_workspace_idle!(workspace; timeout=20)
         W.visualize!(workspace, W.TreeView(); id="tree")
         lines(; rows=nothing) = read(workspace, "view/tree/input/items"; rows)
 
         # Only the group of the source is in no group.
-        @test lines().table == (id=["samples"], label=["samples"], depth=[0], group=[true], expanded=[false], count=[2],
+        @test W.Tables.columntable(placed(workspace).table) == (id=["samples"], label=["samples"], depth=[0], group=[true], expanded=[false], count=[2],
             readiness=["CURRENT"], passes=[true], color=[""])
 
         # The group of the source also holds `a` and `b`, which show only under `run`.
@@ -69,16 +82,40 @@ API.read(::TreeProject, ::TreeSource, file::TreeFile) = file.name == "run" ? Run
     end
 end
 
+@testset "the state groupby chooses the groups that the tree shows" begin
+    workspace = W.open_workspace(TreeProject(TreeSource()); cache=false)
+    try
+        W.wait_workspace_idle!(workspace; timeout=20)
+        W.visualize!(workspace, W.TreeView(; expanded=["samples", "run"]); id="tree")
+        lines() = placed(workspace).table
+        lines()
+        @test read(workspace, "grouptypes").table.kind == ["Run", "SourceGroup"]
+
+        # Without `run`, its members show under `samples`, beside it.
+        W.write!(workspace, "view/tree/state/groupby", Dict("Run" => false))
+        @test lines().id == ["samples", "a", "b", "c", "run"] && lines().count[1] == 4
+        # Without any group, the tree is a flat list of the items, groups included.
+        W.write!(workspace, "view/tree/state/groupby", Dict("Run" => false, "SourceGroup" => false))
+        @test lines().id == ["a", "b", "c", "run", "samples"] && !any(lines().group)
+        # By `run` alone, `c` and `samples` show beside it at the first level.
+        W.write!(workspace, "view/tree/state/groupby", Dict("SourceGroup" => false))
+        @test lines().id == ["c", "run", "a", "b", "samples"]
+    finally
+        W.close_workspace!(workspace)
+        rm(joinpath(dirname(Base.active_project()), "databrowser.toml"); force=true)
+    end
+end
+
 @testset "the tree shows the same items after a reopen" begin
     mktempdir() do depot
         Base.set_active_project(joinpath(depot, "Project.toml"))
         try
             for _ in 1:2
-                workspace = W.open_workspace(TreeProject(), TreeSource())
+                workspace = W.open_workspace(TreeProject(TreeSource()))
                 try
                     W.wait_workspace_idle!(workspace; timeout=20)
                     W.visualize!(workspace, W.TreeView(); id="tree")
-                    @test read(workspace, "view/tree/input/items").table.count == [2]
+                    @test placed(workspace).table.count == [2]
                 finally
                     W.close_workspace!(workspace)
                 end
@@ -100,7 +137,7 @@ API.read(project::TreeProject, ::LiveTreeSource, file::TreeFile) = API.read(proj
 
 @testset "the tree stays as it is when the source has reported every source item, and takes later ones alike" begin
     source = LiveTreeSource(Channel{API.SourceChanges}(Inf))
-    workspace = W.open_workspace(TreeProject(), source; cache=false)
+    workspace = W.open_workspace(TreeProject(source); cache=false)
     try
         # Without a sort, the members show in the order in which they came to the workspace.
         W.visualize!(workspace, W.TreeView(; sort=[]); id="tree")
@@ -129,6 +166,7 @@ struct InboxProject <: API.AbstractProject
     opened::Base.Event
 end
 API.project_name(::InboxProject) = "inbox"
+API.sources(::InboxProject) = [InboxSource()]
 struct Measured <: API.AbstractDataItem
     name::String
     done::Bool
@@ -145,10 +183,11 @@ function API.read(project::InboxProject, ::InboxSource, file::TreeFile)
     return Measured(file.name, false)
 end
 API.process(::InboxProject, x::Measured) = x.done ? x : Measured(x.name, true)
+API.groupby(::InboxProject, ::Type{API.SourceGroup}) = true
 
 @testset "the inbox, the failed reads and the place of an item" begin
     project = InboxProject(Base.Event())
-    workspace = W.open_workspace(project, InboxSource(); cache=false)
+    workspace = W.open_workspace(project; cache=false)
     try
         W.visualize!(workspace, W.TreeView(; expanded=["samples"]); id="tree")
         tree() = read(workspace, "view/tree/input/items").table
@@ -171,7 +210,7 @@ API.process(::InboxProject, x::Measured) = x.done ? x : Measured(x.name, true)
 
         # An item keeps its line when its `process` runs.
         before = tree()
-        W.select(workspace, ["b"])
+        workspace[["b"]]
         @test timedwait(() -> tree().readiness[3] == "CURRENT", 20) === :ok
         @test tree().id == before.id
     finally

@@ -1,14 +1,23 @@
 """
-Open a workspace of `project` on `source`: it reads the source items that the source reports, and
-follows their changes, until it closes.
-With `cache=false`, keep the cache in memory and discard it on close; the project cache file is untouched.
+    open_workspace(project; rebuild=false, cache=true) -> Workspace
+
+Open `project`, and return its workspace: the project while it is open. The workspace reads the
+source items of each of the project's [`sources`](@ref DataBrowserAPI.sources), and follows their
+changes, until it closes.
+
+A project has one workspace at a time: `open_workspace` throws when the project is already open, in
+this Julia process or in another one. If Julia crashed, the project opens again as usual.
+
+With `rebuild=true`, empty the cache first. With `cache=false`, keep the cache in memory and discard
+it on close; the saved catalog stays as it is.
 
 Close the workspace with [`close_workspace!`](@ref). A workspace that is still open when Julia exits
 is closed then.
 
-The workspace saves what it computed in its catalog, `catalog.lmdb` in the folder of the active
-Julia environment, as it computes, and the next opening of the project on the same source reuses it.
-So a session that ends in any way, even when Julia is killed, loses only the work of its last
+The project saves what it computes in its catalog, `catalog.lmdb` in its
+[`project_folder`](@ref DataBrowserAPI.project_folder), as it computes, and its next opening reuses
+it. When a source was added since then, only its source items are read. When a source was removed,
+its items leave. So a session that ends in any way, even when Julia is killed, loses only the work of its last
 fraction of a second.
 
 Saved edits to code tracked by Revise, including files loaded with `Revise.includet`, are loaded
@@ -17,19 +26,15 @@ again, in the background. It processes the affected items again when a window sh
 script reads them, or the project makes them [`eager`](@ref), and computes a computation given to
 `evaluate` again at its next call.
 """
-function open_workspace(
-    project::AbstractProject,
-    source::AbstractDataSource;
-    rebuild::Bool=false,
-    cache::Bool=true,
-)::Workspace
+function open_workspace(project::AbstractProject; rebuild::Bool=false, cache::Bool=true)::Workspace
     ## The first opening logs a line, so that a script run from a shell shows that it goes on.
     @info "Opening workspace" maxlog=1
-    opened_source = open_source(source)
+    folder = project_folder(project)
+    locked = lock_project(folder, project)
     workspace = try
-        Workspace(project, opened_source; rebuild, cache)
+        open_sources(opened -> Workspace(project, opened, folder, locked; rebuild, cache), project)
     catch
-        close_source!(opened_source)
+        close(locked)
         rethrow()
     end
     try
@@ -44,28 +49,48 @@ function open_workspace(
     end
 end
 
+# Open the sources of `project`, and return what `f` gives for them. They close again when one of
+# them does not open, or `f` throws.
+function open_sources(f, project::AbstractProject)
+    found = sources(project)
+    ids = String[id(source) for source in found]
+    allunique(ids) || error("The sources of the project '$(project_name(project))' need different ids; they have the ids ", join(ids, ", "))
+    opened = AbstractDataSource[]
+    try
+        foreach(source -> push!(opened, open_source(source)), found)
+        return f(opened)
+    catch
+        foreach(close_source!, opened)
+        rethrow()
+    end
+end
+
 """
-Rebuild `workspace` in place. The project cannot change. Omitted `source` and `cache` stay as they
-are. Omitted `source` is a `copy` of the current source so the
-closed source's watchers are not reused. `rebuild=true` empties the cache
-first; it is not a stored setting. The selection and the tags stay.
+    modify_workspace!(workspace; rebuild=false, cache=nothing)
+
+Rebuild `workspace` in place, with the sources that its project has now. Omitted `cache` stays as it
+is. `rebuild=true` empties the cache first; it is not a stored setting. The selection and the tags
+stay. If a source does not open, the workspace closes.
 
 A failed rebuild leaves the workspace closed. Changes to project code do not need a rebuild: an open
 workspace notices them (see [`check_code!`](@ref)).
 """
 function modify_workspace!(
     workspace::Workspace;
-    source::Union{Nothing,AbstractDataSource}=nothing,
     rebuild::Bool=false,
     cache::Union{Nothing,Bool}=nothing,
 )::Nothing
     lock(workspace.lifecycle_lock) do
         workspace.closed && error("Cannot modify a closed workspace")
-        opened_source = open_source(source === nothing ? copy(workspace.source) : source)
-        stop!(workspace)
+        ## Whether the workspace is stopped: it stops only once, since that closes its files.
+        stopped = true
         try
-            fresh = Workspace(workspace.project, opened_source; rebuild,
-                cache=something(cache, workspace.disk_cache))
+            ## The sources close before they open again, since the project may give the same ones.
+            stop!(workspace)
+            fresh = open_sources(workspace.project) do opened
+                Workspace(workspace.project, opened, workspace.folder, workspace.locked; rebuild,
+                    cache=something(cache, workspace.disk_cache))
+            end
             ## What a browser keeps of the workspace stays: its lock, its shared state, its views, its
             ## generation. The table `items` comes last, with its catalog: a frame that finds it open
             ## reads the other fields of the rebuilt workspace.
@@ -75,6 +100,7 @@ function modify_workspace!(
                     setfield!(workspace, field, getfield(fresh, field))
             end
             workspace.items = fresh.items
+            stopped = false
             @atomic workspace.status = -1 => WorkspaceStatus()
             @atomic workspace.work = (0, 0, 0)
             changed!(workspace)
@@ -82,9 +108,10 @@ function modify_workspace!(
         catch
             workspace.closed = true
             try
-                stop!(workspace)
+                stopped || stop!(workspace)
             catch
             end
+            close(workspace.locked)
             rethrow()
         end
     end
@@ -92,13 +119,12 @@ function modify_workspace!(
 end
 
 """
-Empty the cache and read the source again: every source item is read again, and each metadata name
+Empty the cache and read the sources again: every source item is read again, and each metadata name
 takes the type of its first new value. The selection and the tags stay.
 """
 function rebuild_cache!(workspace::Workspace)::Nothing
     workspace.closed && error("The cache can be rebuilt only while the workspace is open")
-    ## The same source, so that a source without `copy` can rebuild too.
-    return modify_workspace!(workspace; source=workspace.source, rebuild=true)
+    return modify_workspace!(workspace; rebuild=true)
 end
 
 """
@@ -108,14 +134,18 @@ function close_workspace!(workspace::Workspace)::Nothing
     lock(workspace.lifecycle_lock) do
         workspace.closed && return nothing
         workspace.closed = true
-        stop!(workspace)
+        try
+            stop!(workspace)
+        finally
+            close(workspace.locked)
+        end
         return nothing
     end
 end
 
-# Start the tasks that keep the answers of `select`, that write the items to `catalog.duckdb`, that
+# Start the tasks that keep the answers of `filter`, that write the items to `catalog.duckdb`, that
 # call the subscribers of the views and that write the views to their file, the bookkeeper and the workers, the task that records the timeline,
-# and the watchers of the source and of the code.
+# and the watchers of the sources and of the code.
 #
 # The workers run the code of the project on the default threads, and a job does not stop for
 # another task. So the tasks that a client waits for, `tell!` and the bookkeeper, run on the
@@ -130,7 +160,7 @@ function start!(workspace::Workspace)::Nothing
     track_task!(workspace, Threads.@spawn save!(workspace.views, workspace))
     start_workers!(workspace)
     track_task!(workspace, Threads.@spawn :interactive record!(workspace.timeline, workspace))
-    track_task!(workspace, Threads.@spawn watch!(workspace))
+    foreach(opened -> track_task!(workspace, Threads.@spawn watch!(workspace, opened)), workspace.sources)
     track_task!(workspace, watch_code(workspace))
     return nothing
 end
@@ -185,7 +215,7 @@ function stop!(workspace::Workspace)::Nothing
         end
         close(workspace.stores)
     finally
-        close_source!(workspace.source)
+        foreach(opened -> close_source!(opened.source), workspace.sources)
     end
     return nothing
 end
@@ -236,7 +266,7 @@ function track_task!(workspace::Workspace, task::Task)::Task
 end
 
 """
-Block until the source reported every source item, the workspace has no queued or running work,
+Block until each source reported every source item, the workspace has no queued or running work,
 and the latest version of the table `items` shows it, and return the workspace. When `timeout` seconds
 pass while work remains, throw an error. Cache writes still flushing do not delay it: reads overlay
 the write buffer, and closing the workspace drains it.
@@ -264,25 +294,25 @@ function wait_workspace_idle!(workspace::Workspace; timeout::Real=60)::Workspace
 end
 
 """
-    watch!(workspace)
+    watch!(workspace, opened)
 
-Internal. The task that takes the source items of the workspace from [`watch_source`](@ref): the
+Internal. The task that takes the source items of the source `opened` from [`watch_source`](@ref): the
 bookkeeper applies each batch with [`apply!`](@ref), the batches found when the workspace opens and
 those that come later alike. A failure of the source shows in the status of the workspace.
 """
-function watch!(workspace::Workspace)::Nothing
+function watch!(workspace::Workspace, opened::OpenSource)::Nothing
     token = get_token(workspace.cancel_source)
     report(f) = is_cancellation_requested(token) || onbookkeeper(() -> (f(); changed!(workspace)), workspace)
     try
-        watch_source(workspace.source, changes -> report(() -> changes isa SourceError ?
-            (workspace.source_error = changes.message) : apply!(workspace, changes)); cancel_token=token)
+        watch_source(opened.source, changes -> report(() -> changes isa SourceError ?
+            (opened.error = changes.message) : apply!(workspace, opened, changes)); cancel_token=token)
     catch error
         error isa OperationCanceledException && return nothing
-        @error "The source failed" source=id(workspace.source) exception=(error, catch_backtrace())
-        report(() -> workspace.source_error = sprint(showerror, error))
+        @error "The source failed" source=id(opened.source) exception=(error, catch_backtrace())
+        report(() -> opened.error = sprint(showerror, error))
     end
     ## A source that stops reports nothing more: the workspace has every source item it gets.
-    report(() -> workspace.listed = true)
+    report(() -> opened.listed = true)
     return nothing
 end
 

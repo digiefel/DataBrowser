@@ -15,7 +15,7 @@ import DataBrowserCore.Workspace as Workspace
 Base.cumulative_compile_timing(true)
 compiled = first(Base.cumulative_compile_time_ns())
 Base.set_active_project(joinpath(folder, "Project.toml"))
-project = define_project("Startup")
+project = define_project("Startup"; sources=[joinpath(pkgdir(DataBrowser), "test", "fixtures", "TASE")])
 register_item!(project, :sweep;
     detect=file -> endswith(file.filename, ".csv"),
     read=file -> DataFrame(CSV.File(file.filepath; ntasks=1)),
@@ -24,8 +24,7 @@ register_item!(project, :sweep;
     analyze=(data, metadata) -> Dict{Symbol,Any}(:count => nrow(data)),
     collection=(data, metadata) -> (; wafer=first(split(metadata[:filename], '_')), die=metadata[:filename]),
 )
-project.values = joinpath(folder, "values.duckdb")
-workspace = open_workspace(project, joinpath(pkgdir(DataBrowser), "test", "fixtures", "TASE"))
+workspace = open_workspace(project)
 Workspace.wait_workspace_idle!(workspace; timeout=120)
 DataBrowser._precompile_browser(workspace, Workspace.query_items(workspace))
 seconds = (first(Base.cumulative_compile_time_ns()) - compiled) / 1e9

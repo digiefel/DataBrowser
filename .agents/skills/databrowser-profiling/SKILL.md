@@ -71,14 +71,15 @@ track the module by its own name, not as `DataBrowser.DataBrowserCache`.
 using Revise                          # FIRST — see above
 using DataBrowserProfiling            # loading this enables @timed_dbg
 include(".../databrowser-profiling/project/definitions.jl")   # defines PROJECT
-ws = open_workspace(PROJECT, DirectorySource(root))   # root: the folder of the RuO2 data
+push!(PROJECT.sources, DirectorySource(root))         # root: the folder of the RuO2 data
+ws = open_workspace(PROJECT)
 browser = open_browser(ws)
 ```
 
-The cache is DuckDB, single-writer: a workspace left open in the persistent
-session locks the project cache, and any other process opening the same project
-dies with an IO error. Call `close_workspace!(ws)` before running a second
-process against the same project.
+A project opens once at a time: while a workspace stays open in the persistent
+session, `open_workspace` of the same project throws an "already open" error in
+this and any other process. Call `close_workspace!(ws)` before you open the
+project again.
 
 ## 2. Isolate one action and measure it
 

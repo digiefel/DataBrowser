@@ -10,7 +10,7 @@ module DataBrowserPlots
 import DataBrowserAPI
 import DataBrowserAPI: @timed_dbg
 import DataBrowserCore.Workspace
-using DataBrowserCore: Selection
+using DataBrowserCore: ItemTable
 import Grafico
 using Grafico: Analysis, Fit, ITEM, PlotTheme, Points, Result, Graphic,
     category, column, grouping, is_y_scale, mappings, scale_categories, scale_kinds, setting, taken
@@ -19,16 +19,16 @@ import Tables
 include("plots.jl")
 include("plot_view.jl")
 
-Grafico.is_item_source(::Selection) = true
+Grafico.is_item_source(::ItemTable) = true
 
-Grafico.unnest_items(selection::Selection; columns...) =
+Grafico.unnest_items(selection::ItemTable; columns...) =
     Workspace.unnest(; columns..., ITEM => collect(eachindex(selection)))
 
 # The result of the analysis in the workspace of `items`: one computation for each group of the
 # points, such as each chip, which the workspace computes again when an item of the group changes.
 # The workspace keeps its result under the code that gives it (`function_name` below), so a change
 # of the plot's visuals, palette or legend computes nothing again.
-function Grafico.evaluate_analysis(analysis::Analysis, columns, items::Selection)::Result
+function Grafico.evaluate_analysis(analysis::Analysis, columns, items::ItemTable)::Result
     workspace = getfield(items.data, :workspace)
     table, positional, named = taken(analysis, columns)
     roles = grouping(named, table)
@@ -44,7 +44,7 @@ end
 
 # The analysis of one group of points, as the workspace computes it: the groups of the result over
 # the points of `items` in `group`. A fit gives one group, which holds its parameters.
-function (analysis::Analysis)(items::Selection; group::NamedTuple)
+function (analysis::Analysis)(items::ItemTable; group::NamedTuple)
     table, positional, named = taken(analysis, Tables.columntable(analysis.points(items)))
     rows = [row for row in eachindex(table[ITEM]) if all(k -> isequal(table[k][row], group[k]), keys(group))]
     result = Result(analysis.step, map(values -> values[rows], table), positional, named;

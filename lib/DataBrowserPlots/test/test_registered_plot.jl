@@ -12,7 +12,10 @@ DataBrowserAPI.data(trace::PlotTestTrace) = (y=trace.y,)
 DataBrowserAPI.reconstruct(::Type{PlotTestTrace}, name::AbstractString, data, metadata::Dict) =
     PlotTestTrace(name, metadata[:device], data.y)
 
-struct PlotTestProject <: DataBrowserAPI.AbstractProject end
+struct PlotTestProject <: DataBrowserAPI.AbstractProject
+    source::DataBrowserAPI.AbstractDataSource
+end
+DataBrowserAPI.sources(project::PlotTestProject) = [project.source]
 DataBrowserAPI.project_name(::PlotTestProject) = "registered plot"
 struct PlotTestSource <: DataBrowserAPI.AbstractDataSource
     traces::Vector{PlotTestTrace}
@@ -30,15 +33,15 @@ DataBrowserAPI.fingerprint(::PlotTestFile) = 1
 DataBrowserAPI.read(::PlotTestProject, ::PlotTestSource, file::PlotTestFile) = file.trace
 
 @testset "a registered plot draws the data and the metadata of each item" begin
-    project = PlotTestProject()
+    traces = [PlotTestTrace("a", "D1", [1.0, 2.0]), PlotTestTrace("b", "D2", [3.0, 4.0, 5.0])]
+    project = PlotTestProject(PlotTestSource(traces))
     register_plot!(project, :PlotTestTrace; label="Traces",
         setup = (data, metadata) -> Figure(),
         draw = function (data, metadata, figure)
             axis = Axis(figure[1, 1]; title=join([m[:device] for m in metadata], ", "))
             foreach(d -> lines!(axis, d.y), data)
         end)
-    traces = [PlotTestTrace("a", "D1", [1.0, 2.0]), PlotTestTrace("b", "D2", [3.0, 4.0, 5.0])]
-    workspace = open_workspace(project, PlotTestSource(traces); cache=false)
+    workspace = open_workspace(project; cache=false)
     try
         plot = only(DataBrowserPlots.registered_plots(project, :PlotTestTrace))
         drawn = Grafico.figure(plot, workspace, ["b", "a"])

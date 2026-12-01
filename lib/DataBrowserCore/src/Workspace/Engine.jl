@@ -297,16 +297,25 @@ function run_job!(workspace::Workspace, worker::Worker, job::Job)::Done
             value_id = String(id(x))::String
             seen === nothing || (value_id in seen ? error("it gives the id \"$value_id\" twice") : push!(seen, value_id))
             taken !== nothing && value_id == id(taken) && Base.invokelatest(isequal, x, taken) && continue
-            ## A group type without a method of `members` gets its members only from `groups`.
-            listed = x isa AbstractGroup && applicable(members, x) ? distinct_ids(members(x)) : nothing
+            ## A group type without a method of `members` gets its members only from `groups`. A
+            ## `Selection` joins no group of the workspace, so that selecting an item never moves it.
+            listed = x isa AbstractGroup && !(x isa Selection) && applicable(members, x) ? distinct_ids(members(x)) : nothing
             ## Values that several computations may give, with an id that is not that of the value
             ## that the call takes, are one value when their hashes are equal. Only groups, which
             ## reads often share, get their hash at once: the bookkeeper asks for the hash of
             ## another value by describing it again (see `count_root!`). 0 is no hash.
             shared = (x isa AbstractGroup || job.kind == DESCRIBE) && (taken === nothing || value_id != id(taken)) ?
                 Base.invokelatest(hash, x)::UInt64 : UInt64(0)
+            ## A subitem says once where it is in the data of its parent, so that the windows that
+            ## show the parent highlight it without its value (see `set_parent!`). Data without a
+            ## method of `parentindices` makes it a part of no item.
+            within, indices = x isa SubItem ? try
+                String(parent(x)), Vector{StepRange{Int,Int}}[positions(index) for index in parentindices(x)]
+            catch
+                "", NO_PARENTINDICES
+            end : ("", NO_PARENTINDICES)
             out = Out(x, value_id, String(label(workspace.project, x)), listed, distinct_ids(groups(x)), shared,
-                metadata_dict(metadata(x))::Dict{Symbol,Any}, eager(workspace.project, x)::Bool)
+                metadata_dict(metadata(x))::Dict{Symbol,Any}, eager(workspace.project, x)::Bool, within, indices)
             ## Once the queue is full, the values go with the end of the job: the bookkeeper takes
             ## them out of the queue only then.
             if more !== nothing || trypush!(worker.outs, out) == 0
@@ -583,7 +592,7 @@ end
 function record_pass!(workspace::Workspace, busy::Bool)::Nothing
     items = workspace.items
     quiet = !busy && workspace.running == 0 && isempty(workspace.engine.queue) && isempty(workspace.writes) &&
-        (@atomic workspace.writing) == 0 && workspace.listed
+        (@atomic workspace.writing) == 0 && sources_listed(workspace)
     ## Without a reader that waits, a pass takes no lock.
     (quiet || busy) || return nothing
     @lock items.lock begin
@@ -998,6 +1007,13 @@ function apply_done!(workspace::Workspace, worker::Worker, done::Done, reports::
     engine.revision[c] = job.revision
     if done.failed
         fail_computation!(workspace, c, done.errors, reports)
+    elseif engine.kind[c] == ASSIGNED && !(length(outs) == 1 && only(outs).id == engine.ids[engine.target[c]])
+        ## A computation assigned to an item gives that item alone.
+        fail_computation!(workspace, c, try
+            error("it gives no item with the id \"$(engine.ids[engine.target[c]])\" alone")
+        catch
+            current_exceptions()
+        end, reports)
     elseif job.kind == EVALUATE
         set_evaluate_result!(workspace, c, done.result, done.same)
     else

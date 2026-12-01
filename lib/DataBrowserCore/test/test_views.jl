@@ -5,6 +5,7 @@ import DataBrowserCore.Workspace as W
 
 struct WafersProject <: AbstractProject end
 DataBrowserAPI.project_name(::WafersProject) = "wafers"
+DataBrowserAPI.sources(::WafersProject) = [WafersSource()]
 struct WafersSource <: AbstractDataSource end
 struct WaferFile <: AbstractDataSourceItem
     name::String
@@ -37,7 +38,7 @@ DataBrowserAPI.process(::WafersProject, wafer::Wafer) = MeasuredWafer(wafer.name
 Base.set_active_project(joinpath(mktempdir(), "Project.toml"))
 
 @testset "views: subscribe, read and write" begin
-    workspace = W.open_workspace(WafersProject(), WafersSource(); cache=false)
+    workspace = W.open_workspace(WafersProject(); cache=false)
     try
         W.wait_workspace_idle!(workspace; timeout=20)
         table = W.visualize!(workspace, W.TableView(); id="table")
@@ -52,7 +53,7 @@ Base.set_active_project(joinpath(mktempdir(), "Project.toml"))
         W.select!(workspace, ["w2", "w1"])
         @test take!(revisions) > first
         found = read(workspace, rows; rows=1:1, columns=[:id, :lot])
-        @test found.table == (id=["w2"], lot=["Lw2"])
+        @test W.Tables.columntable(found.table) == (id=["w2"], lot=["Lw2"])
         @test found.total == 2
 
         # Writing an output wakes the subscriber of the input linked to it.
@@ -72,7 +73,7 @@ Base.set_active_project(joinpath(mktempdir(), "Project.toml"))
         W.subscribe(revision -> put!(one, revision), workspace, "view/one/input/rows")
         W.subscribe(revision -> put!(two, revision), workspace, "view/two/input/rows")
         first, before = take!(two), take!(one)
-        W.select(workspace, ["w2"])
+        workspace[["w2"]]
         @test take!(two) > first
         @test W.revision(workspace, "view/one/input/rows") == before
         @test read(workspace, "view/two/input/rows"; columns=[:measured]).table.measured == [true]
@@ -105,7 +106,7 @@ W.Revise.includet(@__MODULE__, LOTS)
 slow_count(picked) = (sleep(0.3); (; count=[length(picked)]))
 
 @testset "views: an input that is the result of a computation" begin
-    workspace = W.open_workspace(WafersProject(), WafersSource(); cache=false)
+    workspace = W.open_workspace(WafersProject(); cache=false)
     try
         W.wait_workspace_idle!(workspace; timeout=20)
         W.visualize!(workspace, W.TableView(); id="table")
@@ -115,13 +116,13 @@ slow_count(picked) = (sleep(0.3); (; count=[length(picked)]))
         results = Channel{Any}(Inf)
         W.subscribe(workspace, "view/lots/input/rows") do _
             found = read(workspace, "view/lots/input/rows")
-            found.working || put!(results, found.table)
+            found.working || put!(results, W.Tables.columntable(found.table))
         end
         @test take!(results) == (; lot=["Lw1"])
 
         # After several writes, the results end with the result of the last write.
         foreach(picked -> W.write!(workspace, "view/table/output/selection", picked), (["w2"], ["w1"], ["w1", "w2"]))
-        @test timedwait(() -> read(workspace, "view/lots/input/rows").table == (; lot=["Lw1", "Lw2"]), 20) === :ok
+        @test timedwait(() -> W.Tables.columntable(read(workspace, "view/lots/input/rows").table) == (; lot=["Lw1", "Lw2"]), 20) === :ok
         W.wait_workspace_idle!(workspace; timeout=20)
         sleep(0.5)
         last = nothing
@@ -143,7 +144,7 @@ slow_count(picked) = (sleep(0.3); (; count=[length(picked)]))
             sleep(0.05)
         end
         @test isready(counts)
-        @test timedwait(() -> read(workspace, "view/slow/input/rows").table == (; count=[40]), 20) === :ok
+        @test timedwait(() -> W.Tables.columntable(read(workspace, "view/slow/input/rows").table) == (; count=[40]), 20) === :ok
 
         # A change of the code of the function computes the input again.
         write(LOTS, "lots(wafers, picked) = (; lot=[\"lot \" * lot for (id, lot) in zip(wafers.id, wafers.lot) if id in picked])\n")
@@ -157,12 +158,13 @@ end
 # A project whose `process` fails on `w2`, and runs without being asked.
 struct FlakyProject <: AbstractProject end
 DataBrowserAPI.project_name(::FlakyProject) = "flaky"
+DataBrowserAPI.sources(::FlakyProject) = [WafersSource()]
 DataBrowserAPI.read(::FlakyProject, ::WafersSource, file::WaferFile) = Wafer(file.name)
 DataBrowserAPI.eager(::FlakyProject, ::Wafer) = true
 DataBrowserAPI.process(::FlakyProject, wafer::Wafer) = wafer.name == "w2" ? error("w2 cracked") : MeasuredWafer(wafer.name)
 
 @testset "views: the work by type, the errors and the selection" begin
-    workspace = W.open_workspace(FlakyProject(), WafersSource(); cache=false)
+    workspace = W.open_workspace(FlakyProject(); cache=false)
     try
         W.wait_workspace_idle!(workspace; timeout=20)
         # One row for each type that a computation takes: the source, its files and their items.
@@ -184,7 +186,7 @@ DataBrowserAPI.process(::FlakyProject, wafer::Wafer) = wafer.name == "w2" ? erro
 end
 
 @testset "views: a workspace that opens again has its views and their values" begin
-    workspace = W.open_workspace(WafersProject(), WafersSource(); cache=false)
+    workspace = W.open_workspace(WafersProject(); cache=false)
     try
         W.visualize!(workspace, W.TableView(; rows=Link("other", :selection)); id="table")
         W.write!(workspace, "view/table/output/selection", ["w1"])
@@ -201,7 +203,7 @@ end
     finally
         W.close_workspace!(workspace)
     end
-    workspace = W.open_workspace(WafersProject(), WafersSource(); cache=false)
+    workspace = W.open_workspace(WafersProject(); cache=false)
     try
         views = read(workspace, "views").table
         @test views.id == ["table", "lots"]

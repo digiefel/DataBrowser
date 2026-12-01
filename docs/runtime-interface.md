@@ -12,19 +12,25 @@ the protocol through four functions and never builds a message itself.
 
 ## Connecting
 
-`serve(workspace)` offers the runtime interface on a Unix domain socket. The operating system
-limits the path of a socket to about 100 bytes, so the socket is the file `host.sock` in a new
-temporary folder, and `serve` writes its path to the text file `databrowser.socket` in the folder
-of the workspace, next to `databrowser.toml`. A client reads that file to find the host of a
-workspace, and any program of the same user can connect. `close` on the server removes both files.
+`serve(workspace)` offers the runtime interface on a Unix domain socket, a file through which two
+programs on one computer exchange messages. The messages stay in memory. Each project has two
+sockets, with the same paths each time it opens:
 
 ```text
-    the folder of the workspace           a temporary folder
-    ┌──────────────────────────────┐      ┌───────────────────────┐
-    │ databrowser.toml             │      │ host.sock             │◀── a client connects here
-    │ databrowser.socket ──────────┼─────▶│                       │
-    └──────────────────────────────┘      └───────────────────────┘
+    /tmp/databrowser-501/0f3a9c…-host.sock        the Julia host
+    /tmp/databrowser-501/0f3a9c…-terminal.sock    the terminal server, which runs the terminals
+                     │   └─ a hash of the folder and the name of the project
+                     └─ the number of the user, which `id -u` prints
 ```
+
+The operating system limits the path of a socket to about 100 bytes. The hash has 16 characters
+however long the path of the project's folder is, so every path fits.
+
+`open_browser` gives DataBrowserLive the part of the paths before `-host.sock` in the environment
+variable `DATABROWSER_SOCKETS`, and `serve` logs it for a client that you start by hand. Any
+program of the same user can connect. `close` on the server removes the socket of the host, and
+so does the end of the Julia process. If Julia crashes, the next `serve` of the project replaces
+the socket. A project that is already served cannot be served again.
 
 Every value has an *address*, a string such as `views` or `view/table/input/rows`, and a
 *revision*, a number that increases each time the value changes;
@@ -51,9 +57,9 @@ WebSocket. The router sends a large reply in parts of 1 MB, and the replies that
 so a small reply does not wait for the end of a large one.
 
 The router starts the terminal server itself, at the first message for an address that starts
-with `terminal/`, and again whenever the server does not answer. The server keeps its files in the
-folder `databrowser.terminals` of the folder of the workspace, and writes the path of its socket
-to the file `terminal.socket` there, as the Julia host does in `databrowser.socket`.
+with `terminal/`, and again whenever the server does not answer. Each project has its own terminal
+server, which keeps the output of the terminals in `databrowser.terminals/<hash>` in the folder of
+the project, where the hash is the one in the paths of the sockets.
 
 A value travels as bytes in the reply to a read, also a large array.
 TODO: the router reads a stored array in place, from a file that the host and the client both
@@ -179,11 +185,31 @@ never waits for the data: while the item is computed, or read from its store, th
 `missing` as a scalar with `working` true, and the input gets a new revision when the data is
 there.
 
+The name `subitems` in place of `data` reads the subitems of the item, whose parts of the data a
+window highlights. The reply has the kind `subitems`, and holds `subitems`, one entry for each
+subitem: its `id`, and its `indices`, which hold for each dimension of the data the positions of
+the subitem, as a list of ranges `[first, last, step]` that are sorted and do not overlap. A
+subitem is made by the output of a view when a person selects a part of the data (see
+[Writing](#Writing)), or by a script, as `workspace["peak"] = view(item, 3:5, :)` in Julia. The
+read takes the time of the number of subitems and of their ranges, whatever the size of the data.
+When the subitems of an item change, every input that holds the item gets a new revision, so a
+client reads again:
+
+```text
+    {"op":"read","request":8,"address":"view/other/input/items","path":["a.csv","subitems"]}   ─▶
+                                ◀─ {"op":"read","request":8,"kind":"subitems","revision":14,"working":false,
+                                    "subitems":[{"id":"value/selection/a.csv","indices":[[[2,5,1]],[[0,2,1]]]}]}
+```
+
+Here the subitem holds the rows 3 to 5 and both columns, after a write of
+`{"a.csv":[[3,4,5],":"]}`.
+
 #### The values at each address
 
 | Address | `kind` | The value |
 | --- | --- | --- |
 | `views` | `views` | one row for each view, with the columns `id`; `label`, the name that a client shows for the view; `kind`; and `inputs`, `outputs` and `state`, each the JSON text of an object from the name of a field to its address |
+| `viewtypes` | `table` | one row for each view type that `view.add` can add, sorted by kind, with the columns `type`, the name of the type with its modules, such as `DataBrowserPlots.PlotView`, and `kind`. It lists the view types of the code loaded in the host, so a type that a script defines joins it; it gets a new revision when a method is defined |
 | `layout` | `text` | the layout as JSON text; a scalar null before the first write |
 | `status` | `text` | how far the workspace has got, as the JSON text of an object: `label`, the word of `workspace_status`; `busy`; `finding`, true while the source lists its source items; `sources` and `read`, the source items found and read; `items`; `completed` and `total`, the calls done and asked for; `errors`, the number of failures; `workers` and `working`, the workers and those with a job now; `heap`, the bytes in use in the Julia heap of the host |
 | `types` | `table` | one row for each type of value that a computation takes: a read takes a source item, a call of `process` takes an item. The columns are `type`, the name of the type: for an item type, its `label`, and types of one name share a row; `read` and `reads`, the reads done (current or failed) and all of them; `processed` and `processes`, the same for the calls of `process`; `failed`; and `seconds` and `jobs`, the time of the jobs of this session and their number |
@@ -194,9 +220,10 @@ there.
 | `selection` | `text` | the ids of the items selected in the workspace, as JSON text |
 | `tags` | `table` | one row for each tag, the highest priority first, with the columns `name`, `color`, as `"#rrggbb"`, and `priority` |
 | `metadata` | `table` | one row for each metadata key, in alphabetical order, with the columns `key` and `range`, whether Julia reads its values from text and compares them, as numbers and dates |
+| a view, such as `view/table` | `view` | `view`, the view as `databrowser.toml` keeps it: an object with the view as it was declared under `view`, with the name of its type under `type`; its `label`; and the value written to each output and state, under `output` and `state`. It gets a new revision when a value of the view is written |
 | an input, such as `view/table/input/rows` | `items` | one row for each item, with the columns `id`, `label`, `groups`, `tags`, one for each metadata key of the workspace, and `readiness` |
 | the input of a tree view | `items` | one row for each line of the tree, with the columns `id`, `label`, `depth`, `group`, `expanded`, `count`, `readiness`, `passes` and `color`; a read with `group`, the id of a group, gives one line for each of its members; the source items of `inbox` show in no tree, and those of `failed` only as the state `failed` of the view says |
-| an input with a `path` | the kind of the value that the path reaches | an item, its data or its metadata |
+| an input with a `path` | the kind of the value that the path reaches | an item, its data, its metadata, or its subitems, as the kind `subitems` |
 | an input with a `path` that starts with the id of an item that failed | `failure` | `message`, the text of the error |
 | an output or a state | the kind of what was written | a scalar null for an output that was never written |
 | the label of a view, such as `view/tree/label` | `text` | the label |
@@ -222,6 +249,17 @@ of a tree view, `[:label => false, :pulse => true]` in Julia, is `[["label", fal
 field, as `{"key":"pulse","text":"","from":"2","to":"5","show":"only"}` for a `MetadataCondition`.
 A write to an input fails, because an input takes its value from its declaration.
 
+A write to an output of a selection, in one of two forms, also makes the selection an item of the
+workspace, which a `Link` to the output gives to another view (see
+[Outputs that hold a selection](views.md#Outputs-that-hold-a-selection)):
+
+- a list of ids, as a tree or a table writes: `["a.csv","b.csv"]`;
+- for the id of each item, a list with one index for each dimension of its data, as a value view
+  writes: `{"a.csv":[[3,4,5],":"]}` for rows 3 to 5 with all the columns. An index is a list of
+  positions, `":"` for all of them, or an object with the name of its type under `type`.
+
+A read of the output gives back the value written.
+
 The address `layout` holds one value for the client, in which it keeps which windows it shows,
 and where. The host keeps this value as the client wrote it and returns it in a read as JSON
 text. DataBrowserLive writes a tree of splits there, which `DataBrowserLive/README.md` describes.
@@ -244,7 +282,8 @@ request is about, and so which host receives it; `name` names what to do, such a
 ```
 
 The terminal server has the requests that [Terminals](#Terminals) lists, and the Julia host those
-that [REPLs](#REPLs) and [Plot windows](#Plot-windows) list.
+that [Adding and removing views](#Adding-and-removing-views), [REPLs](#REPLs) and
+[Plot windows](#Plot-windows) list.
 
 ### Errors
 
@@ -290,6 +329,38 @@ The server keeps the output of each terminal in files, and keeps nothing else: a
 again, every terminal is `absent` until a client sends `terminal.start` for it, and the new
 process prints after the last position of the old output.
 `DataBrowserLive/terminal-server/README.md` describes the server and its files.
+
+### Adding and removing views
+
+A client adds a view to the workspace, as `visualize!` does in Julia, and removes one, as
+`unvisualize!` does:
+
+| `name` | `address` | What the host does | `result` |
+| --- | --- | --- | --- |
+| `view.add` | `views` | adds a view of the type `type`, one of those that `viewtypes` lists, made by its keyword constructor with no arguments | `{"id": ID}`, the id of the new view: its kind and a number, such as `plot6` |
+| `view.add` | `views` | adds the view `view`, in the form that a read of `view/<id>` gives, with its label and values, under the id `id`, or under a new id without it | `{"id": ID}` |
+| `view.remove` | `view/<id>` | removes the view `id`, with its values | the view as a read of `view/<id>` gave it |
+
+```text
+    {"op":"request","request":5,"address":"views",
+     "name":"view.add","arguments":{"type":"DataBrowserPlots.PlotView"}}  ─▶
+                                                      ◀─ {"op":"reply","request":5,"result":{"id":"plot6"}}
+```
+
+The table `views` then gets a new revision. The new view is saved in `databrowser.toml` as any
+other view, so it stays after a restart.
+
+A client copies a view by reading it at `view/<id>` and adding what it read. It brings back a view
+that it removed by adding the result of `view.remove` under the old id:
+
+```text
+    {"op":"request","request":6,"address":"view/plot6","name":"view.remove","arguments":{}}  ─▶
+                ◀─ {"op":"reply","request":6,"result":{"view":{"type":"DataBrowserPlots.PlotView",...},
+                                                        "state":{"plot":"I–V",...},...}}
+    {"op":"request","request":7,"address":"views",
+     "name":"view.add","arguments":{"view":{"view":{...},"state":{...}},"id":"plot6"}}       ─▶
+                                                      ◀─ {"op":"reply","request":7,"result":{"id":"plot6"}}
+```
 
 ### REPLs
 
@@ -423,8 +494,9 @@ export default renderer('note', (el, rt, view) => {
 state: a number, a text, a list, or an object with the fields of a structure.
 
 The file of a renderer goes in `DataBrowserLive/src`, and `src/main.ts` imports it, as it
-imports `./table`. From then on, the client draws every view of that kind with it. A view whose
-kind has no renderer shows the name of its kind in its window.
+imports `./table`. From then on, the client draws every view of that kind with it, and the command
+`window.open-view` offers `New note` once the host also has a view type of the kind `note`. A view
+whose kind has no renderer shows the name of its kind in its window.
 
 ### The table renderer
 
@@ -503,6 +575,14 @@ a part with no entries, to learn the kind of the data. It then draws by kind:
 
 The state `expanded` holds the paths of the open fields, so every window of the view shows the
 same fields.
+
+In a table, a person selects rows with the mouse, and the renderer writes them to the output
+`selection` once, at the release of the mouse: `{"a.csv":[[3,4,5],":"]}` for rows 3 to 5 with
+every column, counted from 1, `{"a.csv":[":",":"]}` for every row, and `{}` for none. In each
+table and grid, the renderer also tints the cells of the subitems of the item: those that a view
+selected, in this window or another one, and those that a script made. It reads
+`[id, "subitems"]` once for each revision of the input, and looks up the cells on screen in the
+ranges of each subitem.
 
 ### Connections that close
 

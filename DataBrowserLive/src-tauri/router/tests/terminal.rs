@@ -57,11 +57,12 @@ fn starts_the_terminal_server_and_reaches_a_terminal() {
     assert!(Command::new(env!("CARGO")).args(["build", "-p", "terminal-server"]).status().unwrap().success());
     let program = std::env::current_exe().unwrap().parent().unwrap().with_file_name("terminal-server");
     let folder = std::env::temp_dir().join(format!("databrowser-router-terminal-{}", std::process::id()));
+    let socket = folder.join("terminal.sock");
     let start = {
-        let folder = folder.clone();
-        move || drop(Command::new(&program).arg("--folder").arg(&folder).spawn().unwrap())
+        let (folder, socket) = (folder.clone(), socket.clone());
+        move || drop(Command::new(&program).arg("--folder").arg(&folder).arg("--socket").arg(&socket).spawn().unwrap())
     };
-    let router = Router::new(vec![Host { prefix: "terminal/".into(), socket: folder.join("terminal.socket"), start: Some(Box::new(start)) }]);
+    let router = Router::new(vec![Host { prefix: "terminal/".into(), socket, start: Some(Box::new(start)) }]);
 
     // No message was sent, so no server runs.
     std::thread::sleep(Duration::from_millis(500));

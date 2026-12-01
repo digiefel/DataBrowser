@@ -240,8 +240,8 @@ config    = ProjectConfig(sources=[DirectorySource("data")])
 project   = define_project("ruo2.toml"; config)
 workspace = open_workspace(project)           # one live opening
 
-items = select(workspace, (id, m) -> get(m, :polarity, nothing) == "up")
-select!(workspace, items)                     # views explicitly following shared selection update
+items = filter(x -> x.polarity == "up", workspace)
+select!(workspace, items.id)                   # views explicitly following shared selection update
 
 fig = Figure(workspace)
 plot!(fig, items, X(:voltage_V), Y(:polarization_uCcm2); visualizer=LinePlot)
@@ -257,9 +257,9 @@ workflows store actions in package-owned terms rather than private widget state.
 Workspace actions such as `select!(workspace, ids)` modify shared state and work without a client.
 Views connected to the shared selection follow updates from either the REPL or a client, while tab
 trees can keep independent selections unaffected by shared-selection changes. Public operations
-identify the target selection explicitly without relying on the focus of a client. `select(workspace, ids)`
-changes nothing and returns a selection at once; reading its `.data` moves any unprocessed items
-ahead of other work, waits for them, and throws if an item failed. Because the workspace
+identify the target selection explicitly without relying on the focus of a client. `workspace[ids]`
+changes nothing and returns a table of the items; reading `data` of the table moves any unprocessed
+items ahead of other work, waits for them, and throws if an item failed. Because the workspace
 holds the views and their values, REPL code and the controls of a client share the live workspace
 instead of copying its state.
 
@@ -287,8 +287,8 @@ DataBrowserSources → API : file discovery, loading, metadata extraction, data 
 DataBrowserRecipes → API, Sources, Cache : the callback dialect (define_project, register_*) implemented
                    as a client of the pipeline contract, plus premade recipes (CSV first)
 DataBrowserCache   → API : persistence (DuckDB where it fits); keyed by project
-DataBrowserCore    → API, Annotations, Sources, Cache : the workspace and its commands
-                   (open_workspace, select, select!, tag!, …), the catalog, the views with
+DataBrowserCore    → API, Annotations, Cache : the workspace and its commands
+                   (open_workspace, getindex, filter, select!, tag!, …), the catalog, the views with
                    their values (visualize!, subscribe, read, write!),
                    background work, project save/load, provenance, REPL, and the runtime that
                    drives a project's callbacks through read → process; base support
@@ -522,7 +522,7 @@ the durable workspace data, the views and the shared state, mutated through publ
 | Retained item values and metadata | Type-selected store, supplied by default | Project storage policy; Core mediates source/code changes. |
 | Internal metadata/index | Core and supplied storage | Rebuildable copy of stored item metadata, for queries and views. |
 | Recorded source input | Project store, coordinated through Core | Retained or removed according to project policy; kept under normal per-type storage rules. |
-| Views and layout | Workspace | The views, the values of their outputs and states, and the layout of the windows, in `databrowser.toml`, beside `values.duckdb`. |
+| Views and layout | Workspace | The views, the values of their outputs and states, and the layout of the windows, in `databrowser.toml`, in the folder of the project. |
 | Client state | Each client | Transient, such as the focused window. App-wide prefs TBD with project-file persistence. |
 | Item annotations | Project storage | Hand-editable tags, notes, coordinates, spatial positions; a remote source need not have a writable root. |
 | Workflow state | Workspace, saved through public operations | Julia/tab files and result references, usable from a client or the API. |
@@ -569,8 +569,7 @@ later.
   semantic proofs, and the client API for values, while also proving the client API across process
   boundaries.
 - **Plots in every client.** The runtime models every Julia plot as a Makie figure drawn per client
-  by the appropriate backend: GLMakie with OpenGL in the rendering process, WGLMakie with WebGL in a
-  browser, and CairoMakie rendering PNG, SVG, or PDF on the CPU for terminals, agents, and export.
+  by the appropriate backend: WgpuMakie in the windows of a client, and CairoMakie rendering PNG, SVG, or PDF on the CPU for terminals, agents, and export.
   Makie loads once per runtime rather than per client, and serves as Julia's plot model while Python
   clients remain free to plot with their own tools (see
   [runtime and clients](plans/runtime-and-clients.md)).

@@ -43,10 +43,8 @@ use std::path::PathBuf;
 use std::sync::{Arc, Mutex, Weak};
 use std::time::Duration;
 
-/// A host: the prefix of the addresses that it owns, and the socket that it listens on.
-/// The prefix `""` owns every address that no longer prefix owns. `socket` is the path of the
-/// socket, or of a text file that holds the path of the socket, as the Julia host writes in
-/// `databrowser.socket`: the router reads that file before each connection.
+/// A host: the prefix of the addresses that it owns, and the path of the socket that it listens
+/// on. The prefix `""` owns every address that no longer prefix owns.
 ///
 /// With `start`, the router connects to the host only once a message is sent to one of its
 /// addresses, and calls `start` when the host does not answer, and again every 2 seconds while it
@@ -57,23 +55,29 @@ pub struct Host {
     pub start: Option<Box<dyn Fn() + Send + Sync>>,
 }
 
-/// The hosts of the workspace in the folder that the environment variable `DATABROWSER_WORKSPACE`
-/// names, or in the current folder: the Julia host, and the terminal server. The folder holds
-/// `databrowser.toml` and `databrowser.socket`, the file with the path of the socket of the Julia host.
+/// The hosts of the project that two environment variables name: the Julia host, and the terminal
+/// server. `open_browser` sets these variables, and `serve` logs them. `DATABROWSER_WORKSPACE` is
+/// the folder of the project, which holds `databrowser.toml`, and `DATABROWSER_SOCKETS` the start
+/// of the path of each socket of the project, such as `/tmp/databrowser-501/0f3a…`.
 ///
-/// The terminal server keeps the output of the terminals in the folder `databrowser.terminals`
-/// there, where it also writes the path of its socket. A terminal without a folder of its own
-/// starts in the folder of the workspace. Its program is the file `terminal-server` beside the
+/// The terminal server of the project keeps the output of its terminals in a folder of their own
+/// beside `databrowser.toml`, named as the sockets are. A terminal without a folder of its own
+/// starts in the folder of the project. Its program is the file `terminal-server` beside the
 /// running program.
 // TODO: bundle the terminal server with the application.
 pub fn workspace_hosts() -> Vec<Host> {
-    let folder = PathBuf::from(std::env::var("DATABROWSER_WORKSPACE").unwrap_or_else(|_| ".".into()));
-    let terminals = folder.join("databrowser.terminals");
+    let (Some(folder), Ok(sockets)) = (std::env::var_os("DATABROWSER_WORKSPACE"), std::env::var("DATABROWSER_SOCKETS")) else {
+        eprintln!("Set DATABROWSER_WORKSPACE and DATABROWSER_SOCKETS to the values that `serve(workspace)` logs in Julia");
+        std::process::exit(2);
+    };
+    let folder = PathBuf::from(folder);
+    let terminal_socket = PathBuf::from(format!("{sockets}-terminal.sock"));
     let start_terminals = {
-        let (workspace, terminals) = (folder.clone(), terminals.clone());
+        let terminals = folder.join("databrowser.terminals").join(sockets.rsplit('/').next().unwrap_or_default());
+        let socket = terminal_socket.clone();
         move || {
             let program = std::env::current_exe().expect("the client has a path").with_file_name("terminal-server");
-            match std::process::Command::new(&program).arg("--folder").arg(&terminals).current_dir(&workspace).spawn() {
+            match std::process::Command::new(&program).arg("--folder").arg(&terminals).arg("--socket").arg(&socket).current_dir(&folder).spawn() {
                 // The server leaves the session of the client, and this thread takes its exit.
                 Ok(mut server) => drop(std::thread::spawn(move || server.wait())),
                 Err(error) => eprintln!("{} does not start: {error}", program.display()),
@@ -81,8 +85,8 @@ pub fn workspace_hosts() -> Vec<Host> {
         }
     };
     vec![
-        Host { prefix: "".into(), socket: folder.join("databrowser.socket"), start: None },
-        Host { prefix: "terminal/".into(), socket: terminals.join("terminal.socket"), start: Some(Box::new(start_terminals)) },
+        Host { prefix: "".into(), socket: format!("{sockets}-host.sock").into(), start: None },
+        Host { prefix: "terminal/".into(), socket: terminal_socket, start: Some(Box::new(start_terminals)) },
     ]
 }
 
@@ -188,7 +192,7 @@ fn serve(shared: Weak<Shared>, host: usize) {
         let Host { socket, start, .. } = &router.hosts[host];
         // A host that the router starts waits for its first message.
         let wanted = start.is_none() || router.state.lock().unwrap().wanted[host];
-        let stream = wanted.then(|| UnixStream::connect(std::fs::read_to_string(socket).map_or(socket.clone(), PathBuf::from)).ok()).flatten();
+        let stream = wanted.then(|| UnixStream::connect(socket).ok()).flatten();
         let Some(mut stream) = stream else {
             // The process gets 2 seconds to listen before the next start.
             if let Some(start) = start.as_ref().filter(|_| wanted && failed % 10 == 0) {

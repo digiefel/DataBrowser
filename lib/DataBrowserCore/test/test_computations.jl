@@ -9,6 +9,7 @@ struct ComputationProject <: AbstractProject
 end
 DataBrowserAPI.eager(::ComputationProject, ::DataBrowserAPI.AbstractDataItem) = true
 ComputationProject() = ComputationProject(Ref(0), Type[])
+DataBrowserAPI.sources(::ComputationProject) = [ComputationSource()]
 
 # A project store can accept only the type it was configured for.
 struct NativeItemStore{T} <: AbstractStore
@@ -73,6 +74,7 @@ struct UncachedComputationProject <: AbstractProject
 end
 DataBrowserAPI.eager(::UncachedComputationProject, ::DataBrowserAPI.AbstractDataItem) = true
 DataBrowserAPI.project_name(::UncachedComputationProject) = "uncached-computation-graph"
+DataBrowserAPI.sources(::UncachedComputationProject) = [ComputationSource()]
 DataBrowserAPI.storage(::UncachedComputationProject, ::Type{<:ComputationItem}) = nothing
 DataBrowserAPI.storage(project::UncachedComputationProject, ::Type{T}) where {T} =
     storage(project.project, T)
@@ -85,7 +87,7 @@ DataBrowserAPI.process(project::UncachedComputationProject, value::ComputationIt
     for cached in (true, false)
         counter = ComputationProject()
         project = cached ? counter : UncachedComputationProject(counter)
-        workspace = CW.open_workspace(project, ComputationSource(); cache=false)
+        workspace = CW.open_workspace(project; cache=false)
         try
             CW.wait_workspace_idle!(workspace)
             step = computation(workspace, "sample")
@@ -110,9 +112,9 @@ DataBrowserAPI.process(project::UncachedComputationProject, value::ComputationIt
             @test (current_execution === previous_execution) == cached
             @test counter.processes[] == before + (cached ? 0 : 2)
             before = counter.processes[]
-            shown = only(items(select(workspace, ["sample"])))
+            shown = workspace["sample"]
             shown.data.signal[1] = 123
-            @test only(items(select(workspace, ["sample"]))).data.signal == [2, 4, 6]
+            @test workspace["sample"].data.signal == [2, 4, 6]
             @test counter.processes[] == before + (cached ? 0 : 2)
         finally
             CW.close_workspace!(workspace)
@@ -123,7 +125,9 @@ end
 struct PolicyProject <: AbstractProject
     project::ComputationProject
     retain::Base.RefValue{Bool}
+    source::AbstractDataSource
 end
+DataBrowserAPI.sources(project::PolicyProject) = [project.source]
 DataBrowserAPI.eager(::PolicyProject, ::DataBrowserAPI.AbstractDataItem) = true
 struct PolicySource <: AbstractDataSource
     scans::Base.RefValue{Int}
@@ -141,17 +145,17 @@ DataBrowserAPI.process(project::PolicyProject, value::ComputationItem{:read}) = 
     mktempdir() do depot
         Base.set_active_project(joinpath(depot, "Project.toml"))
         try
-            project = PolicyProject(ComputationProject(), Ref(true))
             source = PolicySource(Ref(0))
+            project = PolicyProject(ComputationProject(), Ref(true), source)
             for retain in (true, false)
                 project.retain[] = retain
                 before = project.project.processes[]
-                workspace = CW.open_workspace(project, source)
+                workspace = CW.open_workspace(project)
                 try
                     CW.wait_workspace_idle!(workspace)
-                    @test only(items(select(workspace, ["sample"]))).data.signal == [2, 4, 6]
+                    @test workspace["sample"].data.signal == [2, 4, 6]
                     before = project.project.processes[]
-                    items(select(workspace, ["sample"]))
+                    items(workspace[["sample"]])
                     @test project.project.processes[] == before + (retain ? 0 : 1)
                 finally
                     CW.close_workspace!(workspace)
@@ -174,27 +178,28 @@ struct VectorValueItem{S} <: AbstractDataItem
 end
 VectorValueItem(data, calibration) = VectorValueItem{:read}(data, calibration)
 DataBrowserAPI.project_name(::VectorValueProject) = "native-vector"
+DataBrowserAPI.sources(::VectorValueProject) = [ComputationSource()]
 DataBrowserAPI.id(::VectorValueItem) = "vector"
 DataBrowserAPI.data(value::VectorValueItem) = value.data
 DataBrowserAPI.read(::VectorValueProject, ::ComputationSource, ::ComputationFile) =
     VectorValueItem([1.0, 2.0, 3.0], 2.5)
 
 @testset "native vectors do not require a table payload encoding or reconstruction" begin
-    workspace = CW.open_workspace(VectorValueProject(), ComputationSource(); cache=false)
+    workspace = CW.open_workspace(VectorValueProject(); cache=false)
     try
         CW.wait_workspace_idle!(workspace)
-        value = only(items(select(workspace, ["vector"])))
+        value = workspace["vector"]
         @test value isa VectorValueItem
         @test value.calibration == 2.5
         value.data[1] = 99
-        @test only(items(select(workspace, ["vector"]))).data == [1.0, 2.0, 3.0]
+        @test workspace["vector"].data == [1.0, 2.0, 3.0]
     finally
         CW.close_workspace!(workspace)
     end
 end
 
 @testset "project and interactive work share traversable computations" begin
-    workspace = CW.open_workspace(ComputationProject(), ComputationSource(); cache=false)
+    workspace = CW.open_workspace(ComputationProject(); cache=false)
     try
         CW.wait_workspace_idle!(workspace)
         processed = computation(workspace, "sample")
@@ -230,7 +235,7 @@ end
 failing_fit(item) = error("deliberate fit failure of $(id(item))")
 
 @testset "execution information includes failures without replaying them" begin
-    workspace = CW.open_workspace(ComputationProject(), ComputationSource(); cache=false)
+    workspace = CW.open_workspace(ComputationProject(); cache=false)
     try
         CW.wait_workspace_idle!(workspace)
         value = Computation(error, "deliberate execution failure")
@@ -242,7 +247,7 @@ failing_fit(item) = error("deliberate fit failure of $(id(item))")
         @test execution.duration >= 0
         @test last_execution(workspace, value) === execution
         # The message of a failed computation names the items among its arguments by their ids.
-        item = only(items(select(workspace, ["sample"])))
+        item = workspace["sample"]
         message = try evaluate(workspace, Computation(failing_fit, item)); "" catch error; sprint(showerror, error) end
         @test occursin("failing_fit(\"sample\")", message)
     finally
@@ -252,7 +257,7 @@ end
 
 @testset "pipeline computations compose without replaying retained inputs" begin
     project = ComputationProject()
-    workspace = CW.open_workspace(project, ComputationSource(); cache=false)
+    workspace = CW.open_workspace(project; cache=false)
     try
         CW.wait_workspace_idle!(workspace)
         process_step = computation(workspace, "sample")
@@ -273,7 +278,10 @@ end
 end
 
 using DataBrowserSources: DirectorySource, SourceFile
-struct ReplayProject <: AbstractProject end
+struct ReplayProject <: AbstractProject
+    root::String
+end
+DataBrowserAPI.sources(project::ReplayProject) = [DirectorySource(project.root)]
 DataBrowserAPI.eager(::ReplayProject, ::DataBrowserAPI.AbstractDataItem) = true
 DataBrowserAPI.project_name(::ReplayProject) = "earlier-call-updates"
 DataBrowserAPI.read(::ReplayProject, ::DirectorySource, file::SourceFile) =
@@ -284,7 +292,7 @@ DataBrowserAPI.process(::ReplayProject, value::VectorValueItem{:read}) = VectorV
     mktempdir() do root
         path = joinpath(root, "signal.dat")
         write(path, "1 2")
-        workspace = CW.open_workspace(ReplayProject(), DirectorySource(root); cache=false)
+        workspace = CW.open_workspace(ReplayProject(root); cache=false)
         try
             CW.wait_workspace_idle!(workspace)
             history = CW.calls(workspace, ["vector"])
@@ -296,7 +304,7 @@ DataBrowserAPI.process(::ReplayProject, value::VectorValueItem{:read}) = VectorV
             @test evaluate(workspace, step).data == [1.0, 2.0]
             write(path, "3 4")
             current() = try
-                only(items(select(workspace, ["vector"]))).data == [6.0, 8.0]
+                workspace["vector"].data == [6.0, 8.0]
             catch
                 false
             end
@@ -309,7 +317,7 @@ DataBrowserAPI.process(::ReplayProject, value::VectorValueItem{:read}) = VectorV
 end
 
 @testset "evaluating a new computation caches its result" begin
-    workspace = CW.open_workspace(ComputationProject(), ComputationSource(); cache=false)
+    workspace = CW.open_workspace(ComputationProject(); cache=false)
     try
         CW.wait_workspace_idle!(workspace)
         count = Ref(0)
@@ -330,7 +338,7 @@ end
     mktempdir() do root
         path = joinpath(root, "signal.dat")
         write(path, "1 2")
-        workspace = CW.open_workspace(ReplayProject(), DirectorySource(root); cache=false)
+        workspace = CW.open_workspace(ReplayProject(root); cache=false)
         try
             CW.wait_workspace_idle!(workspace)
             source = computation(workspace, "vector")
@@ -352,7 +360,7 @@ end
 const code_calls = Ref(0)
 code_increment(value) = (code_calls[] += 1; value + 1)
 @testset "a computation is computed again when its code changes, and only then" begin
-    workspace = CW.open_workspace(ComputationProject(), ComputationSource(); cache=false)
+    workspace = CW.open_workspace(ComputationProject(); cache=false)
     try
         CW.wait_workspace_idle!(workspace)
         value = Computation(code_increment, 4)
@@ -372,6 +380,7 @@ struct KeptProject <: AbstractProject
 end
 DataBrowserAPI.eager(::KeptProject, ::DataBrowserAPI.AbstractDataItem) = true
 DataBrowserAPI.project_name(::KeptProject) = "kept-computations"
+DataBrowserAPI.sources(::KeptProject) = [ComputationSource()]
 DataBrowserAPI.read(::KeptProject, source::ComputationSource, file::ComputationFile) =
     read(ComputationProject(), source, file)
 DataBrowserAPI.process(::KeptProject, value::ComputationItem{:read}) = process(ComputationProject(), value)
@@ -385,7 +394,7 @@ kept_total(value) = (Threads.atomic_add!(KEPT_CALLS, 1); sum(data(value).signal)
         try
             project = KeptProject(joinpath(depot, "values.duckdb"))
             for _ in 1:2
-                workspace = CW.open_workspace(project, ComputationSource())
+                workspace = CW.open_workspace(project)
                 try
                     CW.wait_workspace_idle!(workspace)
                     @test evaluate(workspace, Computation(kept_total, computation(workspace, "sample"))) == 12
@@ -406,6 +415,7 @@ struct SharingProject <: AbstractProject
     values::String
 end
 DataBrowserAPI.project_name(project::SharingProject) = project.name
+DataBrowserAPI.sources(::SharingProject) = [ComputationSource()]
 DataBrowserAPI.read(project::SharingProject, ::ComputationSource, ::ComputationFile) =
     ComputationItem("sample", (signal=[length(project.name)],), Dict{Symbol,Any}())
 DataBrowserAPI.storage(project::SharingProject, ::Type) = DuckDBStore(project.values)
@@ -415,10 +425,10 @@ DataBrowserAPI.storage(project::SharingProject, ::Type) = DuckDBStore(project.va
         Base.set_active_project(joinpath(depot, "Project.toml"))
         try
             for name in ("one", "three", "one")
-                workspace = CW.open_workspace(SharingProject(name, joinpath(depot, "values.duckdb")), ComputationSource())
+                workspace = CW.open_workspace(SharingProject(name, joinpath(depot, "values.duckdb")))
                 try
                     CW.wait_workspace_idle!(workspace)
-                    @test only(items(select(workspace, ["sample"]))).data.signal == [length(name)]
+                    @test workspace["sample"].data.signal == [length(name)]
                 finally
                     CW.close_workspace!(workspace)
                 end
@@ -440,7 +450,7 @@ equal_reader(value) = (Threads.atomic_add!(EQUAL_READERS, 1); 2value)
         try
             project = KeptProject(joinpath(depot, "values.duckdb"))
             for _ in 1:2
-                workspace = CW.open_workspace(project, ComputationSource())
+                workspace = CW.open_workspace(project)
                 try
                     CW.wait_workspace_idle!(workspace)
                     value = Computation(equal_reader, Computation(equal_input, 4))
@@ -474,6 +484,7 @@ struct RefusingProject <: AbstractProject
     store::RefusingStore
 end
 DataBrowserAPI.project_name(::RefusingProject) = "refusing-store"
+DataBrowserAPI.sources(::RefusingProject) = [ComputationSource()]
 DataBrowserAPI.read(::RefusingProject, source::ComputationSource, file::ComputationFile) =
     read(ComputationProject(), source, file)
 DataBrowserAPI.process(::RefusingProject, value::ComputationItem{:read}) = process(ComputationProject(), value)
@@ -484,18 +495,18 @@ DataBrowserAPI.storage(project::RefusingProject, ::Type) = project.store
         Base.set_active_project(joinpath(depot, "Project.toml"))
         try
             project = RefusingProject(RefusingStore(Ref(true), MemoryStore()))
-            workspace = CW.open_workspace(project, ComputationSource())
+            workspace = CW.open_workspace(project)
             try
                 CW.wait_workspace_idle!(workspace)
-                @test_throws ErrorException items(select(workspace, ["sample"]))
+                @test_throws ErrorException items(workspace[["sample"]])
             finally
                 CW.close_workspace!(workspace)
             end
             project.store.refuse[] = false
-            workspace = CW.open_workspace(project, ComputationSource())
+            workspace = CW.open_workspace(project)
             try
                 CW.wait_workspace_idle!(workspace)
-                @test only(items(select(workspace, ["sample"]))).data.signal == [2, 4, 6]
+                @test workspace["sample"].data.signal == [2, 4, 6]
             finally
                 CW.close_workspace!(workspace)
             end
@@ -530,6 +541,7 @@ struct ManyFile <: AbstractDataSourceItem
     n::Int
 end
 DataBrowserAPI.project_name(::SlowStoreProject) = "slow-store"
+DataBrowserAPI.sources(::SlowStoreProject) = [ManyFiles()]
 DataBrowserAPI.id(::ManyFiles) = "many-files"
 DataBrowserAPI.label(::ManyFiles) = "many-files"
 DataBrowserAPI.watch_source(::ManyFiles, on_change; cancel_token) =
@@ -549,10 +561,10 @@ DataBrowserAPI.storage(project::SlowStoreProject, ::Type) = project.store
         Base.set_active_project(joinpath(depot, "Project.toml"))
         try
             project = SlowStoreProject(SlowStore(Threads.Atomic{Int}(0), MemoryStore()), Threads.Atomic{Int}(0), Threads.Atomic{Int}(0))
-            workspace = CW.open_workspace(project, ManyFiles())
+            workspace = CW.open_workspace(project)
             try
                 CW.wait_workspace_idle!(workspace; timeout=60)
-                @test only(items(select(workspace, ["f2000"]))).data.signal == [2000]
+                @test workspace["f2000"].data.signal == [2000]
                 @test project.ahead[] < 1000
             finally
                 CW.close_workspace!(workspace)

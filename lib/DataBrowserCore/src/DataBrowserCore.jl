@@ -5,7 +5,6 @@ lifecycle over them and the `DataBrowserCache` stores.
 module DataBrowserCore
 
 using DataBrowserAPI
-using DataBrowserSources
 using DataBrowserAPI: @timed_dbg
 import DataBrowserAPI: Computation, computation, inputs, evaluate, last_execution
 
@@ -20,9 +19,9 @@ using .Workspace:
     workspace_status,
     query_items,
     select!,
-    select,
     selection,
-    Selection,
+    ItemTable,
+    TablePart,
     unnest,
     Tag,
     tags,
@@ -34,6 +33,7 @@ using .Workspace:
     ValueView,
     AllItems,
     visualize!,
+    unvisualize!,
     subscribe,
     request,
     write!
@@ -51,9 +51,9 @@ export Computation,
     workspace_status,
     query_items,
     select!,
-    select,
     selection,
-    Selection,
+    ItemTable,
+    TablePart,
     unnest,
     Tag,
     tags,
@@ -65,6 +65,7 @@ export Computation,
     ValueView,
     AllItems,
     visualize!,
+    unvisualize!,
     subscribe,
     write!
 

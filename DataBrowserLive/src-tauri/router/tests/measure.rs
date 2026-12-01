@@ -40,8 +40,8 @@ fn measure() {
         .unwrap();
     let mut input = julia.stdin.take().unwrap();
     let mut lines = BufReader::new(julia.stdout.take().unwrap()).lines();
-    assert!(lines.any(|line| line.unwrap() == "ready"));
-    let router = Router::new(vec![Host { prefix: "".into(), socket: folder.join("databrowser.socket"), start: None }]);
+    let sockets = lines.find_map(|line| line.unwrap().strip_prefix("Runtime interface at ").map(String::from)).unwrap();
+    let router = Router::new(vec![Host { prefix: "".into(), socket: format!("{sockets}-host.sock").into(), start: None }]);
 
     // The workspace computes the wide table while an address subscribes to it.
     let wide = "view/wide/input/rows";
@@ -93,6 +93,8 @@ fn measure() {
         }
     }
     router.unsubscribe(subscription);
-    julia.kill().unwrap();
+    // The host ends, and removes its socket, at the end of its standard input.
+    drop(input);
+    julia.wait().unwrap();
     std::fs::remove_dir_all(&folder).unwrap();
 }

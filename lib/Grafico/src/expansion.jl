@@ -301,7 +301,7 @@ end
 # column of a table of the items.
 
 # Whether `data(value)` is a collection of items whose paths can be unnested, rather than an
-# ordinary table. Packages such as DataBrowserPlots specialize this for `Selection`.
+# ordinary table. Packages such as DataBrowserPlots specialize this for `ItemTable`.
 is_item_source(_) = false
 
 # `layer` with each value of its mapping that reads paths, a `Path` or a `Formula`, replaced by

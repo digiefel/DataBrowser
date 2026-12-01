@@ -12,12 +12,11 @@ using CSV
 using DataFrames: DataFrame
 using Makie
 
-# The workspace keeps its views in `databrowser.toml`, in the folder of the active Julia environment,
-# and `serve` writes the path of its socket there. The client finds both in `FOLDER`.
+# The project keeps its views in `databrowser.toml`, in the folder of the active Julia environment.
 folder = only(ARGS)
 Base.set_active_project(joinpath(folder, "Project.toml"))
 
-project = define_project("Live")
+project = define_project("Live"; sources=[joinpath(@__DIR__, "..", "..", "test", "fixtures", "TASE")])
 # The results of this project go to a temporary folder, away from the Julia environment.
 project.values = joinpath(mktempdir(), "values.duckdb")
 register_item!(project, :iv;
@@ -35,7 +34,7 @@ register_plot!(project, :iv; label="I–V",
         end
     end)
 
-workspace = open_workspace(project, joinpath(@__DIR__, "..", "..", "test", "fixtures", "TASE"); cache=false)
+workspace = open_workspace(project; cache=false)
 wait_workspace_idle!(workspace)
 select!(workspace, filter(endswith(".csv"), query_items(workspace)))
 # The tree shows every item under its groups. A selection made in it is the selection of the
@@ -45,7 +44,8 @@ visualize!(workspace, TableView(); id="table")
 visualize!(workspace, PlotView(); id="plot")
 
 server = serve(workspace)
-println("Runtime interface of ", folder)
+# The checks read the start of the paths of the sockets from this line.
+println("Runtime interface at ", DataBrowser.sockets(workspace))
 while !isinteractive() && isopen(server)
     sleep(1)
 end

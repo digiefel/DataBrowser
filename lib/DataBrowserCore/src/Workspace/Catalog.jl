@@ -3,9 +3,8 @@
 # with one entry for each item, each computation, each edge and each value, under its number, and
 # one entry for each member of a group and for each item that a group process takes, under the pair
 # of their numbers. So an entry has the same size whatever the size of a group. The
-# catalog keeps the tables of each project and source that opened in that folder, each in databases
-# of its own, and the next session of a project on a source opens its own: each computation is
-# stale, and computes its revision before it runs (see [`Evaluate.jl`](Evaluate.md)). When the
+# catalog keeps the tables of each project that opened in that folder, each in databases
+# of its own, and the next session of a project opens its own: each computation is stale, and computes its revision before it runs (see [`Evaluate.jl`](Evaluate.md)). When the
 # revision is the one that the catalog saved, the computation is computed, or failed, again without
 # running, and its values come from their stores when something needs them. So a source item that
 # did not change is not read again, and its items are not processed again, as long as their stores
@@ -28,13 +27,26 @@
 # The catalog holds only what the engine computes again at a loss: a catalog that cannot be read,
 # as after an update of DataBrowser, is emptied, and every computation runs again.
 #
+# The *selections* are the exception: what a person did, which nothing computes again. For each
+# item that `workspace[id] = view(item, indices...)` gives, the catalog keeps its computation in a
+# database of its own, `selections`, under the id: the function and the arguments, each with the
+# name of its type (see `encode_call`). The engine saves the rest of the computation, as for any other. Emptying
+# the catalog keeps the selections, and opening assigns each computation to its item again, as the
+# source gives each source item again (see `restore_selections!`). A selection is lost when the
+# version of the layout of its entry changes, when its entry cannot be read, as when the type of an
+# argument is no longer defined, and when the folder of the catalog is deleted.
+#
 # TODO(fields): the entries mirror the engine's columns, linked lists, heights and counts included;
 # they should hold only the facts, and opening build the rest (see `Engine`).
 
 const CATALOG_FILENAME = "catalog.lmdb"
 
 # The version of the layout of the entries; a catalog of another version is emptied.
-const CATALOG_VERSION = UInt32(3)
+const CATALOG_VERSION = UInt32(7)
+
+# The version of the layout of an entry of the selections, the first bytes of the entry; an entry
+# of another version is dropped.
+const SELECTIONS_VERSION = UInt32(2)
 
 # The environment of each catalog file that a workspace of this process opened, with the number
 # of workspaces that use it: LMDB opens one environment for each file in a process.
@@ -116,6 +128,14 @@ function encode(io::IO, catalog::Catalog, ::Type{Vector{T}}, x::AbstractVector) 
     return nothing
 end
 decode(io::IO, catalog::Catalog, ::Type{Vector{T}}) where {T} = T[decode(io, catalog, T) for _ in 1:read(io, UInt32)]
+
+encode(io::IO, ::Catalog, ::Type{StepRange{Int,Int}}, x::StepRange{Int,Int}) = (write(io, first(x), step(x), last(x)); nothing)
+decode(io::IO, ::Catalog, ::Type{StepRange{Int,Int}}) = read(io, Int):read(io, Int):read(io, Int)
+# A value that is a part of no item shares the one empty vector.
+function decode(io::IO, catalog::Catalog, ::Type{Vector{Vector{StepRange{Int,Int}}}})
+    n = read(io, UInt32)
+    return n == 0 ? NO_PARENTINDICES : Vector{StepRange{Int,Int}}[decode(io, catalog, Vector{StepRange{Int,Int}}) for _ in 1:n]
+end
 
 function encode(io::IO, catalog::Catalog, ::Type{Union{Nothing,T}}, x) where {T}
     write(io, x !== nothing)
@@ -213,7 +233,7 @@ catalog_type(catalog::Catalog, n::UInt32)::Type = catalog.numbered_types[n]
 # in this order, then what the dictionaries of the engine hold for it.
 
 item_columns(engine::Engine) = (engine.ids.to_id, engine.value, engine.label, engine.type, engine.source,
-    engine.read, engine.fingerprint, engine.claims)
+    engine.read, engine.fingerprint, engine.owner, engine.claims)
 computation_columns(engine::Engine) = (engine.kind, engine.target, engine.input, engine.argument, engine.group,
     engine.group_value, engine.depth, engine.origin, engine.height, engine.state, engine.changes, engine.revision,
     engine.result, engine.result_type, engine.described, engine.first_value, engine.outputs, engine.first_call,
@@ -221,7 +241,8 @@ computation_columns(engine::Engine) = (engine.kind, engine.target, engine.input,
 edge_columns(engine::Engine) = (engine.edge_input, engine.edge_reader, engine.next_input, engine.prev_input,
     engine.next_reader, engine.prev_reader, engine.weak)
 value_columns(engine::Engine) = (engine.number, engine.maker, engine.value_type, engine.type_number, engine.value_label,
-    engine.value_members, engine.value_groups, engine.value_eager, engine.value_revision, engine.next_value,
+    engine.value_members, engine.value_groups, engine.value_eager, engine.value_parent, engine.value_parentindices,
+    engine.value_revision, engine.next_value,
     engine.next_claim, engine.uses)
 
 # One cell after the other, through the tuple, so that each call knows the type of its column.
@@ -280,10 +301,89 @@ function decode_item!(io::IO, catalog::Catalog, engine::Engine, x::Int32)::Nothi
     return nothing
 end
 
+# A call (see `Computation`): its function, by the name that binds it, then its arguments and its
+# settings, as `encode_value` writes them. The names keep their meaning whatever the numbers of the
+# types in the catalog, so the selections keep it when the catalog is emptied. A function that no
+# name binds, as a closure, throws.
+function encode_call(io::IO, catalog::Catalog, value::Computation)::Nothing
+    f = value.f
+    place, name = parentmodule(f), nameof(f)
+    (isdefined(place, name) && getglobal(place, name) === f) || error("no name binds $f")
+    encode(io, catalog, String, join([string.(fullname(place))...; string(name)], "."))
+    encode_value(io, catalog, value.args)
+    encode_value(io, catalog, value.settings)
+    return nothing
+end
+
+function decode_call(io::IO, catalog::Catalog)::Computation
+    names = Symbol.(split(decode(io, catalog, String), "."))
+    top = names[1] === :Main ? Main : only(filter(m -> nameof(m) === names[1], Base.loaded_modules_array()))
+    f = foldl(getglobal, names[2:end]; init=top)
+    return Computation(f, decode_value(io, catalog), decode_value(io, catalog))
+end
+
+# The values that `encode_form` writes as they are: numbers, text, symbols, `nothing` and `missing`.
+const PlainValue = Union{Nothing,Missing,Bool,Base.BitInteger,Base.IEEEFloat,String,Symbol}
+
+# A value of any type, with the name of its type (see `DataBrowserCache._type_name`), so that the
+# next session builds a value of the same type, such as `3:5`, `Base.OneTo(4)`, `CartesianIndices`
+# or an index type of an extension:
+#
+# - a plain value as `encode_form` writes it, a symbol as its text;
+# - an `Array` or a `BitArray` as its size, then its elements;
+# - a tuple, a named tuple or a struct as its fields, each written as a value;
+# - a dictionary as its keys and values.
+#
+# `decode_value` builds a struct with the constructor that takes its fields in order, which Julia
+# defines for every struct; a struct without one cannot be read.
+# TODO: a struct whose inner constructors replace that constructor, such as `LinRange`.
+function encode_value(io::IO, catalog::Catalog, x)::Nothing
+    T = typeof(x)
+    encode(io, catalog, String, DataBrowserCache._type_name(T))
+    if x isa PlainValue
+        encode_form(io, x isa Symbol ? String(x) : x)
+    elseif x isa Union{Array,BitArray}
+        encode_form(io, collect(size(x)))
+        ## The elements of a plain type need no type of their own.
+        eltype(x) <: PlainValue && isconcretetype(eltype(x)) ? encode_form(io, eltype(x) === Symbol ? String.(vec(x)) : vec(x)) :
+            foreach(element -> encode_value(io, catalog, element), x)
+    elseif x isa AbstractDict
+        write(io, UInt32(length(x)))
+        foreach(((key, element),) -> (encode_value(io, catalog, key); encode_value(io, catalog, element)), x)
+    else
+        write(io, UInt32(fieldcount(T)))
+        foreach(i -> encode_value(io, catalog, getfield(x, i)), 1:fieldcount(T))
+    end
+    return nothing
+end
+
+function decode_value(io::IO, catalog::Catalog)
+    T = DataBrowserCache._named_type(decode(io, catalog, String))
+    T === nothing && error("the catalog names a type that is not defined")
+    if T <: PlainValue
+        form = decode_form(io)
+        return T === Symbol ? Symbol(form) : convert(T, form)
+    elseif T <: Union{Array,BitArray}
+        value = T(undef, Int.(decode_form(io))...)
+        if eltype(T) <: PlainValue && isconcretetype(eltype(T))
+            copyto!(value, map(element -> eltype(T) === Symbol ? Symbol(element) : convert(eltype(T), element), decode_form(io)))
+        else
+            foreach(i -> value[i] = decode_value(io, catalog), eachindex(value))
+        end
+        return value
+    elseif T <: AbstractDict
+        return T(decode_value(io, catalog) => decode_value(io, catalog) for _ in 1:read(io, UInt32))
+    end
+    fields = Any[decode_value(io, catalog) for _ in 1:read(io, UInt32)]
+    T <: Union{Tuple,NamedTuple} && return T(Tuple(fields))
+    return Base.issingletontype(T) ? T.instance : T(fields...)
+end
+
 # A computation: the ids in conflict that it gives, the type and the revision of the member values
-# that it takes as a group process, its error, and, for a computation given to `evaluate`, its
-# function, by the name that binds it, with its arguments and settings. When the computation has no
-# such name, as with a closure, its bytes are empty, and opening removes it.
+# that it takes as a group process, its error, and, for a computation given to `evaluate`, its call
+# (see `encode_call`). When the call cannot be saved, as with a closure, its bytes are empty, and
+# opening removes the computation. The call of a computation assigned to an item is in the
+# selections.
 function encode_computation(io::IO, catalog::Catalog, engine::Engine, c::Int32)::Nothing
     encode_cells(io, catalog, computation_columns(engine), c)
     conflicts = get(engine.conflicts, c, nothing)
@@ -299,12 +399,8 @@ function encode_computation(io::IO, catalog::Catalog, engine::Engine, c::Int32):
     failure === nothing || (encode(io, catalog, String, first(failure)); encode(io, catalog, String, last(failure)))
     value = engine.kind[c] == EVALUATE ? get(engine.computation, c, nothing) : nothing
     saved = value === nothing ? nothing : try
-        f, buffer = value.f, Bytes()
-        place, name = parentmodule(f), nameof(f)
-        (isdefined(place, name) && getglobal(place, name) === f) || error("no name binds $f")
-        encode(buffer, catalog, String, join([string.(fullname(place))...; string(name)], "."))
-        encode(buffer, catalog, Any, value.args)
-        encode(buffer, catalog, Any, value.settings)
+        buffer = Bytes()
+        encode_call(buffer, catalog, value)
         take!(buffer)
     catch
         nothing
@@ -327,10 +423,7 @@ function decode_computation!(io::IO, catalog::Catalog, engine::Engine, c::Int32)
     isempty(saved) && return nothing
     ## A function, arguments or settings that this session cannot find leave the computation out.
     value = try
-        bytes = IOBuffer(saved)
-        names = Symbol.(split(decode(bytes, catalog, String), "."))
-        top = names[1] === :Main ? Main : only(filter(m -> nameof(m) === names[1], Base.loaded_modules_array()))
-        Computation(foldl(getglobal, names[2:end]; init=top), decode(bytes, catalog, Any), decode(bytes, catalog, Any))
+        decode_call(IOBuffer(saved), catalog)
     catch
         nothing
     end
@@ -360,6 +453,9 @@ end
 
 function decode_value!(io::IO, catalog::Catalog, engine::Engine, v::Int32)::Nothing
     decode_cells!(io, catalog, value_columns(engine), v)
+    ## The subitems of each item follow from the values (see `set_parent!`).
+    parent = engine.value_parent[v]
+    parent == 0 || (engine.subitems[parent] = push!(copy(engine.subitems[parent]), v))
     n = read(io, UInt32)
     n == 0 || (engine.stated[v] = Tuple{Int32,Int32}[(read(io, Int32), read(io, Int32)) for _ in 1:n])
     h = read(io, UInt64)
@@ -451,6 +547,22 @@ function take_batch!(catalog::Catalog, engine::Engine)::Batch
         end
         empty!(changes)
     end
+    ## The selection of each item whose assigned computation changed, or -1 when it has none now.
+    empty!(batch.selections)
+    for n in written.selections
+        c, start = assigned(engine, n), position(io)
+        stop = c == 0 || !haskey(engine.computation, c) ? -1 : try
+            write(io, SELECTIONS_VERSION)
+            encode_call(io, catalog, engine.computation[c])
+            position(io)
+        catch error
+            @warn "A selection cannot be saved: the next session does not have it" id=engine.ids[n] exception=error maxlog=1
+            io.size = start
+            -1
+        end
+        push!(batch.selections, (engine.ids[n], stop))
+    end
+    empty!(written.selections)
     encode_counts(batch.counts, catalog, engine)
     return batch
 end
@@ -481,6 +593,12 @@ function write_batch!(catalog::Catalog, batch::Batch)::Nothing
                     LMDB.put!(txn, db, pair, value)
                     start = stop
                 end
+            end
+            for (x, stop) in batch.selections
+                stop < 0 && (LMDB.delete!(txn, catalog.selections, x); continue)
+                value[] = LMDB.MDB_val(Csize_t(stop - start), pointer(data, start + 1))
+                LMDB.put!(txn, catalog.selections, x, value)
+                start = stop
             end
             value[] = LMDB.MDB_val(Csize_t(batch.counts.size), pointer(batch.counts.data))
             LMDB.put!(txn, catalog.info, "counts", value)
@@ -554,8 +672,26 @@ end
 
 # ## Opening
 
-# Open the catalog at `path` for `project` on `source`, with its databases, which a rebuild empties.
-function open_catalog(path::AbstractString, project::AbstractProject, source::AbstractDataSource; rebuild::Bool)::Catalog
+# The start of the names of the databases and of the lock of `project` in `catalog.lmdb`.
+catalog_prefix(project::AbstractProject)::String = bytes2hex(sha1(project_name(project)))[1:16]
+
+# Lock `project` in `folder` until the file that this function returns closes, or the process ends
+# in any way. The operating system keeps the lock, so it holds for every process.
+# TODO: Windows, with `LockFileEx`.
+function lock_project(folder::AbstractString, project::AbstractProject)::IOStream
+    file = open(joinpath(mkpath(joinpath(folder, CATALOG_FILENAME)), catalog_prefix(project) * ".lock"), "w")
+    Sys.iswindows() && return file
+    ## `LOCK_EX | LOCK_NB`: no other holder, and no wait for one.
+    @ccall(flock(fd(file)::Cint, 6::Cint)::Cint) == 0 && return file
+    failure = Libc.errno()
+    close(file)
+    failure == Libc.EAGAIN && error("The project '$(project_name(project))' of '$folder' is already open: close its workspace first, with `close_workspace!`")
+    throw(SystemError("The project '$(project_name(project))' of '$folder' cannot be locked", failure))
+end
+
+# Open the catalog at `path` for `project`, with its databases, which a rebuild empties, all but the
+# selections.
+function open_catalog(path::AbstractString, project::AbstractProject; rebuild::Bool)::Catalog
     env = @lock ENVIRONMENTS_LOCK begin
         env, users = get(ENVIRONMENTS, path) do
             mkpath(path)
@@ -566,8 +702,7 @@ function open_catalog(path::AbstractString, project::AbstractProject, source::Ab
         ENVIRONMENTS[path] = (env, users + 1)
         env
     end
-    ## The databases of each project and source start with a name of their own.
-    prefix = bytes2hex(sha1(project_name(project) * "\n" * id(source)))[1:16]
+    prefix = catalog_prefix(project)
     dbs = @lock WRITE_LOCK LMDB.Transaction(env) do txn
         integer = LMDB.MDB_CREATE | LMDB.MDB_INTEGERKEY
         dbs = [LMDB.Database(txn, "$prefix $name"; flags=name == "info" ? LMDB.MDB_CREATE : integer)
@@ -577,21 +712,22 @@ function open_catalog(path::AbstractString, project::AbstractProject, source::Ab
         if rebuild || version != CATALOG_VERSION
             foreach(db -> LMDB.drop(txn, db), dbs)
             LMDB.put!(txn, info, "version", Ref(CATALOG_VERSION))
-            LMDB.put!(txn, info, "workspace", "$(project_name(project)) on $(id(source))")
+            LMDB.put!(txn, info, "project", project_name(project))
         end
-        dbs
+        push!(dbs, LMDB.Database(txn, "$prefix selections"; flags=LMDB.MDB_CREATE))
     end
     return Catalog(env, dbs..., IdDict{Type,UInt32}(), Type[], Batch(), false, 0.0)
 end
 
-# Call `f(key, io)` for each entry of `db`, with its key of type `K`, where `io` reads its bytes.
+# Call `f(key, io)` for each entry of `db`, with its key of type `K`, a number or a `String`, where
+# `io` reads its bytes.
 function each_entry(f, txn::LMDB.Transaction, db::LMDB.Database, ::Type{K}=UInt32)::Nothing where {K}
     cursor = LMDB.Cursor(txn, db)
     try
         key, value = Ref(LMDB.MDBValue()), Ref(LMDB.MDBValue())
         op = LMDB.MDB_FIRST
         while LMDB.unchecked_mdb_cursor_get(cursor, key, value, op) == 0
-            found = unsafe_load(Ptr{K}(key[].mv_data))
+            found = K === String ? unsafe_string(Ptr{UInt8}(key[].mv_data), key[].mv_size) : unsafe_load(Ptr{K}(key[].mv_data))
             f(K === UInt32 ? Int32(found) : found, Entry(value[]))
             op = LMDB.MDB_NEXT
         end
@@ -604,7 +740,7 @@ end
 """
     load_catalog(catalog, project) -> Engine
 
-The engine that `catalog` saved, with every computation stale and nothing asked for; a new engine
+The engine that `catalog` saved, with every computation that ran stale and nothing asked for; a new engine
 when the catalog has none, or cannot be read, which then is emptied.
 """
 function load_catalog(catalog::Catalog, project::AbstractProject)::Engine
@@ -645,10 +781,9 @@ function load_catalog(catalog::Catalog, project::AbstractProject)::Engine
     ## `hash` can differ from one session to the next, so the hashes of the catalog compare only
     ## with each other (see `count_root!`).
     union!(engine.earlier_hash, keys(engine.value_hash))
-    ## Each computation is stale, and waits for its inputs, and the computations given to
-    ## `evaluate` that were not read leave.
-    ## TODO(catalog): a computation that never ran turns stale too, and `catalog.duckdb` then shows
-    ## it as `stale` rather than `missing`; step 2 of docs/plans/catalog.md keeps the saved states.
+    ## Each computation that has a result, or failed, is stale until opening confirms it; one that
+    ## never ran stays missing. Each waits for its inputs, and the computations given to `evaluate`
+    ## that were not read leave.
     fill!(engine.counts, 0)
     for c in Int32(1):engine.computations
         state = engine.state[c]
@@ -660,10 +795,11 @@ function load_catalog(catalog::Catalog, project::AbstractProject)::Engine
             foreach(e -> remove_edge!(engine, e), reader_edges(engine, c))
             continue
         end
-        engine.state[c], engine.changed[c] = STALE, true
-        engine.counts[engine.kind[c] + 1, Int(STALE) + 1] += 1
+        state = state in (COMPUTED, ERRORED) ? STALE : state
+        engine.state[c], engine.changed[c] = state, true
+        engine.counts[engine.kind[c] + 1, Int(state) + 1] += 1
         t = engine.tally[c]
-        t == 0 || ((engine.kind[c] == READ ? type_counts!(engine, t).reads : type_counts!(engine, t).processes)[Int(STALE) + 1] += 1)
+        t == 0 || ((engine.kind[c] == READ ? type_counts!(engine, t).reads : type_counts!(engine, t).processes)[Int(state) + 1] += 1)
     end
     ## A group process waits for no member version: none has a priority yet.
     for e in 1:engine.edges
@@ -679,7 +815,44 @@ function load_catalog(catalog::Catalog, project::AbstractProject)::Engine
     return engine
 end
 
-# Remove every entry of `catalog`, which keeps its version.
+"""
+    restore_selections!(workspace)
+
+Assign each computation that the selections of the catalog keep to its item again, while the
+workspace opens: a computation that the engine kept with its item finds it again, unless the call
+changed. A selection that cannot be read, or assigned, is dropped with a warning, and an assigned
+computation without a selection leaves with its item.
+"""
+function restore_selections!(workspace::Workspace)::Nothing
+    catalog, engine = workspace.catalog, workspace.engine
+    found, dropped = Pair{String,Computation}[], String[]
+    LMDB.Transaction(catalog.env; flags=LMDB.MDB_RDONLY) do txn
+        each_entry(txn, catalog.selections, String) do x, io
+            try
+                read(io, UInt32) == SELECTIONS_VERSION || error("the selection was saved by another version of DataBrowser")
+                push!(found, x => decode_call(io, catalog))
+            catch error
+                @warn "A selection cannot be read: it is dropped" id=x exception=error
+                push!(dropped, x)
+            end
+        end
+    end
+    for (x, value) in found
+        try
+            assign!(workspace, x, value)
+        catch error
+            @warn "A selection cannot be assigned to its item: it is dropped" id=x exception=error
+            push!(dropped, x)
+        end
+    end
+    foreach(x -> push!(engine.written.selections, get!(engine.ids, x)), dropped)
+    for c in Int32(1):engine.computations
+        engine.kind[c] == ASSIGNED && engine.state[c] != REMOVED && !haskey(engine.computation, c) && delete_pipeline_tree!(workspace, c)
+    end
+    return nothing
+end
+
+# Remove every entry of `catalog` but its selections, which keeps its version.
 function empty_catalog!(catalog::Catalog)::Nothing
     @lock WRITE_LOCK LMDB.Transaction(catalog.env) do txn
         foreach(db -> LMDB.drop(txn, db), (catalog.items, catalog.computations, catalog.edges, catalog.values, catalog.members, catalog.taken, catalog.types))
@@ -709,16 +882,16 @@ end
 const QUERY_FILENAME = "catalog.duckdb"
 
 # The tables of the items for queries, in `catalog.duckdb`, or in memory without a catalog or when
-# another process holds the file, under a schema named after the project and its source.
-function item_table(folder::AbstractString, project::AbstractProject, source::AbstractDataSource, catalog::Union{Nothing,Catalog})::ItemTable
-    schema = "$(project_name(project)) on $(id(source))"
-    catalog === nothing && return ItemTable(nothing, schema, UInt64(0))
+# another process holds the file, under the schema `project <name>`.
+function item_table(folder::AbstractString, project::AbstractProject, catalog::Union{Nothing,Catalog})::ItemDatabase
+    schema = "project $(project_name(project))"
+    catalog === nothing && return ItemDatabase(nothing, schema, UInt64(0))
     stamp = LMDB.Transaction(txn -> LMDB.get(txn, catalog.info, "closed", UInt64, UInt64(0)), catalog.env; flags=LMDB.MDB_RDONLY)
     try
-        return ItemTable(joinpath(folder, QUERY_FILENAME), schema, stamp)
+        return ItemDatabase(joinpath(folder, QUERY_FILENAME), schema, stamp)
     catch error
         @warn "The workspace cannot write $QUERY_FILENAME, and queries read a copy in memory" exception=error
-        return ItemTable(nothing, schema, UInt64(0))
+        return ItemDatabase(nothing, schema, UInt64(0))
     end
 end
 
@@ -825,8 +998,8 @@ A predicate can also read the other tables of the items:
 - `tags`: the `tag` of each tagged item `id`.
 
 For example, `"id IN (SELECT id FROM states WHERE state = 'errored')"` gives the items that failed.
-`catalog.duckdb` holds these tables under a schema named after the project and its source, as in
-`"RuO2 on /data/RuO2".items`, and any DuckDB tool can read them while no workspace has the file
+`catalog.duckdb` holds these tables under the schema `project <name>`, as in
+`"project RuO2".items`, and any DuckDB tool can read them while no workspace has the file
 open.
 """
 function query_items(workspace::Workspace, predicate::AbstractString)::Vector{String}

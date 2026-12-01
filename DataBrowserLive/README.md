@@ -28,14 +28,40 @@ data of its own. The design is in
 
 ## Windows
 
-The shell is a tiling window system: windows divide the screen, and each window shows one view
-under a title bar with the view's id and kind. A view whose kind has no renderer shows the name of
-its kind. One view can be shown in several windows, and closing a window leaves the view alone.
+The shell is a tiling window system: windows divide the screen, and each window shows a view of the
+workspace, a terminal or a REPL, under a title bar with its label and kind. A view whose kind has
+no renderer shows the name of its kind.
+
+A view lives as long as a window shows it. A split gives the new window a copy of the view, with
+its settings, such as the chosen plot, the hidden columns and the sort, and from then on each of
+the two views changes on its own. Closing the last window of a view removes the view from the
+workspace, for every client, as `unvisualize!` does in Julia, and undo brings back the window and
+the view as they were. To show one view in two windows, mirror the window:
+
+```text
+ split (Alt+V)                              mirror (command palette)
+ ┌───────────┐      ┌─────┬─────┐           ┌───────────┐      ┌─────┬─────┐
+ │ plot      │ ───▶ │plot │plot6│           │ plot      │ ───▶ │plot │plot │
+ │           │      │     │     │           │           │      │     │     │
+ └───────────┘      └─────┴─────┘           └───────────┘      └─────┴─────┘
+                    two views                                  one view
+```
+
+Every view of the workspace has a window. A view that a script adds with `visualize!` while the
+client runs gets a window, which takes half of the largest window and leaves the focus where it
+was, and the windows of a view that a script removes with `unvisualize!` close.
+
+Cmd+Z undoes the last change of the windows: a split, a close, a choice in the view picker, a
+mirror, a move, a swap or a moved border; Cmd+Shift+Z redoes it. On Linux and Windows, the keys
+are Ctrl+Z and Ctrl+Shift+Z. The client keeps the changes in memory until it closes. A terminal or
+a REPL that undo brings back starts again, without its old output, since closing its last window
+stopped it.
 
 The layout is stored in the workspace, at the address `layout`, so the arrangement survives a
-restart and every client of the workspace shows the same one. Its value is a tree. A window is
-`{ id, view }`, where `view` is the id of the view it shows. A *split* divides its area between
-two layouts: `second` is to the right of `first`, or below it, and `ratio` is the share of `first`.
+restart and every client of the workspace shows the same one. Its value is a tree, or `null` for a
+screen without windows. A window is `{ id, view }`, where `view` is the id of the view it shows,
+and the first window of a view has the id `w-<view>`. A *split* divides its area between two
+layouts: `second` is to the right of `first`, or below it, and `ratio` is the share of `first`.
 
 ```json
 { "split": "right", "ratio": 0.4,
@@ -45,21 +71,22 @@ two layouts: `second` is to the right of `first`, or below it, and `ratio` is th
     "second": { "id": "3f9a12c0", "view": "t1" } } }
 ```
 
-Until the workspace has a layout, the shell shows a window for each view.
-
 ## Commands and keys
 
 A *command* is a named function. Keys, the command palette and the buttons of the shell all run
 commands by name. The command palette lists every command with its key, filters the list as you
-type, and runs the chosen command with Enter. Alt is the Option key on a Mac.
+type, and runs the chosen command with Enter. Alt is the Option key on a Mac, and Cmd the Command key.
 
 | Key | Command | What it does |
 | --- | --- | --- |
 | `Alt+P` | `palette.open` | Open the command palette |
-| `Alt+O` | `window.open-view` | Pick a view, a running terminal or REPL, or a new one, and show it in the focused window; views with no window come first |
-| `Alt+V` | `window.split-right` | Split the focused window; the new window is on the right |
+| `Alt+O` | `window.open-view` | Pick what the focused window shows in place of its view: a kind, such as `plot`, for a new view of that kind, for each kind that a view type of the host declares and that this client has a renderer for; a running terminal or REPL; or a new one. The old view goes, as with `window.close` |
+| `Alt+V` | `window.split-right` | Split the focused window; the new window is on the right, with a copy of the view, or a new terminal or REPL |
 | `Alt+S` | `window.split-down` | Split the focused window; the new window is below |
-| `Alt+Q` | `window.close` | Close the focused window; the last window stays |
+| | `window.mirror` | Show the view of the focused window in a second window, on the right |
+| `Alt+Q` | `window.close` | Close the focused window, and remove its view unless another window shows it |
+| `Cmd+Z` | `window.undo` | Undo the last change of the windows; `Ctrl+Z` on Linux and Windows |
+| `Cmd+Shift+Z` | `window.redo` | Redo the change that undo took back last; `Ctrl+Shift+Z` on Linux and Windows |
 | `Alt+N` | `window.rename` | Rename what the focused window shows: a view, for every client, or a terminal or a REPL; an empty label gives back the automatic one. A double click on a title bar does the same |
 | `Alt+Z` | `window.zoom` | Zoom the focused window to the whole screen, and back |
 | `Alt+H` `J` `K` `L` | `window.focus-left`, `-down`, `-up`, `-right` | Move the focus to the window on that side |
@@ -72,8 +99,9 @@ type, and runs the chosen command with Enter. Alt is the Option key on a Mac.
 The arrow keys work in place of `H`, `J`, `K` and `L`.
 
 With the mouse: click a window to focus it, use the buttons of its title bar to split, zoom or
-close it, click the view's id to open another view, and drag a border to resize. The status bar
-opens the list of views and the command palette.
+close it, click its label to pick what it shows, and drag a border to resize. The status bar opens
+the command palette. A screen without windows shows one button, `Open view`, which opens the view
+picker.
 
 Drag a title bar to move its window. While you drag, a tinted preview shows where the window
 lands, and the drop decides it:
@@ -100,7 +128,7 @@ The other side of the split that held the window takes its old place. Escape, or
 else, leaves the window where it was. A window cannot be dragged while a window is zoomed, nor when
 it is the only window.
 
-Between its two buttons, the status bar shows what the workspace does: `Finding` while the source
+On the left, the status bar shows what the workspace does: `Finding` while the source
 lists its source items, `Reading` and `Processing` with the items done and in all, then `Errors`
 or `Ready`. A click there opens the status window, which shows:
 
@@ -115,12 +143,27 @@ or `Ready`. A click there opens the status window, which shows:
 
 When the status bar shows `Errors`, a click opens the window at its errors. Escape closes it.
 
+In a tree, the button Group by opens a menu with a line for each kind of the groups of the
+workspace, and a click on a line checks or unchecks it. A group of a checked kind holds its members
+under it, and the items in no such group show at the first level. A group of an unchecked kind
+shows as a line like any other item, with nothing under it; with no kind checked, the tree is a
+flat list of every item. The project chooses the kinds checked at first, and the workspace keeps
+the choice as the state `groupby` of the view.
+
 In a table: click a row to select it, click with Cmd or Ctrl to add a row to the selection or
 remove it, click with Shift to select every row from the last one clicked, and press Up or Down to
 move the selection. Click a header to sort the rows by its column, again to reverse the order, and
 a third time to remove the sort. Drag a header to move its column, and drag the right border of a
 header to change the width of its column. The workspace keeps the widths, the order, the hidden
 columns and the sort, as the state of the view.
+
+In the table of an item in a value view: click a row to select it, drag across rows to select them,
+click with Shift to select every row from the last one clicked, and click with Cmd or Ctrl to add
+rows to the selection or remove one. Cmd-A or Ctrl-A selects every row of every table of the view,
+and Escape or a click beside the rows clears the selection. The value view writes the selection
+once, when you release the mouse; a table linked to it with `Link("value", :selection)` then shows
+one row for each item, and every window that shows the data of the item tints the selected rows.
+In `examples/live.jl`, the views `value` and `part` show this.
 
 The key bindings are the table `keys` in `src/commands.ts`, from a key to the name of a command,
 and the commands are the table `commands`.
@@ -148,16 +191,20 @@ The second command also builds the viewer of the plots, which needs the target
 ### While you change the client
 
 `npm run tauri dev` opens the client and loads each change of the page at once. Start the Julia
-host separately, because `open_browser` opens the built client. The client
-shows the workspace whose folder the environment variable `DATABROWSER_WORKSPACE`
-names, or the workspace of the current folder. The folder is the one that holds
-`databrowser.toml`: `serve(workspace)` in Julia writes there, in `databrowser.socket`, the path of
-the socket that the client connects to. For example, with the workspace of the checks in a new folder `/tmp/live`:
+host separately, because `open_browser` opens the built client. `serve` logs two environment
+variables, with which the client finds the project:
+
+- `DATABROWSER_WORKSPACE` is the folder of the project, which holds `databrowser.toml`.
+- `DATABROWSER_SOCKETS` is the start of the paths of the sockets of the project, such as
+  `/tmp/databrowser-501/0f3a9c…`.
+
+Start the client with the values of the log, here `FOLDER` and `SOCKETS`. They stay the same each
+time the project opens. For example, with the workspace of the checks in a new folder `/tmp/live`:
 
 ```bash
 mkdir /tmp/live
 julia --project=../examples --threads=auto test/host.jl /tmp/live
-DATABROWSER_WORKSPACE=/tmp/live npm run tauri dev    # in another terminal
+DATABROWSER_WORKSPACE=FOLDER DATABROWSER_SOCKETS=SOCKETS npm run tauri dev    # in another terminal
 ```
 
 The client also runs as a page in a browser that supports WebGPU, which draws the plots. The
@@ -166,7 +213,7 @@ program `databrowser-web` takes the place of the desktop application:
 ```bash
 sh ../lib/WgpuMakie/web/build.sh
 (cd src-tauri && cargo build -p databrowser-router -p terminal-server)
-DATABROWSER_WORKSPACE=/tmp/live src-tauri/target/debug/databrowser-web
+DATABROWSER_WORKSPACE=FOLDER DATABROWSER_SOCKETS=SOCKETS src-tauri/target/debug/databrowser-web
 npm run dev    # in another terminal; then open http://localhost:1420
 ```
 
@@ -178,12 +225,13 @@ In both, the web page reaches the workspace only through the router:
 ```
 
 The router starts the terminal server when the first terminal needs it. The server keeps the
-output of the terminals in the folder `databrowser.terminals` of the workspace, and keeps their
+output of the terminals in a folder of the project, inside `databrowser.terminals`, and keeps their
 processes running while the client restarts; `terminal-server/README.md` describes it.
 
 A window that shows a terminal reads the last 1 MiB of its output, then the bytes that the process
 prints, and older output when the user scrolls back, up to 16 MiB. In a terminal, the keys of the
-table above run their commands, and every other key goes to the process.
+table above run their commands, and every other key goes to the process. So does Ctrl with a key
+and without Alt, as Ctrl+C and Ctrl+Z, also on Linux and Windows, where Ctrl+Z undoes elsewhere.
 
 `terminal.new` opens a new terminal, which runs the shell of the user in the folder of the
 workspace. Closing the last window of a terminal stops it, and a shell that exits, as after Ctrl+D,

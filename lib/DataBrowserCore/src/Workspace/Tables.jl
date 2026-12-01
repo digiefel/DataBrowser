@@ -259,8 +259,21 @@ How far the work for a computation is, and so for each item whose latest version
 @enum Readiness::UInt8 CURRENT WORKING UNPROCESSED OUTDATED FAILED
 
 # The kinds of computations: the read of a source item, or of the source (the source group), the
-# three calls of `process` (see [`Pipeline.jl`](Pipeline.md)), and a computation given to `evaluate`.
-const READ, PROCESS, GROUP, MEMBER, EVALUATE = 0x00, 0x01, 0x02, 0x03, 0x04
+# three calls of `process` (see [`Pipeline.jl`](Pipeline.md)), a computation given to `evaluate`, and
+# a computation that `workspace[id] = view(item, indices...)` assigns to an item.
+const READ, PROCESS, GROUP, MEMBER, EVALUATE, ASSIGNED = 0x00, 0x01, 0x02, 0x03, 0x04, 0x05
+
+"""
+    Latest(id)
+
+Among the arguments of a computation assigned to an item (see `assign!`), the latest version of
+the item `id`: the computation takes the value of that version when it runs, and becomes stale when
+the item gets a later version, as a call of `process` follows a new result of the version that it
+takes.
+"""
+struct Latest
+    id::String
+end
 
 """
 The computations of the pipeline that take values of one type, as the status window of a client
@@ -592,13 +605,14 @@ end
 const NO_JOB = Job(0, 0x00, nothing, (), (;), nothing, 0)
 
 # A job that only describes values again: their labels, ids, members, metadata and `eager`.
-const DESCRIBE = 0x05
+const DESCRIBE = 0x06
 
 """
 One value that a job gave, as the worker describes it: the value, its id and label; the ids that
 [`members`](@ref) gives, or `nothing` for a value without a `members` method, and the ids that
 [`groups`](@ref) gives, each sorted without repeats; its metadata, and whether it is
-[`eager`](@ref).
+[`eager`](@ref). For a `SubItem`, also the id of its parent, or `""`, and where it is in the data
+of its parent (see [`positions`](@ref)).
 """
 struct Out
     value::Any
@@ -609,10 +623,43 @@ struct Out
     hash::UInt64
     metadata::Dict{Symbol,Any}
     eager::Bool
+    parent::String
+    parentindices::Vector{Vector{StepRange{Int,Int}}}
 end
-# The ids of no groups, shared by the values that name none.
+# The ids of no groups, shared by the values that name none; the place of a value that is a part
+# of no item; and the subitems of an item without subitems.
 const NO_IDS = String[]
-const NO_OUT = Out(nothing, "", "", nothing, NO_IDS, UInt64(0), Dict{Symbol,Any}(), false)
+const NO_PARENTINDICES = Vector{StepRange{Int,Int}}[]
+const NO_SUBITEMS = Int32[]
+const NO_OUT = Out(nothing, "", "", nothing, NO_IDS, UInt64(0), Dict{Symbol,Any}(), false, "", NO_PARENTINDICES)
+
+"""
+    positions(index) -> Vector{StepRange{Int,Int}}
+
+The positions of `index`, one index of what `parentindices` gives, as sorted ranges without
+repeats: a range stays one range, and a list of positions becomes one range for each run of evenly
+spaced positions, so `[1, 3, 5, 6]` becomes `[1:2:5, 6:1:6]`, and an integer one range of one
+position.
+"""
+positions(index::Integer) = [Int(index):1:Int(index)]
+positions(index::AbstractRange{<:Integer}) = isempty(index) ? StepRange{Int,Int}[] :
+    [step(index) > 0 ? (Int(first(index)):Int(step(index)):Int(last(index))) : (Int(last(index)):Int(-step(index)):Int(first(index)))]
+function positions(index::AbstractVector{<:Integer})
+    ## Once sorted, `unique!` compares neighbours, and a list already sorted takes one pass of each.
+    sorted = unique!(sort!(Vector{Int}(index)))
+    found = StepRange{Int,Int}[]
+    at = 1
+    while at <= length(sorted)
+        ## A run takes the step to the next position, and every later position at that step.
+        stop = at == length(sorted) ? at : at + 1
+        while stop < length(sorted) && sorted[stop + 1] - sorted[stop] == sorted[at + 1] - sorted[at]
+            stop += 1
+        end
+        push!(found, sorted[at]:(stop == at ? 1 : sorted[at + 1] - sorted[at]):sorted[stop])
+        at = stop + 1
+    end
+    return found
+end
 
 """
 The end of a job, as the worker gives it back: the job, whether it failed, how many values it gave
@@ -691,8 +738,9 @@ mutable struct Engine
     const versions::VersionTable
     ## For each number: the key of its latest value that has a result; the label and the type of
     ## that value; the number of the source item that it comes from; the read of a source item, its
-    ## source item and the `stable_hash` of its fingerprint; the first value of the id among the values of
-    ## the computations, the others following through `next_claim`.
+    ## source item and the `stable_hash` of its fingerprint; the number of the source that gives the
+    ## source item, which is its own number for a source, and 0 for any other id; the first value of
+    ## the id among the values of the computations, the others following through `next_claim`.
     const value::Column{Int32}
     const label::Column{String}
     const type::Column{Type}
@@ -700,6 +748,7 @@ mutable struct Engine
     const read::Column{Int32}
     const source_item::Column{Any}
     const fingerprint::Column{UInt64}
+    const owner::Column{Int32}
     const claims::Column{Int32}
     ## The *memberships*, pairs of a member and a group, both by their numbers (see
     ## [`Pipeline.jl`](Pipeline.md)): for each one that more than one value states, how many do;
@@ -712,6 +761,10 @@ mutable struct Engine
     const members::Dict{Int32,Set{Int32}}
     const groups::Links
     const group_calls::Links
+    ## For each id, the values of its *subitems*, the values whose `value_parent` it is (see
+    ## `set_parent!`). The bookkeeper puts a new vector in the cell at each change, so a window reads
+    ## it without the bookkeeper.
+    const subitems::Column{Vector{Int32}}
     ## For each id that several computations give without taking a version of it, their counts
     ## (see `count_root!`); for each id whose latest value states memberships, that value (see
     ## `restate!`); the hash of each value that has one, a group or a value described again; and
@@ -775,6 +828,9 @@ mutable struct Engine
     ## The computations given to `evaluate`.
     const evaluated::Dict{Computation,Int32}
     const computation::Dict{Int32,Computation}
+    ## For each item that computations assigned to other items take (see `Latest`), these
+    ## computations.
+    const followers::Dict{Int32,Vector{Int32}}
     ## The *edges*: each says that a computation, the reader, reads the result of another, the input.
     ## For each computation, the first of the edges of its inputs and the first of the edges of its
     ## readers; for each edge, its input and its reader, and the next and the previous edge of the
@@ -795,9 +851,11 @@ mutable struct Engine
 
     ## For each value: the number of its id; the computation that gave it; its type and the number
     ## of the type; its label; the ids that its `members` and its `groups` give; whether the calls of
-    ## `process` that take it run without being asked (see `eager`); its revision, under which
-    ## the store of its type keeps it; the value itself while a job may take it; the next value of
-    ## its computation and of its id; how many computations given to `evaluate` take it.
+    ## `process` that take it run without being asked (see `eager`); for a `SubItem`, the number of
+    ## its parent and where it is in the data of the parent (see `positions`), or 0 and no ranges;
+    ## its revision, under which the store of its type keeps it; the value itself while a job may
+    ## take it; the next value of its computation and of its id; how many computations given to
+    ## `evaluate` take it.
     const number::Column{Int32}
     const maker::Column{Int32}
     const value_type::Column{Type}
@@ -806,6 +864,8 @@ mutable struct Engine
     const value_members::Column{Union{Nothing,Vector{String}}}
     const value_groups::Column{Vector{String}}
     const value_eager::Column{Bool}
+    const value_parent::Column{Int32}
+    const value_parentindices::Column{Vector{Vector{StepRange{Int,Int}}}}
     const value_revision::Column{UInt64}
     const held::Column{Any}
     const next_value::Column{Int32}
@@ -817,13 +877,14 @@ mutable struct Engine
     const metadata::MetadataTable
 
     ## The number of each type of value, and what the methods of `process` say about each; the code
-    ## of each signature; the signature, and the code, of the read or the process of each kind and
-    ## type number, so that a computation finds its code without a method lookup.
+    ## of each signature; the signature, and the code, of the read or the process of each kind, type
+    ## number and, for a read, number of the source, whose type can differ from that of another
+    ## source with the same source items. So a computation finds its code without a method lookup.
     const type_numbers::IdDict{Type,Int32}
     process_methods::Vector{ProcessMethods}
     const code::IdDict{Type,Code}
-    const signatures::Dict{Tuple{UInt8,Int32},Type}
-    const codes::Dict{Tuple{UInt8,Int32},Code}
+    const signatures::Dict{Tuple{UInt8,Int32,Int32},Type}
+    const codes::Dict{Tuple{UInt8,Int32,Int32},Code}
     ## The subject and the message of each failed computation; see `subject`.
     errors::Base.PersistentDict{Int32,Pair{String,String}}
     ## The computations that can run, by priority, the last one first.
@@ -857,10 +918,11 @@ mutable struct Engine
     ## by its number.
     const counts::Matrix{Int}
     const type_counts::Vector{TypeCounts}
-    ## The keys of each table written since the catalog last saved them, and the pairs of a group
-    ## and a member, and of a group process and an item that it takes (see `Catalog.jl`).
+    ## The keys of each table written since the catalog last saved them, the pairs of a group
+    ## and a member, and of a group process and an item that it takes, and the items whose assigned
+    ## computation changed (see `Catalog.jl`).
     const written::@NamedTuple{items::Changes, computations::Changes, edges::Changes, values::Changes,
-        members::Set{Tuple{Int32,Int32}}, taken::Set{Tuple{Int32,Int32}}}
+        members::Set{Tuple{Int32,Int32}}, taken::Set{Tuple{Int32,Int32}}, selections::Set{Int32}}
 end
 
 """
@@ -876,22 +938,25 @@ Bytes() = Bytes(UInt8[], 0)
 """
 The entries of one batch, encoded one after the other in `bytes`: for each of the four tables,
 the key of each entry and where its bytes end; for the members and the items that group processes
-take, the key of each pair and where its bytes end, or -1 for a pair that no longer holds; the
-types that the batch names first; and what the engine keeps for all its tables.
+take, the key of each pair and where its bytes end, or -1 for a pair that no longer holds; for the
+selections, the id of each and where its bytes end, or -1 for a selection that left; the types that
+the batch names first; and what the engine keeps for all its tables.
 """
 struct Batch
     bytes::Bytes
     entries::NTuple{4,Vector{Tuple{Int32,Int}}}
     pairs::NTuple{2,Vector{Tuple{UInt64,Int}}}
+    selections::Vector{Tuple{String,Int}}
     types::Vector{Pair{UInt32,String}}
     counts::Bytes
 end
-Batch() = Batch(Bytes(), ntuple(_ -> Tuple{Int32,Int}[], 4), ntuple(_ -> Tuple{UInt64,Int}[], 2), Pair{UInt32,String}[], Bytes())
+Batch() = Batch(Bytes(), ntuple(_ -> Tuple{Int32,Int}[], 4), ntuple(_ -> Tuple{UInt64,Int}[], 2), Tuple{String,Int}[],
+    Pair{UInt32,String}[], Bytes())
 
 """
 The open catalog of a workspace (see [`Catalog.jl`](Catalog.md)): the LMDB environment of its
-file and the databases of its tables, the number under which its entries name each type, the type
-of each number, its batch, and whether the writer writes the batch. Each batch takes the memory of
+file and the databases of its tables and of its selections, the number under which its entries name
+each type, the type of each number, its batch, and whether the writer writes the batch. Each batch takes the memory of
 the one before, which the writer has written.
 """
 mutable struct Catalog
@@ -904,6 +969,7 @@ mutable struct Catalog
     const taken::LMDB.Database
     const types::LMDB.Database
     const info::LMDB.Database
+    const selections::LMDB.Database
     const type_numbers::IdDict{Type,UInt32}
     const numbered_types::Vector{Type}
     const batch::Batch

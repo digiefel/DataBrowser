@@ -1,14 +1,15 @@
-// Checks a terminal against the Julia host and the terminal server: starts `host.jl` and
-// the terminal server, opens a terminal with Alt+T in headless Chromium, types into it, floods it
-// with output, reloads the page, and restarts the terminal server.
+// Checks a terminal against the Julia host and the terminal server: starts `host.jl` and the
+// router, which starts the terminal server. The check opens a terminal with Alt+T in headless
+// Chromium, types into it, floods it with output, reloads the page, and restarts the terminal server.
 // Run with `npm test`. With a folder as argument, the check saves pictures of the terminal there.
 
 import { chromium } from 'playwright'
 import { createServer } from 'vite'
 import { execFileSync, spawn } from 'node:child_process'
-import { mkdtempSync, writeFileSync } from 'node:fs'
+import { mkdtempSync, rmSync, writeFileSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
+import { createInterface } from 'node:readline'
 import { strict as assert } from 'node:assert'
 import { fileURLToPath } from 'node:url'
 import { startRouter } from './router.mjs'
@@ -21,14 +22,18 @@ const vite = await createServer({ root: fileURLToPath(new URL('..', import.meta.
 const browser = await chromium.launch({ headless: true })
 let router
 try {
-  await new Promise(resolve => julia.stdout.on('data', text => String(text).includes('Runtime interface') && resolve()))
+  // The host prints the start of the path of its socket once it serves.
+  const sockets = await new Promise(resolve => createInterface(julia.stdout).on('line', line => {
+    const found = line.match(/Runtime interface at (.*)/)
+    if (found) resolve(found[1])
+  }))
   await vite.listen()
   const page = await browser.newPage({ viewport: { width: 1400, height: 900 }, deviceScaleFactor: 2, colorScheme: 'dark' })
   const errors = []
   page.on('pageerror', error => errors.push(String(error)))
   // The router starts the terminal server. A terminal runs the shell of the user, which here is
   // `sh` with a plain prompt.
-  router = await startRouter(page, folder, vite, { SHELL: '/bin/sh', PS1: '$ ', ENV: '' })
+  router = await startRouter(page, { DATABROWSER_WORKSPACE: folder, DATABROWSER_SOCKETS: sockets, SHELL: '/bin/sh', PS1: '$ ', ENV: '' }, vite)
   await page.goto(vite.resolvedUrls.local[0])
   // Alt+T opens a new terminal, whose address is in the layout.
   await page.waitForSelector('db-window')
@@ -185,7 +190,9 @@ try {
   await router?.request('terminal/', 'server.stop')
   router?.close()
   await vite.close()
-  julia.kill('SIGKILL')
+  // SIGTERM lets Julia remove its socket and its temporary folders.
+  if (julia.kill()) await new Promise(resolve => julia.on('exit', resolve))
+  rmSync(folder, { recursive: true, force: true })
 }
 // The runtime client of the check would otherwise connect again without end.
 process.exit()

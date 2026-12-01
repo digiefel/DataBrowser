@@ -3,7 +3,7 @@
 // as lines, one for each item at one place of the tree, so the renderer holds only the lines on
 // screen. The host also sorts and filters the tree, by the states that the header writes.
 //
-//     [Filter            ] [Sort: Label ▲]   ← the state filter, and the state sort in a menu
+//     [Filter   ] [Group by: wafer] [Sort: Label ▲]   ← the states filter, groupby and sort
 //     (check ✕) (2 ≤ pulse ≤ 5 ✓) + Filter    ← the states tags and conditions: shown, hidden ✕ or alone ✓
 //     ▾ samples              4
 //         a                  ●
@@ -164,9 +164,10 @@ export default renderer('tree', (el, rt, view) => {
   inbox.hidden = true
   inbox.innerHTML = '<div class="tree-separator"></div><div class="tree-inbox-list"><div class="tree-spacer"><div class="tree-lines"></div></div></div>'
   const inboxList = inbox.querySelector<HTMLElement>('.tree-inbox-list')!
-  // The header: the text filter, the Sort button, and the bar of the tags and the conditions.
+  // The header: the text filter, the Group by and Sort buttons, and the bar of the tags and the conditions.
   const header = document.createElement('div')
   const field = document.createElement('input')
+  const groupButton = button('Group by: None', () => openGroup())
   const sortButton = button('Sort: Label ▲', () => openSort())
   const filters = document.createElement('div')
   const empty = document.createElement('div')
@@ -180,7 +181,8 @@ export default renderer('tree', (el, rt, view) => {
   empty.className = 'tree-empty'
   empty.textContent = 'No matches'
   empty.hidden = true
-  header.append(field, sortButton)
+  groupButton.title = 'Group by'
+  header.append(field, groupButton, sortButton)
   el.classList.add('tree')
   el.append(header, filters, empty, main, bar, inbox)
 
@@ -190,6 +192,8 @@ export default renderer('tree', (el, rt, view) => {
   let expanded: string[] = [] // the ids of the expanded groups, as the view's state holds them
   let collapsed: string[] = [] // the ids of the groups collapsed while the filters open them
   let sort: [string, boolean][] = [['label', false]] // the state sort: each key, and whether it is descending
+  let groupby: Record<string, boolean> = {} // the state groupby: the kinds of groups checked or unchecked
+  let kinds: { kind: string; label: string; groupby: boolean }[] = [] // the kinds of the groups of the workspace
   let tags: Record<string, string> = {} // the state tags: the name of a tag, and "hide" or "only"
   let conditions: Condition[] = [] // the state conditions
   let known: { name: string; color: string }[] = [] // the tags of the workspace
@@ -299,6 +303,30 @@ export default renderer('tree', (el, rt, view) => {
     const more = button(sort.length ? '+ Then by' : '+ Sort by', () => choose(key => (sort.push([key, false]), writeSort())))
     const rect = sortButton.getBoundingClientRect()
     closeSort = menu(rect.left, rect.bottom + 2, [...rows, more])
+  }
+
+  // The Group by button names the kinds of groups that the tree groups by. Its menu has a line for
+  // each kind of the groups of the workspace, with a checkmark when the tree groups by it: as the
+  // state groupby says, or else as the project says.
+  const grouped = (k: { kind: string; groupby: boolean }) => groupby[k.kind] ?? k.groupby
+  const drawGroup = () => {
+    groupButton.textContent = `Group by: ${kinds.filter(grouped).map(k => k.label).join(', ') || 'None'}`
+  }
+  let closeGroup = () => {}
+  const openGroup = () => {
+    closeGroup()
+    const rows = kinds.map(k =>
+      button(`${grouped(k) ? '✓' : '\u2003'} ${k.label}`, () => {
+        groupby = { ...groupby, [k.kind]: !grouped(k) }
+        rt.write(view.state.groupby, groupby)
+        drawGroup()
+        draw()
+        openGroup()
+      }),
+    )
+    const none = Object.assign(document.createElement('div'), { className: 'tree-menu-word', textContent: 'No groups' })
+    const rect = groupButton.getBoundingClientRect()
+    closeGroup = menu(rect.left, rect.bottom + 2, rows.length ? rows : [none])
   }
 
   // The filter bar: a button for each tag, in its color, and for each condition, then + Filter. A
@@ -531,6 +559,15 @@ export default renderer('tree', (el, rt, view) => {
   rt.subscribe(view.state.sort, async () => {
     sort = ((whole(await rt.read(view.state.sort)) as [string, boolean][] | null) ?? []).map(([key, down]) => [String(key), Boolean(down)])
     drawSort()
+  })
+  rt.subscribe(view.state.groupby, async () => {
+    groupby = { ...((whole(await rt.read(view.state.groupby)) as Record<string, boolean> | null) ?? {}) }
+    drawGroup()
+  })
+  rt.subscribe('grouptypes', async () => {
+    const batch = await rt.read('grouptypes')
+    kinds = batch.kind === 'table' ? batch.table.toArray().map(row => ({ kind: String(row.kind), label: String(row.label), groupby: Boolean(row.groupby) })) : []
+    drawGroup()
   })
   rt.subscribe(view.state.filter, async () => {
     const text = String(whole(await rt.read(view.state.filter)) ?? '')

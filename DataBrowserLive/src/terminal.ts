@@ -250,7 +250,8 @@ export default renderer('terminal', async (el, rt, view) => {
   observer.observe(el)
 
   // The keys go to the process, except the keys of the commands of the shell and the keys of
-  // the system, such as the one that pastes.
+  // the system, such as the one that pastes. Ctrl with a key and without Alt goes to the process,
+  // as Ctrl+C and Ctrl+Z, also where Ctrl+Z undoes a change of the windows.
   const send = (text: string) => {
     if (!text) return
     if (emulator.scrolled().back) emulator.scroll('bottom')
@@ -258,7 +259,7 @@ export default renderer('terminal', async (el, rt, view) => {
     draw()
   }
   input.addEventListener('keydown', event => {
-    if (keys.has(keyName(event)) || event.metaKey) return
+    if ((keys.has(keyName(event)) && (event.altKey || !event.ctrlKey)) || event.metaKey) return
     event.preventDefault()
     // The emulator exists once the window has read the first output.
     if (state === 'running' && emulator) send(emulator.key(event))

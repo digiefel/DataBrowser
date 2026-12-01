@@ -19,15 +19,20 @@ A *PTY* is the operating system's channel between a terminal process and the pro
 
 ```bash
 cd ../src-tauri && cargo build -p terminal-server
-target/debug/terminal-server --folder <path> [--idle-seconds <number>]
+target/debug/terminal-server --folder <path> --socket <path> [--idle-seconds <number>]
 ```
 
 The server is a package of the Cargo workspace of the client, in `../src-tauri`, so both build
 into the same folder. The client starts the server itself: it runs the file `terminal-server`
-beside its own program, on the folder `databrowser.terminals` of the workspace.
+beside its own program. Each project has a terminal server of its own, with the folder
+`databrowser.terminals/<hash>` in the folder of the project, where the hash is the one in the path
+of its socket.
 
-- `--folder` is where the server keeps the output of its terminals. A second server started on
-  the same folder ends at once, so a client can start the server each time it needs it.
+- `--folder` is where the server keeps the output of its terminals.
+- `--socket` is the path of the socket that the server listens on, at most 103 bytes on macOS and
+  107 on Linux. When a server already listens there, a second one ends at once, so a client can
+  start the server each time it needs it. A server that starts replaces the socket that a crash
+  left, and a server that ends by itself removes its socket.
 - `--idle-seconds` is how long the server keeps running with no running process and no client.
   The default is 60.
 
@@ -37,15 +42,9 @@ The server ends when it has been idle for that time, or when a client sends the 
 ## Files
 
 ```
-<folder>/terminal.socket                   a text file with the path of the socket
 <folder>/<id>.output/00000000000000000000  the output of the terminal <id>, in block files
 <folder>/<id>.output/00000000000004194304
 ```
-
-The operating system limits the path of a socket to about 100 bytes, so the socket is the file
-`terminal.sock` in a new temporary folder, and the server writes its path to the text file
-`terminal.socket` in the folder. A client reads that file to find the server, as it reads
-`databrowser.socket` to find the Julia host of a workspace.
 
 Every output byte has a *position*: the count of bytes that the terminal produced before it. A
 position only goes up. The output of a terminal is a folder of block files of 4 MiB each, and the

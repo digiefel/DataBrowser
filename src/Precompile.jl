@@ -6,7 +6,7 @@ using Grafico: @plot, mapping, visual
 # a user's project compile when the project first runs; this project runs the package code around
 # them: the source, read, process, analyze, the groups and the cache.
 function _precompile_project()
-    project = define_project("Precompile")
+    project = define_project("Precompile"; sources=[PRECOMPILE_FIXTURES])
     register_item!(project, :iv;
         detect=file -> endswith(file.filename, ".csv"),
         read=file -> DataFrame(CSV.File(file.filepath; ntasks=1)),
@@ -54,6 +54,8 @@ function _precompile_browser(workspace, ids)::Nothing
         Dict("op" => "read", "address" => "view/tree/input/items", "rows" => [0, 99]),
         Dict("op" => "write", "address" => "view/tree/state/expanded", "value" => String[]),
         Dict("op" => "write", "address" => "view/tree/output/selection", "value" => first_ids),
+        ## A part of the data of an item that a person selects, which the other windows highlight.
+        Dict("op" => "write", "address" => "view/value/output/selection", "value" => Dict(first(filter(id -> endswith(id, ".csv"), ids)) => Any[[1, 2], ":"])),
         Dict("op" => "read", "address" => "view/tree/input/items", "rows" => [0, 2], "columns" => ["id"]),
         Dict("op" => "read", "address" => "view/tree/input/items", "rows" => [0, 20], "columns" => ["label"]),
         Dict("op" => "write", "address" => "view/tree/state/scrollTop", "value" => 0),
@@ -64,10 +66,10 @@ function _precompile_browser(workspace, ids)::Nothing
         Dict("op" => "read", "address" => "view/value/input/items", "rows" => [0, 20], "columns" => ["id", "label"]),
         (Dict("op" => "read", "address" => "view/value/input/items", "path" => [id], "rows" => [0, 0],
             "ranges" => [[0, 0]], "range" => [0, 0], "fields" => [0, 0]) for id in first_ids)...,
+        Dict("op" => "read", "address" => "view/value/input/items", "path" => [first(filter(id -> endswith(id, ".csv"), ids)), "subitems"]),
     ]
     server = serve(workspace)
-    found = joinpath(workspace.folder, SOCKET_FILENAME)
-    socket = Sockets.connect(read(found, String))
+    socket = Sockets.connect(sockets(workspace) * "-host.sock")
     ## A server that stops answering ends the workload with an error, rather than precompilation
     ## waiting for ever.
     timer = Timer(_ -> close(socket), 60)
@@ -83,11 +85,13 @@ function _precompile_browser(workspace, ids)::Nothing
         reply = MsgPack.unpack(read(socket, ltoh(read(socket, UInt32))))
         reply["op"] in ("read", "error") && get(reply, "request", nothing) !== nothing && (answered += 1)
     end
+    ## The subitem of the selection is made by a job, which compiles once it ends.
+    wait_workspace_idle!(workspace)
+    close(server)
+    ## The task of `serve` disconnects its clients last, which ends this read.
+    read(socket)
     close(timer)
     close(socket)
-    close(server)
-    ## The task of `serve` ends once `close` has ended its `accept`, and removes the file last.
-    timedwait(() -> !isfile(found), 10)
     return nothing
 end
 
@@ -111,19 +115,17 @@ end
 # Open a workspace of the precompile project on the fixtures, read its processed items, select
 # every item, serve it as `open_browser` does and draw a plot; then open it again from the cache.
 function _precompile_engine()::Nothing
-    project = _precompile_project()
-    # A workspace keeps its catalog and its settings beside the active environment, which is the
-    # user's, and so does the project with its results: a temporary environment keeps them away from
-    # the user's files.
+    # A project keeps its saved data beside the active environment, which is the user's: a temporary
+    # environment keeps it away from the user's files.
     environment = Base.active_project()
     mktempdir() do folder
         Base.set_active_project(joinpath(folder, "Project.toml"))
-        project.values = joinpath(folder, "values.duckdb")
-        workspace = open_workspace(project, PRECOMPILE_FIXTURES)
+        project = _precompile_project()
+        workspace = open_workspace(project)
         wait_workspace_idle!(workspace)
         workspace_status(workspace)
         ids = query_items(workspace)
-        items(select(workspace, ids))
+        items(workspace[ids])
         select!(workspace, ids)
         selection(workspace)
         _precompile_browser(workspace, ids)
@@ -131,9 +133,9 @@ function _precompile_engine()::Nothing
         _precompile_plot(workspace)
         close_workspace!(workspace)
         # Open the folder again: now the items come from the cache.
-        workspace = open_workspace(project, PRECOMPILE_FIXTURES)
+        workspace = open_workspace(project)
         wait_workspace_idle!(workspace)
-        items(select(workspace, query_items(workspace)))
+        items(workspace[query_items(workspace)])
         close_workspace!(workspace)
         Base.set_active_project(environment)
     end

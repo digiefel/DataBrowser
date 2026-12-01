@@ -134,7 +134,7 @@ with the number of items runs afterwards, in the background, and only turns resu
 
 ### `catalog.duckdb`: queries over every item
 
-DuckDB keeps the facts that queries ask about, under a schema for each project and source: a
+DuckDB keeps the facts that queries ask about, under a schema for each project: a
 table of items with their id, label and metadata in columns, as `StructUtils.lower` gives them; a
 table of their states, with the type of the value, the state of the latest version (`computed`,
 `errored`, `stale` or `missing`) and the error text; and tables of members, inputs and tags. The table of tags is a copy of
@@ -150,7 +150,7 @@ show the last publish.
 The only periodic event is DuckDB's own checkpoint, which moves its log into the file when the log
 reaches 16 MB. It holds up neither the engine nor the tree, since both read LMDB.
 
-TODO(catalog): opening makes every computation stale, and each one becomes computed again without
+TODO(catalog): opening makes every computation that ran stale, and each one becomes computed again without
 running, so the writer writes every row again at each opening. Step 2 removes that.
 
 ### Measured speeds

@@ -14,6 +14,8 @@ fn serve(folder: &Path) -> Child {
     let server = Command::new(env!("CARGO_BIN_EXE_terminal-server"))
         .arg("--folder")
         .arg(folder)
+        .arg("--socket")
+        .arg(folder.join("terminal.sock"))
         .spawn()
         .unwrap();
     while connect(folder).is_none() {
@@ -22,9 +24,9 @@ fn serve(folder: &Path) -> Child {
     server
 }
 
-/// A connection to the server of `folder`, whose file `terminal.socket` holds the path of its socket.
+/// A connection to the server of `folder`, whose socket is in that folder.
 fn connect(folder: &Path) -> Option<UnixStream> {
-    UnixStream::connect(std::fs::read_to_string(folder.join("terminal.socket")).ok()?).ok()
+    UnixStream::connect(folder.join("terminal.sock")).ok()
 }
 
 /// End the server and delete its folder.

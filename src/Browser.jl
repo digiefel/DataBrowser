@@ -31,7 +31,7 @@ Show `workspace` in the desktop application DataBrowserLive, and return at once.
 runs as a process of its own, so the REPL stays free while its window is open.
 
 ```julia
-workspace = open_workspace(project, "data")
+workspace = open_workspace(project)
 browser = open_browser(workspace)
 # ...
 close(browser)
@@ -56,8 +56,7 @@ npm install
 npm run tauri build -- --no-bundle
 ```
 
-`open_browser` throws when the application is not built, and when another process serves the
-workspace.
+`open_browser` throws when the application is not built, and when the project is already served.
 """
 function open_browser(workspace)::Browser
     isfile(APPLICATION) || error("DataBrowserLive is not built: run `npm install && npm run tauri build -- --no-bundle` in '$(joinpath(pkgdir(@__MODULE__), "DataBrowserLive"))'")
@@ -68,9 +67,9 @@ function open_browser(workspace)::Browser
         visualize!(workspace, ValueView(); id="value")
     end
     server = serve(workspace)
-    ## The application reads the folder of the workspace from this variable, and finds there the
-    ## socket of `serve`. What it prints as an error shows in the REPL.
-    command = addenv(`$APPLICATION`, "DATABROWSER_WORKSPACE" => workspace.folder)
+    ## The application reads the folder of the project and the start of the paths of its sockets
+    ## from these variables. What it prints as an error shows in the REPL.
+    command = addenv(`$APPLICATION`, "DATABROWSER_WORKSPACE" => workspace.folder, "DATABROWSER_SOCKETS" => sockets(workspace))
     browser = Browser(server, run(pipeline(command; stderr); wait=false))
     ## A closed window leaves no server behind, so the workspace can be shown again.
     errormonitor(Threads.@spawn begin

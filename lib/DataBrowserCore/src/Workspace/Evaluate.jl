@@ -8,6 +8,7 @@
 # |:------------------------------------|:---------------------------------------|:------|:------------------------------------|
 # | `materialize_items(workspace, ids)` | the latest version of each value       | yes   | nothing new                         |
 # | `evaluate(workspace, computation)`  | the result of a computation            | yes   | the computation, until it closes    |
+# | `workspace[id] = view(item, i...)`  | the item `id`, a part of `item`        | no    | its computation, until `delete!`    |
 #
 # ## Revisions
 #
@@ -49,10 +50,10 @@
 # its value. When `storage` throws, as when another Julia process has the file of a `DuckDBStore`
 # open, the workspace warns and keeps the values of that type in a `MemoryStore`. A value that its
 # store cannot read counts as lost. A store receives each value as the project's code returned it,
-# and gives copies, so that a reader that changes its copy never changes the stored value. Three
-# kinds of results never go to a store: `nothing`; a `Selection`, which reads the workspace each time
-# something takes an item from it; and the results of `view` and `pick`, which are made again when
-# needed.
+# and gives copies, so that a reader that changes its copy never changes the stored value. Five
+# kinds of results never go to a store: `nothing`; an `ItemTable`, which reads the workspace each time
+# something takes an item from it; a `Selection`, which holds only ids; a `SubItem`, and the results
+# of `view` and `pick`, which are made again from their parent when needed.
 #
 # The engine also holds each new value in memory until the jobs that take it have started, so that
 # the `process` of a value takes it as the project's code returned it, without a copy from its
@@ -75,9 +76,9 @@ function revision(workspace::Workspace, c::Integer)::UInt64
     ## A read depends on its project too, by its name: projects that share a store keep their
     ## values apart.
     kind == READ && return hash(engine.fingerprint[engine.target[c]], hash(engine.ids[engine.target[c]], hash(project_name(workspace.project), seed)))
-    if kind == EVALUATE
+    if kind in (EVALUATE, ASSIGNED)
         value = engine.computation[c]
-        seed = foldl((seed, x) -> hash(argument_revision(workspace, x), seed), value.args; init=seed)
+        seed = foldl((seed, x) -> hash(argument_revision(workspace, taken(workspace, c, x)), seed), value.args; init=seed)
         return isempty(value.settings) ? seed : hash(repr(value.settings), seed)
     end
     seed = hash(engine.value_revision[engine.argument[c]], seed)
@@ -91,7 +92,7 @@ argument_revision(workspace::Workspace, x::ComputationKey)::UInt64 = workspace.e
 argument_revision(workspace::Workspace, x::ItemKey)::UInt64 = workspace.engine.value_revision[x]
 argument_revision(workspace::Workspace, x::Union{Tuple,AbstractVector{<:Union{ComputationKey,ItemKey}}})::UInt64 =
     foldl((seed, v) -> hash(argument_revision(workspace, v), seed), x; init=UInt64(0))
-argument_revision(workspace::Workspace, x::Selection)::UInt64 =
+argument_revision(workspace::Workspace, x::ItemTable)::UInt64 =
     foldl((seed, c) -> hash(workspace.engine.result[c], seed), inputs(workspace, x); init=hash(argument_id(x)))
 argument_revision(::Workspace, x::AbstractDataSourceItem)::UInt64 = hash(id(x), hash(repr(fingerprint(x))))
 argument_revision(::Workspace, x)::UInt64 = hash(argument_id(x))
@@ -109,30 +110,31 @@ computation finds it without allocating.
 """
 function signature(workspace::Workspace, c::Integer)::Type
     engine, kind = workspace.engine, workspace.engine.kind[c]
-    if kind == EVALUATE
+    if kind in (EVALUATE, ASSIGNED)
         value = engine.computation[c]
-        return engine.signatures[(EVALUATE, Int32(c))] = Tuple{typeof(value.f),map(x -> argument_type(workspace, x), value.args)...}
+        return engine.signatures[(EVALUATE, Int32(c), Int32(0))] = Tuple{typeof(value.f),map(x -> argument_type(workspace, taken(workspace, c, x)), value.args)...}
     end
     item = engine.source_item[engine.target[c]]
     T = kind == READ ? type_number!(workspace, source_item_type(item)) : engine.type_number[engine.argument[c]]
-    return get!(engine.signatures, (kind, T)) do
+    return get!(engine.signatures, (kind, T, kind == READ ? engine.owner[engine.target[c]] : Int32(0))) do
         P, V = typeof(workspace.project), engine.process_methods[T].T
-        kind == READ && return Tuple{typeof(read),P,typeof(workspace.source),item isa Vector{String} ? Vector{AbstractDataSourceItem} : V}
+        kind == READ && return Tuple{typeof(read),P,typeof(source_of(workspace, engine.target[c])),item isa Vector{String} ? Vector{AbstractDataSourceItem} : V}
         kind == PROCESS ? Tuple{typeof(process),P,V} : kind == GROUP ? Tuple{typeof(process),P,V,Members{engine.process_methods[T].member_type}} :
             Tuple{typeof(process),P,V,Any}
     end
 end
 
-# The code that the computation `c` runs. A read or a process finds it by its kind and the type
-# number of the value that it takes.
+# The code that the computation `c` runs. A read or a process finds it by its kind, the type number
+# of the value that it takes and, for a read, its source.
 function code!(workspace::Workspace, c::Integer)::Code
     engine, kind = workspace.engine, workspace.engine.kind[c]
-    kind == EVALUATE && return code!(workspace, signature(workspace, c), engine.computation[c].f)
+    kind in (EVALUATE, ASSIGNED) && return code!(workspace, signature(workspace, c), engine.computation[c].f)
     item = engine.source_item[engine.target[c]]
     T = kind == READ ? type_number!(workspace, source_item_type(item)) : engine.type_number[engine.argument[c]]
-    found = get(engine.codes, (kind, T), nothing)
+    key = (kind, T, kind == READ ? engine.owner[engine.target[c]] : Int32(0))
+    found = get(engine.codes, key, nothing)
     found === nothing || return found
-    return engine.codes[(kind, T)] = code!(workspace, signature(workspace, c), kind == READ ? read : process)
+    return engine.codes[key] = code!(workspace, signature(workspace, c), kind == READ ? read : process)
 end
 
 """
@@ -178,10 +180,10 @@ end
 # `members`, `groups`, `hash`, `metadata` and `eager` methods of their types, which it finds by their type numbers.
 description_revision(workspace::Workspace, c::Integer)::UInt64 = foldl(values_of(workspace.engine, c); init=UInt64(0)) do seed, v
     engine, T = workspace.engine, workspace.engine.type_number[v]
-    found = get(engine.codes, (DESCRIBE, T), nothing)
+    found = get(engine.codes, (DESCRIBE, T, Int32(0)), nothing)
     if found === nothing
-        signature = get!(() -> Tuple{typeof(label),typeof(workspace.project),engine.process_methods[T].T}, engine.signatures, (DESCRIBE, T))
-        found = engine.codes[(DESCRIBE, T)] = code!(workspace, signature, label)
+        signature = get!(() -> Tuple{typeof(label),typeof(workspace.project),engine.process_methods[T].T}, engine.signatures, (DESCRIBE, T, Int32(0)))
+        found = engine.codes[(DESCRIBE, T, Int32(0))] = code!(workspace, signature, label)
     end
     hash(found.revision.hash, seed)
 end
@@ -231,11 +233,16 @@ members as a [`Members`](@ref) vector.
 """
 function Job(workspace::Workspace, c::Integer, kind::UInt8, previous, at::UInt64=workspace.engine.revision[c])::Job
     engine, project = workspace.engine, workspace.project
-    if engine.kind[c] == EVALUATE
+    if engine.kind[c] in (EVALUATE, ASSIGNED)
         value = engine.computation[c]
-        return Job(c, kind, value.f, map(x -> prepare_argument(workspace, x), value.args), value.settings, previous, at)
+        arguments = map(value.args) do x
+            found = taken(workspace, c, x)
+            x isa Latest && found === NO_RESULT && error("The workspace has no value of the item \"$(x.id)\"")
+            prepare_argument(workspace, found)
+        end
+        return Job(c, kind, value.f, arguments, value.settings, previous, at)
     elseif engine.kind[c] == READ
-        return Job(c, kind, read, (project, workspace.source, read_item(workspace, engine.target[c])), (;), previous, at)
+        return Job(c, kind, read, (project, source_of(workspace, engine.target[c]), read_item(workspace, engine.target[c])), (;), previous, at)
     end
     value = prepare_argument(workspace, ItemKey(engine.argument[c]))
     arguments = engine.kind[c] == PROCESS ? (project, value) : engine.kind[c] == MEMBER ?
@@ -282,7 +289,7 @@ prepare_argument(workspace::Workspace, x::Tuple) = map(v -> prepare_argument(wor
 prepare_argument(workspace::Workspace, x::AbstractVector) =
     any(v -> v isa Union{ComputationKey,ItemKey,Tuple,AbstractVector}, x) ? map(v -> prepare_argument(workspace, v), x) : x
 prepare_argument(::Workspace, x) = x
-prepare_argument(::Workspace, x::Selection) = x
+prepare_argument(::Workspace, x::ItemTable) = x
 
 """
     read_stored(workspace, stored::Vector{Stored}; copy=false) -> Vector{Union{Nothing,Some}}
@@ -339,7 +346,7 @@ fetch_argument(workspace::Workspace, x::Tuple) = map(v -> fetch_argument(workspa
 fetch_argument(workspace::Workspace, x::AbstractVector) =
     any(v -> v isa Union{Stored,Tuple,AbstractVector}, x) ? map(v -> fetch_argument(workspace, v), x) : x
 fetch_argument(::Workspace, x) = x
-fetch_argument(::Workspace, x::Selection) = x
+fetch_argument(::Workspace, x::ItemTable) = x
 
 """
     Members{T}
@@ -427,15 +434,15 @@ end
     stores[type] -> Union{Nothing,AbstractStore}
 
 The store that the project chooses for values of `type`, asked once for each type. It is `nothing`
-for the types of values that never go to a store, `Nothing` and `Selection`, and when `storage`
-gives `nothing`. When `storage` throws, it is a `MemoryStore`, with a warning.
+for the types of values that never go to a store, `Nothing`, `ItemTable`, `Selection` and
+`SubItem`, and when `storage` gives `nothing`. When `storage` throws, it is a `MemoryStore`, with a warning.
 
 A store file written by an older version of DataBrowser is handled as an old cache file: while the
 cache rebuilds, its file is deleted and the store starts over; otherwise, the values stay in
 memory, and the workspace keeps the error, so that the browser offers a rebuild.
 """
 function Base.getindex(stores::Stores, type::Type)::Union{Nothing,AbstractStore}
-    type <: Union{Nothing,Selection} && return nothing
+    type <: Union{Nothing,ItemTable,Selection,SubItem} && return nothing
     ## The store of a type asked before, without the closure below.
     found = @lock stores.lock get(stores.by_type, type, missing)
     found === missing || return found
@@ -492,7 +499,7 @@ end
 #
 # The workspace looks 50 times a second for saved files that Revise tracks, and asks Revise to load
 # them, even when the REPL is idle. It checks the code right after a load, and twice a second
-# otherwise; `evaluate`, `select(workspace, ids)` and `materialize_items` do the same check first
+# otherwise; `evaluate`, `workspace[ids]` and `materialize_items` do the same check first
 # when a method was defined since the last check. When the code revision of a signature changed, its
 # computations become stale, and with them every computation that reads them: source items are read
 # again, as if the source had changed them, and items are processed again when a window shows them, a
@@ -509,9 +516,10 @@ end
     check_code!(workspace)
 
 Make the computations whose code changed stale, so that they are computed again, and add or release
-the calls of the pipeline whose methods apply now, or no longer apply. The code revision of a
-signature is computed again only when a method was defined since the last check, or when
-[`code_roots`](@ref) gives other roots.
+the calls of the pipeline whose methods apply now, or no longer apply. A tree view whose groups
+[`DataBrowserAPI.groupby`](@ref) now chooses otherwise places its items again (see `regroup!`).
+The code revision of a signature is computed again only when a method was defined since the last
+check, or when [`code_roots`](@ref) gives other roots.
 """
 function check_code!(workspace::Workspace)::Nothing
     world = Base.get_world_counter()
@@ -550,6 +558,11 @@ function check_code!(workspace::Workspace)::Nothing
             for x in 1:length(engine.ids), version in collect(engine.versions[x])
                 sync_process_calls!(workspace, Int32(x), version)
             end
+        end
+        ## A tree view places its items again when `DataBrowserAPI.groupby` answers otherwise now.
+        for (id, placement) in @lock(workspace.trees, collect(workspace.trees[].placements))
+            answers = Dict{Type,Bool}(T => Base.invokelatest(DataBrowserAPI.groupby, workspace.project, T)::Bool for T in keys(placement.hooked))
+            answers == placement.hooked || (@lock(workspace.trees, merge!(placement.hooked, answers)); regroup!(workspace, id))
         end
         isempty(changed) && return nothing
         described_by = Set{Type}(fieldtypes(signature)[3] for signature in changed if signature <: Tuple{typeof(label),Any,Any})
@@ -599,7 +612,7 @@ end
 #   Computation(fit, item)  ──bound──▶  fit(the latest value a/1 that has a result)
 # ```
 #
-# A `Selection` can hold computations, as the values that a visualizer passes through a function:
+# An `ItemTable` can hold computations, as the values that a visualizer passes through a function:
 # the data of each is its result. `computation(workspace, id)` gives the computation of the latest
 # version of a value. A visualizer computes its value again when the `revision` of its input
 # changes.
@@ -628,7 +641,7 @@ bound(workspace::Workspace, x::Tuple) = map(v -> bound(workspace, v), x)
 bound(workspace::Workspace, x::AbstractVector) =
     any(v -> v isa Union{AbstractDataItem,Computation}, x) ? map(v -> bound(workspace, v), x) : x
 bound(::Workspace, x) = x
-bound(::Workspace, x::Selection) = x
+bound(::Workspace, x::ItemTable) = x
 
 """
     key(workspace, computation) -> Int32
@@ -643,7 +656,7 @@ function key(workspace::Workspace, value::Computation)::Int32
     if value.f === read && length(args) == 3 && args[3] isa AbstractDataSourceItem
         return engine.read[engine.ids[id(args[3])]]
     elseif value.f === read && length(args) == 3 && args[3] isa AbstractVector{<:AbstractDataSourceItem}
-        return engine.read[engine.ids[id(workspace.source)]]
+        return engine.read[engine.ids[id(args[2])]]
     elseif value.f === process && length(args) >= 2 && args[2] isa ItemKey
         v = args[2].index
         kind, group = length(args) == 2 ? (PROCESS, 0) : args[3] isa MemberValues ? (GROUP, 0) :
@@ -683,14 +696,14 @@ end
 # The computations whose results the arguments `x` read.
 input_keys(workspace::Workspace, x::ComputationKey) = Int32[x.index]
 input_keys(workspace::Workspace, x::ItemKey) = Int32[workspace.engine.maker[x]]
-input_keys(workspace::Workspace, x::Selection) = inputs(workspace, x)
+input_keys(workspace::Workspace, x::ItemTable) = inputs(workspace, x)
 input_keys(workspace::Workspace, x::Union{Tuple,AbstractVector}) = isempty(x) ? Int32[] : unique!(reduce(vcat, map(v -> input_keys(workspace, v), x); init=Int32[]))
 input_keys(::Workspace, x) = Int32[]
 
 # A selection reads the latest version of each of its values, and the result of each of its
 # computations. TODO: a computation that takes a selection does not follow the later versions of its
 # values that it did not read when it was added.
-function inputs(workspace::Workspace, selection::Selection)::Vector{Int32}
+function inputs(workspace::Workspace, selection::ItemTable)::Vector{Int32}
     data = selection.data::ItemData
     found = Int32[]
     for x in getfield(data, :items)
@@ -699,8 +712,8 @@ function inputs(workspace::Workspace, selection::Selection)::Vector{Int32}
     end
     return found
 end
-DataBrowserCore.computation_inputs(selection::Selection) = Computation[computation(selection, i) for i in eachindex(selection)]
-DataBrowserCore.evaluated(selection::Selection) = selection
+DataBrowserCore.computation_inputs(selection::ItemTable) = Computation[computation(selection, i) for i in eachindex(selection)]
+DataBrowserCore.evaluated(selection::ItemTable) = selection
 
 """
     public(workspace, c) -> Computation
@@ -712,8 +725,8 @@ among its arguments as `Computation(pick, c, id)`, where `c` is the computation 
 function public(workspace::Workspace, c::Integer)::Computation
     engine, project = workspace.engine, workspace.project
     kind, x = engine.kind[c], engine.target[c]
-    kind == EVALUATE && return public(workspace, engine.computation[c])
-    kind == READ && return Computation(read, project, workspace.source, read_item(workspace, x))
+    kind in (EVALUATE, ASSIGNED) && return public(workspace, engine.computation[c])
+    kind == READ && return Computation(read, project, source_of(workspace, x), read_item(workspace, x))
     value = public(workspace, ItemKey(engine.argument[c]))
     kind == PROCESS && return Computation(process, project, value)
     kind == GROUP && return Computation(process, project, value, MemberValues{engine.group_members[c].T}(engine.ids[x]))
@@ -722,6 +735,10 @@ end
 public(workspace::Workspace, x::ItemKey) =
     Computation(pick, public(workspace, workspace.engine.maker[x]), workspace.engine.ids[workspace.engine.number[x]])
 public(workspace::Workspace, x::ComputationKey) = public(workspace, x.index)
+## The latest version of an item, or its id while the workspace has none.
+public(workspace::Workspace, x::Latest) = let n = workspace.engine.ids[x.id]
+    n == 0 || workspace.engine.versions.latest[n] == 0 ? x.id : Computation(pick, public(workspace, workspace.engine.versions.latest[n]), x.id)
+end
 public(workspace::Workspace, value::Computation) = Computation(value.f, map(x -> public(workspace, x), value.args), value.settings)
 public(workspace::Workspace, x::Tuple) = map(v -> public(workspace, v), x)
 public(workspace::Workspace, x::AbstractVector{T}) where {T} =
@@ -768,6 +785,69 @@ function evaluate(workspace::Workspace, value::Computation)
 end
 
 """
+    workspace[id] = view(item, indices...)
+
+Make the part of the data of `item` at `indices` an item of `workspace` with the id `id`, such as
+the rows of a table that a person selects:
+
+```julia
+measurement = workspace["a.csv"]
+workspace["peak"] = view(measurement, 3:5, :)
+data(workspace["peak"])                    # view(data(measurement), 3:5, :)
+workspace["peak"] = view(measurement, 8:9, :)
+delete!(workspace, "peak")
+```
+
+The item is an item of the workspace like any other: it has versions, the calls of `process` take
+it, and windows and scripts read it by its id. It follows the latest version of `item`: when `item`
+gets a later version, so does the item `id`. Assigning other indices to the same id gives the item
+a new version too, and the calls of `process` that take it become stale. The workspace makes the
+item at once, ahead of background work, so that every window that shows the data of `item`
+highlights the part that it holds.
+
+The workspace keeps the item until `delete!(workspace, id)`, also in the next session. The item
+belongs to no group of `item`, and goes to no store: the workspace makes it again from `item`
+when something needs it.
+"""
+function Base.setindex!(workspace::Workspace, sub::SubItem, x::AbstractString)::Workspace
+    value = Computation(SubItem, String(x), Latest(parent(sub)), sub.indices)
+    onbookkeeper(() -> (request!(workspace.engine, assign!(workspace, String(x), value), VIEWED_ITEM); nothing), workspace)
+    return workspace
+end
+
+"""
+    workspace[id] = Selection(members)
+
+Make a selection of the items `members` an item of `workspace` with the id `id`, as a view does
+with what a person selects in it. The selection belongs to no group of its members.
+
+```julia
+workspace["picked"] = Selection(["a.csv", "b.csv"])
+members(workspace["picked"])               # ["a.csv", "b.csv"]
+delete!(workspace, "picked")
+```
+
+The workspace keeps the item until `delete!(workspace, id)`, also in the next session.
+"""
+function Base.setindex!(workspace::Workspace, selection::Selection, x::AbstractString)::Workspace
+    value = Computation(Selection, String(x), copy(selection.members))
+    onbookkeeper(() -> (assign!(workspace, String(x), value); nothing), workspace)
+    return workspace
+end
+
+"""
+    delete!(workspace, id)
+
+Remove the item `id` that `workspace[id] = view(item, indices...)` or
+`workspace[id] = Selection(members)` gave, with the results of the calls of `process` that took
+it.
+"""
+function Base.delete!(workspace::Workspace, x::AbstractString)::Workspace
+    onbookkeeper(() -> unassign!(workspace, x), workspace)
+    return workspace
+end
+
+"""
     computation(workspace, id) -> Computation
 
 The computation that gives the latest version of a value, given as its id or as a data item: the
@@ -789,7 +869,7 @@ end
 
 The computation that gives one value of a selection, without loading its data.
 """
-function computation(selection::Selection, index::Integer)::Computation
+function computation(selection::ItemTable, index::Integer)::Computation
     data = selection.data::ItemData
     item = getfield(data, :items)[index]
     item isa Computation && return item
@@ -867,7 +947,7 @@ argument_id(x::AbstractProject) = project_name(x)
 argument_id(x::Union{AbstractDataSource,AbstractDataSourceItem}) = id(x)
 # A computation in a selection is named by its own id: the item it gives may have the id of an item
 # of the workspace, as a part of an item that a table passes on.
-argument_id(selection::Selection) = "[" * join(map(selection.id, getfield(selection.data::ItemData, :items)) do name, x
+argument_id(selection::ItemTable) = "[" * join(map(selection.id, getfield(selection.data::ItemData, :items)) do name, x
     x isa Computation ? id(x) : name
 end, ", ") * "]"
 argument_id(xs::Union{AbstractVector,Tuple}) = "[" * join(map(argument_id, xs), ", ") * "]"
@@ -924,7 +1004,8 @@ function request_items!(workspace::Workspace, ids)::Bool
     engine, waiting = workspace.engine, false
     for x in ids
         n = engine.ids[x]
-        (n == 0 || engine.versions.latest[n] == 0) && error("The workspace has no value with the id \"$x\"")
+        n == 0 && throw(KeyError(x))
+        engine.versions.latest[n] == 0 && error("The workspace has no value with the id \"$x\"")
         c = engine.versions.latest[n]
         engine.state[c] == ERRORED && error(last(engine.errors[c]))
         done(engine, c) && continue

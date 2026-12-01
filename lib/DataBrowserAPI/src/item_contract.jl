@@ -47,12 +47,11 @@ abstract type AbstractGroup <: AbstractDataItem end
 """
     members(group::AbstractGroup) -> collection of ids
 
-The ids of the members that `group` lists. Each id names an item, or a source item, which stands
-for the items read from it that belong to no group of their own: a group that lists a file holds
-the file until it is read, and then the items of the file, except those that name a group with
-`groups`. The members of a group are these ids together with the ids of the items
-whose [`groups`](@ref) name the group; neither their order nor repeats count. `members` and
-`groups` state the same fact, that an item belongs to a group, from its two sides.
+The ids of the members that `group` lists. The members of a group are these ids together with the
+ids of the items whose [`groups`](@ref) name the group; neither their order nor repeats count.
+`members` and `groups` state the same fact, that an item belongs to a group, from its two sides.
+Each id is one member: an id that also names a source item is the item with that id, and not the
+other items that its read gives.
 
 There is no default: a group type without a `members` method gets its members only from
 `groups`.
@@ -116,8 +115,75 @@ Select the items with the ids `ids` in `workspace`. Every client shows the same 
 function select! end
 
 """
-    selection(workspace) -> Selection
+    selection(workspace) -> ItemTable
 
 The items selected in `workspace`.
 """
 function selection end
+
+"""
+    Selection(members)
+
+What a person selected in a view, as a group whose members are the ids `members`: the items
+selected in a tree or a table, or the subitems selected in the data of items. Its data is
+`nothing`. A selection has no id yet, `""`, until the workspace gives it one, with
+`workspace[id] = Selection(members)`; a view whose output a client writes gets one by itself (see
+`write!` of DataBrowserCore).
+
+The workspace keeps a selection out of the groups of its members: the tree, `groups(workspace, id)`
+and the calls of `process` on groups leave it out, so that selecting an item never moves it.
+"""
+struct Selection <: AbstractGroup
+    id::String
+    members::Vector{String}
+end
+Selection(members::AbstractVector{<:AbstractString}) = Selection("", members)
+
+id(selection::Selection) = selection.id
+members(selection::Selection) = selection.members
+data(::Selection) = nothing
+
+"""
+    view(item::AbstractDataItem, indices...) -> SubItem
+
+The data of `item` at `indices`, `view(data(item), indices...)`, as an item: a `SubItem`, such as
+some rows of a table that a person selects in a window. As `view(A, i)` gives a `SubArray` of the
+array `A`, a `SubItem` is a view into its *parent*, `item`: `parent(sub)` gives the id of `item`,
+and `parentindices(sub)` where `sub` is in the data of `item`, as the data of `sub` gives it.
+
+`indices` holds one index for each dimension, as `view` takes them: `3:5, :` for rows of a
+`DataFrame`, `10:50, 20:80` for a rectangle of an image, `7:11` for characters of a text. An index
+can also be a value of a type that a package defines, with a method of `view` for it.
+
+The subitem has no id yet: its id is `""` until the workspace gives it one, with
+`workspace[id] = view(item, indices...)`. It has the metadata of its parent, and counts as the
+same kind of item for plots, through [`label`](@ref) of its type. It belongs to no group of its
+parent: [`groups`](@ref) gives no ids. A `process` method takes the subitems of one item type with
+a signature such as `process(project::MyProject, sub::SubItem{<:MyMeasurement})`.
+"""
+Base.view(item::AbstractDataItem, indices...) = SubItem("", item, indices)
+
+"""
+    SubItem{T,I,D}
+
+An item that holds the data of another item at some indices, as `view(item, indices...)` gives
+it. `T` is the type of the parent, `I` the type of the indices and `D` the type of the data.
+"""
+struct SubItem{T<:AbstractDataItem,I<:Tuple,D} <: AbstractDataItem
+    id::String
+    parent::String
+    indices::I
+    data::D
+    metadata::Dict{Symbol,Any}
+end
+function SubItem(id::AbstractString, item::T, indices::I) where {T<:AbstractDataItem,I<:Tuple}
+    part = view(data(item), indices...)
+    return SubItem{T,I,typeof(part)}(id, DataBrowserAPI.id(item), indices, part, Dict{Symbol,Any}(metadata(item)))
+end
+
+id(sub::SubItem) = sub.id
+data(sub::SubItem) = sub.data
+metadata(sub::SubItem) = sub.metadata
+label(::Type{<:SubItem{T}}) where {T} = label(T)
+Base.parent(sub::SubItem) = sub.parent
+Base.parentindices(sub::SubItem) = parentindices(sub.data)

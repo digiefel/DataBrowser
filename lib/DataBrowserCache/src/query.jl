@@ -1,5 +1,5 @@
 """
-One row of the table `items` of an [`ItemTable`](@ref): the id, label, type, state and error of an
+One row of the table `items` of an [`ItemDatabase`](@ref): the id, label, type, state and error of an
 item, the ids of its groups and of the items that its computation read, and its metadata. `error`
 is `missing` unless the item failed.
 """
@@ -7,7 +7,7 @@ const ItemRow = @NamedTuple{id::String, label::String, type::String, state::Stri
     groups::Vector{String}, inputs::Vector{String}, metadata::Vector{Pair{Symbol,Any}}}
 
 """
-    ItemTable(path, schema, stamp)
+    ItemDatabase(path, schema, stamp)
 
 The tables of the items of one workspace, under the schema `schema` of the DuckDB file at `path`,
 or in memory when `path` is `nothing`, for [`query_items`](@ref) and for any DuckDB tool:
@@ -27,7 +27,7 @@ an `Int` and a `Float64` give a column of `DOUBLE`.
 Opening keeps the tables when the last session closed them with `close(table, stamp)`, and
 `table.kept` is then `true`; otherwise it empties them. [`edit!`](@ref) replaces rows.
 """
-mutable struct ItemTable
+mutable struct ItemDatabase
     ## `edit!` writes through `writer`, and queries read through `reader` under `reading`: DuckDB
     ## gives each query the state of the last commit.
     const writer::DuckDB.Connection
@@ -39,7 +39,7 @@ mutable struct ItemTable
     const kept::Bool
 end
 
-function ItemTable(path::Union{Nothing,AbstractString}, schema::AbstractString, stamp::UInt64)
+function ItemDatabase(path::Union{Nothing,AbstractString}, schema::AbstractString, stamp::UInt64)
     database = path === nothing ? DuckDB.DB() : DuckDB.DB(path)
     writer, reader = DBInterface.connect(database), DBInterface.connect(database)
     ## As for a store (see `open_duckdb_store`): DuckDB runs queries on threads of its own, which
@@ -72,11 +72,11 @@ function ItemTable(path::Union{Nothing,AbstractString}, schema::AbstractString, 
     end
     ## A query names the tables without their schema.
     foreach(connection -> _run(connection, "USE $quoted"), (writer, reader))
-    return ItemTable(writer, reader, ReentrantLock(), columns, kept)
+    return ItemDatabase(writer, reader, ReentrantLock(), columns, kept)
 end
 
 """
-    edit!(table::ItemTable, rows)
+    edit!(table::ItemDatabase, rows)
 
 Replace the rows of `table`, one for each pair `id => row` of `rows`, in one transaction: the rows of
 the item `id` in the tables `items`, `states`, `members` and `inputs` give way to `row`, an
@@ -84,7 +84,7 @@ the item `id` in the tables `items`, `states`, `members` and `inputs` give way t
 not have changes its columns first. The metadata of each row then holds the saved forms of its
 values.
 """
-function edit!(table::ItemTable, rows::AbstractVector{<:Pair{String,<:Union{Nothing,ItemRow}}})::Nothing
+function edit!(table::ItemDatabase, rows::AbstractVector{<:Pair{String,<:Union{Nothing,ItemRow}}})::Nothing
     connection = table.writer
     ## The saved form of each metadata value takes its place in the row, `missing` for a value that
     ## `StructUtils` cannot lower; then the columns that a new name or type changes: two numeric
@@ -168,11 +168,11 @@ function edit!(table::ItemTable, rows::AbstractVector{<:Pair{String,<:Union{Noth
 end
 
 """
-    edit!(table::ItemTable, tags::AbstractDict)
+    edit!(table::ItemDatabase, tags::AbstractDict)
 
 Replace the table `tags` of `table` with the names in `tags`, a set of tag names for each item id.
 """
-function edit!(table::ItemTable, tags::AbstractDict{String,<:AbstractSet{String}})::Nothing
+function edit!(table::ItemDatabase, tags::AbstractDict{String,<:AbstractSet{String}})::Nothing
     connection = table.writer
     _run(connection, "CREATE OR REPLACE TEMP TABLE staged_tags (id VARCHAR, tag VARCHAR)")
     _append_table!(connection, "staged_tags") do appender
@@ -190,22 +190,22 @@ function edit!(table::ItemTable, tags::AbstractDict{String,<:AbstractSet{String}
 end
 
 """
-    query_items(table::ItemTable, predicate) -> Vector{String}
+    query_items(table::ItemDatabase, predicate) -> Vector{String}
 
 The ids of the items of `table` that satisfy `predicate`, a SQL condition on its columns, such as
 `"temperature > 300 AND sample = 'a'"`.
 """
-query_items(table::ItemTable, predicate::AbstractString)::Vector{String} = @lock table.reading begin
+query_items(table::ItemDatabase, predicate::AbstractString)::Vector{String} = @lock table.reading begin
     String[String(x.id) for x in _execute_on_duckdb_threads(table.reader, "SELECT id FROM items WHERE $(predicate)")]
 end
 
 """
-    close(table::ItemTable, stamp)
+    close(table::ItemDatabase, stamp)
 
 Close the connections of `table`, after saving `stamp`, unless it is 0: the next opening with the
 same stamp keeps the tables.
 """
-function Base.close(table::ItemTable, stamp::UInt64)::Nothing
+function Base.close(table::ItemDatabase, stamp::UInt64)::Nothing
     stamp == 0 || _run(table.writer, "INSERT INTO closed VALUES (?)", (stamp,))
     DBInterface.close!(table.writer)
     @lock table.reading DBInterface.close!(table.reader)

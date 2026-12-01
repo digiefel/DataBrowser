@@ -69,6 +69,7 @@ kept in a DuckDB file at that path, so that they remain after a reopen. With `ea
 processed as soon as it is read.
 """
 Base.@kwdef struct BenchProject <: API.AbstractProject
+    source::PreparedSource
     reads::Threads.Atomic{Int} = Threads.Atomic{Int}(0)
     processes::Threads.Atomic{Int} = Threads.Atomic{Int}(0)
     values::Union{Nothing,String} = nothing
@@ -76,6 +77,7 @@ Base.@kwdef struct BenchProject <: API.AbstractProject
     ## The nanoseconds that each `process` works for.
     work_ns::Int = 0
 end
+API.sources(project::BenchProject) = [project.source]
 API.eager(project::BenchProject, ::BenchItem) = project.eager
 # The 64 MiB of tables of the cache workload fit in memory with their metadata.
 API.storage(project::BenchProject, ::Type{<:BenchItem}) = project.values === nothing ?
@@ -171,25 +173,25 @@ function measure_scaling(sources, store::Symbol)
             ws = nothing
             file = store === :duckdb ? joinpath(dirname(Base.active_project()), "values.duckdb") : nothing
             try
-                project = BenchProject(; values=file, eager=true)
+                project = BenchProject(; source, values=file, eager=true)
                 allocated = Base.gc_bytes()
                 scan = @elapsed begin
-                    ws = Workspace.open_workspace(project, source)
+                    ws = Workspace.open_workspace(project)
                     settle!(ws)
                 end
-                sort(setdiff(Workspace.query_items(ws), [id(ws.source)])) == ids || error("Incorrect indexed items")
+                sort(setdiff(Workspace.query_items(ws), [id(source)])) == ids || error("Incorrect indexed items")
                 push!(scan_s, scan + @elapsed(Workspace.close_workspace!(ws)))
                 push!(scan_bytes, Base.gc_bytes() - allocated)
                 callback_counts(project) == (length(ids), length(ids)) || error("Unexpected scan callbacks")
-                project = BenchProject(; values=file, eager=true)
+                project = BenchProject(; source, values=file, eager=true)
                 allocated = Base.gc_bytes()
                 reopen = @elapsed begin
-                    ws = Workspace.open_workspace(project, source)
+                    ws = Workspace.open_workspace(project)
                     settle!(ws)
                 end
                 push!(reopen_s, reopen)
                 push!(reopen_bytes, Base.gc_bytes() - allocated)
-                sort(setdiff(Workspace.query_items(ws), [id(ws.source)])) == ids || error("Reopen lost items")
+                sort(setdiff(Workspace.query_items(ws), [id(source)])) == ids || error("Reopen lost items")
                 callback_counts(project) == (0, 0) || error("Reopen reran user callbacks")
             finally
                 ws === nothing || Workspace.close_workspace!(ws)
@@ -216,11 +218,11 @@ function measure_work(source)
         work(WORK_NS)
     end
     with_benchmark_cache() do
-        project = BenchProject(; eager=true, work_ns=WORK_NS)
+        project = BenchProject(; source, eager=true, work_ns=WORK_NS)
         ws = nothing
         try
             scan = @elapsed begin
-                ws = Workspace.open_workspace(project, source)
+                ws = Workspace.open_workspace(project)
                 settle!(ws)
             end
             callback_counts(project) == (length(source.items), length(source.items)) || error("Unexpected work callbacks")
@@ -251,19 +253,19 @@ end
 """Cache throughput and materialization latency, with identity processing."""
 function measure_cache(source)
     with_benchmark_cache() do
-        project = BenchProject(; values=joinpath(dirname(Base.active_project()), "values.duckdb"))
+        project = BenchProject(; source, values=joinpath(dirname(Base.active_project()), "values.duckdb"))
         ids = [API.id(x.item) for x in source.items]
         selected, remaining = ids[1:SELECTION_SIZE], ids[SELECTION_SIZE+1:end]
         ws = nothing
         bulk = nothing
         try
             # Persist the selected items before the write probe, so concurrent reads are cache hits.
-            ws = Workspace.open_workspace(project, source)
+            ws = Workspace.open_workspace(project)
             settle!(ws)
             timed_materialize(ws, selected, PAYLOAD_ROWS)
             settle!(ws)
             Workspace.close_workspace!(ws)
-            ws = Workspace.open_workspace(project, source)
+            ws = Workspace.open_workspace(project)
             settle!(ws)
             started = time_ns()
             bulk = Threads.@spawn begin
@@ -284,10 +286,10 @@ function measure_cache(source)
 
             saved_counts = callback_counts(project)
             reopen_s = @elapsed begin
-                ws = Workspace.open_workspace(project, source)
+                ws = Workspace.open_workspace(project)
                 settle!(ws)
             end
-            sort(setdiff(Workspace.query_items(ws), [id(ws.source)])) == sort(ids) || error("Restore lost items")
+            sort(setdiff(Workspace.query_items(ws), [id(source)])) == sort(ids) || error("Restore lost items")
             read_s = timed_materialize(ws, ids, PAYLOAD_ROWS)
             cached_samples = [timed_materialize(ws, selected, PAYLOAD_ROWS) for _ in 1:SELECTION_REPEATS]
             settle!(ws)

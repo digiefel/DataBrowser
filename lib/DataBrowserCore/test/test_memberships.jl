@@ -8,7 +8,9 @@ import DataBrowserCore.Workspace as W
 # gives one value: `point a 1 G H`, `bag G 1 a b` or `mark T`.
 struct MembershipProject <: API.AbstractProject
     values::String
+    root::String
 end
+API.sources(project::MembershipProject) = [DirectorySource(project.root)]
 API.eager(::MembershipProject, ::API.AbstractDataItem) = true
 API.project_name(::MembershipProject) = "memberships"
 API.storage(project::MembershipProject, ::Type{<:API.AbstractDataItem}) = DuckDBStore(project.values)
@@ -85,7 +87,7 @@ end
 function memberships(f; depot=mktempdir(), root=mkpath(joinpath(depot, "files")))
     write_file(name, text) = (path = joinpath(root, name); text === nothing ? rm(path) : write(path, text))
     Base.set_active_project(joinpath(depot, "Project.toml"))
-    ws = open_workspace(MembershipProject(joinpath(depot, "values.duckdb")), DirectorySource(root))
+    ws = open_workspace(MembershipProject(joinpath(depot, "values.duckdb"), root))
     try
         wait_workspace_idle!(ws; timeout=20)
         f(ws, write_file)
@@ -96,8 +98,8 @@ function memberships(f; depot=mktempdir(), root=mkpath(joinpath(depot, "files"))
 end
 
 # The ids of the members of `group`, sorted.
-held(ws, group) = sort(W.select(ws, row -> group in row.groups).id)
-value(ws, x) = haskey(ws, x) ? API.data(only(API.items(select(ws, [x])))) : nothing
+held(ws, group) = sort(filter(row -> group in row.groups, ws).id)
+value(ws, x) = haskey(ws, x) ? API.data(ws[x]) : nothing
 listed(ws, x) = value(ws, x * ":names")
 settles(f) = timedwait(f, 20) === :ok
 
@@ -156,6 +158,20 @@ end
     end
 end
 
+@testset "the process of a group receives the members of the group" begin
+    memberships() do workspace, write_file
+        write_file("x.dat", "point x.dat 1 C\nbag C 0")
+        write_file("y.dat", "point y 2 C\nbag B 0 x.dat")
+        timedwait(() -> haskey(workspace, "B:names") && haskey(workspace, "C:names"), 20)
+        wait_workspace_idle!(workspace; timeout=20)
+        members_of = Dict("B" => ["x.dat"], "C" => ["x.dat", "y"])
+        for (group, members) in members_of
+            received_by_process = split(API.data(workspace["$group:names"]), ",")
+            @test received_by_process == members
+        end
+    end
+end
+
 @testset "reopening gives the same groups without calls" begin
     depot = mktempdir()
     memberships(; depot) do ws, write_file
@@ -178,7 +194,10 @@ const SESSION_PROJECT = """
     module EarlierSession
     using DataBrowserCore, DataBrowserSources
     import DataBrowserAPI as API
-    struct SessionProject <: API.AbstractProject end
+    struct SessionProject <: API.AbstractProject
+        root::String
+    end
+    API.sources(project::SessionProject) = [DirectorySource(project.root)]
     API.project_name(::SessionProject) = "earlier session"
     struct Part <: API.AbstractGroup
         name::String
@@ -197,10 +216,10 @@ const SESSION_PROJECT = """
     # The members of `P` and of `P/1` in the workspace of the files in `root`, with its catalog in `depot`.
     function members(depot, root)
         Base.set_active_project(joinpath(depot, "Project.toml"))
-        workspace = open_workspace(SessionProject(), DirectorySource(root))
+        workspace = open_workspace(SessionProject(root))
         try
             wait_workspace_idle!(workspace; timeout=120)
-            return [sort(DataBrowserCore.Workspace.select(workspace, row -> group in row.groups).id) for group in ("P", "P/1")]
+            return [sort(filter(row -> group in row.groups, workspace).id) for group in ("P", "P/1")]
         finally
             close_workspace!(workspace)
         end

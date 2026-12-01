@@ -1,11 +1,11 @@
 //! Connects web pages to a workspace, without the desktop client:
 //!
 //! ```text
-//!     DATABROWSER_WORKSPACE=FOLDER databrowser-web [PORT]
+//!     DATABROWSER_WORKSPACE=FOLDER DATABROWSER_SOCKETS=SOCKETS databrowser-web [PORT]
 //! ```
 //!
-//! It serves the runtime interface at `ws://localhost:PORT`. The port is 1421 unless one is given,
-//! and 0 takes a free port.
+//! `serve` in Julia logs the values of both variables. The program serves the runtime interface at
+//! `ws://localhost:PORT`. The port is 1421 unless one is given, and 0 takes a free port.
 // TODO: also serve the files of the page. Today Vite serves them, with `npm run dev`.
 
 use databrowser_router::{websocket, workspace_hosts, Router};

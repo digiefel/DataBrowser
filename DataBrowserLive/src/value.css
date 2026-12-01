@@ -33,7 +33,10 @@
   box-shadow: inset 0 -1px var(--line);
 }
 
+/* A long label ends in an ellipsis, so the title never makes the window scroll to the side. */
 .value-label {
+  overflow: hidden;
+  text-overflow: ellipsis;
   font-weight: 600;
 }
 
@@ -99,6 +102,21 @@
 
 .value-body .rows .row:hover > .index {
   background: var(--hover);
+}
+
+/* A drag across the rows of a table selects them, and selects no text. */
+.value-body.selectable .rows {
+  user-select: none;
+}
+
+/* A cell that a view selected, in this window or another one, is tinted; the rows that this view
+   selects are filled. */
+.value-body .rows .row > .marked {
+  background: color-mix(in srgb, var(--accent) 14%, var(--background));
+}
+
+.value-body .rows .row.selected > div {
+  background: var(--selected);
 }
 
 .value-text {

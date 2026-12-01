@@ -6,15 +6,16 @@
 import { chromium } from 'playwright'
 import { createServer } from 'vite'
 import { spawn } from 'node:child_process'
-import { mkdtempSync } from 'node:fs'
+import { mkdtempSync, rmSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
+import { createInterface } from 'node:readline'
 import { strict as assert } from 'node:assert'
 import { fileURLToPath } from 'node:url'
 import { startRouter } from './router.mjs'
 
 const root = fileURLToPath(new URL('../..', import.meta.url))
-// The folder of the workspace, where the host writes the path of its socket.
+// The folder of the project.
 const folder = mkdtempSync(join(tmpdir(), 'databrowser-'))
 const julia = spawn('julia', ['--project=examples', '--threads=auto', '-i', 'DataBrowserLive/test/host.jl', folder], {
   cwd: root,
@@ -25,14 +26,17 @@ const vite = await createServer({ root: fileURLToPath(new URL('..', import.meta.
 const browser = await chromium.launch({ channel: 'chromium', headless: true, args: ['--enable-unsafe-webgpu'] })
 let router
 try {
-  // The host prints the folder once it serves.
-  await new Promise(resolve => julia.stdout.on('data', text => String(text).includes('Runtime interface') && resolve()))
+  // The host prints the start of the path of its socket once it serves.
+  const sockets = await new Promise(resolve => createInterface(julia.stdout).on('line', line => {
+    const found = line.match(/Runtime interface at (.*)/)
+    if (found) resolve(found[1])
+  }))
   await vite.listen()
   const page = await browser.newPage({ viewport: { width: 1000, height: 600 }, colorScheme: 'light' })
   const errors = []
   page.on('pageerror', error => errors.push(String(error)))
 
-  router = await startRouter(page, folder, vite)
+  router = await startRouter(page, { DATABROWSER_WORKSPACE: folder, DATABROWSER_SOCKETS: sockets }, vite)
   await page.goto(vite.resolvedUrls.local[0])
 
   // What a screenshot of a plot shows: the number of its colours, the colour of its background,
@@ -79,13 +83,13 @@ try {
   }
 
   // The table shows the two selected items, and the plot draws them.
-  const rows = page.locator('.rows .row')
+  const rows = page.locator('[data-id="w-table"] .rows .row')
   await rows.nth(1).waitFor()
   const first = await picture()
 
   // A selection made in Julia reaches the table and the plot without a request from the client.
   julia.stdin.write('select!(workspace, selection(workspace).id[1:1])\n')
-  await page.waitForFunction(() => document.querySelectorAll('.rows .row').length === 1)
+  await page.waitForFunction(() => document.querySelectorAll('[data-id="w-table"] .rows .row').length === 1)
   await changed(first)
 
   // New code of the plot, defined in Julia, reaches the plot without a request from the client.
@@ -110,8 +114,7 @@ try {
   await named('Swapped')
   await changed(points)
 
-  // Alt+V splits the window of the plot, and the new window shows the same plot view with a
-  // figure of its own.
+  // Alt+V splits the window of the plot, and the new window shows a copy of the plot view.
   await canvas(0).click()
   const windows = await page.locator('db-window').count()
   await page.keyboard.press('Alt+V')
@@ -125,7 +128,9 @@ try {
   router?.close()
   await browser.close()
   await vite.close()
-  julia.kill('SIGKILL')
+  // SIGTERM lets Julia remove its socket and its temporary folders.
+  if (julia.kill()) await new Promise(resolve => julia.on('exit', resolve))
+  rmSync(folder, { recursive: true, force: true })
 }
 // The runtime client of the check would otherwise connect again without end.
 process.exit()

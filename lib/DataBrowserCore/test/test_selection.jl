@@ -8,6 +8,7 @@ import DataBrowserCore.Workspace as W
 struct ChipsProject <: AbstractProject end
 DataBrowserAPI.eager(::ChipsProject, ::DataBrowserAPI.AbstractDataItem) = true
 DataBrowserAPI.project_name(::ChipsProject) = "chips"
+DataBrowserAPI.sources(::ChipsProject) = [ChipsSource()]
 struct ChipsSource <: AbstractDataSource end
 struct ChipsFile <: AbstractDataSourceItem end
 DataBrowserAPI.id(::ChipsSource) = "chips"
@@ -38,17 +39,17 @@ DataBrowserAPI.process(::ChipsProject, ::Sweep{:read}) = [
 ]
 
 @testset "select gives the items as a table" begin
-    workspace = W.open_workspace(ChipsProject(), ChipsSource(); cache=false)
+    workspace = W.open_workspace(ChipsProject(); cache=false)
     try
         W.wait_workspace_idle!(workspace; timeout=20)
-        selection = W.select(workspace, ["IV_A", "IV_B"])
+        selection = workspace[["IV_A", "IV_B"]]
         @test selection.label == ["IV_A", "IV_B"]
         @test selection.device == ["D2", "D3"]
         @test isequal(selection.gap, [5.0, missing])
         @test [x.data.V for x in selection] == [[0.0, 1.0], [0.0, 2.0]]
 
         on_d2 = filter(x -> x.device == "D2", selection)
-        @test on_d2 isa W.Selection && on_d2.label == ["IV_A"]
+        @test on_d2 isa W.ItemTable && on_d2.label == ["IV_A"]
         @test only(on_d2.data).V == [0.0, 1.0]
         @test occursin("IV_B", sprint(show, MIME"text/plain"(), selection))
 
@@ -69,11 +70,11 @@ DataBrowserAPI.process(::ChipsProject, ::Sweep{:read}) = [
     end
 end
 
-@testset "select(workspace, f) follows the items" begin
-    workspace = W.open_workspace(ChipsProject(), ChipsSource(); cache=false)
+@testset "filter(f, workspace) follows the items" begin
+    workspace = W.open_workspace(ChipsProject(); cache=false)
     try
         W.wait_workspace_idle!(workspace; timeout=20)
-        sweeps() = W.select(workspace, row -> startswith(row.id, "IV") && !("bad" in row.tags)).id
+        sweeps() = filter(row -> startswith(row.id, "IV") && !("bad" in row.tags), workspace).id
         follows(ids) = timedwait(() -> sweeps() == ids, 20) === :ok
         @test sweeps() == ["IV_A", "IV_B"]
         W.tag!(workspace, W.Tag("bad"))
@@ -85,7 +86,7 @@ end
 end
 
 @testset "a computation reads items of the workspace" begin
-    workspace = W.open_workspace(ChipsProject(), ChipsSource(); cache=false)
+    workspace = W.open_workspace(ChipsProject(); cache=false)
     try
         W.wait_workspace_idle!(workspace; timeout=20)
         sweeps = W.materialize_items(workspace, ["IV_A", "IV_B"])

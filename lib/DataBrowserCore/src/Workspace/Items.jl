@@ -18,15 +18,15 @@
 # The bookkeeper writes the columns in place, and windows and scripts read them without a lock. Each
 # time something changed, the bookkeeper also *publishes* a `Version`: the columns, with the
 # metadata, the errors and the counts as they were then, and the next *generation*, a number that
-# increases by one each time, so that `select(workspace, f)` can wait for an answer that shows a
+# increases by one each time, so that `filter(f, workspace)` can wait for an answer that shows a
 # given change. It publishes at most once every `PUBLISH_INTERVAL`, which is 0.05 s, while work
 # runs, and at once when the work ends. Besides the items, windows and scripts read the *shared
 # state*, which holds the items selected in the browser and the tags.
 #
 # Windows and scripts *ask for* an item when they need its result: a window for the items that it
-# shows, through `select(workspace, ids)`, and a script with `select(workspace, ids)` or with
+# shows, through `workspace[ids]`, and a script with `workspace[id]`, `workspace[ids]` or
 # `evaluate`, which gives the value of a `Computation`. The bookkeeper then runs it ahead of the
-# background work. A second task, `answer!`, updates the answers of `select(workspace, f)`:
+# background work. A second task, `answer!`, updates the answers of `filter(f, workspace)`:
 #
 # ```text
 #  bookkeeper ── writes ─▶ the columns ── read by ──▶ items, haskey, label, metadata, readiness
@@ -36,7 +36,7 @@
 #     answer! ◀── the shared state: selection, tags ◀── published by tag!, untag!, select!,
 #        │                                              with the next generation
 #        ▼
-#     the answers of select(workspace, f)
+#     the answers of filter(f, workspace)
 # ```
 
 const PUBLISH_INTERVAL = 0.05
@@ -50,7 +50,7 @@ Publish a new [`Version`](@ref) of the items, with the next generation, when an 
 """
 function publish!(workspace::Workspace)::Nothing
     engine, items = workspace.engine, workspace.items
-    working = workspace.running > 0 || !isempty(engine.queue) || !workspace.listed
+    working = workspace.running > 0 || !isempty(engine.queue) || !sources_listed(workspace)
     ## The status of the workspace follows the start and the end of the work.
     changed = !isempty(workspace.changed) || engine.errors !== (@atomic items.version).errors || working != items.working
     (changed && (!(working && items.working) || time() - items.published_at >= PUBLISH_INTERVAL)) || return nothing
@@ -78,10 +78,10 @@ function publish!(workspace::Workspace)::Nothing
     return nothing
 end
 
-# ## The answers of `select(workspace, f)`
+# ## The answers of `filter(f, workspace)`
 #
-# `select(workspace, f)` gives the items for which `f` returns `true`, such as the items with a
-# tag, in the order of their rows in the table ([`Selection.jl`](Selection.md)). Its *answer* is a `Selection`,
+# `filter(f, workspace)` gives the items for which `f` returns `true`, such as the items with a
+# tag, in the order of their rows in the table ([`ItemTable.jl`](ItemTable.md)). Its *answer* is an `ItemTable`,
 # a table with one row for each of these items, as in a spreadsheet. The answer comes from a task of
 # the workspace, which runs `f` again only on the items that change. For example, with
 #
@@ -89,25 +89,25 @@ end
 # checked(x) = "check" in x.tags
 # ```
 #
-# a first call of `select(workspace, checked)` runs `checked` on every item. When a script then adds
+# a first call of `filter(checked, workspace)` runs `checked` on every item. When a script then adds
 # the tag `check` to the item `a2`, `tag!` publishes the shared state at the next generation, say
-# 413, before it returns. The next call of `select(workspace, checked)` waits for an answer of
+# 413, before it returns. The next call of `filter(checked, workspace)` waits for an answer of
 # generation 413 or later, which the task makes by running `checked` on `a2` alone, and
-# so the answer holds `a2`. Each call of `select(workspace, f)` waits in this way for an answer that
+# so the answer holds `a2`. Each call of `filter(f, workspace)` waits in this way for an answer that
 # shows every change published before the call. A new result counts once the bookkeeper publishes it.
 #
 # The task recognizes a function of an earlier call when the two are `===`, and runs a new function
 # on every item. After that, an item changes when it is added or removed, when it gets a new result,
 # or when its label, groups, metadata or tags change. So a function that reads anything other than
-# what `select` gives it, such as the readiness of the item or a global variable, can give an
+# what `filter` gives it, such as the readiness of the item or a global variable, can give an
 # answer that is out of date.
 
 """
     answer!(items, workspace)
 
-Internal. The task that updates the answers of `select(workspace, f)`, until `close(items)`. The
+Internal. The task that updates the answers of `filter(f, workspace)`, until `close(items)`. The
 workspace starts this task when it opens. The task wakes each time the bookkeeper publishes a version of
-the table, the shared state changes, or a call of `select` finds its answer out of date (through
+the table, the shared state changes, or a call of `filter` finds its answer out of date (through
 `items.asking`), and then
 
 1. finds the items that changed since it last woke: the items that the bookkeeper gave it, and the items
@@ -123,7 +123,7 @@ When `f` throws on an item, the task leaves the item out, and logs the first err
 The task runs the functions one after another, so a slow function delays the answers of the others.
 However, it takes no lock of the catalog, so a slow function delays neither the publishing task nor
 the bookkeeper. The task holds the answer of each function until 10 seconds after the last call of
-`select` with it, and then drops it, so that it stops running the functions that no window or script
+`filter` with it, and then drops it, so that it stops running the functions that no window or script
 uses any more. A later call with the function runs it on every item again.
 """
 function answer!(items::Items, workspace::Workspace)::Nothing
@@ -156,16 +156,16 @@ function answer!(items::Items, workspace::Workspace)::Nothing
             ## Without functions, the task keeps nothing, and the next function runs on every item.
             isempty(functions) && continue
             present(n) = version.columns.version[n] != 0
-            ## The answers stay as they are when no item that `select` shows changed.
+            ## The answers stay as they are when no item that `filter` shows changed.
             remade = Any[]
             if !isempty(changed) || any(f -> !haskey(passed, f), functions)
-                ## What `select` gives each function, with `missing` for each metadata key that an
+                ## What `filter` gives each function, with `missing` for each metadata key that an
                 ## item does not have: of the changed items, or of every item when a function is
                 ## new.
                 ## TODO(scale): a new function runs on every item.
                 asked = any(f -> !haskey(passed, f), functions) ? filter(present, Int32(1):Int32(length(version.columns.id))) :
                     filter(present, collect(changed))
-                table = Selection(workspace, version, shared, asked; every=true)
+                table = ItemTable(workspace, version, shared, asked; every=true)
                 ## The functions of a script run in the latest world, so that they can call the code
                 ## that the script defined after the workspace opened.
                 for f in functions
@@ -176,7 +176,7 @@ function answer!(items::Items, workspace::Workspace)::Nothing
                         pass = try
                             Base.invokelatest(f, row) === true
                         catch error
-                            @error("A function given to `select` failed: the items it fails on are left out",
+                            @error("A function given to `filter` failed: the items it fails on are left out",
                                 item = version.columns.id[n], exception = (error, catch_backtrace()), _id = objectid(f), maxlog = 1)
                             false
                         end
@@ -192,7 +192,7 @@ function answer!(items::Items, workspace::Workspace)::Nothing
             end
             ## The answers that are new, or whose items or cells changed, copy the cells of this
             ## version. Typed, so that a new function compiles nothing here.
-            answers = Dict{Any,Any}(f => Selection(workspace, version, shared, passed[f]) for f in remade)
+            answers = Dict{Any,Any}(f => ItemTable(workspace, version, shared, passed[f]) for f in remade)
             @lock items.lock begin
                 for f in functions
                     answer = items.answers[f]
@@ -202,7 +202,7 @@ function answer!(items::Items, workspace::Workspace)::Nothing
             end
         end
     catch error
-        @error "The answers of `select` stopped following the workspace" exception = (error, catch_backtrace())
+        @error "The answers of `filter` stopped following the workspace" exception = (error, catch_backtrace())
     finally
         close(items)
     end
@@ -215,7 +215,7 @@ end
 Internal. Stop the task [`answer!`](@ref) of the table `items`, and wake
 the calls that wait for them:
 
-- `select`, `evaluate` and `materialize_items`, which reads items from their stores, throw the error
+- `filter`, `workspace[ids]`, `evaluate` and `materialize_items`, which reads items from their stores, throw the error
   "The workspace was closed";
 - `wait_workspace_idle!`, which waits until the workspace has no work left, returns.
 
@@ -233,8 +233,8 @@ end
 # The functions below read one item from the version of the table published last, without a lock and
 # without waiting. A change of the item shows in them once the publishing task publishes it:
 # immediately while a call waits or when no work is left, and otherwise within about
-# `PUBLISH_INTERVAL`, 0.05 s. To wait until an item is computed, call `select(workspace, ids)`
-# instead, which also asks for the item.
+# `PUBLISH_INTERVAL`, 0.05 s. To wait until an item is computed, read `workspace[id]` instead,
+# which also asks for the item.
 #
 # The *number* of the item `x` in `version` is the position of its row in that version of the
 # table, or 0 when `version` does not have the item.
@@ -257,8 +257,8 @@ Base.@constprop :aggressive cell(workspace::Workspace, x::AbstractString, name::
     items(workspace) -> Vector{String}
 
 The ids of the items of the workspace, groups included, in the order of their rows in the table: the
-ids for which `haskey` is true. To read the label, tags and metadata of many items, call
-[`select`](@ref).
+ids for which `haskey` is true. To read the label, tags and metadata of many items, index the
+workspace with their ids, `workspace[ids]`.
 """
 function items(workspace::Workspace)::Vector{String}
     columns = (@atomic workspace.items.version).columns
@@ -268,20 +268,20 @@ end
 """
     haskey(workspace, id) -> Bool
 
-Whether the workspace has an item with the id `id`, so that [`select`](@ref) can give it. The ids
+Whether the workspace has an item with the id `id`, so that `workspace[id]` can give it. The ids
 that come from the browser, such as the items selected in it or a view that it saved, can include
-items that the workspace does not have yet, or no longer has. `select(workspace, ids)` throws for
-such an id, so check these ids with `haskey` first.
+items that the workspace does not have yet, or no longer has. `workspace[ids]` throws a `KeyError`
+for such an id, so check these ids with `haskey` first.
 """
 Base.haskey(workspace::Workspace, x::AbstractString)::Bool = number((@atomic workspace.items.version), x) != 0
 
 # TODO(query model): the browser reads the groups that hold an item with the internal `groups`,
-# until `select` can find them with the query model planned in the roadmap (0.5.0).
+# until `filter` can find them with the query model planned in the roadmap (0.5.0).
 """
     groups(workspace, id) -> Vector{String}
 
 Internal. The ids of the groups that hold the item `id` among their members, as in the column
-`groups` of a [`Selection`](@ref).
+`groups` of an [`ItemTable`](@ref).
 """
 groups(workspace::Workspace, x::AbstractString)::Vector{String} = copy(cell(workspace, x, :groups, String[]))
 
@@ -302,7 +302,7 @@ groups(workspace::Workspace, x::AbstractString)::Vector{String} = copy(cell(work
 """
     label(workspace, id) -> String
 
-The label of the item `id`, as in the column `label` of a [`Selection`](@ref), or the id itself
+The label of the item `id`, as in the column `label` of an [`ItemTable`](@ref), or the id itself
 while no version of the item has a result, and for an id that the workspace does not have.
 """
 label(workspace::Workspace, x::AbstractString)::String = cell(workspace, x, :label, String(x))
@@ -326,9 +326,9 @@ source_item_id(workspace::Workspace, x::AbstractString)::String = cell(workspace
 """
     metadata(workspace, id) -> Dict{Symbol,Any}
 
-The metadata of the item `id`, as in the metadata columns of a [`Selection`](@ref), in a new
+The metadata of the item `id`, as in the metadata columns of an [`ItemTable`](@ref), in a new
 dictionary that the caller may change. The dictionary leaves out the keys that the item does not
-have, where a `Selection` has `missing`. An id that the workspace does not have gives an empty
+have, where an `ItemTable` has `missing`. An id that the workspace does not have gives an empty
 dictionary.
 """
 function metadata(workspace::Workspace, x::AbstractString)::Dict{Symbol,Any}

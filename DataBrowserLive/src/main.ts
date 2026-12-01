@@ -1,5 +1,7 @@
 // The shell: a tiling window system. Windows divide the screen and each shows one view of the
-// workspace. The layout, a tree of splits, is stored in the workspace at the address `layout`.
+// workspace, a terminal or a REPL. A view lives as long as a window shows it: a split makes a copy
+// of the view, and closing its last window removes it, which undo brings back. The layout, a tree
+// of splits, is stored in the workspace at the address `layout`.
 // TODO: detach a window into an OS window, and show a layout inside a window.
 // TODO: the zoomed window and the focused window are kept by each client and lost at a restart.
 
@@ -14,13 +16,21 @@ import { renderers, type View } from './renderer'
 import { commands, keyOf, run } from './commands'
 import { pick } from './picker'
 import { toggleStatus } from './status'
-import { ancestors, insert, isSplit, leaves, neighbor, place, remove, tile, type Direction, type Layout, type Leaf, type Rect, type Split } from './layout'
+import { ancestors, insert, isSplit, leaves, neighbor, place, remove, type Direction, type Layout, type Leaf, type Rect, type Split } from './layout'
 
 // Whether two JSON values are equal, whatever the order of their keys.
 const same = (a: any, b: any): boolean =>
   a === b ||
   (!!a && !!b && typeof a === 'object' && typeof b === 'object' &&
     Object.keys(a).length === Object.keys(b).length && Object.keys(a).every(key => same(a[key], b[key])))
+
+// Whether a window shows a terminal or a REPL, such as `terminal/3f2a`, rather than a view of the workspace.
+const terminal = (view: string) => /^(terminal|repl)\//.test(view)
+// A new id of a window, a terminal or a REPL.
+const fresh = () => crypto.randomUUID().slice(0, 8)
+
+/** A change of the windows, as undo and redo take it: the layout before and after it, and the focused window in each. */
+type Step = { before: Layout | undefined; after: Layout | undefined; focused: [string, string] }
 
 // The desktop client gives its page the address of its router. A page in a browser reaches the
 // program `databrowser-web`, at its usual port.
@@ -112,7 +122,7 @@ class DBWindow extends HTMLElement {
     draw(body, { subscribe, read: rt.read, write: rt.write, request: rt.request }, view)
   }
 
-  // Closing a window leaves the view and its state alone.
+  // Stop drawing, and leave the screen.
   close() {
     for (const stop of this.stops) stop()
     this.remove()
@@ -124,10 +134,9 @@ class DBTiling extends HTMLElement {
   views = new Map<string, View>()
   // The label of each view, by its id.
   labels = new Map<string, string>()
-  // The layout stored in the workspace. Until the workspace has one, every view gets a window.
+  // The layout on screen, which the workspace keeps; `undefined` when the screen has no window.
   layout: Layout | undefined
-  // The layout on screen, and the place of each of its windows and splits.
-  root: Layout | undefined
+  // The place of each window and split of the layout.
   rects = new Map<string, Rect>()
   borders: { split: Split; rect: Rect }[] = []
   windows = new Map<string, DBWindow>()
@@ -138,33 +147,36 @@ class DBTiling extends HTMLElement {
   // The number of layouts written by this client, and the text of the last one.
   written = 0
   echo: unknown = undefined
+  // The changes of the windows that undo and redo take back, the latest last.
+  undone: Step[] = []
+  redone: Step[] = []
+  // The views that this client removed, as the workspace kept them, by id: undo and redo add them again.
+  removed = new Map<string, unknown>()
+  // The changes of the windows run one after the other, as each may wait for the host; `busy` counts those that wait or run.
+  chain = Promise.resolve()
+  busy = 0
   screen = document.createElement('div')
   status = document.createElement('footer')
   // Where a window dragged by its title bar would land.
   preview = document.createElement('div')
   // How far the workspace has got: a word, counts and a bar while it works. A click opens the status window.
   work = document.createElement('button')
+  // What an empty screen shows: the button that opens a first window.
+  blank = document.createElement('button')
 
   connectedCallback() {
     this.screen.className = 'screen'
     this.preview.className = 'drop'
     this.preview.hidden = true
-    this.screen.append(this.preview)
+    this.blank.className = 'blank'
+    this.blank.dataset.command = 'window.open-view'
+    this.blank.append('Open view', Object.assign(document.createElement('kbd'), { textContent: keyOf('window.open-view') ?? '' }))
+    this.screen.append(this.preview, this.blank)
     this.append(this.screen, this.status)
     new ResizeObserver(() => this.render()).observe(this.screen)
 
     // Follow the views of the workspace.
-    rt.subscribe('views', async () => {
-      const reply = await rt.read('views')
-      this.views.clear()
-      this.labels.clear()
-      for (const row of reply.kind === 'views' ? reply.table.toArray() : []) {
-        this.views.set(row.id, { id: row.id, kind: row.kind, inputs: JSON.parse(row.inputs), outputs: JSON.parse(row.outputs), state: JSON.parse(row.state) })
-        this.labels.set(row.id, row.label)
-      }
-      this.loaded.views = true
-      this.render()
-    })
+    rt.subscribe('views', () => this.list())
 
     // Read the layout at start, and follow it: another client of the workspace may change it.
     // A workspace without a layout fails the read.
@@ -176,14 +188,18 @@ class DBTiling extends HTMLElement {
       // The answer to this client's own write changes nothing; applying it would replace the tree under a drag.
       // TODO: a layout from another client that arrives during a drag still replaces the tree.
       if (text && same(JSON.parse(text), this.echo)) return
-      this.layout = text ? JSON.parse(text) : undefined
+      this.layout = text ? (JSON.parse(text) ?? undefined) : undefined
       this.loaded.layout = true
       this.render()
     }
     read()
     rt.subscribe('layout', read)
 
-    // Follow the status of the workspace.
+    // Follow the status of the workspace. The text and the bar change in place: an element replaced
+    // between the press and the release of the mouse would lose the click.
+    const words = document.createElement('span')
+    const bar = document.createElement('progress')
+    this.work.replaceChildren(words, bar)
     this.work.className = 'work'
     this.work.title = 'Status'
     this.work.onclick = () => toggleStatus(rt, this.work.classList.contains('failed'))
@@ -197,23 +213,34 @@ class DBTiling extends HTMLElement {
         s.busy && s.read < s.sources ? ['Reading', s.read, s.sources] :
         s.busy ? ['Processing', s.completed, s.total] :
         s.errors ? ['Errors', s.errors, 0] : ['Ready', s.items, 0]
-      this.work.textContent = all ? `${word} ${done}/${all}` : `${word} ${done}`
-      if (all) this.work.append(Object.assign(document.createElement('progress'), { max: all, value: done }))
+      words.textContent = all ? `${word} ${done}/${all}` : `${word} ${done}`
+      bar.hidden = !all
+      if (all) Object.assign(bar, { max: all, value: done })
       this.work.classList.toggle('failed', !s.busy && s.errors > 0)
     })
 
-    // Change the layout around the focused window, show it, and store it in the workspace. A terminal
-    // or a REPL that no window shows any more stops, as a terminal stops when its last tab closes.
-    const change = (f: (root: Layout, leaf: Leaf) => Layout) => {
-      const leaf = this.root && leaves(this.root).find(leaf => leaf.id === this.focused)
-      if (!this.root || !leaf) return
-      const terminals = leaves(this.root).filter(leaf => /^(terminal|repl)\//.test(leaf.view))
-      this.layout = f(this.root, leaf)
-      const kept = new Set(leaves(this.layout).map(leaf => leaf.view))
-      for (const { view } of terminals) if (!kept.has(view)) rt.request(view, `${view.split('/')[0]}.stop`, {}).catch(() => {})
-      this.store()
-      this.render()
-    }
+    // Change the layout around the focused window, as `f` gives it from a copy of the layout and of
+    // the focused window. `f` may wait for the host, as when it adds a view, and may move the focus.
+    // Undo takes the change back, unless `record` is false or nothing changed.
+    const change = (f: (root: Layout, leaf: Leaf) => Layout | undefined | Promise<Layout | undefined>, record = true) =>
+      this.queue(async () => {
+        const before = this.layout
+        const root = before && structuredClone(before)
+        const leaf = root && leaves(root).find(leaf => leaf.id === this.focused)
+        if (!root || !leaf) return
+        const focused = this.focused
+        const after = await f(root, leaf)
+        if (record && !same(before, after)) this.remember(before, after, [focused, this.focused])
+        await this.go(after, before)
+      })
+    // On an empty screen, a first window shows what `make` gives.
+    const first = (make: () => string | Promise<string>) =>
+      this.queue(async () => {
+        const after = { id: fresh(), view: await make() }
+        this.remember(undefined, after, ['', after.id])
+        this.focused = after.id
+        await this.go(after, undefined)
+      })
     const focus = (id: string | undefined) => {
       if (!id || id === this.focused) return
       this.focused = id
@@ -221,10 +248,19 @@ class DBTiling extends HTMLElement {
       this.render()
     }
 
-    // The new window shows the same view, as a split does in Vim, and takes the focus.
+    // The new window shows a copy of the view of the focused window, with its settings, which goes its
+    // own way from then on; nothing is selected in the copy. A terminal or a REPL splits into a new one.
     const split = (direction: Split['split']) => () =>
-      change((root, leaf) => {
-        const second = { id: crypto.randomUUID().slice(0, 8), view: leaf.view, label: leaf.label }
+      change(async (root, leaf) => {
+        let view = `${leaf.view.split('/')[0]}/${fresh()}`
+        if (!terminal(leaf.view)) {
+          const reply = await rt.read(`view/${leaf.view}`)
+          if (reply.kind !== 'view') return root
+          delete reply.view.output
+          view = (await rt.request('views', 'view.add', { view: reply.view })).id
+          await this.list()
+        }
+        const second = { id: fresh(), view }
         this.focused = second.id
         this.zoomed = ''
         return insert(root, leaf, second, direction)
@@ -232,7 +268,20 @@ class DBTiling extends HTMLElement {
     commands.set('window.split-right', { title: 'Split right', run: split('right') })
     commands.set('window.split-down', { title: 'Split down', run: split('down') })
 
-    // The other side of the split takes the place of the closed window. The last window stays.
+    // A second window on the same view, or terminal, on the right of the focused one.
+    commands.set('window.mirror', {
+      title: 'Mirror window',
+      run: () =>
+        change((root, leaf) => {
+          const second = { id: fresh(), view: leaf.view, label: leaf.label }
+          this.focused = second.id
+          this.zoomed = ''
+          return insert(root, leaf, second, 'right')
+        }),
+    })
+
+    // The other side of the split takes the place of the closed window, and the view of the window goes
+    // with it, unless another window shows it.
     commands.set('window.close', {
       title: 'Close window',
       run: () =>
@@ -244,6 +293,30 @@ class DBTiling extends HTMLElement {
         }),
     })
 
+    // Undo and redo the changes of the windows. A view that a change removed comes back as it was.
+    commands.set('window.undo', {
+      title: 'Undo',
+      run: () =>
+        this.queue(async () => {
+          const step = this.undone.pop()
+          if (!step) return
+          this.redone.push(step)
+          this.focused = step.focused[0]
+          await this.go(step.before, step.after)
+        }),
+    })
+    commands.set('window.redo', {
+      title: 'Redo',
+      run: () =>
+        this.queue(async () => {
+          const step = this.redone.pop()
+          if (!step) return
+          this.undone.push(step)
+          this.focused = step.focused[1]
+          await this.go(step.after, step.before)
+        }),
+    })
+
     commands.set('window.zoom', {
       title: 'Zoom window',
       run: () => {
@@ -252,36 +325,49 @@ class DBTiling extends HTMLElement {
       },
     })
 
-    // Open a view, a running terminal or REPL, or a new one, in the focused window. Views with no window come first.
+    // Show what `make` gives in the focused window, in place of what it showed, or in a first window on an empty screen.
+    const show = (make: () => string | Promise<string>) => {
+      if (!this.layout) return first(make)
+      change(async (root, leaf) => {
+        leaf.view = await make()
+        // A terminal or a REPL keeps its label in each window that shows it.
+        leaf.label = leaves(root).find(other => other.view === leaf.view && other !== leaf)?.label
+        return root
+      })
+    }
+
+    // Choose what the focused window shows: a new view of a kind, a running terminal or REPL, or a
+    // new one. Each kind is listed by its name alone; a running terminal or REPL by its own label.
+    // A new view can be of each kind that a view type of the host declares and that a renderer of this client draws.
     commands.set('window.open-view', {
       title: 'Open view',
-      run: () => {
-        const shown = this.root ? leaves(this.root).map(leaf => leaf.view) : []
-        const windows = (id: string) => shown.filter(view => view === id).length
-        const views = [...this.views.values()]
-          .sort((a, b) => windows(a.id) - windows(b.id))
-          .map(view => ({ label: this.labels.get(view.id) ?? view.id, detail: view.kind, hint: windows(view.id) ? '' : 'No window', value: view.id }))
-        // A terminal or a REPL runs while a window shows it.
-        const running = [...new Set(shown.filter(view => /^(terminal|repl)\//.test(view)))].map(view => ({
-          label: this.label(leaves(this.root!).find(leaf => leaf.view === view)!),
-          detail: view.startsWith('repl/') ? 'REPL' : 'terminal',
-          value: view,
+      run: async () => {
+        const types = await rt.read('viewtypes').then(reply => (reply.kind === 'table' ? reply.table.toArray() : []), () => [])
+        // The host gives the id of the new view. Two view types of one kind are told apart by the name of the type.
+        const drawn = types.filter(({ kind }) => renderers.has(kind))
+        const kinds = drawn.map(({ type, kind }) => ({
+          label: kind,
+          detail: drawn.filter(other => other.kind === kind).length > 1 ? type : '',
+          value: async () => {
+            const { id } = await rt.request('views', 'view.add', { type })
+            await this.list()
+            return id as string
+          },
         }))
-        const fresh = crypto.randomUUID().slice(0, 8)
+        // A terminal or a REPL runs while a window shows it.
+        const shown = this.layout ? leaves(this.layout) : []
+        const running = [...new Set(shown.map(leaf => leaf.view).filter(terminal))].map(view => ({
+          label: this.label(shown.find(leaf => leaf.view === view)!),
+          detail: view.startsWith('repl/') ? 'REPL' : 'terminal',
+          value: () => view,
+        }))
         const choices = [
-          ...views,
+          ...kinds,
           ...running,
-          { label: 'New terminal', detail: 'terminal', value: `terminal/${fresh}` },
-          { label: 'New REPL', detail: 'REPL', value: `repl/${fresh}` },
+          { label: 'terminal', detail: '', value: () => `terminal/${fresh()}` },
+          { label: 'REPL', detail: '', value: () => `repl/${fresh()}` },
         ]
-        pick('View', choices, id =>
-          change((root, leaf) => {
-            leaf.view = id
-            // A terminal or a REPL keeps its label in each window that shows it.
-            leaf.label = leaves(root).find(other => other.view === id && other !== leaf)?.label
-            return root
-          }),
-        )
+        pick('View', choices, show)
       },
     })
 
@@ -290,11 +376,11 @@ class DBTiling extends HTMLElement {
     commands.set('window.rename', {
       title: 'Rename window',
       run: () => {
-        const view = this.root && leaves(this.root).find(leaf => leaf.id === this.focused)?.view
+        const view = this.layout && leaves(this.layout).find(leaf => leaf.id === this.focused)?.view
         if (!view) return
         this.windows.get(this.focused)?.rename(label => {
           // The window shows the label of a view at once; the table `views` brings it back shortly after.
-          if (!/^(terminal|repl)\//.test(view)) {
+          if (!terminal(view)) {
             this.labels.set(view, label || view)
             this.render()
             return rt.write(`view/${view}/label`, label)
@@ -307,19 +393,11 @@ class DBTiling extends HTMLElement {
       },
     })
 
-    // A terminal or a REPL whose process exited closes its windows. When it has the only window, that
-    // window shows the first view of the workspace instead.
+    // A terminal or a REPL whose process exited closes its windows.
     this.addEventListener('db-exited', event => {
-      const view = this.root && leaves(this.root).find(leaf => leaf.id === (event.target as HTMLElement).closest<DBWindow>('db-window')?.dataset.id)?.view
+      const view = this.layout && leaves(this.layout).find(leaf => leaf.id === (event.target as HTMLElement).closest<DBWindow>('db-window')?.dataset.id)?.view
       if (!view) return
-      change(root => {
-        for (const leaf of leaves(root)) {
-          if (leaf.view !== view) continue
-          if (!isSplit(root)) return this.views.size ? { id: leaf.id, view: [...this.views.keys()][0] } : root
-          root = remove(root, leaf)
-        }
-        return root
-      })
+      change(root => leaves(root).filter(leaf => leaf.view === view).reduce<Layout | undefined>((rest, leaf) => rest && remove(rest, leaf), root), false)
     })
 
     // The terminal renderer tells its window the title that the program sets.
@@ -341,13 +419,16 @@ class DBTiling extends HTMLElement {
     })
 
     // Show a new terminal or REPL in a new window below the focused one. Its window starts the shell of the user, or the REPL.
-    const open = (kind: 'terminal' | 'repl') => () =>
+    const open = (kind: 'terminal' | 'repl') => () => {
+      const view = `${kind}/${fresh()}`
+      if (!this.layout) return first(() => view)
       change((root, leaf) => {
-        const second = { id: crypto.randomUUID().slice(0, 8), view: `${kind}/${crypto.randomUUID().slice(0, 8)}` }
+        const second = { id: fresh(), view }
         this.focused = second.id
         this.zoomed = ''
         return insert(root, leaf, second, 'down')
       })
+    }
     commands.set('terminal.new', { title: 'New terminal', run: open('terminal') })
     commands.set('repl.new', { title: 'New REPL', run: open('repl') })
 
@@ -395,6 +476,8 @@ class DBTiling extends HTMLElement {
     // Dragging a border resizes its split. Dragging a title bar moves its window: a preview shows where
     // the window lands, and the drop puts it beside a window, beside the whole screen, or in the place of a window.
     let border: { split: Split; rect: Rect } | undefined
+    // The layout before a border moved, for undo.
+    let resized: Layout | undefined
     let carried: { id: string; x: number; y: number } | undefined
     // Where the carried window lands: the side of the window `id`, or of the screen when `id` is empty, or the place of the window `id`.
     let drop: { id: string; side: Direction } | { id: string; side: 'centre' } | undefined
@@ -408,9 +491,10 @@ class DBTiling extends HTMLElement {
       const target = event.target as HTMLElement
       if (target.closest('button')) return
       border = this.borders[Number(target.closest<HTMLElement>('.border')?.dataset.index)]
+      if (border) resized = structuredClone(this.layout)
       // A window moves only when another window is on screen beside it.
       const id = target.closest('header')?.closest<HTMLElement>('db-window')?.dataset.id
-      if (id && this.root && isSplit(this.root) && !this.zoomed) carried = { id, x: event.clientX, y: event.clientY }
+      if (id && this.layout && isSplit(this.layout) && !this.zoomed) carried = { id, x: event.clientX, y: event.clientY }
       if (border || carried) this.setPointerCapture(event.pointerId)
     })
     this.addEventListener('pointermove', event => {
@@ -459,14 +543,14 @@ class DBTiling extends HTMLElement {
       else if (drop) {
         const { id, side } = drop
         change((root, leaf) => {
-          const rest = remove(root, leaf)
+          const rest = remove(root, leaf)!
           const target = id ? leaves(rest).find(other => other.id === id) : rest
           return target ? insert(rest, target, leaf, side) : root
         })
       }
       // The border moved on screen during the drag; the workspace gets the layout once, at the end.
-      if (border) {
-        this.layout = this.root
+      if (border && !same(resized, this.layout)) {
+        this.remember(resized, this.layout, [this.focused, this.focused])
         this.store()
       }
       border = undefined
@@ -485,30 +569,114 @@ class DBTiling extends HTMLElement {
     )
   }
 
-  // Put every window and border of the layout in its place, and close the windows that left the layout.
-  // Store the layout in the workspace.
+  // Run `f` after the changes of the windows before it.
+  queue(f: () => Promise<void>) {
+    this.busy++
+    this.chain = this.chain
+      .then(f)
+      .catch(error => console.error(error))
+      .finally(() => {
+        this.busy--
+        this.render()
+      })
+  }
+
+  // Keep a change of the windows for undo. A new change empties the list of redo.
+  remember(before: Layout | undefined, after: Layout | undefined, focused: [string, string]) {
+    this.undone.push({ before: before && structuredClone(before), after: after && structuredClone(after), focused })
+    this.redone = []
+  }
+
+  // Show the layout `after` in place of `before`, and store it in the workspace. A view lives while a
+  // window shows it: the workspace gets back each view that `after` shows and `before` did not, as
+  // this client removed it, and loses each view that only `before` showed. A terminal or a REPL that
+  // no window shows any more stops, as a terminal stops when its last tab closes.
+  async go(after: Layout | undefined, before: Layout | undefined) {
+    const views = (layout: Layout | undefined) => new Set(layout ? leaves(layout).map(leaf => leaf.view).filter(view => !terminal(view)) : [])
+    const [had, has] = [views(before), views(after)]
+    // The windows of a view show it once the list of views has it.
+    const back = [...has].filter(id => !had.has(id) && !this.views.has(id) && this.removed.has(id))
+    for (const id of back) await rt.request('views', 'view.add', { view: this.removed.get(id), id }).then(() => this.removed.delete(id), error => console.error(error))
+    if (back.length) await this.list()
+
+    const running = new Set(this.layout ? leaves(this.layout).map(leaf => leaf.view).filter(terminal) : [])
+    this.layout = after && structuredClone(after)
+    for (const leaf of after ? leaves(after) : []) running.delete(leaf.view)
+    for (const view of running) rt.request(view, `${view.split('/')[0]}.stop`, {}).catch(() => {})
+    this.store()
+    this.render()
+
+    // A view that the host could not remove gets a window again.
+    const gone = [...had].filter(id => !has.has(id) && this.views.has(id))
+    for (const id of gone) await rt.request(`view/${id}`, 'view.remove').then(view => this.removed.set(id, view), error => console.error(error))
+    if (gone.length) await this.list()
+  }
+
   // The label of what the window `leaf` shows. A terminal or a REPL without one shows the title
   // that its program sets, as shells do, or else what it is.
   label(leaf: Leaf): string {
-    if (!/^(terminal|repl)\//.test(leaf.view)) return this.labels.get(leaf.view) ?? leaf.view
+    if (!terminal(leaf.view)) return this.labels.get(leaf.view) ?? leaf.view
     return leaf.label || this.windows.get(leaf.id)?.programTitle || (leaf.view.startsWith('repl/') ? 'julia' : 'terminal')
+  }
+
+  // Read the views of the workspace, and show them.
+  async list() {
+    const reply = await rt.read('views')
+    this.views.clear()
+    this.labels.clear()
+    for (const row of reply.kind === 'views' ? reply.table.toArray() : []) {
+      this.views.set(row.id, { id: row.id, kind: row.kind, inputs: JSON.parse(row.inputs), outputs: JSON.parse(row.outputs), state: JSON.parse(row.state) })
+      this.labels.set(row.id, row.label)
+    }
+    this.loaded.views = true
+    this.render()
   }
 
   store() {
     this.written++
-    this.echo = JSON.parse(JSON.stringify(this.layout))
-    rt.write('layout', this.layout)
+    this.echo = this.layout ? structuredClone(this.layout) : null
+    rt.write('layout', this.layout ?? null)
   }
 
+  // Put every window and border of the layout in its place, and close the windows that left the layout.
   render() {
     if (!this.loaded.views || !this.loaded.layout) return
-    this.root = this.layout ?? tile([...this.views.keys()])
+
+    // Every view of the workspace has a window, and every window shows a view of the workspace, a
+    // terminal or a REPL. A view that a script adds gets a window, which takes half of the largest
+    // window, and the windows of a view that a script removes close. The first window of a view is
+    // `w-<view>`. While a change of the windows runs, its views and its windows wait for each other.
+    // TODO: two clients that show one layout both give a window to a view that a script adds.
+    if (!this.busy) {
+      let layout = this.layout
+      for (const leaf of layout ? leaves(layout) : []) if (!terminal(leaf.view) && !this.views.has(leaf.view)) layout = layout && remove(layout, leaf)
+      const shown = new Set(layout ? leaves(layout).map(leaf => leaf.view) : [])
+      for (const view of this.views.keys()) {
+        if (shown.has(view)) continue
+        const taken = layout ? leaves(layout).some(leaf => leaf.id === `w-${view}`) : false
+        const leaf = { id: taken ? fresh() : `w-${view}`, view }
+        if (!layout) {
+          layout = leaf
+          continue
+        }
+        const rects = new Map<string, Rect>()
+        place(layout, { x: 0, y: 0, w: 1, h: 1 }, rects, [])
+        const [id, { w, h }] = [...rects].reduce((a, b) => (b[1].w * b[1].h > a[1].w * a[1].h ? b : a))
+        layout = insert(layout, leaves(layout).find(leaf => leaf.id === id)!, leaf, w * this.screen.clientWidth >= h * this.screen.clientHeight ? 'right' : 'down')
+      }
+      if (layout !== this.layout) {
+        this.layout = layout
+        this.store()
+      }
+    }
+
     this.rects.clear()
     this.borders = []
-    const all = this.root ? leaves(this.root) : []
-    if (this.root) place(this.root, { x: 0, y: 0, w: 1, h: 1 }, this.rects, this.borders)
+    const all = this.layout ? leaves(this.layout) : []
+    if (this.layout) place(this.layout, { x: 0, y: 0, w: 1, h: 1 }, this.rects, this.borders)
     if (!this.rects.has(this.focused)) this.focused = all[0]?.id ?? ''
     if (!this.rects.has(this.zoomed)) this.zoomed = ''
+    this.blank.hidden = all.length > 0
 
     // Each edge is rounded to a whole pixel, and windows leave one pixel between them for the line.
     const width = this.screen.clientWidth
@@ -524,8 +692,7 @@ class DBTiling extends HTMLElement {
         this.screen.append(window)
       }
       // A window shows a view of the workspace, or a terminal or a REPL, which the terminal renderer draws.
-      const terminal = /^(terminal|repl)\//.test(leaf.view)
-      window.show(leaf.view, terminal ? { id: leaf.view, kind: 'terminal', inputs: {}, outputs: {}, state: {} } : this.views.get(leaf.view))
+      window.show(leaf.view, terminal(leaf.view) ? { id: leaf.view, kind: 'terminal', inputs: {}, outputs: {}, state: {} } : this.views.get(leaf.view))
       window.name(this.label(leaf))
       const { x, y, w, h } = this.zoomed === leaf.id ? { x: 0, y: 0, w: 1, h: 1 } : this.rects.get(leaf.id)!
       box(window, Math.round(x * width), Math.round(y * height), Math.round((x + w) * width) - (x + w < 1 ? 1 : 0), Math.round((y + h) * height) - (y + h < 1 ? 1 : 0))
@@ -551,19 +718,15 @@ class DBTiling extends HTMLElement {
       this.screen.append(border)
     })
 
-    // The status bar counts the views and the ones with no window, and opens the two pickers.
-    const shown = new Set(all.map(leaf => leaf.view))
-    const hiddenViews = [...this.views.keys()].filter(id => !shown.has(id)).length
-    this.status.innerHTML =
-      `<button data-command="window.open-view">${this.views.size} views${hiddenViews ? ` · ${hiddenViews} with no window` : ''}</button>` +
-      `<button data-command="palette.open">Commands</button>`
+    // The status bar shows the work of the workspace and opens the command palette.
+    this.status.innerHTML = `<button data-command="palette.open">Commands</button>`
     // Each button names its command and its key.
     for (const button of this.querySelectorAll<HTMLElement>('[data-command]')) {
       const name = button.dataset.command!
       button.title = [commands.get(name)?.title, keyOf(name)].filter(Boolean).join(' · ')
     }
     this.status.lastElementChild!.append(Object.assign(document.createElement('kbd'), { textContent: keyOf('palette.open') ?? '' }))
-    this.status.firstElementChild!.after(this.work)
+    this.status.prepend(this.work)
 
     // The focused window holds the keyboard focus, unless the picker has it.
     const window = this.windows.get(this.focused)

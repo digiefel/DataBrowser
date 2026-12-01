@@ -67,7 +67,7 @@ function clarity(time, flat, period)
 end
 find_period(time, flat) = argmax(period -> clarity(time, flat, period), 1.2:0.002:10)
 
-project = define_project("Planets")
+project = define_project("Planets"; sources=[stars])
 project.values = joinpath(folder, "values.duckdb")
 register_item!(project, :star; eager=true,
     detect=file -> endswith(file.filename, ".csv"),
@@ -89,7 +89,7 @@ register_item!(project, :star; eager=true,
     label=(data, metadata) -> metadata[:star],
 )
 
-workspace = open_workspace(project, stars; cache=false)
+workspace = open_workspace(project; cache=false)
 wait_workspace_idle!(workspace)
 all_stars = sort(filter(endswith(".csv"), query_items(workspace)))
 select!(workspace, all_stars[1:2])

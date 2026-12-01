@@ -167,6 +167,28 @@ db-window > .empty {
   color: var(--dim);
 }
 
+/* An empty screen shows one button, which opens a first window. */
+db-tiling > .screen > .blank {
+  position: absolute;
+  inset: 0;
+  margin: auto;
+  width: fit-content;
+  height: fit-content;
+  display: flex;
+  gap: 8px;
+  padding: 6px 10px;
+  color: var(--dim);
+}
+
+db-tiling > .screen > .blank:hover {
+  color: var(--text);
+  background: var(--hover);
+}
+
+db-tiling > .screen > .blank[hidden] {
+  display: none;
+}
+
 /* A border is grabbed over the line between two windows. */
 .border {
   position: absolute;

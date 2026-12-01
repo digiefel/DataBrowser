@@ -173,11 +173,12 @@ The order is lifecycle cleanup, one backend, output references, then source repl
 to Sources; code fingerprinting belongs to cache identity. Validate storage changes with fixed
 workloads, completed disk writes, cache reads and process memory measurements.
 
-- [ ] Check that a row keeps its current result when the result of its input leaves a store, and
-  that a value read from a store and the same value in memory have the same metadata.
-- [ ] Check two guarantees: a row counts as done only after its data and metadata are stored, and
-  a result left half-stored by a crash is computed again on reopening. Views may show a mix of
-  older and newer versions, marked as not final; storing all rows in one step is not needed.
+- [ ] Check that a computation keeps its result when an input's result leaves its store, and that a
+  value read from a store and the same value in memory have the same metadata.
+- [ ] Check two guarantees: a computation counts as `COMPUTED` only after its data and metadata are
+  stored, and a result left half-stored by a crash is computed again on reopening. Views may show a
+  mix of older and newer versions, marked as working; storing all computations in one step is
+  unnecessary.
 - [ ] Test a source change that moves members, and groups that two source items share.
 
 ### 0.2.3 One index, one status
@@ -197,13 +198,13 @@ workloads, completed disk writes, cache reads and process memory measurements.
   layers live in one place: the catalog.
 
 - [x] Run the workspace on one bookkeeper task, the only writer of its tables, with workers that
-  take jobs through queues without a lock; save the tables in the catalog while the workspace runs.
+  take jobs through queues without a lock; save the tables in the catalog when the workspace closes.
   The cache records of each computation (`CacheDB`) are gone.
 - [ ] Open a workspace with no work per item: the tree, the selection and the values come from the
   catalog when they are shown. The check for source items and code that changed while the workspace
   was closed runs after the open, in the background, and only the computations that take them run
   again.
-  The [catalog plan](plans/catalog.md) has the steps that remain.
+  Delayed; the [catalog plan](plans/catalog.md) has the steps.
 - [ ] One status model: `scan.state`, `cache_state` and `cache.operation` collapse into one enum and
   one `busy` derivation, and `source_scan_running` and `cache_work_running` become one function.
 
@@ -255,10 +256,10 @@ workloads, completed disk writes, cache reads and process memory measurements.
 
 - [ ] StructUtils saves a `Measurement` as its text, such as `"1520.0 ± 83.0"`, so a query cannot
   compare `Rc < 10`. Save the estimate and the error as numbers.
-- [ ] Move the cache file from the Julia depot to the workspace file next to the project.
+- [x] Move the catalog file from the Julia depot to the workspace folder next to the project.
 - [ ] Let a store hand out a kept value without copying it, for callers that do not change it.
 - [ ] Generate the umbrella's `using`/`export` lists from one table instead of two hand-kept blocks.
-- [ ] Remove `query_items(workspace, sql)` once `select(workspace, f)` covers its remaining callers.
+- [ ] Remove `query_items(workspace, sql)` once `filter(f, workspace)` covers its remaining callers.
 - [ ] Add `errors(workspace)`, the failures of the workspace.
 - [ ] DataBrowserRecipes: select the group callback of an item by dispatch instead of a linear scan
   of registrations.
@@ -309,8 +310,10 @@ workloads, completed disk writes, cache reads and process memory measurements.
 
 - [ ] Audit source fingerprinting and document exactly what each change token invalidates across
   live updates and workspace reopen.
-- [ ] Specify source identity and origin ownership for multiple sources, finite discovery versus
-  ongoing arrival, recoverability, and optional command capabilities. Keep ordinary data access
+- [x] A project owns its sources: `sources(project)` gives one or more, each source item keeps its
+  source, and a source added or removed between two sessions changes only its own items.
+- [ ] Specify finite discovery versus ongoing arrival, recoverability, and optional command
+  capabilities. Keep ordinary data access
   independent of source type; production transport and instrument implementations follow separately.
 - [ ] The `DirectorySource` watcher rescans the whole tree and fingerprints every file on each
   event; `readdir` order is not sorted; two concurrent `watch_source` calls race and a crashed
@@ -405,11 +408,14 @@ selection model.
 
 - [ ] Define one query model over metadata and tags, with concrete results for Julia callers and live
   results for views. Its conditions include which groups hold an item and which `process` gave
-  it. `select(workspace, f)` keeps the answer of one function current.
+  it. `filter(f, workspace)` keeps the answer of one function current.
 - [ ] Add a visual filter builder to the client.
 - [x] Set the order of a tree view in the client, and keep it with the view.
 - [x] Filter a tree view by text, tags and metadata conditions, with the groups that hold what
   passes opened above it: the states `filter`, `tags` and `conditions` of `TreeView`.
+- [x] Choose the kinds of groups that a tree view groups by, flat by default unless the project
+  says otherwise: the state `groupby` of `TreeView`, `DataBrowserAPI.groupby`, and the Group by
+  menu of the tree in DataBrowserLive.
 - [ ] Support flattening, grouping, sorting, and filtering without copying item state into a client.
 - [ ] Group across a level of groups, for example "group across wafer": the groups whose values are
   equal once that level is left out form one group, and the group `process` runs on each. The
@@ -427,9 +433,9 @@ The measure of success: a user who cannot read the source of the package or of t
 from the REPL everything a client allows. They find out what exists by asking the workspace, and act
 on it with a few verbs.
 
-- [x] `select(workspace, ids)` gives the items as a `Selection`, a Tables.jl table, and changes
-  nothing. `select!(workspace, ids)` changes the one shared selection of the workspace, and
-  `selection(workspace)` reads it.
+- [x] `workspace[ids]` gives the items as an `ItemTable`, a Tables.jl table, and changes
+  nothing; `workspace[id]` gives one item. `select!(workspace, ids)` changes the one shared
+  selection of the workspace, and `selection(workspace)` reads it.
 
 - [ ] Define the public operations needed to drive a workspace from Julia without a client.
 - [ ] Let the workspace list what it holds: the item types, the metadata fields of an item
@@ -530,13 +536,20 @@ Views are declared in Julia and drawn by the renderers of each client. [Views](v
 - [x] The first kinds of view: the table (`TableView`), the tree (`TreeView`) and the plot
   (`PlotView`).
 - [x] `serve(workspace)` offers the runtime interface on a Unix domain socket.
+- [x] What a view selects is an item: a `Selection` of the selected items, or of one `SubItem` for
+  each item whose part is selected, which a `Link` gives to other views
+  ([selections](plans/selections.md)). The catalog keeps it.
+- [x] Select rows in the value view of the client, and highlight in other windows the part that
+  another view selected.
 - [x] `DataBrowserLive`, the desktop client: a shell with tiling windows, a layout kept in the
   workspace, commands, key bindings and a command palette, and renderers for the table, the tree
   and the plot.
 - [x] Move a window by dragging its title bar: beside another window, to a half of the whole
   screen, or in the place of another window, with a preview of where it lands.
+- [x] Remove a view from a workspace, and add it back as it was. In the client, a view lives as
+  long as a window shows it: a split copies the view, closing its last window removes it, and
+  undo brings back the window with its view.
 
-- [ ] Remove a view from a workspace.
 - [x] Draw a plot view from messages that arrive through the runtime interface, with zooming and
   panning.
 - [x] Open the client as a page in a browser, which reaches the workspace over the same WebSocket

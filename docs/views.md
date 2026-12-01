@@ -28,14 +28,14 @@ using DataBrowserPlots: PlotView
 using CSV
 using DataFrames: DataFrame
 
-project = define_project("Live")
+project = define_project("Live"; sources=["test/fixtures/TASE"])
 register_item!(project, :iv;
     detect=file -> endswith(file.filename, ".csv"),
     read=file -> DataFrame(CSV.File(file.filepath)),
     label=(data, metadata) -> metadata[:filename],
 )
 
-workspace = open_workspace(project, "test/fixtures/TASE"; cache=false)
+workspace = open_workspace(project; cache=false)
 wait_workspace_idle!(workspace)
 files = filter(endswith(".csv"), query_items(workspace))    # the ids of the items read from the files
 select!(workspace, files)
@@ -83,27 +83,32 @@ struct NoteView <: AbstractView
     items::ViewInput
     text::String
 end
+NoteView(; items::ViewInput=LiveSelection(), text::AbstractString="") = NoteView(items, text)
 DataBrowserAPI.kind(::Type{NoteView}) = :note
 ```
+
+The keyword constructor gives each field its default. When a view was saved before its type got a
+new field, the workspace gives that field the value of `NoteView()` as it opens the view again.
 
 A client shows a `NoteView` once it has a renderer for the kind `note`;
 [the runtime interface](runtime-interface.md#Writing-a-renderer) describes how to write one.
 
-DataBrowser provides five view types:
+DataBrowser provides four view types:
 
 | View type | Kind | Input | Output | State |
 | --- | --- | --- | --- | --- |
 | `TableView` | `:table` | `rows` | `selection` | `scrollTop`, `widths`, `order`, `hidden`, `sortBy`, `descending` |
-| `TreeView` | `:tree` | `items` | `selection` | `expanded`, `failed`, `scrollTop`, `sort`, `filter`, `tags`, `conditions`, `collapsed` |
+| `TreeView` | `:tree` | `items` | `selection` | `expanded`, `failed`, `scrollTop`, `groupby`, `sort`, `filter`, `tags`, `conditions`, `collapsed` |
 | `PlotView` | `:plot` | `items` | | `plot`, `plots` |
-| `ValueView` | `:value` | `items` | | `image`, `expanded` |
+| `ValueView` | `:value` | `items` | `selection` | `image`, `expanded` |
 
 A `TableView` shows one row for each item of its input, with the metadata of the item in the
-columns. A `TreeView` shows items as a tree in which each group holds its members. A source item
-whose read has given no result yet shows in no tree, but in the list at the address `inbox`;
-one whose read failed shows in the list at `failed`, and in the tree when its state `failed` is
-`"show"` or `"only"`. A `PlotView` shows a plot of its items: one made by `@plot` of Grafico, or one
-that `register_plot!` added for the type of the items. A `ValueView` shows the data
+columns. A `TreeView` shows items as a tree in which a group holds its members, for the kinds of
+groups that its state `groupby` chooses. A source item whose read has given no result yet shows in
+no tree, but in the list at the address `inbox`; one whose read failed shows in the list at `failed`,
+and in the tree when its state `failed` is `"show"` or `"only"`. A `PlotView` shows a plot of its
+items: one made by `@plot` of Grafico, or one that `register_plot!` added for the type of the
+items. A `ValueView` shows the data
 of each item, which is a value of any type: a table, an array, a text, a struct, or a function.
 
 ## Adding a view to a workspace
@@ -147,6 +152,29 @@ visualize!(workspace, TableView(; hidden=["id", "groups"]); id="table")
 The workspace saves its views in the file `databrowser.toml`, but not a plot made by `@plot`. The
 view shows that plot again once the script has added it.
 
+`unvisualize!(workspace, id)` removes the view `id`, with its values, and returns it as
+`databrowser.toml` kept it. The selection that an output of the view made leaves the workspace.
+`visualize!` takes that form back, so the view returns with its values:
+
+```julia
+removed = unvisualize!(workspace, "reference")
+visualize!(workspace, removed; id="reference")
+```
+
+A read of the address `view/<id>` gives the same form without removing the view, so `visualize!`
+also makes a copy of a view, with the same settings, that changes on its own from then on:
+
+```julia
+visualize!(workspace, read(workspace, "view/plot").view)    # a second plot view, under a new id
+```
+
+A client adds and removes views in the same way, through the requests `view.add` and `view.remove`
+of [the runtime interface](runtime-interface.md#Adding-and-removing-views). It adds a view of any
+type that the address `viewtypes` lists: each type of the loaded code that has a method of `kind`
+and a keyword constructor that takes no arguments, such as `NoteView` below. The new view takes
+the default of each field, and its id is its kind and a number, as a `visualize!` without `id`
+gives it.
+
 ## Where the items of an input come from
 
 The value of an input is a list of items. The field of the input holds one of four values, which
@@ -157,11 +185,11 @@ says where the list comes from:
 | `LiveSelection()` | the items selected in the workspace; the input follows the selection as it changes |
 | `FixedItems(ids)` | the items with the ids `ids`, whatever the workspace selects |
 | `AllItems()` | every item of the workspace |
-| `Link(view, output)` | the items whose ids were written to the output `output` of the view with the id `view` |
+| `Link(view, output)` | the items selected in the output `output` of the view with the id `view`; see [Outputs that hold a selection](#Outputs-that-hold-a-selection) |
 
 `TableView()` and `PlotView()` take `LiveSelection()` unless you give another value, and
-`TreeView()` takes `AllItems()`. In a tree, `AllItems()` puts the items that are in no group at
-the first level, so every other item shows under its groups.
+`TreeView()` takes `AllItems()`. In a tree, `AllItems()` puts at the first level the items that are
+in no group that the tree groups by, so every other item shows under its groups.
 
 ```julia
 visualize!(workspace, TableView(; rows=FixedItems(files[1:1])); id="reference")
@@ -188,12 +216,70 @@ visualize!(workspace, TableView(; rows=Link("all", :selection)); id="picked")
 The link is the only connection between the two views. While the output was never written, the
 linked input has no items.
 
+## Outputs that hold a selection
+
+A client writes what a person selects in a view to an output of the view, in one of two forms. A
+tree or a table writes the ids of the items:
+
+```julia
+write!(workspace, "view/all/output/selection", ["TASE/a.csv", "TASE/b.csv"])
+```
+
+A value view writes the part of the data of each item that a person selects: for the id of each
+item, one index for each dimension of its data. An index is a list of positions, `":"` for all of
+them, or a value with the name of its type under `type`, such as
+`Dict("type" => "Grafico.Within", "x" => "V", "from" => 0.2, "to" => 0.5)`. Rows 3 to 5 of the
+table of `TASE/a.csv`, with all its columns, are:
+
+```julia
+write!(workspace, "view/value/output/selection", Dict("TASE/a.csv" => [[3, 4, 5], ":"]))
+```
+
+The workspace makes either form an item of the workspace, a *selection*: a group of type
+`Selection` with the id `"<view>/<output>"`, which belongs to no tree. Its members are the items
+themselves, or, for indices, one *subitem* for each item, with the id `"<view>/<output>/<item id>"`.
+A subitem is the item `view(workspace["TASE/a.csv"], [3, 4, 5], :)`: its data is a view of the data of
+its item, and it follows the latest version of that item.
+
+```text
+    write!(workspace, "view/value/output/selection", Dict("TASE/a.csv" => [[3, 4, 5], ":"]))
+
+    "value/selection"               Selection   members: ["value/selection/TASE/a.csv"]
+    "value/selection/TASE/a.csv"    SubItem     data: view(data(workspace["TASE/a.csv"]), [3, 4, 5], :)
+```
+
+A `Link` to the output gives the members of the selection. A table linked to the value view
+therefore shows one row for each subitem, and a plot linked to it draws the subitems with the
+plots registered for their items:
+
+```julia
+visualize!(workspace, ValueView(; items=FixedItems(["TASE/a.csv"])); id="value")
+visualize!(workspace, PlotView(; items=Link("value", :selection)); id="part")
+```
+
+Each write gives the subitems a new version, so the linked views update, and a subitem that is no
+longer selected leaves the workspace. Reading the output gives back the value that the client
+wrote.
+
+Every window that shows the data of an item highlights the parts that its subitems hold, whether a
+view or a script, as `workspace["peak"] = view(item, 3:5, :)`, made them. A read of
+`[id, "subitems"]` through the input of the window gives, for each subitem, its id and its
+`indices`: for each dimension of the data, the positions of the subitem as sorted ranges, from
+`parentindices` of the subitem. When the subitems of an item change, as when a subitem is
+assigned, removed or follows a new version of the item, each input that holds the item gets a new
+revision, so the window reads again:
+
+```julia
+read(workspace, "view/other/input/items"; path=["TASE/a.csv", "subitems"]).subitems
+# [(id = "value/selection/TASE/a.csv", indices = [[3:1:5], [1:1:2]])]: rows 3 to 5, both columns
+```
+
 ## Outputs that select in the workspace
 
-An output declared with `ViewOutput()` only keeps the value written to it. An output declared with
-`ViewOutput(LiveSelection())` is also the selection of the workspace: when a view writes ids to
-it, the workspace selects these items, as `select!` does, and every input that is a
-`LiveSelection` follows.
+An output declared with `ViewOutput()` keeps the value written to it, with its selection. An output
+declared with `ViewOutput(LiveSelection())` is also the selection of the workspace: when a view
+writes a selection to it, the workspace selects its members, as `select!` does, and every input
+that is a `LiveSelection` follows.
 
 ```julia
 visualize!(workspace, TableView(; rows=AllItems(), selection=ViewOutput(LiveSelection())); id="chooser")
@@ -219,7 +305,9 @@ For the view `table` of the example:
 
 | Address | Value | Gets a new revision when |
 | --- | --- | --- |
-| `views` | one row for each view | `visualize!` adds or replaces a view, or a view gets a new label |
+| `views` | one row for each view | `visualize!` adds or replaces a view, `unvisualize!` removes one, or a view gets a new label |
+| `view/table` | the view as `databrowser.toml` keeps it | `visualize!` adds it, or one of its values is written |
+| `viewtypes` | one row for each view type that a client can add | a method is defined, such as by a package that loads |
 | `layout` | the value that a client wrote last | a client writes it |
 | `view/table/input/rows` | the items of the input, one row for each | the input has other items, or one of its items gets a new result, label, tags or metadata |
 | `view/table/output/selection` | the value that the view wrote last | the view writes it |
@@ -237,9 +325,9 @@ client does.
 
 `read(workspace, address; asked...)` reads a part of the value at an address. The value is any
 Julia value, and the reply names its *kind* in `kind`, which says what a part is. The items of an
-input have the kind `:items`: the reply holds the rows asked for as `table`, a named tuple with
-one vector for each column, and the number of items of the input as `total`. Every reply also
-holds the revision that the part shows as `revision`.
+input have the kind `:items`: the reply holds the rows asked for as `table`, a
+[`TablePart`](@ref) with one vector for each column, and the number of items of the input as
+`total`. Every reply also holds the revision that the part shows as `revision`.
 
 ```julia
 found = read(workspace, "view/table/input/rows"; rows=1:30, columns=["id", "label"])
@@ -257,8 +345,11 @@ What `read` returns depends on the address:
 | an input, with a `path` that starts with the id of an item that failed | `:failure` | `message`, the text of the error |
 | an output or a state | the kind of what was written | that value; `missing` for an output that was never written |
 | the label of a view | `:text` | `value`, the label |
+| a view, such as `view/table` | `:view` | `view`, the view as `databrowser.toml` keeps it: a dictionary with the view as it was declared under `"view"`, its `"label"`, and the value written to each output and state under `"output"` and `"state"` |
 | `views` | `:views` | `table`, with one row for each view, in the order in which they were added, and the columns `id`, `label`, `kind`, and `inputs`, `outputs` and `state`, each a dictionary from the name of a field to its address |
+| `viewtypes` | `:table` | `table`, with one row for each view type that a client can add, sorted by kind, and the columns `type`, the name of the type with its modules, such as `"DataBrowserPlots.PlotView"`, and `kind` |
 | `layout` | `:text` | `text`, the layout as JSON text; `missing` before the first write |
+| `grouptypes` | `:table` | `table`, with one row for each kind of the groups of the workspace, sorted by label, and the columns `kind`, the name that the state `groupby` of a tree takes, `label`, the name that the browser shows, and `groupby`, whether the project groups by it |
 
 The data of an item is a value of any type, and a read gives a part of it in the terms of its
 kind: rows and columns of a table, a range for each dimension of an array, a range of bytes of a
@@ -280,7 +371,8 @@ its latest version that has a result, and an id that the workspace does not have
 cells. Likewise, while the data of an item is computed or read from its store, the reply holds
 `missing` with `working=true`, and the input gets a new revision when the data is there. Also,
 `read` takes the time of the part that it returns, whatever the number of items and the size of
-the data. A table with a state `sortBy` is the exception: each read of its input sorts every row.
+the data. A table with a state `sortBy` keeps the order of its rows, as a tree keeps the order of
+its lists: after its input changes, a read places only the items that joined it.
 
 `subscribe(f, workspace, address)` calls `f(revision)` once at the start, and again each time the
 value at the address has a new revision. `f` gets the latest revision only: while a call of `f`
@@ -317,6 +409,46 @@ write!(workspace, "view/tree/state/expanded", [lines.id[1]])
 read(workspace, "view/tree/input/items").total    # 3: the group and its two members
 ```
 
+The state `groupby` says which groups the tree groups by. Each group has a *kind*, the name of the
+type of its value, as `label(T)` gives it. An item shows under its nearest groups of a kind that
+the tree groups by, and at the first level when it has none. A group of any other kind is an item
+like any other: it shows as a line at its own place, with nothing under it. The state maps a kind
+to `true` or `false`, and a kind that it does not name follows the project, through
+`DataBrowserAPI.groupby`. A project groups by no kind unless it says otherwise, so the tree is then
+a flat list of every item, the groups among them. For a folder `run`, a group of kind `Folder`,
+that holds a file `a.dat`, a group of kind `File` that lists the two items read from it:
+
+```text
+    groupby                                   the tree
+    ───────                                   ────────
+    Dict()                                    a.dat
+                                              a.dat#1
+                                              a.dat#2
+                                              run
+
+    Dict("File" => true)                      ▾ a.dat
+                                                  a.dat#1
+                                                  a.dat#2
+                                              run
+
+    Dict("Folder" => true, "File" => true)    ▾ run
+                                                  ▾ a.dat
+                                                      a.dat#1
+                                                      a.dat#2
+```
+
+When the state `groupby` changes, the workspace places every item again, a batch at a time between
+its other work. Each read of the tree shows the items placed so far, so in a large workspace the
+items move to their new places over the next moments.
+
+```julia
+write!(workspace, "view/tree/state/groupby", Dict("Folder" => true, "File" => true))
+```
+
+The address `grouptypes` lists the kinds of the groups of the workspace, each with its label and
+whether the project groups by it. A project groups by the groups of a type `T` when it defines
+`DataBrowserAPI.groupby(project, ::Type{<:T}) = true`.
+
 The state `sort` orders the members of each group, and the first level, by a list of keys, each
 `key => descending`. The key is `:label`, `:id` or a metadata key:
 
@@ -341,17 +473,25 @@ file is in the folder of the Julia environment that is active when the workspace
 
 - the views in the order in which they were added, each with its id, its type and the values of
   its fields;
-- the value written last to each output, to each state and to `layout`;
+- the value written last to each state and to `layout`, and to each output that holds no
+  selection;
+- for each output that holds a selection, the id of the selection;
 - the revision of each address.
 
 A workspace reads the file when it opens, so it has the same views with the same values as when
-it closed. After a `visualize!` or a `write!`, the workspace writes the file within about a
+it closed. The catalog of the workspace keeps each selection with its subitems, and the output gets
+back the value that made it. A workspace opened with `cache=false` has no catalog, so the file keeps
+the value of each output, and the workspace makes the selections again from it. After a `visualize!` or a `write!`, the workspace writes the file within about a
 second, and it writes the file again when it closes.
 
-A workspace rebuilds each view from the name of its type, so the type has to be defined before
-the workspace opens. A view whose type is not defined is left out with a warning, and it stays in
-the file until a view with its id replaces it. A state comes back from the file with the type of
-its field.
+The code decides which views can exist, and the file only gives their settings. A workspace
+rebuilds each view from the name of its type, so the type has to be defined before the workspace
+opens. A view whose type is not defined, such as one of a package that is not loaded yet, is not
+shown, with a warning, and the file keeps it as it is until a view with its id replaces it. Each setting of a view comes back from the file with the type of its field. A setting that
+the file lacks, holds with another type, or names with a type that is not defined takes the value
+that the keyword constructor of the view type gives, with a warning that names the setting, and a
+setting whose field the type no longer has is dropped with a warning too. The view itself always
+opens. After such a change, the workspace writes the file again, within about a second.
 
 ## Showing the views in a client
 
@@ -376,13 +516,20 @@ browser = open_browser(workspace)
 ```
 
 To start a client yourself, such as the page in a browser, call `DataBrowser.serve(workspace)` in
-place of `open_browser`. [The runtime interface](runtime-interface.md) describes how a client
-connects, and `DataBrowserLive/README.md` shows how to start one.
+place of `open_browser`. `serve` logs two environment variables, with which the client finds the
+project. [The runtime interface](runtime-interface.md) describes how a client connects, and
+`DataBrowserLive/README.md` shows how to start one.
 
-The client shows each view in a *window*, a part of the screen with a title bar, and one view can
-show in several windows. Closing a window leaves the view and its values in the workspace. The
-client keeps the arrangement of its windows at the address `layout`, so the arrangement is the
-same after a restart. `DataBrowserLive/README.md` lists the commands and the keys of the client.
+The client shows each view in a *window*, a part of the screen with a title bar, and a view lives
+as long as a window shows it. A view that a script adds with `visualize!` gets a window, and
+closing the last window of a view removes the view, as `unvisualize!` does; undo (Cmd+Z) brings
+both back as they were. Splitting a window gives the new window a copy of the view, with its own
+choice of plot, columns and sort. The command `window.open-view` (Alt+O) replaces the view of a
+window with a new one: choosing `plot` adds a plot view. The client offers each kind
+that a view type of the workspace declares and that the client has a renderer for, so a view type
+that a script defines while the client runs joins the list. The client keeps the arrangement of
+its windows at the address `layout`, so the arrangement is the same after a restart.
+`DataBrowserLive/README.md` lists the commands and the keys of the client.
 
 A window can also show a *terminal*, a shell of the user that starts in the folder of the
 workspace. The command `terminal.new` (Alt+T) opens one in a new window, and closing its last

@@ -11,7 +11,6 @@ import JSON, LMDB, StructUtils, TOML
 using PrettyTables: @text__no_horizontal_lines, @text__no_vertical_lines, TextTableFormat, pretty_table
 using StructArrays: LazyRow, LazyRows, StructArray
 using DataBrowserAPI: @timed_dbg
-using DataBrowserSources
 using CancellationTokens:
     CancellationToken,
     CancellationTokenSource,
@@ -25,7 +24,7 @@ using DataBrowserAPI: metadata_dict
 
 using DataBrowserCache: ProjectCacheSchemaError
 import DataBrowserCache
-import DataBrowserCache: query_items, edit!, ItemTable, ItemRow
+import DataBrowserCache: query_items, edit!, ItemDatabase, ItemRow
 import DataBrowserAnnotations: Tags
 import DataBrowserAnnotations.Tags: Tag, TagState, Untagged
 import ..DataBrowserCore
@@ -44,6 +43,8 @@ import DataBrowserAPI:
     SourceChanges,
     SourceError,
     SourceGroup,
+    SubItem,
+    Selection,
     close_source!,
     fingerprint,
     id,
@@ -57,7 +58,9 @@ import DataBrowserAPI:
     read,
     reconstruct,
     open_source,
+    project_folder,
     project_name,
+    sources,
     items,
     select!,
     selection,
@@ -113,7 +116,7 @@ cached value instead of rebuilding strings every frame.
 - `level` drives the watcher's color/emphasis: `:busy`, `:fresh` or `:error`.
 - `label` is a short word for a button or chip ("Working", "Ready", "Errors").
 - `detail` is the one merged human line: the live activity while `busy`, otherwise a short state.
-- `busy` is true until the source reported every source item, and while any work runs.
+- `busy` is true until each source reported every source item, and while any work runs.
 - `progress` is a determinate fraction when counts are known, or `nothing` for an indeterminate or
   absent bar.
 - `counts` carries the numbers shown by status watchers.
@@ -132,7 +135,7 @@ end
 
 WorkspaceStatus() =
     WorkspaceStatus(
-        :none, "Opening", "Opening the source…", true, nothing,
+        :none, "Opening", "Opening the project…", true, nothing,
         WorkspaceCounts(), Pair{String,String}[])
 
 include("Workspace/Tables.jl")
@@ -146,8 +149,8 @@ function Engine()
     links(changes) = Links(ints(changes), ints(changes), Dict{Int32,Vector{Int32}}())
     return Engine(IdTable(Dict{String,Int32}(), column(String, "", items), ReentrantLock()), VersionTable(links(items)),
         ints(items), column(String, "", items), column(Type, Any, items), ints(items), ints(items), column(Any, nothing, items),
-        column(UInt64, UInt64(0), items), ints(items),
-        Dict{Tuple{Int32,Int32},Int32}(), Dict{Int32,Vector{Tuple{Int32,Int32}}}(), links(items), Dict{Int32,Set{Int32}}(), links(items), links(nothing), Dict{Int32,SharedRoots}(), Dict{Int32,Int32}(), Dict{Int32,UInt64}(), Set{Int32}(),
+        column(UInt64, UInt64(0), items), ints(items), ints(items),
+        Dict{Tuple{Int32,Int32},Int32}(), Dict{Int32,Vector{Tuple{Int32,Int32}}}(), links(items), Dict{Int32,Set{Int32}}(), links(items), links(nothing), column(Vector{Int32}, NO_SUBITEMS), Dict{Int32,SharedRoots}(), Dict{Int32,Int32}(), Dict{Int32,UInt64}(), Set{Int32}(),
         column(UInt8, 0x00, computations), ints(computations), ints(computations), ints(computations), ints(computations), ints(computations),
         column(Int32, Int32(-1), computations), ints(computations), ints(computations),
         column(State, REMOVED), column(Bool, false), column(Bool, false), ints(), column(Bool, false), column(UInt8, 0x00), column(UInt8, 0x00),
@@ -155,17 +158,19 @@ function Engine()
         column(UInt64, UInt64(0), computations), column(UInt64, UInt64(0), computations), column(Type, Nothing, computations), column(UInt64, UInt64(0), computations),
         ints(computations), column(Int32, Int32(-1), computations), ints(computations), ints(computations), column(Union{Nothing,ComputationExecution}, nothing), ints(computations),
         Int32[], Int32(0), Dict{Int32,Vector{Int32}}(), Dict{Int32,GroupCallMembers}(),
-        Dict{Computation,Int32}(), Dict{Int32,Computation}(),
+        Dict{Computation,Int32}(), Dict{Int32,Computation}(), Dict{Int32,Vector{Int32}}(),
         ints(computations), ints(computations), ints(edges), ints(edges), ints(edges), ints(edges), ints(edges), ints(edges), column(Bool, false, edges), column(Bool, false), Int32[], Int32(0),
         ints(values), ints(values), column(Type, NoResult, values), column(Int32, Int32(1), values), column(String, "", values),
-        column(Union{Nothing,Vector{String}}, nothing, values), column(Vector{String}, NO_IDS, values), column(Bool, false, values), column(UInt64, UInt64(0), values),
+        column(Union{Nothing,Vector{String}}, nothing, values), column(Vector{String}, NO_IDS, values), column(Bool, false, values),
+        ints(values), column(Vector{Vector{StepRange{Int,Int}}}, NO_PARENTINDICES, values), column(UInt64, UInt64(0), values),
         column(Any, nothing), ints(values), ints(values), ints(values),
         Int32[], Int32(0), MetadataTable(values),
-        IdDict{Type,Int32}(NoResult => Int32(1)), ProcessMethods[], IdDict{Type,Code}(), Dict{Tuple{UInt8,Int32},Type}(), Dict{Tuple{UInt8,Int32},Code}(),
+        IdDict{Type,Int32}(NoResult => Int32(1)), ProcessMethods[], IdDict{Type,Code}(), Dict{Tuple{UInt8,Int32,Int32},Type}(), Dict{Tuple{UInt8,Int32,Int32},Code}(),
         Base.PersistentDict{Int32,Pair{String,String}}(),
         PriorityQueue(VIEWED_ITEM), Int32[], Tuple{Int32,Bool}[], Int32[], Int32[], Int32[],
-        Tuple{Int32,Int32}[], Int32[], Int32[], Tuple{Int32,Int32}[], Tuple{Int32,Int32}[], Int32[], Int32[], Int32[], zeros(Int, 5, 5), TypeCounts[],
-        (; items, computations, edges, values, members=Set{Tuple{Int32,Int32}}(), taken=Set{Tuple{Int32,Int32}}()))
+        Tuple{Int32,Int32}[], Int32[], Int32[], Tuple{Int32,Int32}[], Tuple{Int32,Int32}[], Int32[], Int32[], Int32[], zeros(Int, 6, 5), TypeCounts[],
+        (; items, computations, edges, values, members=Set{Tuple{Int32,Int32}}(), taken=Set{Tuple{Int32,Int32}}(),
+            selections=Set{Int32}()))
 end
 
 """
@@ -217,15 +222,15 @@ Version(engine::Engine, errors, counts::WorkspaceCounts, generation::Int, types=
 
 """
 What windows and scripts read of a workspace, and wait for: the latest published [`Version`](@ref),
-the answers of `select(workspace, f)`, and the passes of the bookkeeper. See [`Items.jl`](Workspace/Items.md).
+the answers of `filter(f, workspace)`, and the passes of the bookkeeper. See [`Items.jl`](Workspace/Items.md).
 """
 mutable struct Items
     @atomic version::Version
     const lock::ReentrantLock
     ## Notified at each publish, at each pass of `answer!`, and when the table closes.
     const published::Threads.Condition
-    ## Under `lock`: the answer for each function given to `select`, with the generation that it
-    ## shows and the time when it was last asked for; the items whose cells shown by `select` changed
+    ## Under `lock`: the answer for each function given to `filter`, with the generation that it
+    ## shows and the time when it was last asked for; the items whose cells shown by `filter` changed
     ## in the versions that `answer!` did not answer from yet; and the same items for `tell!`.
     const answers::Dict{Any,@NamedTuple{selection::Any, generation::Int, asked::Float64}}
     pending::Set{Int32}
@@ -275,7 +280,7 @@ mutable struct Views
     const lock::ReentrantLock
     ## Under `lock`: the views; the value last written at each address of an output or a state; the
     ## revision of each address, which counts the writes of an output or a state, the changes of an
-    ## input and, under "views", the views added; the
+    ## input and, under "views", the views added and removed; the
     ## subscriptions of each address; the views of `databrowser.toml` whose type is not defined, as the
     ## file keeps them; and whether a view or a value changed since the file was last written.
     const views::Dict{String,AbstractView}
@@ -302,23 +307,18 @@ end
 
 # What the tree views of one workspace keep, as values join and leave groups:
 #
-# - `members`, the lists of ids that a tree shows, in the order in which their items first came to
-#   the workspace, which is the order of the source for the items read from it. Under the id of a
-#   group, the list holds its members, and under `(:failed, id)`, its members that are source items
-#   whose read failed. Under `:inbox`, the list holds the source items whose read has given no
-#   result yet, and under `:failed`, those whose read failed: these show in no other list, except
-#   their own list of each group. A member that names a source item stands for the values that it
-#   gives, so these are values of the workspace. `numbers` holds the number of each id in the
-#   table `items`, which gives that order. `moved` holds, for each list, the values that joined or
-#   left it since the last read, with their numbers; a read applies them, so that a value takes no
-#   time to join or leave.
+# - `members`, the lists `:inbox`, the source items whose read has given no result yet, and
+#   `:failed`, those whose read failed, in the order in which they first came to the workspace,
+#   which is the order of the source. `numbers` holds the number of each id in the table `items`,
+#   which gives that order. `moved` holds, for each list, the values that joined or left it since
+#   the last read, with their numbers; a read applies them, so that a value takes no time to join
+#   or leave.
 # - `filed`, the list of each source item, by its number, that shows in the inbox (`:inbox`) or with
 #   the failed reads (`:failed`); every other value shows in the tree. Only the bookkeeper uses it.
-# - `roots`, the items that are in no group, which a tree of every item shows at its first level,
-#   and `failed_roots`, the failed reads that are in no group. Their lists in `members` are under
-#   `:roots` and `(:failed, :roots)`.
 # - `changes`, the number of changes of `members`.
-# - `views`, what each tree view kept from its last read (see `ViewTree`).
+# - `views`, what each tree view kept from its last read, and the order of the rows of each sorted
+#   table view (see `ViewTree`).
+# - `placements`, where each tree view places the items, by the id of the view (see `Placement`).
 
 # One list of ids as a tree view shows it, at one place of the tree: the first level, or the
 # members of an expanded group. `positions` holds the positions in `list` of the expanded groups
@@ -340,7 +340,7 @@ end
 # sorted in `orders`; and the filters `filters` of the view, with what they found for each item in
 # `verdicts`: whether they hide the item, and whether it passes them. Under the key of a list in
 # `members`, `orders` holds what the list was sorted from, the ids in the order of the view and the
-# sort key of each.
+# sort key of each. A sorted table view keeps its `sort` and, under `:rows`, the order of its rows.
 mutable struct ViewTree
     key::Any
     shape::Shown
@@ -352,31 +352,77 @@ end
 ViewTree() = ViewTree(nothing, Shown(String[], 0, Int[], Shown[], Int[], 0, true), Pair{Symbol,Bool}[],
     Dict{Any,Tuple{Any,Vector{String},Vector{Any}}}(), nothing, Dict{String,Tuple{Bool,Bool}}())
 
+# The table of the tree view with the id `view`: where it places each item, as its state `groupby`
+# says (see `place!`). The bookkeeper changes it, under the lock of the trees, except for `wanted`,
+# the state `groupby` that the view last had:
+#
+# - `groupby`, the state `groupby` that the items are placed by, and `hooked`, what
+#   `DataBrowserAPI.groupby` answered for each type that a group of the workspace has.
+# - `places`, the groups that each item shows under, by the id of the item: the id of each group,
+#   or `(:failed, id)` for a failed read. An item that shows under no group has no entry.
+# - `lists`, the other direction: under the id of a group, the items that show under it, under
+#   `(:failed, id)` the failed reads among them, and under `:roots` and `(:failed, :roots)` the
+#   items at the first level. Each list holds the ids and their numbers in the table `items`, in
+#   the order of these numbers, and the number of its changes. `changes` counts every change.
+# - `sweep`, the number of the last time that the bookkeeper started to place every item again.
+mutable struct Placement
+    const view::String
+    wanted::Union{Nothing,Dict{String,Bool}}
+    groupby::Dict{String,Bool}
+    hooked::Dict{Type,Bool}
+    places::Dict{String,Vector{Any}}
+    lists::Dict{Any,Tuple{Vector{String},Vector{Int32},Int}}
+    changes::Int
+    sweep::Int
+end
+Placement(view::String) = Placement(view, nothing, Dict{String,Bool}(), Dict{Type,Bool}(), Dict{String,Vector{Any}}(),
+    Dict{Any,Tuple{Vector{String},Vector{Int32},Int}}(), 0, 0)
+
 struct Trees
     members::Dict{Any,Vector{String}}
     numbers::Dict{Any,Vector{Int32}}
     moved::Dict{Any,Vector{Tuple{String,Int32,Bool}}}
     filed::Dict{Int32,Symbol}
-    roots::Set{String}
-    failed_roots::Set{String}
     changes::Base.RefValue{Int}
     views::Dict{String,ViewTree}
+    placements::Dict{String,Placement}
 end
 Trees() = Trees(Dict{Any,Vector{String}}(), Dict{Any,Vector{Int32}}(), Dict{Any,Vector{Tuple{String,Int32,Bool}}}(), Dict{Int32,Symbol}(),
-    Set{String}(), Set{String}(), Ref(0), Dict{String,ViewTree}())
+    Ref(0), Dict{String,ViewTree}(), Dict{String,Placement}())
 
 """
-One open project/source pair and all package-managed state belonging to it.
+    OpenSource(source, number)
+
+A source of the project while the project is open: the source as `open_source` gave it, and the
+number of its id; the numbers of the source items that it reported since its last complete batch
+(see `SourceChanges`), and those that are not read, because another source has their ids; whether
+it sent a complete batch yet, or stopped; and its error, the last failure that it reported until
+its next batch, which says whether it has source items that are not read.
+"""
+mutable struct OpenSource
+    const source::AbstractDataSource
+    const number::Int32
+    const reported::BitSet
+    const conflicts::BitSet
+    listed::Bool
+    error::String
+end
+OpenSource(source::AbstractDataSource, number::Integer) = OpenSource(source, number, BitSet(), BitSet(), false, "")
+
+"""
+One open project and all package-managed state belonging to it.
 
 The bookkeeper alone writes `engine`; other tasks change it by giving the bookkeeper a function to
 run, with `post!` or `onbookkeeper` (see [`Engine.jl`](Workspace/Engine.md)).
 """
 mutable struct Workspace
     project::AbstractProject
-    source::AbstractDataSource
-    ## The folder of the Julia environment that was active when the workspace opened; it holds
-    ## `tags.txt` and `databrowser.toml`, the settings of the workspace.
+    sources::Vector{OpenSource}
+    ## The folder of the project, which holds its saved data, such as `tags.txt` and
+    ## `databrowser.toml`; and the file whose lock says that the project is open (see
+    ## `lock_project`).
     folder::String
+    locked::IOStream
     engine::Engine
     ## The workers and the bookkeeper task; whether it sleeps, and the event that wakes it; the
     ## functions that other tasks give it to run, under `inbox_lock`; whether it stops; and, once it
@@ -413,17 +459,11 @@ mutable struct Workspace
     @atomic shared::Shared
     shared_lock::ReentrantLock
     views::Views
-    ## What the tree views keep, under its lock; `recount!` and `rooted!` change it.
+    ## What the tree views keep, under its lock; `filed!`, `place!` and `regroup!` change it.
     trees::Base.Lockable{Trees,ReentrantLock}
     cache::WorkspaceCache
     ## The catalog that saves the tables of `engine`, while the workspace runs with a cache.
     catalog::Union{Nothing,Catalog}
-    ## The numbers of the source items that the source reported since its last complete batch (see
-    ## `SourceChanges`), and whether it sent a complete batch yet.
-    reported::BitSet
-    listed::Bool
-    ## The last failure that the source reported; the next batch clears it.
-    source_error::String
     ## Requested disk cache. Kept even when a schema error falls back to a memory cache, so a
     ## rebuild can open a real disk cache again.
     disk_cache::Bool
@@ -445,34 +485,35 @@ mutable struct Workspace
 end
 
 """
-Create the empty state for one project-owned source, with the tables that the cache saved for it.
+Create the state of `project` with its sources `opened`, with the tables that the cache saved in
+`folder`. The lock of the project, `locked`, is held already.
 Nothing runs until [`start!`](@ref).
 """
 function Workspace(
     project::AbstractProject,
-    source::AbstractDataSource;
+    opened::Vector{AbstractDataSource},
+    folder::String,
+    locked::IOStream;
     rebuild::Bool=false,
     cache::Bool=true,
 )::Workspace
-    folder = dirname(Base.active_project())
-    ## A rebuild empties the tables that the catalog saved for this source.
-    catalog = cache ? open_catalog(joinpath(folder, CATALOG_FILENAME), project, source; rebuild) : nothing
+    ## A rebuild empties the tables that the catalog saved for this project.
+    catalog = cache ? open_catalog(joinpath(folder, CATALOG_FILENAME), project; rebuild) : nothing
     engine = catalog === nothing ? Engine() : load_catalog(catalog, project)
     catalog === nothing && push!(engine.process_methods, ProcessMethods(project, NoResult))
     cache_state = WorkspaceCache(cache, nothing, rebuild ? :rebuild : :update)
     workspace = Workspace(
-        project, source, folder, engine,
+        project, OpenSource[OpenSource(source, get!(engine.ids, id(source))) for source in opened], folder, locked, engine,
         Worker[], nothing, false, Base.Event(true), Any[], Threads.SpinLock(), false, nothing, Job[], Int32[], 0, 0, (0, 0, 0),
         Write[], 0, Set{Int32}(),
         Stores(project, cache_state),
         ## Opening `catalog.duckdb` takes milliseconds, which opening does not wait for.
-        Items(engine, Threads.@spawn item_table(folder, project, source, catalog)),
+        Items(engine, Threads.@spawn item_table(folder, project, catalog)),
         (; selection=String[], tags(project, folder)..., generation=0),
         ReentrantLock(),
         Views(project, folder),
         Base.Lockable(Trees()),
         cache_state, catalog,
-        BitSet(), false, "",
         cache,
         Base.Lockable(Task[]), ReentrantLock(),
         Base.Threads.Atomic{Int}(0), -1 => WorkspaceStatus(),
@@ -480,12 +521,27 @@ function Workspace(
         Timeline(),
     )
     ## The trees show the items of the catalog at once.
-    for x in Int32(1):Int32(length(engine.ids))
-        filed!(workspace, x)
-        shown!(workspace, x)
-        rooted!(workspace, x)
+    foreach(x -> filed!(workspace, x), Int32(1):Int32(length(engine.ids)))
+    ## The sources that the project no longer has leave, with their source items.
+    for x in 1:length(engine.ids)
+        engine.owner[x] == 0 || any(opened -> opened.number == engine.owner[x], workspace.sources) ||
+            remove_source_item!(workspace, engine.ids[x])
     end
+    foreach(opened -> engine.owner[opened.number] = opened.number, workspace.sources)
+    ## Each view that `databrowser.toml` kept follows its states.
+    foreach(id -> stated!(workspace, id, workspace.views.views[id]), workspace.views.order)
+    catalog === nothing || restore_selections!(workspace)
+    reselected!(workspace)
     return workspace
+end
+
+# Whether the workspace has every source item that its sources had when it opened.
+sources_listed(workspace::Workspace)::Bool = all(opened -> opened.listed, workspace.sources)
+
+# The source that gives the source item with the number `x`, or the source with that number.
+function source_of(workspace::Workspace, x::Integer)::AbstractDataSource
+    owner = workspace.engine.owner[x]
+    return workspace.sources[findfirst(opened -> opened.number == owner, workspace.sources)].source
 end
 
 # ---------------------------------------------------------------------------
@@ -494,15 +550,14 @@ end
 
 Base.show(io::IO, workspace::Workspace) = print(
     io,
-    "Workspace(", project_name(workspace.project), ", ", label(workspace.source),
-    ", ", length(items(workspace)), " items)",
+    "Workspace(", project_name(workspace.project), ", ", length(items(workspace)), " items)",
 )
 
 function Base.show(io::IO, ::MIME"text/plain", workspace::Workspace)
     println(io, "Workspace · ", project_name(workspace.project))
-    println(io, "  source label: ", label(workspace.source))
-    println(io, "  source:       ", id(workspace.source))
-    println(io, "  listed:       ", workspace.listed)
+    println(io, "  folder:       ", workspace.folder)
+    println(io, "  sources:      ", join((id(opened.source) for opened in workspace.sources), ", "))
+    println(io, "  listed:       ", sources_listed(workspace))
     println(io, "  items:        ", length(items(workspace)))
     print(io,   "  failures:     ", length((@atomic workspace.items.version).errors))
     workspace.closed && print(io, "\n  (closed)")
@@ -510,7 +565,7 @@ end
 
 include("Workspace/Items.jl")
 include("Workspace/Tags.jl")
-include("Workspace/Selection.jl")
+include("Workspace/ItemTable.jl")
 include("Workspace/Engine.jl")
 include("Workspace/Pipeline.jl")
 include("Workspace/Evaluate.jl")
@@ -522,15 +577,5 @@ include("Workspace/Values.jl")
 include("Workspace/Views.jl")
 include("Workspace/Tree.jl")
 include("Workspace/MemoryDiagnostics.jl")
-
-function open_workspace(
-    project::AbstractProject,
-    root_path::AbstractString;
-    recursive::Bool=true,
-    rebuild::Bool=false,
-    cache::Bool=true,
-)::Workspace
-    return open_workspace(project, DataBrowserSources.DirectorySource(root_path; recursive); rebuild, cache)
-end
 
 end
