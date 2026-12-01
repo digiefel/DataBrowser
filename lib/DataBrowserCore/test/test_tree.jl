@@ -75,7 +75,7 @@ end
 
         # The output holds what is selected, which a view that shares the selection shows too.
         @test read(workspace, "view/tree/output/selection").values == ["a"]
-        W.visualize!(workspace, W.TableView(; selection=W.selection(tree)); id="table")
+        W.visualize!(workspace, W.MetadataTable(; selection=W.selection(tree)); id="table")
         W.select!(tree, ["b", "c"])
         @test read(workspace, "view/table/output/selection").values == ["b", "c"]
         W.write!(workspace, "view/table/output/selection", ["c"])

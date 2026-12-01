@@ -28,7 +28,7 @@
 # type that `viewtypes` lists, or a view as `databrowser.toml` keeps it, and `view.remove` at
 # `view/<id>` removes the view `id`.
 #
-# An *address* names a value of the workspace, such as `views` or `view/table1/input/rows`, and a
+# An *address* names a value of the workspace, such as `views` or `view/metadata1/input/items`, and a
 # *revision* is a number that increases each time the value changes: see `subscribe`, `read` and
 # `write!` of DataBrowserCore, which answer these messages. The address `layout` holds one value
 # for the client to keep which windows it shows, and where: a write gives it any value that JSON
@@ -36,7 +36,7 @@
 #
 # A read gives a part of a value of any type. The request is an open map: beside `op`, `request`
 # and `address`, its fields are the keyword arguments of `read` of DataBrowserCore, which name the
-# part: `path`, `rows`, `columns`, `ranges`, `range`, `fields` and `mime`. The reply is an open map
+# part: `path`, `rows`, `columns`, `sort`, `ranges`, `range`, `fields` and `mime`. The reply is an open map
 # too: beside `revision` and `working`, it holds `kind`, the kind of the value, and the fields that
 # `read` returns for that kind. Three things differ from Julia:
 #
@@ -169,7 +169,7 @@ every connection. `serve` opens no window.
 using DataBrowser, DataBrowserCore
 workspace = open_workspace(project)
 tree = visualize!(workspace, TreeView())
-visualize!(workspace, TableView(; rows=selection(tree)))
+visualize!(workspace, MetadataTable(; selection=selection(tree)))
 server = DataBrowser.serve(workspace)
 # ...
 close(server)

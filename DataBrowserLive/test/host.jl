@@ -7,7 +7,7 @@
 # code in the REPL.
 using DataBrowser
 # The functions that a client of the workspace calls, beside those of a project script.
-using DataBrowser: wait_workspace_idle!, query_items, Selection, select!, selection, visualize!, TreeView, TableView, PlotView, serve
+using DataBrowser: wait_workspace_idle!, query_items, Selection, select!, selection, visualize!, TreeView, MetadataTable, PlotView, serve
 using CSV
 using DataFrames: DataFrame
 using Makie
@@ -40,7 +40,7 @@ files = filter(endswith(".csv"), query_items(workspace))
 # The tree shows every item under its groups, and the table and the plot show the items selected
 # in it.
 tree = visualize!(workspace, TreeView(; selection=Selection(files)); id="tree")
-visualize!(workspace, TableView(; rows=selection(tree)); id="table")
+visualize!(workspace, MetadataTable(; items=selection(tree)); id="table")
 visualize!(workspace, PlotView(; items=selection(tree)); id="plot")
 
 server = serve(workspace)

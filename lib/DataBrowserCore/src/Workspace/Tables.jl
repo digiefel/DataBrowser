@@ -405,37 +405,37 @@ function Base.get!(ids::IdTable, x::AbstractString)::Int32
 end
 
 """
-    MetadataTable()
+    MetadataColumns()
 
 The metadata columns of all values of a workspace, one [`Column`](@ref) per metadata name.
 `table[name]` gives the column; `table[ItemKey(v)] = dict` writes the metadata of value `v`,
 widening a column's element type when a value of another type arrives; `delete!(table, ItemKey(v))`
 clears all metadata cells of value `v`.
 """
-struct MetadataTable
+struct MetadataColumns
     columns::Dict{Symbol,Column}
     changes::Changes
 end
-MetadataTable(changes::Changes=Changes()) = MetadataTable(Dict{Symbol,Column}(), changes)
+MetadataColumns(changes::Changes=Changes()) = MetadataColumns(Dict{Symbol,Column}(), changes)
 
-Base.getindex(table::MetadataTable, name::Symbol) = table.columns[name]
-Base.copy(table::MetadataTable) = copy(table.columns)
+Base.getindex(table::MetadataColumns, name::Symbol) = table.columns[name]
+Base.copy(table::MetadataColumns) = copy(table.columns)
 
 # The metadata value under `name` of the value `key`.
-function Base.setindex!(table::MetadataTable, value, name::Symbol, key::ItemKey)
+function Base.setindex!(table::MetadataColumns, value, name::Symbol, key::ItemKey)
     column = get(table.columns, name, nothing)
     column === nothing && (table.columns[name] = column = Column{Union{Missing,typeof(value)}}(missing, table.changes))
     _set_metadata_cell!(table, name, column, key.index, value)
     return value
 end
 
-function _set_metadata_cell!(table::MetadataTable, name::Symbol, column::Column{T}, v::Integer, value)::Nothing where {T}
+function _set_metadata_cell!(table::MetadataColumns, name::Symbol, column::Column{T}, v::Integer, value)::Nothing where {T}
     value isa T || (table.columns[name] = column = convert(Column{Union{T,typeof(value)}}, column))
     column[v] = value isa Vector ? copy(value) : value
     return nothing
 end
 
-function Base.setindex!(table::MetadataTable, values::AbstractDict{Symbol}, key::ItemKey)
+function Base.setindex!(table::MetadataColumns, values::AbstractDict{Symbol}, key::ItemKey)
     v = key.index
     for (name, value) in values
         value === missing || (table[name, key] = value)
@@ -446,7 +446,7 @@ function Base.setindex!(table::MetadataTable, values::AbstractDict{Symbol}, key:
     return values
 end
 
-function Base.delete!(table::MetadataTable, key::ItemKey)::MetadataTable
+function Base.delete!(table::MetadataColumns, key::ItemKey)::MetadataColumns
     v = key.index
     for (_, column) in table.columns
         column[v] !== missing && (column[v] = missing)
@@ -877,7 +877,7 @@ mutable struct Engine
     const free_values::Vector{Int32}
     values::Int32
     ## The metadata of each value, one column for each metadata name.
-    const metadata::MetadataTable
+    const metadata::MetadataColumns
 
     ## The number of each type of value, and what the methods of `process` say about each; the code
     ## of each signature; the signature, and the code, of the read or the process of each kind, type

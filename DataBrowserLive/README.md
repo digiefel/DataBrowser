@@ -15,7 +15,8 @@ data of its own. The design is in
 | `src/picker.ts` | The picker: a list that filters as the user types |
 | `src/runtime.ts` | The runtime client: `subscribe`, `read`, `write` and `request`, over a WebSocket to the router |
 | `src/renderer.ts` | The renderers of this client, one for each kind of view |
-| `src/table.ts` | The renderer of the kind `table` |
+| `src/metadata.ts` | The renderer of the kind `metadata`: the metadata of the items as one table |
+| `src/table.ts` | What every table draws with: its cells, its header and its rows |
 | `src/plot.ts` | The renderer of the kind `plot`: it opens a plot window of the host, and draws its messages with the viewer of WgpuMakie, `lib/WgpuMakie/web/viewer.js` |
 | `src/value.ts` | The renderer of the kind `value`: the data of items, whatever its type |
 | `src/terminal.ts` | The renderer of the kind `terminal`: it starts the process, draws what the process prints, and sends it the keys |
@@ -39,7 +40,7 @@ shares its selection, so the other windows follow a click in either. When parts 
 selected, such as rows of a table, nothing is selected in the copy at first.
 
 A new view that you pick with Alt+O shows the items selected in the window that you used last, and
-in a new tree or item table, you select the same items as there.
+in a new tree or metadata table, you select the same items as there.
 
 Closing the last window of a view removes the view from the workspace, for every client, as
 `unvisualize!` does in Julia, and undo brings back the window and the view as they were. To show
@@ -101,7 +102,7 @@ type, and runs the chosen command with Enter. Alt is the Option key on a Mac, an
 | `Ctrl+Alt+H` `J` `K` `L` | `window.resize-left`, `-down`, `-up`, `-right` | Move the nearest border of the focused window |
 | `Alt+T` | `terminal.new` | Open a new terminal in a window below the focused one |
 | `Alt+R` | `repl.new` | Open a new REPL of the workspace in a window below the focused one |
-| `Alt+C` | `table.columns` | Pick a column of the table in the focused window, to hide it or show it again |
+| `Alt+C` | `metadata.columns` | Pick a column of the metadata table in the focused window, to hide it or show it again |
 
 The arrow keys work in place of `H`, `J`, `K` and `L`.
 
@@ -283,4 +284,4 @@ export default renderer('text', (el, rt, view) => {
 })
 ```
 
-Import the file in `src/main.ts`, as `table.ts` is.
+Import the file in `src/main.ts`, as `metadata.ts` is.

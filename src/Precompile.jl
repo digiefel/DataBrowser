@@ -32,7 +32,7 @@ const PRECOMPILE_FIXTURES = joinpath(@__DIR__, "..", "test", "fixtures", "TASE")
 function _precompile_browser(workspace, ids)::Nothing
     ## The views of `open_browser`, whose code `precompile` compiles without starting the application.
     tree = visualize!(workspace, TreeView(); id="tree")
-    visualize!(workspace, TableView(; rows=selection(tree)); id="table")
+    visualize!(workspace, MetadataTable(; selection=selection(tree)); id="metadata")
     visualize!(workspace, PlotView(; items=selection(tree)); id="plot")
     visualize!(workspace, ValueView(; items=selection(tree)); id="value")
     precompile(open_browser, (typeof(workspace),))
@@ -41,10 +41,10 @@ function _precompile_browser(workspace, ids)::Nothing
         Dict("op" => "hello"),
         (Dict("op" => "subscribe", "address" => address) for address in
             ("views", "layout", "status", "failed", "inbox", "view/tree/input/items", "view/tree/output/selection",
-             "view/tree/state/expanded", "view/table/input/rows", "view/value/input/items"))...,
+             "view/tree/state/expanded", "view/metadata/input/items", "view/value/input/items"))...,
         (Dict("op" => "read", "address" => address) for address in
             ("layout", "views", "status", "types", "view/tree/state/scrollTop", "view/tree/state/expanded",
-             "view/tree/state/failed", "view/tree/output/selection", "view/table/state/scrollTop",
+             "view/tree/state/failed", "view/tree/output/selection", "view/metadata/state/scrollTop",
              "view/value/state/image", "view/value/state/expanded", "view/plot/state/plots",
              "view/plot/state/plot"))...,
         Dict("op" => "read", "address" => "timeline", "columns" => ["time", "reads"]),
@@ -59,10 +59,11 @@ function _precompile_browser(workspace, ids)::Nothing
         Dict("op" => "read", "address" => "view/tree/input/items", "rows" => [0, 2], "columns" => ["id"]),
         Dict("op" => "read", "address" => "view/tree/input/items", "rows" => [0, 20], "columns" => ["label"]),
         Dict("op" => "write", "address" => "view/tree/state/scrollTop", "value" => 0),
-        Dict("op" => "read", "address" => "view/table/input/rows", "rows" => [0, 0]),
-        Dict("op" => "read", "address" => "view/table/input/rows", "rows" => [0, 50], "columns" => ["id", "readiness", "label"]),
-        Dict("op" => "write", "address" => "view/table/state/sortBy", "value" => "label"),
-        Dict("op" => "write", "address" => "view/table/state/descending", "value" => true),
+        Dict("op" => "read", "address" => "view/metadata/input/items", "rows" => [0, 0]),
+        Dict("op" => "read", "address" => "view/metadata/input/items", "rows" => [0, 50], "columns" => ["id", "readiness", "label"]),
+        Dict("op" => "write", "address" => "view/metadata/state/sort", "value" => [["label", true]]),
+        Dict("op" => "read", "address" => "view/metadata/state/sort"),
+        Dict("op" => "read", "address" => "view/metadata/input/items", "rows" => [0, 50], "columns" => ["id", "readiness", "label"], "sort" => [["label", true]]),
         Dict("op" => "read", "address" => "view/value/input/items", "rows" => [0, 20], "columns" => ["id", "label"]),
         (Dict("op" => "read", "address" => "view/value/input/items", "path" => [id], "rows" => [0, 0],
             "ranges" => [[0, 0]], "range" => [0, 0], "fields" => [0, 0]) for id in first_ids)...,

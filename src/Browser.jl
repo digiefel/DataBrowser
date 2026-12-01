@@ -37,9 +37,9 @@ browser = open_browser(workspace)
 close(browser)
 ```
 
-A workspace that has no view gets four: a `TreeView` with the id `tree`, a `TableView` with the id
-`table`, a `PlotView` with the id `plot` and a `ValueView` with the id `value`. The tree shows
-every item, and the three others show the items selected in it. `open_browser` then calls
+A workspace that has no view gets four: a `TreeView` with the id `tree`, a `MetadataTable` with the
+id `metadata`, a `PlotView` with the id `plot` and a `ValueView` with the id `value`. The tree and
+the table show every item and select together, and the two others show the selected items. `open_browser` then calls
 [`serve`](@ref), which the application connects to.
 
 `close` on the returned `Browser` ends the application and the server. Closing the window of the
@@ -62,7 +62,7 @@ function open_browser(workspace)::Browser
     isfile(APPLICATION) || error("DataBrowserLive is not built: run `npm install && npm run tauri build -- --no-bundle` in '$(joinpath(pkgdir(@__MODULE__), "DataBrowserLive"))'")
     if isempty(read(workspace, "views").table.id)
         tree = visualize!(workspace, TreeView(); id="tree")
-        visualize!(workspace, TableView(; rows=selection(tree)); id="table")
+        visualize!(workspace, MetadataTable(; selection=selection(tree)); id="metadata")
         visualize!(workspace, PlotView(; items=selection(tree)); id="plot")
         visualize!(workspace, ValueView(; items=selection(tree)); id="value")
     end

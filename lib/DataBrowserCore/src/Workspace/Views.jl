@@ -7,16 +7,16 @@
 # *revision*, a number that increases each time the value changes. The list of the views has the
 # address `views`, the address `layout` holds one value that a client writes to keep which
 # windows it shows, and where, and the address `status` holds the [`workspace_status`](@ref) of
-# the workspace. For a `TableView` added under the id `table1`:
+# the workspace. For a `MetadataTable` added under the id `metadata1`:
 #
 # ```text
 #     address                         value                                   new revision
 #     views                           the views                               visualize!
 #     layout                          what a client wrote last                write!
 #     status                          how far the workspace has got           a read, a process, a batch
-#     view/table1/input/rows          the selected items                      select!, tags, new results
-#     view/table1/output/selection    what the view wrote last                write!
-#     view/table1/state/scrollTop     what the view wrote last                write!
+#     view/metadata1/input/items      every item                              tags, new results
+#     view/metadata1/output/selection what is selected in the view            select!, write!
+#     view/metadata1/state/scrollTop  what the view wrote last                write!
 # ```
 #
 # A value is any Julia value: a list of items, a number, a text, a table, an array or a struct.
@@ -53,17 +53,15 @@
 # ```
 
 """
-    TableView(; rows=FixedItems([]), selection=Selection([]), scrollTop=0.0,
-        widths=Dict(), order=[], hidden=["id", "readiness"], sortBy="", descending=false)
+    MetadataTable(; items=AllItems(), selection=Selection([]), scrollTop=0.0, widths=Dict(),
+        order=[], hidden=["id", "readiness"], sort=[])
 
-A view of kind `:table`. Its rows are the items of its input `rows` with their metadata: one row
-for each item, and one column for its id, its label, its groups, its tags, each metadata key of
-the workspace and its readiness. A client shows the row of an item that failed as failed. The
-table shows no data of an item; a [`ValueView`](@ref) shows that. Its output
-`selection` holds the ids of the items selected in the table, as a [`Selection`](@ref).
-
-When `rows` is a `Computed` whose result is a table, the view shows the rows and the columns of
-that table.
+A view of kind `:metadata`: one table of the metadata of the items of its input `items`, which are
+every item of the workspace unless you give others. It has one row for each item, groups included,
+and one column for its id, its label, its groups, its tags, each metadata key of the workspace and
+its readiness. A client shows the row of an item that failed as failed. A [`ValueView`](@ref)
+shows the data of items. The output `selection` holds the ids of the items selected in the table,
+as a [`Selection`](@ref), which the table can share with a tree.
 
 The other fields are the state of the table. A client writes them as a person changes the table,
 and a script can write them too:
@@ -74,34 +72,31 @@ and a script can write them too:
 - `order` holds the names of the columns in the order in which the table shows them. The columns
   that `order` leaves out follow, in the order of the input.
 - `hidden` holds the names of the columns that the table does not show.
-- `sortBy` names the column that the table is sorted by, `label`, `id` or a metadata key, and
-  `descending` says whether the largest cell comes first. [`read`](@ref read(::Workspace, ::AbstractString)) of `rows` gives the rows in that order, so a client asks
-  for the rows on screen alone. The rows sort as the items of a [`TreeView`](@ref) sort by one
-  key: numbers come before text, text sorts with the numbers in it by their value, rows with a
-  missing cell come last, and rows with equal cells sort by their ids. A row keeps its place
-  while the label and the metadata of its item change, until the input or the sort changes. With
-  `sortBy=""`, or a column that the table cannot sort by, the rows have the order of the input.
+- `sort` orders the rows by a list of keys, each `key => descending`, as the state `sort` of a
+  [`TreeView`](@ref) orders its items. A key is `:label`, `:id` or a metadata key. With `sort=[]`,
+  the rows have the order of the input. A client gives this state to its reads of the rows, as the
+  option `sort` of [`read`](@ref read(::Workspace, ::AbstractString)).
 
 ```julia
-visualize!(workspace, TableView(; rows=selection(tree), hidden=["id", "groups"]); id="table")
-write!(workspace, "view/table/state/order", ["label", "device"])
+visualize!(workspace, MetadataTable(; selection=selection(tree), hidden=["id", "groups"]); id="metadata")
+write!(workspace, "view/metadata/state/order", ["label", "device"])
+write!(workspace, "view/metadata/state/sort", [:pulse => true])
 ```
 """
-struct TableView <: AbstractView
-    rows::ViewInput
+struct MetadataTable <: AbstractView
+    items::ViewInput
     selection::SelectionOutput{AbstractDataItem}
     scrollTop::Float64
     widths::Dict{String,Float64}
     order::Vector{String}
     hidden::Vector{String}
-    sortBy::String
-    descending::Bool
+    sort::Vector{Pair{Symbol,Bool}}
 end
-TableView(; rows=FixedItems(String[]), selection=SelectionOutput{AbstractDataItem}(), scrollTop::Real=0.0,
+MetadataTable(; items=AllItems(), selection=SelectionOutput{AbstractDataItem}(), scrollTop::Real=0.0,
     widths::AbstractDict=Dict{String,Float64}(), order::Vector{String}=String[], hidden::Vector{String}=["id", "readiness"],
-    sortBy::AbstractString="", descending::Bool=false) =
-    TableView(rows, selection, scrollTop, widths, order, hidden, sortBy, descending)
-DataBrowserAPI.kind(::Type{TableView}) = :table
+    sort::AbstractVector=Pair{Symbol,Bool}[]) =
+    MetadataTable(items, selection, scrollTop, widths, order, hidden, Pair{Symbol,Bool}[Symbol(key) => descending for (key, descending) in sort])
+DataBrowserAPI.kind(::Type{MetadataTable}) = :metadata
 
 """
     ValueView(; items=FixedItems([]), selection=Selection([]), image=false, expanded=String[])
@@ -139,21 +134,27 @@ ValueView(; items=FixedItems(String[]), selection=SelectionOutput{SubItem}(), im
     expanded::Vector{String}=String[]) = ValueView(items, selection, image, expanded)
 DataBrowserAPI.kind(::Type{ValueView}) = :value
 
-# The ids `ids` in the order in which the table view that the workspace holds under `id` shows
-# them, as its state `sortBy` and `descending` says. The workspace keeps the order with the orders
-# of the tree views, and sorts it as a tree view sorts a list (see `ordered!`): a read sorts the
-# rows again only after a change of the input or of the sort, and otherwise takes no time.
+# The ids in the rows `rows` of `input`, which is at `address`, and the number of all its rows, in the
+# order of the keys `by`, each `(key, descending)`, or of the input without keys. The workspace keeps
+# the order with the orders of the tree views, under the id of the view (see `ordered!`).
+# TODO(scale): after an item joins or leaves, a sorted read goes through every id of the input, and
+# the first one sorts them all, while the bookkeeper waits for the lock of the trees to change them.
 # TODO(scale): a `Link` gives a new vector at each read, so its rows are sorted at each read.
-function sorted(workspace::Workspace, version::Version, ids::Vector{String}, id::AbstractString)::Vector{String}
-    views = workspace.views
-    by, descending = @lock views.lock (views.values["view/$id/state/sortBy"], views.values["view/$id/state/descending"])
-    key = Symbol(by)
-    (key in (:label, :id) || haskey(version.metadata, key)) || return ids
-    @lock workspace.trees begin
-        tree = get!(ViewTree, workspace.trees[].views, String(id))
-        sort = [key => descending]
-        isequal(tree.sort, sort) || (tree.sort = sort; empty!(tree.orders))
-        return ordered!(tree, version, :rows, ids, ids)
+function item_rows(workspace::Workspace, version::Version, input::ViewInput, address::AbstractString, rows, by)
+    given = input isa AllItems ? nothing : items(workspace, input)
+    keys = Pair{Symbol,Bool}[Symbol(key) => descending for (key, descending) in by
+        if Symbol(key) in (:label, :id) || haskey(version.metadata, Symbol(key))]
+    ## The list of every item changes in place, so its rows are taken under the lock.
+    return @lock workspace.trees begin
+        trees = workspace.trees[]
+        source = something(given, get(trees.lists, :all, NO_LIST))
+        ids = source isa Tuple ? first(source) : source
+        if !isempty(keys)
+            tree = get!(ViewTree, trees.views, String(split(address, '/')[2]))
+            isequal(tree.sort, keys) || (tree.sort = keys; empty!(tree.orders))
+            ids = ordered!(tree, version, address, ids, source)
+        end
+        length(ids), ids[within(rows, length(ids))]
     end
 end
 
@@ -187,7 +188,7 @@ role(::Type{<:ViewInput}) = "input"
 role(::Type{<:Union{ViewOutput,SelectionOutput}}) = "output"
 role(::Type) = "state"
 
-# The view and the name of the field at `address`, such as "view/table1/input/rows". The caller
+# The view and the name of the field at `address`, such as "view/metadata1/input/items". The caller
 # holds the lock of the views.
 function located(views::Views, address::AbstractString)
     parts = split(address, '/')
@@ -198,14 +199,14 @@ function located(views::Views, address::AbstractString)
     return view, name
 end
 
-# The id of the view at `address`, such as "view/table1", or `nothing`. The caller holds the lock of
+# The id of the view at `address`, such as "view/metadata1", or `nothing`. The caller holds the lock of
 # the views.
 function viewed(views::Views, address::AbstractString)
     parts = split(address, '/')
     return length(parts) == 2 && parts[1] == "view" && haskey(views.views, parts[2]) ? String(parts[2]) : nothing
 end
 
-# The id of the view whose label is at `address`, such as "view/table1/label", or `nothing`. The
+# The id of the view whose label is at `address`, such as "view/metadata1/label", or `nothing`. The
 # caller holds the lock of the views.
 function labeled(views::Views, address::AbstractString)
     parts = split(address, '/')
@@ -242,8 +243,8 @@ views(workspace::Workspace)::Dict{String,ViewHandle} =
     visualize!(workspace, view; id, label) -> ViewHandle
 
 Add `view` to `workspace` under `id`, and return the view of the workspace. The id names the view in
-the addresses of its values, such as `view/<id>/input/rows`, and cannot hold a `/`. Without `id`,
-the view gets its kind and a number, such as `table1`, which is an id that no view of the workspace
+the addresses of its values, such as `view/<id>/input/items`, and cannot hold a `/`. Without `id`,
+the view gets its kind and a number, such as `metadata1`, which is an id that no view of the workspace
 has.
 
 As an item does, a view also has a *label*, the name that a client shows for it, such as in the
@@ -445,8 +446,8 @@ that the call does not wait for the computations of the workspace. `f` should th
 quickly: for work that takes long, such as drawing a figure, start a task with `Threads.@spawn`.
 
 ```julia
-subscription = subscribe(workspace, "view/table1/input/rows") do revision
-    found = read(workspace, "view/table1/input/rows"; rows=1:30)
+subscription = subscribe(workspace, "view/metadata1/input/items") do revision
+    found = read(workspace, "view/metadata1/input/items"; rows=1:30)
     # draw found.table
 end
 close(subscription)
@@ -677,15 +678,15 @@ end
 # value of that input. The computation of `f` reads it as it reads any other computation:
 #
 # ```text
-#     TableView(; rows=Computed(points_in, selection(tree), Link("plot", :brush)))
+#     MetadataTable(; items=Computed(points_in, selection(tree), Link("plot", :brush)))
 #
 #     identity(SelectedItems("view/tree/output/selection")) ──┐
-#                                                             ├─▶ points_in(...) ──▶ view/table1/input/rows
+#                                                             ├─▶ points_in(...) ──▶ view/metadata1/input/items
 #     identity(Link("plot", :brush)) ─────────────────────────┘
 # ```
 #
 # When the output `brush` is written, `tell!` makes the computation of `points_in` stale, and the
-# computations that read it. While a function subscribes to `view/table1/input/rows`,
+# computations that read it. While a function subscribes to `view/metadata1/input/items`,
 # `tell!` asks the workers for the result ahead of background work. The input gets a new revision
 # when the computation starts, so that `read` returns the last result with `working=true`, and a
 # second one when the result is ready. A job that has not started takes the latest values. A job
@@ -938,7 +939,18 @@ one row for each item in the range `rows` and one column for each name in `colum
 the number of items of the input. The columns are those of an [`ItemTable`](@ref), `id`, `label`,
 `groups`, `tags` and one for each metadata key of the workspace, and the column `readiness`, which
 holds `"CURRENT"`, `"WORKING"`, `"UNPROCESSED"`, `"OUTDATED"` or `"FAILED"` (see [`readiness`](@ref)).
-A read gives only the cells of the rows and the columns asked for. This table is one way to show the items; the items
+A read gives only the cells of the rows and the columns asked for. The option `sort` gives the rows
+in the order of a list of keys, each `key => descending`, where a key is `:label`, `:id` or a
+metadata key, and any other key is ignored. The rows sort as the items of a [`TreeView`](@ref) sort:
+numbers come before text, text sorts with the numbers in it by their value, rows with a missing
+cell come last, and rows with equal cells sort by their ids. A row keeps its place while the label
+and the metadata of its item change, until the items of the input or `sort` change:
+
+```julia
+read(workspace, "view/metadata/input/items"; rows=1:30, columns=["label", "pulse"], sort=[:pulse => true])
+```
+
+This table is one way to show the items; the items
 themselves are reached by their ids. `read` never waits for an item: an item that is not computed
 yet shows the label and metadata of its latest version that has a result, and an id that the
 workspace does not have shows empty cells. The input of a [`TreeView`](@ref) gives the lines of
@@ -970,7 +982,7 @@ of `parentindices` is left out:
 ```julia
 write!(workspace, "view/value1/output/selection", Dict("map 3" => [[3, 4, 5], ":"]))
 read(workspace, "view/value2/input/items"; path=["map 3", "subitems"]).subitems
-# [(id = "value1/selection/map 3", indices = [[3:1:5], [1:1:8]])]
+# [(id = "view/value1/output/selection/map 3", indices = [[3:1:5], [1:1:8]])]
 ```
 
 **An item that failed.** When the computation of the latest version of the item failed, as its
@@ -1017,7 +1029,7 @@ gets a new revision when `visualize!` adds the view and when one of its values i
 
 **The view types.** The address `viewtypes` gives a table of the view types that a client can add
 to the workspace, with one row for each: `type`, its name with the modules that hold it, such as
-`"DataBrowserCore.Workspace.TableView"`, and `kind`. These are the concrete subtypes of
+`"DataBrowserCore.Workspace.MetadataTable"`, and `kind`. These are the concrete subtypes of
 `AbstractView`, in the loaded modules, that have a method of `kind` and that their keyword
 constructor makes with no arguments, sorted by kind. A read goes through the names of every loaded
 module, and the address gets a new revision when a method is defined.
@@ -1030,8 +1042,10 @@ the value, with these exceptions:
 - a dictionary is walked from its first entry to the last entry of `fields`;
 - `text/plain` shows an array or a dictionary cut to one screen, as the REPL does, and any other
   representation takes the time of the whole value;
-- after a change of its input or of its sort, a read of a sorted table view sorts the items that
-  joined the input (see [`TableView`](@ref));
+- the first read of items with a `sort`, and the first after another `sort`, sorts every item of
+  the input. When items joined or left the input since the last read, a read with the same `sort`
+  goes once through the ids of the input and sorts the items that joined. The workspace keeps the
+  last order of each view;
 - the first read of the data of an item reads the whole item from its store.
 """
 function read(workspace::Workspace, address::AbstractString; path=(), rows=nothing, columns=nothing, asked...)
@@ -1175,10 +1189,8 @@ function read(workspace::Workspace, address::AbstractString; path=(), rows=nothi
             total, table = lines(workspace, view, split(address, '/')[2], rows; group=get(asked, :group, nothing))
             found = (; kind=:items, table, total)
         else
-            ids = items(workspace, input)
             version = @atomic workspace.items.version
-            view isa TableView && (ids = sorted(workspace, version, ids, split(address, '/')[2]))
-            total, ids = length(ids), listed(ids)
+            total, ids = item_rows(workspace, version, input, address, rows, get(asked, :sort, ()))
             found = (; kind=:items, table=TablePart(workspace, version, ids, columns), total)
         end
     end
@@ -1394,8 +1406,8 @@ it, as its own selection:
 
 ```julia
 tree = visualize!(workspace, TreeView(); id="tree")
-visualize!(workspace, TableView(; rows=selection(tree)); id="table")        # shows what is selected in the tree
-visualize!(workspace, TreeView(; selection=selection(tree)); id="second")   # selects together with the tree
+visualize!(workspace, PlotView(; items=selection(tree)); id="plot")                 # shows what is selected in the tree
+visualize!(workspace, MetadataTable(; selection=selection(tree)); id="metadata")    # selects together with the tree
 ```
 
 It throws when nothing can be selected in the view, as in a plot.
@@ -1479,7 +1491,7 @@ workspace keeps it as it is, gives it revisions and subscribers as it does for a
 [`read`](@ref read(::Workspace, ::AbstractString)) returns it as JSON text.
 
 ```julia
-write!(workspace, "layout", Dict("split" => "row", "windows" => ["table1", "plot1"]))
+write!(workspace, "layout", Dict("split" => "row", "windows" => ["metadata1", "plot1"]))
 ```
 """
 function write!(workspace::Workspace, address::AbstractString, value)::Nothing
@@ -1541,30 +1553,30 @@ stated!(::Workspace, ::AbstractString, ::AbstractView)::Nothing = nothing
 #
 # ```toml
 # [wafers]
-# order = ["table1"]
+# order = ["metadata1"]
 #
-# layout = '{"split":"row","windows":["table1"]}'
+# layout = '{"split":"row","windows":["metadata1"]}'
 #
 # [wafers.revisions]
 # layout = 1
 # views = 1
 #
-# [wafers.views.table1]
+# [wafers.views.metadata1]
 # label = "Wafers"
 #
-# [wafers.views.table1.view]
-# type = "DataBrowserCore.Workspace.TableView"
+# [wafers.views.metadata1.view]
+# type = "DataBrowserCore.Workspace.MetadataTable"
 # scrollTop = 0.0
-# rows = {type = "DataBrowserAPI.SelectedItems", id = "view/tree/output/selection"}
+# items = {type = "DataBrowserCore.Workspace.AllItems"}
 # selection = {id = "", start = ""}
 #
-# [wafers.views.table1.output]        # without a catalog, which otherwise keeps the selection
+# [wafers.views.metadata1.output]        # without a catalog, which otherwise keeps the selection
 # selection = ["w1"]
 #
-# [wafers.views.table1.state]
+# [wafers.views.metadata1.state]
 # scrollTop = 240.0
 #
-# [wafers.views.table1.revisions]
+# [wafers.views.metadata1.revisions]
 # label = 1
 # view = 5
 # output = {selection = 1}

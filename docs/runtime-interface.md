@@ -32,7 +32,7 @@ variable `DATABROWSER_SOCKETS`. For a client that you start by hand, it is
 so does the end of the Julia process. If Julia crashes, the next `serve` of the project replaces
 the socket. A project that is already served cannot be served again.
 
-Every value has an *address*, a string such as `views` or `view/table/input/rows`, and a
+Every value has an *address*, a string such as `views` or `view/metadata/input/items`, and a
 *revision*, a number that increases each time the value changes;
 [Addresses and revisions](views.md#Addresses-and-revisions) lists them.
 
@@ -129,7 +129,7 @@ wrote. The reply names the *kind* of the value in `kind`, and the kind says what
 | `bytes` | a vector of bytes | `range` | `bytes`; `range`; `total` |
 | `scalar` | a number, a symbol, a character, `nothing` or `missing` | nothing | `value` |
 | `structure` | anything else, such as a struct or a dictionary | `fields`, a range | `fields`, a list with the `name`, the `kind`, the `summary` (the name of the type, after the size for an array) and, for a scalar or a short text, the `value` of each field; `total`, the number of fields |
-| `items` | the items of an input | `rows` and `columns` | `table`, with one row for each item; `total` |
+| `items` | the items of an input | `rows`, `columns` and `sort`, a list of keys | `table`, with one row for each item; `total` |
 | `views` | the views of the workspace | `rows` and `columns` | `table`, with one row for each view; `total` |
 | `representation` | any value, in a request with `mime` | `mime`, a MIME type | `mime`; `bytes`, what `show` writes for that MIME type |
 
@@ -219,8 +219,8 @@ Here the subitem holds the rows 3 to 5 and both columns, after a write of
 | `failed` | `items` | one row for each source item whose read failed, in the same form |
 | `tags` | `table` | one row for each tag, the highest priority first, with the columns `name`, `color`, as `"#rrggbb"`, and `priority` |
 | `metadata` | `table` | one row for each metadata key, in alphabetical order, with the columns `key` and `range`, whether Julia reads its values from text and compares them, as numbers and dates |
-| a view, such as `view/table` | `view` | `view`, the view as `databrowser.toml` keeps it: an object with the view as it was declared under `view`, with the name of its type under `type`; its `label`; and the value written to each output and state, under `output` and `state`. It gets a new revision when a value of the view is written |
-| an input, such as `view/table/input/rows` | `items` | one row for each item, with the columns `id`, `label`, `groups`, `tags`, one for each metadata key of the workspace, and `readiness` |
+| a view, such as `view/metadata` | `view` | `view`, the view as `databrowser.toml` keeps it: an object with the view as it was declared under `view`, with the name of its type under `type`; its `label`; and the value written to each output and state, under `output` and `state`. It gets a new revision when a value of the view is written |
+| an input, such as `view/metadata/input/items` | `items` | one row for each item, with the columns `id`, `label`, `groups`, `tags`, one for each metadata key of the workspace, and `readiness`. With `sort`, a list of `[key, descending]` such as `[["pulse", true], ["label", false]]`, the rows come in that order; a key is `label`, `id` or a metadata key |
 | the input of a tree view | `items` | one row for each line of the tree, with the columns `id`, `label`, `depth`, `group`, `expanded`, `count`, `readiness`, `passes` and `color`; a read with `group`, the id of a group, gives one line for each of its members; the source items of `inbox` show in no tree, and those of `failed` only as the state `failed` of the view says |
 | an input with a `path` | the kind of the value that the path reaches | an item, its data, its metadata, or its subitems, as the kind `subitems` |
 | an input with a `path` that starts with the id of an item that failed | `failure` | `message`, the text of the error |
@@ -467,8 +467,8 @@ type Renderer = (el: HTMLElement, rt: Runtime, view: View) => void
 
 - `el` is the element of the window that shows the view.
 - `view` holds the `id` and the `kind` of the view, and `inputs`, `outputs` and `state`, which map
-  the name of each field of the view to its address. For a `TableView`, `view.inputs.rows` is the
-  address of its input `rows`.
+  the name of each field of the view to its address. For a `MetadataTable`, `view.inputs.items` is
+  the address of its input `items`.
 - `rt` is the *runtime client*, the object through which the renderer reaches the workspace. It
   has the four operations of the protocol:
 
@@ -497,23 +497,23 @@ export default renderer('note', (el, rt, view) => {
 state: a number, a text, a list, or an object with the fields of a structure.
 
 The file of a renderer goes in `DataBrowserLive/src`, and `src/main.ts` imports it, as it
-imports `./table`. From then on, the client draws every view of that kind with it, and the command
+imports `./metadata`. From then on, the client draws every view of that kind with it, and the command
 `window.open-view` offers `New note` once the host also has a view type of the kind `note`. A view
 whose kind has no renderer shows the name of its kind in its window.
 
-### The table renderer
+### The metadata table renderer
 
-`DataBrowserLive/src/table.ts` draws the kind `table`, which is declared in Julia with the input
-`rows`, the output `selection`, and states such as `scrollTop`, `order` and `sortBy`. The
+`DataBrowserLive/src/metadata.ts` draws the kind `metadata`, which is declared in Julia with the
+input `items`, the output `selection`, and states such as `scrollTop`, `order` and `sort`. The
 renderer holds only the rows and the columns on screen, so a table of any size costs the same.
 It uses each part of the view in one place:
 
 ```text
-    view.inputs.rows ──────── rt.subscribe ────────▶ draw, at each new revision
+    view.inputs.items ─────── rt.subscribe ────────▶ draw, at each new revision
                               rt.read, the rows on screen
     view.state.scrollTop ──── rt.read, once ───────▶ where to start
     each other state ──────── rt.subscribe, ───────▶ which columns to show, where, how wide,
-                              rt.read                and sorted by which one
+                              rt.read                and sorted by which ones
     view.outputs.selection ── rt.subscribe, ───────▶ which rows to mark as selected
                               rt.read
     a scroll, a sorted, ───── rt.write ────────────▶ the states
@@ -527,8 +527,9 @@ and only the columns on screen:
 
 ```ts
 const first = Math.floor(top / ROW_HEIGHT)
-const batch = await rt.read(view.inputs.rows, {
+const batch = await rt.read(view.inputs.items, {
   rows: [first, first + Math.ceil(el.clientHeight / ROW_HEIGHT) + 1],
+  sort,
   columns: [...new Set(['id', ...placed.map(column => column.name)])],
 })
 ```
@@ -537,7 +538,7 @@ The renderer learns the names of all the columns from a read of no rows, `{ rows
 at each new revision of the input. A field of `batch.table` with the metadata key `json` tells
 the renderer to read its cells as JSON. `batch.total` gives the height of the whole table,
 which the scroll bar needs, although the element holds only the read rows. The renderer calls
-`draw` after each new revision of `view.inputs.rows`, after a scroll, and after a change of the
+`draw` after each new revision of `view.inputs.items`, after a scroll, and after a change of the
 size of the element.
 
 A click on a row writes the ids of the selected items to the output, with
@@ -555,8 +556,8 @@ rt.subscribe(view.outputs.selection, async () => {
 The renderer follows each state in the same way. For
 example, when a person moves a column, the renderer writes the new order with
 `rt.write(view.state.order, order)`: the workspace keeps it, and every window of the view shows
-it. The host sorts the rows, so the renderer only writes the states `sortBy` and `descending`
-and reads the rows on screen again.
+it. The host sorts the rows, so after a click on the name of a column, the renderer writes the state
+`sort` and reads the rows on screen again, with the new `sort`.
 
 When a window closes, the client ends the subscriptions that its renderer made through `rt`.
 

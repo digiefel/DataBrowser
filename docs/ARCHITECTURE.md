@@ -229,7 +229,7 @@ numbers and keys, converting back to string ids only at public boundaries:
 | `edges` | `first_input`, `first_reader`, `edge_input`, `edge_reader`, `next_input`, `prev_input`, `next_reader`, `prev_reader`, `weak`, `pending` | Doubly-linked input and reader edge lists per computation; whether an edge is *weak* (from a member version to a `GROUP` process) and whether its reader currently waits for it (`pending`). |
 | `values` | `number`, `maker`, `value_type`, `type_number`, `value_label`, `value_members`, `value_eager`, `value_parent`, `value_parentindices`, `value_revision` | Id number (`0` for `EVALUATE`); producing computation; Julia type and index into `process_methods`; display label; group member ids (or `nothing`); `eager` flag; for a `SubItem`, the number of its parent and its `parentindices` as sorted ranges per dimension, described once by the worker; `UInt64` store key. |
 | | `held`, `next_value`, `next_claim`, `uses` | Live value kept in memory while unwritten or awaited by downstream `process` calls; next `ItemKey` of the same computation; next `ItemKey` claiming the same id; count of `EVALUATE` computations referencing this `ItemKey`. |
-| | `metadata` | `MetadataTable` wrapping `Dict{Symbol,Column}` with one `Column` per metadata key, indexed by `ItemKey` (`missing` where an item lacks that key). |
+| | `metadata` | `MetadataColumns` wrapping `Dict{Symbol,Column}` with one `Column` per metadata key, indexed by `ItemKey` (`missing` where an item lacks that key). |
 
 When a pipeline computation, edge, or value leaves the workspace — for instance after a source item
 is deleted or a `read` returns different ids — its key goes into `free_computations`, `free_edges`,
@@ -637,7 +637,7 @@ and clears its outputs; `settle!` then wakes downstream readers in `propagate!`:
 | Page | Contents |
 | --- | --- |
 | [`Engine.jl`](code/lib/DataBrowserCore/src/Workspace/Engine.md) | Bookkeeper loop, worker loop, ring queues, job revocation, edges, `propagate!`, `demand!`, `decide!`, `prepare_job!`, `apply_done!`, `fail_computation!`, and `write_to_stores!` tasks |
-| [`Tables.jl`](code/lib/DataBrowserCore/src/Workspace/Tables.md) | `Column`, `Links`, `Chain`, `IdTable`, `MetadataTable`, `VersionTable`, `PriorityQueue`, `Stores`, `ComputationKey`, `ItemKey`, `State`, `Readiness`, `Job`, `Done`, `Out`, and `Engine` |
+| [`Tables.jl`](code/lib/DataBrowserCore/src/Workspace/Tables.md) | `Column`, `Links`, `Chain`, `IdTable`, `MetadataColumns`, `VersionTable`, `PriorityQueue`, `Stores`, `ComputationKey`, `ItemKey`, `State`, `Readiness`, `Job`, `Done`, `Out`, and `Engine` |
 | [`Pipeline.jl`](code/lib/DataBrowserCore/src/Workspace/Pipeline.md) | Source items, `SourceGroup`, versions, group member resolution, conflict detection, and metadata columns |
 | [`Evaluate.jl`](code/lib/DataBrowserCore/src/Workspace/Evaluate.md) | Revisions, `reuse_if_unchanged!`, `DESCRIBE` jobs, `Stored`, `Members`, `recompute_unstored!`, stores, `check_code!`, and `evaluate` |
 | [`Catalog.jl`](code/lib/DataBrowserCore/src/Workspace/Catalog.md) | Saving the engine tables to `catalog.lmdb` after each pass, loading them on opening, the selections, and `query_items` |
@@ -945,7 +945,7 @@ the workspace, which keeps it across sessions in `databrowser.toml` even while z
 connected ([Views](views.md)).
 
 Every input, output, and state of a view has an *address*, a path string such as
-`view/table/input/rows`, and an integer revision counter incremented on each change. Three
+`view/metadata/input/items`, and an integer revision counter incremented on each change. Three
 functions access them: `subscribe(f, workspace, address)` runs `f(revision)` on the `:interactive`
 thread initially and whenever the revision advances (coalescing intermediate updates while `f`
 runs), `read(workspace, address; path, asked...)` returns a slice of the value (such as visible
@@ -982,7 +982,7 @@ viewer of WgpuMakie, compiled to WebAssembly.
 | [Views](views.md) | Declaring views, inputs, links, addresses, and `subscribe`, `read`, and `write!` |
 | [The runtime interface](runtime-interface.md) | Socket framing, MessagePack messages, Arrow tables, terminals, and writing renderers |
 | [`view_contract.jl`](code/lib/DataBrowserAPI/src/view_contract.md) | `AbstractView`, `ViewInput`, `SelectedItems`, `FixedItems`, `Link`, `Computed`, `SelectionOutput`, and `ViewOutput` |
-| [`Views.jl`](code/lib/DataBrowserCore/src/Workspace/Views.md) | `TableView`, `ValueView`, `visualize!`, `tell!`, `loaded`, `read`, `write!`, and `databrowser.toml` |
+| [`Views.jl`](code/lib/DataBrowserCore/src/Workspace/Views.md) | `MetadataTable`, `ValueView`, `visualize!`, `tell!`, `loaded`, `read`, `write!`, and `databrowser.toml` |
 | [`Tree.jl`](code/lib/DataBrowserCore/src/Workspace/Tree.md) | `TreeView`, `AllItems`, the inbox and the failed reads in `Trees`, the table of each tree view (`Placement`: the groups of each item and the items under each group and at the first level, which the bookkeeper keeps per change and fills again in batches after a change of `groupby`), and windowed tree line reads |
 | [`RuntimeInterface.jl`](code/src/RuntimeInterface.md) | `serve` and Unix-socket client handling |
 

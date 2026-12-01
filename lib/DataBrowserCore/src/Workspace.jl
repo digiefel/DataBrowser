@@ -163,7 +163,7 @@ function Engine()
         column(Union{Nothing,Vector{String}}, nothing, values), column(Vector{String}, NO_IDS, values), column(Bool, false, values),
         ints(values), column(Vector{Vector{StepRange{Int,Int}}}, NO_PARENTINDICES, values), column(UInt64, UInt64(0), values),
         column(Any, nothing), ints(values), ints(values), ints(values),
-        Int32[], Int32(0), MetadataTable(values),
+        Int32[], Int32(0), MetadataColumns(values),
         IdDict{Type,Int32}(NoResult => Int32(1)), ProcessMethods[], IdDict{Type,Code}(), Dict{Tuple{UInt8,Int32,Int32},Type}(), Dict{Tuple{UInt8,Int32,Int32},Code}(),
         Base.PersistentDict{Int32,Pair{String,String}}(),
         PriorityQueue(VIEWED_ITEM), Int32[], Tuple{Int32,Bool}[], Int32[], Int32[], Int32[],
@@ -304,8 +304,12 @@ mutable struct Views
     @atomic closed::Bool
 end
 
-# What the tree views of one workspace keep, as values join and leave groups:
+# What the tree views of one workspace keep, as values join and leave groups, and the order of its
+# items:
 #
+# - `lists`, under `:all`, the items that `AllItems` gives: their ids and their numbers in the table
+#   `items`, in the order of these numbers, and the number of changes of the list. The bookkeeper
+#   changes it as an item joins or leaves (see `shown!`), so a read takes only the rows it returns.
 # - `members`, the lists `:inbox`, the source items whose read has given no result yet, and
 #   `:failed`, those whose read failed, in the order in which they first came to the workspace,
 #   which is the order of the source. `numbers` holds the number of each id in the table `items`,
@@ -315,8 +319,8 @@ end
 # - `filed`, the list of each source item, by its number, that shows in the inbox (`:inbox`) or with
 #   the failed reads (`:failed`); every other value shows in the tree. Only the bookkeeper uses it.
 # - `changes`, the number of changes of `members`.
-# - `views`, what each tree view kept from its last read, and the order of the rows of each sorted
-#   table view (see `ViewTree`).
+# - `views`, what each tree view kept from its last read, and the order of the rows of each other
+#   view whose reads give a `sort` (see `ViewTree`).
 # - `placements`, where each tree view places the items, by the id of the view (see `Placement`).
 
 # One list of ids as a tree view shows it, at one place of the tree: the first level, or the
@@ -339,7 +343,8 @@ end
 # sorted in `orders`; and the filters `filters` of the view, with what they found for each item in
 # `verdicts`: whether they hide the item, and whether it passes them. Under the key of a list in
 # `members`, `orders` holds what the list was sorted from, the ids in the order of the view and the
-# sort key of each. A sorted table view keeps its `sort` and, under `:rows`, the order of its rows.
+# sort key of each. A view that is no tree keeps the `sort` of its last read and, under the address
+# of each input, the order of its rows.
 mutable struct ViewTree
     key::Any
     shape::Shown
@@ -378,6 +383,7 @@ Placement(view::String) = Placement(view, nothing, Dict{String,Bool}(), Dict{Typ
     Dict{Any,Tuple{Vector{String},Vector{Int32},Int}}(), 0, 0)
 
 struct Trees
+    lists::Dict{Any,Tuple{Vector{String},Vector{Int32},Int}}
     members::Dict{Any,Vector{String}}
     numbers::Dict{Any,Vector{Int32}}
     moved::Dict{Any,Vector{Tuple{String,Int32,Bool}}}
@@ -386,7 +392,7 @@ struct Trees
     views::Dict{String,ViewTree}
     placements::Dict{String,Placement}
 end
-Trees() = Trees(Dict{Any,Vector{String}}(), Dict{Any,Vector{Int32}}(), Dict{Any,Vector{Tuple{String,Int32,Bool}}}(), Dict{Int32,Symbol}(),
+Trees() = Trees(Dict{Any,Tuple{Vector{String},Vector{Int32},Int}}(), Dict{Any,Vector{String}}(), Dict{Any,Vector{Int32}}(), Dict{Any,Vector{Tuple{String,Int32,Bool}}}(), Dict{Int32,Symbol}(),
     Ref(0), Dict{String,ViewTree}(), Dict{String,Placement}())
 
 """
@@ -519,8 +525,8 @@ function Workspace(
         CancellationTokenSource(), false,
         Timeline(),
     )
-    ## The trees show the items of the catalog at once.
-    foreach(x -> filed!(workspace, x), Int32(1):Int32(length(engine.ids)))
+    ## The views show the items of the catalog at once.
+    foreach(x -> (filed!(workspace, x); shown!(workspace, x)), Int32(1):Int32(length(engine.ids)))
     ## The sources that the project no longer has leave, with their source items.
     for x in 1:length(engine.ids)
         engine.owner[x] == 0 || any(opened -> opened.number == engine.owner[x], workspace.sources) ||

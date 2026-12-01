@@ -13,15 +13,15 @@ table: a struct whose fields give its inputs, its outputs and its state.
   table is scrolled. The field holds the first value of the state.
 
 [`kind`](@ref) names the kind of the view, and a client draws each view of a kind that it has a
-renderer for. A table view with one input, one output and one state:
+renderer for. A view of a list of items with one input, one output and one state:
 
 ```julia
-struct TableView <: AbstractView
-    rows::ViewInput
+struct ItemList <: AbstractView
+    items::ViewInput
     selection::SelectionOutput{AbstractDataItem}
     scrollTop::Float64
 end
-DataBrowserAPI.kind(::Type{TableView}) = :table
+DataBrowserAPI.kind(::Type{ItemList}) = :list
 ```
 
 `visualize!` of DataBrowserCore adds a view to a workspace.
@@ -53,7 +53,7 @@ abstract type ViewInput end
 
 The members of the [`Selection`](@ref) with the id `id`. The input follows the selection as it
 changes, and has no items while the workspace has no such selection. A script gives a view the
-selection itself, as in `TableView(; rows=selection(tree))`.
+selection itself, as in `PlotView(; items=selection(tree))`.
 """
 struct SelectedItems <: ViewInput
     id::String
@@ -102,7 +102,7 @@ An argument can also be a `Computation`, and any other value, which `f` receives
 example, a table of the points inside the rectangle that a person draws in the plot `plot`:
 
 ```julia
-TableView(; rows=Computed(points_in, selection(tree), Link("plot", :brush)))
+MetadataTable(; items=Computed(points_in, selection(tree), Link("plot", :brush)))
 ```
 
 When `f` returns an `ItemTable` or a vector of ids, the input has these items, as a `FixedItems`

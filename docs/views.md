@@ -55,26 +55,26 @@ view it is:
 - A field of any other type is *state*: a value that the workspace keeps for the view, such as how
   far a table is scrolled. The field holds the first value of the state.
 
-`TableView`, the table that DataBrowser provides, has one input, one output and six states:
+`MetadataTable`, the table of metadata that DataBrowser provides, has one input, one output and five
+states:
 
 ```julia
-struct TableView <: AbstractView
-    rows::ViewInput                 # input: the items, one row for each
+struct MetadataTable <: AbstractView
+    items::ViewInput                # input: the items, one row for each
     selection::SelectionOutput{AbstractDataItem}    # output: the items selected in the table
     scrollTop::Float64              # state: how far the table is scrolled, in pixels
     widths::Dict{String,Float64}    # state: the width of each resized column, in pixels
     order::Vector{String}           # state: the names of the columns, in the order to show them
     hidden::Vector{String}          # state: the names of the columns that the table does not show
-    sortBy::String                  # state: the name of the column that the table is sorted by
-    descending::Bool                # state: whether the largest cell comes first
+    sort::Vector{Pair{Symbol,Bool}} # state: the columns to sort by, each with whether its largest cell comes first
 end
-DataBrowserAPI.kind(::Type{TableView}) = :table
+DataBrowserAPI.kind(::Type{MetadataTable}) = :metadata
 ```
 
 A client writes the states as a person scrolls the table, sorts it, or resizes, moves or hides a
 column.
 
-The method of `kind` gives the *kind* of the view, a name such as `:table`. A client draws each
+The method of `kind` gives the *kind* of the view, a name such as `:metadata`. A client draws each
 view of a kind that it has a renderer for, so two view types of the same kind share a renderer.
 Every view type defines this method.
 
@@ -101,13 +101,13 @@ DataBrowser provides four view types:
 
 | View type | Kind | Input | Output | State |
 | --- | --- | --- | --- | --- |
-| `TableView` | `:table` | `rows` | `selection` | `scrollTop`, `widths`, `order`, `hidden`, `sortBy`, `descending` |
+| `MetadataTable` | `:metadata` | `items` | `selection` | `scrollTop`, `widths`, `order`, `hidden`, `sort` |
 | `TreeView` | `:tree` | `items` | `selection` | `expanded`, `failed`, `scrollTop`, `groupby`, `sort`, `filter`, `tags`, `conditions`, `collapsed` |
 | `PlotView` | `:plot` | `items` | | `plot`, `plots` |
 | `ValueView` | `:value` | `items` | `selection` | `image`, `expanded` |
 
-A `TableView` shows one row for each item of its input, with the metadata of the item in the
-columns. A `TreeView` shows items as a tree in which a group holds its members, for the kinds of
+A `MetadataTable` shows one row for each item of the workspace, groups included, with the metadata
+of the item in the columns. With other `items`, it shows these. A `TreeView` shows items as a tree in which a group holds its members, for the kinds of
 groups that its state `groupby` chooses. A source item whose read has given no result yet shows in
 no tree, but in the list at the address `inbox`; one whose read failed shows in the list at `failed`,
 and in the tree when its state `failed` is `"show"` or `"only"`. A `PlotView` shows a plot of its
@@ -118,12 +118,12 @@ of each item, which is a value of any type: a table, an array, a text, a struct,
 ## Adding a view to a workspace
 
 `visualize!(workspace, view; id)` adds a view to a workspace under an id, and returns the view of
-the workspace. The tree below starts with every file selected, and the table and the plot show the
-items selected in it:
+the workspace. The tree below starts with every file selected. The table shows every item and
+selects together with the tree, and the plot shows the selected items:
 
 ```julia
 tree = visualize!(workspace, TreeView(; selection=Selection(files)); id="tree")
-visualize!(workspace, TableView(; rows=selection(tree)); id="table")
+visualize!(workspace, MetadataTable(; selection=selection(tree)); id="metadata")
 visualize!(workspace, PlotView(; items=selection(tree)); id="plot")
 ```
 
@@ -142,7 +142,7 @@ visualize!(workspace, PlotView(plot; items=selection(tree)); id="brightness")
 ```
 
 The id names the view from then on, and it cannot hold a `/`. Without `id`, the view gets its kind
-and a number, such as `table1`.
+and a number, such as `metadata1`.
 
 When the workspace already has a view with the same id, the new view replaces it, and each output
 and state keeps the value that it had under the same name. A script that runs at each start
@@ -154,8 +154,8 @@ script starts it with other ids. In the example below, a person scrolls the tabl
 calls. The second call hides other columns, and the table stays where it was scrolled:
 
 ```julia
-visualize!(workspace, TableView(; rows=selection(tree)); id="table")
-visualize!(workspace, TableView(; rows=selection(tree), hidden=["id", "groups"]); id="table")
+visualize!(workspace, MetadataTable(; selection=selection(tree)); id="metadata")
+visualize!(workspace, MetadataTable(; selection=selection(tree), hidden=["id", "groups"]); id="metadata")
 ```
 
 The workspace saves its views in the file `databrowser.toml`, but not a plot made by `@plot`. The
@@ -194,15 +194,15 @@ The field of an input says where its items come from. It holds one of these valu
 | --- | --- |
 | `selection(tree)` | the items selected in the view `tree`; the input follows the selection as it changes |
 | `FixedItems(ids)` | the items with the ids `ids` |
-| `AllItems()` | every item of the workspace |
+| `AllItems()` | every item that the sources and `process` give, groups included. It leaves out the source items whose read has given no result yet, and the items that a script or a view assigns, such as a selection |
 | `Computed(f, args...)` | the items that `f` returns; `f` can also return a value of its own, such as a table (see `Computed` in [the API reference](api.md)) |
 
-`TableView()`, `PlotView()` and `ValueView()` take no items unless you give them some, and
-`TreeView()` takes `AllItems()`. In a tree, `AllItems()` puts at the first level the items that are
+`PlotView()` and `ValueView()` take no items unless you give them some, and `TreeView()` and
+`MetadataTable()` take `AllItems()`. In a tree, `AllItems()` puts at the first level the items that are
 in no group that the tree groups by, so every other item shows under its groups.
 
 ```julia
-visualize!(workspace, TableView(; rows=FixedItems(files[1:1])); id="reference")
+visualize!(workspace, PlotView(; items=FixedItems(files[1:1])); id="reference")
 ```
 
 ## Selecting items
@@ -215,7 +215,7 @@ changes it:
 selection(tree)                                   # Selection("view/tree/output/selection", files)
 members(selection(tree))                          # the ids of the selected items
 workspace[members(selection(tree))]               # the table of these items
-select!(tree, files[1:1])                         # the table and the plot show the first file
+select!(tree, files[1:1])                         # the table selects the first file, and the plot shows it
 ```
 
 `selection(tree)` is an item of the workspace, of type `Selection`, whose members are the selected
@@ -223,18 +223,14 @@ ids. A view that takes it keeps its id and looks up the members, so it follows t
 whether a person or a script changes it:
 
 ```text
-    a click in the tree ─────┐                                    ┌──▶ "tree"   output selection
-                             ├──▶ view/tree/output/selection ─────┼──▶ "table"  input rows
-    select!(tree, files) ────┘    a Selection                     └──▶ "plot"   input items
+    a click in the tree ─────┐                                    ┌──▶ "tree"       output selection
+                             ├──▶ view/tree/output/selection ─────┼──▶ "metadata"   output selection
+    select!(tree, files) ────┘    a Selection                     └──▶ "plot"       input items
 ```
 
-As its own output, a view can take the selection of another view. Both views then select together.
-In the example below, a click in the tree `all` also selects the item in the tree `tree`, and the
-table and the plot follow:
-
-```julia
-visualize!(workspace, TreeView(; selection=selection(tree)); id="all")
-```
+As its own output, a view can take the selection of another view, as the table above does. Both
+views then select together: a click on a row of the table also selects the item in the tree, and the
+plot follows.
 
 Views that select items can share a selection with each other, and so can views that select parts
 of data. `visualize!` throws when one view selects items and the other selects parts of data. A
@@ -247,7 +243,7 @@ stays until `delete!(workspace, "picked")`:
 ```julia
 workspace["picked"] = Selection(files[1:1])
 visualize!(workspace, TreeView(; selection=workspace["picked"]); id="picking")
-visualize!(workspace, TableView(; rows=workspace["picked"]); id="picked")
+visualize!(workspace, PlotView(; items=workspace["picked"]); id="picked")
 workspace["picked"] = Selection(files)            # both views show the change
 ```
 
@@ -316,21 +312,21 @@ of the view, the part of the view and the name of the field. Besides, the worksp
 addresses of its own: `views` is the list of the views, and `layout` holds one value in which a
 client keeps which windows it shows, and where.
 
-For the view `table` of the example:
+For the view `metadata` of the example:
 
 | Address | Value | Gets a new revision when |
 | --- | --- | --- |
 | `views` | one row for each view | `visualize!` adds or replaces a view, `unvisualize!` removes one, or a view gets a new label |
-| `view/table` | the view as `databrowser.toml` keeps it | `visualize!` adds it, or one of its values is written |
+| `view/metadata` | the view as `databrowser.toml` keeps it | `visualize!` adds it, or one of its values is written |
 | `viewtypes` | one row for each view type that a client can add | a method is defined, such as by a package that loads |
 | `layout` | the value that a client wrote last | a client writes it |
-| `view/table/input/rows` | the items of the input, one row for each | the input has other items, or one of its items gets a new result, label, tags or metadata |
-| `view/table/output/selection` | the ids of the items selected in the table | the selection changes, in this view, another view that shares it, or a script |
-| `view/table/state/scrollTop` | the value that the view wrote last, `0.0` at first | the view writes it |
-| `view/table/label` | the label of the view: the one written last, else the one given to `visualize!`, else the id | a client writes it |
+| `view/metadata/input/items` | the items of the input, one row for each | the input has other items, or one of its items gets a new result, label, tags or metadata |
+| `view/metadata/output/selection` | the ids of the items selected in the table | the selection changes, in this view, another view that shares it, or a script |
+| `view/metadata/state/scrollTop` | the value that the view wrote last, `0.0` at first | the view writes it |
+| `view/metadata/label` | the label of the view: the one written last, else the one given to `visualize!`, else the id | a client writes it |
 
 A change of a selection also gives a new revision to each input that follows it: in the example,
-a click in the tree gives `view/table/input/rows` a new revision.
+a click in the tree gives `view/plot/input/items` a new revision.
 
 ## Reading and writing from Julia
 
@@ -345,9 +341,17 @@ input have the kind `:items`: the reply holds the rows asked for as `table`, a
 `total`. Every reply also holds the revision that the part shows as `revision`.
 
 ```julia
-found = read(workspace, "view/table/input/rows"; rows=1:30, columns=["id", "label"])
+found = read(workspace, "view/metadata/input/items"; rows=1:30, columns=["id", "label"])
 found.table.label    # the labels of the first 30 items, at most
 found.total          # the number of items of the input
+```
+
+A read of items can also sort them. `sort` is a list of keys, each `key => descending`, where a key
+is `:label`, `:id` or a metadata key. Any view can sort its items this way, and the workspace does
+the sorting, so a client reads only the rows on screen:
+
+```julia
+read(workspace, "view/metadata/input/items"; rows=1:30, sort=[:device => false, :label => true])
 ```
 
 What `read` returns depends on the address:
@@ -361,7 +365,7 @@ What `read` returns depends on the address:
 | an output that holds a selection | `:array` or `:structure` | the ids of the selected items, or the indices of the selected part of each item, by its id |
 | any other output, or a state | the kind of what was written | that value; `missing` for an output that was never written |
 | the label of a view | `:text` | `value`, the label |
-| a view, such as `view/table` | `:view` | `view`, the view as `databrowser.toml` keeps it: a dictionary with the view as it was declared under `"view"`, its `"label"`, and the value written to each output and state under `"output"` and `"state"` |
+| a view, such as `view/metadata` | `:view` | `view`, the view as `databrowser.toml` keeps it: a dictionary with the view as it was declared under `"view"`, its `"label"`, and the value written to each output and state under `"output"` and `"state"` |
 | `views` | `:views` | `table`, with one row for each view, in the order in which they were added, and the columns `id`, `label`, `kind`, `inputs`, `outputs` and `state`, each a dictionary from the name of a field to its address, `follows`, from the name of each input that follows a selection to the id of that selection, and `selects`, from the name of each output that holds a selection to its `"id"` and to `"of"`, what it holds, `"items"` or `"parts"` |
 | `viewtypes` | `:table` | `table`, with one row for each view type that a client can add, sorted by kind, and the columns `type`, the name of the type with its modules, such as `"DataBrowserPlots.PlotView"`, and `kind` |
 | `layout` | `:text` | `text`, the layout as JSON text; `missing` before the first write |
@@ -387,8 +391,9 @@ its latest version that has a result, and an id that the workspace does not have
 cells. Likewise, while the data of an item is computed or read from its store, the reply holds
 `missing` with `working=true`, and the input gets a new revision when the data is there. Also,
 `read` takes the time of the part that it returns, whatever the number of items and the size of
-the data. A table with a state `sortBy` keeps the order of its rows, as a tree keeps the order of
-its lists: after its input changes, a read places only the items that joined it.
+the data. With `sort`, the first read sorts every item of the input, and the workspace keeps the
+last order of each view. After items join or leave the input, the next read goes once through all
+its ids, and sorts only the items that joined.
 
 `subscribe(f, workspace, address)` calls `f(revision)` once at the start, and again each time the
 value at the address has a new revision. `f` gets the latest revision only: while a call of `f`
@@ -396,8 +401,8 @@ runs, the value may change several times, and one call follows with the latest r
 on the returned subscription ends the calls.
 
 ```julia
-subscription = subscribe(workspace, "view/table/input/rows") do revision
-    found = read(workspace, "view/table/input/rows"; rows=1:30)
+subscription = subscribe(workspace, "view/plot/input/items") do revision
+    found = read(workspace, "view/plot/input/items"; rows=1:30)
     println(found.total, " selected items at revision ", revision)
 end
 select!(tree, files[1:1])    # prints again, shortly after

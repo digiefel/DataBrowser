@@ -402,7 +402,8 @@ selection model.
   ([#4](https://github.com/digiefel/MeasurementBrowser/pull/4))
 - [x] Sort the members of each group of a tree view by a list of keys, each ascending or
   descending: the state `sort` of `TreeView`.
-- [x] Show the selected items in a table view, `TableView`, with one column for each metadata key.
+- [x] Show the metadata of every item in one table, `MetadataTable`, with one column for each metadata
+  key.
   A person sorts the table, and resizes, moves and hides its columns, and the workspace keeps
   these choices.
 
@@ -533,7 +534,7 @@ Views are declared in Julia and drawn by the renderers of each client. [Views](v
 - [x] Give each input, output and state an address and revisions, and read and write them with
   `subscribe`, `read` and `write!`. The workspace keeps the views and their values between
   sessions.
-- [x] The first kinds of view: the table (`TableView`), the tree (`TreeView`) and the plot
+- [x] The first kinds of view: the metadata table (`MetadataTable`), the tree (`TreeView`) and the plot
   (`PlotView`).
 - [x] `serve(workspace)` offers the runtime interface on a Unix domain socket.
 - [x] What a view selects is an item: a `Selection` of the selected items, or of one `SubItem` for

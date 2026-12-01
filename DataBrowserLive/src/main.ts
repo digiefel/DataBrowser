@@ -6,7 +6,7 @@
 // TODO: the zoomed window and the focused window are kept by each client and lost at a restart.
 
 import './style.css'
-import './table'
+import './metadata'
 import './tree'
 import './plot'
 import './value'

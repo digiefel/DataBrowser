@@ -828,7 +828,7 @@ belongs to no group of its members.
 ```julia
 workspace["picked"] = Selection(["a.csv", "b.csv"])
 visualize!(workspace, TreeView(; selection=workspace["picked"]))
-visualize!(workspace, TableView(; rows=workspace["picked"]))
+visualize!(workspace, PlotView(; items=workspace["picked"]))
 workspace["picked"] = Selection(["c.csv"])       # both views show it
 members(workspace["picked"])                     # ["c.csv"]
 delete!(workspace, "picked")

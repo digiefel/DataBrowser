@@ -133,7 +133,7 @@ another view can take it in place of its own:
 
 ```julia
 tree = visualize!(workspace, TreeView(; selection=Selection(["a.csv"])); id="tree")
-visualize!(workspace, TableView(; rows=selection(tree)))         # shows the items selected in the tree
+visualize!(workspace, PlotView(; items=selection(tree)))         # shows the items selected in the tree
 visualize!(workspace, TreeView(; selection=selection(tree)))     # shares the selection of the tree
 ```
 

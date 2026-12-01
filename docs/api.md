@@ -213,7 +213,7 @@ DataBrowserCore.subscribe
 Base.read(::DataBrowserCore.Workspace.Workspace, ::AbstractString)
 DataBrowserCore.TablePart
 DataBrowserCore.write!
-DataBrowserCore.TableView
+DataBrowserCore.MetadataTable
 DataBrowserCore.TreeView
 DataBrowserCore.MetadataCondition
 DataBrowserCore.ValueView
