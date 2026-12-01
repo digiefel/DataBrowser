@@ -237,13 +237,13 @@ function open!(windows::PlotWindows, id::String, view::AbstractString, size::Tup
             ## TODO: a new `px_per_unit` takes effect with the next figure only.
             if window.size != shown
                 shown = window.size
-                WgpuMakie.Makie.resize!(window.screen.scene, shown...)
+                @lock WgpuMakie.FIGURE_LOCK WgpuMakie.Makie.resize!(window.screen.scene, shown...)
             end
             return status!("drawn"; found.failed)
         end
         drawn === nothing && status!("loading")
         figure = try
-            DataBrowserPlots.Grafico.figure(found.plot, workspace, found.drawn)
+            @lock WgpuMakie.FIGURE_LOCK DataBrowserPlots.Grafico.figure(found.plot, workspace, found.drawn)
         catch error
             @error "Failed to draw the view '$view' in the plot window '$id'" exception = (error, catch_backtrace())
             drawn = nothing
@@ -264,7 +264,9 @@ function open!(windows::PlotWindows, id::String, view::AbstractString, size::Tup
         status!("drawn"; found.failed)
     end
 
-    ## The task draws on a default thread, where the code of the plot delays no client. It draws
+    ## The task draws on a default thread, so that the code of the plot does not hold up the
+    ## messages of the clients. The windows make and change their figures one at a time, so a plot
+    ## that takes long to make delays the updates of the others. The task draws
     ## again each time it is woken, with the latest values, until the window closes.
     errormonitor(Threads.@spawn begin
         while true
