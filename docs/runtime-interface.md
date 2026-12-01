@@ -198,7 +198,7 @@ client reads again:
 ```text
     {"op":"read","request":8,"address":"view/other/input/items","path":["a.csv","subitems"]}   ─▶
                                 ◀─ {"op":"read","request":8,"kind":"subitems","revision":14,"working":false,
-                                    "subitems":[{"id":"value/selection/a.csv","indices":[[[2,5,1]],[[0,2,1]]]}]}
+                                    "subitems":[{"id":"view/value/output/selection/a.csv","indices":[[[2,5,1]],[[0,2,1]]]}]}
 ```
 
 Here the subitem holds the rows 3 to 5 and both columns, after a write of
@@ -208,7 +208,7 @@ Here the subitem holds the rows 3 to 5 and both columns, after a write of
 
 | Address | `kind` | The value |
 | --- | --- | --- |
-| `views` | `views` | one row for each view, with the columns `id`; `label`, the name that a client shows for the view; `kind`; and `inputs`, `outputs` and `state`, each the JSON text of an object from the name of a field to its address |
+| `views` | `views` | one row for each view, with the columns `id`; `label`, the name that a client shows for the view; `kind`; `inputs`, `outputs` and `state`, each the JSON text of an object from the name of a field to its address; `follows`, the same from the name of each input that follows a selection to the id of that selection; and `selects`, the same from the name of each output that holds a selection to an object with its `id` and with `of`, what it holds: `items`, or `parts` of their data |
 | `viewtypes` | `table` | one row for each view type that `view.add` can add, sorted by kind, with the columns `type`, the name of the type with its modules, such as `DataBrowserPlots.PlotView`, and `kind`. It lists the view types of the code loaded in the host, so a type that a script defines joins it; it gets a new revision when a method is defined |
 | `layout` | `text` | the layout as JSON text; a scalar null before the first write |
 | `status` | `text` | how far the workspace has got, as the JSON text of an object: `label`, the word of `workspace_status`; `busy`; `finding`, true while the source lists its source items; `sources` and `read`, the source items found and read; `items`; `completed` and `total`, the calls done and asked for; `errors`, the number of failures; `workers` and `working`, the workers and those with a job now; `heap`, the bytes in use in the Julia heap of the host |
@@ -217,7 +217,6 @@ Here the subitem holds the rows 3 to 5 and both columns, after a write of
 | `timeline` | `table` | one row for each second of the last 10 minutes, oldest first: what the engine did in it. `time` is the end of the second, counted from the opening of the workspace; `reads` and `processes` count the reads and the calls of `process` that ended; `workers` is the number of workers that ran a job, on average; `bookkeeper` the seconds of work of the bookkeeper, and `pass` its longest pass; `gc` the seconds of the garbage collector; `queued`, `given` and `unwritten` the longest queues: computations ready to run, jobs at the workers, and results that wait for their stores; `gap` the longest time in which work remained and the items were not published. The other columns are described in `Timeline.jl` |
 | `inbox` | `items` | one row for each source item whose read has given no result yet, in the order of the source, with the columns of the lines of a tree view |
 | `failed` | `items` | one row for each source item whose read failed, in the same form |
-| `selection` | `text` | the ids of the items selected in the workspace, as JSON text |
 | `tags` | `table` | one row for each tag, the highest priority first, with the columns `name`, `color`, as `"#rrggbb"`, and `priority` |
 | `metadata` | `table` | one row for each metadata key, in alphabetical order, with the columns `key` and `range`, whether Julia reads its values from text and compares them, as numbers and dates |
 | a view, such as `view/table` | `view` | `view`, the view as `databrowser.toml` keeps it: an object with the view as it was declared under `view`, with the name of its type under `type`; its `label`; and the value written to each output and state, under `output` and `state`. It gets a new revision when a value of the view is written |
@@ -225,7 +224,8 @@ Here the subitem holds the rows 3 to 5 and both columns, after a write of
 | the input of a tree view | `items` | one row for each line of the tree, with the columns `id`, `label`, `depth`, `group`, `expanded`, `count`, `readiness`, `passes` and `color`; a read with `group`, the id of a group, gives one line for each of its members; the source items of `inbox` show in no tree, and those of `failed` only as the state `failed` of the view says |
 | an input with a `path` | the kind of the value that the path reaches | an item, its data, its metadata, or its subitems, as the kind `subitems` |
 | an input with a `path` that starts with the id of an item that failed | `failure` | `message`, the text of the error |
-| an output or a state | the kind of what was written | a scalar null for an output that was never written |
+| an output that holds a selection | `array` or `structure` | the ids of the selected items, as an array, or for parts, one field for each item with the indices of its part; empty when nothing is selected |
+| any other output, or a state | the kind of what was written | a scalar null for an output that was never written |
 | the label of a view, such as `view/tree/label` | `text` | the label |
 
 For example, the row of a tree view with the id `tree` in a read of `views` holds:
@@ -237,6 +237,8 @@ For example, the row of a tree view with the id `tree` in a read of `views` hold
     inputs    {"items":"view/tree/input/items"}
     outputs   {"selection":"view/tree/output/selection"}
     state     {"expanded":"view/tree/state/expanded","failed":"view/tree/state/failed","scrollTop":"view/tree/state/scrollTop","sort":"view/tree/state/sort","filter":"view/tree/state/filter","tags":"view/tree/state/tags","conditions":"view/tree/state/conditions","collapsed":"view/tree/state/collapsed"}
+    follows   {}
+    selects   {"selection":{"id":"view/tree/output/selection","of":"items"}}
 ```
 
 ### Writing
@@ -249,24 +251,24 @@ of a tree view, `[:label => false, :pulse => true]` in Julia, is `[["label", fal
 field, as `{"key":"pulse","text":"","from":"2","to":"5","show":"only"}` for a `MetadataCondition`.
 A write to an input fails, because an input takes its value from its declaration.
 
-A write to an output of a selection, in one of two forms, also makes the selection an item of the
-workspace, which a `Link` to the output gives to another view (see
-[Outputs that hold a selection](views.md#Outputs-that-hold-a-selection)):
+A write to an output that holds a selection changes the selection, and with it every view that
+shares or follows it (see [Selecting items](views.md#Selecting-items)). The column `selects` of
+`views` says which of two forms the output takes:
 
-- a list of ids, as a tree or a table writes: `["a.csv","b.csv"]`;
-- for the id of each item, a list with one index for each dimension of its data, as a value view
-  writes: `{"a.csv":[[3,4,5],":"]}` for rows 3 to 5 with all the columns. An index is a list of
+- `items`: a list of ids, as a tree or a table writes: `["a.csv","b.csv"]`;
+- `parts`: for the id of each item, a list with one index for each dimension of its data, as a value
+  view writes: `{"a.csv":[[3,4,5],":"]}` for rows 3 to 5 with all the columns. An index is a list of
   positions, `":"` for all of them, or an object with the name of its type under `type`.
 
-A read of the output gives back the value written.
+Every output that shares the selection gets a new revision, and a read of it gives the selection in
+the same form. When a script selects something with `select!`, the outputs change in the same way.
 
 The address `layout` holds one value for the client, in which it keeps which windows it shows,
 and where. The host keeps this value as the client wrote it and returns it in a read as JSON
 text. DataBrowserLive writes a tree of splits there, which `DataBrowserLive/README.md` describes.
 
-A write of a list of ids to `selection` selects the items of the workspace among them, as
-`select!` does. `status`, `types`, `errors`, `inbox`, `failed`, `selection`, `tags` and `metadata` get a new revision
-at each change of the workspace, and `timeline` each second.
+`status`, `types`, `errors`, `inbox`, `failed`, `tags` and `metadata` get a new revision at each
+change of the workspace, and `timeline` each second.
 
 ### Requesting
 
@@ -337,13 +339,14 @@ A client adds a view to the workspace, as `visualize!` does in Julia, and remove
 
 | `name` | `address` | What the host does | `result` |
 | --- | --- | --- | --- |
-| `view.add` | `views` | adds a view of the type `type`, one of those that `viewtypes` lists, made by its keyword constructor with no arguments | `{"id": ID}`, the id of the new view: its kind and a number, such as `plot6` |
+| `view.add` | `views` | adds a view of the type `type`, one of those that `viewtypes` lists, made by its keyword constructor with no arguments. With `selection`, the id of a selection, each input that has no items by default follows it, and a view that selects items shares it, unless it is a selection of parts | `{"id": ID}`, the id of the new view: its kind and a number, such as `plot6` |
 | `view.add` | `views` | adds the view `view`, in the form that a read of `view/<id>` gives, with its label and values, under the id `id`, or under a new id without it | `{"id": ID}` |
 | `view.remove` | `view/<id>` | removes the view `id`, with its values | the view as a read of `view/<id>` gave it |
 
 ```text
     {"op":"request","request":5,"address":"views",
-     "name":"view.add","arguments":{"type":"DataBrowserPlots.PlotView"}}  ─▶
+     "name":"view.add","arguments":{"type":"DataBrowserPlots.PlotView",
+                                   "selection":"view/tree/output/selection"}}  ─▶
                                                       ◀─ {"op":"reply","request":5,"result":{"id":"plot6"}}
 ```
 

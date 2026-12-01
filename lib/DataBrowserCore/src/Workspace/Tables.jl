@@ -828,6 +828,9 @@ mutable struct Engine
     ## The computations given to `evaluate`.
     const evaluated::Dict{Computation,Int32}
     const computation::Dict{Int32,Computation}
+    ## For each item that a computation is assigned to (see `assign!`), this computation, by the id
+    ## of the item. The bookkeeper replaces the dictionary, so every task can read it.
+    @atomic assigned::Base.PersistentDict{String,Computation}
     ## For each item that computations assigned to other items take (see `Latest`), these
     ## computations.
     const followers::Dict{Int32,Vector{Int32}}

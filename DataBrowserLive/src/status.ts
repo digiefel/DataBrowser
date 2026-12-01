@@ -22,8 +22,11 @@ const count = (n: number) => n.toLocaleString('en-US')
 const bytes = (n: number) => (n >= 2 ** 30 ? `${(n / 2 ** 30).toFixed(1)} GB` : `${Math.round(n / 2 ** 20)} MB`)
 const duration = (s: number) => (s >= 1 ? `${s.toFixed(1)} s` : s >= 1e-3 ? `${(s * 1e3).toFixed(1)} ms` : `${Math.round(s * 1e6)} µs`)
 
-/** Show the status window, or move to its errors when `errors` is true. A second call closes it. */
-export function toggleStatus(rt: Runtime, errors = false) {
+/**
+ * Show the status window, or move to its errors when `errors` is true. A second call closes it.
+ * `selectItem` selects the item of an error.
+ */
+export function toggleStatus(rt: Runtime, selectItem: (id: string) => void, errors = false) {
   const open = document.querySelector<HTMLElement>('db-status')
   if (open && !errors) return open.dispatchEvent(new Event('close'))
   if (open) return open.querySelector('.status-errors')!.scrollIntoView({ block: 'nearest' })
@@ -186,7 +189,7 @@ export function toggleStatus(rt: Runtime, errors = false) {
       if (expand) rt.read('errors', { rows: [row.index, row.index + 1], columns: ['message'] })
         .then(reply => (message.textContent = reply.kind === 'table' ? String(reply.table.get(0)?.message ?? '') : ''))
     }
-    if (row) rt.write('selection', [row.id])
+    if (row) selectItem(row.id)
     drawErrors()
   }
   lines.onclick = event => {

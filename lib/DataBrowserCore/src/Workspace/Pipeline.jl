@@ -279,6 +279,7 @@ function assign!(workspace::Workspace, x::String, value::Computation)::Int32
     isequal(before, value) && return c
     before === nothing || follow_items!(engine, c, before, false)
     engine.computation[c] = value
+    @atomic engine.assigned = Base.PersistentDict(engine.assigned, x => value)
     follow_items!(engine, c, value, true)
     push!(engine.written.selections, n)
     follow!(workspace, c)

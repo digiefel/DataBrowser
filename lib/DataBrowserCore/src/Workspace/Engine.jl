@@ -1165,6 +1165,7 @@ function delete_computation!(workspace::Workspace, c::Integer)::Nothing
     if haskey(engine.computation, c)
         delete!(engine.evaluated, engine.computation[c])
         delete!(engine.computation, c)
+        engine.kind[c] == ASSIGNED && (@atomic engine.assigned = Base.delete(engine.assigned, engine.ids[engine.target[c]]))
     end
     set_state!(workspace, c, REMOVED)
     recycle_computation!(workspace, c)

@@ -1,6 +1,6 @@
 using Test
 import DataBrowserAPI, JSON
-using DataBrowserAPI: AbstractProject, AbstractDataSource, AbstractDataSourceItem, AbstractDataItem, Computed, FixedItems, Link, LiveSelection, ViewOutput
+using DataBrowserAPI: AbstractProject, AbstractDataSource, AbstractDataSourceItem, AbstractDataItem, Computed, FixedItems, Link, id
 import DataBrowserCore.Workspace as W
 
 struct WafersProject <: AbstractProject end
@@ -41,29 +41,30 @@ Base.set_active_project(joinpath(mktempdir(), "Project.toml"))
     workspace = W.open_workspace(WafersProject(); cache=false)
     try
         W.wait_workspace_idle!(workspace; timeout=20)
-        table = W.visualize!(workspace, W.TableView(); id="table")
-        linked = W.visualize!(workspace, W.TableView(; rows=Link("table", :selection)); id="linked")
-        @test read(workspace, "views").table.id == ["table", "linked"]
+        tree = W.visualize!(workspace, W.TreeView(); id="tree")
+        table = W.visualize!(workspace, W.TableView(; rows=W.selection(tree)); id="table")
+        W.visualize!(workspace, W.TableView(; rows=W.selection(table)); id="linked")
+        @test read(workspace, "views").table.id == ["tree", "table", "linked"]
 
         # A subscriber of the input gets a new revision when the selection changes.
-        rows = read(workspace, "views").table.inputs[1]["rows"]
+        rows = read(workspace, "views").table.inputs[2]["rows"]
         revisions = Channel{Int}(Inf)
         W.subscribe(revision -> put!(revisions, revision), workspace, rows)
         first = take!(revisions)
-        W.select!(workspace, ["w2", "w1"])
+        W.select!(tree, ["w2", "w1"])
         @test take!(revisions) > first
         found = read(workspace, rows; rows=1:1, columns=[:id, :lot])
         @test W.Tables.columntable(found.table) == (id=["w2"], lot=["Lw2"])
         @test found.total == 2
 
-        # Writing an output wakes the subscriber of the input linked to it.
+        # Writing an output wakes the subscriber of the input that follows its selection.
         woken = Channel{Int}(Inf)
-        W.subscribe(revision -> put!(woken, revision), workspace, "view/$linked/input/rows")
+        W.subscribe(revision -> put!(woken, revision), workspace, "view/linked/input/rows")
         first = take!(woken)
-        W.write!(workspace, "view/$table/output/selection", ["w1"])
+        W.write!(workspace, "view/table/output/selection", ["w1"])
         @test take!(woken) > first
-        @test read(workspace, "view/$linked/input/rows").table.id == ["w1"]
-        @test read(workspace, "view/$table/state/scrollTop").value == 0.0
+        @test read(workspace, "view/linked/input/rows").table.id == ["w1"]
+        @test read(workspace, "view/table/state/scrollTop").value == 0.0
 
         # A new result of `w2` gives a new revision to the input that holds `w2`, and none to the
         # input that holds `w1` alone.
@@ -84,14 +85,9 @@ Base.set_active_project(joinpath(mktempdir(), "Project.toml"))
         W.write!(workspace, "view/sorted/state/descending", true)
         @test read(workspace, "view/sorted/input/rows").table.id == ["w2", "w1"]
 
-        # A write to an output that is the selection of the workspace selects in the workspace.
-        W.visualize!(workspace, W.TableView(; selection=ViewOutput(LiveSelection())); id="selecting")
-        W.write!(workspace, "view/selecting/output/selection", ["w1"])
-        @test read(workspace, rows).table.id == ["w1"]
-
         # A view without an id gets an id that no view has.
         W.visualize!(workspace, W.TableView(); id="table7")
-        @test W.visualize!(workspace, W.TableView()) == "table8"
+        @test id(W.visualize!(workspace, W.TableView())) == "table8"
     finally
         W.close_workspace!(workspace)
         rm(joinpath(dirname(Base.active_project()), "databrowser.toml"))
@@ -163,7 +159,7 @@ DataBrowserAPI.read(::FlakyProject, ::WafersSource, file::WaferFile) = Wafer(fil
 DataBrowserAPI.eager(::FlakyProject, ::Wafer) = true
 DataBrowserAPI.process(::FlakyProject, wafer::Wafer) = wafer.name == "w2" ? error("w2 cracked") : MeasuredWafer(wafer.name)
 
-@testset "views: the work by type, the errors and the selection" begin
+@testset "views: the work by type, and the errors" begin
     workspace = W.open_workspace(FlakyProject(); cache=false)
     try
         W.wait_workspace_idle!(workspace; timeout=20)
@@ -177,9 +173,6 @@ DataBrowserAPI.process(::FlakyProject, wafer::Wafer) = wafer.name == "w2" ? erro
         @test errors.table.id == ["w2"]
         @test errors.table.call == ["process"]
         @test occursin("w2 cracked", only(errors.table.summary))
-
-        W.write!(workspace, "selection", ["w2", "unknown"])
-        @test JSON.parse(read(workspace, "selection").text) == ["w2"]
     finally
         W.close_workspace!(workspace)
     end

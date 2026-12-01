@@ -87,8 +87,8 @@ try {
   await rows.nth(1).waitFor()
   const first = await picture()
 
-  // A selection made in Julia reaches the table and the plot without a request from the client.
-  julia.stdin.write('select!(workspace, selection(workspace).id[1:1])\n')
+  // A change of the selection in Julia reaches the table and the plot without a request from the client.
+  julia.stdin.write('select!(tree, files[1:1])\n')
   await page.waitForFunction(() => document.querySelectorAll('[data-id="w-table"] .rows .row').length === 1)
   await changed(first)
 

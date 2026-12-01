@@ -108,27 +108,38 @@ Base.hash(item::AbstractDataItem, h::UInt) = hash((typeof(item), data(item), met
 
 
 """
-    select!(workspace, ids)
+    select!(view, ids)
 
-Select the items with the ids `ids` in `workspace`. Every client shows the same selection.
+Select the items with the ids `ids` in `view`, a view of a workspace.
 """
 function select! end
 
 """
-    selection(workspace) -> ItemTable
+    selection(view) -> Selection
 
-The items selected in `workspace`.
+What is selected in `view`, a view of a workspace.
 """
 function selection end
 
 """
     Selection(members)
 
-What a person selected in a view, as a group whose members are the ids `members`: the items
-selected in a tree or a table, or the subitems selected in the data of items. Its data is
-`nothing`. A selection has no id yet, `""`, until the workspace gives it one, with
-`workspace[id] = Selection(members)`; a view whose output a client writes gets one by itself (see
-`write!` of DataBrowserCore).
+What is selected in a view, as a group whose members are the ids `members`: the items selected in
+a tree or a table, or the subitems selected in the data of items. Its data is `nothing`.
+
+A view that selects takes a `Selection` as its output, and `Selection(ids)` gives the ids that are
+selected at first. [`selection`](@ref) gives what is selected now, as a `Selection` with an id, and
+another view can take it in place of its own:
+
+```julia
+tree = visualize!(workspace, TreeView(; selection=Selection(["a.csv"])); id="tree")
+visualize!(workspace, TableView(; rows=selection(tree)))         # shows the items selected in the tree
+visualize!(workspace, TreeView(; selection=selection(tree)))     # shares the selection of the tree
+```
+
+A view that takes `selection(tree)` finds the selection by its id, and follows it as it changes.
+`workspace[id] = Selection(ids)` gives a selection an id of your own, and the views that take
+`workspace[id]` share it.
 
 The workspace keeps a selection out of the groups of its members: the tree, `groups(workspace, id)`
 and the calls of `process` on groups leave it out, so that selecting an item never moves it.

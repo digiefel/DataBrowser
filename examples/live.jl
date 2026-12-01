@@ -4,13 +4,13 @@
 #
 # The script ends when the window closes.
 #
-# The workspace reads the CSV files of `test/fixtures/TASE`, selects them, and holds three views
-# of the selected items, a table, a plot and their data, beside a tree of every item and a table
-# of the rows selected in the data. Ctrl-C stops the script; with `julia -i`, the REPL stays open
+# The workspace reads the CSV files of `test/fixtures/TASE`. It holds a tree of every item, where
+# the files are selected, three views of the selected items, a table, a plot and their data, and a
+# table of the rows selected in the data. Ctrl-C stops the script; with `julia -i`, the REPL stays open
 # on `workspace` instead.
 using DataBrowser
 # The functions that a client of the workspace calls, beside those of a project script.
-using DataBrowser: wait_workspace_idle!, query_items, select!, selection, visualize!, TreeView, TableView, PlotView, ValueView, Link
+using DataBrowser: wait_workspace_idle!, query_items, Selection, selection, visualize!, TreeView, TableView, PlotView, ValueView
 using CSV
 using DataFrames: DataFrame
 using Makie
@@ -39,17 +39,17 @@ register_plot!(project, :iv; label="I–V",
 
 workspace = open_workspace(project; cache=false)
 wait_workspace_idle!(workspace)
-select!(workspace, filter(endswith(".csv"), query_items(workspace)))
-# The tree shows every item under its groups. A selection made in it is the selection of the
-# workspace, which the table and the plot show.
-visualize!(workspace, TreeView(); id="tree")
-visualize!(workspace, TableView(); id="table")
-visualize!(workspace, PlotView(); id="plot")
+files = filter(endswith(".csv"), query_items(workspace))
+# The tree shows every item under its groups, and the table and the plot show the items selected
+# in it.
+tree = visualize!(workspace, TreeView(; selection=Selection(files)); id="tree")
+visualize!(workspace, TableView(; rows=selection(tree)); id="table")
+visualize!(workspace, PlotView(; items=selection(tree)); id="plot")
 # The value view shows the data of the selected items. The rows selected in it make one subitem of
 # each item, which the table `part` shows, and every window that shows the data of an item
 # highlights the rows selected in it.
-visualize!(workspace, ValueView(); id="value")
-visualize!(workspace, TableView(; rows=Link("value", :selection)); id="part")
+value = visualize!(workspace, ValueView(; items=selection(tree)); id="value")
+visualize!(workspace, TableView(; rows=selection(value)); id="part")
 
 browser = open_browser(workspace)
 while !isinteractive() && isopen(browser)

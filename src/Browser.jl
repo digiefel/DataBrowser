@@ -61,10 +61,10 @@ npm run tauri build -- --no-bundle
 function open_browser(workspace)::Browser
     isfile(APPLICATION) || error("DataBrowserLive is not built: run `npm install && npm run tauri build -- --no-bundle` in '$(joinpath(pkgdir(@__MODULE__), "DataBrowserLive"))'")
     if isempty(read(workspace, "views").table.id)
-        visualize!(workspace, TreeView(); id="tree")
-        visualize!(workspace, TableView(); id="table")
-        visualize!(workspace, PlotView(); id="plot")
-        visualize!(workspace, ValueView(); id="value")
+        tree = visualize!(workspace, TreeView(); id="tree")
+        visualize!(workspace, TableView(; rows=selection(tree)); id="table")
+        visualize!(workspace, PlotView(; items=selection(tree)); id="plot")
+        visualize!(workspace, ValueView(; items=selection(tree)); id="value")
     end
     server = serve(workspace)
     ## The application reads the folder of the project and the start of the paths of its sockets

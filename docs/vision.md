@@ -241,7 +241,8 @@ project   = define_project("ruo2.toml"; config)
 workspace = open_workspace(project)           # one live opening
 
 items = filter(x -> x.polarity == "up", workspace)
-select!(workspace, items.id)                   # views explicitly following shared selection update
+tree = views(workspace)["tree"]
+select!(tree, items.id)                        # every view that follows the tree updates
 
 fig = Figure(workspace)
 plot!(fig, items, X(:voltage_V), Y(:polarization_uCcm2); visualizer=LinePlot)
@@ -254,10 +255,11 @@ save_workspace("pund_review.jl")
 A client dispatches the same kinds of actions when users click, drag, or edit plot options, so saved
 workflows store actions in package-owned terms rather than private widget state.
 
-Workspace actions such as `select!(workspace, ids)` modify shared state and work without a client.
-Views connected to the shared selection follow updates from either the REPL or a client, while tab
-trees can keep independent selections unaffected by shared-selection changes. Public operations
-identify the target selection explicitly without relying on the focus of a client. `workspace[ids]`
+Each view in which a person can select something has a selection, which other views can follow or
+share. `select!(tree, ids)` changes the selection of the view `tree`, and works without a client.
+The views that follow or share it update after a change from either the REPL or a client, and the
+other selections stay as they are. Public operations name the view that they change, so they never
+depend on the focus of a client. `workspace[ids]`
 changes nothing and returns a table of the items; reading `data` of the table moves any unprocessed
 items ahead of other work, waits for them, and throws if an item failed. Because the workspace
 holds the views and their values, REPL code and the controls of a client share the live workspace
@@ -422,7 +424,7 @@ as agent tools, keeping every interface consistent by construction. Each client 
 views with the renderers it has: the desktop client in windows that can close while the view stays
 in the workspace, and a terminal as text or images.
 
-Scripts call the same functions as the controls of a client, such as `select!(workspace, ids)`.
+Scripts call the same functions as the controls of a client, such as `select!(tree, ids)`.
 
 Commands cover opening projects, scanning files, loading and listing items, inspecting summaries,
 running processors, creating and updating views, exporting figures and data, querying cache

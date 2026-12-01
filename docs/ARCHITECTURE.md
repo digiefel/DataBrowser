@@ -139,7 +139,7 @@ to the catalog, closes the stores and the sources, and releases the lock; an `at
 any workspace still open when Julia exits. Inside `DataBrowserCore.Workspace`, `modify_workspace!`
 asks for `sources(project)` again and replaces the engine, and `rebuild_cache!` rebuilds the
 workspace after emptying the catalog's tables for its project, all but its selections. Both keep the
-shared selection, tags, sort order, views, folder and lock.
+selections, tags, sort order, views, folder and lock.
 
 The engine keeps the source of each source item in its column `owner`, and the catalog saves it.
 When a project opens, the source items of a source that it no longer has leave, with the
@@ -460,8 +460,7 @@ read from `engine.value[x]` (the deepest version that already has a result):
 The engine schedules `MISSING` and `STALE` computations across three priority levels in
 `engine.queue` (`PriorityQueue`), popped highest-priority first and LIFO within each level:
 
-1. `VIEWED_ITEM` (`0x03`): computations needed by `workspace[ids]`, `selection(workspace)`,
-   `materialize_items`, `evaluate`, a view loading item data (`loaded`), or a subscribed `Computed`
+1. `VIEWED_ITEM` (`0x03`): computations needed by `workspace[ids]`, `materialize_items`, `evaluate`, a view loading item data (`loaded`), or a subscribed `Computed`
    view input;
 2. `SOURCES_FIRST` (`0x02`): all `READ` computations, including the read of the whole source;
 3. `BACKGROUND_ITEM` (`0x01`): `PROCESS`, `GROUP`, and `MEMBER` computations that take an
@@ -800,9 +799,11 @@ columns (`Items.jl`, `Operations.jl`):
   after `0.05` s to publish them). Direct lookup functions (`items`, `haskey`, `label`, `valuetype`,
   `source_item_id`, `metadata`, `readiness`, `failure`, and `workspace_status`) read
   `@atomic workspace.items.version` without waiting.
+- **`engine.assigned`.** A `Base.PersistentDict` from the id of each assigned item, such as a
+  selection, to its computation. The bookkeeper replaces it at each assignment, and any task reads
+  it with an atomic load.
 - **`workspace.shared` (`Shared`).** The *shared state* is an immutable named tuple holding the
-  workspace selection ids, the tags loaded from `tags.txt`, and the sort order set by `sort!`.
-  `select!`, `tag!`, `untag!`, and `sort!` take `workspace.shared_lock` one writer at a time,
+  tags loaded from `tags.txt` and the sort order set by `sort!`. `tag!`, `untag!`, and `sort!` take `workspace.shared_lock` one writer at a time,
   persist tag edits to `tags.txt` first, and atomically install a merged `Shared` tuple via
   `share!`.
 
@@ -813,7 +814,7 @@ flowchart LR
     tables["Engine tables<br/>(Columns)"]
     subgraph lockfree["read with atomic loads"]
         version["items.version:<br/>published Version & Columns"]
-        shared["workspace.shared:<br/>selection, tags, sort order"]
+        shared["workspace.shared:<br/>tags, sort order"]
     end
     answer["answer! task:<br/>filter(f, ws) answers"]
     tell["tell! task:<br/>view revisions & subscribers"]
@@ -823,8 +824,8 @@ flowchart LR
     workers -- "outs, done" --> bookkeeper
     bookkeeper -- "writes in place" --> tables
     bookkeeper -- "publishes" --> version
-    callers -- "post! / onbookkeeper<br/>(evaluate, request!)" --> bookkeeper
-    callers -- "select!, tag!, sort!" --> shared
+    callers -- "post! / onbookkeeper<br/>(evaluate, select!, write!)" --> bookkeeper
+    callers -- "tag!, sort!" --> shared
     version --> answer
     shared --> answer
     version --> tell
@@ -839,7 +840,7 @@ Every publish of a `Version` or replacement of the shared state increments the w
 
 ### Selections and waiting for work
 
-`workspace[ids]`, `filter(f, workspace)` and `selection` return an `ItemTable` (`ItemTable.jl`), an immutable `StructArray`-backed
+`workspace[ids]` and `filter(f, workspace)` return an `ItemTable` (`ItemTable.jl`), an immutable `StructArray`-backed
 Tables.jl table with columns `id`, `label`, `groups`, and `tags`, plus one column per metadata key
 present on its items, while keeping item payloads outside the table in `data(table)` (`ItemData`):
 
@@ -869,9 +870,8 @@ sequenceDiagram
   `answer!` drops cached answers 10 s after the last `filter` call for `f`. `filter(f, workspace)`
   evaluates `f` immediately on each item's latest available metadata and label, leaving unprocessed
   items in their current state.
-- **Selecting by id and reading data (`workspace[ids]`, `selection(workspace)`,
-  `data(table)`).** `workspace[ids]` and `selection(workspace)` call `wait_processed`,
-  which runs `check_code!`, posts `request_items!` on the bookkeeper at `VIEWED_ITEM` priority, and
+- **Getting items by id and reading data (`workspace[ids]`, `data(table)`).** `workspace[ids]`
+  calls `wait_processed`, which runs `check_code!`, posts `request_items!` on the bookkeeper at `VIEWED_ITEM` priority, and
   waits on `items.published` (notified by `record_pass!` after each busy or quiet bookkeeper pass)
   until each item's `versions.latest` computation is `COMPUTED` (throwing `KeyError` if an id is unknown, and the error if
   `ERRORED`, and looping if a finished `process` call added a deeper `process` call). Accessing
@@ -885,10 +885,14 @@ sequenceDiagram
 - **Assigned items (`workspace[id] = view(item, indices...)`, `workspace[id] = Selection(ids)`).**
   `assign!` adds an `ASSIGNED` computation for `id`, whose data item arguments stand for the latest
   version of their ids (`engine.followers`), so the item gets a new version when its parent does,
-  and when `id` gets another computation, which takes the rows of the one before. A view that writes
-  to an output assigns a `Selection` `"<view>/<output>"`, and one `SubItem` `"<view>/<output>/<id>"`
-  for each item whose indices it writes; the output then holds the id of the `Selection`, and a
-  `Link` gives its members. The catalog keeps each assigned computation in its `selections`
+  and when `id` gets another computation, which takes the rows of the one before. A view with a
+  `SelectionOutput` has a `Selection` under the address of the output, such as
+  `"view/tree/output/selection"`, or under the id of the selection that it shares. `select!`, which
+  waits for the bookkeeper, and `write!`, which does not, assign this `Selection` and one `SubItem`
+  `"<selection id>/<item id>"` for each item with a selected part. The `Selection` is the only copy
+  of what is selected: outputs and inputs hold its id and read its members from
+  `engine.assigned`. `reselected!` gives a new revision to every output and input that uses it, and
+  `release_selections!` removes one made for an output once no view uses it. The catalog keeps each assigned computation in its `selections`
   database, which a rebuild and a new catalog version keep, and `restore_selections!` assigns them
   again when the workspace opens. A view or a script that assigns a `SubItem` requests it at
   `VIEWED_ITEM`; the worker that makes it describes its `parent` and `parentindices`, which
@@ -934,9 +938,9 @@ byte size.
 
 ### Views and the runtime interface
 
-A view (`AbstractView`) is a Julia struct whose fields declare its `ViewInput` inputs (`LiveSelection`,
-`FixedItems`, `AllItems`, `Link`, or `Computed`), its `ViewOutput` outputs, and its persisted state
-fields (such as `scrollTop` or `expanded`). `visualize!(workspace, view; id)` registers the view in
+A view (`AbstractView`) is a Julia struct whose fields declare its `ViewInput` inputs (`SelectedItems`,
+`FixedItems`, `AllItems`, `Link`, or `Computed`), its `SelectionOutput` and `ViewOutput` outputs, and
+its persisted state fields (such as `scrollTop` or `expanded`). `visualize!(workspace, view; id)` registers the view in
 the workspace, which keeps it across sessions in `databrowser.toml` even while zero clients are
 connected ([Views](views.md)).
 
@@ -977,7 +981,7 @@ viewer of WgpuMakie, compiled to WebAssembly.
 | --- | --- |
 | [Views](views.md) | Declaring views, inputs, links, addresses, and `subscribe`, `read`, and `write!` |
 | [The runtime interface](runtime-interface.md) | Socket framing, MessagePack messages, Arrow tables, terminals, and writing renderers |
-| [`view_contract.jl`](code/lib/DataBrowserAPI/src/view_contract.md) | `AbstractView`, `ViewInput`, `ViewOutput`, `LiveSelection`, `FixedItems`, `Link`, and `Computed` |
+| [`view_contract.jl`](code/lib/DataBrowserAPI/src/view_contract.md) | `AbstractView`, `ViewInput`, `SelectedItems`, `FixedItems`, `Link`, `Computed`, `SelectionOutput`, and `ViewOutput` |
 | [`Views.jl`](code/lib/DataBrowserCore/src/Workspace/Views.md) | `TableView`, `ValueView`, `visualize!`, `tell!`, `loaded`, `read`, `write!`, and `databrowser.toml` |
 | [`Tree.jl`](code/lib/DataBrowserCore/src/Workspace/Tree.md) | `TreeView`, `AllItems`, the inbox and the failed reads in `Trees`, the table of each tree view (`Placement`: the groups of each item and the items under each group and at the first level, which the bookkeeper keeps per change and fills again in batches after a change of `groupby`), and windowed tree line reads |
 | [`RuntimeInterface.jl`](code/src/RuntimeInterface.md) | `serve` and Unix-socket client handling |

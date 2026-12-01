@@ -1,8 +1,8 @@
-using DataBrowserAPI: AbstractGroup, AbstractView, LiveSelection, ViewInput, label
+using DataBrowserAPI: AbstractGroup, AbstractView, FixedItems, ViewInput, label
 
 """
-    PlotView(plot; items=LiveSelection())
-    PlotView(; items=LiveSelection(), plot="")
+    PlotView(plot; items=FixedItems([]))
+    PlotView(; items=FixedItems([]), plot="")
 
 A view of kind `:plot`: a plot of the items of its input `items`. `plot` is a plot made by `@plot`
 of Grafico, or the label of a plot that [`register_plot!`](@ref) added for the type of those items.
@@ -15,7 +15,7 @@ of Grafico, or the label of a plot that [`register_plot!`](@ref) added for the t
   [`plot_windows`](@ref)).
 
 ```julia
-visualize!(workspace, PlotView(); id="plot")
+visualize!(workspace, PlotView(; items=selection(tree)); id="plot")
 write!(workspace, "view/plot/state/plot", "X–Y")
 ```
 
@@ -28,7 +28,7 @@ the items:
 plot = @plot mapping(:data.time, :data.brightness; color = :star) begin
     visual(Scatter; markersize = 4)
 end
-visualize!(workspace, PlotView(plot); id="brightness")
+visualize!(workspace, PlotView(plot; items=selection(tree)); id="brightness")
 ```
 """
 struct PlotView <: AbstractView
@@ -36,8 +36,8 @@ struct PlotView <: AbstractView
     plot::Union{String,Graphic}
     plots::Vector{String}
 end
-PlotView(; items::ViewInput=LiveSelection(), plot::Union{AbstractString,Graphic}="") = PlotView(items, plot, String[])
-PlotView(plot::Graphic; items::ViewInput=LiveSelection()) = PlotView(; items, plot)
+PlotView(; items=FixedItems(String[]), plot::Union{AbstractString,Graphic}="") = PlotView(items, plot, String[])
+PlotView(plot::Graphic; items=FixedItems(String[])) = PlotView(; items, plot)
 DataBrowserAPI.kind(::Type{PlotView}) = :plot
 
 # `databrowser.toml` keeps no plot made by `@plot`, which can hold functions and data.

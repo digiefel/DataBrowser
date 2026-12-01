@@ -31,10 +31,10 @@ const PRECOMPILE_FIXTURES = joinpath(@__DIR__, "..", "test", "fixtures", "TASE")
 # `ids` are the items of the workspace.
 function _precompile_browser(workspace, ids)::Nothing
     ## The views of `open_browser`, whose code `precompile` compiles without starting the application.
-    visualize!(workspace, TreeView(); id="tree")
-    visualize!(workspace, TableView(); id="table")
-    visualize!(workspace, PlotView(); id="plot")
-    visualize!(workspace, ValueView(); id="value")
+    tree = visualize!(workspace, TreeView(); id="tree")
+    visualize!(workspace, TableView(; rows=selection(tree)); id="table")
+    visualize!(workspace, PlotView(; items=selection(tree)); id="plot")
+    visualize!(workspace, ValueView(; items=selection(tree)); id="value")
     precompile(open_browser, (typeof(workspace),))
     first_ids = first(ids, 2)
     messages = Dict{String,Any}[
@@ -101,7 +101,7 @@ function _precompile_plot(workspace)::Nothing
     plot = @plot mapping(:data.Current_A => "Current (A)", :data.VoltageHigh_V; color = :filename) begin
         visual(WgpuMakie.Makie.Scatter; markersize = 4)
     end
-    visualize!(workspace, PlotView(plot); id="plot")
+    visualize!(workspace, PlotView(plot; items=selection(views(workspace)["tree"])); id="plot")
     windows = DataBrowserPlots.plot_windows(workspace)
     DataBrowserCore.request(windows, "plot/precompile", "plot.open", Dict("view" => "plot", "width" => 600, "height" => 400))
     state() = first(read(windows, "plot/precompile/status").fields).value
@@ -126,10 +126,8 @@ function _precompile_engine()::Nothing
         workspace_status(workspace)
         ids = query_items(workspace)
         items(workspace[ids])
-        select!(workspace, ids)
-        selection(workspace)
         _precompile_browser(workspace, ids)
-        select!(workspace, filter(endswith(".csv"), ids)[1:2])
+        select!(views(workspace)["tree"], filter(endswith(".csv"), ids)[1:2])
         _precompile_plot(workspace)
         close_workspace!(workspace)
         # Open the folder again: now the items come from the cache.

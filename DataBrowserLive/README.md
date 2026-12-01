@@ -33,10 +33,17 @@ workspace, a terminal or a REPL, under a title bar with its label and kind. A vi
 no renderer shows the name of its kind.
 
 A view lives as long as a window shows it. A split gives the new window a copy of the view, with
-its settings, such as the chosen plot, the hidden columns and the sort, and from then on each of
-the two views changes on its own. Closing the last window of a view removes the view from the
-workspace, for every client, as `unvisualize!` does in Julia, and undo brings back the window and
-the view as they were. To show one view in two windows, mirror the window:
+its settings, such as the chosen plot, the hidden columns and the sort, and from then on the
+settings of the two views change separately. When items can be selected in the view, the copy
+shares its selection, so the other windows follow a click in either. When parts of data can be
+selected, such as rows of a table, nothing is selected in the copy at first.
+
+A new view that you pick with Alt+O shows the items selected in the window that you used last, and
+in a new tree or item table, you select the same items as there.
+
+Closing the last window of a view removes the view from the workspace, for every client, as
+`unvisualize!` does in Julia, and undo brings back the window and the view as they were. To show
+one view in two windows, mirror the window:
 
 ```text
  split (Alt+V)                              mirror (command palette)
@@ -161,8 +168,8 @@ In the table of an item in a value view: click a row to select it, drag across r
 click with Shift to select every row from the last one clicked, and click with Cmd or Ctrl to add
 rows to the selection or remove one. Cmd-A or Ctrl-A selects every row of every table of the view,
 and Escape or a click beside the rows clears the selection. The value view writes the selection
-once, when you release the mouse; a table linked to it with `Link("value", :selection)` then shows
-one row for each item, and every window that shows the data of the item tints the selected rows.
+once, when you release the mouse; a table that follows the selection then shows one row for each
+item, and every window that shows the data of the item tints the selected rows.
 In `examples/live.jl`, the views `value` and `part` show this.
 
 The key bindings are the table `keys` in `src/commands.ts`, from a key to the name of a command,

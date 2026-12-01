@@ -44,7 +44,7 @@ end
     workspace = W.open_workspace(TreeProject(TreeSource()); cache=false)
     try
         W.wait_workspace_idle!(workspace; timeout=20)
-        W.visualize!(workspace, W.TreeView(); id="tree")
+        tree = W.visualize!(workspace, W.TreeView(; selection=API.Selection(["a"])); id="tree")
         lines(; rows=nothing) = read(workspace, "view/tree/input/items"; rows)
 
         # Only the group of the source is in no group.
@@ -73,9 +73,13 @@ end
         W.write!(workspace, "view/tree/state/sort", Pair{Symbol,Bool}[])
         @test lines().table.id == ["samples", "c", "run", "a", "b"]
 
-        # The output selects in the workspace.
-        W.write!(workspace, "view/tree/output/selection", ["b", "c"])
-        @test W.selection(workspace).id == ["b", "c"]
+        # The output holds what is selected, which a view that shares the selection shows too.
+        @test read(workspace, "view/tree/output/selection").values == ["a"]
+        W.visualize!(workspace, W.TableView(; selection=W.selection(tree)); id="table")
+        W.select!(tree, ["b", "c"])
+        @test read(workspace, "view/table/output/selection").values == ["b", "c"]
+        W.write!(workspace, "view/table/output/selection", ["c"])
+        @test timedwait(() -> W.members(W.selection(tree)) == ["c"], 20) === :ok
     finally
         W.close_workspace!(workspace)
         rm(joinpath(dirname(Base.active_project()), "databrowser.toml"); force=true)

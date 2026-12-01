@@ -252,7 +252,7 @@ workloads, completed disk writes, cache reads and process memory measurements.
   its type, as other computations do. The default is a `MemoryStore`, and a DBRecipes project keeps
   its results in one `DuckDBStore`. The cache file keeps the records of the calls and the metadata
   of their items in its table `item_metadata`, and no results.
-- [x] `selection(workspace)` reads the shared selection, which `select!(workspace, ids)` sets.
+- [x] `selection(view)` gives what is selected in a view, and `select!(view, ids)` changes it.
 
 - [ ] StructUtils saves a `Measurement` as its text, such as `"1520.0 ± 83.0"`, so a query cannot
   compare `Rc < 10`. Save the estimate and the error as numbers.
@@ -434,8 +434,8 @@ from the REPL everything a client allows. They find out what exists by asking th
 on it with a few verbs.
 
 - [x] `workspace[ids]` gives the items as an `ItemTable`, a Tables.jl table, and changes
-  nothing; `workspace[id]` gives one item. `select!(workspace, ids)` changes the one shared
-  selection of the workspace, and `selection(workspace)` reads it.
+  nothing; `workspace[id]` gives one item. `views(workspace)` gives the views by id, and
+  `selection(view)` and `select!(view, ids)` read and change what is selected in a view.
 
 - [ ] Define the public operations needed to drive a workspace from Julia without a client.
 - [ ] Let the workspace list what it holds: the item types, the metadata fields of an item
@@ -445,8 +445,8 @@ on it with a few verbs.
   field.
 - [ ] Draw a registered plot with one call that takes its label and the items and returns the
   figure a plot view shows.
-- [ ] Target the selection of a tab from the public API. Views may follow the shared selection, and
-  tab selections stay independent ([plans/tabs.md](plans/tabs.md)).
+- [ ] Let the views of a tab share a selection of their own
+  ([plans/tabs.md](plans/tabs.md#Selection)).
 - [ ] Move the actions of clients onto those operations and keep the state of a client limited to
   rendering and local interaction.
 - [ ] Make repeated project setup, workspace operations, and view changes idempotent where users
@@ -528,8 +528,8 @@ Views are declared in Julia and drawn by the renderers of each client. [Views](v
 [embeddable visualization plan](plans/DataBrowser%20embeddable%20visualization%20plan.md) describes the direction.
 
 - [x] Declare a view as a struct with inputs, outputs and state, and add it to a workspace with
-  `visualize!`. An input takes its items from the selection (`LiveSelection`), from fixed ids
-  (`FixedItems`), from every item (`AllItems`), or from an output of another view (`Link`).
+  `visualize!`. An input takes its items from the selection of a view (`selection(tree)`),
+  from fixed ids (`FixedItems`), or from every item (`AllItems`).
 - [x] Give each input, output and state an address and revisions, and read and write them with
   `subscribe`, `read` and `write!`. The workspace keeps the views and their values between
   sessions.
@@ -537,7 +537,7 @@ Views are declared in Julia and drawn by the renderers of each client. [Views](v
   (`PlotView`).
 - [x] `serve(workspace)` offers the runtime interface on a Unix domain socket.
 - [x] What a view selects is an item: a `Selection` of the selected items, or of one `SubItem` for
-  each item whose part is selected, which a `Link` gives to other views
+  each item whose part is selected, which other views follow or share
   ([selections](plans/selections.md)). The catalog keeps it.
 - [x] Select rows in the value view of the client, and highlight in other windows the part that
   another view selected.

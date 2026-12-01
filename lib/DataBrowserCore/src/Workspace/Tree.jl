@@ -177,8 +177,8 @@ shows collapsed inside itself.
   leaves them out, `"show"` shows them under their groups, and `"only"` shows them alone, one on
   each line. The address `failed` lists them, and the address `inbox` lists the source items whose
   read has given no result yet, which no tree shows.
-- The output `selection` holds the ids of the items that a person selects in the tree. A write to
-  it also selects these items in the workspace, as `select!` does.
+- The output `selection` holds the ids of the items selected in the tree, as a [`Selection`](@ref).
+  `TreeView(; selection=Selection(ids))` gives the ids that are selected at first.
 
 `read` of the input gives one row for each *line* of the tree, an item at one place of it, from the
 top down. Its columns are `id`; `label`; `depth`, which is 0 at the first level; `group`, whether
@@ -211,7 +211,7 @@ members of every group that holds an item that passes.
 ## The defaults let a view that `databrowser.toml` kept without a state take its default.
 StructUtils.@defaults struct TreeView <: AbstractView
     items::ViewInput
-    selection::ViewOutput
+    selection::SelectionOutput{AbstractDataItem}
     expanded::Vector{String} = String[]
     failed::String = "hide"
     scrollTop::Float64 = 0.0
@@ -222,10 +222,10 @@ StructUtils.@defaults struct TreeView <: AbstractView
     conditions::Vector{MetadataCondition} = MetadataCondition[]
     collapsed::Vector{String} = String[]
 end
-TreeView(; items::ViewInput=AllItems(), expanded::Vector{String}=String[], failed::AbstractString="hide", scrollTop::Real=0.0,
+TreeView(; items=AllItems(), selection=SelectionOutput{AbstractDataItem}(), expanded::Vector{String}=String[], failed::AbstractString="hide", scrollTop::Real=0.0,
     groupby::AbstractDict=Dict{String,Bool}(), sort::AbstractVector=[:label => false], filter::AbstractString="",
     tags::AbstractDict=Dict{String,String}(), conditions::AbstractVector=MetadataCondition[], collapsed::Vector{String}=String[]) =
-    TreeView(items, ViewOutput(LiveSelection()), expanded, failed, scrollTop, groupby,
+    TreeView(items, selection, expanded, failed, scrollTop, groupby,
         Pair{Symbol,Bool}[Symbol(key) => descending for (key, descending) in sort], filter, tags, conditions, collapsed)
 DataBrowserAPI.kind(::Type{TreeView}) = :tree
 

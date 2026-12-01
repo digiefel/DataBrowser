@@ -65,19 +65,18 @@ import DataBrowserAPI:
     select!,
     selection,
     watch_source
-import DataBrowserAPI: AbstractView, ViewInput, ViewOutput, LiveSelection, FixedItems, Link, Computed, kind
+import DataBrowserAPI: AbstractView, ViewInput, ViewOutput, SelectionOutput, SelectedItems, FixedItems, Link, Computed, kind
 
 
 """
-The *shared state* of a workspace: the ids of its selection, in the order given, with ids of items
-that the workspace does not have yet or no longer has; its tags, as `tags.txt` keeps them, and why
-that file could not be read, if it could not; and the generation of the write that made it. Clients
-set it, and every client sees it: a script that selects items selects them in the browser too.
+The *shared state* of a workspace: its tags, as `tags.txt` keeps them, and why that file could not
+be read, if it could not; and the generation of the write that made it. Clients set it, and every
+client sees it: a script that tags items tags them in the browser too.
 
 A write replaces the shared state whole with [`share!`](@ref), so a reader loads
 `@atomic workspace.shared` and reads it without a lock. A published value never changes.
 """
-const Shared = @NamedTuple{selection::Vector{String}, tags::TagState, tags_error::String, generation::Int}
+const Shared = @NamedTuple{tags::TagState, tags_error::String, generation::Int}
 
 """
 The cache of a workspace: whether it saves the tables of the engine in its catalog while it runs
@@ -158,7 +157,7 @@ function Engine()
         column(UInt64, UInt64(0), computations), column(UInt64, UInt64(0), computations), column(Type, Nothing, computations), column(UInt64, UInt64(0), computations),
         ints(computations), column(Int32, Int32(-1), computations), ints(computations), ints(computations), column(Union{Nothing,ComputationExecution}, nothing), ints(computations),
         Int32[], Int32(0), Dict{Int32,Vector{Int32}}(), Dict{Int32,GroupCallMembers}(),
-        Dict{Computation,Int32}(), Dict{Int32,Computation}(), Dict{Int32,Vector{Int32}}(),
+        Dict{Computation,Int32}(), Dict{Int32,Computation}(), Base.PersistentDict{String,Computation}(), Dict{Int32,Vector{Int32}}(),
         ints(computations), ints(computations), ints(edges), ints(edges), ints(edges), ints(edges), ints(edges), ints(edges), column(Bool, false, edges), column(Bool, false), Int32[], Int32(0),
         ints(values), ints(values), column(Type, NoResult, values), column(Int32, Int32(1), values), column(String, "", values),
         column(Union{Nothing,Vector{String}}, nothing, values), column(Vector{String}, NO_IDS, values), column(Bool, false, values),
@@ -509,7 +508,7 @@ function Workspace(
         Stores(project, cache_state),
         ## Opening `catalog.duckdb` takes milliseconds, which opening does not wait for.
         Items(engine, Threads.@spawn item_table(folder, project, catalog)),
-        (; selection=String[], tags(project, folder)..., generation=0),
+        (; tags(project, folder)..., generation=0),
         ReentrantLock(),
         Views(project, folder),
         Base.Lockable(Trees()),
@@ -531,7 +530,7 @@ function Workspace(
     ## Each view that `databrowser.toml` kept follows its states.
     foreach(id -> stated!(workspace, id, workspace.views.views[id]), workspace.views.order)
     catalog === nothing || restore_selections!(workspace)
-    reselected!(workspace)
+    restore_outputs!(workspace)
     return workspace
 end
 

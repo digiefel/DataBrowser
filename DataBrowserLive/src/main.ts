@@ -134,6 +134,8 @@ class DBTiling extends HTMLElement {
   views = new Map<string, View>()
   // The label of each view, by its id.
   labels = new Map<string, string>()
+  // The ids of the views that had the keyboard focus, the latest first.
+  recent: string[] = []
   // The layout on screen, which the workspace keeps; `undefined` when the screen has no window.
   layout: Layout | undefined
   // The place of each window and split of the layout.
@@ -202,8 +204,15 @@ class DBTiling extends HTMLElement {
     this.work.replaceChildren(words, bar)
     this.work.className = 'work'
     this.work.title = 'Status'
-    this.work.onclick = () => toggleStatus(rt, this.work.classList.contains('failed'))
-    commands.set('status.open', { title: 'Status', run: () => toggleStatus(rt) })
+    // The status window selects an item in the window used last among those that select items.
+    const selectItem = (id: string) => {
+      for (const view of this.used()) {
+        const found = Object.entries(view.selects).find(([, { of }]) => of === 'items')
+        if (found) return rt.write(view.outputs[found[0]], [id])
+      }
+    }
+    this.work.onclick = () => toggleStatus(rt, selectItem, this.work.classList.contains('failed'))
+    commands.set('status.open', { title: 'Status', run: () => toggleStatus(rt, selectItem) })
     rt.subscribe('status', async () => {
       const text = await rt.read('status').then(whole, () => null)
       if (typeof text !== 'string') return
@@ -249,7 +258,9 @@ class DBTiling extends HTMLElement {
     }
 
     // The new window shows a copy of the view of the focused window, with its settings, which goes its
-    // own way from then on; nothing is selected in the copy. A terminal or a REPL splits into a new one.
+    // own way from then on. The copy of a view that selects items shares the selection, so that the
+    // windows that show the selected items follow both. A copy that selects parts of data starts
+    // with nothing selected. A terminal or a REPL splits into a new one.
     const split = (direction: Split['split']) => () =>
       change(async (root, leaf) => {
         let view = `${leaf.view.split('/')[0]}/${fresh()}`
@@ -257,6 +268,8 @@ class DBTiling extends HTMLElement {
           const reply = await rt.read(`view/${leaf.view}`)
           if (reply.kind !== 'view') return root
           delete reply.view.output
+          const declared = reply.view.view as Record<string, unknown>
+          for (const [name, { id, of }] of Object.entries(this.views.get(leaf.view)!.selects)) declared[name] = { id: of === 'items' ? id : '', start: '' }
           view = (await rt.request('views', 'view.add', { view: reply.view })).id
           await this.list()
         }
@@ -349,7 +362,7 @@ class DBTiling extends HTMLElement {
           label: kind,
           detail: drawn.filter(other => other.kind === kind).length > 1 ? type : '',
           value: async () => {
-            const { id } = await rt.request('views', 'view.add', { type })
+            const { id } = await rt.request('views', 'view.add', { type, selection: this.selection() })
             await this.list()
             return id as string
           },
@@ -612,6 +625,26 @@ class DBTiling extends HTMLElement {
     if (gone.length) await this.list()
   }
 
+  // The views of the workspace, those that had the keyboard focus first, the latest first.
+  used(): View[] {
+    return [...new Set([...this.recent, ...this.views.keys()])].flatMap(id => this.views.get(id) ?? [])
+  }
+
+  // The id of the selection that a new view in the focused window uses: the one that the view it
+  // replaces follows, or else the one that the window used last before it follows or selects items
+  // in. The selection of a view that leaves with its last window does not count.
+  selection(): string | undefined {
+    const all = this.layout ? leaves(this.layout) : []
+    const replaced = all.find(leaf => leaf.id === this.focused)?.view
+    const closing = all.filter(leaf => leaf.view === replaced).length === 1
+    for (const view of this.used()) {
+      const followed = Object.values(view.follows)[0]
+      if (followed) return followed
+      const items = Object.values(view.selects).find(({ of }) => of === 'items')
+      if (items && !(view.id === replaced && closing)) return items.id
+    }
+  }
+
   // The label of what the window `leaf` shows. A terminal or a REPL without one shows the title
   // that its program sets, as shells do, or else what it is.
   label(leaf: Leaf): string {
@@ -625,7 +658,7 @@ class DBTiling extends HTMLElement {
     this.views.clear()
     this.labels.clear()
     for (const row of reply.kind === 'views' ? reply.table.toArray() : []) {
-      this.views.set(row.id, { id: row.id, kind: row.kind, inputs: JSON.parse(row.inputs), outputs: JSON.parse(row.outputs), state: JSON.parse(row.state) })
+      this.views.set(row.id, { id: row.id, kind: row.kind, inputs: JSON.parse(row.inputs), outputs: JSON.parse(row.outputs), state: JSON.parse(row.state), follows: JSON.parse(row.follows), selects: JSON.parse(row.selects) })
       this.labels.set(row.id, row.label)
     }
     this.loaded.views = true
@@ -675,6 +708,8 @@ class DBTiling extends HTMLElement {
     const all = this.layout ? leaves(this.layout) : []
     if (this.layout) place(this.layout, { x: 0, y: 0, w: 1, h: 1 }, this.rects, this.borders)
     if (!this.rects.has(this.focused)) this.focused = all[0]?.id ?? ''
+    const used = all.find(leaf => leaf.id === this.focused)?.view
+    if (used && this.recent[0] !== used) this.recent = [used, ...this.recent.filter(id => id !== used)]
     if (!this.rects.has(this.zoomed)) this.zoomed = ''
     this.blank.hidden = all.length > 0
 
@@ -692,7 +727,7 @@ class DBTiling extends HTMLElement {
         this.screen.append(window)
       }
       // A window shows a view of the workspace, or a terminal or a REPL, which the terminal renderer draws.
-      window.show(leaf.view, terminal(leaf.view) ? { id: leaf.view, kind: 'terminal', inputs: {}, outputs: {}, state: {} } : this.views.get(leaf.view))
+      window.show(leaf.view, terminal(leaf.view) ? { id: leaf.view, kind: 'terminal', inputs: {}, outputs: {}, state: {}, follows: {}, selects: {} } : this.views.get(leaf.view))
       window.name(this.label(leaf))
       const { x, y, w, h } = this.zoomed === leaf.id ? { x: 0, y: 0, w: 1, h: 1 } : this.rects.get(leaf.id)!
       box(window, Math.round(x * width), Math.round(y * height), Math.round((x + w) * width) - (x + w < 1 ? 1 : 0), Math.round((y + h) * height) - (y + h < 1 ? 1 : 0))

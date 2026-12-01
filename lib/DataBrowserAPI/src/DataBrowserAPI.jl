@@ -62,10 +62,11 @@ export AbstractProject,
     AbstractView,
     kind,
     ViewInput,
-    LiveSelection,
+    SelectedItems,
     FixedItems,
     Link,
     Computed,
-    ViewOutput
+    ViewOutput,
+    SelectionOutput
 
 end

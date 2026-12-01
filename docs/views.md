@@ -19,7 +19,7 @@ part of a client that draws one kind of view.
 ```
 
 The examples of this page continue the script `examples/live.jl` of the repository, which opens a
-workspace on a folder of CSV files and selects them:
+workspace on a folder of CSV files:
 
 ```julia
 using DataBrowser                       # the project, the workspace and the browser
@@ -38,18 +38,20 @@ register_item!(project, :iv;
 workspace = open_workspace(project; cache=false)
 wait_workspace_idle!(workspace)
 files = filter(endswith(".csv"), query_items(workspace))    # the ids of the items read from the files
-select!(workspace, files)
 ```
 
 ## Declaring a view
 
-A view is a struct whose supertype is `AbstractView`. Each field of the struct is one of three
-things, and the type of the field says which:
+A view is a struct whose supertype is `AbstractView`. The type of each field says which part of the
+view it is:
 
 - A field of type `ViewInput` is an *input*: a list of items that the view shows. The field holds
-  where these items come from, for example the selection of the workspace.
-- A field of type `ViewOutput` is an *output*: a value that the view writes, such as the ids of the
-  items that a person selects in it.
+  where these items come from, for example the items selected in a tree.
+- A field of type `SelectionOutput` is an *output* that holds what is selected in the view. Its
+  parameter says what that is: `AbstractDataItem` for items, or `SubItem` for parts of their data,
+  such as rows of a table.
+- A field of type `ViewOutput` is an output that holds any other value that the view writes, such
+  as the range that a person draws in a plot.
 - A field of any other type is *state*: a value that the workspace keeps for the view, such as how
   far a table is scrolled. The field holds the first value of the state.
 
@@ -58,7 +60,7 @@ things, and the type of the field says which:
 ```julia
 struct TableView <: AbstractView
     rows::ViewInput                 # input: the items, one row for each
-    selection::ViewOutput           # output: the ids of the items selected in the table
+    selection::SelectionOutput{AbstractDataItem}    # output: the items selected in the table
     scrollTop::Float64              # state: how far the table is scrolled, in pixels
     widths::Dict{String,Float64}    # state: the width of each resized column, in pixels
     order::Vector{String}           # state: the names of the columns, in the order to show them
@@ -83,11 +85,13 @@ struct NoteView <: AbstractView
     items::ViewInput
     text::String
 end
-NoteView(; items::ViewInput=LiveSelection(), text::AbstractString="") = NoteView(items, text)
+NoteView(; items=FixedItems(String[]), text::AbstractString="") = NoteView(items, text)
 DataBrowserAPI.kind(::Type{NoteView}) = :note
 ```
 
-The keyword constructor gives each field its default. When a view was saved before its type got a
+The keyword constructor gives each field its default. It takes `items` of any type, because
+`selection(tree)`, which [Selecting items](#Selecting-items) describes, becomes a `ViewInput` only
+in the field. When a view was saved before its type got a
 new field, the workspace gives that field the value of `NoteView()` as it opens the view again.
 
 A client shows a `NoteView` once it has a renderer for the kind `note`;
@@ -113,15 +117,19 @@ of each item, which is a value of any type: a table, an array, a text, a struct,
 
 ## Adding a view to a workspace
 
-`visualize!(workspace, view; id)` adds a view to a workspace under an id, and returns the id:
+`visualize!(workspace, view; id)` adds a view to a workspace under an id, and returns the view of
+the workspace. The tree below starts with every file selected, and the table and the plot show the
+items selected in it:
 
 ```julia
-visualize!(workspace, TreeView(); id="tree")
-visualize!(workspace, TableView(); id="table")
-visualize!(workspace, PlotView(); id="plot")
+tree = visualize!(workspace, TreeView(; selection=Selection(files)); id="tree")
+visualize!(workspace, TableView(; rows=selection(tree)); id="table")
+visualize!(workspace, PlotView(; items=selection(tree)); id="plot")
 ```
 
-`PlotView()` shows the plots that `register_plot!` added. A view can also show a plot made by
+`views(workspace)["tree"]` gives the view `tree` again later, such as in the REPL.
+
+This `PlotView` shows the plots that `register_plot!` added. A view can also show a plot made by
 `@plot`. The plot below shows the columns `time` and `brightness` of the data of each selected
 item, with a color for each value of the metadata `star`:
 
@@ -130,7 +138,7 @@ using Makie, Grafico
 plot = @plot mapping(:data.time, :data.brightness; color = :star) begin
     visual(Scatter; markersize = 4)
 end
-visualize!(workspace, PlotView(plot); id="brightness")
+visualize!(workspace, PlotView(plot; items=selection(tree)); id="brightness")
 ```
 
 The id names the view from then on, and it cannot hold a `/`. Without `id`, the view gets its kind
@@ -141,19 +149,21 @@ and state keeps the value that it had under the same name. A script that runs at
 therefore gives each of its views an id: the views then keep the values of the last session.
 
 However, when the script declares a state with another value than before, such as another plot,
-the state takes the new value. In the example below, a person scrolls the table between the two
+the state takes the new value. In the same way, a view keeps what is selected in it until the
+script starts it with other ids. In the example below, a person scrolls the table between the two
 calls. The second call hides other columns, and the table stays where it was scrolled:
 
 ```julia
-visualize!(workspace, TableView(); id="table")
-visualize!(workspace, TableView(; hidden=["id", "groups"]); id="table")
+visualize!(workspace, TableView(; rows=selection(tree)); id="table")
+visualize!(workspace, TableView(; rows=selection(tree), hidden=["id", "groups"]); id="table")
 ```
 
 The workspace saves its views in the file `databrowser.toml`, but not a plot made by `@plot`. The
 view shows that plot again once the script has added it.
 
 `unvisualize!(workspace, id)` removes the view `id`, with its values, and returns it as
-`databrowser.toml` kept it. The selection that an output of the view made leaves the workspace.
+`databrowser.toml` kept it. The selection of the view also leaves the workspace, unless another
+view shares or follows it.
 `visualize!` takes that form back, so the view returns with its values:
 
 ```julia
@@ -171,23 +181,23 @@ visualize!(workspace, read(workspace, "view/plot").view)    # a second plot view
 A client adds and removes views in the same way, through the requests `view.add` and `view.remove`
 of [the runtime interface](runtime-interface.md#Adding-and-removing-views). It adds a view of any
 type that the address `viewtypes` lists: each type of the loaded code that has a method of `kind`
-and a keyword constructor that takes no arguments, such as `NoteView` below. The new view takes
-the default of each field, and its id is its kind and a number, as a `visualize!` without `id`
-gives it.
+and a keyword constructor that takes no arguments, such as `NoteView` above. The new view takes
+the default of each field. When the client also names a selection, each input that has no items by
+default follows it, and a view of items shares it. The id of the new view is its kind and a number,
+as a `visualize!` without `id` gives it.
 
 ## Where the items of an input come from
 
-The value of an input is a list of items. The field of the input holds one of four values, which
-says where the list comes from:
+The field of an input says where its items come from. It holds one of these values:
 
 | Value of the field | The items of the input |
 | --- | --- |
-| `LiveSelection()` | the items selected in the workspace; the input follows the selection as it changes |
-| `FixedItems(ids)` | the items with the ids `ids`, whatever the workspace selects |
+| `selection(tree)` | the items selected in the view `tree`; the input follows the selection as it changes |
+| `FixedItems(ids)` | the items with the ids `ids` |
 | `AllItems()` | every item of the workspace |
-| `Link(view, output)` | the items selected in the output `output` of the view with the id `view`; see [Outputs that hold a selection](#Outputs-that-hold-a-selection) |
+| `Computed(f, args...)` | the items that `f` returns; `f` can also return a value of its own, such as a table (see `Computed` in [the API reference](api.md)) |
 
-`TableView()` and `PlotView()` take `LiveSelection()` unless you give another value, and
+`TableView()`, `PlotView()` and `ValueView()` take no items unless you give them some, and
 `TreeView()` takes `AllItems()`. In a tree, `AllItems()` puts at the first level the items that are
 in no group that the tree groups by, so every other item shows under its groups.
 
@@ -195,71 +205,82 @@ in no group that the tree groups by, so every other item shows under its groups.
 visualize!(workspace, TableView(; rows=FixedItems(files[1:1])); id="reference")
 ```
 
-A *link* makes an input of one view take the value of an output of another view. The two tables
-below are linked: the table `picked` shows the items that a person selects in the table `all`.
+## Selecting items
+
+Each view in which a person can select something has a *selection*: the items selected in it, or
+the selected parts of their data. `selection(view)` gives what is selected now, and `select!`
+changes it:
 
 ```julia
-visualize!(workspace, TableView(; rows=AllItems()); id="all")
-visualize!(workspace, TableView(; rows=Link("all", :selection)); id="picked")
+selection(tree)                                   # Selection("view/tree/output/selection", files)
+members(selection(tree))                          # the ids of the selected items
+workspace[members(selection(tree))]               # the table of these items
+select!(tree, files[1:1])                         # the table and the plot show the first file
+```
+
+`selection(tree)` is an item of the workspace, of type `Selection`, whose members are the selected
+ids. A view that takes it keeps its id and looks up the members, so it follows the selection,
+whether a person or a script changes it:
+
+```text
+    a click in the tree ─────┐                                    ┌──▶ "tree"   output selection
+                             ├──▶ view/tree/output/selection ─────┼──▶ "table"  input rows
+    select!(tree, files) ────┘    a Selection                     └──▶ "plot"   input items
+```
+
+As its own output, a view can take the selection of another view. Both views then select together.
+In the example below, a click in the tree `all` also selects the item in the tree `tree`, and the
+table and the plot follow:
+
+```julia
+visualize!(workspace, TreeView(; selection=selection(tree)); id="all")
+```
+
+Views that select items can share a selection with each other, and so can views that select parts
+of data. `visualize!` throws when one view selects items and the other selects parts of data. A
+shared selection stays in the workspace while any view uses it, including after the view that it
+came from is removed.
+
+A selection can also have an id of your own. The views that take it share it or follow it, and it
+stays until `delete!(workspace, "picked")`:
+
+```julia
+workspace["picked"] = Selection(files[1:1])
+visualize!(workspace, TreeView(; selection=workspace["picked"]); id="picking")
+visualize!(workspace, TableView(; rows=workspace["picked"]); id="picked")
+workspace["picked"] = Selection(files)            # both views show the change
+```
+
+`Selection(ids)` has no id, so it can only give a view the ids that are selected at first. As an
+input, it throws: use `FixedItems(ids)` for items that stay the same.
+
+## Selecting parts of data
+
+In a value view, a person selects parts of the data of items, such as rows of a table. The members
+of its selection are *subitems*, one for each item with a selected part. A subitem is an item whose
+data is a view of the data of its parent, as `view(item, indices...)` makes it, and it follows the
+latest version of the parent. Here, rows 3 to 5 of the table of one file are selected, with all its
+columns:
+
+```julia
+value = visualize!(workspace, ValueView(; items=selection(tree)); id="value")
+select!(value, [view(workspace["TASE/a.csv"], 3:5, :)])
 ```
 
 ```text
-    view "all"                                   view "picked"
-    ┌───────────────────────┐                    ┌───────────────────────┐
-    │ input  rows           │◀── AllItems()      │ input  rows           │◀─┐
-    │ output selection      │──┐                 │ output selection      │  │
-    │ state  scrollTop      │  │                 │ state  scrollTop      │  │
-    └───────────────────────┘  │                 └───────────────────────┘  │
-                               └────── Link("all", :selection) ─────────────┘
+    "view/value/output/selection"               Selection   members: ["view/value/output/selection/TASE/a.csv"]
+    "view/value/output/selection/TASE/a.csv"    SubItem     data: view(data(workspace["TASE/a.csv"]), 3:5, :)
 ```
 
-The link is the only connection between the two views. While the output was never written, the
-linked input has no items.
-
-## Outputs that hold a selection
-
-A client writes what a person selects in a view to an output of the view, in one of two forms. A
-tree or a table writes the ids of the items:
+A view that takes `selection(value)` shows the subitems. A table shows one row for each, and a plot
+draws them with the plots registered for their parents:
 
 ```julia
-write!(workspace, "view/all/output/selection", ["TASE/a.csv", "TASE/b.csv"])
+visualize!(workspace, PlotView(; items=selection(value)); id="part")
 ```
 
-A value view writes the part of the data of each item that a person selects: for the id of each
-item, one index for each dimension of its data. An index is a list of positions, `":"` for all of
-them, or a value with the name of its type under `type`, such as
-`Dict("type" => "Grafico.Within", "x" => "V", "from" => 0.2, "to" => 0.5)`. Rows 3 to 5 of the
-table of `TASE/a.csv`, with all its columns, are:
-
-```julia
-write!(workspace, "view/value/output/selection", Dict("TASE/a.csv" => [[3, 4, 5], ":"]))
-```
-
-The workspace makes either form an item of the workspace, a *selection*: a group of type
-`Selection` with the id `"<view>/<output>"`, which belongs to no tree. Its members are the items
-themselves, or, for indices, one *subitem* for each item, with the id `"<view>/<output>/<item id>"`.
-A subitem is the item `view(workspace["TASE/a.csv"], [3, 4, 5], :)`: its data is a view of the data of
-its item, and it follows the latest version of that item.
-
-```text
-    write!(workspace, "view/value/output/selection", Dict("TASE/a.csv" => [[3, 4, 5], ":"]))
-
-    "value/selection"               Selection   members: ["value/selection/TASE/a.csv"]
-    "value/selection/TASE/a.csv"    SubItem     data: view(data(workspace["TASE/a.csv"]), [3, 4, 5], :)
-```
-
-A `Link` to the output gives the members of the selection. A table linked to the value view
-therefore shows one row for each subitem, and a plot linked to it draws the subitems with the
-plots registered for their items:
-
-```julia
-visualize!(workspace, ValueView(; items=FixedItems(["TASE/a.csv"])); id="value")
-visualize!(workspace, PlotView(; items=Link("value", :selection)); id="part")
-```
-
-Each write gives the subitems a new version, so the linked views update, and a subitem that is no
-longer selected leaves the workspace. Reading the output gives back the value that the client
-wrote.
+Each change of the selected part gives its subitem a new version, so these views update. A subitem
+leaves the workspace when its part is no longer selected.
 
 Every window that shows the data of an item highlights the parts that its subitems hold, whether a
 view or a script, as `workspace["peak"] = view(item, 3:5, :)`, made them. A read of
@@ -270,28 +291,22 @@ assigned, removed or follows a new version of the item, each input that holds th
 revision, so the window reads again:
 
 ```julia
-read(workspace, "view/other/input/items"; path=["TASE/a.csv", "subitems"]).subitems
-# [(id = "value/selection/TASE/a.csv", indices = [[3:1:5], [1:1:2]])]: rows 3 to 5, both columns
+read(workspace, "view/value/input/items"; path=["TASE/a.csv", "subitems"]).subitems
+# [(id = "view/value/output/selection/TASE/a.csv", indices = [[3:1:5], [1:1:2]])]: rows 3 to 5, both columns
 ```
 
-## Outputs that select in the workspace
-
-An output declared with `ViewOutput()` keeps the value written to it, with its selection. An output
-declared with `ViewOutput(LiveSelection())` is also the selection of the workspace: when a view
-writes a selection to it, the workspace selects its members, as `select!` does, and every input
-that is a `LiveSelection` follows.
+A client writes what a person selects to the output of the view. A tree or an item table writes the
+ids of the items. A value view writes the part of each item by its id: one index for each dimension
+of the data. An index is a list of positions, `":"` for all of them, or a value with the name of its
+type under `type`, such as `Dict("type" => "Grafico.Within", "x" => "V", "from" => 0.2, "to" => 0.5)`:
 
 ```julia
-visualize!(workspace, TableView(; rows=AllItems(), selection=ViewOutput(LiveSelection())); id="chooser")
+write!(workspace, "view/tree/output/selection", ["TASE/a.csv", "TASE/b.csv"])
+write!(workspace, "view/value/output/selection", Dict("TASE/a.csv" => [[3, 4, 5], ":"]))
 ```
 
-The output `selection` of a `TreeView` is always declared this way. In `examples/live.jl`, a
-person therefore selects items in the tree, and the table and the plot show them:
-
-```text
-    "tree"  output selection ──▶ the selection of the workspace ──▶ "table"  input rows
-     TreeView()                   select!, selection                 "plot"   input items
-```
+A read of the output gives the selection in the same form, whether a client or a script made it.
+Each view that shares a selection gives the same value.
 
 ## Addresses and revisions
 
@@ -310,12 +325,12 @@ For the view `table` of the example:
 | `viewtypes` | one row for each view type that a client can add | a method is defined, such as by a package that loads |
 | `layout` | the value that a client wrote last | a client writes it |
 | `view/table/input/rows` | the items of the input, one row for each | the input has other items, or one of its items gets a new result, label, tags or metadata |
-| `view/table/output/selection` | the value that the view wrote last | the view writes it |
+| `view/table/output/selection` | the ids of the items selected in the table | the selection changes, in this view, another view that shares it, or a script |
 | `view/table/state/scrollTop` | the value that the view wrote last, `0.0` at first | the view writes it |
 | `view/table/label` | the label of the view: the one written last, else the one given to `visualize!`, else the id | a client writes it |
 
-A link passes revisions on: a write to `view/all/output/selection` also gives
-`view/picked/input/rows` a new revision.
+A change of a selection also gives a new revision to each input that follows it: in the example,
+a click in the tree gives `view/table/input/rows` a new revision.
 
 ## Reading and writing from Julia
 
@@ -343,10 +358,11 @@ What `read` returns depends on the address:
 | the input of a `TreeView` | `:items` | `table`, with one row for each *line*, an item at one place of the tree, and the columns `id`, `label`, `depth`, `group`, `expanded`, `count`, `readiness` |
 | an input, with `path=[id, "data"]` | the kind of the data | a part of the data of the item with that id |
 | an input, with a `path` that starts with the id of an item that failed | `:failure` | `message`, the text of the error |
-| an output or a state | the kind of what was written | that value; `missing` for an output that was never written |
+| an output that holds a selection | `:array` or `:structure` | the ids of the selected items, or the indices of the selected part of each item, by its id |
+| any other output, or a state | the kind of what was written | that value; `missing` for an output that was never written |
 | the label of a view | `:text` | `value`, the label |
 | a view, such as `view/table` | `:view` | `view`, the view as `databrowser.toml` keeps it: a dictionary with the view as it was declared under `"view"`, its `"label"`, and the value written to each output and state under `"output"` and `"state"` |
-| `views` | `:views` | `table`, with one row for each view, in the order in which they were added, and the columns `id`, `label`, `kind`, and `inputs`, `outputs` and `state`, each a dictionary from the name of a field to its address |
+| `views` | `:views` | `table`, with one row for each view, in the order in which they were added, and the columns `id`, `label`, `kind`, `inputs`, `outputs` and `state`, each a dictionary from the name of a field to its address, `follows`, from the name of each input that follows a selection to the id of that selection, and `selects`, from the name of each output that holds a selection to its `"id"` and to `"of"`, what it holds, `"items"` or `"parts"` |
 | `viewtypes` | `:table` | `table`, with one row for each view type that a client can add, sorted by kind, and the columns `type`, the name of the type with its modules, such as `"DataBrowserPlots.PlotView"`, and `kind` |
 | `layout` | `:text` | `text`, the layout as JSON text; `missing` before the first write |
 | `grouptypes` | `:table` | `table`, with one row for each kind of the groups of the workspace, sorted by label, and the columns `kind`, the name that the state `groupby` of a tree takes, `label`, the name that the browser shows, and `groupby`, whether the project groups by it |
@@ -384,20 +400,18 @@ subscription = subscribe(workspace, "view/table/input/rows") do revision
     found = read(workspace, "view/table/input/rows"; rows=1:30)
     println(found.total, " selected items at revision ", revision)
 end
-select!(workspace, files[1:1])    # prints again, shortly after
+select!(tree, files[1:1])    # prints again, shortly after
 close(subscription)
 ```
 
 `write!(workspace, address, value)` gives an output, a state or `layout` a new value, with a new
 revision. `write!` returns at once, and the subscribers of the address are called afterwards. A
-state takes the value converted to the type of its field. An input takes its value from what its
+selection changes shortly after `write!` returns, so a script that reads it next calls `select!`,
+which waits for the change. A state takes the value converted to the type of its field. An input takes its value from what its
 field holds, so `write!` to an input throws.
 
 ```julia
 write!(workspace, "view/table/state/hidden", ["id", "groups", "tags"])    # hide three columns
-
-write!(workspace, "view/all/output/selection", files)
-read(workspace, "view/picked/input/rows").table.id == files    # through the link
 ```
 
 A client expands a group of a tree by writing the state `expanded`, which holds the ids of the

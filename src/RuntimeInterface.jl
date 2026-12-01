@@ -168,7 +168,8 @@ every connection. `serve` opens no window.
 ```julia
 using DataBrowser, DataBrowserCore
 workspace = open_workspace(project)
-visualize!(workspace, TableView())
+tree = visualize!(workspace, TreeView())
+visualize!(workspace, TableView(; rows=selection(tree)))
 server = DataBrowser.serve(workspace)
 # ...
 close(server)
@@ -300,19 +301,19 @@ function answer(workspace, repls::REPLs, windows, socket)::Nothing
 end
 
 # Add a view, as `visualize!` adds it, or remove one. `view.add` at `views` makes the view type named
-# `type`, which `viewtypes` lists, with its keyword constructor and no arguments, or the view
-# `view` as `databrowser.toml` keeps it, under the id `id` when given; it gives the id of the
-# view. `view.remove` at `view/<id>` removes the view `id`, and gives it as `databrowser.toml` kept it.
+# `type`, which `viewtypes` lists, as `linked` makes it with the selection whose id is `selection`,
+# or the view `view` as `databrowser.toml` keeps it, under the id `id` when given; it gives the id
+# of the view. `view.remove` at `view/<id>` removes the view `id`, and gives it as `databrowser.toml` kept it.
 function request(workspace, address::AbstractString, name::AbstractString, arguments)
     if name == "view.add" && address == "views" && haskey(arguments, "view")
         ## The type may come from a script that ran after this task started.
-        return (; id=Base.invokelatest(() -> visualize!(workspace, arguments["view"]; id=get(arguments, "id", nothing))))
+        return (; id=Base.invokelatest(() -> DataBrowserAPI.id(visualize!(workspace, arguments["view"]; id=get(arguments, "id", nothing)))))
     elseif name == "view.add" && address == "views"
         type = arguments["type"]
         type in read(workspace, "viewtypes").table.type || error("The workspace has no view type '$type' to add")
         ## The type may come from a script that ran after this task started.
-        view = Base.invokelatest(() -> DataBrowserCore.Workspace.named(type)())
-        return (; id=visualize!(workspace, view))
+        view = Base.invokelatest(() -> DataBrowserCore.Workspace.linked(workspace, DataBrowserCore.Workspace.named(type), get(arguments, "selection", nothing)))
+        return (; id=DataBrowserAPI.id(visualize!(workspace, view)))
     elseif name == "view.remove" && startswith(address, "view/") && count('/', address) == 1
         return unvisualize!(workspace, chopprefix(address, "view/"))
     end

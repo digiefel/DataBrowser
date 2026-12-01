@@ -811,27 +811,33 @@ when something needs it.
 """
 function Base.setindex!(workspace::Workspace, sub::SubItem, x::AbstractString)::Workspace
     value = Computation(SubItem, String(x), Latest(parent(sub)), sub.indices)
-    onbookkeeper(() -> (request!(workspace.engine, assign!(workspace, String(x), value), VIEWED_ITEM); nothing), workspace)
+    onbookkeeper(workspace) do
+        request!(workspace.engine, assign!(workspace, String(x), value), VIEWED_ITEM)
+        reselected!(workspace, x)
+    end
     return workspace
 end
 
 """
     workspace[id] = Selection(members)
 
-Make a selection of the items `members` an item of `workspace` with the id `id`, as a view does
-with what a person selects in it. The selection belongs to no group of its members.
+Make a selection of the items `members` an item of `workspace` with the id `id`. The views that
+take `workspace[id]` as their selection, or as an input, share it and follow it. The selection
+belongs to no group of its members.
 
 ```julia
 workspace["picked"] = Selection(["a.csv", "b.csv"])
-members(workspace["picked"])               # ["a.csv", "b.csv"]
+visualize!(workspace, TreeView(; selection=workspace["picked"]))
+visualize!(workspace, TableView(; rows=workspace["picked"]))
+workspace["picked"] = Selection(["c.csv"])       # both views show it
+members(workspace["picked"])                     # ["c.csv"]
 delete!(workspace, "picked")
 ```
 
 The workspace keeps the item until `delete!(workspace, id)`, also in the next session.
 """
 function Base.setindex!(workspace::Workspace, selection::Selection, x::AbstractString)::Workspace
-    value = Computation(Selection, String(x), copy(selection.members))
-    onbookkeeper(() -> (assign!(workspace, String(x), value); nothing), workspace)
+    onbookkeeper(() -> assign_selection!(workspace, String(x), copy(selection.members)), workspace)
     return workspace
 end
 
@@ -840,10 +846,10 @@ end
 
 Remove the item `id` that `workspace[id] = view(item, indices...)` or
 `workspace[id] = Selection(members)` gave, with the results of the calls of `process` that took
-it.
+it. A selection leaves with the subitems that views made for it.
 """
 function Base.delete!(workspace::Workspace, x::AbstractString)::Workspace
-    onbookkeeper(() -> unassign!(workspace, x), workspace)
+    onbookkeeper(() -> unassign_selection!(workspace, String(x)), workspace)
     return workspace
 end
 
