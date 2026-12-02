@@ -273,6 +273,15 @@ keyword_caller(x) = keyword_helper(x; k=2)
     @test revision() != before
 end
 
+@testset "the revision of a closure changes with a captured dictionary that holds itself" begin
+    revision(captured) = DataBrowserCore.CodeRevisions.code_revision(Any[() -> captured]).hash
+    one = Dict{Symbol,Any}(:value => 1)
+    one[:self] = one
+    two = Dict{Symbol,Any}(:value => 2)
+    two[:self] = two
+    @test revision(one) != revision(two)
+end
+
 # Prints the revision of `double`, then after a change of the code that `double` cannot reach, then
 # after a change of the code that it can reach.
 const VOLT_SESSION = raw"""
