@@ -190,7 +190,8 @@ the results, and the results have gone to their stores.
 function stop_workers!(workspace::Workspace)::Nothing
     @atomic workspace.stopping = true
     notify(workspace.wake)
-    workspace.bookkeeper === nothing || wait(workspace.bookkeeper)
+    ## At exit, this function can run in the bookkeeper itself (see `stop!`).
+    workspace.bookkeeper in (nothing, current_task()) || wait(workspace.bookkeeper)
     workspace.bookkeeper = nothing
     empty!(workspace.workers)
     return nothing

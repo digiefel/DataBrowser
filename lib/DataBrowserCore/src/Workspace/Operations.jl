@@ -182,6 +182,9 @@ function stop!(workspace::Workspace)::Nothing
     notify(workspace.views.event)
     notify(workspace.views.changed)
     for task in lock(copy, workspace.background_tasks)
+        ## On SIGTERM, Julia runs the hook of `open_workspace` in the task that thread 1 runs, which
+        ## can be one of these. That task cannot finish before this function returns.
+        task === current_task() && continue
         try
             wait(task)
         catch error
