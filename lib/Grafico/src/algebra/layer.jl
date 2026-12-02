@@ -203,17 +203,11 @@ function slice(processedlayer::ProcessedLayer, c)
     return ProcessedLayer(processedlayer; labels, primary, positional, named)
 end
 
-_tracked_numeric(value) = _tracked_array(value)
-_map_numeric(f, positional, named, context) = _map_numeric(f, positional, named, context,
-    Val(any(_tracked_numeric, positional) || any(_tracked_numeric, values(named)) ||
-        any(_tracked_numeric, context)))
-_map_numeric(f, positional, named, context, ::Val{false}) = f(positional, named, context...)
-
 Base.map(f, processedlayer::ProcessedLayer) = _map_processed(f, processedlayer)
 function _map_processed(f, processedlayer::ProcessedLayer, context...)
     axs = shape(processedlayer)
     outputs = map(CartesianIndices(axs)) do c
-        return _map_numeric(f, slice(processedlayer.positional, c), slice(processedlayer.named, c), context)
+        return f(slice(processedlayer.positional, c), slice(processedlayer.named, c), context...)
     end
     positional, named = unnest_arrays(map(first, outputs)), unnest_dictionaries(map(last, outputs))
     return ProcessedLayer(processedlayer; positional, named)
@@ -597,10 +591,8 @@ mergeable(::Type{<:BoxPlot}, primary) = haskey(primary, :dodge)
 mergeable(::Type{<:Union{Stem}}, primary) = true
 
 
-_tracked_array(value) = false
 _concat_data(arrays) = _concat_data_from(first(arrays), arrays)
-_concat_data_from(first, arrays) = _concat_data(arrays, Val(any(_tracked_array, arrays)))
-_concat_data(arrays, ::Val{false}) = reduce(vcat, arrays)
+_concat_data_from(first, arrays) = reduce(vcat, arrays)
 
 # This method works on a list of "sliced" `ProcessedLayer`s
 function concatenate(pls::AbstractVector{ProcessedLayer})

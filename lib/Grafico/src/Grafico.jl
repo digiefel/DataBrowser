@@ -92,9 +92,6 @@ include("motion/morph/layout.jl")
 include("motion/morph/render.jl")
 include("motion/morph/snapshot.jl")
 include("save.jl")
-include("portable/observables.jl")
-include("portable/retained.jl")
-include("portable/compute.jl")
 
 @setup_workload begin
     rows = [(x=x, y=2x + offset, chip=chip)

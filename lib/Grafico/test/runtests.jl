@@ -256,8 +256,6 @@ include("test_morph.jl")
     @test [last.(line[1][]) for line in lines] == [[3., 6., 9.], [2., 4., 8.]]
 end
 
-include("test_portable.jl")
-
 include("test_plotmarks.jl")
 
 

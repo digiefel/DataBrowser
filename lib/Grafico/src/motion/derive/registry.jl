@@ -78,6 +78,20 @@ function _node_blocks(node)
     isempty(blocks) ? reduce(vcat,(_node_blocks(child) for child in node.children);init=Any[]) : blocks
 end
 
+# The `lift` or `map` callback that computes `observable`, or `nothing` if it holds a plain value.
+function _observable_producer(observable)
+    producers = Any[]
+    for input in observable.inputs
+        callback = input.f
+        callback isa Makie.Observables.MapCallback && callback.result === observable ||
+            throw(ArgumentError("Observable $(observable.id) is not computed by `lift` or `map`."))
+        any(x -> x === callback, producers) || push!(producers, callback)
+    end
+    length(producers) <= 1 ||
+        throw(ArgumentError("Observable $(observable.id) is computed by more than one `map!`."))
+    isempty(producers) ? nothing : only(producers)
+end
+
 # Derived data may still await its ordinary lift notification while the source
 # values of a seek are already installed. Evaluate pure map producers directly.
 function _current_value(value::Makie.Observable, cache = IdDict{Any,Any}())
