@@ -19,9 +19,9 @@ function workspace_status(workspace::Workspace)::WorkspaceStatus
 end
 
 """
-Fold the work of a workspace, the failures of its sources and whether some work `failed` into the
-`level`, `label`, `detail`, `busy` and `progress` of a [`WorkspaceStatus`](@ref). It takes no time
-that grows with the work or the errors.
+Fold the work of a workspace, the failures of its sources and of its `tags.txt`, and whether some
+work `failed` into the `level`, `label`, `detail`, `busy` and `progress` of a
+[`WorkspaceStatus`](@ref). It takes no time that grows with the work or the errors.
 """
 function activity(workspace::Workspace, counts::WorkspaceCounts, failed::Bool)::Tuple{Symbol,String,String,Bool,Union{Nothing,Float32}}
     ## A bookkeeper that failed leaves the work unfinished for good.
@@ -34,6 +34,9 @@ function activity(workspace::Workspace, counts::WorkspaceCounts, failed::Bool)::
     sources_listed(workspace) || return (:busy, "Working", @sprintf("Finding source items… (%d found)", counts.sources), true, nothing)
     failures = [label(opened.source) * ": " * opened.error for opened in workspace.sources if !isempty(opened.error)]
     isempty(failures) || return (:error, "Source Error", join(failures, "\n"), false, nothing)
+    ## The workspace reads tags.txt only when it opens, so this error stays until it opens again.
+    tags_error = (@atomic workspace.shared).tags_error
+    isempty(tags_error) || return (:error, "Tags Error", "Failed to read tags.txt: " * tags_error, false, nothing)
     failed && return (:error, "Errors", "Some work failed.", false, nothing)
     return (:fresh, "Ready", "Every item is up to date.", false, nothing)
 end
