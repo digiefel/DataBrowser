@@ -336,10 +336,12 @@ value is `eager`, the engine builds nine computations:
 The *depth* of a pipeline computation is the number of `process` calls between it and `read`: `0`
 for `READ` computations, and `input_depth + 1` for each `PROCESS`, `GROUP`, or `MEMBER` call. When
 a `process` call returns an item with the id of the item it took (`engine.target[c]`), that item
-becomes a version of that id at the call's depth; returning an item with a fresh id (such as
-`"fit"` in computation 6) creates a new item in `items` at that depth sharing the same origin
-source item, while the *latest version* of each id is its version at the greatest depth:
-computation 7 for `a`, computation 8 for `b`, computation 5 for `g`, and computation 6 for `fit`.
+becomes a newer *version* of that id; returning an item with a fresh id (such as `"fit"` in
+computation 6) creates a new item in `items` sharing the same origin source item. The versions of
+one id line up in a chain, and the *latest version* is the last one in the chain: computation 7 for
+`a`, computation 8 for `b`, computation 5 for `g`, and computation 6 for `fit`. A chain that splits
+is a conflict (see "Order-independent conflicts" below), so every other chain has one last version,
+and `engine.versions` finds it as the version at the greatest depth.
 The *inputs* of a computation are the earlier computations whose results it reads.
 
 When a `process` call returns an item with the same id as the item `taken` that it received and
@@ -395,10 +397,11 @@ Workspace items settle to the same versions regardless of the order in which wor
 either:
 
 - neither computation took an earlier version of `x` (`engine.target[c] != x &&
-  engine.target[other] != x`), such as two source files both producing an item with id `"sample_1"`;
-  or
-- both computations sit at the same `depth`, such as `process(project, v)` and
-  `process(project, v, g)` both returning a new version of `id(v)`.
+  engine.target[other] != x`) and the two values are not `isequal`, such as two source files both
+  producing a different item with id `"sample_1"`; or
+- the chain of versions of `x` splits, so that it ends in two versions with a result, such as when
+  `process(project, v)` and `process(project, v, g)` both return a new version of `id(v)`
+  (`unreplaced` finds whether a version is the last one in its chain).
 
 Both computations keep their `COMPUTED` state and stored values, while neither supplies a version
 of `x` (if all outputs of a computation conflict, it stands in as a version without a result on its
