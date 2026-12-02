@@ -265,8 +265,7 @@ in a corner of the panel or a band from its edge never changes them.
 ### Animation
 
 The place of a mark can be an `Observable`, so the [motion grammar](../../lib/Grafico/README.md#composed-motion)
-moves it with `to`, as the [composition example](../../lib/Grafico/examples/recording/composition.jl)
-already does for an inset. Once annotations are marks, a label slides along a curve, an arrow
+moves it with `to`. Once annotations are marks, a label slides along a curve, an arrow
 grows and a region fades in with the same `to`, and no kind of annotation needs code of its own
 for animation.
 

@@ -329,11 +329,7 @@ measured outer bounds, including the native decorations.
 
 The current chart placement backend supports positive rectangular translation and
 resizing of 2D layouts. It reports an error for whole-chart rotation, reflection,
-or 3D layout placement. Ordinary Makie 3D plots remain recordable, and primitive
-marks retain their affine transforms.
-
-The executable [composition example](examples/recording/composition.jl) exports
-native offline HTML and a vector still with the same `record` call as other figures.
+or 3D layout placement. Primitive marks retain their affine transforms.
 
 ## Observable inputs and panel composition
 
@@ -447,9 +443,7 @@ replaceable value internally.
 
 `duration` and `ease` customize these defaults. When a story needs a specific
 data correspondence or path, animate its ordinary data or attribute Observables
-with `to` or `along`. The executable [morph example](examples/recording/morph.jl)
-changes a curve's data and appearance, then introduces a second panel using the
-same authoring calls and offline recorder.
+with `to` or `along`. Chart morphs match panels by their contents and layers by order.
 
 ## Showing how one plot is derived from another
 
@@ -492,60 +486,29 @@ Both examples use the same `to`, `sequence`, `together`, `retime`, and seekable
 plan as ordinary attribute animation. Observation derivation currently supports
 2D row positions and 1D count or weighted histograms. Source columns must be
 reused directly or through array views; equal copies of an array do not identify
-the same observations. Other statistics need an observation-membership rule. The executable
-[derivation example](examples/recording/derivation.jl) produces both explanations
-from a separate synthetic dataset.
+the same observations. Other statistics need an observation-membership rule.
 
-## A figure that a document steps through
+## Saving a figure with named states
 
-A document such as a Typst presentation can hold a figure and move it from one state to the next as
-the reader steps through the document. Each state is a plot, named, and `save` writes the figure as
-one self-contained HTML file:
+`save` writes several plots as the named states of one SVG file, which needs no Julia to open:
 
 ```julia
-using Grafico, WGLMakie, CairoMakie
+using Grafico, CairoMakie
 
-save("steps.html", :points => points, :fitted => fitted, :colored => colored)
+save("readings.svg", :points => points, :fitted => fitted, :colored => colored)
 ```
 
-Between two states the figure morphs, as `to(fig => plot)` does. Opened in a browser, the file shows
-the figure with buttons and arrow keys that step through the states, and it needs no Julia and no
-network. A page holds the figure as a `<grafico-figure>` element, takes the figure and its code from
-the two scripts of the file, and drives it from JavaScript:
+CairoMakie draws the states. A browser that opens the file shows the first one. Each state, and each
+part of the figure in it, is a group with a name. A part keeps its name in every state, so a program
+can animate the figure from one state to the next:
 
-```js
-const fig = document.querySelector("grafico-figure");
-await fig.ready;
-fig.seek(1.5);        // halfway from the second state to the third
-fig.go("colored");    // move to a state at the recorded speed
+```xml
+<g data-state="points"> <g data-name="line 1">…</g> <g data-name="x axis/ticklabels">…</g> … </g>
+<g data-state="fitted"> <g data-name="line 1">…</g> <g data-name="f">…</g> … </g>
 ```
 
-The Makie backend that is loaded draws the figure in the page, as it does on screen: WGLMakie with
-three.js, or WgpuMakie with WebAssembly, which `lib/WgpuMakie/web/build.sh` builds. CairoMakie draws
-a vector picture of each state, which the file also holds, for a printed version of the document.
-The [steps example](examples/recording/steps.jl) saves three states of one plot.
+The docstring of `save` lists the names. The [states example](examples/states.jl) saves three states
+of one plot.
 
-## Recording a motion for an offline document
-
-Makie's `record` accepts a Grafico `MotionPlan`, and writes the same kind of file, with two states:
-`start` and `end`.
-
-```julia
-using Grafico, WGLMakie, CairoMakie
-
-# fig and playback are the existing Makie figure and Grafico plan.
-record(fig, "story.html", playback)
-```
-
-The file records camera and tick changes, layout, native recipe geometry, and panels that appear
-later, at `framerate = 30` frames a second. Recording restores the figure's previous Observable
-values.
-
-Recorded playback reproduces the authored timeline. Free mathematical controls
-need their computation exported as well. [`examples/offline`](examples/offline/README.md)
-separately demonstrates compiled Julia motion and numerical dependencies,
-including typed Observable values, Lines and Scatter renderer bindings, changing
-data sizes, and pointer dragging. Its experimental compiler does not yet export
-every Makie recipe, camera computation or event callback. Chart morphs match
-panels by their contents and layers by order; correspondence between unrelated observations
-needs an authored rule. Tanim embeds the prepared HTML and its vector pictures and contains no Julia code.
+TODO: a motion made with `Grafico.plan` plays only in Julia. The file does not hold it yet, nor the
+data behind each shape.

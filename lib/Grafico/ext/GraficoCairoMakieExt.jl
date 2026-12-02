@@ -1,14 +1,12 @@
 """
-Draws the pictures that Grafico writes for printed output, and the file of named states that
-`save("figure.svg", :name => plot, …)` writes, with CairoMakie's own drawing code.
+Draws the file of named states that `save("figure.svg", :name => plot, …)` writes, with CairoMakie's
+own drawing code.
 """
 module GraficoCairoMakieExt
 
 using Grafico, CairoMakie
 import Makie
 using CairoMakie: Cairo
-
-save_still(path, figure) = Makie.save(path, figure; backend = CairoMakie)
 
 function Grafico._write_states(path, states; size)
     w, h = size

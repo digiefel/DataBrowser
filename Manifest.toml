@@ -1116,21 +1116,16 @@ uuid = "7746bdde-850d-59dc-9ae8-88ece973131d"
 version = "2.90.1+0"
 
 [[deps.Grafico]]
-deps = ["Accessors", "Base64", "Colors", "DataAPI", "Dates", "Dictionaries", "FileIO", "ForwardDiff", "GLM", "GeoInterface", "GeometryBasics", "GridLayoutBase", "Isoband", "KernelDensity", "LinearAlgebra", "Loess", "Logging", "Makie", "Measurements", "NaturalSort", "NonlinearSolve", "PlotUtils", "PolygonOps", "PooledArrays", "PrecompileTools", "Statistics", "StatsBase", "StructArrays", "Tables"]
+deps = ["Accessors", "Colors", "DataAPI", "Dates", "Dictionaries", "FileIO", "ForwardDiff", "GLM", "GeoInterface", "GeometryBasics", "GridLayoutBase", "Isoband", "KernelDensity", "LinearAlgebra", "Loess", "Makie", "Measurements", "NaturalSort", "NonlinearSolve", "PlotUtils", "PolygonOps", "PooledArrays", "PrecompileTools", "Statistics", "StatsBase", "StructArrays", "Tables"]
 path = "lib/Grafico"
 uuid = "8a9b0c1d-2e3f-4a5b-8c9d-0e1f2a3b4c5d"
 version = "0.1.0"
 
     [deps.Grafico.extensions]
     GraficoCairoMakieExt = "CairoMakie"
-    GraficoWGLMakieExt = ["WGLMakie", "Bonito"]
-    GraficoWgpuMakieExt = "WgpuMakie"
 
     [deps.Grafico.weakdeps]
-    Bonito = "824d6782-a2ef-11e9-3a09-e5662e0c26f8"
     CairoMakie = "13f3f980-e62b-5c42-98c6-ff1f3baf88f0"
-    WGLMakie = "276b4fcb-3e11-5398-bf8b-a0c2d153d008"
-    WgpuMakie = "7c8e2f1a-4b6d-4e9a-8c3f-1d5e7a9b2c4d"
 
 [[deps.Graphite2_jll]]
 deps = ["Artifacts", "JLLWrappers", "Libdl"]
