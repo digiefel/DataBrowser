@@ -673,24 +673,23 @@ function contents!(walk::Walk, context, @nospecialize(x), seen::IdDict{Any,Nothi
         ## A dynamic call: hashing the bytes of an array whose type is known only at run time is code that a
         ## package loaded later can invalidate.
         context === nothing || Base.invokelatest(array -> update!(context, reinterpret(UInt8, vec(array))), x)
-    elseif x isa AbstractDict
-        put(typeof(x))
-        ## Each entry has a hash of its own, and the sorted hashes do not depend on the order of the
-        ## dictionary.
-        entries = String[]
-        for (key, value) in x
+    elseif x isa Union{AbstractDict,AbstractSet}
+        put(string(typeof(x), length(x)))
+        ## Each element, or each key-value pair of a dictionary, has a hash of its own. Their sum does
+        ## not depend on the order of `x`, which depends on its history.
+        total = UInt128(0)
+        for element in x
             inner = context === nothing ? nothing : SHA1_CTX()
-            value_hash!(walk, inner, key, seen, depth + 1)
-            value_hash!(walk, inner, value, seen, depth + 1)
-            inner === nothing || push!(entries, bytes2hex(digest!(inner)))
+            value_hash!(walk, inner, element, seen, depth + 1)
+            inner === nothing || (total += first(reinterpret(UInt128, digest!(inner)[1:16])))
         end
-        foreach(put, sort!(entries))
+        put(total)
     elseif x isa AbstractArray
         put(string(typeof(x), size(x)))
         for i in eachindex(x)
             isassigned(x, i) ? value_hash!(walk, context, x[i], seen, depth + 1) : put("<undef>")
         end
-    elseif x isa Union{Tuple,AbstractSet}
+    elseif x isa Tuple
         put(string(typeof(x), length(x)))
         foreach(element -> value_hash!(walk, context, element, seen, depth + 1), x)
     else

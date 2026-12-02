@@ -273,13 +273,21 @@ keyword_caller(x) = keyword_helper(x; k=2)
     @test revision() != before
 end
 
-@testset "the revision of a closure changes with a captured dictionary that holds itself" begin
+@testset "the code revision changes with a dictionary that holds itself" begin
     revision(captured) = DataBrowserCore.CodeRevisions.code_revision(Any[() -> captured]).hash
     one = Dict{Symbol,Any}(:value => 1)
     one[:self] = one
     two = Dict{Symbol,Any}(:value => 2)
     two[:self] = two
     @test revision(one) != revision(two)
+end
+
+@testset "two equal sets in different orders give the same code revision" begin
+    revision(captured) = DataBrowserCore.CodeRevisions.code_revision(Any[() -> captured]).hash
+    one = Set(1:20)
+    # The same elements in another order: the set keeps the larger table it had with 1000 elements.
+    two = setdiff!(Set(1:1000), 21:1000)
+    @test revision(one) == revision(two)
 end
 
 # Prints the revision of `double`, then after a change of the code that `double` cannot reach, then
