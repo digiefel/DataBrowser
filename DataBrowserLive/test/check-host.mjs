@@ -1,5 +1,5 @@
 // Checks the client against the Julia host: starts `host.jl`, shows its table view and
-// its plot view in headless Chromium, and changes the selection and the code of the plot in Julia. Run with `npm test`.
+// its plot view in headless Chromium, zooms the plot along x, and changes the selection and the code of the plot in Julia. Run with `npm test`.
 //
 // The page reaches the host through `databrowser-web`, which `router.mjs` starts.
 
@@ -27,7 +27,8 @@ const browser = await chromium.launch({ channel: 'chromium', headless: true, arg
 let router
 try {
   // The host prints the start of the path of its socket once it serves.
-  const sockets = await new Promise(resolve => createInterface(julia.stdout).on('line', line => {
+  const output = createInterface(julia.stdout)
+  const sockets = await new Promise(resolve => output.on('line', line => {
     const found = line.match(/Runtime interface at (.*)/)
     if (found) resolve(found[1])
   }))
@@ -85,6 +86,29 @@ try {
   // The table shows the two selected items, and the plot draws them.
   const rows = page.locator('[data-id="w-table"] .rows .row')
   await rows.nth(1).waitFor()
+  await picture()
+
+  // The limits of the axis of the plot in Julia: [xmin, ymin, xmax, ymax].
+  const limits = () =>
+    new Promise(resolve => {
+      const read = line => line.startsWith('limits ') && (output.off('line', read), resolve(JSON.parse(line.slice(7))))
+      output.on('line', read)
+      julia.stdin.write('println("limits ", [minimum(axis.finallimits[])..., maximum(axis.finallimits[])...])\n')
+    })
+  // A scroll over the plot while x is held zooms along x only.
+  const before = await limits()
+  const box = await canvas(0).boundingBox()
+  await page.mouse.move(box.x + box.width / 2, box.y + box.height / 2)
+  await page.keyboard.down('x')
+  await page.mouse.wheel(0, -200)
+  await page.keyboard.up('x')
+  let after = before
+  for (let tries = 0; tries < 50 && after[0] === before[0]; tries++) {
+    await page.waitForTimeout(100)
+    after = await limits()
+  }
+  assert.notEqual(after[0], before[0], 'the scroll did not zoom along x')
+  assert.deepEqual([after[1], after[3]], [before[1], before[3]], 'the scroll zoomed along y')
   const first = await picture()
 
   // A change of the selection in Julia reaches the table and the plot without a request from the client.

@@ -28,7 +28,8 @@ register_item!(project, :iv;
 register_plot!(project, :iv; label="I–V",
     setup=(data, metadata) -> Figure(),
     draw=function (data, metadata, figure)
-        axis = Axis(figure[1, 1]; xlabel="Current (A)", ylabel="Voltage (V)")
+        ## The checks read the limits of the axis.
+        global axis = Axis(figure[1, 1]; xlabel="Current (A)", ylabel="Voltage (V)")
         for (d, m) in zip(data, metadata)
             lines!(axis, d.Current_A, d.VoltageHigh_V; label=m[:filename])
         end
