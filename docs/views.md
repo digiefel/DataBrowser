@@ -103,7 +103,7 @@ DataBrowser provides these view types:
 | --- | --- | --- | --- | --- |
 | `MetadataTable` | `:metadata` | `items` | `selection` | `scrollTop`, `widths`, `order`, `hidden`, `sort` |
 | `TreeView` | `:tree` | `items` | `selection` | `expanded`, `failed`, `scrollTop`, `groupby`, `sort`, `filter`, `tags`, `conditions`, `collapsed` |
-| `PlotView` | `:plot` | `items` | | `plot`, `plots` |
+| `PlotView` | `:plot` | `items` | | `plot`, `plots`, `limits` |
 | `SmartView` | `:smart` | `items` | `selection` | `views`, `expanded` |
 | `TableView` | `:table` | `items` | `selection` | |
 | `ImageView` | `:image` | `items` | | |
@@ -117,7 +117,8 @@ groups that its state `groupby` chooses. A source item whose read has given no r
 no tree, but in the list at the address `inbox`; one whose read failed shows in the list at `failed`,
 and in the tree when its state `failed` is `"show"` or `"only"`. A `PlotView` shows a plot of its
 items: one made by `@plot` of Grafico, or one that `register_plot!` added for the type of the
-items.
+items. Its state `limits` keeps the zoom of each axis, so a new figure of other items, or of the
+same items after the workspace opens again, shows the same part of each axis.
 
 The other view types show the data of each item, which is a value of any type. A `TableView` shows
 it as a table, or an array as a grid, an `ImageView` as an image, a `TextView` as text, a `PageView`

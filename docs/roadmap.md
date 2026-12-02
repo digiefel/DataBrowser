@@ -557,6 +557,8 @@ Views are declared in Julia and drawn by the renderers of each client. [Views](v
 
 - [x] Draw a plot view from messages that arrive through the runtime interface, with zooming and
   panning.
+- [x] Keep the zoom of each axis of a plot view in its state `limits`, through new figures and
+  across sessions.
 - [x] Open the client as a page in a browser, which reaches the workspace over the same WebSocket
   as the desktop client.
 - [ ] Serve the files of that page from `databrowser-web`, without Vite.

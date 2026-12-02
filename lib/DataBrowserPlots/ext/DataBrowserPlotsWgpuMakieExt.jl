@@ -15,7 +15,6 @@
 # it, and the host then drops the messages of the figure before it.
 # While the client has messages to confirm, WgpuMakie combines the changes of the figure into one
 # update, and sends it after the client confirmed them all.
-# TODO: keep the zoom when a new figure replaces another.
 # TODO: the figure of a client that leaves without `plot.close` stays in memory.
 module DataBrowserPlotsWgpuMakieExt
 
@@ -25,6 +24,19 @@ using DataBrowserCore.CodeRevisions: code_revision
 using DataBrowserCore.Workspace: CODE_CHANGED, label, processed, revision
 using DataBrowserPlots: fitting
 using DataBrowserPlots.Grafico: Graphic, takes_input
+using WgpuMakie: Makie
+
+# The place of `axis` in the grid of its figure, the key of the state `limits` of a `PlotView`:
+# `"1,2"` for `fig[1, 2]`, and `"1,1/2,1"` for the place `[2, 1]` of a layout at `fig[1, 1]`.
+function place(axis::Makie.Axis)
+    places = String[]
+    content = Makie.GridLayoutBase.gridcontent(axis)
+    while content !== nothing
+        pushfirst!(places, "$(first(content.span.rows)),$(first(content.span.cols))")
+        content = content.parent === nothing ? nothing : Makie.GridLayoutBase.gridcontent(content.parent)
+    end
+    return join(places, "/")
+end
 
 mutable struct PlotWindow
     # In logical pixels. The client alone knows the pixels of its screen.
@@ -253,6 +265,22 @@ function open!(windows::PlotWindows, id::String, view::AbstractString, size::Tup
             ## A figure that was replaced sends nothing more.
             added = @lock windows.lock window.start == start && !(@atomic window.closed) && (push!(window.messages, bytes); true)
             added && changed(windows, "plot/$id/output")
+        end
+        ## The state `limits` gives each axis the limits of its last zoom or pan in the viewer, and
+        ## each zoom, pan or reset in the viewer changes the state.
+        ## TODO: a write of `limits` from elsewhere shows only in the next figure.
+        @lock WgpuMakie.FIGURE_LOCK begin
+            limits = @lock workspace.views.lock workspace.views.values[state["limits"]]
+            for axis in figure.content
+                axis isa Makie.Axis && haskey(limits, place(axis)) || continue
+                x0, y0, x1, y1 = limits[place(axis)]
+                axis.targetlimits[] = Makie.Rect2d(x0, y0, x1 - x0, y1 - y0)
+            end
+        end
+        Makie.on(screen.axislimits) do (; axis, limits)
+            saved = copy(@lock workspace.views.lock workspace.views.values[state["limits"]])
+            limits === nothing ? delete!(saved, place(axis)) : (saved[place(axis)] = limits)
+            write!(workspace, state["limits"], saved)
         end
         @lock windows.lock window.screen = screen
         ## The client can have confirmed messages before the window had its screen.

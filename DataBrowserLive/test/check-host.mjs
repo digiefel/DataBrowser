@@ -88,27 +88,32 @@ try {
   await rows.nth(1).waitFor()
   await picture()
 
-  // The limits of the axis of the plot in Julia: [xmin, ymin, xmax, ymax].
+  // The zoom of the plot, as the state `limits` of its view keeps it: [xmin, ymin, xmax, ymax], or
+  // [] before the first zoom.
   const limits = () =>
     new Promise(resolve => {
       const read = line => line.startsWith('limits ') && (output.off('line', read), resolve(JSON.parse(line.slice(7))))
       output.on('line', read)
-      julia.stdin.write('println("limits ", [minimum(axis.finallimits[])..., maximum(axis.finallimits[])...])\n')
+      julia.stdin.write('println("limits [", join(try read(workspace, "view/plot/state/limits"; path=["1,1"]).values catch; Float64[] end, ","), "]")\n')
     })
-  // A scroll over the plot while x is held zooms along x only.
-  const before = await limits()
+  // Each scroll over the plot while x is held zooms along x only, and the view keeps the zoom.
   const box = await canvas(0).boundingBox()
   await page.mouse.move(box.x + box.width / 2, box.y + box.height / 2)
-  await page.keyboard.down('x')
-  await page.mouse.wheel(0, -200)
-  await page.keyboard.up('x')
-  let after = before
-  for (let tries = 0; tries < 50 && after[0] === before[0]; tries++) {
-    await page.waitForTimeout(100)
-    after = await limits()
+  const zoom = async before => {
+    await page.keyboard.down('x')
+    await page.mouse.wheel(0, -200)
+    await page.keyboard.up('x')
+    for (let tries = 0; tries < 50; tries++) {
+      const after = await limits()
+      if (JSON.stringify(after) !== JSON.stringify(before)) return after
+      await page.waitForTimeout(100)
+    }
+    throw new Error('the view kept no zoom')
   }
-  assert.notEqual(after[0], before[0], 'the scroll did not zoom along x')
-  assert.deepEqual([after[1], after[3]], [before[1], before[3]], 'the scroll zoomed along y')
+  const once = await zoom([])
+  const twice = await zoom(once)
+  assert(twice[2] - twice[0] < once[2] - once[0], 'the scroll did not zoom along x')
+  assert.deepEqual([twice[1], twice[3]], [once[1], once[3]], 'the scroll zoomed along y')
   const first = await picture()
 
   // A change of the selection in Julia reaches the table and the plot without a request from the client.
