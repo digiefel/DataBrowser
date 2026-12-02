@@ -4,15 +4,15 @@
 
 ## Package boundaries
 
-- **`lib/Grafico`**: Remains the backend-agnostic grammar-of-graphics frontend that compiles to `Makie.SpecApi` without dependencies on `AlgebraOfGraphics` or Makie backends. In Phase 1B it gains an editable declaration model, `Observable`-driven updates that avoid recompiling `@plot`, complete standalone public code export, and declarative as well as callback-based hover inspectors. `Grafico` preserves its `WGLMakie` HTML recording and `WasmTarget` offline export paths under `WGLMakie.activate!()`.
-- **`lib/WgpuMakie`**: Standalone Julia Makie backend and Rust workspace (`wgpu-makie-proto`, `wgpu-makie-scene`, `wgpu-makie-render`, `wgpu-makie-editor`, `wgpu-makie-native`, `wgpu-makie-web`, `wgpu-makie-embed`). Users activate it with `WgpuMakie.activate!()`. Calling `display(fig)` opens a native desktop window from the Julia REPL. The same renderer can draw the plots of `DataBrowserLive`, and of a figure saved as one HTML file.
+- **`lib/Grafico`**: Remains the backend-agnostic grammar-of-graphics frontend that compiles to `Makie.SpecApi` without dependencies on `AlgebraOfGraphics` or Makie backends. In Phase 1B it gains an editable declaration model, `Observable`-driven updates that avoid recompiling `@plot`, complete standalone public code export, and declarative as well as callback-based hover inspectors.
+- **`lib/WgpuMakie`**: Standalone Julia Makie backend and Rust workspace (`wgpu-makie-proto`, `wgpu-makie-scene`, `wgpu-makie-render`, `wgpu-makie-editor`, `wgpu-makie-native`, `wgpu-makie-web`, `wgpu-makie-embed`). Users activate it with `WgpuMakie.activate!()`. Calling `display(fig)` opens a native desktop window from the Julia REPL. The same renderer can draw the plots of `DataBrowserLive`.
 - **`DataBrowser`**: Untouched for now. Source-file patching and code-editor sync remain `DataBrowser`'s responsibility; `Grafico` and `WgpuMakie` expose reactive editor state and standalone code generation for clients to consume.
 
 ## Process and transport model
 
 `WgpuMakie` runs its Rust viewer (`wgpu-makie-viewer`) out of process over a Unix domain socket using 4-byte little-endian length-prefixed MessagePack frames with raw typed binary buffers. This matches the framing used by `databrowser-router` in `DataBrowserLive` and reserves a memory-mapped path for multi-megabyte buffers.
 
-Running out of process keeps macOS `winit` event handling on the viewer's main thread, leaves the Julia REPL free, prevents Julia computation or garbage-collection pauses from dropping UI frames, and keeps one wire protocol across native windows, Tauri, live browsers, and offline HTML files.
+Running out of process keeps macOS `winit` event handling on the viewer's main thread, leaves the Julia REPL free, prevents Julia computation or garbage-collection pauses from dropping UI frames, and keeps one wire protocol across native windows, Tauri and live browsers.
 
 ## Rust crate layout
 
@@ -28,5 +28,5 @@ Running out of process keeps macOS `winit` event handling on the viewer's main t
 
 1. **Milestone 1**: Core `WgpuMakie` (native + WASM, 3D-ready architecture, core 2D and 3D primitives, GPU picking, 120 FPS camera and standard ticks, line simplification for 10M points and 60 Hz streaming) + `Grafico` editable spec and standalone code export + moved-up always-on editor (CImGui parity, `ƒ` expression mode, click-to-inspect) + standalone example gallery + `DataBrowserLive` embedding boundary.
 2. **Milestone 2**: Figure annotations and direct-manipulation layout/annotation tools (arrows, text, callouts, regions, fit labels, dragging subplot borders, legends, colorbars, insets, annotations, brushing, and round-tripping into Grafico code).
-3. **Milestone 3**: Remaining Makie primitives (`Volume`, `Voxels`, advanced 3D lighting and order-independent transparency), composition and animation timeline editor tools, single-file offline HTML export, and unified `WGLMakie` JS glue.
+3. **Milestone 3**: Remaining Makie primitives (`Volume`, `Voxels`, advanced 3D lighting and order-independent transparency), and composition and animation timeline editor tools.
 4. **Milestone 4**: Rust SVG/PDF vector writer for direct publication export without `CairoMakie`.
