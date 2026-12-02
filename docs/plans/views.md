@@ -22,7 +22,7 @@ The whole model is:
    read, process      ┌──▶ workspace view ── read(workspace, view) ──┐
         │             │                                              ├─ content ─▶ renderer ─▶ screen
         ▼             │                                              │                │
-    workspace ────────┴──▶ data view ─────── read(view, data) ───────┘                │
+    workspace ────────┴──▶ data view ─────── read(data, view) ───────┘                │
         ▲                        ▲                                                    │
         └── selections, state ───┴── the state to read with, such as a range ─────────┘
 ```
@@ -31,10 +31,10 @@ The whole model is:
 
 ### 1.1 The person using the app
 
-| The person wants to | They use |
+| User wants to | They use |
 | --- | --- |
-| find items, or see how items are linked | a `TreeView` or a `GraphView` |
-| see the data of one or more items, each in its own section | a `SmartView`, which chooses a data view for each value; the person can pick another one for each type of data |
+| find items, or see how items are linked | a `TreeView`, a `GraphView`, or other workspace views |
+| see the data of one or more items, each in its own section | a `SmartView`, which chooses a data view for each value; the user can pick another one for each type of data |
 | see the metadata of all or selected items | a `MetadataTable` |
 | plot items together, from their data and metadata | a `PlotView` |
 | see several items in any other way, such as in one table | a function that combines them, or a workspace view (section 6) |
