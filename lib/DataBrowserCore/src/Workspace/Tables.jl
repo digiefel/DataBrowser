@@ -723,39 +723,104 @@ mutable struct Worker
 end
 
 """
-The tables of a workspace, which the bookkeeper alone writes: the items by their numbers, the
-computations by their keys and the values by their keys, each as [`Column`](@ref)s, and what
-belongs to them. See the page [`Engine.jl`](Engine.md).
+The catalog of a workspace: the tables that the bookkeeper alone writes, the items by their
+numbers, the computations by their keys, the edges by their keys and the values by their keys, each
+as [`Column`](@ref)s, and what belongs to them. See the page [`Engine.jl`](Engine.md).
+
+The fields come in three parts:
+
+- the *facts*, which nothing else gives, and which `catalog.lmdb` saves;
+- the *indexes*, which the bookkeeper builds from the facts so that it finds things fast, and which
+  `catalog.lmdb` saves too, for now (see `Catalog.jl`);
+- the *session state*: what runs, what waits and what is held in memory, which a new session starts
+  again from nothing.
 """
-## TODO(fields): the engine has 105 fields, 59 of them columns and 23 dictionaries or links, and
-## `catalog.lmdb` saves about 49 columns and 15 dictionaries of them. List the facts, which nothing
-## else gives, apart from the indexes built from them and the state of a session; keep the facts, and
-## save only them.
 mutable struct Catalog
+    ## ━━ Facts ━━
     ## The number of each id, and the id of each number. An id keeps its number until the workspace
-    ## closes.
+    ## closes. Only the id of each number is a fact: the number of each id is an index.
     const ids::IdTable
+    ## For each number: for a source item, its type (in a new session, until the source gives it
+    ## again), and for a source, the ids of its source items; the `stable_hash` of the fingerprint
+    ## of a source item; and the number of the source that gives a source item, which is its own
+    ## number for a source, and 0 for any other id.
+    const source_item::Column{Any}
+    const fingerprint::Column{UInt64}
+    const owner::Column{Int32}
+
+    ## For each computation: its kind; the number of the value whose version it takes (for a read,
+    ## of its source item); the computation whose version it takes; the key of the value that it
+    ## takes, and for a member process, the number of the group and the key of the group value that
+    ## it takes.
+    const kind::Column{UInt8}
+    const target::Column{Int32}
+    const input::Column{Int32}
+    const argument::Column{Int32}
+    const group::Column{Int32}
+    const group_value::Column{Int32}
+    ## Its state; a new session keeps only whether it is removed, ran or never ran.
+    const state::Column{State}
+    ## Its revision, written when its job ends; the revision and the type of its result; the code
+    ## revision of the description of its values (see `revision`).
+    const revision::Column{UInt64}
+    const result::Column{UInt64}
+    const result_type::Column{Type}
+    const described::Column{UInt64}
+    ## The subject and the message of each failed computation; see `subject`.
+    errors::Base.PersistentDict{Int32,Pair{String,String}}
+    ## For each group process, the member values that it takes.
+    const group_members::Dict{Int32,GroupCallMembers}
+    ## The computations given to `evaluate`, by their keys.
+    const computation::Dict{Int32,Computation}
+    ## For each item that a computation is assigned to (see `assign!`), this computation, by the id
+    ## of the item. The bookkeeper replaces the dictionary, so every task can read it.
+    @atomic assigned::Base.PersistentDict{String,Computation}
+
+    ## The *edges*: each says that a computation, the reader, reads the result of another, the input.
+    ## For each edge, its input and its reader, and whether it is *weak*, from a member version to a
+    ## group process.
+    const edge_input::Column{Int32}
+    const edge_reader::Column{Int32}
+    const weak::Column{Bool}
+
+    ## For each value: the number of its id; the computation that gave it; its type; its label; the
+    ## ids that its `members` and its `groups` give; whether the calls of `process` that take it run
+    ## without being asked (see `eager`); for a `SubItem`, the number of its parent and where it is
+    ## in the data of the parent (see `positions`), or 0 and no ranges; its revision, under which the
+    ## store of its type keeps it; its hash, for a group or a value described again.
+    const number::Column{Int32}
+    const maker::Column{Int32}
+    const value_type::Column{Type}
+    const value_label::Column{String}
+    const value_members::Column{Union{Nothing,Vector{String}}}
+    const value_groups::Column{Vector{String}}
+    const value_eager::Column{Bool}
+    const value_parent::Column{Int32}
+    const value_parentindices::Column{Vector{Vector{StepRange{Int,Int}}}}
+    const value_revision::Column{UInt64}
+    const value_hash::Dict{Int32,UInt64}
+    ## The metadata of each value, one column for each metadata name.
+    const metadata::MetadataColumns
+
+    ## ━━ Indexes ━━
     ## The versions of each item, latest first, and the count of items with at least one version.
     const versions::VersionTable
     ## For each number: the key of its latest value that has a result; the label and the type of
-    ## that value; the number of the source item that it comes from; the read of a source item, its
-    ## source item and the `stable_hash` of its fingerprint; the number of the source that gives the
-    ## source item, which is its own number for a source, and 0 for any other id; the first value of
-    ## the id among the values of the computations, the others following through `next_claim`.
+    ## that value; the number of the source item that it comes from; the read of a source item; the
+    ## first value of the id among the values of the computations, the others following through
+    ## `next_claim`.
     const value::Column{Int32}
     const label::Column{String}
     const type::Column{Type}
     const source::Column{Int32}
     const read::Column{Int32}
-    const source_item::Column{Any}
-    const fingerprint::Column{UInt64}
-    const owner::Column{Int32}
     const claims::Column{Int32}
     ## The *memberships*, pairs of a member and a group, both by their numbers (see
     ## [`Pipeline.jl`](Pipeline.md)): for each one that more than one value states, how many do;
     ## for each value, the memberships that it states, sorted. For each id, the groups in which it
-    ## has a membership, and for each group, its members as they joined in `propagate!`. For each value, the groups that hold it, also
-    ## through its source item, and the group processes that take it.
+    ## has a membership, and for each group, its members as they joined in `propagate!`. For each
+    ## value, the groups that hold it, also through its source item, and the group processes that
+    ## take it.
     const memberships::Dict{Tuple{Int32,Int32},Int32}
     const stated::Dict{Int32,Vector{Tuple{Int32,Int32}}}
     const parents::Links
@@ -768,33 +833,72 @@ mutable struct Catalog
     const subitems::Column{Vector{Int32}}
     ## For each id that several computations give without taking a version of it, their counts
     ## (see `count_root!`); for each id whose latest value states memberships, that value (see
-    ## `restate!`); the hash of each value that has one, a group or a value described again; and
-    ## the values whose hash an earlier session gave, which compares only with the hashes of that
-    ## session, as `hash` can differ from one session to the next.
+    ## `restate!`).
     const shared::Dict{Int32,SharedRoots}
     const stating::Dict{Int32,Int32}
-    const value_hash::Dict{Int32,UInt64}
-    const earlier_hash::Set{Int32}
 
-    ## For each computation: its kind; the number of the value whose version it takes (for a read,
-    ## of its source item); the computation whose version it takes; the key of the value that it
-    ## takes, and for a member process, the number of the group and the key of the group value that
-    ## it takes; its depth, -1 outside the pipeline; the number of the source item that its values
-    ## come from; its height, above the height of each computation that it reads (see `reads`).
-    const kind::Column{UInt8}
-    const target::Column{Int32}
-    const input::Column{Int32}
-    const argument::Column{Int32}
-    const group::Column{Int32}
-    const group_value::Column{Int32}
+    ## For each computation: its depth, -1 outside the pipeline; the number of the source item that
+    ## its values come from; its height, above the height of each computation that it reads (see
+    ## `reads`).
     const depth::Column{Int32}
     const origin::Column{Int32}
     const height::Column{Int32}
-    ## Its state; whether a job runs for it, and whether it became stale while it ran; the number
-    ## of its inputs that it waits for, and whether what it reads may have changed since it last
-    ## ran (see [`propagate!`](@ref)); its priority, the priority of its background want and of a
-    ## request; the number of its changes, which rises at each change of what it computes.
-    const state::Column{State}
+    ## Its values, the first one and the others through `next_value`, and how many, -1 when it has
+    ## no result; the calls that take its versions, the first one and the others through
+    ## `next_call`.
+    const first_value::Column{Int32}
+    const outputs::Column{Int32}
+    const first_call::Column{Int32}
+    const next_call::Column{Int32}
+    ## The number of the type under which `type_counts` counts it, 0 for none.
+    const tally::Column{Int32}
+    ## The numbers of the ids in conflict of each computation (see `replace_outputs!`).
+    const conflicts::Dict{Int32,Vector{Int32}}
+    ## The key of each computation given to `evaluate`.
+    const evaluated::Dict{Computation,Int32}
+    ## For each item that computations assigned to other items take (see `Latest`), these
+    ## computations.
+    const followers::Dict{Int32,Vector{Int32}}
+    ## The keys of removed computations, which later computations take, and the highest key.
+    const free_computations::Vector{Int32}
+    computations::Int32
+
+    ## For each computation, the first of the edges of its inputs and the first of the edges of its
+    ## readers; for each edge, the next and the previous edge of the same reader and of the same
+    ## input. The keys of removed edges, and the highest key.
+    const first_input::Column{Int32}
+    const first_reader::Column{Int32}
+    const next_input::Column{Int32}
+    const prev_input::Column{Int32}
+    const next_reader::Column{Int32}
+    const prev_reader::Column{Int32}
+    const free_edges::Vector{Int32}
+    edges::Int32
+
+    ## For each value: the number of its type; the next value of its computation and of its id; how
+    ## many computations given to `evaluate` take it. The keys of removed values, and the highest key.
+    const type_number::Column{Int32}
+    const next_value::Column{Int32}
+    const next_claim::Column{Int32}
+    const uses::Column{Int32}
+    const free_values::Vector{Int32}
+    values::Int32
+    ## The number of each type of value.
+    const type_numbers::IdDict{Type,Int32}
+    ## The number of computations of each kind in each state, and the counts of each type of value
+    ## by its number.
+    const counts::Matrix{Int}
+    const type_counts::Vector{TypeCounts}
+
+    ## ━━ Session state ━━
+    ## The values whose hash an earlier session gave, which compares only with the hashes of that
+    ## session, as `hash` can differ from one session to the next.
+    const earlier_hash::Set{Int32}
+    ## For each computation: whether a job runs for it, and whether it became stale while it ran;
+    ## the number of its inputs that it waits for, and whether what it reads may have changed since
+    ## it last ran (see [`propagate!`](@ref)); its priority, the priority of its background want and
+    ## of a request; the number of its changes, which rises at each change of what it computes; what
+    ## its last run took.
     const running::Column{Bool}
     const again::Column{Bool}
     const waiting::Column{Int32}
@@ -803,94 +907,20 @@ mutable struct Catalog
     const want::Column{UInt8}
     const request::Column{UInt8}
     const changes::Column{UInt32}
-    ## Its revision, written when its job ends; the revision and the type of its result; the code
-    ## revision of the description of its values (see `revision`).
-    const revision::Column{UInt64}
-    const result::Column{UInt64}
-    const result_type::Column{Type}
-    const described::Column{UInt64}
-    ## Its values, the first one and the others through `next_value`, and how many, -1 when it has
-    ## no result; the calls that take its versions, the first one and the others through
-    ## `next_call`.
-    const first_value::Column{Int32}
-    const outputs::Column{Int32}
-    const first_call::Column{Int32}
-    const next_call::Column{Int32}
     const execution::Column{Union{Nothing,ComputationExecution}}
-    ## The number of the type under which `type_counts` counts it, 0 for none.
-    const tally::Column{Int32}
-    ## The keys of removed computations, which later computations take, and the highest key.
-    const free_computations::Vector{Int32}
-    computations::Int32
-    ## The numbers of the ids in conflict of each computation (see `replace_outputs!`), and the
-    ## member values that each group process takes.
-    const conflicts::Dict{Int32,Vector{Int32}}
-    const group_members::Dict{Int32,GroupCallMembers}
-    ## The computations given to `evaluate`.
-    const evaluated::Dict{Computation,Int32}
-    const computation::Dict{Int32,Computation}
-    ## For each item that a computation is assigned to (see `assign!`), this computation, by the id
-    ## of the item. The bookkeeper replaces the dictionary, so every task can read it.
-    @atomic assigned::Base.PersistentDict{String,Computation}
-    ## For each item that computations assigned to other items take (see `Latest`), these
-    ## computations.
-    const followers::Dict{Int32,Vector{Int32}}
-    ## The *edges*: each says that a computation, the reader, reads the result of another, the input.
-    ## For each computation, the first of the edges of its inputs and the first of the edges of its
-    ## readers; for each edge, its input and its reader, and the next and the previous edge of the
-    ## same reader and of the same input; whether it is *weak*, from a member version to a group
-    ## process, and whether its reader waits for it. The keys of removed edges, and the highest key.
-    const first_input::Column{Int32}
-    const first_reader::Column{Int32}
-    const edge_input::Column{Int32}
-    const edge_reader::Column{Int32}
-    const next_input::Column{Int32}
-    const prev_input::Column{Int32}
-    const next_reader::Column{Int32}
-    const prev_reader::Column{Int32}
-    const weak::Column{Bool}
+    ## For each edge, whether its reader waits for it.
     const pending::Column{Bool}
-    const free_edges::Vector{Int32}
-    edges::Int32
-
-    ## For each value: the number of its id; the computation that gave it; its type and the number
-    ## of the type; its label; the ids that its `members` and its `groups` give; whether the calls of
-    ## `process` that take it run without being asked (see `eager`); for a `SubItem`, the number of
-    ## its parent and where it is in the data of the parent (see `positions`), or 0 and no ranges;
-    ## its revision, under which the store of its type keeps it; the value itself while a job may
-    ## take it; the next value of its computation and of its id; how many computations given to
-    ## `evaluate` take it.
-    const number::Column{Int32}
-    const maker::Column{Int32}
-    const value_type::Column{Type}
-    const type_number::Column{Int32}
-    const value_label::Column{String}
-    const value_members::Column{Union{Nothing,Vector{String}}}
-    const value_groups::Column{Vector{String}}
-    const value_eager::Column{Bool}
-    const value_parent::Column{Int32}
-    const value_parentindices::Column{Vector{Vector{StepRange{Int,Int}}}}
-    const value_revision::Column{UInt64}
+    ## For each value, the value itself while a job may take it.
     const held::Column{Any}
-    const next_value::Column{Int32}
-    const next_claim::Column{Int32}
-    const uses::Column{Int32}
-    const free_values::Vector{Int32}
-    values::Int32
-    ## The metadata of each value, one column for each metadata name.
-    const metadata::MetadataColumns
 
-    ## The number of each type of value, and what the methods of `process` say about each; the code
-    ## of each signature; the signature, and the code, of the read or the process of each kind, type
-    ## number and, for a read, number of the source, whose type can differ from that of another
-    ## source with the same source items. So a computation finds its code without a method lookup.
-    const type_numbers::IdDict{Type,Int32}
+    ## What the methods of `process` say about each type of value; the code of each signature; the
+    ## signature, and the code, of the read or the process of each kind, type number and, for a
+    ## read, number of the source, whose type can differ from that of another source with the same
+    ## source items. So a computation finds its code without a method lookup.
     process_methods::Vector{ProcessMethods}
     const code::IdDict{Type,Code}
     const signatures::Dict{Tuple{UInt8,Int32,Int32},Type}
     const codes::Dict{Tuple{UInt8,Int32,Int32},Code}
-    ## The subject and the message of each failed computation; see `subject`.
-    errors::Base.PersistentDict{Int32,Pair{String,String}}
     ## The computations that can run, by priority, the last one first.
     const queue::PriorityQueue
     ## The work of [`propagate!`](@ref): the computations whose readers start to wait for them, the
@@ -918,10 +948,6 @@ mutable struct Catalog
     const old_values::Vector{Int32}
     const output_ids::Vector{Int32}
     const given_ids::Vector{Int32}
-    ## The number of computations of each kind in each state, and the counts of each type of value
-    ## by its number.
-    const counts::Matrix{Int}
-    const type_counts::Vector{TypeCounts}
     ## The keys of each table written since `catalog.lmdb` last saved them, the pairs of a group
     ## and a member, and of a group process and an item that it takes, and the items whose assigned
     ## computation changed (see `Catalog.jl`).
