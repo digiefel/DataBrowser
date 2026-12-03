@@ -24,9 +24,10 @@ function write_report(records; sections=("precompile", "engine"))
             println(io, "# $name: $(record["measured_at"]); inputs $(record["inputs"])")
             values = name == "precompile" ? Dict("precompile_s" => record["seconds"]) : record["result"]
             failed = get(values, "failed", Dict())
-            for key in sort(collect(keys(values)))
-                key == "failed" && continue
-                @printf(io, "%-30s %12.4f", key, values[key])
+            names = sort(filter(!=("failed"), collect(keys(values))))
+            width = maximum(length, names)
+            for key in names
+                @printf(io, "%s %12.4f", rpad(key, width), values[key])
                 haskey(failed, key) ? @printf(io, "   FAILED: limit %.1f\n", failed[key]) : println(io)
             end
         end

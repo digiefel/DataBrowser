@@ -110,35 +110,47 @@ of these 200 items again from its cache, until it is idle. User callbacks return
 numerical analysis or parsing is profiled. Measurements are medians of three runs after one warmup;
 `MB_BENCH_REPEATS` controls repetitions.
 
+The name of each measurement starts with its workload. In the three workloads that scan a source,
+the name says how long each `process` call takes: `process0`, `process100us` and `process100ms`.
+Each scan is timed from the opening of the workspace until it is idle.
+
 A scaling sweep checks that the time to open a workspace grows in proportion to its number of
 items. It opens workspaces of 2,500, 10,000 and 40,000 items of one row each, each in a new cache,
 with a project whose items are `eager`, so that each item is read and processed; `read` and `process`
 only return prepared values, so the sweep measures the overhead of the workspace. The sweep runs
 twice: once with the items kept in the default `MemoryStore`, and once in a `DuckDBStore` file,
 with the same limits. The name of each measurement of the sweep ends with its store, as in
-`scan_us_per_item_memory` and `scan_us_per_item_duckdb`. `scan_us_per_item` is the time per item of
-the first opening at 40,000 items: the scan of the source until the workspace is idle, plus closing
-the workspace, which saves the index and writes the `DuckDBStore` file. `reopen_us_per_item` is the
-time per item to open the workspace again from that index until it is idle. `scan_bytes_per_item`
-and `reopen_bytes_per_item` are the bytes that all threads allocate per item in the same two
-openings.
+`process0_us_per_item_memory` and `process0_us_per_item_duckdb`. `process0_us_per_item` is the time
+per item of the first opening at 40,000 items. `close_s` is the time in seconds to close that idle
+workspace, which saves the index and writes the `DuckDBStore` file; it fails above 5 s, whatever the
+number of items. `reopen_us_per_item` is the time per item to open the workspace again from that
+index until it is idle. `process0_bytes_per_item` and `reopen_bytes_per_item` are the bytes that all
+threads allocate per item in the same two openings.
 
 The overhead of the workspace has a budget: a fixed cost per item of about 3 µs and 2,000 bytes,
 whatever the project's code and the size of its results. The benchmark fails when the bytes per item
 of either opening exceed 2,000; allocations do not depend on the machine. Time is noisy, so it fails
-only above twice the budget, 6 µs per item. `scan_exponent` and `reopen_exponent` are the slopes of log(time) against log(number of
-items) over the three sizes: 1 means the time is proportional to the number of items, 2 means it
-is proportional to its square. Fixed costs weigh more at small sizes, so exponents below 1 are
-common. The workload fails when an exponent is above 1.3. This limit leaves room for timing noise
-and for n log n growth, about 1.1 at these sizes.
+only above twice the budget, 6 µs per item. `process0_exponent` and `reopen_exponent` are the slopes
+of log(time) against log(number of items) over the three sizes: 1 means the time is proportional to
+the number of items, 2 means it is proportional to its square. Fixed costs weigh more at small
+sizes, so exponents below 1 are common. The workload fails when an exponent is above 1.3. This limit
+leaves room for timing noise and for n log n growth, about 1.1 at these sizes.
 
-The budget holds whatever time the project's code takes. A scan of 2,000 items whose `process`
-works for 1 ms on each item, allocating as real code does, runs once in the workspace and once in a
-plain `Threads.@threads` loop of the same calls. `work_overhead_us_per_item` is the difference
-between the two, per item, from the opening of the workspace until it is idle; it fails above
-6 µs, as `scan_us_per_item` does. Work that the workspace does on the threads of the workers, such
-as waiting for the disk, shows here and not in the scan of the scaling sweep, whose calls take no
-time.
+The budget holds whatever time the project's code takes. In the other two scans, `process` works for
+some time on each item, allocating as real code does. Each scan runs once in the workspace and once
+in a plain `Threads.@threads` loop of the same calls, and each has 2 s of work for one thread:
+
+- `process100us`: 20,000 items of 0.1 ms. `process100us_us_per_item` is the time per item beyond the
+  loop; it fails above 6 µs, as `process0_us_per_item` does. Work that the workspace does on the
+  threads of the workers, such as waiting for the disk, shows here and not in the scaling sweep,
+  whose calls take no time.
+- `process100ms`: 20 items of 100 ms. `process100ms_ratio` is the time of the scan divided by the
+  time of the loop: 1 when the workspace keeps every worker thread as busy as the loop does. It
+  fails above 1.2.
+
+These two scans run with the threads of the benchmark, and again in a new Julia process with 4
+threads, and with 1 thread, where only `process100ms` runs. The name of each measurement ends with
+its number of threads, as in `process100ms_ratio_4t`.
 
 Two measurements count compiling. Once precompilation is over, opening a project should run
 compiled code only. `bench/startup.jl` opens, in a new Julia process, a project of
