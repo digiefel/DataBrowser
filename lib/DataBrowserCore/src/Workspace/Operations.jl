@@ -197,7 +197,7 @@ function stop!(workspace::Workspace)::Nothing
     ## The items and the tags that changed since the task `write_items!` stopped reach their tables
     ## too. Both files of the catalog then save the same stamp, unless writing failed.
     items, engine = workspace.items, workspace.engine
-    stamp = workspace.catalog === nothing ? UInt64(0) : rand(UInt64(1):typemax(UInt64))
+    stamp = workspace.catalog_file === nothing ? UInt64(0) : rand(UInt64(1):typemax(UInt64))
     try
         write_items!(items, Version(engine, engine.errors, WorkspaceCounts(), (@atomic items.version).generation),
             union!(items.unwritten, workspace.changed))

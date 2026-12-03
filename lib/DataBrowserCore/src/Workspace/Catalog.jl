@@ -113,49 +113,49 @@ function Base.read(io::Entry, n::Integer)::Vector{UInt8}
     return bytes
 end
 
-encode(io::IO, ::Catalog, ::Type{T}, x::T) where {T<:Union{Int32,UInt8,UInt32,UInt64,Bool}} = (write(io, x); nothing)
-decode(io::IO, ::Catalog, ::Type{T}) where {T<:Union{Int32,UInt8,UInt32,UInt64,Bool}} = read(io, T)
+encode(io::IO, ::CatalogFile, ::Type{T}, x::T) where {T<:Union{Int32,UInt8,UInt32,UInt64,Bool}} = (write(io, x); nothing)
+decode(io::IO, ::CatalogFile, ::Type{T}) where {T<:Union{Int32,UInt8,UInt32,UInt64,Bool}} = read(io, T)
 
-encode(io::IO, ::Catalog, ::Type{State}, x::State) = (write(io, UInt8(x)); nothing)
-decode(io::IO, ::Catalog, ::Type{State}) = State(read(io, UInt8))
+encode(io::IO, ::CatalogFile, ::Type{State}, x::State) = (write(io, UInt8(x)); nothing)
+decode(io::IO, ::CatalogFile, ::Type{State}) = State(read(io, UInt8))
 
-encode(io::IO, ::Catalog, ::Type{String}, x::AbstractString) = (write(io, UInt32(ncodeunits(x))); write(io, x); nothing)
-decode(io::IO, ::Catalog, ::Type{String}) = String(read(io, read(io, UInt32)))
+encode(io::IO, ::CatalogFile, ::Type{String}, x::AbstractString) = (write(io, UInt32(ncodeunits(x))); write(io, x); nothing)
+decode(io::IO, ::CatalogFile, ::Type{String}) = String(read(io, read(io, UInt32)))
 
-function encode(io::IO, catalog::Catalog, ::Type{Vector{T}}, x::AbstractVector) where {T}
+function encode(io::IO, catalog_file::CatalogFile, ::Type{Vector{T}}, x::AbstractVector) where {T}
     write(io, UInt32(length(x)))
-    foreach(element -> encode(io, catalog, T, element), x)
+    foreach(element -> encode(io, catalog_file, T, element), x)
     return nothing
 end
-decode(io::IO, catalog::Catalog, ::Type{Vector{T}}) where {T} = T[decode(io, catalog, T) for _ in 1:read(io, UInt32)]
+decode(io::IO, catalog_file::CatalogFile, ::Type{Vector{T}}) where {T} = T[decode(io, catalog_file, T) for _ in 1:read(io, UInt32)]
 
-encode(io::IO, ::Catalog, ::Type{StepRange{Int,Int}}, x::StepRange{Int,Int}) = (write(io, first(x), step(x), last(x)); nothing)
-decode(io::IO, ::Catalog, ::Type{StepRange{Int,Int}}) = read(io, Int):read(io, Int):read(io, Int)
+encode(io::IO, ::CatalogFile, ::Type{StepRange{Int,Int}}, x::StepRange{Int,Int}) = (write(io, first(x), step(x), last(x)); nothing)
+decode(io::IO, ::CatalogFile, ::Type{StepRange{Int,Int}}) = read(io, Int):read(io, Int):read(io, Int)
 # A value that is a part of no item shares the one empty vector.
-function decode(io::IO, catalog::Catalog, ::Type{Vector{Vector{StepRange{Int,Int}}}})
+function decode(io::IO, catalog_file::CatalogFile, ::Type{Vector{Vector{StepRange{Int,Int}}}})
     n = read(io, UInt32)
-    return n == 0 ? NO_PARENTINDICES : Vector{StepRange{Int,Int}}[decode(io, catalog, Vector{StepRange{Int,Int}}) for _ in 1:n]
+    return n == 0 ? NO_PARENTINDICES : Vector{StepRange{Int,Int}}[decode(io, catalog_file, Vector{StepRange{Int,Int}}) for _ in 1:n]
 end
 
-function encode(io::IO, catalog::Catalog, ::Type{Union{Nothing,T}}, x) where {T}
+function encode(io::IO, catalog_file::CatalogFile, ::Type{Union{Nothing,T}}, x) where {T}
     write(io, x !== nothing)
-    x === nothing || encode(io, catalog, T, x)
+    x === nothing || encode(io, catalog_file, T, x)
     return nothing
 end
-decode(io::IO, catalog::Catalog, ::Type{Union{Nothing,T}}) where {T} = read(io, Bool) ? decode(io, catalog, T) : nothing
+decode(io::IO, catalog_file::CatalogFile, ::Type{Union{Nothing,T}}) where {T} = read(io, Bool) ? decode(io, catalog_file, T) : nothing
 
-encode(io::IO, catalog::Catalog, ::Type{Type}, x::Type) = (write(io, type_number!(catalog, x)); nothing)
-decode(io::IO, catalog::Catalog, ::Type{Type}) = catalog_type(catalog, read(io, UInt32))
+encode(io::IO, catalog_file::CatalogFile, ::Type{Type}, x::Type) = (write(io, type_number!(catalog_file, x)); nothing)
+decode(io::IO, catalog_file::CatalogFile, ::Type{Type}) = catalog_type(catalog_file, read(io, UInt32))
 
 # A value of any type: its type, then its form as `StructUtils.lower` gives it, as a store saves
 # metadata (see `DataBrowserCache._saved`); `nothing` alone has no form.
-function encode(io::IO, catalog::Catalog, ::Type{Any}, x)
-    encode(io, catalog, Type, typeof(x))
+function encode(io::IO, catalog_file::CatalogFile, ::Type{Any}, x)
+    encode(io, catalog_file, Type, typeof(x))
     x === nothing || encode_form(io, DataBrowserCache._saved(x))
     return nothing
 end
-function decode(io::IO, catalog::Catalog, ::Type{Any})
-    T = decode(io, catalog, Type)
+function decode(io::IO, catalog_file::CatalogFile, ::Type{Any})
+    T = decode(io, catalog_file, Type)
     T === Nothing && return nothing
     form = decode_form(io)
     return form isa T ? form : StructUtils.make(T, form)
@@ -215,17 +215,17 @@ end
 
 # The number under which the entries name the type `T`; a type named for the first time gets the
 # next number, which the batch saves with its name.
-function type_number!(catalog::Catalog, T::Type)::UInt32
-    n = get(catalog.type_numbers, T, UInt32(0))
+function type_number!(catalog_file::CatalogFile, T::Type)::UInt32
+    n = get(catalog_file.type_numbers, T, UInt32(0))
     n == 0 || return n
-    push!(catalog.numbered_types, T)
-    n = catalog.type_numbers[T] = UInt32(length(catalog.numbered_types))
-    push!(catalog.batch.types, n => DataBrowserCache._type_name(T))
+    push!(catalog_file.numbered_types, T)
+    n = catalog_file.type_numbers[T] = UInt32(length(catalog_file.numbered_types))
+    push!(catalog_file.batch.types, n => DataBrowserCache._type_name(T))
     return n
 end
 
 # The type that the entries name by the number `n`.
-catalog_type(catalog::Catalog, n::UInt32)::Type = catalog.numbered_types[n]
+catalog_type(catalog_file::CatalogFile, n::UInt32)::Type = catalog_file.numbered_types[n]
 
 # ## The entries
 #
@@ -246,30 +246,30 @@ value_columns(engine::Engine) = (engine.number, engine.maker, engine.value_type,
     engine.next_claim, engine.uses)
 
 # One cell after the other, through the tuple, so that each call knows the type of its column.
-function encode_cells(io::IO, catalog::Catalog, columns::Tuple, key::Integer)::Nothing
+function encode_cells(io::IO, catalog_file::CatalogFile, columns::Tuple, key::Integer)::Nothing
     isempty(columns) && return nothing
     column = first(columns)
-    encode(io, catalog, eltype(column), column[key])
-    return encode_cells(io, catalog, Base.tail(columns), key)
+    encode(io, catalog_file, eltype(column), column[key])
+    return encode_cells(io, catalog_file, Base.tail(columns), key)
 end
-function decode_cells!(io::IO, catalog::Catalog, columns::Tuple, key::Integer)::Nothing
+function decode_cells!(io::IO, catalog_file::CatalogFile, columns::Tuple, key::Integer)::Nothing
     isempty(columns) && return nothing
     column = first(columns)
-    column[key] = decode(io, catalog, eltype(column))
-    return decode_cells!(io, catalog, Base.tail(columns), key)
+    column[key] = decode(io, catalog_file, eltype(column))
+    return decode_cells!(io, catalog_file, Base.tail(columns), key)
 end
 
 # An item: the type of its source item, or the ids of the source items of the source; its versions,
 # the groups in which it has a membership and the groups that hold it; the counts of the values of its id that take no version of it; the value that states its
 # memberships; and the memberships that more than one value states.
-function encode_item(io::IO, catalog::Catalog, engine::Engine, x::Int32)::Nothing
-    encode_cells(io, catalog, item_columns(engine), x)
+function encode_item(io::IO, catalog_file::CatalogFile, engine::Engine, x::Int32)::Nothing
+    encode_cells(io, catalog_file, item_columns(engine), x)
     item = engine.source_item[x]
     write(io, item === nothing ? 0x00 : item isa Vector{String} ? 0x01 : 0x02)
-    item isa Vector{String} && encode(io, catalog, Vector{String}, item)
-    item isa Union{Type,AbstractDataSourceItem} && encode(io, catalog, Type, source_item_type(item))
+    item isa Vector{String} && encode(io, catalog_file, Vector{String}, item)
+    item isa Union{Type,AbstractDataSourceItem} && encode(io, catalog_file, Type, source_item_type(item))
     for links in (engine.versions.links, engine.parents, engine.groups)
-        encode(io, catalog, Vector{Int32}, links[x])
+        encode(io, catalog_file, Vector{Int32}, links[x])
     end
     r = get(engine.shared, x, nothing)
     write(io, r !== nothing)
@@ -283,13 +283,13 @@ function encode_item(io::IO, catalog::Catalog, engine::Engine, x::Int32)::Nothin
     return nothing
 end
 
-function decode_item!(io::IO, catalog::Catalog, engine::Engine, x::Int32)::Nothing
-    decode_cells!(io, catalog, item_columns(engine), x)
+function decode_item!(io::IO, catalog_file::CatalogFile, engine::Engine, x::Int32)::Nothing
+    decode_cells!(io, catalog_file, item_columns(engine), x)
     engine.ids.to_number[engine.ids.to_id[x]] = x
     kind = read(io, UInt8)
-    engine.source_item[x] = kind == 0x00 ? nothing : kind == 0x01 ? decode(io, catalog, Vector{String}) : decode(io, catalog, Type)
+    engine.source_item[x] = kind == 0x00 ? nothing : kind == 0x01 ? decode(io, catalog_file, Vector{String}) : decode(io, catalog_file, Type)
     for links in (engine.versions.links, engine.parents, engine.groups)
-        foreach(n -> push!(links, x, n), decode(io, catalog, Vector{Int32}))
+        foreach(n -> push!(links, x, n), decode(io, catalog_file, Vector{Int32}))
     end
     read(io, Bool) && (engine.shared[x] = SharedRoots(read(io, Int32), read(io, Int32), read(io, UInt64), read(io, Int32), read(io, Bool), read(io, Bool)))
     w = read(io, Int32)
@@ -305,21 +305,21 @@ end
 # settings, as `encode_value` writes them. The names keep their meaning whatever the numbers of the
 # types in the catalog, so the selections keep it when the catalog is emptied. A function that no
 # name binds, as a closure, throws.
-function encode_call(io::IO, catalog::Catalog, value::Computation)::Nothing
+function encode_call(io::IO, catalog_file::CatalogFile, value::Computation)::Nothing
     f = value.f
     place, name = parentmodule(f), nameof(f)
     (isdefined(place, name) && getglobal(place, name) === f) || error("no name binds $f")
-    encode(io, catalog, String, join([string.(fullname(place))...; string(name)], "."))
-    encode_value(io, catalog, value.args)
-    encode_value(io, catalog, value.settings)
+    encode(io, catalog_file, String, join([string.(fullname(place))...; string(name)], "."))
+    encode_value(io, catalog_file, value.args)
+    encode_value(io, catalog_file, value.settings)
     return nothing
 end
 
-function decode_call(io::IO, catalog::Catalog)::Computation
-    names = Symbol.(split(decode(io, catalog, String), "."))
+function decode_call(io::IO, catalog_file::CatalogFile)::Computation
+    names = Symbol.(split(decode(io, catalog_file, String), "."))
     top = names[1] === :Main ? Main : only(filter(m -> nameof(m) === names[1], Base.loaded_modules_array()))
     f = foldl(getglobal, names[2:end]; init=top)
-    return Computation(f, decode_value(io, catalog), decode_value(io, catalog))
+    return Computation(f, decode_value(io, catalog_file), decode_value(io, catalog_file))
 end
 
 # The values that `encode_form` writes as they are: numbers, text, symbols, `nothing` and `missing`.
@@ -337,28 +337,28 @@ const PlainValue = Union{Nothing,Missing,Bool,Base.BitInteger,Base.IEEEFloat,Str
 # `decode_value` builds a struct with the constructor that takes its fields in order, which Julia
 # defines for every struct; a struct without one cannot be read.
 # TODO: a struct whose inner constructors replace that constructor, such as `LinRange`.
-function encode_value(io::IO, catalog::Catalog, x)::Nothing
+function encode_value(io::IO, catalog_file::CatalogFile, x)::Nothing
     T = typeof(x)
-    encode(io, catalog, String, DataBrowserCache._type_name(T))
+    encode(io, catalog_file, String, DataBrowserCache._type_name(T))
     if x isa PlainValue
         encode_form(io, x isa Symbol ? String(x) : x)
     elseif x isa Union{Array,BitArray}
         encode_form(io, collect(size(x)))
         ## The elements of a plain type need no type of their own.
         eltype(x) <: PlainValue && isconcretetype(eltype(x)) ? encode_form(io, eltype(x) === Symbol ? String.(vec(x)) : vec(x)) :
-            foreach(element -> encode_value(io, catalog, element), x)
+            foreach(element -> encode_value(io, catalog_file, element), x)
     elseif x isa AbstractDict
         write(io, UInt32(length(x)))
-        foreach(((key, element),) -> (encode_value(io, catalog, key); encode_value(io, catalog, element)), x)
+        foreach(((key, element),) -> (encode_value(io, catalog_file, key); encode_value(io, catalog_file, element)), x)
     else
         write(io, UInt32(fieldcount(T)))
-        foreach(i -> encode_value(io, catalog, getfield(x, i)), 1:fieldcount(T))
+        foreach(i -> encode_value(io, catalog_file, getfield(x, i)), 1:fieldcount(T))
     end
     return nothing
 end
 
-function decode_value(io::IO, catalog::Catalog)
-    T = DataBrowserCache._named_type(decode(io, catalog, String))
+function decode_value(io::IO, catalog_file::CatalogFile)
+    T = DataBrowserCache._named_type(decode(io, catalog_file, String))
     T === nothing && error("the catalog names a type that is not defined")
     if T <: PlainValue
         form = decode_form(io)
@@ -368,13 +368,13 @@ function decode_value(io::IO, catalog::Catalog)
         if eltype(T) <: PlainValue && isconcretetype(eltype(T))
             copyto!(value, map(element -> eltype(T) === Symbol ? Symbol(element) : convert(eltype(T), element), decode_form(io)))
         else
-            foreach(i -> value[i] = decode_value(io, catalog), eachindex(value))
+            foreach(i -> value[i] = decode_value(io, catalog_file), eachindex(value))
         end
         return value
     elseif T <: AbstractDict
-        return T(decode_value(io, catalog) => decode_value(io, catalog) for _ in 1:read(io, UInt32))
+        return T(decode_value(io, catalog_file) => decode_value(io, catalog_file) for _ in 1:read(io, UInt32))
     end
-    fields = Any[decode_value(io, catalog) for _ in 1:read(io, UInt32)]
+    fields = Any[decode_value(io, catalog_file) for _ in 1:read(io, UInt32)]
     T <: Union{Tuple,NamedTuple} && return T(Tuple(fields))
     return Base.issingletontype(T) ? T.instance : T(fields...)
 end
@@ -384,23 +384,23 @@ end
 # (see `encode_call`). When the call cannot be saved, as with a closure, its bytes are empty, and
 # opening removes the computation. The call of a computation assigned to an item is in the
 # selections.
-function encode_computation(io::IO, catalog::Catalog, engine::Engine, c::Int32)::Nothing
-    encode_cells(io, catalog, computation_columns(engine), c)
+function encode_computation(io::IO, catalog_file::CatalogFile, engine::Engine, c::Int32)::Nothing
+    encode_cells(io, catalog_file, computation_columns(engine), c)
     conflicts = get(engine.conflicts, c, nothing)
-    conflicts === nothing ? write(io, UInt32(0)) : encode(io, catalog, Vector{Int32}, conflicts)
+    conflicts === nothing ? write(io, UInt32(0)) : encode(io, catalog_file, Vector{Int32}, conflicts)
     taken = get(engine.group_members, c, nothing)
     write(io, taken !== nothing)
     if taken !== nothing
-        encode(io, catalog, Type, taken.T)
+        encode(io, catalog_file, Type, taken.T)
         write(io, taken.revision)
     end
     failure = get(engine.errors, c, nothing)
     write(io, failure !== nothing)
-    failure === nothing || (encode(io, catalog, String, first(failure)); encode(io, catalog, String, last(failure)))
+    failure === nothing || (encode(io, catalog_file, String, first(failure)); encode(io, catalog_file, String, last(failure)))
     value = engine.kind[c] == EVALUATE ? get(engine.computation, c, nothing) : nothing
     saved = value === nothing ? nothing : try
         buffer = Bytes()
-        encode_call(buffer, catalog, value)
+        encode_call(buffer, catalog_file, value)
         take!(buffer)
     catch
         nothing
@@ -410,20 +410,20 @@ function encode_computation(io::IO, catalog::Catalog, engine::Engine, c::Int32):
     return nothing
 end
 
-function decode_computation!(io::IO, catalog::Catalog, engine::Engine, c::Int32)::Nothing
-    decode_cells!(io, catalog, computation_columns(engine), c)
-    conflicts = decode(io, catalog, Vector{Int32})
+function decode_computation!(io::IO, catalog_file::CatalogFile, engine::Engine, c::Int32)::Nothing
+    decode_cells!(io, catalog_file, computation_columns(engine), c)
+    conflicts = decode(io, catalog_file, Vector{Int32})
     isempty(conflicts) || (engine.conflicts[c] = conflicts)
     if read(io, Bool)
-        T = decode(io, catalog, Type)
+        T = decode(io, catalog_file, Type)
         engine.group_members[c] = GroupCallMembers(T, Dict(), read(io, UInt64))
     end
-    read(io, Bool) && (engine.errors = Base.PersistentDict(engine.errors, c => decode(io, catalog, String) => decode(io, catalog, String)))
+    read(io, Bool) && (engine.errors = Base.PersistentDict(engine.errors, c => decode(io, catalog_file, String) => decode(io, catalog_file, String)))
     saved = read(io, read(io, UInt32))
     isempty(saved) && return nothing
     ## A function, arguments or settings that this session cannot find leave the computation out.
     value = try
-        decode_call(IOBuffer(saved), catalog)
+        decode_call(IOBuffer(saved), catalog_file)
     catch
         nothing
     end
@@ -434,8 +434,8 @@ function decode_computation!(io::IO, catalog::Catalog, engine::Engine, c::Int32)
 end
 
 # A value: the memberships that it states, its hash and its metadata.
-function encode_value(io::IO, catalog::Catalog, engine::Engine, v::Int32)::Nothing
-    encode_cells(io, catalog, value_columns(engine), v)
+function encode_value(io::IO, catalog_file::CatalogFile, engine::Engine, v::Int32)::Nothing
+    encode_cells(io, catalog_file, value_columns(engine), v)
     stated = get(engine.stated, v, ())
     write(io, UInt32(length(stated)))
     foreach(((m, g),) -> write(io, m, g), stated)
@@ -446,13 +446,13 @@ function encode_value(io::IO, catalog::Catalog, engine::Engine, v::Int32)::Nothi
     for (name, column) in columns
         column[v] === missing && continue
         write(io, UInt32(sizeof(name)), name)
-        encode(io, catalog, Any, column[v])
+        encode(io, catalog_file, Any, column[v])
     end
     return nothing
 end
 
-function decode_value!(io::IO, catalog::Catalog, engine::Engine, v::Int32)::Nothing
-    decode_cells!(io, catalog, value_columns(engine), v)
+function decode_value!(io::IO, catalog_file::CatalogFile, engine::Engine, v::Int32)::Nothing
+    decode_cells!(io, catalog_file, value_columns(engine), v)
     ## The subitems of each item follow from the values (see `set_parent!`).
     parent = engine.value_parent[v]
     parent == 0 || (engine.subitems[parent] = push!(copy(engine.subitems[parent]), v))
@@ -461,14 +461,14 @@ function decode_value!(io::IO, catalog::Catalog, engine::Engine, v::Int32)::Noth
     h = read(io, UInt64)
     h == 0 || (engine.value_hash[v] = h)
     for _ in 1:read(io, UInt32)
-        name = Symbol(decode(io, catalog, String))
-        engine.metadata[name, ItemKey(v)] = decode(io, catalog, Any)
+        name = Symbol(decode(io, catalog_file, String))
+        engine.metadata[name, ItemKey(v)] = decode(io, catalog_file, Any)
     end
     return nothing
 end
 
-encode_edge(io::IO, catalog::Catalog, engine::Engine, e::Int32) = encode_cells(io, catalog, edge_columns(engine), e)
-decode_edge!(io::IO, catalog::Catalog, engine::Engine, e::Int32) = decode_cells!(io, catalog, edge_columns(engine), e)
+encode_edge(io::IO, catalog_file::CatalogFile, engine::Engine, e::Int32) = encode_cells(io, catalog_file, edge_columns(engine), e)
+decode_edge!(io::IO, catalog_file::CatalogFile, engine::Engine, e::Int32) = decode_cells!(io, catalog_file, edge_columns(engine), e)
 
 # The key of a pair of numbers, which LMDB orders by the first, then by the second: the entries of
 # one group, or one group process, are next to each other.
@@ -501,20 +501,20 @@ end
 # What the engine keeps for all its tables: the highest key and the free keys of the computations,
 # the edges and the values; the count of items with a version; and the types of values by their
 # numbers.
-function encode_counts(io::IO, catalog::Catalog, engine::Engine)::Nothing
+function encode_counts(io::IO, catalog_file::CatalogFile, engine::Engine)::Nothing
     write(io, engine.computations, engine.edges, engine.values, Int64(engine.versions.items_count))
-    foreach(free -> encode(io, catalog, Vector{Int32}, free), (engine.free_computations, engine.free_edges, engine.free_values))
+    foreach(free -> encode(io, catalog_file, Vector{Int32}, free), (engine.free_computations, engine.free_edges, engine.free_values))
     types = sort!(collect(engine.type_numbers); by=last)
-    encode(io, catalog, Vector{Type}, first.(types))
+    encode(io, catalog_file, Vector{Type}, first.(types))
     return nothing
 end
 
-function decode_counts!(io::IO, catalog::Catalog, engine::Engine)::Nothing
+function decode_counts!(io::IO, catalog_file::CatalogFile, engine::Engine)::Nothing
     engine.computations, engine.edges, engine.values = read(io, Int32), read(io, Int32), read(io, Int32)
     engine.versions.items_count = read(io, Int64)
-    foreach(free -> append!(free, decode(io, catalog, Vector{Int32})), (engine.free_computations, engine.free_edges, engine.free_values))
+    foreach(free -> append!(free, decode(io, catalog_file, Vector{Int32})), (engine.free_computations, engine.free_edges, engine.free_values))
     empty!(engine.type_numbers)
-    for (n, T) in enumerate(decode(io, catalog, Vector{Type}))
+    for (n, T) in enumerate(decode(io, catalog_file, Vector{Type}))
         engine.type_numbers[T] = Int32(n)
     end
     return nothing
@@ -524,8 +524,8 @@ end
 
 # The batch of the entries that the bookkeeper wrote since the last batch, which it encodes while
 # the tables do not change, in the memory of the last batch. Encoding names new types in the batch.
-function take_batch!(catalog::Catalog, engine::Engine)::Batch
-    batch, written = catalog.batch, engine.written
+function take_batch!(catalog_file::CatalogFile, engine::Engine)::Batch
+    batch, written = catalog_file.batch, engine.written
     io = batch.bytes
     io.size = batch.counts.size = 0
     empty!(batch.types)
@@ -535,7 +535,7 @@ function take_batch!(catalog::Catalog, engine::Engine)::Batch
     map(tables, batch.entries) do (changes, encode_entry), entries
         empty!(entries)
         for key in changes.keys
-            encode_entry(io, catalog, engine, key)
+            encode_entry(io, catalog_file, engine, key)
             push!(entries, (key, position(io)))
         end
         empty!(changes)
@@ -553,7 +553,7 @@ function take_batch!(catalog::Catalog, engine::Engine)::Batch
         c, start = assigned(engine, n), position(io)
         stop = c == 0 || !haskey(engine.computation, c) ? -1 : try
             write(io, SELECTIONS_VERSION)
-            encode_call(io, catalog, engine.computation[c])
+            encode_call(io, catalog_file, engine.computation[c])
             position(io)
         catch error
             @warn "A selection cannot be saved: the next session does not have it" id=engine.ids[n] exception=error maxlog=1
@@ -563,7 +563,7 @@ function take_batch!(catalog::Catalog, engine::Engine)::Batch
         push!(batch.selections, (engine.ids[n], stop))
     end
     empty!(written.selections)
-    encode_counts(batch.counts, catalog, engine)
+    encode_counts(batch.counts, catalog_file, engine)
     return batch
 end
 
@@ -571,21 +571,21 @@ end
 has_changes(engine::Engine) = !all(isempty, engine.written)
 
 # Commit the entries of `batch` in one transaction.
-function write_batch!(catalog::Catalog, batch::Batch)::Nothing
+function write_batch!(catalog_file::CatalogFile, batch::Batch)::Nothing
     ## One key and one value for every entry, so that writing an entry allocates nothing.
     number, pair, value = Ref(UInt32(0)), Ref(UInt64(0)), Ref(LMDB.MDBValue())
     data = batch.bytes.data
-    @lock WRITE_LOCK LMDB.Transaction(catalog.env) do txn
+    @lock WRITE_LOCK LMDB.Transaction(catalog_file.env) do txn
         GC.@preserve batch begin
             start = 0
-            for (db, entries) in zip((catalog.items, catalog.computations, catalog.edges, catalog.values), batch.entries)
+            for (db, entries) in zip((catalog_file.items, catalog_file.computations, catalog_file.edges, catalog_file.values), batch.entries)
                 for (key, stop) in entries
                     number[], value[] = UInt32(key), LMDB.MDB_val(Csize_t(stop - start), pointer(data, start + 1))
                     LMDB.put!(txn, db, number, value)
                     start = stop
                 end
             end
-            for (db, entries) in zip((catalog.members, catalog.taken), batch.pairs)
+            for (db, entries) in zip((catalog_file.members, catalog_file.taken), batch.pairs)
                 for (key, stop) in entries
                     pair[] = key
                     stop < 0 && (LMDB.delete!(txn, db, pair); continue)
@@ -595,15 +595,15 @@ function write_batch!(catalog::Catalog, batch::Batch)::Nothing
                 end
             end
             for (x, stop) in batch.selections
-                stop < 0 && (LMDB.delete!(txn, catalog.selections, x); continue)
+                stop < 0 && (LMDB.delete!(txn, catalog_file.selections, x); continue)
                 value[] = LMDB.MDB_val(Csize_t(stop - start), pointer(data, start + 1))
-                LMDB.put!(txn, catalog.selections, x, value)
+                LMDB.put!(txn, catalog_file.selections, x, value)
                 start = stop
             end
             value[] = LMDB.MDB_val(Csize_t(batch.counts.size), pointer(batch.counts.data))
-            LMDB.put!(txn, catalog.info, "counts", value)
+            LMDB.put!(txn, catalog_file.info, "counts", value)
         end
-        foreach(((n, name),) -> LMDB.put!(txn, catalog.types, Ref(n), name), batch.types)
+        foreach(((n, name),) -> LMDB.put!(txn, catalog_file.types, Ref(n), name), batch.types)
     end
     return nothing
 end
@@ -613,33 +613,33 @@ end
 
 Hand the entries that the bookkeeper wrote since the last batch to a new writer task, unless one
 runs, or work remains and the last batch is less than `WRITE_INTERVAL` seconds old: then a later
-pass hands them, with those that came meanwhile. A failure to write leaves the
-catalog as its last batch left it, with an error in the log, and the workspace goes on without
+pass hands them, with those that came meanwhile. A failure to write leaves
+`catalog.lmdb` as its last batch left it, with an error in the log, and the workspace goes on without
 saving.
 """
 function save_changes!(workspace::Workspace)::Nothing
-    catalog = workspace.catalog
+    catalog_file = workspace.catalog_file
     ## While work remains, a batch at most every `WRITE_INTERVAL` seconds: each commit waits for the
     ## disk, about 10 to 30 ms on macOS, and holds a thread that a worker could use meanwhile.
     working = workspace.running + length(workspace.engine.queue) > 0
-    (catalog === nothing || (@atomic catalog.writing) || !has_changes(workspace.engine) ||
-        working && time() - catalog.taken_at < WRITE_INTERVAL) && return nothing
-    catalog.taken_at = time()
+    (catalog_file === nothing || (@atomic catalog_file.writing) || !has_changes(workspace.engine) ||
+        working && time() - catalog_file.taken_at < WRITE_INTERVAL) && return nothing
+    catalog_file.taken_at = time()
     ## TODO(catalog): a metadata value that the catalog cannot save stops the saving of the whole
     ## workspace; the catalog could leave out that value and describe it again at the next opening.
     started = time_ns()
     batch = try
-        take_batch!(catalog, workspace.engine)
+        take_batch!(catalog_file, workspace.engine)
     catch error
         @error "The catalog of the workspace stops saving: the next session reads what it saved before" exception=(error, catch_backtrace())
-        workspace.catalog = nothing
+        workspace.catalog_file = nothing
         return nothing
     end
     @atomic :monotonic workspace.timeline.counters.catalog += time_ns() - started
-    @atomic catalog.writing = true
+    @atomic catalog_file.writing = true
     Threads.@spawn try
-        write_batch!(catalog, batch)
-        @atomic catalog.writing = false
+        write_batch!(catalog_file, batch)
+        @atomic catalog_file.writing = false
         wake_bookkeeper!(workspace)
     catch error
         @error "The catalog of the workspace could not be saved: the next session reads what it saved before" exception=(error, catch_backtrace())
@@ -650,20 +650,20 @@ end
 # Write the last changes, after the bookkeeper stopped, and `stamp` unless it is 0 (see `item_table`),
 # and close the catalog.
 function close_catalog!(workspace::Workspace, stamp::UInt64)::Nothing
-    catalog = workspace.catalog
-    catalog === nothing && return nothing
-    workspace.catalog = nothing
-    while @atomic catalog.writing
+    catalog_file = workspace.catalog_file
+    catalog_file === nothing && return nothing
+    workspace.catalog_file = nothing
+    while @atomic catalog_file.writing
         sleep(0.001)
     end
     try
-        has_changes(workspace.engine) && write_batch!(catalog, take_batch!(catalog, workspace.engine))
-        stamp == 0 || @lock WRITE_LOCK LMDB.Transaction(txn -> LMDB.put!(txn, catalog.info, "closed", Ref(stamp)), catalog.env)
+        has_changes(workspace.engine) && write_batch!(catalog_file, take_batch!(catalog_file, workspace.engine))
+        stamp == 0 || @lock WRITE_LOCK LMDB.Transaction(txn -> LMDB.put!(txn, catalog_file.info, "closed", Ref(stamp)), catalog_file.env)
     catch error
         @error "The catalog of the workspace could not be saved: the next session reads what it saved before" exception=(error, catch_backtrace())
     end
     @lock ENVIRONMENTS_LOCK begin
-        path = LMDB.path(catalog.env)
+        path = LMDB.path(catalog_file.env)
         env, users = ENVIRONMENTS[path]
         users == 1 ? (delete!(ENVIRONMENTS, path); close(env)) : (ENVIRONMENTS[path] = (env, users - 1))
     end
@@ -691,7 +691,7 @@ end
 
 # Open the catalog at `path` for `project`, with its databases, which a rebuild empties, all but the
 # selections.
-function open_catalog(path::AbstractString, project::AbstractProject; rebuild::Bool)::Catalog
+function open_catalog_file(path::AbstractString, project::AbstractProject; rebuild::Bool)::CatalogFile
     env = @lock ENVIRONMENTS_LOCK begin
         env, users = get(ENVIRONMENTS, path) do
             mkpath(path)
@@ -716,7 +716,7 @@ function open_catalog(path::AbstractString, project::AbstractProject; rebuild::B
         end
         push!(dbs, LMDB.Database(txn, "$prefix selections"; flags=LMDB.MDB_CREATE))
     end
-    return Catalog(env, dbs..., IdDict{Type,UInt32}(), Type[], Batch(), false, 0.0)
+    return CatalogFile(env, dbs..., IdDict{Type,UInt32}(), Type[], Batch(), false, 0.0)
 end
 
 # Call `f(key, io)` for each entry of `db`, with its key of type `K`, a number or a `String`, where
@@ -738,37 +738,37 @@ function each_entry(f, txn::LMDB.Transaction, db::LMDB.Database, ::Type{K}=UInt3
 end
 
 """
-    load_catalog(catalog, project) -> Engine
+    load_catalog(catalog_file, project) -> Engine
 
-The engine that `catalog` saved, with every computation that ran stale and nothing asked for; a new engine
-when the catalog has none, or cannot be read, which then is emptied.
+The engine that `catalog_file` saved, with every computation that ran stale and nothing asked for; a new engine
+when the file has none, or cannot be read, which then is emptied.
 """
-function load_catalog(catalog::Catalog, project::AbstractProject)::Engine
+function load_catalog(catalog_file::CatalogFile, project::AbstractProject)::Engine
     fresh = Engine()
     push!(fresh.process_methods, ProcessMethods(project, NoResult))
     engine = Engine()
-    txn = LMDB.Transaction(catalog.env; flags=LMDB.MDB_RDONLY)
+    txn = LMDB.Transaction(catalog_file.env; flags=LMDB.MDB_RDONLY)
     try
-        counts = LMDB.get(txn, catalog.info, "counts", Vector{UInt8}, nothing)
+        counts = LMDB.get(txn, catalog_file.info, "counts", Vector{UInt8}, nothing)
         counts === nothing && return fresh
-        each_entry(txn, catalog.types) do n, io
+        each_entry(txn, catalog_file.types) do n, io
             T = DataBrowserCache._named_type(read(io, String))
             T === nothing && error("the catalog names a type that is not defined")
-            n == length(catalog.numbered_types) + 1 || error("the catalog names no type $(length(catalog.numbered_types) + 1)")
-            push!(catalog.numbered_types, T)
-            catalog.type_numbers[T] = UInt32(n)
+            n == length(catalog_file.numbered_types) + 1 || error("the catalog names no type $(length(catalog_file.numbered_types) + 1)")
+            push!(catalog_file.numbered_types, T)
+            catalog_file.type_numbers[T] = UInt32(n)
         end
-        decode_counts!(IOBuffer(counts), catalog, engine)
-        each_entry((x, io) -> decode_item!(io, catalog, engine, x), txn, catalog.items)
-        each_entry((c, io) -> decode_computation!(io, catalog, engine, c), txn, catalog.computations)
-        each_entry((e, io) -> decode_edge!(io, catalog, engine, e), txn, catalog.edges)
-        each_entry((v, io) -> decode_value!(io, catalog, engine, v), txn, catalog.values)
-        each_entry((key, io) -> decode_member!(io, engine, pair(key)), txn, catalog.members, UInt64)
-        each_entry((key, io) -> decode_taken!(io, engine, pair(key)), txn, catalog.taken, UInt64)
+        decode_counts!(IOBuffer(counts), catalog_file, engine)
+        each_entry((x, io) -> decode_item!(io, catalog_file, engine, x), txn, catalog_file.items)
+        each_entry((c, io) -> decode_computation!(io, catalog_file, engine, c), txn, catalog_file.computations)
+        each_entry((e, io) -> decode_edge!(io, catalog_file, engine, e), txn, catalog_file.edges)
+        each_entry((v, io) -> decode_value!(io, catalog_file, engine, v), txn, catalog_file.values)
+        each_entry((key, io) -> decode_member!(io, engine, pair(key)), txn, catalog_file.members, UInt64)
+        each_entry((key, io) -> decode_taken!(io, engine, pair(key)), txn, catalog_file.taken, UInt64)
     catch error
         @warn "The catalog of the workspace could not be read: everything is computed again" exception=error
         LMDB.abort(txn)
-        empty_catalog!(catalog)
+        empty_catalog_file!(catalog_file)
         return fresh
     end
     LMDB.abort(txn)
@@ -818,19 +818,19 @@ end
 """
     restore_selections!(workspace)
 
-Assign each computation that the selections of the catalog keep to its item again, while the
+Assign each computation that the selections of `catalog.lmdb` keep to its item again, while the
 workspace opens: a computation that the engine kept with its item finds it again, unless the call
 changed. A selection that cannot be read, or assigned, is dropped with a warning, and an assigned
 computation without a selection leaves with its item.
 """
 function restore_selections!(workspace::Workspace)::Nothing
-    catalog, engine = workspace.catalog, workspace.engine
+    catalog_file, engine = workspace.catalog_file, workspace.engine
     found, dropped = Pair{String,Computation}[], String[]
-    LMDB.Transaction(catalog.env; flags=LMDB.MDB_RDONLY) do txn
-        each_entry(txn, catalog.selections, String) do x, io
+    LMDB.Transaction(catalog_file.env; flags=LMDB.MDB_RDONLY) do txn
+        each_entry(txn, catalog_file.selections, String) do x, io
             try
                 read(io, UInt32) == SELECTIONS_VERSION || error("the selection was saved by another version of DataBrowser")
-                push!(found, x => decode_call(io, catalog))
+                push!(found, x => decode_call(io, catalog_file))
             catch error
                 @warn "A selection cannot be read: it is dropped" id=x exception=error
                 push!(dropped, x)
@@ -853,14 +853,14 @@ function restore_selections!(workspace::Workspace)::Nothing
 end
 
 # Remove every entry of `catalog` but its selections, which keeps its version.
-function empty_catalog!(catalog::Catalog)::Nothing
-    @lock WRITE_LOCK LMDB.Transaction(catalog.env) do txn
-        foreach(db -> LMDB.drop(txn, db), (catalog.items, catalog.computations, catalog.edges, catalog.values, catalog.members, catalog.taken, catalog.types))
-        LMDB.delete!(txn, catalog.info, "counts")
-        LMDB.delete!(txn, catalog.info, "closed")
+function empty_catalog_file!(catalog_file::CatalogFile)::Nothing
+    @lock WRITE_LOCK LMDB.Transaction(catalog_file.env) do txn
+        foreach(db -> LMDB.drop(txn, db), (catalog_file.items, catalog_file.computations, catalog_file.edges, catalog_file.values, catalog_file.members, catalog_file.taken, catalog_file.types))
+        LMDB.delete!(txn, catalog_file.info, "counts")
+        LMDB.delete!(txn, catalog_file.info, "closed")
     end
-    empty!(catalog.type_numbers)
-    empty!(catalog.numbered_types)
+    empty!(catalog_file.type_numbers)
+    empty!(catalog_file.numbered_types)
     return nothing
 end
 
@@ -883,10 +883,10 @@ const QUERY_FILENAME = "catalog.duckdb"
 
 # The tables of the items for queries, in `catalog.duckdb`, or in memory without a catalog or when
 # another process holds the file, under the schema `project <name>`.
-function item_table(folder::AbstractString, project::AbstractProject, catalog::Union{Nothing,Catalog})::ItemDatabase
+function item_table(folder::AbstractString, project::AbstractProject, catalog_file::Union{Nothing,CatalogFile})::ItemDatabase
     schema = "project $(project_name(project))"
-    catalog === nothing && return ItemDatabase(nothing, schema, UInt64(0))
-    stamp = LMDB.Transaction(txn -> LMDB.get(txn, catalog.info, "closed", UInt64, UInt64(0)), catalog.env; flags=LMDB.MDB_RDONLY)
+    catalog_file === nothing && return ItemDatabase(nothing, schema, UInt64(0))
+    stamp = LMDB.Transaction(txn -> LMDB.get(txn, catalog_file.info, "closed", UInt64, UInt64(0)), catalog_file.env; flags=LMDB.MDB_RDONLY)
     try
         return ItemDatabase(joinpath(folder, QUERY_FILENAME), schema, stamp)
     catch error

@@ -467,8 +467,9 @@ mutable struct Workspace
     ## What the tree views keep, under its lock; `filed!`, `place!` and `regroup!` change it.
     trees::Base.Lockable{Trees,ReentrantLock}
     cache::WorkspaceCache
-    ## The catalog that saves the tables of `engine`, while the workspace runs with a cache.
-    catalog::Union{Nothing,Catalog}
+    ## The open file `catalog.lmdb`, which saves the tables of `engine` while the workspace runs with
+    ## a cache.
+    catalog_file::Union{Nothing,CatalogFile}
     ## Requested disk cache. Kept even when a schema error falls back to a memory cache, so a
     ## rebuild can open a real disk cache again.
     disk_cache::Bool
@@ -503,9 +504,9 @@ function Workspace(
     cache::Bool=true,
 )::Workspace
     ## A rebuild empties the tables that the catalog saved for this project.
-    catalog = cache ? open_catalog(joinpath(folder, CATALOG_FILENAME), project; rebuild) : nothing
-    engine = catalog === nothing ? Engine() : load_catalog(catalog, project)
-    catalog === nothing && push!(engine.process_methods, ProcessMethods(project, NoResult))
+    catalog_file = cache ? open_catalog_file(joinpath(folder, CATALOG_FILENAME), project; rebuild) : nothing
+    engine = catalog_file === nothing ? Engine() : load_catalog(catalog_file, project)
+    catalog_file === nothing && push!(engine.process_methods, ProcessMethods(project, NoResult))
     cache_state = WorkspaceCache(cache, nothing, rebuild ? :rebuild : :update)
     workspace = Workspace(
         project, OpenSource[OpenSource(source, get!(engine.ids, id(source))) for source in opened], folder, locked, engine,
@@ -513,12 +514,12 @@ function Workspace(
         Write[], 0, Set{Int32}(),
         Stores(project, cache_state),
         ## Opening `catalog.duckdb` takes milliseconds, which opening does not wait for.
-        Items(engine, Threads.@spawn item_table(folder, project, catalog)),
+        Items(engine, Threads.@spawn item_table(folder, project, catalog_file)),
         (; tags(project, folder)..., generation=0),
         ReentrantLock(),
         Views(project, folder),
         Base.Lockable(Trees()),
-        cache_state, catalog,
+        cache_state, catalog_file,
         cache,
         Base.Lockable(Task[]), ReentrantLock(),
         Base.Threads.Atomic{Int}(0), -1 => WorkspaceStatus(),
@@ -535,7 +536,7 @@ function Workspace(
     foreach(opened -> engine.owner[opened.number] = opened.number, workspace.sources)
     ## Each view that `databrowser.toml` kept follows its states.
     foreach(id -> stated!(workspace, id, workspace.views.views[id]), workspace.views.order)
-    catalog === nothing || restore_selections!(workspace)
+    catalog_file === nothing || restore_selections!(workspace)
     restore_outputs!(workspace)
     return workspace
 end

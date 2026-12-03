@@ -1862,7 +1862,7 @@ function save(views::Views, workspace::Workspace)::Nothing
         entries = Dict{String,Any}(views.lost)
         ## The catalog keeps the selections, when the workspace has one.
         for x in views.order
-            entries[x] = stored(workspace, x; selections=workspace.catalog === nothing)
+            entries[x] = stored(workspace, x; selections=workspace.catalog_file === nothing)
         end
         table = Dict{String,Any}("order" => [views.order; first.(views.lost)], "views" => entries,
             "revisions" => Dict{String,Any}(address => views.revisions[address] for address in ("views", "layout") if haskey(views.revisions, address)))

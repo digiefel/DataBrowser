@@ -957,12 +957,12 @@ Batch() = Batch(Bytes(), ntuple(_ -> Tuple{Int32,Int}[], 4), ntuple(_ -> Tuple{U
     Pair{UInt32,String}[], Bytes())
 
 """
-The open catalog of a workspace (see [`Catalog.jl`](Catalog.md)): the LMDB environment of its
-file and the databases of its tables and of its selections, the number under which its entries name
+The open file `catalog.lmdb` of a workspace (see [`Catalog.jl`](Catalog.md)): its LMDB environment
+and the databases of its tables and of its selections, the number under which its entries name
 each type, the type of each number, its batch, and whether the writer writes the batch. Each batch takes the memory of
 the one before, which the writer has written.
 """
-mutable struct Catalog
+mutable struct CatalogFile
     const env::LMDB.Environment
     const items::LMDB.Database
     const computations::LMDB.Database
