@@ -238,12 +238,12 @@ DataBrowserAPI.kind(::Type{TreeView}) = :tree
 
 # Where the trees show the value with the number `x`: `:inbox` for a source item whose read has
 # given no result yet, `:failed` for a source item whose read failed, and `:tree` for any other.
-function shelf(engine::Engine, x::Int32)::Symbol
-    c = engine.read[x]
-    (c != 0 && engine.state[c] != REMOVED && engine.versions.latest[x] == c && engine.outputs[c] < 0 &&
-        engine.source_item[x] isa Union{Type,AbstractDataSourceItem}) ||
+function shelf(catalog::Catalog, x::Int32)::Symbol
+    c = catalog.read[x]
+    (c != 0 && catalog.state[c] != REMOVED && catalog.versions.latest[x] == c && catalog.outputs[c] < 0 &&
+        catalog.source_item[x] isa Union{Type,AbstractDataSourceItem}) ||
         return :tree
-    return engine.state[c] == ERRORED ? :failed : :inbox
+    return catalog.state[c] == ERRORED ? :failed : :inbox
 end
 
 """
@@ -255,15 +255,15 @@ each time the versions of `x` or the state of its read change. It takes the time
 `x` when `x` moves, and no time otherwise.
 """
 function filed!(workspace::Workspace, x::Int32)::Nothing
-    engine = workspace.engine
-    after = shelf(engine, x)
+    catalog = workspace.catalog
+    after = shelf(catalog, x)
     before = @lock workspace.trees get(workspace.trees[].filed, x, :tree)
     after == before && return nothing
     @lock workspace.trees begin
         trees = workspace.trees[]
         after == :tree ? delete!(trees.filed, x) : (trees.filed[x] = after)
         for (list, holds) in ((before, false), (after, true))
-            list == :tree || push!(get!(Vector{Tuple{String,Int32,Bool}}, trees.moved, list), (engine.ids[x], x, holds))
+            list == :tree || push!(get!(Vector{Tuple{String,Int32,Bool}}, trees.moved, list), (catalog.ids[x], x, holds))
         end
     end
     shown!(workspace, x)
@@ -273,7 +273,7 @@ end
 # Whether the value with the number `x` shows under its group `g`: unless another group of `x` is
 # in `g`, as for a file in a folder that the group of the source also holds.
 ## TODO: two groups that hold each other and `x` hide `x` under both.
-shows_under(engine::Engine, x::Int32, g::Int32)::Bool = !any(h -> h != g && g in engine.groups[h], engine.groups[x])
+shows_under(catalog::Catalog, x::Int32, g::Int32)::Bool = !any(h -> h != g && g in catalog.groups[h], catalog.groups[x])
 
 """
     shown!(workspace, x)
@@ -284,11 +284,11 @@ it out, and place it in each tree view (see [`place!`](@ref)).
 versions or the groups of `x`, or of one of its groups, change.
 """
 function shown!(workspace::Workspace, x::Int32)::Nothing
-    engine = workspace.engine
+    catalog = workspace.catalog
     @lock workspace.trees begin
         trees = workspace.trees[]
-        listed!(trees.lists, :all, engine.ids[x], x,
-            engine.versions.latest[x] != 0 && get(trees.filed, x, :tree) != :inbox && assigned(engine, x) == 0)
+        listed!(trees.lists, :all, catalog.ids[x], x,
+            catalog.versions.latest[x] != 0 && get(trees.filed, x, :tree) != :inbox && assigned(catalog, x) == 0)
         foreach(placement -> place!(workspace, placement, x), values(trees.placements))
     end
     return nothing
@@ -316,19 +316,19 @@ members that take its place.
 ```
 """
 function place!(workspace::Workspace, placement::Placement, x::Int32; follow::Bool=true)::Nothing
-    engine = workspace.engine
+    catalog = workspace.catalog
     filed = get(workspace.trees[].filed, x, :tree)
-    shows = filed != :inbox && (engine.versions.latest[x] != 0 || haskey(engine.members, x)) && assigned(engine, x) == 0
+    shows = filed != :inbox && (catalog.versions.latest[x] != 0 || haskey(catalog.members, x)) && assigned(catalog, x) == 0
     found, seen = Any[], Set{Int32}()
     function climb(y)
-        for g in engine.groups[y]
-            (g in seen || !shows_under(engine, y, g)) && continue
+        for g in catalog.groups[y]
+            (g in seen || !shows_under(catalog, y, g)) && continue
             push!(seen, g)
-            groups_by(workspace, placement, g) ? push!(found, filed == :failed ? (:failed, engine.ids[g]) : engine.ids[g]) : climb(g)
+            groups_by(workspace, placement, g) ? push!(found, filed == :failed ? (:failed, catalog.ids[g]) : catalog.ids[g]) : climb(g)
         end
     end
     shows && climb(x)
-    id = engine.ids[x]
+    id = catalog.ids[x]
     before = get(placement.places, id, Any[])
     ## The first level holds the values that show under no group.
     changed = false
@@ -348,9 +348,9 @@ function place!(workspace::Workspace, placement::Placement, x::Int32; follow::Bo
     address = "view/$(placement.view)/input/items"
     @lock workspace.views.lock workspace.views.revisions[address] = get(workspace.views.revisions, address, 0) + 1
     notify(workspace.views.event)
-    if follow && !issetequal(found, before) && haskey(engine.members, x) && !groups_by(workspace, placement, x)
-        for m in engine.members[x]
-            x in engine.groups[m] && place!(workspace, placement, m)
+    if follow && !issetequal(found, before) && haskey(catalog.members, x) && !groups_by(workspace, placement, x)
+        for m in catalog.members[x]
+            x in catalog.groups[m] && place!(workspace, placement, m)
         end
     end
     return nothing
@@ -371,7 +371,7 @@ end
 # value, as the state `groupby` says, or as the project says when the state does not name the kind.
 # A group without a value has no kind, and no tree groups by it.
 function groups_by(workspace::Workspace, placement::Placement, g::Int32)::Bool
-    T = workspace.engine.type[g]
+    T = workspace.catalog.type[g]
     T <: AbstractDataItem || return false
     hooked = get!(() -> Base.invokelatest(DataBrowserAPI.groupby, workspace.project, T)::Bool, placement.hooked, T)
     return get(placement.groupby, String(DataBrowserAPI.label(T)), hooked)
@@ -390,7 +390,7 @@ shows the items placed so far: the others keep their places until their batch. P
 again takes the time of the items of the workspace.
 """
 function regroup!(workspace::Workspace, id::String)::Nothing
-    engine = workspace.engine
+    catalog = workspace.catalog
     sweep = @lock workspace.trees begin
         placement = get(workspace.trees[].placements, id, nothing)
         placement === nothing && return nothing
@@ -405,12 +405,12 @@ function regroup!(workspace::Workspace, id::String)::Nothing
             (placement === nothing || placement.sweep != sweep) && return nothing
             ## Without a bookkeeper, as while the workspace opens, no other work waits.
             stop = workspace.bookkeeper === nothing ? typemax(UInt64) : time_ns() + PLACING_NS
-            while next <= length(engine.ids) && time_ns() < stop
+            while next <= length(catalog.ids) && time_ns() < stop
                 place!(workspace, placement, next; follow=false)
                 next += Int32(1)
             end
         end
-        next <= length(engine.ids) && post!(batch, workspace)
+        next <= length(catalog.ids) && post!(batch, workspace)
         return nothing
     end
     return batch()
@@ -734,7 +734,7 @@ function add!(table, shape::Shown, at::Int, range::AbstractRange{Int}, version::
             push!(table.group, count > 0)
             push!(table.expanded, k <= length(positions) && n == through)
             push!(table.count, count)
-            push!(table.readiness, READINESS_TEXT[Integer(readiness(version.engine, row == 0 ? Int32(0) : version.columns.version[row]))+1])
+            push!(table.readiness, READINESS_TEXT[Integer(readiness(version.catalog, row == 0 ? Int32(0) : version.columns.version[row]))+1])
             push!(table.passes, shape.passed || passing(x))
             push!(table.color, isempty(found) ? "" : "#" * bytes2hex(collect(first(found).color)))
         end

@@ -79,7 +79,7 @@ A write replaces the shared state whole with [`share!`](@ref), so a reader loads
 const Shared = @NamedTuple{tags::TagState, tags_error::String, generation::Int}
 
 """
-The cache of a workspace: whether it saves the tables of the engine in its catalog while it runs
+The cache of a workspace: whether it saves its catalog to `catalog.lmdb` while it runs
 (`persistent`; see [`Catalog.jl`](Workspace/Catalog.md)), the error that keeps a store file from use, such
 as an old layout, for which the browser offers a rebuild, and whether the last opening loaded the
 saved tables (`:update`) or started empty (`:rebuild`). A store sets `disk_error` when it first
@@ -109,7 +109,7 @@ A single snapshot of everything a watcher needs to show about a workspace's back
 
 This is the stable contract between the engine and any watcher (the GUI today, scripts and workflows
 later): watchers read `WorkspaceStatus` and nothing else about jobs, progress, or the cache. It is
-recomputed only after engine publications and discovery progress, so an idle render loop reads a
+recomputed only after the engine publishes a version and after discovery progress, so an idle render loop reads a
 cached value instead of rebuilding strings every frame.
 
 - `level` drives the watcher's color/emphasis: `:busy`, `:fresh` or `:error`.
@@ -140,13 +140,13 @@ WorkspaceStatus() =
 include("Workspace/Tables.jl")
 include("Workspace/Timeline.jl")
 
-function Engine()
-    ## The columns that the catalog saves mark the keys written in the changes of their table.
+function Catalog()
+    ## The columns that `catalog.lmdb` saves mark the keys written in the changes of their table.
     items, computations, edges, values = Changes(), Changes(), Changes(), Changes()
     column(T, default, changes=nothing) = Column{T}(default, changes)
     ints(changes=nothing) = Column{Int32}(Int32(0), changes)
     links(changes) = Links(ints(changes), ints(changes), Dict{Int32,Vector{Int32}}())
-    return Engine(IdTable(Dict{String,Int32}(), column(String, "", items), ReentrantLock()), VersionTable(links(items)),
+    return Catalog(IdTable(Dict{String,Int32}(), column(String, "", items), ReentrantLock()), VersionTable(links(items)),
         ints(items), column(String, "", items), column(Type, Any, items), ints(items), ints(items), column(Any, nothing, items),
         column(UInt64, UInt64(0), items), ints(items), ints(items),
         Dict{Tuple{Int32,Int32},Int32}(), Dict{Int32,Vector{Tuple{Int32,Int32}}}(), links(items), Dict{Int32,Set{Int32}}(), links(items), links(nothing), column(Vector{Int32}, NO_SUBITEMS), Dict{Int32,SharedRoots}(), Dict{Int32,Int32}(), Dict{Int32,UInt64}(), Set{Int32}(),
@@ -176,23 +176,23 @@ end
 The ids of the groups of each item, as a column of `Vector{String}`: each cell is a new vector.
 """
 struct GroupIds <: AbstractVector{Vector{String}}
-    engine::Engine
+    catalog::Catalog
 end
-Base.size(groups::GroupIds) = size(groups.engine.ids.to_id)
-Base.getindex(groups::GroupIds, n::Integer) = let engine = groups.engine
-    found = engine.groups.first[n]
-    found == 0 ? String[] : String[engine.ids[g] for g in engine.groups[n]]
+Base.size(groups::GroupIds) = size(groups.catalog.ids.to_id)
+Base.getindex(groups::GroupIds, n::Integer) = let catalog = groups.catalog
+    found = catalog.groups.first[n]
+    found == 0 ? String[] : String[catalog.ids[g] for g in catalog.groups[n]]
 end
 
 """
 The id of the source item of each item, as a column of `String`, or `""`.
 """
 struct SourceIds <: AbstractVector{String}
-    engine::Engine
+    catalog::Catalog
 end
-Base.size(sources::SourceIds) = size(sources.engine.ids.to_id)
-Base.getindex(sources::SourceIds, n::Integer) = let engine = sources.engine
-    engine.versions.latest[n] == 0 ? "" : engine.ids[engine.source[n]]
+Base.size(sources::SourceIds) = size(sources.catalog.ids.to_id)
+Base.getindex(sources::SourceIds, n::Integer) = let catalog = sources.catalog
+    catalog.versions.latest[n] == 0 ? "" : catalog.ids[catalog.source[n]]
 end
 
 """
@@ -201,12 +201,12 @@ by their numbers (`id`; `version`, the computation of the latest version, 0 when
 not have the item; `label`, `type`, `value`, the key of the latest value that has a result,
 `groups` and `source`), the metadata columns by the keys of the values, the `errors` and the counts
 of the workspace, the counts of each type of value that a computation takes (see `TypeCounts`), and
-the generation of its publish. The columns are those of the engine, which the bookkeeper writes in
+the generation of its publish. The columns are those of the catalog, which the bookkeeper writes in
 place, so a reader sees changes at once; `metadata`, `errors`, `counts`, `types` and `generation`
 stay as they were published.
 """
 struct Version
-    engine::Engine
+    catalog::Catalog
     columns::@NamedTuple{id::Column{String}, version::Column{Int32}, label::Column{String}, type::Column{Type},
         value::Column{Int32}, groups::GroupIds, source::SourceIds}
     metadata::Dict{Symbol,Column}
@@ -215,9 +215,9 @@ struct Version
     types::Vector{Pair{Type,TypeCounts}}
     generation::Int
 end
-Version(engine::Engine, errors, counts::WorkspaceCounts, generation::Int, types=Pair{Type,TypeCounts}[]) = Version(engine,
-    (; id=engine.ids.to_id, version=engine.versions.latest, engine.label, engine.type, engine.value, groups=GroupIds(engine), source=SourceIds(engine)),
-    copy(engine.metadata), errors, counts, types, generation)
+Version(catalog::Catalog, errors, counts::WorkspaceCounts, generation::Int, types=Pair{Type,TypeCounts}[]) = Version(catalog,
+    (; id=catalog.ids.to_id, version=catalog.versions.latest, catalog.label, catalog.type, catalog.value, groups=GroupIds(catalog), source=SourceIds(catalog)),
+    copy(catalog.metadata), errors, counts, types, generation)
 
 """
 What windows and scripts read of a workspace, and wait for: the latest published [`Version`](@ref),
@@ -253,7 +253,7 @@ mutable struct Items
     written::Int
     queries::Int
 end
-Items(engine::Engine, table::Task) = (lock = ReentrantLock(); Items(Version(engine, engine.errors, WorkspaceCounts(), 0), lock, Threads.Condition(lock),
+Items(catalog::Catalog, table::Task) = (lock = ReentrantLock(); Items(Version(catalog, catalog.errors, WorkspaceCounts(), 0), lock, Threads.Condition(lock),
     Dict{Any,@NamedTuple{selection::Any, generation::Int, asked::Float64}}(), Set{Int32}(), Set{Int32}(), Base.Event(true), 0, 0, false, 0.0, false,
     table, Set{Int32}(), -1, 0))
 
@@ -417,7 +417,7 @@ OpenSource(source::AbstractDataSource, number::Integer) = OpenSource(source, num
 """
 One open project and all package-managed state belonging to it.
 
-The bookkeeper alone writes `engine`; other tasks change it by giving the bookkeeper a function to
+The bookkeeper alone writes `catalog`; other tasks change it by giving the bookkeeper a function to
 run, with `post!` or `onbookkeeper` (see [`Engine.jl`](Workspace/Engine.md)).
 """
 mutable struct Workspace
@@ -428,7 +428,7 @@ mutable struct Workspace
     ## `lock_project`).
     folder::String
     locked::IOStream
-    engine::Engine
+    catalog::Catalog
     ## The workers and the bookkeeper task; whether it sleeps, and the event that wakes it; the
     ## functions that other tasks give it to run, under `inbox_lock`; whether it stops; and, once it
     ## stopped, the error that a function given to it then throws.
@@ -454,7 +454,7 @@ mutable struct Workspace
     ## and how many of these tasks run.
     writes::Vector{Write}
     @atomic writing::Int
-    ## The values whose results wait to go to their stores: the engine holds them until then.
+    ## The values whose results wait to go to their stores: the catalog holds them until then.
     unwritten::Set{Int32}
     ## The store that the project chooses for each result type, or a `MemoryStore` when `storage`
     ## throws.
@@ -467,8 +467,7 @@ mutable struct Workspace
     ## What the tree views keep, under its lock; `filed!`, `place!` and `regroup!` change it.
     trees::Base.Lockable{Trees,ReentrantLock}
     cache::WorkspaceCache
-    ## The open file `catalog.lmdb`, which saves the tables of `engine` while the workspace runs with
-    ## a cache.
+    ## The open file `catalog.lmdb`, which saves `catalog` while the workspace runs with a cache.
     catalog_file::Union{Nothing,CatalogFile}
     ## Requested disk cache. Kept even when a schema error falls back to a memory cache, so a
     ## rebuild can open a real disk cache again.
@@ -503,18 +502,18 @@ function Workspace(
     rebuild::Bool=false,
     cache::Bool=true,
 )::Workspace
-    ## A rebuild empties the tables that the catalog saved for this project.
+    ## A rebuild empties the tables that `catalog.lmdb` saved for this project.
     catalog_file = cache ? open_catalog_file(joinpath(folder, CATALOG_FILENAME), project; rebuild) : nothing
-    engine = catalog_file === nothing ? Engine() : load_catalog(catalog_file, project)
-    catalog_file === nothing && push!(engine.process_methods, ProcessMethods(project, NoResult))
+    catalog = catalog_file === nothing ? Catalog() : load_catalog(catalog_file, project)
+    catalog_file === nothing && push!(catalog.process_methods, ProcessMethods(project, NoResult))
     cache_state = WorkspaceCache(cache, nothing, rebuild ? :rebuild : :update)
     workspace = Workspace(
-        project, OpenSource[OpenSource(source, get!(engine.ids, id(source))) for source in opened], folder, locked, engine,
+        project, OpenSource[OpenSource(source, get!(catalog.ids, id(source))) for source in opened], folder, locked, catalog,
         Worker[], nothing, false, Base.Event(true), Any[], Threads.SpinLock(), false, nothing, Job[], Int32[], 0, 0, (0, 0, 0),
         Write[], 0, Set{Int32}(),
         Stores(project, cache_state),
         ## Opening `catalog.duckdb` takes milliseconds, which opening does not wait for.
-        Items(engine, Threads.@spawn item_table(folder, project, catalog_file)),
+        Items(catalog, Threads.@spawn item_table(folder, project, catalog_file)),
         (; tags(project, folder)..., generation=0),
         ReentrantLock(),
         Views(project, folder),
@@ -527,13 +526,13 @@ function Workspace(
         Timeline(),
     )
     ## The views show the items of the catalog at once.
-    foreach(x -> (filed!(workspace, x); shown!(workspace, x)), Int32(1):Int32(length(engine.ids)))
+    foreach(x -> (filed!(workspace, x); shown!(workspace, x)), Int32(1):Int32(length(catalog.ids)))
     ## The sources that the project no longer has leave, with their source items.
-    for x in 1:length(engine.ids)
-        engine.owner[x] == 0 || any(opened -> opened.number == engine.owner[x], workspace.sources) ||
-            remove_source_item!(workspace, engine.ids[x])
+    for x in 1:length(catalog.ids)
+        catalog.owner[x] == 0 || any(opened -> opened.number == catalog.owner[x], workspace.sources) ||
+            remove_source_item!(workspace, catalog.ids[x])
     end
-    foreach(opened -> engine.owner[opened.number] = opened.number, workspace.sources)
+    foreach(opened -> catalog.owner[opened.number] = opened.number, workspace.sources)
     ## Each view that `databrowser.toml` kept follows its states.
     foreach(id -> stated!(workspace, id, workspace.views.views[id]), workspace.views.order)
     catalog_file === nothing || restore_selections!(workspace)
@@ -546,7 +545,7 @@ sources_listed(workspace::Workspace)::Bool = all(opened -> opened.listed, worksp
 
 # The source that gives the source item with the number `x`, or the source with that number.
 function source_of(workspace::Workspace, x::Integer)::AbstractDataSource
-    owner = workspace.engine.owner[x]
+    owner = workspace.catalog.owner[x]
     return workspace.sources[findfirst(opened -> opened.number == owner, workspace.sources)].source
 end
 

@@ -93,7 +93,7 @@ function modify_workspace!(
             end
             ## The items that views and scripts assigned stay, such as selections. Without a
             ## catalog, only the workspace itself has those that no view selects.
-            for (x, value) in (@atomic workspace.engine.assigned)
+            for (x, value) in (@atomic workspace.catalog.assigned)
                 assign!(fresh, x, value)
             end
             ## What a browser keeps of the workspace stays: its lock, its shared state, its views, its
@@ -196,10 +196,10 @@ function stop!(workspace::Workspace)::Nothing
     stop_workers!(workspace)
     ## The items and the tags that changed since the task `write_items!` stopped reach their tables
     ## too. Both files of the catalog then save the same stamp, unless writing failed.
-    items, engine = workspace.items, workspace.engine
+    items, catalog = workspace.items, workspace.catalog
     stamp = workspace.catalog_file === nothing ? UInt64(0) : rand(UInt64(1):typemax(UInt64))
     try
-        write_items!(items, Version(engine, engine.errors, WorkspaceCounts(), (@atomic items.version).generation),
+        write_items!(items, Version(catalog, catalog.errors, WorkspaceCounts(), (@atomic items.version).generation),
             union!(items.unwritten, workspace.changed))
         edit!(fetch(items.table), (@atomic workspace.shared).tags.assignments)
     catch error
@@ -215,9 +215,9 @@ function stop!(workspace::Workspace)::Nothing
             ## The stores delete the earlier versions of the values, which a session that saved no
             ## catalog leaves behind. A workspace without a catalog file leaves the stores as they
             ## are, for the catalog of the project.
-            engine, live = workspace.engine, Dict{Type,Set{UInt64}}()
-            for v in eachindex(engine.value_revision)
-                engine.value_revision[v] == 0 || push!(get!(Set{UInt64}, live, engine.value_type[v]), engine.value_revision[v])
+            catalog, live = workspace.catalog, Dict{Type,Set{UInt64}}()
+            for v in eachindex(catalog.value_revision)
+                catalog.value_revision[v] == 0 || push!(get!(Set{UInt64}, live, catalog.value_type[v]), catalog.value_revision[v])
             end
             foreach(place -> place === nothing || DataBrowserCache.prune!(place, live), unique(values(workspace.stores.by_type)))
         end

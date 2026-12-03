@@ -1,6 +1,7 @@
-# The tables of the engine of a workspace, and the types that carry jobs between its tasks. One task,
-# the *bookkeeper*, is the only writer of every table ([`Engine.jl`](Engine.md)); the *workers* run
-# the project's code, and windows and scripts read the tables without a lock.
+# The *catalog* of a workspace, its tables of items, computations and values, and the types that
+# carry jobs between its tasks. One task, the *bookkeeper*, is the only writer of every table
+# ([`Engine.jl`](Engine.md)); the *workers* run the project's code, and windows and scripts read the
+# tables without a lock.
 #
 # Each table is a set of columns, as in a spreadsheet, and a key is a position in them:
 #
@@ -13,8 +14,8 @@
 """
     Changes()
 
-The keys of one table that the bookkeeper wrote since it last handed them to the catalog (see
-[`Catalog.jl`](Catalog.md)), each key once. `mark!(changes, key)` adds a key, the catalog reads
+The keys of one table that the bookkeeper wrote since it last handed them to `catalog.lmdb` (see
+[`Catalog.jl`](Catalog.md)), each key once. `mark!(changes, key)` adds a key, the bookkeeper reads
 `changes.keys`, and `empty!(changes)` starts again from none.
 """
 struct Changes
@@ -49,7 +50,7 @@ end
     Column{T}(default)
 
 A column of a table: one cell of type `T` for each key 1, 2, 3…, and `default` in each cell that
-was never written. A column that the catalog saves marks each key written in the `Changes` of its
+was never written. A column that `catalog.lmdb` saves marks each key written in the `Changes` of its
 table. The bookkeeper writes the cells with `column[key] = value`; any task reads them
 with `column[key]`, without a lock. The column keeps its cells in pages of fixed size that never
 move, and a new page goes into a new list of pages, which replaces the old one in one atomic step,
@@ -97,7 +98,7 @@ function Base.setindex!(column::Column{T}, value, key::Integer) where {T}
     before = @inbounds cells[at & (PAGE - 1) + 1]
     @inbounds cells[at & (PAGE - 1) + 1] = value
     key > column.length && @atomic :release column.length = Int(key)
-    ## A cell that keeps its value leaves the entry as the catalog saved it.
+    ## A cell that keeps its value leaves the entry as `catalog.lmdb` saved it.
     changes = column.changes
     changes === nothing || @inbounds(cells[at & (PAGE - 1) + 1]) === before || mark!(changes, key)
     return column
@@ -730,7 +731,7 @@ belongs to them. See the page [`Engine.jl`](Engine.md).
 ## `catalog.lmdb` saves about 49 columns and 15 dictionaries of them. List the facts, which nothing
 ## else gives, apart from the indexes built from them and the state of a session; keep the facts, and
 ## save only them.
-mutable struct Engine
+mutable struct Catalog
     ## The number of each id, and the id of each number. An id keeps its number until the workspace
     ## closes.
     const ids::IdTable
@@ -921,7 +922,7 @@ mutable struct Engine
     ## by its number.
     const counts::Matrix{Int}
     const type_counts::Vector{TypeCounts}
-    ## The keys of each table written since the catalog last saved them, the pairs of a group
+    ## The keys of each table written since `catalog.lmdb` last saved them, the pairs of a group
     ## and a member, and of a group process and an item that it takes, and the items whose assigned
     ## computation changed (see `Catalog.jl`).
     const written::@NamedTuple{items::Changes, computations::Changes, edges::Changes, values::Changes,
@@ -943,7 +944,7 @@ The entries of one batch, encoded one after the other in `bytes`: for each of th
 the key of each entry and where its bytes end; for the members and the items that group processes
 take, the key of each pair and where its bytes end, or -1 for a pair that no longer holds; for the
 selections, the id of each and where its bytes end, or -1 for a selection that left; the types that
-the batch names first; and what the engine keeps for all its tables.
+the batch names first; and what the catalog keeps for all its tables.
 """
 struct Batch
     bytes::Bytes
@@ -982,8 +983,8 @@ mutable struct CatalogFile
 end
 
 # The counts of the type with the number `t`, new for a type counted first.
-function type_counts!(engine::Engine, t::Integer)::TypeCounts
-    found = engine.type_counts
+function type_counts!(catalog::Catalog, t::Integer)::TypeCounts
+    found = catalog.type_counts
     while length(found) < t
         push!(found, TypeCounts())
     end

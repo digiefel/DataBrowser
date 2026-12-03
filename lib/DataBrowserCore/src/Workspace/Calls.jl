@@ -43,7 +43,7 @@ calls(workspace::Workspace, selection::ItemTable) =
 function calls(workspace::Workspace, definitions::AbstractVector{<:Computation})::Vector{Call}
     ## The computations as the bookkeeper sees them between two passes.
     return onbookkeeper(workspace) do
-        engine = workspace.engine
+        catalog = workspace.catalog
         ## The calls made so far, by their code and inputs; the same code on the same inputs is one call.
         known = Dict{Tuple{String,Any,Vector{UInt}},Call}()
         visited = IdDict{Computation,Vector{Call}}()
@@ -53,14 +53,14 @@ function calls(workspace::Workspace, definitions::AbstractVector{<:Computation})
             given = value
             value.f === pick && (value = value.args[1])
             at = key(workspace, value, nothing)
-            kind = at == 0 ? EVALUATE : engine.kind[at]
+            kind = at == 0 ? EVALUATE : catalog.kind[at]
             ## The source item that a read reads, or the value that a `process` takes, or the
             ## computation.
-            ran_for = kind == READ ? (engine.ids[engine.target[at]], label(workspace, engine.ids[engine.target[at]])) :
+            ran_for = kind == READ ? (catalog.ids[catalog.target[at]], label(workspace, catalog.ids[catalog.target[at]])) :
                 kind != EVALUATE ? (value.args[2].args[2], label(workspace, value.args[2].args[2])) : (id(value), id(value))
             given === value || (ran_for = (given.args[2], label(workspace, given.args[2])))
-            failure = at == 0 ? nothing : last(get(engine.errors, at, nothing => nothing))
-            stored = at != 0 && engine.state[at] == COMPUTED ? engine.result_type[at] : nothing
+            failure = at == 0 ? nothing : last(get(catalog.errors, at, nothing => nothing))
+            stored = at != 0 && catalog.state[at] == COMPUTED ? catalog.result_type[at] : nothing
             ## A group also reads the values of its members that it took.
             members = kind == GROUP ? Computation[public(workspace, version) for (_, version) in member_values(workspace, at)] : Computation[]
             preceding = unique!(reduce(vcat, map(calls_of, [inputs(value); members]); init=Call[]))

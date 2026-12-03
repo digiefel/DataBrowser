@@ -1,4 +1,4 @@
-# Windows and scripts read the items of a workspace from the columns of its engine, the table of the
+# Windows and scripts read the items of a workspace from the columns of its catalog, the table of the
 # items with one entry for each id, as in a spreadsheet ([`Tables.jl`](Tables.md)). Several
 # computations can give an item with the same id, such as the `read` and the `process` of a
 # measurement, and the last of them, here the `process`, gives the *latest version* of the item. For
@@ -49,22 +49,22 @@ Publish a new [`Version`](@ref) of the items, with the next generation, when an 
 [`tell!`](@ref) the items that changed. The bookkeeper calls it after each pass that did something.
 """
 function publish!(workspace::Workspace)::Nothing
-    engine, items = workspace.engine, workspace.items
-    working = workspace.running > 0 || !isempty(engine.queue) || !sources_listed(workspace)
+    catalog, items = workspace.catalog, workspace.items
+    working = workspace.running > 0 || !isempty(catalog.queue) || !sources_listed(workspace)
     ## The status of the workspace follows the start and the end of the work.
-    changed = !isempty(workspace.changed) || engine.errors !== (@atomic items.version).errors || working != items.working
+    changed = !isempty(workspace.changed) || catalog.errors !== (@atomic items.version).errors || working != items.working
     (changed && (!(working && items.working) || time() - items.published_at >= PUBLISH_INTERVAL)) || return nothing
     ## The time since the last publish, while work remained, for the timeline.
     items.working && @atomic :monotonic workspace.timeline.counters.gap max round(UInt64, (time() - items.published_at) * 1e9)
-    count(kinds, states) = sum(engine.counts[k + 1, s + 1] for k in kinds for s in states)
+    count(kinds, states) = sum(catalog.counts[k + 1, s + 1] for k in kinds for s in states)
     computed, errored = Int(COMPUTED), Int(ERRORED)
-    counts = WorkspaceCounts(count((READ,), 0:3), count((READ,), (computed, errored)), length(engine.versions),
+    counts = WorkspaceCounts(count((READ,), 0:3), count((READ,), (computed, errored)), length(catalog.versions),
         count((PROCESS, GROUP, MEMBER), (computed,)))
     ## The counts of each type that some computation took, by the number of the type.
-    types = Pair{Type,TypeCounts}[engine.process_methods[t].T => copy(found)
-        for (t, found) in enumerate(engine.type_counts) if any(!iszero, found.reads) || any(!iszero, found.processes)]
+    types = Pair{Type,TypeCounts}[catalog.process_methods[t].T => copy(found)
+        for (t, found) in enumerate(catalog.type_counts) if any(!iszero, found.reads) || any(!iszero, found.processes)]
     @lock items.lock begin
-        @atomic items.version = Version(engine, engine.errors, counts, Threads.atomic_add!(workspace.generation, 1) + 1, types)
+        @atomic items.version = Version(catalog, catalog.errors, counts, Threads.atomic_add!(workspace.generation, 1) + 1, types)
         isempty(items.answers) || (union!(items.pending, workspace.changed); notify(items.asking))
         union!(items.untold, workspace.changed)
         union!(items.unwritten, workspace.changed)
@@ -239,7 +239,7 @@ end
 # The *number* of the item `x` in `version` is the position of its row in that version of the
 # table, or 0 when `version` does not have the item.
 function number(version::Version, x::AbstractString)::Int32
-    n = version.engine.ids[x]
+    n = version.catalog.ids[x]
     return n != 0 && version.columns.version[n] != 0 ? n : Int32(0)
 end
 
@@ -366,11 +366,11 @@ How far the work on the latest version of the item `id` is, as a value of the ty
 An id that the workspace does not have is `UNPROCESSED` too, and `haskey` tells the two apart.
 """
 readiness(workspace::Workspace, x::AbstractString)::Readiness = readiness((@atomic workspace.items.version), x)
-readiness(version::Version, x::AbstractString)::Readiness = readiness(version.engine, cell(version, x, :version, Int32(0)))
-function readiness(engine::Engine, c::Integer)::Readiness
+readiness(version::Version, x::AbstractString)::Readiness = readiness(version.catalog, cell(version, x, :version, Int32(0)))
+function readiness(catalog::Catalog, c::Integer)::Readiness
     c == 0 && return UNPROCESSED
-    state = engine.state[c]
-    return state == COMPUTED ? CURRENT : state == ERRORED ? FAILED : engine.running[c] || engine.priority[c] > 0 ? WORKING :
+    state = catalog.state[c]
+    return state == COMPUTED ? CURRENT : state == ERRORED ? FAILED : catalog.running[c] || catalog.priority[c] > 0 ? WORKING :
         state == STALE ? OUTDATED : UNPROCESSED
 end
 
@@ -382,7 +382,7 @@ version, or of a computation that it waits for. It is empty unless the readiness
 `FAILED`. Its first line says what failed, and a stack trace follows.
 """
 function failure(workspace::Workspace, x::AbstractString)::String
-    engine = workspace.engine
+    catalog = workspace.catalog
     c = cell(workspace, x, :version, Int32(0))
-    return c != 0 && engine.state[c] == ERRORED ? last(get(engine.errors, c, "" => "")) : ""
+    return c != 0 && catalog.state[c] == ERRORED ? last(get(catalog.errors, c, "" => "")) : ""
 end
