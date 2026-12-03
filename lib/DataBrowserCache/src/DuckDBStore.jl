@@ -643,6 +643,8 @@ function Base.close(store::DuckDBStore)
     @lock store.lock begin
         close!(store.writer)
         ## After a failed write, DuckDB may refuse every statement.
+        ## TODO(perf): checkpoint while the workspace runs. This one moves everything written since
+        ## the opening into the file, so closing after a scan grows with its items (0.5 s at 40,000).
         istaskfailed(store.writer.task) || _run(store.serialized, "CHECKPOINT")
         DBInterface.close!(store.serialized)
         DBInterface.close!(store.database)
