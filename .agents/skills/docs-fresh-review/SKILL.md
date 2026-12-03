@@ -42,8 +42,8 @@ round raises new questions, so stop when the findings become small, and report t
 Read every sentence as that user would: once, without the code. `AGENTS.md`, which `CLAUDE.md`
 links to, holds a copy of these rules, so change both together.
 
-Write the way a person explains something to a colleague. Call things by their everyday names, and
-make each one the subject of the sentences about it:
+Write the way a person explains something to a colleague. Say who or what acts, then what it does,
+and call things by their everyday names:
 
 - "List the items that the tree shows" → "Build the tree"
 - "The lines of the tree could not be made" → "Failed to build the tree"
@@ -52,9 +52,9 @@ When you write documentation, reread each sentence once, as its reader would. Th
 faults most likely to trip a reader, each with sentences that show the fault and its fix. Still, no
 rule justifies a sentence that sounds unnatural.
 
-1. **Explain each term where it first appears.** Say what it is in the same sentence, in familiar
-   words, and with a comparison when one fits; a concrete noun is always clearer than a vague
-   description. When a text needs several new terms, define each one in the example that first
+1. **Explain each term where it first appears.** Say what it is at the end of the same
+   sentence, in familiar words, and with a comparison when one fits; a concrete noun is always
+   clearer than a vague description. When a text needs several new terms, define each one in the example that first
    uses it. Also, mark a term in italics where you define it, and nowhere else.
    - "A place that keeps values" → "A table with one row for each value, as in a spreadsheet"
    - "`Row(3)`" with no explanation → "`Row(3)` is the third row of the table"
@@ -69,12 +69,15 @@ rule justifies a sentence that sounds unnatural.
    - "The cache keeps results, not inputs." → "The cache keeps the result of each computation."
    - "Users are all the same: an admin, a bot and a guest" → "Every user has the same rights,
      whether an admin, a bot or a guest."
-3. **Make the actor the subject of a main clause.** A long opening phrase keeps the reader waiting
-   for the actor, and so do two nouns before their verb.
+3. **Say who or what acts, then what it does.** Never put a description between a subject and its
+   verb. A long opening phrase also keeps the reader waiting for the actor. If the action has a
+   condition, start with a short clause that begins with *if* or *when*.
    - "For an order that has shipped and a cancellation from the customer, the store refunds it" →
      "When a customer cancels an order that has already shipped, the store refunds it."
-   - "the items that the tree shows" → "the items shown by the tree", or "the tree shows the items"
-   - "the files that the user opens" → "the files opened by the user"
+   - "A field that a saved view lacks takes its default value." → "If a saved view has no value for
+     a field, use the default."
+   - "The files opened by the user are locked." → "When the user opens a file, the server locks
+     it."
 4. **Let each word mean one thing at first reading.** Use one term for each thing, the same one the
    code uses. Beyond that, three things make a word ambiguous: a noun used as a verb, above all
    when the text also uses it as a thing; a short word before the context makes it clear; and a
