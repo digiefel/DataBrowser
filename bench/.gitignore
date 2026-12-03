@@ -1,5 +1,7 @@
 /data/
 /results/
+# The sysimage that `scripts/sysimage.jl` builds.
+/depot/
 # The files that recipe projects keep in the folder of the active environment, when bench is the
 # active environment, as in tests: kept results and tags.
 /values.duckdb

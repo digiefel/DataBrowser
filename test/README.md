@@ -66,6 +66,27 @@ data and analysis metadata update without a REPL command or an explicit call to 
 - TODO: measure memory-limit spilling with a workload that checks recovered values. The old stress
   case allocated 150 MiB but only established that two payloads were nonempty.
 
+## Loading faster while developing
+
+A *sysimage* is a file that Julia loads as it starts, here with the third-party packages of the
+bench environment, such as Makie and DuckDB, already loaded. With it, `using DataBrowser` takes
+about 1.3 s instead of 10 s, and the packages of this repository precompile in about 65 s instead
+of 100 s, because their precompilation no longer loads Makie in each of their processes. Build it
+on macOS, which takes about 8 minutes and up to 6 GB of memory, then start Julia with it:
+
+```sh
+julia scripts/sysimage.jl
+julia -J bench/depot/sys.dylib --project=bench
+```
+
+The packages of this repository and Revise stay outside the image, so Revise follows their edits.
+However, the image keeps the versions of the packages it was built with: after a change of
+`bench/Manifest.toml`, build it again.
+
+Users run Julia without the image, so the measurements of the benchmark have to as well. The
+runner starts its processes with the image of the Julia that runs it: start the runner with plain
+`julia` for full verification and for the benchmark.
+
 ## What runs again
 
 The runner stores successful input fingerprints in ignored `bench/results/checks.toml`. A package
