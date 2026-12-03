@@ -1,8 +1,8 @@
 # Build a Julia system image (*sysimage*): a file that Julia loads as it starts, here with the
 # third-party packages of the bench environment already loaded. A process started with it loads
 # DataBrowser in about 1.5 s instead of 10 s, and precompiling the packages of this repository no
-# longer loads Makie in each of their processes. The image is for development only: users, and the
-# startup measurements of the benchmark, run Julia without it.
+# longer loads Makie in each of their processes. When the image exists, the test runner,
+# `test/runtests.jl`, starts every process with it. Users run Julia without it.
 #
 #     julia scripts/sysimage.jl
 #     julia -J bench/depot/sys.dylib --project=bench

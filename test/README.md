@@ -38,7 +38,7 @@ julia --project=bench --threads=auto test/runtests.jl Core test_workspace.jl
 julia --project=bench --threads=auto test/runtests.jl bench
 julia --project=bench --threads=auto test/runtests.jl bench --force
 
-# Measure clean precompilation again, regardless of previous results.
+# Precompile from a clean cache again, regardless of previous results.
 julia --project=bench --threads=auto test/runtests.jl precompile --force
 ```
 
@@ -66,26 +66,23 @@ data and analysis metadata update without a REPL command or an explicit call to 
 - TODO: measure memory-limit spilling with a workload that checks recovered values. The old stress
   case allocated 150 MiB but only established that two payloads were nonempty.
 
-## Loading faster while developing
+## Faster runs with a sysimage
 
 A *sysimage* is a file that Julia loads as it starts, here with the third-party packages of the
 bench environment, such as Makie and DuckDB, already loaded. With it, `using DataBrowser` takes
 about 1.3 s instead of 10 s, and the packages of this repository precompile in about 65 s instead
 of 100 s, because their precompilation no longer loads Makie in each of their processes. Build it
-on macOS, which takes about 8 minutes and up to 6 GB of memory, then start Julia with it:
+on macOS, which takes about 8 minutes and up to 6 GB of memory:
 
 ```sh
 julia scripts/sysimage.jl
-julia -J bench/depot/sys.dylib --project=bench
 ```
 
-The packages of this repository and Revise stay outside the image, so Revise follows their edits.
-However, the image keeps the versions of the packages it was built with: after a change of
-`bench/Manifest.toml`, build it again.
+When `bench/depot/sys.dylib` exists, the runner starts every process with it: package tests,
+precompilation and the benchmark. Users run Julia without the image.
 
-Users run Julia without the image, so the measurements of the benchmark have to as well. The
-runner starts its processes with the image of the Julia that runs it: start the runner with plain
-`julia` for full verification and for the benchmark.
+The image keeps the versions of the packages it was built with. So when `bench/Manifest.toml`
+changes, the runner stops and asks to build the image again.
 
 ## What runs again
 
@@ -101,12 +98,9 @@ selected tests and benchmarks; it only forces clean compilation with the `precom
 Clean compilation runs when package code or its resolved dependencies change. The runner removes
 the compiled code of the DataBrowser packages from its dedicated depot and precompiles the benchmark
 environment, including its available extensions. It then loads DataBrowser with automatic package
-precompilation forbidden: a missing cache fails this check. `precompile_s` includes
-preparation and this import check, so compare it only with
-runs using this command. Dependencies such as Makie keep their compiled code between runs:
-recompiling them took about 220 s in each full verification and
-measured nothing about DataBrowser. When a resolved dependency changes, Julia recompiles it during
-that run, and `precompile_s` of that run includes it. Installed package sources and binary
+precompilation forbidden: a missing cache fails this check. Dependencies such as Makie keep their
+compiled code between runs: recompiling them took about 220 s in each full verification. When a
+resolved dependency changes, Julia recompiles it during that run. Installed package sources and binary
 artifacts are shared, and Julia's bundled resources remain available. Subsequent tests and
 benchmarks use the compiled cache. Test-only and documentation edits do not trigger clean
 compilation.
@@ -118,12 +112,22 @@ verification once when the change is ready. The full command reuses successful u
 ## Measurements
 
 `bench/status.txt` is the record of the measurements: each run of the engine benchmark writes its
-section of the file when it ends, also when a check fails, and marks each failed measurement with
-its limit. A full run also writes the section of precompilation; a benchmark-only run keeps it as it
-was. Package test runs record their results in ignored `bench/results/checks.toml` only.
-The file identifies measurement dates and input fingerprints. Each change that affects performance
-commits the file from a benchmark run on that change, so `git log -p bench/status.txt` shows the
-effect of each change. Compare timings on the same machine, Julia version, thread count and workload.
+section of the file when it ends, also when a check fails. It shows the limit of each measurement
+that has one, and marks the measurements above their limit as `FAILED`. Package test runs record
+their results in ignored `bench/results/checks.toml` only. The file identifies measurement dates and
+input fingerprints. Each change that affects performance commits the file from a benchmark run on
+that change, so `git log -p bench/status.txt` shows the effect of each change. Compare timings on the
+same machine, Julia version, thread count and workload. Each run also writes `bench/timeline.toml`,
+the *timeline* of the run: when each of its workloads started and stopped. It is committed with
+`bench/status.txt`.
+
+To see those runs, open `bench/results/timeline.html`, which each run of the engine benchmark
+rebuilds; `julia bench/timeline.jl` rebuilds it alone, in about 5 s. The page
+lists the commits of all local branches with their runs. It compares each measurement of one run, the
+*head*, with another run, the *base*, next to a chart of its last 20 runs. At first the head is the
+newest run and the base the run before it: click a run to make it the base, and click it again to
+make it the head. A change is marked as worse or better only when it is larger than three times the
+usual spread of those runs. The page also shows the timeline of the head run, if it has one.
 
 The engine workload uses prepared type-API values: 200 items × 10,000 rows × four Float64 columns.
 Throughput uses logical uncompressed payload bytes. `reopen_ms` is the time to open the workspace
@@ -180,3 +184,7 @@ sends, as the precompile workload of DataBrowser does, with the same callbacks u
 `open_compile_s` is the compile time of that process from the end of its `using` lines, and
 `reopen_compile_s` the same for a second process that opens the same workspace again: both count
 the code that compiles again for each project.
+
+`benchmark_s` is the time of the whole benchmark, from the start of its Julia process until that
+process ends, including the processes that it starts for other numbers of threads and for
+`bench/startup.jl`.

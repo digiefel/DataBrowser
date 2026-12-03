@@ -10,3 +10,4 @@ repeats > 0 || error("MB_BENCH_REPEATS must be positive")
 result = get(ARGS, 2, "") == "work" ? measure_work_scans(repeats) : run_benchmark(repeats)
 
 open(io -> TOML.print(io, result; sorted=true), output, "w")
+open(io -> TOML.print(io, Dict("spans" => TIMELINE)), output * ".timeline", "w")

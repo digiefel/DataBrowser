@@ -9,6 +9,9 @@ const RESULTS = joinpath(BENCH, "results")
 const PACKAGES = sort(["DataBrowser" * name for name in
     ("API", "Annotations", "Cache", "Core", "Plots", "Profiling", "Recipes", "Sources")])
 const RECORD_FILE = joinpath(RESULTS, "checks.toml")
+# The sysimage that `scripts/sysimage.jl` builds. When it exists, every process of the runner starts
+# with it, and loads the third-party packages in about 1 s instead of 10 s.
+const SYSIMAGE = joinpath(BENCH, "depot", "sys.dylib")
 
 function hash_files(io, path)
     ispath(path) || return
@@ -28,6 +31,8 @@ function fingerprint(names, command; tests=false, workload=nothing)
     io = IOBuffer()
     println(io, VERSION, Sys.MACHINE, Sys.CPU_NAME, Threads.nthreads())
     println(io, command.exec)
+    # A rebuilt sysimage can give other results with the same command.
+    isfile(SYSIMAGE) && println(io, mtime(SYSIMAGE))
     hash_files(io, joinpath(BENCH, "LocalPreferences.toml"))
     hash_files(io, joinpath(ROOT, "LocalPreferences.toml"))
     function visit(uuid)
@@ -116,7 +121,14 @@ function measurement_depot()
 end
 
 function julia_command(arguments; depot)
-    command = `$(Base.julia_cmd()) --startup-file=no --project=$BENCH --threads=$(Threads.nthreads()) $arguments`
+    julia = Base.julia_cmd()
+    if isfile(SYSIMAGE)
+        # The sysimage keeps the package versions it was built with, whatever the manifest says.
+        mtime(SYSIMAGE) > mtime(joinpath(BENCH, "Manifest.toml")) ||
+            error("bench/Manifest.toml changed after the sysimage was built: run `julia scripts/sysimage.jl` again")
+        julia = Cmd([startswith(arg, "-J") ? "-J$SYSIMAGE" : arg for arg in julia.exec])
+    end
+    command = `$julia --startup-file=no --project=$BENCH --threads=$(Threads.nthreads()) $arguments`
     return addenv(command, "JULIA_DEPOT_PATH" => depot * string(Sys.iswindows() ? ';' : ':'))
 end
 
@@ -149,11 +161,11 @@ function check(args=ARGS)
             for name in (isdir(compiled) ? readdir(compiled) : String[])
                 startswith(name, "DataBrowser") && rm(joinpath(compiled, name); recursive=true)
             end
-            seconds = @elapsed run(command)
+            run(command)
             fingerprint(names, command) == code || error("Package code changed during precompilation")
             # Startup measurements must use the newly completed compiled cache.
             delete!(records, "engine")
-            Dict("seconds" => seconds)
+            nothing
         end
     end
     if full || (!benchmark && !precompile_only)
@@ -187,7 +199,9 @@ function check(args=ARGS)
         end
         TOML.print(stdout, record["result"]; sorted=true)
         ## The report keeps each benchmark, also one that fails its checks.
-        write_report(records; sections=full ? ("precompile", "engine") : ("engine",))
+        write_report(record)
+        # The page of the runs, in ignored bench/results; a process of its own keeps its names apart.
+        run(`$(Base.julia_cmd()) --startup-file=no $(joinpath(BENCH, "timeline.jl"))`)
         failed = get(record["result"], "failed", Dict())
         isempty(failed) || error("The engine benchmark failed its checks: " * join(keys(failed), ", "))
     end

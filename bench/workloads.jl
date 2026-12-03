@@ -43,6 +43,18 @@ const LONG_CALLS_LIMIT = 1.2
 # The environment of the benchmark, which the processes of `measure_startup` load.
 const BENCH_PROJECT = Base.active_project()
 
+# The timeline of the run: one *span* for each call of `span`, with the row of the timeline of
+# `bench/timeline.jl` that shows it and the Unix times when it started and stopped.
+const TIMELINE = Dict{String,Any}[]
+function span(f, row, name)
+    started = time()
+    try
+        return f()
+    finally
+        push!(TIMELINE, Dict{String,Any}("row" => row, "name" => name, "start" => started, "stop" => time()))
+    end
+end
+
 """
 Prepared user value: the benchmark times engine work, not generating or analyzing this data. `S` is
 `:read` for what `read` gives, and `:processed` for what `process` gives, so that `process` takes
@@ -186,20 +198,24 @@ function measure_scaling(sources, store::Symbol)
             try
                 project = BenchProject(; source, values=file, eager=true)
                 allocated = Base.gc_bytes()
-                scan = @elapsed begin
-                    ws = Workspace.open_workspace(project)
-                    settle!(ws)
+                scan = span("scaling $store", "open $(length(ids))") do
+                    @elapsed begin
+                        ws = Workspace.open_workspace(project)
+                        settle!(ws)
+                    end
                 end
                 push!(scan_s, scan)
                 push!(scan_bytes, Base.gc_bytes() - allocated)
                 sort(setdiff(Workspace.query_items(ws), [id(source)])) == ids || error("Incorrect indexed items")
-                push!(close_s, @elapsed(Workspace.close_workspace!(ws)))
+                push!(close_s, span(() -> @elapsed(Workspace.close_workspace!(ws)), "scaling $store", "close $(length(ids))"))
                 callback_counts(project) == (length(ids), length(ids)) || error("Unexpected scan callbacks")
                 project = BenchProject(; source, values=file, eager=true)
                 allocated = Base.gc_bytes()
-                reopen = @elapsed begin
-                    ws = Workspace.open_workspace(project)
-                    settle!(ws)
+                reopen = span("scaling $store", "reopen $(length(ids))") do
+                    @elapsed begin
+                        ws = Workspace.open_workspace(project)
+                        settle!(ws)
+                    end
                 end
                 push!(reopen_s, reopen)
                 push!(reopen_bytes, Base.gc_bytes() - allocated)
@@ -227,16 +243,22 @@ this process, and the time of a scan of the same items, from the opening of the 
 is idle.
 """
 function measure_work(source, ns)
-    loop = @elapsed Threads.@threads :dynamic for x in source.items
-        work(ns)
+    row = "work $(Threads.nthreads(:default))t"
+    calls = "$(length(source.items)) × $(ns ÷ 1000) µs"
+    loop = span(row, "loop $calls") do
+        @elapsed Threads.@threads :dynamic for x in source.items
+            work(ns)
+        end
     end
     with_benchmark_cache() do
         project = BenchProject(; source, eager=true, work_ns=ns)
         ws = nothing
         try
-            scan = @elapsed begin
-                ws = Workspace.open_workspace(project)
-                settle!(ws)
+            scan = span(row, "scan $calls") do
+                @elapsed begin
+                    ws = Workspace.open_workspace(project)
+                    settle!(ws)
+                end
             end
             callback_counts(project) == (length(source.items), length(source.items)) || error("Unexpected work callbacks")
             return (; loop, scan)
@@ -275,8 +297,11 @@ function measure_work_threads(repeats)
         for threads in WORK_THREADS
             output = joinpath(folder, "work_$threads.toml")
             julia = `$(Base.julia_cmd()) --startup-file=no --project=$BENCH_PROJECT --threads=$threads,$(Threads.nthreads(:interactive))`
-            run(addenv(`$julia $worker $output work`, "MB_BENCH_REPEATS" => string(repeats)))
+            span("processes", "work $(threads)t") do
+                run(addenv(`$julia $worker $output work`, "MB_BENCH_REPEATS" => string(repeats)))
+            end
             merge!(result, TOML.parsefile(output))
+            append!(TIMELINE, TOML.parsefile(output * ".timeline")["spans"])
         end
         result
     end
@@ -292,7 +317,7 @@ function measure_startup()
     return mktempdir() do folder
         seconds = map(("open", "reopen")) do opening
             output = joinpath(folder, "$opening.toml")
-            run(`$julia $script $folder $output`)
+            span(() -> run(`$julia $script $folder $output`), "processes", "startup $opening")
             TOML.parsefile(output)["compile_s"]
         end
         (open_compile_s=seconds[1], reopen_compile_s=seconds[2])
@@ -364,40 +389,43 @@ time that grows faster than the number of items, an overhead for each item above
 takes more than `LONG_CALLS_LIMIT` times the loop.
 """
 function run_benchmark(repeats::Int)
-    payload_source = prepared_source(PAYLOAD_ITEMS, PAYLOAD_ROWS)
-    scaling_sources = [prepared_source(n, 1) for n in SCALING_ITEMS]
-    measure_cache(payload_source)
-    foreach(store -> measure_scaling(scaling_sources, store), SCALING_STORES)
+    payload_source, scaling_sources = span("run", "prepare") do
+        prepared_source(PAYLOAD_ITEMS, PAYLOAD_ROWS), [prepared_source(n, 1) for n in SCALING_ITEMS]
+    end
+    span("run", "warmup") do
+        span(() -> measure_cache(payload_source), "cache", "cache")
+        foreach(store -> measure_scaling(scaling_sources, store), SCALING_STORES)
+    end
     samples = NamedTuple[]
-    for _ in 1:repeats
-        GC.gc()
-        push!(samples, merge(measure_cache(payload_source),
-            (measure_scaling(scaling_sources, store) for store in SCALING_STORES)...))
+    for repeat in 1:repeats
+        span("run", "repeat $repeat") do
+            span(GC.gc, "run", "GC")
+            push!(samples, merge(span(() -> measure_cache(payload_source), "cache", "cache"),
+                (measure_scaling(scaling_sources, store) for store in SCALING_STORES)...))
+        end
     end
     result = Dict{String,Any}(String(name) => median(getproperty.(samples, name))
         for name in keys(first(samples)))
-    merge!(result, measure_work_scans(repeats), measure_work_threads(repeats))
+    merge!(result, span(() -> measure_work_scans(repeats), "run", "work scans"),
+        span(() -> measure_work_threads(repeats), "run", "work processes"))
     ## Compile time is the same in each new process: one measurement.
-    merge!(result, Dict(String(name) => value for (name, value) in pairs(measure_startup())))
-    failed = Dict{String,Float64}()
+    merge!(result, Dict(String(name) => value for (name, value) in pairs(span(measure_startup, "run", "startup"))))
+    ## The limit of each checked measurement; a measurement above its limit fails.
+    limits = Dict{String,Float64}()
     for store in SCALING_STORES
-        for name in ("process0_exponent_$store", "reopen_exponent_$store")
-            result[name] <= MAX_EXPONENT || (failed[name] = MAX_EXPONENT)
-        end
-        result["close_s_$store"] <= CLOSE_LIMIT_S || (failed["close_s_$store"] = CLOSE_LIMIT_S)
+        limits["process0_exponent_$store"] = limits["reopen_exponent_$store"] = MAX_EXPONENT
+        limits["close_s_$store"] = CLOSE_LIMIT_S
         for (name, limit) in pairs(OVERHEAD_LIMITS)
             ## Time fails only above twice its limit.
-            limit = endswith(String(name), "us_per_item") ? 2limit : limit
-            name = "$(name)_$store"
-            result[name] <= limit || (failed[name] = limit)
+            limits["$(name)_$store"] = endswith(String(name), "us_per_item") ? 2limit : limit
         end
     end
-    for (name, value) in result
+    for name in keys(result)
         ## The overhead of the workspace has the budget of a scan, whatever the time of each call.
-        startswith(name, "process100us_us_per_item") && value > 2OVERHEAD_LIMITS.process0_us_per_item &&
-            (failed[name] = 2OVERHEAD_LIMITS.process0_us_per_item)
-        startswith(name, "process100ms_ratio") && value > LONG_CALLS_LIMIT && (failed[name] = LONG_CALLS_LIMIT)
+        startswith(name, "process100us_us_per_item") && (limits[name] = 2OVERHEAD_LIMITS.process0_us_per_item)
+        startswith(name, "process100ms_ratio") && (limits[name] = LONG_CALLS_LIMIT)
     end
-    result["failed"] = failed
+    result["limits"] = limits
+    result["failed"] = filter(((name, limit),) -> result[name] > limit, limits)
     return result
 end
