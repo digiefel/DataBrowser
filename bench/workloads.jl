@@ -21,8 +21,16 @@ const MAX_EXPONENT = 1.3
 # do not depend on the machine, so they fail the benchmark above their limit; time is noisy, so it
 # fails only above twice its limit. The limits are the budget of the workspace: a fixed cost for
 # each item, whatever the project's code does and whatever the size of its results.
-const OVERHEAD_LIMITS = (process0_us_per_item=3.0, process0_bytes_per_item=2_000.0,
-    reopen_us_per_item=3.0, reopen_bytes_per_item=2_000.0)
+const OVERHEAD_LIMITS = (process0_us_per_item=3.0, process0_bytes_per_item=2_000.0)
+# The large workspace that `measure_reopen` reopens, and the longest that its reopen may take,
+# whatever its number of items: until `open_workspace` returns and lists every item, and until a
+# client got what it asks for first.
+# TODO: 10 million items, once the scan that builds the workspace is cheap enough.
+const REOPEN_ITEMS = 1_000_000
+const OPEN_LIMIT_S = 1.0
+const USABLE_LIMIT_S = 2.0
+# The lines of the tree that DataBrowserLive reads in a window 800 pixels tall: three pages of 38.
+const TREE_ROWS = 114
 # The longest that closing an idle workspace may take, in seconds, whatever its number of items.
 const CLOSE_LIMIT_S = 5.0
 const SELECTION_SIZE = 10
@@ -382,11 +390,80 @@ function measure_cache(source)
 end
 
 """
+What DataBrowserLive asks for when it opens `examples/planets.jl`, from a tree that selects the
+items `selected` and a plot of the metadata of the items `fixed`: the layout, the views and the
+status; a page of the tree, its states and its selection; the tables of the kinds of groups, the
+tags and the metadata keys; the failed items and the inbox; and the values that the plots draw,
+the data of the selected items and the metadata of the fixed ones.
+"""
+function client!(ws, selected, fixed)
+    foreach(address -> Workspace.read(ws, address), ("layout", "views", "status"))
+    Workspace.read(ws, "view/tree/input/items"; rows=1:TREE_ROWS)
+    for state in ("scrollTop", "expanded", "failed", "collapsed", "sort", "groupby", "filter", "tags", "conditions")
+        Workspace.read(ws, "view/tree/state/$state")
+    end
+    Workspace.read(ws, "view/tree/output/selection")
+    foreach(address -> Workspace.read(ws, address), ("grouptypes", "tags", "metadata"))
+    Workspace.read(ws, "failed"; rows=1:0)
+    Workspace.read(ws, "inbox"; rows=1:TREE_ROWS)
+    ## The two plots of the selected items, and the plot of the metadata of the fixed items.
+    foreach(API.data, Workspace.materialize_items(ws, selected))
+    ws[fixed]
+    return nothing
+end
+
+"""
+The reopen of a workspace of `n` one-row items in a `DuckDBStore`, with a tree that
+selects two items, as a person leaves it. `reopen_open_s` is the time until `open_workspace` returns
+and lists every item; `reopen_usable_s`, until [`client!`](@ref) got what it asks for; and
+`reopen_idle_s`, until the workspace confirmed every computation current. `reopen_scan_s` is the
+time of the first opening, which reads and processes every item.
+"""
+function measure_reopen(n=REOPEN_ITEMS)
+    source = prepared_source(n, 1)
+    ids = [API.id(x.item) for x in source.items]
+    selected, fixed = ids[1:2], ids[round.(Int, range(1, length(ids); length=12))]
+    with_benchmark_cache() do
+        file = joinpath(dirname(Base.active_project()), "values.duckdb")
+        project = BenchProject(; source, values=file, eager=true)
+        started = time()
+        ws = Workspace.open_workspace(project)
+        local listed
+        try
+            settle!(ws)
+            Workspace.visualize!(ws, Workspace.TreeView(; selection=API.Selection(selected)); id="tree")
+            settle!(ws)
+            listed = length(Workspace.items(ws))
+        finally
+            Workspace.close_workspace!(ws)
+        end
+        scan_s = time() - started
+        project = BenchProject(; source, values=file, eager=true)
+        started = time()
+        ws = Workspace.open_workspace(project)
+        try
+            open_s = time() - started
+            length(Workspace.items(ws)) == listed || error("The reopened workspace does not list every item")
+            client!(ws, selected, fixed)
+            usable_s = time() - started
+            settle!(ws)
+            idle_s = time() - started
+            callback_counts(project) == (0, 0) || error("Reopen reran user callbacks")
+            return (reopen_open_s=open_s, reopen_usable_s=usable_s, reopen_idle_s=idle_s, reopen_scan_s=scan_s)
+        finally
+            Workspace.close_workspace!(ws)
+        end
+    end
+end
+
+"""
 Warm each operation once, then measure identical workloads with fresh caches. Return the median of
 each measurement, and under `failed` the measurements that fail their check, each with its limit:
 time that grows faster than the number of items, an overhead for each item above
-`OVERHEAD_LIMITS`, closing that takes more than `CLOSE_LIMIT_S`, or a scan with long calls that
-takes more than `LONG_CALLS_LIMIT` times the loop.
+`OVERHEAD_LIMITS`, closing that takes more than `CLOSE_LIMIT_S`, a scan with long calls that
+takes more than `LONG_CALLS_LIMIT` times the loop, or a reopen of the large workspace that takes
+more than `OPEN_LIMIT_S` to open or `USABLE_LIMIT_S` to answer a client. The large workspace is
+reopened once, as its scan takes about half a minute.
 """
 function run_benchmark(repeats::Int)
     payload_source, scaling_sources = span("run", "prepare") do
@@ -406,6 +483,7 @@ function run_benchmark(repeats::Int)
     end
     result = Dict{String,Any}(String(name) => median(getproperty.(samples, name))
         for name in keys(first(samples)))
+    merge!(result, Dict(String(name) => value for (name, value) in pairs(span(measure_reopen, "run", "reopen"))))
     merge!(result, span(() -> measure_work_scans(repeats), "run", "work scans"),
         span(() -> measure_work_threads(repeats), "run", "work processes"))
     ## Compile time is the same in each new process: one measurement.
@@ -413,13 +491,14 @@ function run_benchmark(repeats::Int)
     ## The limit of each checked measurement; a measurement above its limit fails.
     limits = Dict{String,Float64}()
     for store in SCALING_STORES
-        limits["process0_exponent_$store"] = limits["reopen_exponent_$store"] = MAX_EXPONENT
+        limits["process0_exponent_$store"] = MAX_EXPONENT
         limits["close_s_$store"] = CLOSE_LIMIT_S
         for (name, limit) in pairs(OVERHEAD_LIMITS)
             ## Time fails only above twice its limit.
             limits["$(name)_$store"] = endswith(String(name), "us_per_item") ? 2limit : limit
         end
     end
+    limits["reopen_open_s"], limits["reopen_usable_s"] = OPEN_LIMIT_S, USABLE_LIMIT_S
     for name in keys(result)
         ## The overhead of the workspace has the budget of a scan, whatever the time of each call.
         startswith(name, "process100us_us_per_item") && (limits[name] = 2OVERHEAD_LIMITS.process0_us_per_item)
