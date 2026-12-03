@@ -731,7 +731,7 @@ The fields come in three parts:
 
 - the *facts*, which nothing else gives, and which `catalog.lmdb` saves;
 - the *indexes*, which the bookkeeper builds from the facts so that it finds things fast, and which
-  `catalog.lmdb` saves too, for now (see `Catalog.jl`);
+  `catalog.lmdb` saves too, so that opening builds almost nothing again (see `Catalog.jl`);
 - the *session state*: what runs, what waits and what is held in memory, which a new session starts
   again from nothing.
 """

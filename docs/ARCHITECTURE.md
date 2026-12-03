@@ -245,7 +245,7 @@ maker, type and metadata of each value. The *indexes* are what the bookkeeper bu
 to find things fast, such as `versions`, `claims`, `memberships`, `depth`, `height` and the linked
 lists of the edges. The *session state* is what runs, waits or is held in memory, such as `queue`,
 `priority`, `waiting` and `held`, and a new session starts it from nothing. `catalog.lmdb` saves the
-facts and, for now, most of the indexes.
+facts and most of the indexes, so that opening runs no computation and builds only a few indexes again.
 
 ### Who writes what
 

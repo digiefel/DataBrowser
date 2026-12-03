@@ -37,8 +37,9 @@
 # version of the layout of its entry changes, when its entry cannot be read, as when the type of an
 # argument is no longer defined, and when the folder `catalog.lmdb` is deleted.
 #
-# TODO(fields): the entries mirror the columns of the catalog, linked lists, heights and counts
-# included; they should hold only the facts, and opening build the rest (see `Catalog`).
+# TODO(opening): opening decodes every entry into memory, which takes a time proportional to the
+# number of items. A workspace of up to 10 million items should open in under 1 s, reading entries
+# when something needs them (see the steps of docs/plans/catalog.md).
 
 const CATALOG_FILENAME = "catalog.lmdb"
 

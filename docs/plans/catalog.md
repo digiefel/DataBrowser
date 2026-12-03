@@ -14,8 +14,9 @@ item "Open a workspace with no work per item" in [0.2.3](../roadmap.md) tracks t
 
 ## What the user gets
 
-- Opening a project shows the last session's tree, selection and windows at once. Opening reads
-  only what the clients show, so its time follows what is visible, whatever the number of items.
+- Opening a project shows the last session's tree, selection and windows at once: in under 1 s for
+  any workspace of up to 10 million items. Opening reads only what the clients show and builds
+  nothing again, so its time follows what is visible, whatever the number of items.
 - Reopening reuses work: an unchanged source item is not read again, and its items are not
   processed again, as long as their stores keep their values.
 - The workspace saves each change as it happens. Any exit, even a killed Julia, loses only the
@@ -221,12 +222,10 @@ same:
 
 Each step ends with a measured change on the test project:
 
-1. Save in `catalog.lmdb` only the facts, which nothing else gives, and build the rest at opening.
-   Today it also saves most of the indexes, linked lists, heights and counts included; the fields
-   of `Catalog` in `Tables.jl` say which are facts, indexes and session state. Measured: the size of the file and the time
-   of opening on the test project.
-2. Keep only the numbers of the computations in memory, and check the code per kind and type.
-   Measured: time to the first frame and memory, at 73,000 items and on a synthetic million, and
-   the time of a page of a group of a million members in a view's order.
-3. Read a page of a group in the order of a view from `catalog.duckdb`, as described above.
+1. Keep only the numbers of the computations in memory, and check the code per kind and type.
+   Today opening decodes every entry of `catalog.lmdb` into memory, which takes a time
+   proportional to the number of items. Measured: time to the first frame and memory, at 73,000
+   items and on a synthetic 10 million, against 1 s; and the time of a page of a group of a million
+   members in a view's order.
+2. Read a page of a group in the order of a view from `catalog.duckdb`, as described above.
    Measured: the time of a page of a group of a million members.
