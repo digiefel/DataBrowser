@@ -83,4 +83,6 @@ export Computation,
     subscribe,
     write!
 
+include("Precompile.jl")
+
 end
