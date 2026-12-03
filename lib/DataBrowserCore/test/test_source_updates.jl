@@ -49,23 +49,26 @@ end
         try
             wait_workspace_idle!(ws; timeout=20)
             @test [API.data(item).value for item in API.items(ws[["a", "b"]])] == [[2.0], [3.0]]
-            select!(ws, ["a", "b"])
+            tree = visualize!(ws, TreeView(; selection=API.Selection(["a", "b"])); id="tree")
+            ## The selection is an item too, which no file gives.
+            from_files() = setdiff(items_of(ws), [API.id(selection(tree))])
 
             write(b, "c 16")
-            @test timedwait(() -> items_of(ws) == ["a", "c"], 20) === :ok
+            @test timedwait(() -> from_files() == ["a", "c"], 20) === :ok
             @test API.data(ws["c"]).value == [4.0]
 
             rm(b)
-            @test timedwait(() -> items_of(ws) == ["a"], 20) === :ok
+            @test timedwait(() -> from_files() == ["a"], 20) === :ok
             write(b, "b 25")
-            @test timedwait(() -> items_of(ws) == ["a", "b"], 20) === :ok
+            @test timedwait(() -> from_files() == ["a", "b"], 20) === :ok
             # `b` stays selected while the file gives other items or none, and is shown again when
             # the file gives it again.
-            @test selection(ws).id == ["a", "b"]
+            @test API.members(selection(tree)) == ["a", "b"]
             @test [API.data(item).value for item in API.items(ws[["a", "b"]])] == [[2.0], [5.0]]
             @test isempty(workspace_status(ws).errors)
         finally
             close_workspace!(ws)
+            rm(joinpath(dirname(Base.active_project()), "databrowser.toml"); force=true)
         end
     end
 end

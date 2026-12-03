@@ -38,7 +38,7 @@ julia --project=bench --threads=auto test/runtests.jl Core test_workspace.jl
 julia --project=bench --threads=auto test/runtests.jl bench
 julia --project=bench --threads=auto test/runtests.jl bench --force
 
-# Measure clean precompilation again, regardless of previous results.
+# Precompile from a clean cache again, regardless of previous results.
 julia --project=bench --threads=auto test/runtests.jl precompile --force
 ```
 
@@ -66,6 +66,24 @@ data and analysis metadata update without a REPL command or an explicit call to 
 - TODO: measure memory-limit spilling with a workload that checks recovered values. The old stress
   case allocated 150 MiB but only established that two payloads were nonempty.
 
+## Faster runs with a sysimage
+
+A *sysimage* is a file that Julia loads as it starts, here with the third-party packages of the
+bench environment, such as Makie and DuckDB, already loaded. With it, `using DataBrowser` takes
+about 1.3 s instead of 10 s, and the packages of this repository precompile in about 65 s instead
+of 100 s, because their precompilation no longer loads Makie in each of their processes. Build it
+on macOS, which takes about 8 minutes and up to 6 GB of memory:
+
+```sh
+julia scripts/sysimage.jl
+```
+
+When `bench/depot/sys.dylib` exists, the runner starts every process with it: package tests,
+precompilation and the benchmark. Users run Julia without the image.
+
+The image keeps the versions of the packages it was built with. So when `bench/Manifest.toml`
+changes, the runner stops and asks to build the image again.
+
 ## What runs again
 
 The runner stores successful input fingerprints in ignored `bench/results/checks.toml`. A package
@@ -80,12 +98,9 @@ selected tests and benchmarks; it only forces clean compilation with the `precom
 Clean compilation runs when package code or its resolved dependencies change. The runner removes
 the compiled code of the DataBrowser packages from its dedicated depot and precompiles the benchmark
 environment, including its available extensions. It then loads DataBrowser with automatic package
-precompilation forbidden: a missing cache fails this check. `precompile_s` includes
-preparation and this import check, so compare it only with
-runs using this command. Dependencies such as Makie keep their compiled code between runs:
-recompiling them took about 220 s in each full verification and
-measured nothing about DataBrowser. When a resolved dependency changes, Julia recompiles it during
-that run, and `precompile_s` of that run includes it. Installed package sources and binary
+precompilation forbidden: a missing cache fails this check. Dependencies such as Makie keep their
+compiled code between runs: recompiling them took about 220 s in each full verification. When a
+resolved dependency changes, Julia recompiles it during that run. Installed package sources and binary
 artifacts are shared, and Julia's bundled resources remain available. Subsequent tests and
 benchmarks use the compiled cache. Test-only and documentation edits do not trigger clean
 compilation.
@@ -97,12 +112,22 @@ verification once when the change is ready. The full command reuses successful u
 ## Measurements
 
 `bench/status.txt` is the record of the measurements: each run of the engine benchmark writes its
-section of the file when it ends, also when a check fails, and marks each failed measurement with
-its limit. A full run also writes the section of precompilation; a benchmark-only run keeps it as it
-was. Package test runs record their results in ignored `bench/results/checks.toml` only.
-The file identifies measurement dates and input fingerprints. Each change that affects performance
-commits the file from a benchmark run on that change, so `git log -p bench/status.txt` shows the
-effect of each change. Compare timings on the same machine, Julia version, thread count and workload.
+section of the file when it ends, also when a check fails. It shows the limit of each measurement
+that has one, and marks the measurements above their limit as `FAILED`. Package test runs record
+their results in ignored `bench/results/checks.toml` only. The file identifies measurement dates and
+input fingerprints. Each change that affects performance commits the file from a benchmark run on
+that change, so `git log -p bench/status.txt` shows the effect of each change. Compare timings on the
+same machine, Julia version, thread count and workload. Each run also writes `bench/timeline.toml`,
+the *timeline* of the run: when each of its workloads started and stopped. It is committed with
+`bench/status.txt`.
+
+To see those runs, open `bench/results/timeline.html`, which each run of the engine benchmark
+rebuilds; `julia bench/timeline.jl` rebuilds it alone, in about 5 s. The page
+lists the commits of all local branches with their runs. It compares each measurement of one run, the
+*head*, with another run, the *base*, next to a chart of its last 20 runs. At first the head is the
+newest run and the base the run before it: click a run to make it the base, and click it again to
+make it the head. A change is marked as worse or better only when it is larger than three times the
+usual spread of those runs. The page also shows the timeline of the head run, if it has one.
 
 The engine workload uses prepared type-API values: 200 items × 10,000 rows × four Float64 columns.
 Throughput uses logical uncompressed payload bytes. `reopen_ms` is the time to open the workspace
@@ -110,35 +135,47 @@ of these 200 items again from its cache, until it is idle. User callbacks return
 numerical analysis or parsing is profiled. Measurements are medians of three runs after one warmup;
 `MB_BENCH_REPEATS` controls repetitions.
 
+The name of each measurement starts with its workload. In the three workloads that scan a source,
+the name says how long each `process` call takes: `process0`, `process100us` and `process100ms`.
+Each scan is timed from the opening of the workspace until it is idle.
+
 A scaling sweep checks that the time to open a workspace grows in proportion to its number of
 items. It opens workspaces of 2,500, 10,000 and 40,000 items of one row each, each in a new cache,
 with a project whose items are `eager`, so that each item is read and processed; `read` and `process`
 only return prepared values, so the sweep measures the overhead of the workspace. The sweep runs
 twice: once with the items kept in the default `MemoryStore`, and once in a `DuckDBStore` file,
 with the same limits. The name of each measurement of the sweep ends with its store, as in
-`scan_us_per_item_memory` and `scan_us_per_item_duckdb`. `scan_us_per_item` is the time per item of
-the first opening at 40,000 items: the scan of the source until the workspace is idle, plus closing
-the workspace, which saves the index and writes the `DuckDBStore` file. `reopen_us_per_item` is the
-time per item to open the workspace again from that index until it is idle. `scan_bytes_per_item`
-and `reopen_bytes_per_item` are the bytes that all threads allocate per item in the same two
-openings.
+`process0_us_per_item_memory` and `process0_us_per_item_duckdb`. `process0_us_per_item` is the time
+per item of the first opening at 40,000 items. `close_s` is the time in seconds to close that idle
+workspace, which saves the index and writes the `DuckDBStore` file; it fails above 5 s, whatever the
+number of items. `reopen_us_per_item` is the time per item to open the workspace again from that
+index until it is idle. `process0_bytes_per_item` and `reopen_bytes_per_item` are the bytes that all
+threads allocate per item in the same two openings.
 
 The overhead of the workspace has a budget: a fixed cost per item of about 3 µs and 2,000 bytes,
 whatever the project's code and the size of its results. The benchmark fails when the bytes per item
 of either opening exceed 2,000; allocations do not depend on the machine. Time is noisy, so it fails
-only above twice the budget, 6 µs per item. `scan_exponent` and `reopen_exponent` are the slopes of log(time) against log(number of
-items) over the three sizes: 1 means the time is proportional to the number of items, 2 means it
-is proportional to its square. Fixed costs weigh more at small sizes, so exponents below 1 are
-common. The workload fails when an exponent is above 1.3. This limit leaves room for timing noise
-and for n log n growth, about 1.1 at these sizes.
+only above twice the budget, 6 µs per item. `process0_exponent` and `reopen_exponent` are the slopes
+of log(time) against log(number of items) over the three sizes: 1 means the time is proportional to
+the number of items, 2 means it is proportional to its square. Fixed costs weigh more at small
+sizes, so exponents below 1 are common. The workload fails when an exponent is above 1.3. This limit
+leaves room for timing noise and for n log n growth, about 1.1 at these sizes.
 
-The budget holds whatever time the project's code takes. A scan of 2,000 items whose `process`
-works for 1 ms on each item, allocating as real code does, runs once in the workspace and once in a
-plain `Threads.@threads` loop of the same calls. `work_overhead_us_per_item` is the difference
-between the two, per item, from the opening of the workspace until it is idle; it fails above
-6 µs, as `scan_us_per_item` does. Work that the workspace does on the threads of the workers, such
-as waiting for the disk, shows here and not in the scan of the scaling sweep, whose calls take no
-time.
+The budget holds whatever time the project's code takes. In the other two scans, `process` works for
+some time on each item, allocating as real code does. Each scan runs once in the workspace and once
+in a plain `Threads.@threads` loop of the same calls, and each has 2 s of work for one thread:
+
+- `process100us`: 20,000 items of 0.1 ms. `process100us_us_per_item` is the time per item beyond the
+  loop; it fails above 6 µs, as `process0_us_per_item` does. Work that the workspace does on the
+  threads of the workers, such as waiting for the disk, shows here and not in the scaling sweep,
+  whose calls take no time.
+- `process100ms`: 20 items of 100 ms. `process100ms_ratio` is the time of the scan divided by the
+  time of the loop: 1 when the workspace keeps every worker thread as busy as the loop does. It
+  fails above 1.2.
+
+These two scans run with the threads of the benchmark, and again in a new Julia process with 4
+threads, and with 1 thread, where only `process100ms` runs. The name of each measurement ends with
+its number of threads, as in `process100ms_ratio_4t`.
 
 Two measurements count compiling. Once precompilation is over, opening a project should run
 compiled code only. `bench/startup.jl` opens, in a new Julia process, a project of
@@ -147,3 +184,7 @@ sends, as the precompile workload of DataBrowser does, with the same callbacks u
 `open_compile_s` is the compile time of that process from the end of its `using` lines, and
 `reopen_compile_s` the same for a second process that opens the same workspace again: both count
 the code that compiles again for each project.
+
+`benchmark_s` is the time of the whole benchmark, from the start of its Julia process until that
+process ends, including the processes that it starts for other numbers of threads and for
+`bench/startup.jl`.

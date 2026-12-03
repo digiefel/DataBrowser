@@ -1,5 +1,6 @@
 using CSV
 using DataFrames: DataFrame, nrow
+using Grafico: @plot, mapping, visual
 
 # A project for the precompile workload, on the CSV files of `PRECOMPILE_FIXTURES`. The functions of
 # a user's project compile when the project first runs; this project runs the package code around
@@ -28,26 +29,24 @@ const PRECOMPILE_FIXTURES = joinpath(@__DIR__, "..", "test", "fixtures", "TASE")
 # that DataBrowserLive sends: when it opens, while the workspace works, and as a person selects,
 # expands, scrolls and sorts. So the first replies to the application come from compiled code.
 # `ids` are the items of the workspace.
-# TODO: also load the page of the plot view, which the application shows from the address in the
-# state `url` of the view.
 function _precompile_browser(workspace, ids)::Nothing
     ## The views of `open_browser`, whose code `precompile` compiles without starting the application.
-    visualize!(workspace, TreeView(); id="tree")
-    visualize!(workspace, TableView(); id="table")
-    visualize!(workspace, PlotView(); id="plot")
-    visualize!(workspace, ValueView(); id="value")
+    tree = visualize!(workspace, TreeView(); id="tree")
+    visualize!(workspace, MetadataTable(; selection=selection(tree)); id="metadata")
+    visualize!(workspace, PlotView(; items=selection(tree)); id="plot")
+    visualize!(workspace, SmartView(; items=selection(tree)); id="data")
     precompile(open_browser, (typeof(workspace),))
     first_ids = first(ids, 2)
     messages = Dict{String,Any}[
         Dict("op" => "hello"),
         (Dict("op" => "subscribe", "address" => address) for address in
             ("views", "layout", "status", "failed", "inbox", "view/tree/input/items", "view/tree/output/selection",
-             "view/tree/state/expanded", "view/table/input/rows", "view/value/input/items", "view/plot/state/url"))...,
+             "view/tree/state/expanded", "view/metadata/input/items", "view/data/input/items"))...,
         (Dict("op" => "read", "address" => address) for address in
             ("layout", "views", "status", "types", "view/tree/state/scrollTop", "view/tree/state/expanded",
-             "view/tree/state/failed", "view/tree/output/selection", "view/table/state/scrollTop",
-             "view/value/state/image", "view/value/state/expanded", "view/plot/state/plots",
-             "view/plot/state/plot", "view/plot/state/url"))...,
+             "view/tree/state/failed", "view/tree/output/selection", "view/metadata/state/scrollTop",
+             "view/data/state/views", "view/data/state/expanded", "view/plot/state/plots",
+             "view/plot/state/plot"))...,
         Dict("op" => "read", "address" => "timeline", "columns" => ["time", "reads"]),
         Dict("op" => "read", "address" => "errors", "rows" => [0, 10], "columns" => ["id", "call", "summary"]),
         Dict("op" => "read", "address" => "failed", "rows" => [0, 0]),
@@ -56,18 +55,19 @@ function _precompile_browser(workspace, ids)::Nothing
         Dict("op" => "write", "address" => "view/tree/state/expanded", "value" => String[]),
         Dict("op" => "write", "address" => "view/tree/output/selection", "value" => first_ids),
         ## A part of the data of an item that a person selects, which the other windows highlight.
-        Dict("op" => "write", "address" => "view/value/output/selection", "value" => Dict(first(filter(id -> endswith(id, ".csv"), ids)) => Any[[1, 2], ":"])),
+        Dict("op" => "write", "address" => "view/data/output/selection", "value" => Dict(first(filter(id -> endswith(id, ".csv"), ids)) => Any[[1, 2], ":"])),
         Dict("op" => "read", "address" => "view/tree/input/items", "rows" => [0, 2], "columns" => ["id"]),
         Dict("op" => "read", "address" => "view/tree/input/items", "rows" => [0, 20], "columns" => ["label"]),
         Dict("op" => "write", "address" => "view/tree/state/scrollTop", "value" => 0),
-        Dict("op" => "read", "address" => "view/table/input/rows", "rows" => [0, 0]),
-        Dict("op" => "read", "address" => "view/table/input/rows", "rows" => [0, 50], "columns" => ["id", "readiness", "label"]),
-        Dict("op" => "write", "address" => "view/table/state/sortBy", "value" => "label"),
-        Dict("op" => "write", "address" => "view/table/state/descending", "value" => true),
-        Dict("op" => "read", "address" => "view/value/input/items", "rows" => [0, 20], "columns" => ["id", "label"]),
-        (Dict("op" => "read", "address" => "view/value/input/items", "path" => [id], "rows" => [0, 0],
+        Dict("op" => "read", "address" => "view/metadata/input/items", "rows" => [0, 0]),
+        Dict("op" => "read", "address" => "view/metadata/input/items", "rows" => [0, 50], "columns" => ["id", "readiness", "label"]),
+        Dict("op" => "write", "address" => "view/metadata/state/sort", "value" => [["label", true]]),
+        Dict("op" => "read", "address" => "view/metadata/state/sort"),
+        Dict("op" => "read", "address" => "view/metadata/input/items", "rows" => [0, 50], "columns" => ["id", "readiness", "label"], "sort" => [["label", true]]),
+        Dict("op" => "read", "address" => "view/data/input/items", "rows" => [0, 20], "columns" => ["id", "label"]),
+        (Dict("op" => "read", "address" => "view/data/input/items", "path" => [id], "rows" => [0, 0],
             "ranges" => [[0, 0]], "range" => [0, 0], "fields" => [0, 0]) for id in first_ids)...,
-        Dict("op" => "read", "address" => "view/value/input/items", "path" => [first(filter(id -> endswith(id, ".csv"), ids)), "subitems"]),
+        Dict("op" => "read", "address" => "view/data/input/items", "path" => [first(filter(id -> endswith(id, ".csv"), ids)), "subitems"]),
     ]
     server = serve(workspace)
     socket = Sockets.connect(sockets(workspace) * "-host.sock")
@@ -96,8 +96,25 @@ function _precompile_browser(workspace, ids)::Nothing
     return nothing
 end
 
+# Open a plot window that draws a plot of the selected items, as DataBrowserLive does, so that the
+# first plot of a session comes from compiled code.
+function _precompile_plot(workspace)::Nothing
+    plot = @plot mapping(:data.Current_A => "Current (A)", :data.VoltageHigh_V; color = :filename) begin
+        visual(WgpuMakie.Makie.Scatter; markersize = 4)
+    end
+    visualize!(workspace, PlotView(plot; items=selection(views(workspace)["tree"])); id="plot")
+    windows = DataBrowserPlots.plot_windows(workspace)
+    DataBrowserCore.request(windows, "plot/precompile", "plot.open", Dict("view" => "plot", "width" => 600, "height" => 400))
+    state() = first(read(windows, "plot/precompile/status").fields).value
+    timedwait(() -> state() != "loading", 120)
+    state() == "drawn" || error("The plot window of the precompile workload is '$(state())'")
+    read(windows, "plot/precompile/output")
+    close(windows)
+    return nothing
+end
+
 # Open a workspace of the precompile project on the fixtures, read its processed items, select
-# every item and serve it as `open_browser` does; then open it again from the cache.
+# every item, serve it as `open_browser` does and draw a plot; then open it again from the cache.
 function _precompile_engine()::Nothing
     # A project keeps its saved data beside the active environment, which is the user's: a temporary
     # environment keeps it away from the user's files.
@@ -108,16 +125,16 @@ function _precompile_engine()::Nothing
         workspace = open_workspace(project)
         wait_workspace_idle!(workspace)
         workspace_status(workspace)
-        ids = query_items(workspace)
+        ids = sort!(items(workspace))
         items(workspace[ids])
-        select!(workspace, ids)
-        selection(workspace)
         _precompile_browser(workspace, ids)
+        select!(views(workspace)["tree"], filter(endswith(".csv"), ids)[1:2])
+        _precompile_plot(workspace)
         close_workspace!(workspace)
         # Open the folder again: now the items come from the cache.
         workspace = open_workspace(project)
         wait_workspace_idle!(workspace)
-        items(workspace[query_items(workspace)])
+        items(workspace[items(workspace)])
         close_workspace!(workspace)
         Base.set_active_project(environment)
     end

@@ -8,7 +8,14 @@ using PrecompileTools: @compile_workload, @setup_workload
 
 export @plot, @invisible, @manipulate, manipulate, figure, spec, ydims, fit, aggregate
 export coord, legend, plot_theme, ComposedFigure
-export AbstractMark, CircleMark, RectMark, PolygonMark, LineMark, Segment, TextMark, T, U, R, Style, mark, graphic_mark
+export annotate, inset, layout, colorbar
+export inspector
+public mark_handles
+public graphic, set_line, set_visual, set_plottype, set_visible, add_line, remove_line, move_line
+public set_mapping, set_analysis, set_scale, set_coord, set_legend, set_theme, set_inspector
+public add_inset, set_inset, remove_inset, set_layout, set_colorbar, move_mark
+export AbstractMark, CircleMark, RectMark, PolygonMark, LineMark, Segment, TextMark, T, U, R, Style
+export VSpanMark, HSpanMark, VLineMark, HLineMark, ArrowMark, rel, px
 export SectorMark, Wedge, RibbonMark
 export boundingbox, anchor, beside, above, atop
 export hideinnerdecorations!, deleteemptyaxes!
@@ -54,14 +61,19 @@ include("draw.jl")
 include("paginate.jl")
 include("fitting.jl")
 include("aggregate.jl")
+include("inspector.jl")
+include("annotations.jl")
 include("declaration.jl")
 include("expansion.jl")
 include("figure.jl")
 include("compose.jl")
 include("layout.jl")
 include("marks.jl")
+include("graphics/placed.jl")
 include("manipulate.jl")
 include("reactive.jl")
+include("code.jl")
+include("editing.jl")
 include("graphics/plotmarks.jl")
 include("graphics/frames.jl")
 include("motion/values.jl")
@@ -79,10 +91,7 @@ include("motion/morph/blend.jl")
 include("motion/morph/layout.jl")
 include("motion/morph/render.jl")
 include("motion/morph/snapshot.jl")
-include("motion/record.jl")
-include("portable/observables.jl")
-include("portable/retained.jl")
-include("portable/compute.jl")
+include("save.jl")
 
 @setup_workload begin
     rows = [(x=x, y=2x + offset, chip=chip)
@@ -94,6 +103,14 @@ include("portable/compute.jl")
             legend(color = "chip $(:chip)")
         end
         figure(ordinary)
+        edited = set_visual(ordinary, 1, :markersize, 10)
+        edited = set_visible(set_visual(edited, 1, :color, :crimson), 2, false)
+        edited = set_legend(set_legend(edited, :position, :inside), :halign, 0.9)
+        edited = set_theme(edited; base = :dark, key = :fontsize, value = 16)
+        edited = set_coord(set_mapping(edited, nothing, :x, :chip), :yscale, log10)
+        edited = set_inspector(edited, inspector(:chip; title = "T", digits = 3))
+        figure(edited)
+        repr(edited)
     end
 end
 

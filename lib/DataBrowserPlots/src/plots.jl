@@ -96,3 +96,13 @@ function Grafico.figure(plot::RegisteredPlot, workspace::Workspace.Workspace, id
     plot.draw(data, metadata, figure)
     return figure
 end
+
+"""
+    figure(plot::Graphic, workspace, ids) -> Makie.Figure
+
+The figure of a plot made by `@plot`, for the items `ids` of `workspace`, with the same waits and
+errors as `workspace[ids]`. A plot with data of its own, such as `data(table)`, draws that
+data in place of the items.
+"""
+Grafico.figure(plot::Graphic, workspace::Workspace.Workspace, ids::AbstractVector{<:AbstractString}) =
+    Grafico.takes_input(plot) ? Grafico.figure(plot, workspace[ids]) : Grafico.figure(plot)

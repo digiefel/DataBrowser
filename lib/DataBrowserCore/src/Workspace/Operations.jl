@@ -69,7 +69,7 @@ end
     modify_workspace!(workspace; rebuild=false, cache=nothing)
 
 Rebuild `workspace` in place, with the sources that its project has now. Omitted `cache` stays as it
-is. `rebuild=true` empties the cache first; it is not a stored setting. The selection and the tags
+is. `rebuild=true` empties the cache first; it is not a stored setting. The selections and the tags
 stay. If a source does not open, the workspace closes.
 
 A failed rebuild leaves the workspace closed. Changes to project code do not need a rebuild: an open
@@ -90,6 +90,11 @@ function modify_workspace!(
             fresh = open_sources(workspace.project) do opened
                 Workspace(workspace.project, opened, workspace.folder, workspace.locked; rebuild,
                     cache=something(cache, workspace.disk_cache))
+            end
+            ## The items that views and scripts assigned stay, such as selections. Without a
+            ## catalog, only the workspace itself has those that no view selects.
+            for (x, value) in (@atomic workspace.engine.assigned)
+                assign!(fresh, x, value)
             end
             ## What a browser keeps of the workspace stays: its lock, its shared state, its views, its
             ## generation. The table `items` comes last, with its catalog: a frame that finds it open
@@ -120,7 +125,7 @@ end
 
 """
 Empty the cache and read the sources again: every source item is read again, and each metadata name
-takes the type of its first new value. The selection and the tags stay.
+takes the type of its first new value. The selections and the tags stay.
 """
 function rebuild_cache!(workspace::Workspace)::Nothing
     workspace.closed && error("The cache can be rebuilt only while the workspace is open")
@@ -177,6 +182,9 @@ function stop!(workspace::Workspace)::Nothing
     notify(workspace.views.event)
     notify(workspace.views.changed)
     for task in lock(copy, workspace.background_tasks)
+        ## On SIGTERM, Julia runs the hook of `open_workspace` in the task that thread 1 runs, which
+        ## can be one of these. That task cannot finish before this function returns.
+        task === current_task() && continue
         try
             wait(task)
         catch error
@@ -221,27 +229,12 @@ function stop!(workspace::Workspace)::Nothing
 end
 
 """
-    select!(workspace, ids)
-
-Make the values with the public `ids` the workspace's selection. A browser open on the workspace
-follows it, and reveals the values. An empty list clears the selection. [`selection`](@ref) reads
-it.
-"""
-function select!(workspace::Workspace, ids::AbstractVector{<:AbstractString})::Nothing
-    unknown = filter(x -> !haskey(workspace, x), ids)
-    isempty(unknown) || error("The workspace has no item with the id(s) ", join(unknown, ", "))
-    share!(_ -> (; selection=collect(String, ids)), workspace)
-    return nothing
-end
-
-"""
     share!(change, workspace)
 
 Internal. Replace the [`Shared`](@ref) state of `workspace` with the current one merged with
 `change(shared)`, a named tuple of the parts that change, at the next generation, and wake
 [`answer!`](@ref) and [`tell!`](@ref). Writers take `workspace.shared_lock`, one at a time, and `change` runs under it,
-so that `tag!` writes `tags.txt` in the order of the changes. A browser restores its saved selection
-this way.
+so that `tag!` writes `tags.txt` in the order of the changes.
 """
 function share!(change::Function, workspace::Workspace)::Nothing
     @lock workspace.shared_lock begin

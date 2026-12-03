@@ -77,7 +77,7 @@ end
 
 col_labels!(fig, aes, scale) = facet_labels!(fig, aes, scale, :col)
 row_labels!(fig, aes, scale) = facet_labels!(fig, aes, scale, :row)
-panel_labels!(fig, aes, scale) = facet_labels!(fig, aes, scale, :layout)
+panel_labels!(fig, aes, scale) = facet_labels!(fig, aes, scale, :wrap)
 
 # Consistent axis labels
 
@@ -132,7 +132,7 @@ span_ylabel!(fig, aes) = span_label!(fig, aes, :y)
 
 function facet_wrap!(fig, aes::AbstractMatrix{AxisEntries}; facet)
 
-    scale = extract_single(AesLayout, aes[1].categoricalscales)
+    scale = extract_single(AesWrap, aes[1].categoricalscales)
     isnothing(scale) && return
 
     # Link axes and hide decorations if appropriate

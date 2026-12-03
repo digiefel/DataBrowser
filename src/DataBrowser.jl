@@ -26,10 +26,10 @@ The other packages export the rest of the API: the types and methods of a projec
 declarations of Grafico. Load them by name when you need them, as in
 `using DataBrowser, DataBrowserCore`.
 
-`using DataBrowser` also loads WGLMakie, which draws the plot views, and WGLMakie becomes the
-active Makie backend. To display figures of your own with another backend, load that backend after
-DataBrowser, as in `using DataBrowser, GLMakie`, or call its `activate!`. The plot views are drawn
-with WGLMakie whichever backend is active.
+`using DataBrowser` also loads WgpuMakie, which draws the plot windows of the clients, and
+WgpuMakie becomes the active Makie backend. To display figures of your own with another backend,
+load that backend after DataBrowser, as in `using DataBrowser, GLMakie`, or call its `activate!`.
+The plot windows are drawn with WgpuMakie whichever backend is active.
 """
 module DataBrowser
 
@@ -41,9 +41,8 @@ using DataBrowserSources
 using DataBrowserCore
 using DataBrowserPlots
 
-# WGLMakie draws the figure of each plot view in a web page that Bonito serves. Loading the two
-# gives `serve_plots` of DataBrowserPlots its method.
-import Bonito, WGLMakie
+# WgpuMakie draws the figure of each plot window of a client, and gives `plot_windows` its method.
+import WgpuMakie
 
 include("REPLs.jl")
 include("RuntimeInterface.jl")

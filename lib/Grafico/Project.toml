@@ -19,7 +19,6 @@ Isoband = "f1662d9f-8043-43de-a69a-05efc1cc6ff4"
 KernelDensity = "5ab0869b-81aa-558d-bb23-cbf5423bbe9b"
 LinearAlgebra = "37e2e46d-f89d-539d-b4ee-838fcccc9c8e"
 Loess = "4345ca2d-374a-55d4-8d30-97f9976e7612"
-Logging = "56ddb016-857b-54e1-b83d-db4d58db5568"
 Makie = "ee78f7c6-11fb-53f2-987a-cfe4a2b5a57a"
 Measurements = "eff96d63-e80a-5855-80a2-b1b0885c5ab7"
 NaturalSort = "c020b1a1-e9b0-503a-9c33-f039bfc54a85"
@@ -34,18 +33,13 @@ StructArrays = "09ab397b-f2b6-538f-b94a-2f83cf4a842a"
 Tables = "bd369af6-aec1-5ad0-b16a-f7cc5008161c"
 
 [weakdeps]
-Bonito = "824d6782-a2ef-11e9-3a09-e5662e0c26f8"
 CairoMakie = "13f3f980-e62b-5c42-98c6-ff1f3baf88f0"
-WGLMakie = "276b4fcb-3e11-5398-bf8b-a0c2d153d008"
 
 [extensions]
 GraficoCairoMakieExt = "CairoMakie"
-GraficoWGLMakieExt = ["WGLMakie", "Bonito"]
 
 [compat]
-Bonito = "5.3"
 CairoMakie = "0.15"
-WGLMakie = "0.13.16"
 ForwardDiff = "1"
 LinearAlgebra = "1"
 Makie = "0.24"

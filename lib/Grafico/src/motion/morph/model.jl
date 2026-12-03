@@ -24,7 +24,7 @@ function (curve::_ChartCurve)(start, u)
     _MorphedPlot(curve.transition, clamp(Float64(curve.ease(u)), 0, 1))
 end
 
-_chart_declaration(value) = value isa Union{AbstractAlgebraic,Result,PlotLines,Scaled,Declaration,ComposedFigure,Makie.GridLayoutSpec}
+_chart_declaration(value) = value isa Union{AbstractAlgebraic,Result,Graphic,ComposedFigure,Makie.GridLayoutSpec}
 _chart_declaration(::Nothing) = true
 _chart_declaration(value::Makie.Observable) = _chart_declaration(value[])
 _can_morph_charts(a, b) = _chart_declaration(a) && _chart_declaration(b) && !(a === nothing && b === nothing)

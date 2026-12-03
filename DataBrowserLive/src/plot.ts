@@ -1,10 +1,15 @@
-// The declaration is in Julia: kind :plot, input items, state plot, plots and url.
-// The Julia host draws the figure with WGLMakie in a web page of its own, and the state `url`
-// holds the address of that page. This renderer shows the page, under the label of the plot that
-// the page draws. The state `plots` holds the labels of the plots that fit the items, and the
-// command `plot.choose` writes the one that the user picks among them to the state `plot`.
-// TODO: draw the figure here, from values that arrive through the runtime interface.
+// The declaration is in Julia: kind :plot, input items, state plot and plots.
+// The state `plot` holds a plot made by `@plot`, or the label of a registered plot. The state
+// `plots` holds the labels of the registered plots that fit the items, and the command
+// `plot.choose` writes the one that the user picks among them to the state `plot`.
+//
+// Each window that shows the view is a plot window of the host, with a figure of its own. The
+// host makes the messages that draw the figure, and the viewer of WgpuMakie draws them:
+//
+//     plot/<id>/output ──▶ viewer ──▶ canvas        plot/<id>/confirmed ◀── the messages applied
+//     plot/<id>/input  ◀── viewer ◀── mouse         plot/<id>/size      ◀── the size of the window
 
+import { openViewer } from '../../lib/WgpuMakie/web/viewer.js'
 import { commands } from './commands'
 import { pick } from './picker'
 import { renderer } from './renderer'
@@ -21,12 +26,13 @@ commands.set('plot.choose', {
 
 export default renderer('plot', (el, rt, view) => {
   const chosen = document.createElement('button')
-  const frame = document.createElement('iframe')
   chosen.dataset.command = 'plot.choose'
+  const status = document.createElement('span')
+  const figure = document.createElement('div')
   el.classList.add('plot')
-  el.append(chosen, frame)
+  el.append(chosen, status, figure)
 
-  // The page draws the plot of the state `plot`, or the first plot that fits while the state is empty.
+  // The host draws the plot of the state `plot`, or the first plot that fits while the state is empty.
   let plots: string[] = []
   let plot = ''
   const label = () => (chosen.textContent = (plot ? plots.find(value => value === plot) : plots[0]) ?? 'No plot')
@@ -35,17 +41,81 @@ export default renderer('plot', (el, rt, view) => {
     label()
   })
   rt.subscribe(view.state.plot, async () => {
-    plot = String(whole(await rt.read(view.state.plot)) ?? '')
+    const reply = await rt.read(view.state.plot)
+    // A plot made by `@plot` leaves nothing to choose.
+    chosen.hidden = reply.kind !== 'text'
+    plot = reply.kind === 'text' ? reply.text : ''
     label()
   })
   choosers.set(el, () =>
+    chosen.hidden ||
     pick('Plot', plots.map(value => ({ label: value, value })), value => rt.write(view.state.plot, value)),
   )
 
-  // The state is empty until the host serves the page.
-  let shown = ''
-  rt.subscribe(view.state.url, async () => {
-    const url = String(whole(await rt.read(view.state.url)) ?? '')
-    if (url !== shown) frame.src = shown = url
+  const address = `plot/${crypto.randomUUID()}`
+  const size = () => ({ width: figure.clientWidth, height: figure.clientHeight })
+  // The viewer of the figure on screen, the number of messages that came before that figure, and
+  // the number of messages applied.
+  let viewer: Awaited<ReturnType<typeof openViewer>> | undefined
+  let start = -1
+  let applied = 0
+  const clear = () => {
+    viewer?.close()
+    viewer = undefined
+    start = -1
+  }
+  // Creating a viewer takes a while, so each change of the viewer waits for the one before it.
+  let last: Promise<unknown> = Promise.resolve()
+  const queue = (f: () => unknown) => (last = last.then(f).catch(error => (status.textContent = String(error.message ?? error))))
+
+  // Give the viewer the messages that it lacks. A new figure gets a new viewer, which takes the
+  // place of the old one once it has drawn.
+  const read = async (revision: number) => {
+    const reply = await rt.read(`${address}/output`, { range: [applied, Math.max(applied, revision)] }).catch(() => undefined)
+    if (reply?.kind !== 'messages' || !reply.messages.length || !el.isConnected) return
+    if (reply.start === start) viewer!.receive(reply.messages)
+    else {
+      const old = viewer
+      viewer = await openViewer(figure, reply.messages, message => rt.write(`${address}/input`, message))
+      old?.close()
+      start = reply.start
+    }
+    applied = reply.range[1]
+    rt.write(`${address}/confirmed`, applied)
+  }
+
+  const open = () => {
+    rt.subscribe(`${address}/output`, revision => queue(() => read(revision)))
+    rt.subscribe(`${address}/status`, () =>
+      queue(async () => {
+        const { state, message, failures } = whole(await rt.read(`${address}/status`))
+        status.textContent =
+          state === 'loading' ? 'Loading' : state === 'failed' ? message : state === 'drawn' && failures ? `${failures} failed` : ''
+        if (state === 'no plot' || state === 'failed') clear()
+        if (state !== 'absent') return
+        // The window is new, or the host started again and counts its messages from 0.
+        clear()
+        applied = 0
+        await rt.request(address, 'plot.open', { view: view.id, ...size() })
+      }),
+    )
+  }
+
+  // The window has its size, changed it, or closed. A window hidden by a zoomed one has no size.
+  // The viewer follows the size and the pixels of the screen; the figure in Julia needs the size alone.
+  let opened = false
+  const observer = new ResizeObserver(() => {
+    if (!el.isConnected) {
+      observer.disconnect()
+      if (opened) rt.request(address, 'plot.close').catch(() => {})
+      return void queue(clear)
+    }
+    if (!figure.clientWidth || !figure.clientHeight) return
+    if (!opened) {
+      opened = true
+      return open()
+    }
+    rt.write(`${address}/size`, size())
   })
+  observer.observe(figure)
 })

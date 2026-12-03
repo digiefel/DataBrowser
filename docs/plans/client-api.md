@@ -56,7 +56,7 @@ generation(workspace)                  # public, with a docstring; today interna
 item's data loads only when code accesses `data(chosen)`, and only that access waits for the items.
 Today `workspace[ids]` waits eagerly.
 
-**The selection.** `select!(workspace, ids)` retains ids of items that do not exist yet, so a
+**The selection.** `select!(tree, ids)` retains ids of items that do not exist yet, so a
 selection set before a scan finishes keeps items that arrive later. Today it throws for missing ids.
 
 **Removals.**

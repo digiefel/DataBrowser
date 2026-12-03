@@ -179,7 +179,7 @@ end
     tilted_composed = p1 + tilted_diagram
     @test count(c -> c isa Axis, figure(tilted_composed).content) == 1
 
-    glyph_plot = data(rows) * mapping(:V, :I) * mark((x, y) -> T(x, y) * Style(color=:teal) * CircleMark(r=0.1))
+    glyph_plot = data(rows) * mapping(:V, :I) * visual((x, y) -> T(x, y) * Style(color=:teal) * CircleMark(r=0.1))
     @test count(c -> c isa Axis, figure(glyph_plot).content) == 1
 
     # @manipulate reactive controls

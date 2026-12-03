@@ -43,15 +43,18 @@ or a named tuple with Observable columns, gives an Observable of layers. Drawing
 
 There are no type restrictions on this object, as long as it respects the Tables interface.
 In particular, any one of [these formats](https://github.com/JuliaData/Tables.jl/blob/main/INTEGRATIONS.md)
-should work out of the box.
+should work out of the box. A collection of items, such as a selection of DataBrowser, stays as it
+is: the paths of a mapping, such as `:data.V`, read its items when the plot is drawn.
 
-To create a fully specified layer, the layer created with `data` needs to be multiplied with the output of [`mapping`](@ref).
+In a [`@plot`](@ref) block, the layer keeps the code of the table, such as `rows`, which
+`repr(plot)` prints. To create a fully specified layer, the layer created with `data` needs to be multiplied with the output of [`mapping`](@ref).
 
 ```julia
 spec = data(...) * mapping(...)
 ```
 """
-data(df) = _hasobs(df) ? _lift_call(data,df) : Layer(data = Columns(columns(df)))
+data(df; code=nothing) = _hasobs(df) ? _lift_call(data, df) : is_item_source(df) ? Layer(data = df) : Layer(data = Columns(columns(df), code))
+data(c::Columns) = Layer(data = c)
 data(p::Pregrouped) = Layer(data = p)
 
 """
@@ -144,6 +147,7 @@ Base.@kwdef struct ProcessedLayer <: AbstractDrawable
     attributes::NamedArguments = NamedArguments()
     scale_mapping::Dictionary{KeyType, Symbol} = Dictionary{KeyType, Symbol}() # maps mapping entries to scale ids for use of additional scales
     label::Union{Nothing, Symbol} = nothing # for selective styling via `visual(target(label))`
+    line::Union{Nothing, Symbol} = nothing # the line of the plot that drew it: its name, such as `f`, or its place, such as `Symbol("line 1")`
     axis_transforms::Dictionary{Type{<:Aesthetic}, Base.Callable} = Dictionary{Type{<:Aesthetic}, Base.Callable}() # aesthetic type => forward scale function so analyses can fit in scale space (inverse via `Makie.inverse_transform`)
     scale_assumed_aes::Dictionary{Int, Type{<:Aesthetic}} = Dictionary{Int, Type{<:Aesthetic}}() # positional => aesthetic the analysis assumed when fitting in scale space, checked against the resolved layer
 end
@@ -158,6 +162,7 @@ function ProcessedLayer(processedlayer::ProcessedLayer; kwargs...)
         processedlayer.attributes,
         processedlayer.scale_mapping,
         processedlayer.label,
+        processedlayer.line,
         processedlayer.axis_transforms,
         processedlayer.scale_assumed_aes,
     )
@@ -198,17 +203,11 @@ function slice(processedlayer::ProcessedLayer, c)
     return ProcessedLayer(processedlayer; labels, primary, positional, named)
 end
 
-_tracked_numeric(value) = _tracked_array(value)
-_map_numeric(f, positional, named, context) = _map_numeric(f, positional, named, context,
-    Val(any(_tracked_numeric, positional) || any(_tracked_numeric, values(named)) ||
-        any(_tracked_numeric, context)))
-_map_numeric(f, positional, named, context, ::Val{false}) = f(positional, named, context...)
-
 Base.map(f, processedlayer::ProcessedLayer) = _map_processed(f, processedlayer)
 function _map_processed(f, processedlayer::ProcessedLayer, context...)
     axs = shape(processedlayer)
     outputs = map(CartesianIndices(axs)) do c
-        return _map_numeric(f, slice(processedlayer.positional, c), slice(processedlayer.named, c), context)
+        return f(slice(processedlayer.positional, c), slice(processedlayer.named, c), context...)
     end
     positional, named = unnest_arrays(map(first, outputs)), unnest_dictionaries(map(last, outputs))
     return ProcessedLayer(processedlayer; positional, named)
@@ -243,7 +242,7 @@ _default_categorical_palette(::Type{<:Union{AesX, AesY}}) = Makie.automatic
 _default_categorical_palette(::Type{AesColor}) = _default_categorical_colors
 _default_categorical_palette(::Type{AesMarker}) = to_value(Makie.current_default_theme()[:palette][:marker])
 _default_categorical_palette(::Type{AesLineStyle}) = to_value(Makie.current_default_theme()[:palette][:linestyle])
-_default_categorical_palette(::Type{AesLayout}) = wrapped()
+_default_categorical_palette(::Type{AesWrap}) = wrapped()
 _default_categorical_palette(::Type{<:Union{AesRow, AesCol}}) = Makie.automatic
 _default_categorical_palette(::Type{AesGroup}) = Makie.automatic
 _default_categorical_palette(::Type{AesDodgeX}) = Makie.automatic
@@ -476,13 +475,13 @@ function compute_grid_positions(categoricalscales, primary = NamedArguments())::
 
     rowscale = extract_single(AesRow, categoricalscales)
     colscale = extract_single(AesCol, categoricalscales)
-    layoutscale = extract_single(AesLayout, categoricalscales)
+    wrapscale = extract_single(AesWrap, categoricalscales)
 
-    return if !isnothing(layoutscale)
-        if haskey(primary, :layout)
-            [primary[:layout]]
+    return if !isnothing(wrapscale)
+        if haskey(primary, :wrap)
+            [primary[:wrap]]
         else
-            plotvalues(layoutscale)
+            plotvalues(wrapscale)
         end
     elseif !isnothing(rowscale) || !isnothing(colscale)
         rowrange = if isnothing(rowscale)
@@ -543,7 +542,7 @@ function rescale(p::ProcessedLayer, categoricalscales::MultiAesScaleDict{Categor
         aes = hardcoded_or_mapped_aes(p, key, aes_mapping)
         # we only rescale those columns early that are not used in the plot objects
         # and so will never need any special plot-dependent logic
-        if aes <: Union{AesCol, AesRow, AesGroup, AesLayout}
+        if aes <: Union{AesCol, AesRow, AesGroup, AesWrap}
             scale_id = get(p.scale_mapping, key, nothing)
             scale_dict = get(categoricalscales, aes, nothing)
             scale = scale_dict === nothing ? nothing : get(scale_dict, scale_id, nothing)
@@ -592,10 +591,8 @@ mergeable(::Type{<:BoxPlot}, primary) = haskey(primary, :dodge)
 mergeable(::Type{<:Union{Stem}}, primary) = true
 
 
-_tracked_array(value) = false
 _concat_data(arrays) = _concat_data_from(first(arrays), arrays)
-_concat_data_from(first, arrays) = _concat_data(arrays, Val(any(_tracked_array, arrays)))
-_concat_data(arrays, ::Val{false}) = reduce(vcat, arrays)
+_concat_data_from(first, arrays) = reduce(vcat, arrays)
 
 # This method works on a list of "sliced" `ProcessedLayer`s
 function concatenate(pls::AbstractVector{ProcessedLayer})
@@ -689,22 +686,6 @@ function compute_attributes(
     !isnothing(colorscale) && set!(attrs, :colorrange, colorscale.extrema)
 
     # remove unnecessary information
-    return filterkeys(!in((:col, :row, :layout, :alpha, :group)), attrs)
+    return filterkeys(!in((:col, :row, :wrap, :alpha, :group)), attrs)
 end
 
-function Base.show(_io::IO, l::Layer; indent = 0, index = nothing)
-    io = IOContext(_io, :limit => true)
-    ind = "  "^indent
-    printstyled(io, ind, "Layer ", index === nothing ? "" : index, "\n", bold = true)
-    println(io, ind, "  transformation: ", l.transformation)
-    println(io, ind, "  data: ", typeof(l.data)) # print only type here as data source could be anything and print a lot of stuff
-    println(io, ind, "  positional:")
-    for (i, pos) in enumerate(l.positional)
-        println(io, ind, "    ", i, ": ", pos)
-    end
-    println(io, ind, "  named:")
-    for (name, named) in pairs(l.named)
-        println(io, ind, "    ", name, ": ", named)
-    end
-    return
-end

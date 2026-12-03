@@ -1,72 +1,84 @@
-using DataBrowserAPI: AbstractGroup, AbstractView, LiveSelection, ViewInput, label
+using DataBrowserAPI: AbstractGroup, AbstractView, FixedItems, ViewInput, label
 
 """
-    PlotView(; items=LiveSelection(), plot="")
+    PlotView(plot; items=FixedItems([]))
+    PlotView(; items=FixedItems([]), plot="")
 
-A view of kind `:plot`: a plot of the items of its input `items`, drawn by a plot that
-[`register_plot!`](@ref) added for the type of those items.
+A view of kind `:plot`: a plot of the items of its input `items`. `plot` is a plot made by `@plot`
+of Grafico, or the label of a plot that [`register_plot!`](@ref) added for the type of those items.
 
-- The state `plot` holds the label of that plot. While it is empty, the view shows the first plot,
-  by label, registered for the items.
+- The state `plot` holds the plot, or the label. While it is empty, the view shows the first plot,
+  by label, registered for the items. The file `databrowser.toml` keeps a label only, so a script
+  that adds a view with a plot made by `@plot` adds it again at each start.
 - The state `plots` holds the labels of the plots registered for the items, for a client to offer
-  as the values of `plot`. [`serve_plots`](@ref) fills it; until then it is empty.
-- The state `url` holds the address of the page that draws the view, which a client shows.
-  [`serve_plots`](@ref) fills it; until then it is empty.
+  as the values of `plot`. It is empty until a plot window shows the view (see
+  [`plot_windows`](@ref)).
+- The state `limits` holds the limits of each axis that the user zoomed or panned, as
+  `[xmin, ymin, xmax, ymax]`. Its key is the place of the axis in the grid of the figure: `"1,2"`
+  for `fig[1, 2]`, and `"1,1/2,1"` for the place `[2, 1]` of a layout at `fig[1, 1]`. An axis
+  without a key has its automatic limits, and a reset of its zoom removes its key. A new figure,
+  such as after a change of the items, keeps the limits.
+  TODO: when a plot has an axis for each group, a change of the items can move a zoom to the
+  axis of another group.
 
 ```julia
-visualize!(workspace, PlotView(); id="plot")
+visualize!(workspace, PlotView(; items=selection(tree)); id="plot")
 write!(workspace, "view/plot/state/plot", "X–Y")
+```
+
+With a plot made by `@plot`, the view draws the items of every type. The plot below shows the
+columns `time` and `brightness` of the data of each item, with a color for each value of the
+metadata `star`. A plot with data of its own, such as `data(table)`, draws that data in place of
+the items:
+
+```julia
+plot = @plot mapping(:data.time, :data.brightness; color = :star) begin
+    visual(Scatter; markersize = 4)
+end
+visualize!(workspace, PlotView(plot; items=selection(tree)); id="brightness")
 ```
 """
 struct PlotView <: AbstractView
     items::ViewInput
-    plot::String
+    plot::Union{String,Graphic}
     plots::Vector{String}
-    url::String
+    limits::Dict{String,Vector{Float64}}
 end
-PlotView(; items::ViewInput=LiveSelection(), plot::AbstractString="") = PlotView(items, plot, String[], "")
+PlotView(; items=FixedItems(String[]), plot::Union{AbstractString,Graphic}="", limits=Dict{String,Vector{Float64}}()) =
+    PlotView(items, plot, String[], limits)
+PlotView(plot::Graphic; items=FixedItems(String[])) = PlotView(; items, plot)
 DataBrowserAPI.kind(::Type{PlotView}) = :plot
 
+# `databrowser.toml` keeps no plot made by `@plot`, which can hold functions and data.
+# TODO: save the edits of a plot in the code that made it.
+Workspace.stored(::Graphic) = ""
+
 """
-    serve_plots(workspace; host="127.0.0.1", port=0) -> Bonito.Server
+    plot_windows(workspace) -> windows
 
-Draw each [`PlotView`](@ref) of `workspace` with WGLMakie, in a web page of its own, and return the
-server of those pages at once. `serve_plots` has a method only after `using WGLMakie, Bonito`, and
-`serve` of DataBrowser then calls it. Port 0 takes any free port.
+The plot windows of the clients of `workspace`. Each window that shows a [`PlotView`](@ref) has a
+figure of its own, drawn by the plot of the view, and the client draws it with the viewer of
+WgpuMakie. `plot_windows` has a method only after `using WgpuMakie`. `serve` of DataBrowser calls
+it, and `close` on the result closes every window.
 
-A view added later with `visualize!` gets its page too, and a view that the workspace no longer has
-as a plot view loses its page. The address of each page goes to the state `url` of its view. Each
-window that shows the page gets a figure of its own.
+A window draws a new figure when the items or the state `plot` of its view change, and when the
+code of the plot changes: an edit that Revise loads, a method defined in the REPL, or another
+`register_plot!`. TODO: a plot with data of its own does not follow the items in that data. The figure looks as the code of the plot and the Makie theme in use give it.
 
-The page shows the figure of the registered plot for the items of the view, and replaces the
-figure when the items or the state `plot` change, and when the code of the plot changes: an edit
-that Revise loads, a method defined in the REPL, or another `register_plot!`. The labels of the
-plots registered for the items go to the state `plots`. The figure looks as the code of the plot
-and the Makie theme in use give it.
-
-The page first finds the plot from the types of the items, which the workspace knows without
+The window first finds the plot from the types of the items, which the workspace knows without
 their data (see [`fitting`](@ref)), so a selection that no plot draws computes and loads nothing.
-The page then shows one of these, while the host keeps answering its clients:
 
-| The page shows | When |
-|:---|:---|
-| "No plot" | no registered plot draws the items |
-| "Loading" | items that the plot draws are not computed yet |
-| the figure | the plot drew the items that did not fail |
-| "2 failed", which opens the list of these items with their errors | items failed; the figure shows the others |
-| "Plot failed", with the first line of the error | the code of the plot threw; the Julia log has the whole error |
+`subscribe`, `read`, `write!` and `request` take the result in place of a workspace, with the
+addresses of a window, such as `plot/x/output` for the window `x`. The guide to the runtime
+interface describes them.
 
-The page keeps the figure and no item: the data that a figure holds is what the code of its plot
-gave to Makie.
-
-A key pressed in the page with Alt goes to the window around the page as a message
-`{keydown: {code, key, altKey, ctrlKey, shiftKey, metaKey}}`, so that a client runs its key
-bindings. `close` on the returned server ends the pages.
-
-TODO: draw with a renderer that gets the figure through the runtime interface, in place of pages
-on a second server.
+```julia
+windows = plot_windows(workspace)
+DataBrowserCore.request(windows, "plot/x", "plot.open", Dict("view" => "plot", "width" => 800, "height" => 600))
+read(windows, "plot/x/output").messages
+```
 """
-function serve_plots end
+function plot_windows end
 
 """
     fitting(workspace, ids, chosen, before=nothing) -> NamedTuple
@@ -75,9 +87,10 @@ What a plot view draws for the items `ids` when its state `plot` holds `chosen`.
 from the table `items` of the workspace alone, which holds the type and the readiness of each
 item: `fitting` computes no item and loads no data. It holds `ids` and `chosen`, and:
 
-- `plot`, the registered plot that draws the items, or `nothing` when none does. One plot draws
-  items of one kind, and the kind of an item is the `label` of its type, so items of two kinds
-  have no plot. With `chosen` empty, the plot is the first one by label.
+- `plot`, the plot that draws the items, or `nothing` when none does. When `chosen` is a plot made
+  by `@plot`, it draws the items of every kind. Otherwise `plot` is a registered plot, which draws
+  items of one kind. The kind of an item is the `label` of its type, so items of two kinds have no
+  registered plot. With `chosen` empty, the plot is the first one by label.
 - `labels`, the labels of the plots registered for the kind of the items.
 - `drawn`, the ids of the items that the plot draws: those whose latest version has its result.
 - `failed`, the ids of the items whose latest version failed. The plot leaves them out.
@@ -102,7 +115,7 @@ TODO(scale): take the time of the items that changed, as `tell!` does.
 TODO: a group whose `process` gives it another kind finds its plot only once another view or a
 script asked for the group.
 """
-function fitting(workspace, ids::AbstractVector{<:AbstractString}, chosen::AbstractString, before=nothing)
+function fitting(workspace, ids::AbstractVector{<:AbstractString}, chosen::Union{AbstractString,Graphic}, before=nothing)
     version = @atomic workspace.items.version
     columns = version.columns
     again = before !== nothing && !isempty(before.waiting) && before.chosen == chosen && before.ids == ids
@@ -129,9 +142,10 @@ function fitting(workspace, ids::AbstractVector{<:AbstractString}, chosen::Abstr
             push!(numbers, n)
         end
         readiness in (Workspace.UNPROCESSED, Workspace.OUTDATED) && push!(asking, x)
-        ## Items of two kinds have no plot, whatever the other items are.
-        length(kinds) > 1 && return (; ids, chosen, plot=nothing, labels=String[], drawn, failed, waiting=String[], numbers=Int32[], asking=String[])
+        ## Items of two kinds have no registered plot, whatever the other items are.
+        length(kinds) > 1 && chosen isa AbstractString && return (; ids, chosen, plot=nothing, labels=String[], drawn, failed, waiting=String[], numbers=Int32[], asking=String[])
     end
+    chosen isa Graphic && return (; ids, chosen, plot=chosen, labels=String[], drawn, failed, waiting, numbers, asking)
     plots = isempty(kinds) ? RegisteredPlot[] : registered_plots(workspace.project, only(kinds))
     at = findfirst(plot -> isempty(chosen) || plot.label == chosen, plots)
     ## Items of a kind without a plot are not asked for.

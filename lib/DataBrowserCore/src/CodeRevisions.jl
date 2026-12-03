@@ -619,7 +619,9 @@ Add `x` to `context`; a `context` of `nothing` only follows the functions and ty
 
 A mutable value keeps the hash it had when first seen, even when it changes in place: counters and
 caches that the project fills would otherwise change the revision on every run. A new object, such as
-the value of a constant defined again, is hashed again.
+the value of a constant defined again, is hashed again. When the walk meets a mutable value a second
+time, it adds the hash of that value again, or `<cycle>` when the value holds itself: the hash does not
+depend on the order in which the walk meets the values.
 """
 function value_hash!(walk::Walk, context, @nospecialize(x), seen::IdDict{Any,Nothing}, depth::Int)::Nothing
     put(text) = context === nothing || update!(context, codeunits(string(text, '\x1f')))
@@ -637,21 +639,24 @@ function value_hash!(walk::Walk, context, @nospecialize(x), seen::IdDict{Any,Not
         put(x)
     elseif x isa Union{Number,AbstractString,Symbol,Char,Nothing,Missing,Regex,Enum}
         put(string(typeof(x), ':', repr(x)))
-    elseif !isbitstype(typeof(x)) && haskey(seen, x)
-        put("<cycle>")
     elseif x isa Union{Task,IO,Base.AbstractLock,Ptr,Threads.Condition}
         put(string("<state ", typeof(x), ">"))
     elseif ismutable(x)
-        seen[x] = nothing
         known = @lock LOCK get(FIRST_SEEN, objectid(x), nothing)
         known = known !== nothing && known[1].value === x ? known[2] : nothing
-        inner = known === nothing ? SHA1_CTX() : nothing
-        contents!(walk, inner, x, seen, depth)
-        if known === nothing
-            known = bytes2hex(digest!(inner))
-            @lock LOCK FIRST_SEEN[objectid(x)] = (WeakRef(x), known)
+        if haskey(seen, x)
+            ## Met before in this walk: its stored hash, or a cycle while the walk is still inside `x`.
+            put(something(known, "<cycle>"))
+        else
+            seen[x] = nothing
+            inner = known === nothing ? SHA1_CTX() : nothing
+            contents!(walk, inner, x, seen, depth)
+            if known === nothing
+                known = bytes2hex(digest!(inner))
+                @lock LOCK FIRST_SEEN[objectid(x)] = (WeakRef(x), known)
+            end
+            put(known)
         end
-        put(known)
     else
         contents!(walk, context, x, seen, depth)
     end
@@ -668,15 +673,23 @@ function contents!(walk::Walk, context, @nospecialize(x), seen::IdDict{Any,Nothi
         ## A dynamic call: hashing the bytes of an array whose type is known only at run time is code that a
         ## package loaded later can invalidate.
         context === nothing || Base.invokelatest(array -> update!(context, reinterpret(UInt8, vec(array))), x)
-    elseif x isa AbstractDict
-        put(typeof(x))
-        foreach(put, sort!(String[value_hash(walk, key) * value_hash(walk, value) for (key, value) in x]))
+    elseif x isa Union{AbstractDict,AbstractSet}
+        put(string(typeof(x), length(x)))
+        ## Each element, or each key-value pair of a dictionary, has a hash of its own. Their sum does
+        ## not depend on the order of `x`, which depends on its history.
+        total = UInt128(0)
+        for element in x
+            inner = context === nothing ? nothing : SHA1_CTX()
+            value_hash!(walk, inner, element, seen, depth + 1)
+            inner === nothing || (total += first(reinterpret(UInt128, digest!(inner)[1:16])))
+        end
+        put(total)
     elseif x isa AbstractArray
         put(string(typeof(x), size(x)))
         for i in eachindex(x)
             isassigned(x, i) ? value_hash!(walk, context, x[i], seen, depth + 1) : put("<undef>")
         end
-    elseif x isa Union{Tuple,AbstractSet}
+    elseif x isa Tuple
         put(string(typeof(x), length(x)))
         foreach(element -> value_hash!(walk, context, element, seen, depth + 1), x)
     else

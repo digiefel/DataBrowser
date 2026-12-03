@@ -2,16 +2,19 @@
 
 A *selection* is an item, like any other: the workspace stores it, gives it versions and tracks what
 it depends on. A view writes only what the person selected, such as some items, some rows or a
-rectangle of an image, and the workspace makes the item from it. The output of the view then holds
-only the id of the item, so `databrowser.toml` never holds its data or a list of its members.
+rectangle of an image, and the workspace makes the item from it. The view then keeps only the id of
+the item. With a catalog, `databrowser.toml` therefore holds no list of its members. Without one,
+such as with `cache=false`, the file keeps what the client wrote: the ids and indices.
+`databrowser.toml` never holds the data of a selection.
 
 ```text
- tree, item table                      value view                              plot
+ tree, item table                      table view                              plot
  selects a.csv and b.csv               selects rows 3:5 of a.csv, 1:2 of b.csv  none yet: Grafico adds it
         │                                        │
         ▼                                        ▼
- Selection "tree/selection"             Selection "value/selection"
-   members: a.csv, b.csv                  members: value/selection/a.csv, value/selection/b.csv
+ Selection                              Selection
+ "view/tree/output/selection"           "view/table/output/selection"
+   members: a.csv, b.csv                  members: view/table/output/selection/a.csv, …/b.csv
    (the items keep their own ids)               │                          │
                                                 ▼                          ▼
                                         SubItem of a.csv, (3:5, :)    SubItem of b.csv, (1:2, :)
@@ -143,15 +146,15 @@ process(project::MyProject, peak::SubItem{<:SpectrumItem}) = PeakFit(...)
 ## From the client to a Julia value
 
 A client writes what the person selected to the output of the view. The workspace makes it a Julia
-value, so that Julia chooses the method, and the output then holds the id of the selection. The
-first two rows of the table below are built: `ValueView` has the output `selection`, and the
-client of the value view writes the rows that a person selects in a table.
+value, so that Julia chooses the method, and assigns it to the id of the selection. The
+first two rows of the table below are built: `TableView` has the output `selection`, and the
+client of the table view writes the rows that a person selects in a table.
 
 | View | The client writes | The workspace makes |
 | --- | --- | --- |
 | tree, item table | `["a.csv", "b.csv"]` | a `Selection` with those members |
-| value view, rows | `{"a.csv": [[3, 4, 5], ":"]}` | one `SubItem` for each id, at `([3, 4, 5], :)`, and the `Selection` of them |
-| value view, by value | `{"a.csv": [{"type": "Grafico.Within", "x": "V", "from": 0.2, "to": 0.5}]}` | one `SubItem` for each id, at `(Within(:V, 0.2, 0.5),)` |
+| table view, rows | `{"a.csv": [[3, 4, 5], ":"]}` | one `SubItem` for each id, at `([3, 4, 5], :)`, and the `Selection` of them |
+| table view, by value | `{"a.csv": [{"type": "Grafico.Within", "x": "V", "from": 0.2, "to": 0.5}]}` | one `SubItem` for each id, at `(Within(:V, 0.2, 0.5),)` |
 
 Each index is a list of positions, `":"` for all of them, or a value with a `type`, which names a
 Julia type. The workspace builds such a value with the code that already rebuilds the views from
@@ -166,10 +169,10 @@ assignment gives it its id. `delete!(workspace, id)` removes the item. Both are 
 
 ```julia
 a = workspace["a.csv"]
-workspace["value/selection/a.csv"] = view(a, 3:5, :)
-data(workspace["value/selection/a.csv"])          # view(data(a), 3:5, :)
-workspace["value/selection/a.csv"] = view(a, 8:9, :)
-delete!(workspace, "value/selection/a.csv")
+workspace["view/table/output/selection/a.csv"] = view(a, 3:5, :)
+data(workspace["view/table/output/selection/a.csv"])          # view(data(a), 3:5, :)
+workspace["view/table/output/selection/a.csv"] = view(a, 8:9, :)
+delete!(workspace, "view/table/output/selection/a.csv")
 ```
 
 Inside, the assignment adds the computation `Computation(SubItem, id, ⟨a.csv⟩, (3:5, :))`, as
@@ -181,7 +184,7 @@ session of many selections uses no more memory than one selection.
 ```text
  Engine table   the selection of rows 3:5 of a.csv in the view `value`
  ────────────   ───────────────────────────────────────────────────────────────────────────────
- items          "value/selection"                        "value/selection/a.csv"
+ items          S = "view/table/output/selection"        S * "/a.csv"
  computations   Computation(Selection, id, members)      Computation(SubItem, id, ⟨a.csv⟩, (3:5, :))
  edges          none                                     the latest version of a.csv ──▶ the SubItem
  values         an item, with members                    an item
@@ -209,8 +212,8 @@ The rest is what the engine already does for every item:
 Everything else in the catalog is what the engine computes again, but a selection is what the
 person did. So the catalog keeps the selections in a database of their own, `selections`, with one
 entry for each selection item: its id, and the function and arguments of its computation, as the
-catalog already writes those of an evaluated computation. `databrowser.toml` keeps only the id, in
-the output of the view.
+catalog already writes those of an evaluated computation. `databrowser.toml` keeps only the id, with
+the view.
 
 The catalog drops the databases of the engine in three cases today: a rebuild (`rebuild_cache!`), an
 update of DataBrowser that changes the layout of their entries (`CATALOG_VERSION`), and a catalog
@@ -276,7 +279,7 @@ dimension. Over the runtime interface, each range is `[first, last, step]`, as i
 ```text
     {"op":"read","request":8,"address":"view/other/input/items","path":["a.csv","subitems"]}   ─▶
                                 ◀─ {"op":"read","request":8,"kind":"subitems","revision":14,"working":false,
-                                    "subitems":[{"id":"value/selection/a.csv","indices":[[[2,5,1]],[[0,2,1]]]}]}
+                                    "subitems":[{"id":"view/table/output/selection/a.csv","indices":[[[2,5,1]],[[0,2,1]]]}]}
 ```
 
 The read needs no data of the item, and takes the time of the number of subitems and of their
@@ -289,7 +292,7 @@ screen that it finds there.
 
 ```text
  window A: mouse release ── write! {"a.csv": [[3, 4, 5], ":"]} ──▶ the bookkeeper assigns the
-     SubItem "value/selection/a.csv" and asks for it ahead of background work
+     SubItem "view/table/output/selection/a.csv" and asks for it ahead of background work
          ──▶ a worker makes the SubItem and describes it: parent "a.csv", indices ([3:5], [1:2])
          ──▶ the bookkeeper writes the value: subitems[a.csv] gets it, a.csv goes to workspace.changed
          ──▶ publish! ──▶ tell!: each input that holds a.csv gets a new revision
@@ -303,17 +306,14 @@ value, which leaves `subitems`.
 
 ## Views that take a selection
 
-An input linked to a selection, `Link("value", :selection)`, takes the members of its group: the
-selected items, or the subitems. `PlotView` looks for the plots of the kind of its items, and a
+An input that follows a selection, such as `selection(value)`, takes the members of its group: the
+selected items, or the subitems. A view can also share the selection of another view
+([Selecting items](../views.md#Selecting-items)). `PlotView` looks for the plots of the kind of its items, and a
 subitem has the kind of its parent, so the plot of `a.csv` draws its subitem with the selected rows.
 This is built.
 
 ## Open
 
-- The ids: `"<view>/<output>"` for a selection and `"<view>/<output>/<parent id>"` for a subitem can
-  meet a project's own ids, which may hold `/` too.
 - Whether the tree shows selection items, and where. Today it shows no item assigned with
   `workspace[id] = ...`, and a `Selection` is in no group of its members.
-- The shared selection, `selection(workspace)`, which gives an `ItemTable`, could become a
-  `Selection` item.
 - Highlighting in other windows while the person drags.

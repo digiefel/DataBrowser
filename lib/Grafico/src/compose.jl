@@ -45,17 +45,16 @@ Legend settings and role entry templates for a plot. Can be used inside [`@plot`
 a callable header `header(layers..., legend(...))`, or added to a plot with `+`.
 """
 struct LegendSpec
-    texts::Vector{Pair{Symbol,Function}}
+    texts::Vector{Pair{Symbol,Any}}
     settings::NamedTuple
 end
 
 function legend(; kwargs...)
-    texts = Pair{Symbol,Function}[]
+    texts = Pair{Symbol,Any}[]
     settings = Pair{Symbol,Any}[]
     for (k, v) in pairs(kwargs)
         if k in LEGEND_ROLES
-            fn = v isa Function ? v : (_ -> string(v))
-            push!(texts, k => fn)
+            push!(texts, k => v)
         else
             push!(settings, k => v)
         end
@@ -73,75 +72,45 @@ a plot with `+`.
 plot_theme(base::Union{Nothing,Symbol}=nothing; kwargs...) = PlotTheme(base, NamedTuple(kwargs))
 const theme = plot_theme
 
-const PlotModifier = Union{Scales, CoordSpec, LegendSpec, PlotTheme}
-const PlotSpecObject = Union{AbstractAlgebraic, Result, PlotLines, Scaled}
+const PlotModifier = Union{Scales, CoordSpec, LegendSpec, PlotTheme, InspectorSpec, AnnotationSpec, InsetSpec, LayoutSpec, ColorbarSpec}
+const PlotSpecObject = Union{AbstractAlgebraic, Result, Graphic}
 
-function to_scaled(plot::Scaled)
-    return plot
-end
+# The plot of one line that draws `plot`, such as `data(df) * mapping(:x, :y)`, as a plot without a
+# block does.
+Graphic(plot::Graphic) = plot
+Graphic(plot::Union{AbstractAlgebraic, Result}) = Graphic([PlotLine(InputLine(plot, nothing, ()), Symbol[], true)])
 
-function to_scaled(plot::Union{AbstractAlgebraic, Result, PlotLines})
-    resolved = plot isa Layer ? resolve(plot, nothing, (;)) :
-               plot isa Layers ? resolve(plot, nothing, (;)) : plot
-    return Scaled(resolved, Pair{Symbol,Any}[], Pair{Symbol,Function}[], (;), nothing, NamedTuple[])
-end
-
-function apply_modifier(plot::Scaled, s::Scales)
-    new_scales = copy(plot.scales)
+function apply_modifier(plot::Graphic, s::Scales)
+    scales = copy(plot.scales)
     for (k, v) in pairs(s.dict)
-        push!(new_scales, k => NamedTuple(pairs(v)))
+        push!(scales, k => NamedTuple(pairs(v)))
     end
-    axes = (; (k => v for (k, v) in new_scales if k === :x || is_y_scale(k))...)
-    layers = plot.layers
-    if !isempty(axes) && layers isa Union{Layer, Layers}
-        layers = resolve(layers, nothing, axes)
-    end
-    return Scaled(layers, new_scales, plot.texts, plot.legend, plot.theme, plot.coords)
+    return Accessors.@set plot.scales = scales
 end
 
-function apply_modifier(plot::Scaled, c::CoordSpec)
-    return Scaled(plot.layers, plot.scales, plot.texts, plot.legend, plot.theme, [plot.coords; c.step])
-end
+apply_modifier(plot::Graphic, c::CoordSpec) = Accessors.@set plot.coords = [plot.coords; c.step]
+apply_modifier(plot::Graphic, l::LegendSpec) =
+    Accessors.setproperties(plot; texts = [plot.texts; l.texts], legend = merge(plot.legend, l.settings))
+apply_modifier(plot::Graphic, t::PlotTheme) = Accessors.@set plot.theme = t
+apply_modifier(plot::Graphic, ins::InspectorSpec) = Accessors.@set plot.inspector = ins
+apply_modifier(plot::Graphic, ann::AnnotationSpec) = Accessors.@set plot.annotations = vcat(plot.annotations, Any[ann])
+apply_modifier(plot::Graphic, ins::InsetSpec) = Accessors.@set plot.insets = vcat(plot.insets, InsetSpec[ins])
+apply_modifier(plot::Graphic, lay::LayoutSpec) =
+    Accessors.@set plot.layout = plot.layout === nothing ? lay : LayoutSpec(merge(plot.layout.settings, lay.settings))
+apply_modifier(plot::Graphic, cb::ColorbarSpec) = Accessors.@set plot.colorbar = merge(plot.colorbar, cb.settings)
 
-function apply_modifier(plot::Scaled, l::LegendSpec)
-    return Scaled(plot.layers, plot.scales, [plot.texts; l.texts], merge(plot.legend, l.settings), plot.theme, plot.coords)
-end
-
-function apply_modifier(plot::Scaled, t::PlotTheme)
-    return Scaled(plot.layers, plot.scales, plot.texts, plot.legend, t, plot.coords)
-end
-
-Base.:+(plot::PlotSpecObject, mod::PlotModifier) = apply_modifier(to_scaled(plot), mod)
-Base.:+(mod::PlotModifier, plot::PlotSpecObject) = apply_modifier(to_scaled(plot), mod)
-Base.:*(plot::PlotSpecObject, mod::PlotModifier) = apply_modifier(to_scaled(plot), mod)
-Base.:*(mod::PlotModifier, plot::PlotSpecObject) = apply_modifier(to_scaled(plot), mod)
+Base.:+(plot::PlotSpecObject, mod::PlotModifier) = apply_modifier(Graphic(plot), mod)
+Base.:+(mod::PlotModifier, plot::PlotSpecObject) = apply_modifier(Graphic(plot), mod)
+Base.:*(plot::PlotSpecObject, mod::PlotModifier) = apply_modifier(Graphic(plot), mod)
+Base.:*(mod::PlotModifier, plot::PlotSpecObject) = apply_modifier(Graphic(plot), mod)
 
 # Calling a header `Layer` with lines and modifiers, as the non-macro counterpart of `@plot header begin ... end`.
 function (header::Layer)(items...)
     mods = PlotModifier[x for x in items if x isa PlotModifier]
-    raw_lines = [x for x in items if !(x isa PlotModifier)]
-    axes_pairs = Pair{Symbol,Any}[]
-    for m in mods
-        if m isa Scales
-            for (k, v) in pairs(m.dict)
-                (k === :x || is_y_scale(k)) && push!(axes_pairs, k => NamedTuple(pairs(v)))
-            end
-        end
-    end
-    axes = (; axes_pairs...)
-    header_roles = Symbol[k for k in keys(header.named) if k isa Symbol]
-    plot_lines = map(raw_lines) do line
-        if line === nothing || line === false
-            return PlotLine(nothing, header_roles, false)
-        end
-        own = line isa Layer ? Symbol[k for k in keys(line.named) if k isa Symbol] : Symbol[]
-        shared = setdiff(header_roles, own)
-        inherited = inherit(header, line)
-        resolved = inherited isa Union{Layer, Layers} ? resolve(inherited, nothing, axes) : inherited
-        return PlotLine(resolved, shared, true)
-    end
-    base = isempty(plot_lines) ? resolve(header, nothing, axes) : PlotLines(plot_lines)
-    return isempty(mods) ? base : foldl((p, m) -> p + m, mods; init=to_scaled(base))
+    plot_lines = [PlotLine(InputLine(line, nothing, ()), Symbol[], line !== nothing && line !== false)
+        for line in items if !(line isa PlotModifier)]
+    isempty(plot_lines) && push!(plot_lines, PlotLine(InputLine(Layer(), nothing, ()), Symbol[], true))
+    return foldl(apply_modifier, mods; init=Graphic(plot_lines; header))
 end
 
 """
@@ -155,7 +124,8 @@ end
 abstract type AbstractMark end
 abstract type _SpatialPlot end
 
-const ComposablePlot = Union{AbstractMark, _SpatialPlot, AbstractAlgebraic, Result, PlotLines, Scaled, Declaration, ComposedFigure, Makie.GridLayoutSpec}
+const WholePlot = Union{_SpatialPlot, AbstractAlgebraic, Result, Graphic, ComposedFigure, Makie.GridLayoutSpec}
+const ComposablePlot = Union{AbstractMark, WholePlot}
 
 function Base.hcat(plots::ComposablePlot...)
     return ComposedFigure([(1, j) => p for (j, p) in enumerate(plots)])
@@ -181,7 +151,7 @@ Base.:|(a::ComposablePlot, b::ComposablePlot) = hcat(a, b)
 Base.:/(a::ComposablePlot, b::ComposablePlot) = vcat(a, b)
 
 child_spec(child::Makie.GridLayoutSpec, _...; _...) = child
-child_spec(child::Declaration, input, args...; options...) = spec(child, input, args...; options...)
+child_spec(child::Graphic, args...; options...) = takes_input(child) ? spec(child, args...; options...) : spec(child; options...)
 child_spec(child::ComposedFigure, args...; options...) = spec(child, args...; options...)
 child_spec(child, _...; options...) = spec(child; options...)
 

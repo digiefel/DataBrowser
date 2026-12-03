@@ -1,34 +1,21 @@
 using Printf
 
 """
-Write the latest measured metrics of `sections` with their input identities and measurement dates
-to `status.txt`, and keep the other sections of the file as they were. A metric that failed its
-check shows its limit.
+Write the measured metrics of the engine benchmark, with their input identity and measurement date,
+to `status.txt`. A metric with a check shows its limit, and is marked when it failed.
 """
-function write_report(records; sections=("precompile", "engine"))
+function write_report(record)
     path = joinpath(@__DIR__, "status.txt")
-    ## The text of each section of the file, by its name.
-    kept = Dict{String,String}()
-    for part in split(isfile(path) ? read(path, String) : "", r"^(?=# \w+: )"m)
-        found = match(r"^# (\w+): ", part)
-        found === nothing || (kept[found[1]] = part)
-    end
     open(path, "w") do io
         println(io, "# Julia $(VERSION); $(Threads.nthreads()) threads; $(Sys.CPU_NAME); $(Sys.KERNEL)/$(Sys.ARCH)")
-        for name in ("precompile", "engine")
-            if !(name in sections) || !haskey(records, name)
-                print(io, get(kept, name, ""))
-                continue
-            end
-            record = records[name]
-            println(io, "# $name: $(record["measured_at"]); inputs $(record["inputs"])")
-            values = name == "precompile" ? Dict("precompile_s" => record["seconds"]) : record["result"]
-            failed = get(values, "failed", Dict())
-            for key in sort(collect(keys(values)))
-                key == "failed" && continue
-                @printf(io, "%-30s %12.4f", key, values[key])
-                haskey(failed, key) ? @printf(io, "   FAILED: limit %.1f\n", failed[key]) : println(io)
-            end
+        println(io, "# engine: $(record["measured_at"]); inputs $(record["inputs"])")
+        values = record["result"]
+        failed, limits = get(values, "failed", Dict()), get(values, "limits", Dict())
+        names = sort(filter(!in(("failed", "limits")), collect(keys(values))))
+        width = maximum(length, names)
+        for key in names
+            @printf(io, "%s %12.4f", rpad(key, width), values[key])
+            haskey(limits, key) ? @printf(io, "   %slimit %.1f\n", haskey(failed, key) ? "FAILED: " : "", limits[key]) : println(io)
         end
     end
     print(read(path, String))

@@ -83,9 +83,9 @@ _derive_declaration(plot, cache = IdDict{Any,Any}()) = _current_plot(plot, cache
 
 function _trace_observations(plot, context, args...)
     plot = _derive_declaration(plot)
-    if plot isa Declaration
-        isempty(args) && throw(ArgumentError("A derived plot declaration needs the figure's input data."))
-        plot = Base.invokelatest(plot.layers, first(args))
+    if takes_input(plot)
+        isempty(args) && throw(ArgumentError("A derived plot that takes an input needs the figure's input data."))
+        plot = Base.invokelatest(resolve, plot, first(args))
     end
     axes = Any[]
     specification = spec(_ObservationLineage.track(plot, context); _trace = axes)

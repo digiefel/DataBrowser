@@ -1,6 +1,6 @@
-//! Checks the router against the Julia host: starts `examples/live.jl` on a temporary folder,
-//! and reaches it through its socket. A second host, which this file runs itself, owns the prefix
-//! `other/`.
+//! Checks the router against the Julia host: starts `DataBrowserLive/test/host.jl` on a temporary
+//! folder, and reaches it through its socket. A second host, which this file runs itself, owns the
+//! prefix `other/`.
 
 use databrowser_router::{Host, Router};
 use rmpv::Value;
@@ -37,7 +37,7 @@ impl Drop for Julia {
 fn julia(folder: &Path) -> (Julia, PathBuf) {
     let root = Path::new(env!("CARGO_MANIFEST_DIR")).join("../../..");
     let mut host = Julia(Command::new("julia")
-        .args(["--project=examples", "--threads=auto", "examples/live.jl"])
+        .args(["--project=examples", "--threads=auto", "DataBrowserLive/test/host.jl"])
         .arg(folder)
         .current_dir(root)
         .stdout(Stdio::piped())

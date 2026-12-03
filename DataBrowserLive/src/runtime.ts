@@ -1,14 +1,14 @@
-// The runtime client: the runtime interface as renderers use it. Under it are five commands of the
-// Rust side of the client (`src-tauri/src/main.rs`), which sends each address to the host that
-// owns it and connects again to a host that restarts:
+// The runtime client: the runtime interface as renderers use it. Under it is a WebSocket to the
+// router (`src-tauri/router`), which sends each address to the host that owns it and connects
+// again to a host that restarts:
 //
-//     renderers ── rt.subscribe, rt.read, ──▶ invoke('subscribe' | 'unsubscribe' | 'read' | 'write' | 'request')
+//     renderers ── rt.subscribe, rt.read, ──▶ WebSocket ──▶ router ──▶ hosts
 //                  rt.write, rt.request
 //
-// The reply to a read or to a request arrives as the bytes of the MessagePack map that the host sent.
+// `src-tauri/router/src/websocket.rs` describes the messages. A reply is the MessagePack map that
+// the host sent.
 
-import { Channel, invoke } from '@tauri-apps/api/core'
-import { decode as unpack } from '@msgpack/msgpack'
+import { decode as unpack, encode as pack } from '@msgpack/msgpack'
 import { tableFromIPC, type Table } from 'apache-arrow'
 
 /** A range `[first, last)`, counted from 0, with an optional step. */
@@ -24,6 +24,8 @@ export type Part = {
   /** For a table or a list of items: the rows, and the names of the columns. */
   rows?: Span
   columns?: string[]
+  /** For a list of items: the keys to sort the rows by, `label`, `id` or metadata keys, each with whether its largest value comes first. */
+  sort?: [string, boolean][]
   /** For an array: a range for each dimension, where null is the whole dimension. */
   ranges?: (Span | null)[]
   /** For a text or bytes: a range of bytes. */
@@ -31,6 +33,8 @@ export type Part = {
   /** For a structure: a range of its fields. */
   fields?: Span
   mime?: string
+  /** The kind to cast the value to before the part is taken, such as `table` or `array`. */
+  as?: string
   /** For the input of a tree view: the id of a group, whose members the read gives, one on each line. */
   group?: string
 }
@@ -51,6 +55,8 @@ export type Reply = { revision: number; working: boolean; type?: string; represe
   | { kind: 'text'; text: string; range: [number, number]; total: number }
   /** `start` is the first byte that an output of a terminal still keeps. */
   | { kind: 'bytes'; bytes: Uint8Array; range: [number, number]; total: number; start?: number }
+  /** Messages for the viewer of a plot window; `start` is the number of messages that came before the current figure. */
+  | { kind: 'messages'; messages: Uint8Array[]; range: [number, number]; total: number; start: number }
   | { kind: 'scalar'; value: unknown }
   | { kind: 'failure'; message: string }
   | { kind: 'structure'; fields: Field[]; total: number }
@@ -99,19 +105,81 @@ export interface Runtime {
   request(address: string, name: string, args?: Record<string, unknown>): Promise<any>
 }
 
-/** The runtime interface of the workspace that the Rust side of the client reaches. */
-export function connect(): Runtime {
+/**
+ * The runtime interface of the workspace of the router at `url`, such as `ws://localhost:1421`.
+ * After the connection ends, it connects again every 200 ms, and sends again the subscriptions
+ * and each read and request without a reply.
+ */
+export function connect(url: string): Runtime {
+  let socket: WebSocket
+  let count = 0
+  // Each subscription, read and request without a reply, by its number: its message, and the
+  // function that takes each answer.
+  const open = new Map<number, { message: Uint8Array<ArrayBuffer>; answer: (reply: any) => void }>()
+  // The parts of each answer that is still arriving, by the same number.
+  const parts = new Map<number, Uint8Array[]>()
+
+  const send = (message: Uint8Array<ArrayBuffer>) => {
+    if (socket.readyState === WebSocket.OPEN) socket.send(message)
+  }
+  const start = (message: Record<string, unknown>, answer: (reply: any) => void) => {
+    const id = ++count
+    const bytes = pack({ ...message, id }, { ignoreUndefined: true })
+    open.set(id, { message: bytes, answer })
+    send(bytes)
+    return id
+  }
+  const ask = (message: Record<string, unknown>) =>
+    new Promise<any>((resolve, reject) => {
+      const id = start(message, reply => {
+        open.delete(id)
+        // A read or a request that fails rejects with the message of the host.
+        if (reply.op === 'error') reject(new Error(reply.message))
+        else resolve(reply)
+      })
+    })
+
+  const join = () => {
+    socket = new WebSocket(url)
+    socket.binaryType = 'arraybuffer'
+    socket.onopen = () => {
+      parts.clear()
+      for (const { message } of open.values()) socket.send(message)
+    }
+    socket.onmessage = ({ data }) => {
+      const id = new DataView(data).getUint32(0, true)
+      const part = new Uint8Array(data, 5)
+      const arrived = parts.get(id) ?? []
+      arrived.push(part)
+      if (!new Uint8Array(data)[4]) return void parts.set(id, arrived)
+      parts.delete(id)
+      let bytes = part
+      if (arrived.length > 1) {
+        bytes = new Uint8Array(arrived.reduce((sum, part) => sum + part.length, 0))
+        let at = 0
+        for (const part of arrived) {
+          bytes.set(part, at)
+          at += part.length
+        }
+      }
+      open.get(id)?.answer(unpack(bytes))
+    }
+    socket.onclose = () => setTimeout(join, 200)
+  }
+  join()
+
   return {
     subscribe(address, f) {
       // The revision that waits for a call of `f`; revisions that arrive during a call replace each other.
       let waiting: number | undefined
       let running = false
-      let stopped = false
-      const onRevision = new Channel<number>(async revision => {
+      const id = start({ op: 'subscribe', address }, async ({ revision, message }) => {
+        if (message) return console.error(message)
         waiting = revision
         if (running) return
         running = true
-        while (waiting !== undefined && !stopped) {
+        // A subscriber that stopped is never called again, even with a revision waiting.
+        while (waiting !== undefined && open.has(id)) {
           const newest = waiting
           waiting = undefined
           try {
@@ -122,27 +190,14 @@ export function connect(): Runtime {
         }
         running = false
       })
-      const id = invoke<number>('subscribe', { address, onRevision })
       return () => {
-        // A subscriber that stopped is never called again, even with a revision waiting.
-        stopped = true
-        id.then(id => invoke('unsubscribe', { id }))
+        if (open.delete(id)) send(pack({ op: 'unsubscribe', id }))
       }
     },
-    async read(address, part = {}) {
-      // A read that fails rejects with the message of the host.
-      const bytes = await invoke<ArrayBuffer>('read', { address, part }).catch(message => Promise.reject(new Error(message)))
-      return decode(unpack(new Uint8Array(bytes)) as Record<string, any>)
-    },
-    // TODO: a write made while the host is away is lost.
+    read: async (address, part = {}) => decode(await ask({ op: 'read', address, part })),
+    // TODO: a write made while the router or the host is away is lost.
     // TODO: keep the capabilities of the `hello` reply, so that a view can disable what the host lacks.
-    write(address, value) {
-      invoke('write', { address, value })
-    },
-    async request(address, name, args = {}) {
-      // A request that fails rejects with the message of the host.
-      const bytes = await invoke<ArrayBuffer>('request', { address, name, arguments: args }).catch(message => Promise.reject(new Error(message)))
-      return (unpack(new Uint8Array(bytes)) as { result: unknown }).result
-    },
+    write: (address, value) => send(pack({ op: 'write', address, value }, { ignoreUndefined: true })),
+    request: async (address, name, args = {}) => (await ask({ op: 'request', address, name, arguments: args })).result,
   }
 }

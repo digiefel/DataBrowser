@@ -2,7 +2,7 @@
 # protrusions and axis layout; this block supplies a reactive outer rectangle.
 module _NativeGraphics
 using Makie
-using ..Grafico: MarkTransform
+using ..Grafico: MarkTransform, _plain
 import Makie.SpecApi as S
 import Makie: make_block_docstring
 
@@ -28,7 +28,7 @@ function _frame_rectangle(placement, box)
     iszero(placement.b) && iszero(placement.c) && placement.a > 0 && placement.d > 0 ||
         throw(ArgumentError("Complete chart placement supports positive rectangular translation and resizing; rotation and reflection need a different rendering backend."))
     isempty(placement.style) || throw(ArgumentError("Apply chart appearance with plot_theme or visual; a chart placement has no Style attributes."))
-    Makie.Rect2f(box.origin .+ box.widths .* (placement.tx, placement.ty),
+    Makie.Rect2f(box.origin .+ box.widths .* (_plain(placement.tx), _plain(placement.ty)),
                 box.widths .* (placement.a, placement.d))
 end
 

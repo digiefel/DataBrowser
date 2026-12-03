@@ -9,6 +9,8 @@ struct Aggregate{F<:Tuple}
     functions::F
     Aggregate(functions...) = new{typeof(functions)}(functions)
 end
+# The code of the aggregate, such as `aggregate(mean, std)`.
+Base.show(io::IO, aggregate::Aggregate) = print(io, "aggregate(", join(string.(aggregate.functions), ", "), ")")
 
 # The name of a function's value in a group's metadata, such as `:mean`.
 function_name(f) = Symbol(nameof(f))

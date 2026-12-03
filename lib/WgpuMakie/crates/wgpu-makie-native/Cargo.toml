@@ -1,0 +1,31 @@
+[package]
+name = "wgpu-makie-native"
+version.workspace = true
+edition.workspace = true
+
+[[bin]]
+name = "wgpu-makie-viewer"
+path = "src/main.rs"
+
+[dependencies]
+wgpu-makie-proto = { path = "../wgpu-makie-proto" }
+wgpu-makie-scene = { path = "../wgpu-makie-scene" }
+wgpu-makie-render = { path = "../wgpu-makie-render" }
+wgpu-makie-editor = { path = "../wgpu-makie-editor" }
+wgpu-makie-svg = { path = "../wgpu-makie-svg" }
+wgpu.workspace = true
+egui.workspace = true
+egui-wgpu.workspace = true
+egui-winit.workspace = true
+winit.workspace = true
+pollster.workspace = true
+glam.workspace = true
+serde_bytes.workspace = true
+
+# The headless viewer reads the scale of the main monitor from AppKit.
+[target.'cfg(target_os = "macos")'.dependencies]
+objc2 = "0.6"
+objc2-app-kit = { version = "0.3", default-features = false, features = ["std", "NSScreen", "objc2-core-foundation"] }
+
+[dev-dependencies]
+png.workspace = true

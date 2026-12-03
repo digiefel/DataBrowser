@@ -6,9 +6,9 @@ _hasobs(::Makie.Observable) = true
 _hasobs(x::Tuple) = any(_hasobs, x)
 _hasobs(x::NamedTuple) = any(_hasobs, values(x))
 _hasobs(x::Pair) = _hasobs(first(x)) || _hasobs(last(x))
-_hasobs(x::PlotLines) = any(line -> _hasobs(line.layers), x.lines)
 _hasobs(x::YScaleLayers) = any(p -> _hasobs(last(p)), x.layers)
-_hasobs(x::Scaled) = _hasobs(x.layers) || any(step -> haskey(step,:points) && _hasobs(step.points),x.coords)
+_hasobs(x::InputLine) = _hasobs(x.layer)
+_hasobs(x::Graphic) = any(line -> _hasobs(line.layers), x.lines) || any(step -> haskey(step,:points) && _hasobs(step.points),x.coords)
 
 _unobserve(x) = x
 _unobserve(x::Makie.Observable) = _unobserve(x[])
@@ -26,10 +26,10 @@ function _sources!(out, x::Union{Tuple,NamedTuple})
     out
 end
 _sources!(out, x::Pair) = (_sources!(out, first(x)); _sources!(out, last(x)); out)
-_sources!(out, x::PlotLines) = (foreach(line -> _sources!(out, line.layers), x.lines); out)
 _sources!(out, x::YScaleLayers) = (foreach(p -> _sources!(out,last(p)),x.layers); out)
-function _sources!(out,x::Scaled)
-    _sources!(out,x.layers)
+_sources!(out, x::InputLine) = _sources!(out, x.layer)
+function _sources!(out,x::Graphic)
+    foreach(line -> _sources!(out, line.layers), x.lines)
     foreach(step -> haskey(step,:points) && _sources!(out,step.points),x.coords)
     out
 end
@@ -99,9 +99,9 @@ inherit(a::Layer,b::ObservablePlot) = _lift_call(inherit,a,b)
 
 _snapshot(x) = x
 _snapshot(x::Makie.Observable) = _snapshot(x[])
-_snapshot(x::PlotLines) = PlotLines([PlotLine(_snapshot(line.layers),line.shared,line.drawn) for line in x.lines])
 _snapshot(x::YScaleLayers) = YScaleLayers([role => _snapshot(layer) for (role,layer) in x.layers])
-_snapshot(x::Scaled) = Scaled(_snapshot(x.layers),x.scales,x.texts,x.legend,x.theme,
+_snapshot(x::InputLine) = InputLine(_snapshot(x.layer), x.result, x.yroles)
+_snapshot(x::Graphic) = Accessors.setproperties(map_layers(_snapshot, x), coords =
     NamedTuple[(; (key => (key === :points ? _unobserve(value) : value) for (key,value) in pairs(step))...) for step in x.coords])
 
 spec(x::Makie.Observable,args...;kwargs...) = spec(_snapshot(x),args...;kwargs...)
@@ -120,6 +120,9 @@ visual(type::Makie.Observable;kwargs...) = Makie.lift(t -> visual(t;kwargs...),t
 # SpecApi's diff updater accepts values, not new Observable inputs. A private
 # Makie recipe keeps those connections on the native child across data updates.
 Makie.@recipe_internal LiveEntry (entry,) begin
+    inspector_label = Makie.automatic
+    inspectable = true
+    visible = true
 end
 
 Makie.convert_arguments(::Type{<:LiveEntry},entry::Entry) = (entry,)
@@ -149,9 +152,30 @@ function Makie.plot!(wrapper::LiveEntry)
                 filter!(p -> p !== child[],wrapper.plots)
             end
             native=entry.plottype(Tuple(entry.positional),Dict{Symbol,Any}(pairs(entry.named)))
-            child[]=Makie.plot!(wrapper,native)
+            c = Makie.plot!(wrapper,native)
+            lbl = wrapper.inspector_label[]
+            lbl === Makie.automatic || (c.inspector_label = lbl)
+            c.inspectable = wrapper.inspectable[]
+            c.visible = wrapper.visible[]
+            child[] = c
         end
         previous[]=entry
+    end
+    insp_obs = Makie.ComputePipeline.get_observable!(wrapper.inspector_label; use_deepcopy=false)
+    Makie.on(wrapper, insp_obs) do fn
+        fn === Makie.automatic && return
+        c = child[]
+        c === nothing || (c.inspector_label = fn)
+    end
+    vis_obs = Makie.ComputePipeline.get_observable!(wrapper.inspectable; use_deepcopy=false)
+    Makie.on(wrapper, vis_obs) do flag
+        c = child[]
+        c === nothing || (c.inspectable = flag)
+    end
+    vis_show_obs = Makie.ComputePipeline.get_observable!(wrapper.visible; use_deepcopy=false)
+    Makie.on(wrapper, vis_show_obs) do flag
+        c = child[]
+        c === nothing || (c.visible = flag)
     end
     wrapper
 end
@@ -180,14 +204,28 @@ function (binding::_AxisBinding)(axis)
     end
 end
 
+function _axis_obs(value)
+    value isa Makie.Observable && return value
+    sources = _sources(value)
+    template = _reactive_template(value, sources)
+    out = Makie.Observable{Any}(_unobserve(value))
+    Makie.onany(sources...) do vals...
+        out[] = _reactive_value(template, vals)
+    end
+    return out
+end
+
 # Coordinate display settings may contain Observables inside a tuple of limits.
 function _axis_spec(axis,plots)
-    attributes = (;pairs(axis.attributes)...)
-    block = axis.type === Axis3 ? S.Axis3(;plots,_unobserve(attributes)...) :
-                                 S.Axis(;plots,_unobserve(attributes)...)
-    for (key, value) in pairs(attributes)
+    kw = Dict{Symbol, Any}()
+    for (key, value) in pairs(axis.attributes)
+        kw[key] = Makie.to_value(_unobserve(value))
+    end
+    plot_vec = plots isa Vector{Makie.PlotSpec} ? plots : Makie.PlotSpec[p for p in plots]
+    block = Makie.BlockSpec(axis.type === Axis3 ? :Axis3 : :Axis, kw, plot_vec)
+    for (key, value) in pairs(axis.attributes)
         _hasobs(value) || continue
-        block.then(_AxisBinding(key, _lift_call(identity, value)))
+        block.then(_AxisBinding(key, _axis_obs(value)))
     end
     block
 end
@@ -255,7 +293,7 @@ function _compile_plain_plot(plot,args...;kwargs...)
     node = _CompiledPlot(_restore_blocks!(spec(_snapshot(plot),_unobserve(args)...;kwargs...)); declaration = plot)
     _remember_axes!(node, node.specification[])
     weak = WeakRef(node)
-    for source in _sources(plot isa Declaration ? (plot,args) : plot)
+    for source in _sources(takes_input(plot) ? (plot,args) : plot)
         push!(node.observers,Makie.on(source) do _
             current=weak.value
             current === nothing && return
@@ -291,6 +329,14 @@ function _compile_plot(source::Makie.Observable,args...;kwargs...)
         current.forwarding = [forward(replacement)]
         current.specification[] = replacement.specification[]
         _render_compilation!(replacement)
+        fig = current.figure.value
+        if fig !== nothing
+            th = value isa Graphic ? value.theme : nothing
+            if th !== nothing || (haskey(fig.attributes, :_grafico_themed) && fig.attributes[:_grafico_themed][])
+                leg = value isa Graphic ? value.legend : (;)
+                _apply_figure_theme!(fig, th; legend_overrides = leg)
+            end
+        end
     end)
     node
 end
@@ -335,7 +381,44 @@ function _update_native_layout!(layout, specification, reusable, current)
             content.parent.block_updates = true
             Makie.GridLayoutBase.remove_from_gridlayout!(content)
         end
+        # A legend that shows the same entries as a drawn one takes the entries of its spec, which
+        # the drawn legend holds, so that Makie draws the legend again only when they change.
+        drawn = [(hook.content, old_spec.kwargs[:entrygroups]) for ((_, _, old_spec), (block, _)) in current
+            if block isa Makie.Legend && old_spec isa Makie.BlockSpec for hook in old_spec.then_funcs if hook isa _LegendBindHook]
+        _foreach_legend_spec(specification) do child_spec, hook
+            same = [entries for (content, entries) in drawn if isequal(content, hook.content)]
+            length(same) == 1 && (child_spec.kwargs[:entrygroups] = only(same))
+        end
         Makie.update_gridlayout!(layout, specification, reusable, current)
+        for ((_, _, child_spec), (block, _)) in current
+            child_spec isa Makie.BlockSpec || continue
+            (block isa Axis || block isa Axis3) || continue
+            # Makie sets the limits before it swaps the plots, and does not fit the axis to the new
+            # plots: without this, the end of a morph keeps the limits of the plots before it.
+            # TODO: this also undoes a zoom by the reader whenever the figure changes.
+            Makie.reset_limits!(block)
+            for fn in child_spec.then_funcs
+                fn isa _InspectorHook && fn(block)
+            end
+        end
+        for ((_, _, child_spec), (block, _)) in current
+            child_spec isa Makie.BlockSpec || continue
+            block isa Makie.Legend || continue
+            for fn in child_spec.then_funcs
+                fn isa _LegendBindHook && fn(block)
+            end
+        end
+    end
+end
+
+# Calls `f(spec, hook)` for each legend of `grid` and of the grids inside it.
+function _foreach_legend_spec(f, grid::Makie.GridLayoutSpec)
+    for (_, child) in grid.content
+        child isa Makie.GridLayoutSpec && _foreach_legend_spec(f, child)
+        child isa Makie.BlockSpec && child.type === :Legend || continue
+        for hook in child.then_funcs
+            hook isa _LegendBindHook && f(child, hook)
+        end
     end
 end
 
@@ -362,10 +445,13 @@ function _reactive_figure(plot,args...;figure_kw=(;),figure=(;),kwargs...)
     Makie.on(compiled.specification) do _
         GC.@preserve compiled nothing
     end
+    if plot isa Makie.Observable && plot[] isa Graphic && plot[].theme !== nothing
+        _apply_figure_theme!(fig, plot[].theme; legend_overrides = plot[].legend)
+    end
     fig
 end
 
-_axis_reactive(plot::Scaled) = any(step -> any(_hasobs,values(step)),plot.coords)
+_axis_reactive(plot::Graphic) = any(step -> any(_hasobs,values(step)),plot.coords)
 
 const ReactiveComposable = Union{ComposablePlot,ObservablePlot}
 Base.hcat(plots::ReactiveComposable...) = ComposedFigure([(1,j)=>p for (j,p) in enumerate(plots)])

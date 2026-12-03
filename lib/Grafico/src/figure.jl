@@ -9,9 +9,9 @@ using Tables: Tables
 """
     figure(plot, [input]; figure_kw=(;), options...) -> Makie.Figure
 
-Display a Grafico plot and keep its Observable inputs connected. A `Declaration`
-uses `input` as its data. `figure_kw` forwards settings such as `size` to Makie's
-Figure constructor; the other options customize plot compilation.
+Display a Grafico plot and keep its Observable inputs connected. A plot that `@plot` writes without
+`data(...)` takes `input` as the items its paths read. `figure_kw` forwards settings such as `size`
+to Makie's Figure constructor; the other options customize plot compilation.
 
 The returned Makie figure is also a motion target: `to(fig => next_plot)` describes
 an animation of its contents. Use an Observable child inside a composition to
@@ -31,11 +31,146 @@ end
 """
     spec(plot, [input]; options...) -> Makie.GridLayoutSpec
 
-Compile `plot` (and `input` when `plot` is a [`Declaration`](@ref)) into a declarative
+Compile `plot`, over `input` when it takes one, into a declarative
 `Makie.SpecApi.GridLayout` without creating a `Figure` or `Scene`. Observable data and mappings
 are read at their current values; visual and axis settings keep their live connections. Use
 `figure(plot)` to connect future data and mapping updates.
 """
+function _annotation_plotspecs(annotations::AbstractVector)::Vector{Makie.PlotSpec}
+    specs = Makie.PlotSpec[]
+    for ann in annotations
+        arg = ann isa Makie.Observable ? _ReactiveAnnotationRef(ann) : ann
+        push!(specs, Makie.PlotSpec(LiveAnnotation, arg))
+    end
+    return specs
+end
+
+function _inset_box_plotspecs(insets::AbstractVector{InsetSpec})::Vector{Makie.PlotSpec}
+    specs = Makie.PlotSpec[]
+    for ins in insets
+        ins.visible || continue
+        (ins.show_box && ins.xlimits !== nothing && ins.ylimits !== nothing) || continue
+        x0, x1 = Float32(ins.xlimits[1]), Float32(ins.xlimits[2])
+        y0, y1 = Float32(ins.ylimits[1]), Float32(ins.ylimits[2])
+        rect = Rect2f(min(x0, x1), min(y0, y1), max(abs(x1 - x0), 1.0f-6), max(abs(y1 - y0), 1.0f-6))
+        bcol = get(ins.kwargs, :bordercolor, :gray40)
+        bw = Float32(get(ins.kwargs, :borderwidth, 1.5))
+        push!(specs, Makie.PlotSpec(Makie.Poly, rect;
+            color=(:transparent, 0.0), strokecolor=bcol, strokewidth=bw, inspectable=false))
+    end
+    return specs
+end
+
+function _append_inset_axes!(cells::Vector{Pair{Tuple{Int,Int},Any}}, pos::Tuple{Int,Int},
+        base_plots::Vector{Makie.PlotSpec}, insets::AbstractVector{InsetSpec})
+    for ins in insets
+        ins.visible || continue
+        b = ins.bbox
+        w = clamp(b[2] - b[1], 0.08, 0.94)
+        h = clamp(b[4] - b[3], 0.08, 0.94)
+        hx = w < 0.999 ? clamp(b[1] / (1.0 - w), 0.0, 1.0) : 0.5
+        hy = h < 0.999 ? clamp(b[3] / (1.0 - h), 0.0, 1.0) : 0.5
+        extra = Pair{Symbol,Any}[]
+        if ins.xlimits !== nothing && ins.ylimits !== nothing
+            push!(extra, :limits => (ins.xlimits, ins.ylimits))
+        elseif ins.xlimits !== nothing
+            push!(extra, :limits => (ins.xlimits, nothing))
+        elseif ins.ylimits !== nothing
+            push!(extra, :limits => (nothing, ins.ylimits))
+        end
+        for k in (:title, :xlabel, :ylabel)
+            haskey(ins.kwargs, k) && push!(extra, k => ins.kwargs[k])
+        end
+        bg = get(ins.kwargs, :backgroundcolor, :white)
+        inset_ax = S.Axis(;
+            plots=copy(base_plots),
+            width=Makie.Relative(w),
+            height=Makie.Relative(h),
+            halign=hx,
+            valign=hy,
+            tellwidth=false,
+            tellheight=false,
+            backgroundcolor=bg,
+            extra...,
+        )
+        push!(cells, pos => inset_ax)
+    end
+    return cells
+end
+
+function _legend_block_spec(sections, legend::NamedTuple)
+    position = get(legend, :position, :right)
+    shown = get(legend, :titlevisible, true)
+    titles = [shown && !isempty(something(s.title, "")) ? s.title : nothing for s in sections]
+    if position === :inside
+        kwargs = (k => v for (k, v) in pairs(legend)
+            if k ∉ (:show, :position, :merge, :orientation, :halign, :valign, :backgroundcolor))
+        return S.Legend([s.samples for s in sections], [s.texts for s in sections], titles;
+            orientation=get(legend, :orientation, :vertical),
+            tellwidth=false,
+            tellheight=false,
+            halign=get(legend, :halign, 0.95),
+            valign=get(legend, :valign, 0.95),
+            backgroundcolor=get(legend, :backgroundcolor, (:white, 0.92)),
+            kwargs...)
+    end
+    kwargs = (k => v for (k, v) in pairs(legend) if k ∉ (:show, :position, :merge, :orientation))
+    return S.Legend([s.samples for s in sections], [s.texts for s in sections], titles;
+        orientation=get(legend, :orientation, default_orientation(position)), kwargs...)
+end
+
+# The line of the plot that drew each Makie plot of a figure, such as `:f` or `Symbol("line 1")`, as a
+# written figure names its parts.
+const DRAWN_LINES = WeakKeyDict{Makie.AbstractPlot,Union{Nothing,Symbol}}()
+
+# The hook that links the entries of the legend `spec` to the plots they toggle. `content` is what
+# the legend shows, with the colors and sizes of the theme: two legends with equal content show the
+# same entries, which a drawn legend then keeps.
+struct _LegendBindHook{F} <: Function
+    apply::F
+    content::Any
+end
+(h::_LegendBindHook)(leg) = h.apply(leg)
+function _LegendBindHook(spec::Makie.BlockSpec, sections, plot_slots)
+    values(attributes) = Dict(k => to_value(v) for (k, v) in attributes)
+    entries = [(title, [([(typeof(e), values(e.attributes)) for e in entry.elements], values(entry.attributes)) for entry in group])
+        for (title, group) in spec.kwargs[:entrygroups]]
+    return _LegendBindHook(leg -> _bind_legend_plots!(leg, sections, plot_slots),
+        (filter(p -> first(p) !== :entrygroups, spec.kwargs), entries))
+end
+
+function _bind_legend_plots!(leg::Makie.Legend, sections, plot_slots::AbstractVector)
+    groups = leg.entrygroups[]
+    length(groups) == length(sections) || return nothing
+    bound = false
+    for (sidx, (_, entries)) in enumerate(groups)
+        sec = sections[sidx]
+        hasproperty(sec, :indices) || continue
+        length(entries) == length(sec.indices) || continue
+        for (eidx, entry) in enumerate(entries)
+            isempty(entry.elements) && continue
+            matched = Makie.AbstractPlot[]
+            for pidx in sec.indices[eidx]
+                if 1 <= pidx <= length(plot_slots)
+                    pl = plot_slots[pidx]
+                    if pl !== nothing && !any(x -> x === pl, matched)
+                        push!(matched, pl)
+                    end
+                end
+            end
+            # Put matched plots only on the first element so Makie's toggle flips each plot once.
+            all(i -> i == 1 ? entry.elements[1].plots == matched : isempty(entry.elements[i].plots), eachindex(entry.elements)) && continue
+            for el in entry.elements
+                empty!(el.plots)
+            end
+            append!(entry.elements[1].plots, matched)
+            bound = true
+        end
+    end
+    bound && Makie.notify(leg.entrygroups)
+    return nothing
+end
+
 function spec(
     specification::Union{Layer, Layers, ProcessedLayer, ProcessedLayers},
     args...;
@@ -45,34 +180,62 @@ function spec(
     axis=(;),
     facet=(;),
     colorbar=(;),
+    inspector_spec::Union{Nothing,InspectorSpec}=nothing,
+    annotations::AbstractVector=Any[],
+    insets::AbstractVector{InsetSpec}=InsetSpec[],
+    layout::Union{Nothing,LayoutSpec}=nothing,
     _trace=nothing,
     options...,
 )
     settings = !isempty(args) && first(args) isa Scales ? first(args) : scales()
     ae = compute_axes_grid(drawable(specification), settings;
         axis=_kwdict(axis, :axis), facet=_kwdict(facet, :facet))
+    total_slots = sum(length(ase.processedlayers) for ase in ae; init=0)
+    plot_slots = Vector{Union{Nothing,Makie.Plot}}(nothing, total_slots)
+    slot_offset = 0
     cells = Pair{Tuple{Int,Int},Any}[]
-    for ase in ae
+    first_pos = nothing
+    first_base_plots = Makie.PlotSpec[]
+    for (idx, ase) in enumerate(ae)
         _trace === nothing || push!(_trace, ase)
-        plots = Makie.PlotSpec[_entry_spec(entry) for entry in ase.entries]
-        ax_spec = _axis_spec(ase.axis,plots)
-        ax_spec.then() do axis
-            label_inspector!([AxisEntries(axis,ase.entries,ase.categoricalscales,
-                                           ase.continuousscales,ase.processedlayers)])
+        base_plots = Makie.PlotSpec[_entry_spec(entry) for entry in ase.entries]
+        plots = if idx == 1 && (!isempty(annotations) || !isempty(insets))
+            vcat(base_plots, _annotation_plotspecs(annotations), _inset_box_plotspecs(insets))
+        else
+            base_plots
         end
+        n_pl = length(ase.processedlayers)
+        my_offset = slot_offset
+        slot_offset += n_pl
+        ax_spec = _axis_spec(ase.axis, plots)
+        ax_spec.then(_InspectorHook(axis -> begin
+            for (k, pl) in enumerate(axis.scene.plots)
+                k <= n_pl || continue
+                plot_slots[my_offset + k] = pl
+                DRAWN_LINES[pl] = ase.processedlayers[k].line
+            end
+            label_inspector!([AxisEntries(axis, ase.entries,
+                ase.categoricalscales, ase.continuousscales, ase.processedlayers)]; inspector_spec)
+        end))
         push!(cells, ase.axis.position => ax_spec)
+        if idx == 1
+            first_pos = ase.axis.position
+            first_base_plots = base_plots
+        end
+    end
+    if first_pos !== nothing && !isempty(insets)
+        _append_inset_axes!(cells, first_pos, first_base_plots, insets)
     end
     if get(legend, :show, true)
         sections = legend_sections(ae, texts, get(legend, :merge, nothing), groups)
         if !isempty(sections)
             position = get(legend, :position, :right)
-            kwargs = (k => v for (k, v) in pairs(legend) if k ∉ (:show, :position, :merge))
-            shown = get(legend, :titlevisible, true)
-            titles = [shown && !isempty(something(s.title, "")) ? s.title : nothing for s in sections]
-            leg_spec = S.Legend([s.samples for s in sections], [s.texts for s in sections], titles;
-                orientation=default_orientation(position), kwargs...)
+            leg_spec = _legend_block_spec(sections, legend)
+            leg_spec.then(_LegendBindHook(leg_spec, sections, plot_slots))
             rows, cols = size(ae)
-            if position === :top
+            if position === :inside
+                push!(cells, (1, 1) => leg_spec)
+            elseif position === :top
                 cells = [(r + 1, c) => s for ((r, c), s) in cells]
                 push!(cells, (1, 1) => leg_spec)
             elseif position === :left
@@ -101,54 +264,154 @@ function spec(
                    S.GridLayout([(1,1)=>grid,(1,2)=>bars])
         end
     end
-    return grid
+    return layout === nothing ? grid : _layout_spec(grid, layout.settings)
 end
 
-# The text the inspector shows for a point: its x and y under the labels of the axes, then the value
-# of each role of its group, such as its color, under the title of the role's scale.
-function label_inspector!(grid)
+function _format_inspector_values(value, names::Union{Nothing,Dict}, digits::Int)::Vector{String}
+    format_one(v) = begin
+        if names !== nothing && haskey(names, v)
+            return string(names[v])
+        elseif v isa Real && !(v isa Bool)
+            return inspected(v; digits)
+        else
+            return string(v)
+        end
+    end
+    if value isa AbstractVector
+        return String[format_one(v) for v in value]
+    else
+        return String[format_one(value)]
+    end
+end
+
+function _collect_inspector_fields(p, categoricalscales, inspector_spec::Union{Nothing,InspectorSpec})
+    mapping = aesthetic_mapping(p)
+    categorical_by_key = Dict{Symbol,Tuple{String,Dict,Any}}()
+    for (key, value) in pairs(p.primary)
+        scale = get(get(categoricalscales, get(mapping, key, nothing), Dict()), nothing, nothing)
+        scale === nothing && continue
+        names = Dict(zip(datavalues(scale), datalabels(scale)))
+        categorical_by_key[key] = (string(getlabel(scale)), names, value)
+    end
+    digits = inspector_spec === nothing ? 4 : inspector_spec.digits
+    fields = Pair{String,Vector{String}}[]
+    if inspector_spec === nothing || isempty(inspector_spec.fields)
+        for (key, _) in pairs(p.primary)
+            haskey(categorical_by_key, key) || continue
+            title, names, value = categorical_by_key[key]
+            push!(fields, title => _format_inspector_values(value, names, digits))
+        end
+    else
+        for field in inspector_spec.fields
+            fname = string(field)
+            if haskey(categorical_by_key, field)
+                title, names, value = categorical_by_key[field]
+                push!(fields, title => _format_inspector_values(value, names, digits))
+            elseif haskey(p.primary, field)
+                label = string(get(p.labels, field, field))
+                push!(fields, label => _format_inspector_values(p.primary[field], nothing, digits))
+            elseif haskey(p.named, field)
+                label = string(get(p.labels, field, field))
+                push!(fields, label => _format_inspector_values(p.named[field], nothing, digits))
+            else
+                matched = false
+                for (_, (title, names, value)) in categorical_by_key
+                    if title == fname
+                        push!(fields, title => _format_inspector_values(value, names, digits))
+                        matched = true
+                        break
+                    end
+                end
+                matched && continue
+                for (key, value) in pairs(p.primary)
+                    lbl = string(get(p.labels, key, ""))
+                    if lbl == fname
+                        push!(fields, lbl => _format_inspector_values(value, nothing, digits))
+                        matched = true
+                        break
+                    end
+                end
+                matched && continue
+                for (key, value) in pairs(p.named)
+                    lbl = string(get(p.labels, key, ""))
+                    if lbl == fname
+                        push!(fields, lbl => _format_inspector_values(value, nothing, digits))
+                        break
+                    end
+                end
+            end
+        end
+    end
+    return fields
+end
+
+function _build_entry_inspector_attrs(p, categoricalscales, xlabel::String, ylabel::String, zlabel::String, is3d::Bool, plot_label::String, inspector_spec::Union{Nothing,InspectorSpec})
+    if inspector_spec !== nothing && !inspector_spec.show
+        return (:inspectable => false,)
+    end
+    if inspector_spec !== nothing && inspector_spec.callback !== nothing
+        return (:inspector_label => inspector_spec.callback,)
+    end
+    digits = inspector_spec === nothing ? 4 : inspector_spec.digits
+    show_coords = inspector_spec === nothing ? true : inspector_spec.show_coords
+    fields = _collect_inspector_fields(p, categoricalscales, inspector_spec)
+    label = inspector_spec !== nothing && inspector_spec.title !== nothing ? inspector_spec.title :
+        (inspector_spec !== nothing && !isempty(plot_label) ? plot_label : "")
+    return (:inspector_label => DeclarativeInspector(label, xlabel, ylabel, zlabel, is3d, show_coords, digits, fields),)
+end
+
+struct _InspectorHook{F} <: Function
+    apply::F
+end
+(h::_InspectorHook)(axis) = h.apply(axis)
+
+# The text the inspector shows for a point: its coordinates under the labels of the axes, then
+# the configured fields or categorical group values under each scale's title.
+function label_inspector!(grid; inspector_spec::Union{Nothing,InspectorSpec}=nothing)
     for entries in grid
         axis = entries.axis
-        axis isa Axis || continue
+        (axis isa Axis || axis isa Axis3) || continue
+        is3d = axis isa Axis3
+        xlabel = string(axis.xlabel[])
+        ylabel = string(axis.ylabel[])
+        zlabel = is3d && hasproperty(axis, :zlabel) ? string(axis.zlabel[]) : "z"
         for (plot, p) in zip(axis.scene.plots, entries.processedlayers)
-            mapping = aesthetic_mapping(p)
-            roles = [(getlabel(scale), Dict(zip(datavalues(scale), datalabels(scale))), value)
-                for (key, value) in pairs(p.primary)
-                for scale in (get(get(entries.categoricalscales, get(mapping, key, nothing), Dict()), nothing, nothing),)
-                if scale !== nothing]
-            plot.inspector_label = function (_, index, position)
-                lines = ["$(axis.xlabel[]): $(inspected(position[1]))", "$(axis.ylabel[]): $(inspected(position[2]))"]
-                for (title, names, value) in roles
-                    value isa AbstractVector && (value = value[index])
-                    push!(lines, "$title: $(get(names, value, value))")
+            plot_label = haskey(plot, :label) ? string(something(plot.label[], "")) : ""
+            extra = _build_entry_inspector_attrs(p, entries.categoricalscales, xlabel, ylabel, zlabel, is3d, plot_label, inspector_spec)
+            for (k, v) in extra
+                if k === :inspectable
+                    plot.inspectable = v
+                else
+                    plot.inspector_label = v
                 end
-                return join(lines, "\n")
             end
         end
     end
     return nothing
 end
 
-# A number as the inspector shows it: four significant digits, and a power of ten for a very large
-# or very small one, such as 1.234×10⁻⁵.
-function inspected(value)::String
+# A number as the inspector shows it: configurable significant digits, and a power of ten for a
+# very large or very small one, such as 1.234×10⁻⁵.
+function inspected(value; digits::Int=4)::String
     value isa Real && isfinite(value) || return string(value)
     value == 0 && return "0"
     power = floor(Int, log10(abs(value)))
-    digits(x) = replace(string(round(x; sigdigits=4)), r"\.0$" => "")
-    -3 <= power < 4 && return digits(value)
+    fmt(x) = replace(string(round(x; sigdigits=digits)), r"\.0$" => "")
+    -3 <= power < digits && return fmt(value)
     superscript = map(c -> c == '-' ? '⁻' : "⁰¹²³⁴⁵⁶⁷⁸⁹"[nextind("⁰¹²³⁴⁵⁶⁷⁸⁹", 0, c - '0' + 1)], string(power))
-    return "$(digits(value / 10.0^power))×10$superscript"
+    return "$(fmt(value / 10.0^power))×10$superscript"
 end
 
 # The processed layers of each line, drawn or not, each with the values of its groups' roles. A
 # role the line takes from the header is left out of the layers whose plot type cannot show it, such
 # as `markersize` of `Lines`. Its values still divide the line's points into groups, as other roles'
 # values do, and stay among the values of the groups for the legend.
-function processed_lines(plot::PlotLines, settings::Scales=scales())::Vector{Vector{Pair{ProcessedLayer,Any}}}
+function processed_lines(lines::Vector{PlotLine}, settings::Scales=scales())::Vector{Vector{Pair{ProcessedLayer,Any}}}
     transforms = axis_transforms_from_scales(settings)
-    return map(plot.lines) do line
+    return map(enumerate(lines)) do (i, line)
         (line.layers === nothing || line.layers === false) && return Pair{ProcessedLayer,Any}[]
+        # TODO: a line without a name is known by its place, which changes when a line is added above it.
+        name = something(line.name, Symbol("line ", i))
         map(ProcessedLayers(drawable(line.layers), transforms).layers) do p
             shown = aesthetic_mapping(p)
             skipped = [key for key in line.shared if !haskey(shown, key) && hardcoded_mapping(key) === nothing]
@@ -156,123 +419,43 @@ function processed_lines(plot::PlotLines, settings::Scales=scales())::Vector{Vec
             for key in skipped, values in (primary, named, labels)
                 haskey(values, key) && delete!(values, key)
             end
-            ProcessedLayer(p; primary, named, labels) => p.primary
+            ProcessedLayer(p; primary, named, labels, line = name) => p.primary
         end
     end
 end
 
-function figure(plot::PlotLines, args...; yscales=Dict{Symbol,Any}(), options...)
-    _reactive_figure(plot, args...; yscales, options...)
-end
-
-function spec(plot::PlotLines, args...; yscales=Dict{Symbol,Any}(), options...)
-    _hasobs(plot) && return spec(_snapshot(plot),args...;yscales,options...)
-    any(line -> line.drawn && line.layers isa YScaleLayers, plot.lines) &&
-        return scaled_y_spec(plot, yscales, args...; options...)
+# The grid of the drawn `lines`: one axis, or one for each y scale when a line has several.
+function spec(lines::Vector{PlotLine}, args...; yscales=Dict{Symbol,Any}(), options...)
+    any(line -> line.drawn && line.layers isa YScaleLayers, lines) &&
+        return scaled_y_spec(lines, yscales, args...; options...)
     settings = !isempty(args) && first(args) isa Scales ? first(args) : scales()
-    drawn = reduce(vcat, [layers for (line, layers) in zip(plot.lines, processed_lines(plot, settings)) if line.drawn];
+    drawn = reduce(vcat, [layers for (line, layers) in zip(lines, processed_lines(lines, settings)) if line.drawn];
         init=Pair{ProcessedLayer,Any}[])
     groups = [Dict{Symbol,Any}(key => values[i] for (key, values) in pairs(primary))
         for (_, primary) in drawn if !isempty(primary) for i in eachindex(first(values(primary)))]
     return spec(ProcessedLayers(first.(drawn)), args...; options..., groups)
 end
 
-function scaled_y_figure(plot::PlotLines, yscales, args...; legend=(;), texts=Pair{Symbol,Function}[], axis=(;), options...)
+function scaled_y_spec(lines::Vector{PlotLine}, yscales, args...; legend=(;), texts=Pair{Symbol,Function}[], axis=(;), facet=(;),
+        inspector_spec::Union{Nothing,InspectorSpec}=nothing, annotations::AbstractVector=Any[],
+        insets::AbstractVector{InsetSpec}=InsetSpec[], layout::Union{Nothing,LayoutSpec}=nothing, options...)
     settings = !isempty(args) && first(args) isa Scales ? first(args) : scales()
     primarysettings = get(yscales, :y, (;))
     groups = Dict{Symbol,Vector{PlotLine}}(:y => PlotLine[])
     roles = Symbol[:y]
-    for line in plot.lines
+    for line in lines
         line.drawn || continue
         parts = line.layers isa YScaleLayers ? line.layers.layers : [:y => line.layers]
         for (role, layer) in parts
             role in roles || push!(roles, role)
-            push!(get!(Vector{PlotLine}, groups, role), PlotLine(layer, line.shared, true))
+            push!(get!(Vector{PlotLine}, groups, role), PlotLine(layer, line.shared, true, line.name))
         end
     end
     config(role) = get(yscales, role, primarysettings)
     scale_settings(role, shared=settings.dict) = scales(;
         (key => value for (key, value) in pairs(shared) if key !== :Y)...,
         Y=Base.structdiff(config(role), NamedTuple{(:limits, :reversed, :position)}))
-    processed = Dict(role => processed_lines(PlotLines(groups[role]), scale_settings(role)) for role in roles)
-    shared = Dict{Symbol,Any}(pairs(settings.dict))
-    for role in LEGEND_ROLES
-        categories = Any[value for ps in values(processed) for pieces in ps for (p, _) in pieces
-            if haskey(p.primary, role) for value in p.primary[role]]
-        isempty(categories) && continue
-        key = ROLE_SCALES[role]
-        scale_options = get(shared, key, (;))
-        haskey(scale_options, :categories) && continue
-        shared[key] = (; pairs(scale_options)..., categories=category_order(categories))
-    end
-    pieces(role) = ProcessedLayers([p for ps in processed[role] for (p, _) in ps])
-    left = pieces(:y)
-    secondaryonly = isempty(left.layers)
-    if secondaryonly
-        left = ProcessedLayers(data((x=Float64[], y=Float64[])) * mapping(:x, :y) * visual(Lines))
-    end
-    drawn = draw(left, scale_settings(:y, shared); legend=(; show=false), axis, options...)
-    size(drawn.grid) == (1, 1) || error("Independent y scales currently require one panel")
-    primary = only(drawn.grid).axis
-    grids = [vec(drawn.grid)]
-    for role in roles[2:end]
-        scale = config(role)
-        secondaryaxis = (; yaxisposition=get(scale, :position, :left), backgroundcolor=:transparent,
-            xgridvisible=false, ygridvisible=false, xlabelvisible=false, xticklabelsvisible=false,
-            xticksvisible=false, leftspinevisible=get(scale, :position, :left) === :left,
-            rightspinevisible=get(scale, :position, :left) === :right,
-            bottomspinevisible=false, topspinevisible=false, xscale=primary.xscale[], xreversed=primary.xreversed[])
-        grid = draw!(drawn.figure[1, 1], pieces(role), scale_settings(role, shared); axis=secondaryaxis)
-        secondary = only(grid).axis
-        Makie.reset_limits!(secondary)
-        haskey(scale, :limits) && Makie.ylims!(secondary, scale.limits...)
-        secondary.yreversed = get(scale, :reversed, false)
-        if secondaryonly
-            Makie.hideydecorations!(primary)
-            primary.leftspinevisible = false
-            bounds = secondary.targetlimits[]
-            Makie.xlims!(primary, bounds.origin[1], bounds.origin[1] + bounds.widths[1])
-            secondaryonly = false
-        end
-        Makie.linkxaxes!(primary, secondary)
-        push!(grids, vec(grid))
-    end
-    grid = reduce(vcat, grids)
-    label_inspector!(grid)
-    if get(legend, :show, true)
-        all_groups = Dict{Symbol,Any}[Dict{Symbol,Any}(key => entries[i] for (key, entries) in pairs(primary))
-            for ps in values(processed) for pieces in ps for (_, primary) in pieces
-            if !isempty(primary) for i in eachindex(first(values(primary)))]
-        sections = legend_sections(grid, texts, get(legend, :merge, nothing), all_groups)
-        if !isempty(sections)
-            position = get(legend, :position, :right)
-            kwargs = (k => v for (k, v) in pairs(legend) if k ∉ (:show, :position, :merge))
-            titles = [get(legend, :titlevisible, true) && !isempty(something(s.title, "")) ? s.title : nothing for s in sections]
-            Legend(guides_position(drawn.figure, position), [s.samples for s in sections],
-                [s.texts for s in sections], titles; orientation=default_orientation(position), kwargs...)
-        end
-    end
-    return drawn.figure
-end
-
-function scaled_y_spec(plot::PlotLines, yscales, args...; legend=(;), texts=Pair{Symbol,Function}[], axis=(;), facet=(;), options...)
-    settings = !isempty(args) && first(args) isa Scales ? first(args) : scales()
-    primarysettings = get(yscales, :y, (;))
-    groups = Dict{Symbol,Vector{PlotLine}}(:y => PlotLine[])
-    roles = Symbol[:y]
-    for line in plot.lines
-        line.drawn || continue
-        parts = line.layers isa YScaleLayers ? line.layers.layers : [:y => line.layers]
-        for (role, layer) in parts
-            role in roles || push!(roles, role)
-            push!(get!(Vector{PlotLine}, groups, role), PlotLine(layer, line.shared, true))
-        end
-    end
-    config(role) = get(yscales, role, primarysettings)
-    scale_settings(role, shared=settings.dict) = scales(;
-        (key => value for (key, value) in pairs(shared) if key !== :Y)...,
-        Y=Base.structdiff(config(role), NamedTuple{(:limits, :reversed, :position)}))
-    processed = Dict(role => processed_lines(PlotLines(groups[role]), scale_settings(role)) for role in roles)
+    processed = Dict(role => processed_lines(groups[role], scale_settings(role)) for role in roles)
     shared = Dict{Symbol,Any}(pairs(settings.dict))
     for role in LEGEND_ROLES
         categories = Any[value for ps in values(processed) for pieces in ps for (p, _) in pieces
@@ -294,10 +477,12 @@ function scaled_y_spec(plot::PlotLines, yscales, args...; legend=(;), texts=Pair
     size(ae_primary) == (1, 1) || error("Independent y scales currently require one panel")
     ase_primary = only(ae_primary)
     primary_plots = Makie.PlotSpec[Makie.PlotSpec(e.plottype, e.positional...; pairs(e.named)...) for e in ase_primary.entries]
-    primary_spec = S.Axis(; plots=primary_plots, pairs(ase_primary.axis.attributes)...)
-    cells = Pair{Tuple{Int,Int},Any}[(1, 1) => primary_spec]
-    axes_to_link = [primary_spec]
-    aes = [vec(ae_primary)]
+    full_primary_plots = (!isempty(annotations) || !isempty(insets)) ?
+        vcat(primary_plots, _annotation_plotspecs(annotations), _inset_box_plotspecs(insets)) :
+        primary_plots
+    primary_spec = S.Axis(; plots=full_primary_plots, pairs(ase_primary.axis.attributes)...)
+    sec_ases = Any[]
+    sec_specs = Makie.BlockSpec[]
     for role in roles[2:end]
         scale = config(role)
         secondaryaxis = (; yaxisposition=get(scale, :position, :left), backgroundcolor=:transparent,
@@ -312,9 +497,45 @@ function scaled_y_spec(plot::PlotLines, yscales, args...; legend=(;), texts=Pair
         ase_sec = only(ae_sec)
         sec_plots = Makie.PlotSpec[Makie.PlotSpec(e.plottype, e.positional...; pairs(e.named)...) for e in ase_sec.entries]
         sec_spec = S.Axis(; plots=sec_plots, pairs(ase_sec.axis.attributes)...)
+        push!(sec_ases, ae_sec)
+        push!(sec_specs, sec_spec)
+    end
+    total_slots = length(ase_primary.processedlayers) + sum(length(only(a).processedlayers) for a in sec_ases; init=0)
+    plot_slots = Vector{Union{Nothing,Makie.Plot}}(nothing, total_slots)
+    n_prim = length(ase_primary.processedlayers)
+    primary_spec.then(_InspectorHook(axis -> begin
+        for (k, pl) in enumerate(axis.scene.plots)
+            k <= n_prim || continue
+            plot_slots[k] = pl
+            DRAWN_LINES[pl] = ase_primary.processedlayers[k].line
+        end
+        label_inspector!([AxisEntries(axis, ase_primary.entries,
+            ase_primary.categoricalscales, ase_primary.continuousscales, ase_primary.processedlayers)]; inspector_spec)
+    end))
+    cells = Pair{Tuple{Int,Int},Any}[(1, 1) => primary_spec]
+    axes_to_link = [primary_spec]
+    aes = [vec(ae_primary)]
+    slot_offset = n_prim
+    for (ae_sec, sec_spec) in zip(sec_ases, sec_specs)
+        ase_sec = only(ae_sec)
+        n_sec = length(ase_sec.processedlayers)
+        my_offset = slot_offset
+        slot_offset += n_sec
+        sec_spec.then(_InspectorHook(axis -> begin
+            for (k, pl) in enumerate(axis.scene.plots)
+                k <= n_sec || continue
+                plot_slots[my_offset + k] = pl
+                DRAWN_LINES[pl] = ase_sec.processedlayers[k].line
+            end
+            label_inspector!([AxisEntries(axis, ase_sec.entries,
+                ase_sec.categoricalscales, ase_sec.continuousscales, ase_sec.processedlayers)]; inspector_spec)
+        end))
         push!(cells, (1, 1) => sec_spec)
         push!(axes_to_link, sec_spec)
         push!(aes, vec(ae_sec))
+    end
+    if !isempty(insets)
+        _append_inset_axes!(cells, (1, 1), primary_plots, insets)
     end
     if get(legend, :show, true)
         all_groups = Dict{Symbol,Any}[Dict{Symbol,Any}(key => entries[i] for (key, entries) in pairs(primary))
@@ -322,25 +543,23 @@ function scaled_y_spec(plot::PlotLines, yscales, args...; legend=(;), texts=Pair
             if !isempty(primary) for i in eachindex(first(values(primary)))]
         sections = legend_sections(reduce(vcat, aes), texts, get(legend, :merge, nothing), all_groups)
         if !isempty(sections)
-            position = get(legend, :position, :right)
-            kwargs = (k => v for (k, v) in pairs(legend) if k ∉ (:show, :position, :merge))
-            titles = [get(legend, :titlevisible, true) && !isempty(something(s.title, "")) ? s.title : nothing for s in sections]
-            leg_spec = S.Legend([s.samples for s in sections], [s.texts for s in sections], titles;
-                orientation=default_orientation(position), kwargs...)
-            push!(cells, (1, 2) => leg_spec)
+            leg_spec = _legend_block_spec(sections, legend)
+            leg_spec.then(_LegendBindHook(leg_spec, sections, plot_slots))
+            pos = get(legend, :position, :right)
+            push!(cells, (pos === :inside ? (1, 1) : (1, 2)) => leg_spec)
         end
     end
-    return S.GridLayout(cells; xaxislinks=[axes_to_link])
+    grid = S.GridLayout(cells; xaxislinks=[axes_to_link])
+    return layout === nothing ? grid : _layout_spec(grid, layout.settings)
 end
 
-# The named roles each line can show: those of its plot types, and those of the layout.
-function mappings(plot::PlotLines)::Vector{Vector{Symbol}}
-    layout = [:layout, :row, :col, :group]
-    return map(processed_lines(plot)) do layers
-        union((Symbol[key for key in keys(aesthetic_mapping(p)) if key isa Symbol] for (p, _) in layers)..., layout)
+# The named roles each line can show: those of its plot types, and those that split it into subplots.
+function mappings(plot::Graphic)::Vector{Vector{Symbol}}
+    facets = [:wrap, :row, :col, :group]
+    return map(processed_lines(drawn_or_kept(plot).lines)) do layers
+        union((Symbol[key for key in keys(aesthetic_mapping(p)) if key isa Symbol] for (p, _) in layers)..., facets)
     end
 end
-mappings(plot::Scaled) = mappings(plot.layers)
 
 # The kind of each role from the types of its values in each line, `role => type`, as
 # Grafico judges a column of values of that type. A type of `Any` is not known.
@@ -353,12 +572,27 @@ function scale_kinds(types::Vector{Pair{Symbol,Any}})::Dict{Symbol,Symbol}
     end
     return Dict(role => only(kinds) for (role, kinds) in found if length(kinds) == 1 && only(kinds) !== nothing)
 end
-scale_kinds(declaration::Declaration, input) = scale_kinds(Base.invokelatest(declaration.types, input))
+# A plot that takes its input: the types of the values that each line's named roles read from the
+# items of `input`, inferred without drawing. A line with data of its own, or that reads a named
+# result, is left out.
+function scale_kinds(plot::Graphic, input)::Dict{Symbol,Symbol}
+    takes_input(plot) || return scale_kinds(plot)
+    types = Pair{Symbol,Any}[]
+    for line in plot.lines
+        line.layers isa InputLine && line.layers.result === nothing || continue
+        layer = inherited(plot, line.layers).layer
+        for l in (layer isa Layers ? layer.layers : layer isa Layer ? [layer] : Layer[])
+            l.data === nothing || continue
+            append!(types, [role => value_type(value, input) for (role, value) in pairs(l.named)])
+        end
+    end
+    return scale_kinds(types)
+end
 
 # A plot of data that it holds: the types of the columns of each line's data.
-function scale_kinds(plot::PlotLines)::Dict{Symbol,Symbol}
+function scale_kinds(plot::Graphic)::Dict{Symbol,Symbol}
     types = Pair{Symbol,Any}[]
-    for line in plot.lines, layer in (line.layers isa Layers ? line.layers.layers : [line.layers])
+    for line in drawn_or_kept(plot).lines, layer in (line.layers isa Layers ? line.layers.layers : [line.layers])
         layer isa Layer && layer.data isa Columns || continue
         columns = Tables.columns(layer.data.columns)
         type(name::Union{Symbol,AbstractString}) = eltype(Tables.getcolumn(columns, Symbol(name)))
@@ -369,11 +603,10 @@ function scale_kinds(plot::PlotLines)::Dict{Symbol,Symbol}
     end
     return scale_kinds(types)
 end
-scale_kinds(plot::Scaled) = scale_kinds(plot.layers)
 
-function scale_categories(plot::PlotLines)::Dict{Symbol,Vector{Any}}
+function scale_categories(plot::Graphic)::Dict{Symbol,Vector{Any}}
     found = Dict{Symbol,Vector{Any}}()
-    for layers in processed_lines(plot), (p, _) in layers, (key, values) in pairs(p.primary)
+    for layers in processed_lines(drawn_or_kept(plot).lines), (p, _) in layers, (key, values) in pairs(p.primary)
         key isa Symbol && append!(get!(Vector{Any}, found, key), values)
     end
     return Dict(key => category_order(values) for (key, values) in found)
@@ -390,7 +623,6 @@ function category_order(values::Vector)::Vector
         return values
     end
 end
-scale_categories(plot::Scaled) = scale_categories(plot.layers)
 
 # The role of an aesthetic, as `mapping` names it: `:linestyle` for `AesLineStyle`.
 role(aes) = Symbol(lowercase(replace(string(nameof(aes)), r"^Aes" => "")))
@@ -435,8 +667,11 @@ function legend_sections(grid, texts::Vector{Pair{Symbol,Function}}, merge, all_
     append!(sections, [continuous_section(aes, scale, processed) for (aes, scale) in continuous])
     labelled = unique(piece, filter(p -> haskey(p.attributes, :label), processed))
     labels = unique(p.attributes[:label] for p in labelled)
-    isempty(labels) || push!(sections, (; samples=[reduce(vcat, [_legend_elements(p, MixedArguments())
-        for p in labelled if p.attributes[:label] == label]) for label in labels], texts=labels, title=nothing))
+    if !isempty(labels)
+        label_indices = [[i for (i, p) in enumerate(processed) if get(p.attributes, :label, nothing) == label] for label in labels]
+        push!(sections, (; samples=[reduce(vcat, [_legend_elements(p, MixedArguments())
+            for p in labelled if p.attributes[:label] == label]) for label in labels], texts=labels, title=nothing, indices=label_indices))
+    end
     return filter(s -> !isempty(s.texts), sections)
 end
 
@@ -473,7 +708,7 @@ end
 # Its title joins the titles of the scales, each once, without the empty ones.
 function categorical_section(section, scales, groups, processed, names, text)
     looks = [Dict(zip(datavalues(scales[aes]), plotvalues(scales[aes]))) for aes in section]
-    position(k, value) = findfirst(==(value), datavalues(scales[section[k]]))
+    position(k, value) = something(findfirst(==(value), datavalues(scales[section[k]])), typemax(Int))
     found = sort(combinations(section, groups); by=c -> [position(k, v) for (k, v) in enumerate(c)])
     samples = map(found) do combination
         entry_samples(Dict(aes => looks[k][combination[k]] for (k, aes) in enumerate(section)),
@@ -484,8 +719,13 @@ function categorical_section(section, scales, groups, processed, names, text)
         text === nothing ? join(unique(names[role(aes)][v] for (aes, v) in zip(section, combination)), ", ") :
             Base.invokelatest(text, entry)
     end
+    indices = map(found) do combination
+        target = Dict(zip(section, combination))
+        [i for (i, (_, vals)) in enumerate(groups)
+            if all(aes -> haskey(vals, aes) && isequal(vals[aes], target[aes]), keys(target))]
+    end
     title = join(filter(!isempty, unique(string(getlabel(scales[aes])) for aes in section)), ", ")
-    return (; samples, texts, title)
+    return (; samples, texts, title, indices)
 end
 
 # The samples of one entry: one from each piece that drew a group with the entry's `values`, drawn
@@ -520,12 +760,12 @@ function continuous_section(aes, scale, processed)
             isempty(attributes) ? LegendElement[] : _legend_elements(p, attributes)
         end)
     end
-    return (; samples, texts=string.(labels), title=string(getlabel(scale)))
+    return (; samples, texts=string.(labels), title=string(getlabel(scale)), indices=[Int[] for _ in labels])
 end
 
 # The scale of each role that `scales(...)` can set.
 const ROLE_SCALES = Dict(:x => :X, :y => :Y, :color => :Color, :marker => :Marker, :linestyle => :LineStyle,
-    :markersize => :MarkerSize, :linewidth => :LineWidth, :layout => :Layout, :col => :Col, :row => :Row)
+    :markersize => :MarkerSize, :linewidth => :LineWidth, :wrap => :Wrap, :col => :Col, :row => :Row)
 
 # A step that runs before the analyses of a layer and removes its points outside the limits of x and
 # y, as `limits` of their scales does. `limits[i]` are those of position `i`, or `nothing`.
@@ -576,10 +816,10 @@ retransformed(layers::Layers, change) = Layers([retransformed(layer, change) for
 retransformed(layers::YScaleLayers, change) = YScaleLayers([role => retransformed(drawable(layer), change) for (role, layer) in layers.layers])
 axis_layers(layer::YScaleLayers) = layer
 axis_layers(layer) = drawable(layer)
-retransformed(plot::PlotLines, change) =
-    PlotLines([PlotLine(retransformed(axis_layers(line.layers), change), line.shared, line.drawn) for line in plot.lines])
+retransformed(lines::Vector{PlotLine}, change) =
+    [PlotLine(retransformed(axis_layers(line.layers), change), line.shared, line.drawn, line.name) for line in lines]
 
-function prepare_scaled(plot::Scaled; options...)
+function prepare_scaled(plot::Graphic; options...)
     for (r, _) in plot.scales
         is_y_scale(r) && continue
         haskey(ROLE_SCALES, r) || error("scales sets the scale of a role such as color; $r is not one")
@@ -617,43 +857,46 @@ function prepare_scaled(plot::Scaled; options...)
     shown = [z === nothing ? l : z for (z, l) in zip(zoom, limits)]
     any(!isnothing, shown) && push!(axis, :limits => Tuple(shown))
     settings = scales(; (ROLE_SCALES[r] => value for (r, value) in scales_pairs)...)
-    layers = drawable(plot.layers)
-    if layers isa PlotLines
-        layers = PlotLines([PlotLine(with_scale_limits(line.layers, limits, yscales), line.shared, line.drawn) for line in layers.lines])
-    elseif any(!isnothing, limits)
-        layers = retransformed(layers, t -> t ∘ WithinLimits(limits))
-    end
-    isempty(functions) || (layers = retransformed(layers, t -> MovedPoints(functions) ∘ t))
+    lines = [PlotLine(with_scale_limits(line.layers, limits, yscales), line.shared, line.drawn, line.name) for line in plot.lines]
+    isempty(functions) || (lines = retransformed(lines, t -> MovedPoints(functions) ∘ t))
     legend = (; plot.legend..., get(options, :legend, (;))...)
-    axis_theme = plot.theme === nothing ? (; ) :
-        (; pairs(get(makie_theme(plot.theme), :Axis, Makie.Attributes()))...)
-    axis_kw = (; axis_theme..., axis..., get(options, :axis, (;))...)
-    return layers, settings, axis_kw, legend, yscales
+    axis_kw = Dictionary{Symbol, Any}()
+    if plot.theme !== nothing
+        ax_t = get(makie_theme(plot.theme), :Axis, Makie.Attributes())
+        for (k, v) in pairs(ax_t)
+            set!(axis_kw, k, v)
+        end
+    end
+    for (k, v) in axis
+        set!(axis_kw, k, v)
+    end
+    opt_axis = get(options, :axis, (;))
+    for (k, v) in pairs(opt_axis)
+        set!(axis_kw, k, v)
+    end
+    return lines, settings, axis_kw, legend, yscales
 end
 
-function figure(plot::Scaled, args...; options...)
+function figure(plot::Graphic, args...; options...)
     draw_fig() = _reactive_figure(plot, args...; options...)
     plot.theme === nothing ? draw_fig() : Makie.with_theme(draw_fig, makie_theme(plot.theme))
 end
 
-function spec(plot::Scaled, args...; options...)
+function spec(plot::Graphic, args...; options...)
+    if takes_input(plot)
+        isempty(args) && throw(ArgumentError("The plot reads paths of its input, such as `:data.V`; draw it with `figure(plot, input)`"))
+        ## The latest world: code that the browser runs defines the plot after the caller started.
+        return spec(Base.invokelatest(resolve, plot, first(args)), Base.tail(args)...; options...)
+    end
+    plot = resolve(plot, nothing)
     _hasobs(plot) && return spec(_snapshot(plot),args...;options...)
-    layers, settings, axis_kw, legend, yscales = prepare_scaled(plot; options...)
-    build_spec() = spec(layers, settings, args...; options..., axis=axis_kw,
-        texts=plot.texts, legend, (layers isa PlotLines ? (; yscales) : (;))...)
+    lines, settings, axis_kw, legend, yscales = prepare_scaled(plot; options...)
+    cb_opt = isempty(plot.colorbar) ? get(options, :colorbar, (;)) : merge(plot.colorbar, _kwdict(get(options, :colorbar, (;)), :colorbar))
+    build_spec() = spec(lines, settings, args...; options..., axis=axis_kw,
+        texts=Pair{Symbol,Function}[role => (text isa Function ? text : _ -> string(text)) for (role, text) in plot.texts], legend, colorbar=cb_opt, inspector_spec=plot.inspector,
+        annotations=plot.annotations, insets=plot.insets, layout=plot.layout, yscales)
     return plot.theme === nothing ? build_spec() : Makie.with_theme(build_spec, makie_theme(plot.theme))
 end
-
-# The latest world: code that the browser runs defines the declaration after the caller started.
-function figure(declaration::Declaration, input::Makie.Observable, args...; options...)
-    return _reactive_figure(declaration,input,args...;options...)
-end
-
-figure(declaration::Declaration, input, args...; options...) =
-    _reactive_figure(declaration, input, args...; options...)
-
-spec(declaration::Declaration, input, args...; options...) =
-    spec(Base.invokelatest(declaration.layers, input), args...; options...)
 
 function figure(plot::Makie.Observable, args...; options...)
     return _reactive_figure(plot,args...;options...)
@@ -667,6 +910,123 @@ function makie_theme(theme::PlotTheme)::Makie.Theme
     return merge(Makie.Theme(; pairs(theme.settings)...), base)
 end
 
+_tget(attrs, key, default) = haskey(attrs, key) ? attrs[key][] : default
+
+function _apply_fonts_to_plot!(p::Makie.AbstractPlot, fonts)
+    if haskey(p.attributes, :fonts)
+        try
+            p.fonts[] = fonts
+        catch
+        end
+    end
+    for c in p.plots
+        _apply_fonts_to_plot!(c, fonts)
+    end
+    return nothing
+end
+
+function _apply_fonts_to_scene!(sc::Makie.Scene, fonts)
+    for p in sc.plots
+        _apply_fonts_to_plot!(p, fonts)
+    end
+    for ch in sc.children
+        _apply_fonts_to_scene!(ch, fonts)
+    end
+    return nothing
+end
+
+function _apply_figure_theme!(
+    fig::Makie.Figure,
+    plot_theme::Union{Nothing,PlotTheme};
+    legend_overrides::NamedTuple=(;),
+)
+    d = Makie.current_default_theme()
+    t = plot_theme === nothing ? d : makie_theme(plot_theme)
+    bg = Makie.to_color(haskey(t, :backgroundcolor) ? t[:backgroundcolor][] : d[:backgroundcolor][])
+    tc = haskey(t, :textcolor) ? t[:textcolor][] : d[:textcolor][]
+    fs = Float32(haskey(t, :fontsize) ? t[:fontsize][] : d[:fontsize][])
+    new_fonts = haskey(t, :fonts) ? merge(copy(t[:fonts]), copy(d[:fonts])) : d[:fonts]
+    ax_t = haskey(t, :Axis) ? t[:Axis] : Makie.Attributes()
+    leg_t = haskey(t, :Legend) ? t[:Legend] : Makie.Attributes()
+    cb_t = haskey(t, :Colorbar) ? t[:Colorbar] : Makie.Attributes()
+
+    fig.scene.backgroundcolor[] = bg
+    fig.scene.theme[:fonts] = new_fonts
+    fig.attributes[:_grafico_themed] = (plot_theme !== nothing)
+
+    ax_bg = haskey(ax_t, :backgroundcolor) ? ax_t[:backgroundcolor][] :
+        (plot_theme !== nothing && haskey(plot_theme.settings, :backgroundcolor) ? bg : :white)
+
+    for blk in fig.content
+        if blk isa Makie.Axis
+            is_inset = blk.tellwidth[] === false && blk.tellheight[] === false
+            blk.backgroundcolor = is_inset ? bg : ax_bg
+            for k in (:titlecolor, :xlabelcolor, :ylabelcolor, :xticklabelcolor, :yticklabelcolor)
+                setproperty!(blk, k, _tget(ax_t, k, tc))
+            end
+            for k in (:titlesize, :xlabelsize, :ylabelsize, :xticklabelsize, :yticklabelsize)
+                setproperty!(blk, k, Float32(_tget(ax_t, k, fs)))
+            end
+            for k in (:xgridcolor, :ygridcolor)
+                setproperty!(blk, k, _tget(ax_t, k, Makie.RGBAf(0, 0, 0, 0.12)))
+            end
+            for k in (:xgridvisible, :ygridvisible, :leftspinevisible, :rightspinevisible,
+                      :topspinevisible, :bottomspinevisible, :xticksvisible, :yticksvisible)
+                setproperty!(blk, k, _tget(ax_t, k, true))
+            end
+            for k in (:xminorgridvisible, :yminorgridvisible, :xminorticksvisible, :yminorticksvisible)
+                setproperty!(blk, k, _tget(ax_t, k, false))
+            end
+            for k in (:leftspinecolor, :rightspinecolor, :topspinecolor, :bottomspinecolor,
+                      :xtickcolor, :ytickcolor)
+                setproperty!(blk, k, _tget(ax_t, k, tc))
+            end
+            blk.spinewidth = Float32(_tget(ax_t, :spinewidth, 1.0f0))
+        elseif blk isa Makie.Axis3
+            for k in (:titlecolor, :xlabelcolor, :ylabelcolor, :zlabelcolor,
+                      :xticklabelcolor, :yticklabelcolor, :zticklabelcolor)
+                hasproperty(blk, k) && setproperty!(blk, k, tc)
+            end
+            for k in (:titlesize, :xlabelsize, :ylabelsize, :zlabelsize,
+                      :xticklabelsize, :yticklabelsize, :zticklabelsize)
+                hasproperty(blk, k) && setproperty!(blk, k, fs)
+            end
+        elseif blk isa Makie.Legend
+            is_inside = blk.tellwidth[] === false && blk.tellheight[] === false
+            blk.backgroundcolor = haskey(legend_overrides, :backgroundcolor) ? legend_overrides[:backgroundcolor] :
+                (haskey(leg_t, :backgroundcolor) ? leg_t[:backgroundcolor][] : (is_inside ? (bg, 0.92f0) : bg))
+            blk.framevisible = haskey(legend_overrides, :framevisible) ? legend_overrides[:framevisible] :
+                _tget(leg_t, :framevisible, true)
+            blk.framecolor = haskey(legend_overrides, :framecolor) ? legend_overrides[:framecolor] :
+                _tget(leg_t, :framecolor, tc)
+            blk.labelcolor = haskey(legend_overrides, :labelcolor) ? legend_overrides[:labelcolor] :
+                _tget(leg_t, :labelcolor, tc)
+            blk.titlecolor = haskey(legend_overrides, :titlecolor) ? legend_overrides[:titlecolor] :
+                _tget(leg_t, :titlecolor, tc)
+            blk.labelsize = Float32(haskey(legend_overrides, :labelsize) ? legend_overrides[:labelsize] :
+                _tget(leg_t, :labelsize, fs))
+            blk.titlesize = Float32(haskey(legend_overrides, :titlesize) ? legend_overrides[:titlesize] :
+                _tget(leg_t, :titlesize, fs))
+            blk.patchcolor = haskey(legend_overrides, :patchcolor) ? legend_overrides[:patchcolor] :
+                _tget(leg_t, :patchcolor, :transparent)
+            blk.padding = haskey(legend_overrides, :padding) ? legend_overrides[:padding] :
+                _tget(leg_t, :padding, (6.0f0, 6.0f0, 6.0f0, 6.0f0))
+        elseif blk isa Makie.Colorbar
+            for k in (:labelcolor, :ticklabelcolor, :tickcolor,
+                      :topspinecolor, :bottomspinecolor, :leftspinecolor, :rightspinecolor)
+                hasproperty(blk, k) && setproperty!(blk, k, _tget(cb_t, k, tc))
+            end
+            for k in (:labelsize, :ticklabelsize)
+                hasproperty(blk, k) && setproperty!(blk, k, Float32(_tget(cb_t, k, fs)))
+            end
+            blk.ticksvisible = _tget(cb_t, :ticksvisible, true)
+            blk.spinewidth = Float32(_tget(cb_t, :spinewidth, 1.0f0))
+        end
+    end
+    _apply_fonts_to_scene!(fig.scene, new_fonts)
+    return fig
+end
+
 # The function that places a value computed after `scale`, the function of an axis, back on that
 # axis, such as `exp10` for `log10`.
 function unscaled(scale)
@@ -678,7 +1038,7 @@ end
 
 function Base.:*(result::Result, layer::Layer)
     layer.transformation isa Visual ||
-        error("A result is drawn by multiplying it with a visual")
+        error("A result is drawn by multiplying it with the visual of a plot type, such as `visual(Lines)`")
     plottype = layer.transformation.plottype
     if !isempty(getfield(result, :scaled))
         groups = getfield(result, :groups)

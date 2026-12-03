@@ -21,11 +21,14 @@
 # ```
 #
 # The addresses that start with `repl/` name the REPLs of the host, which `REPLs.jl` describes, and
-# the requests `repl.start` and `repl.stop` start and stop them. Every other address names a value
-# of the workspace. The request `view.add` at `views` adds a view of a type that `viewtypes` lists,
-# or a view as `databrowser.toml` keeps it, and `view.remove` at `view/<id>` removes the view `id`.
+# the requests `repl.start` and `repl.stop` start and stop them. The addresses that start with
+# `plot/` name the plot windows of the clients, which the extension of DataBrowserPlots for
+# WgpuMakie describes, and the requests `plot.open` and `plot.close` open and close them. Every
+# other address names a value of the workspace. The request `view.add` at `views` adds a view of a
+# type that `viewtypes` lists, or a view as `databrowser.toml` keeps it, and `view.remove` at
+# `view/<id>` removes the view `id`.
 #
-# An *address* names a value of the workspace, such as `views` or `view/table1/input/rows`, and a
+# An *address* names a value of the workspace, such as `views` or `view/metadata1/input/items`, and a
 # *revision* is a number that increases each time the value changes: see `subscribe`, `read` and
 # `write!` of DataBrowserCore, which answer these messages. The address `layout` holds one value
 # for the client to keep which windows it shows, and where: a write gives it any value that JSON
@@ -33,7 +36,7 @@
 #
 # A read gives a part of a value of any type. The request is an open map: beside `op`, `request`
 # and `address`, its fields are the keyword arguments of `read` of DataBrowserCore, which name the
-# part: `path`, `rows`, `columns`, `ranges`, `range`, `fields` and `mime`. The reply is an open map
+# part: `path`, `rows`, `columns`, `sort`, `ranges`, `range`, `fields` and `mime`. The reply is an open map
 # too: beside `revision` and `working`, it holds `kind`, the kind of the value, and the fields that
 # `read` returns for that kind. Three things differ from Julia:
 #
@@ -165,20 +168,22 @@ every connection. `serve` opens no window.
 ```julia
 using DataBrowser, DataBrowserCore
 workspace = open_workspace(project)
-visualize!(workspace, TableView())
+tree = visualize!(workspace, TreeView())
+visualize!(workspace, MetadataTable(; selection=selection(tree)))
 server = DataBrowser.serve(workspace)
 # ...
 close(server)
 ```
 
 The socket is the file `/tmp/databrowser-<user number>/<hash>-host.sock`, where the hash stands for
-the folder and the name of the project. `serve` logs the two environment variables with which
-DataBrowserLive finds the project when it is started by hand. `close` on the server removes the
-socket, and so does the end of the Julia process. After a crash, the next `serve` of the project
-replaces the socket. `serve` throws when the project is already served.
+the folder and the name of the project. To start DataBrowserLive by hand, set the environment
+variable `DATABROWSER_WORKSPACE` to `workspace.folder`, and `DATABROWSER_SOCKETS` to
+`DataBrowser.sockets(workspace)`. `close` on the server removes the socket, and so does the end of
+the Julia process. After a crash, the next `serve` of the project replaces the socket. `serve`
+throws when the project is already served.
 
-`serve` also calls `serve_plots` of DataBrowserPlots, which draws each `PlotView` of the workspace
-in a web page. `close` on the returned server also ends these pages.
+`serve` also calls `plot_windows` of DataBrowserPlots, which gives each plot window of a client a
+figure of its own. `close` on the returned server also closes these windows.
 """
 function serve(workspace)
     ## TODO: a named pipe on Windows.
@@ -196,8 +201,7 @@ function serve(workspace)
     server = Sockets.listen(path)
     ## `close` removes the socket.
     atexit(() -> close(server))
-    @info "Serving the project: DATABROWSER_WORKSPACE='$(workspace.folder)' DATABROWSER_SOCKETS='$(sockets(workspace))'"
-    plots = DataBrowserPlots.serve_plots(workspace)
+    windows = DataBrowserPlots.plot_windows(workspace)
     repls = REPLs()
     errormonitor(Threads.@spawn begin
         clients = Sockets.PipeEndpoint[]
@@ -213,14 +217,14 @@ function serve(workspace)
                 ## 0.1 ms: ten times the round trip of a small message.
                 ## TODO: a read that takes long, such as a sorted table of a million rows,
                 ## holds the interactive thread; give such a read to another thread.
-                errormonitor(Threads.@spawn :interactive answer(workspace, repls, client))
+                errormonitor(Threads.@spawn :interactive answer(workspace, repls, windows, client))
             end
         catch error
             ## `close` on the server ends `accept` with an error.
             isopen(server) && rethrow()
         finally
             close(repls)
-            close(plots)
+            close(windows)
             ## The clients disconnect last: precompilation waits for that to know that this task ends.
             foreach(close, clients)
         end
@@ -229,7 +233,7 @@ function serve(workspace)
 end
 
 # Answer the messages of one client until it disconnects.
-function answer(workspace, repls::REPLs, socket)::Nothing
+function answer(workspace, repls::REPLs, windows, socket)::Nothing
     subscriptions = Dict{String,Any}()
     sending = ReentrantLock()
     ## One frame: the length of the map, then the map. A client that left takes no frame. Each frame
@@ -254,8 +258,8 @@ function answer(workspace, repls::REPLs, socket)::Nothing
         while !eof(socket)
             message = MsgPack.unpack(read(socket, ltoh(read(socket, UInt32))))
             op, address = get(message, "op", nothing), get(message, "address", "")
-            ## The REPLs of the host, or the workspace.
-            target = startswith(address, "repl/") ? repls : workspace
+            ## The REPLs of the host, the plot windows of the clients, or the workspace.
+            target = startswith(address, "repl/") ? repls : startswith(address, "plot/") ? windows : workspace
             try
                 if op == "hello"
                     send((; op="hello", capabilities=["subscribe", "read", "write", "request"]))
@@ -297,19 +301,19 @@ function answer(workspace, repls::REPLs, socket)::Nothing
 end
 
 # Add a view, as `visualize!` adds it, or remove one. `view.add` at `views` makes the view type named
-# `type`, which `viewtypes` lists, with its keyword constructor and no arguments, or the view
-# `view` as `databrowser.toml` keeps it, under the id `id` when given; it gives the id of the
-# view. `view.remove` at `view/<id>` removes the view `id`, and gives it as `databrowser.toml` kept it.
+# `type`, which `viewtypes` lists, as `linked` makes it with the selection whose id is `selection`,
+# or the view `view` as `databrowser.toml` keeps it, under the id `id` when given; it gives the id
+# of the view. `view.remove` at `view/<id>` removes the view `id`, and gives it as `databrowser.toml` kept it.
 function request(workspace, address::AbstractString, name::AbstractString, arguments)
     if name == "view.add" && address == "views" && haskey(arguments, "view")
         ## The type may come from a script that ran after this task started.
-        return (; id=Base.invokelatest(() -> visualize!(workspace, arguments["view"]; id=get(arguments, "id", nothing))))
+        return (; id=Base.invokelatest(() -> DataBrowserAPI.id(visualize!(workspace, arguments["view"]; id=get(arguments, "id", nothing)))))
     elseif name == "view.add" && address == "views"
         type = arguments["type"]
         type in read(workspace, "viewtypes").table.type || error("The workspace has no view type '$type' to add")
         ## The type may come from a script that ran after this task started.
-        view = Base.invokelatest(() -> DataBrowserCore.Workspace.named(type)())
-        return (; id=visualize!(workspace, view))
+        view = Base.invokelatest(() -> DataBrowserCore.Workspace.linked(workspace, DataBrowserCore.Workspace.named(type), get(arguments, "selection", nothing)))
+        return (; id=DataBrowserAPI.id(visualize!(workspace, view)))
     elseif name == "view.remove" && startswith(address, "view/") && count('/', address) == 1
         return unvisualize!(workspace, chopprefix(address, "view/"))
     end

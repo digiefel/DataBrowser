@@ -25,7 +25,7 @@ function _chart_frozen(block::Makie.BlockSpec, copies, captured; keep_entry = fa
             callback isa Grafico._AxisBinding || continue
             kwargs[callback.key] = _chart_frozen(callback.source, captured)
         end
-        Makie.BlockSpec(block.type, kwargs, map(plot -> _chart_frozen(plot, captured; keep_entry), block.plots))
+        Makie.BlockSpec(block.type, kwargs, Makie.PlotSpec[_chart_frozen(plot, captured; keep_entry) for plot in block.plots])
     end
 end
 function _chart_frozen(grid::Makie.GridLayoutSpec, copies, captured; keep_entry = false)
@@ -94,10 +94,12 @@ function _normalize_chart_pair(a::Makie.BlockSpec, b::Makie.BlockSpec, na, nb,
     a.type == b.type || throw(ArgumentError("A chart morph needs matching panel types."))
     native_a, native_b = na.blocks[a], nb.blocks[b]
     keys = union(Base.keys(a.kwargs), Base.keys(b.kwargs))
-    kwargs_a = Dict{Symbol,Any}(key => hasproperty(native_a, key) ?
-        deepcopy(getproperty(native_a, key)[]) : get(a.kwargs, key, nothing) for key in keys)
-    kwargs_b = Dict{Symbol,Any}(key => hasproperty(native_b, key) ?
-        deepcopy(getproperty(native_b, key)[]) : get(b.kwargs, key, nothing) for key in keys)
+    # The drawn value of each setting, as Makie resolved it in the theme. A legend's drawn entries hold
+    # the Observables of its plots, so the entries come from the spec.
+    drawn(native, spec, key) = hasproperty(native, key) && key !== :entrygroups ?
+        deepcopy(getproperty(native, key)[]) : get(spec.kwargs, key, nothing)
+    kwargs_a = Dict{Symbol,Any}(key => drawn(native_a, a, key) for key in keys)
+    kwargs_b = Dict{Symbol,Any}(key => drawn(native_b, b, key) for key in keys)
     if native_a isa Union{Axis,Axis3}
         kwargs_a[:limits] = _chart_limits(native_a)
         kwargs_b[:limits] = _chart_limits(native_b)

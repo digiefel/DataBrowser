@@ -1,13 +1,44 @@
-"""
-A plot whose values come from an input given when it is drawn, as `@plot` writes it without
-`data(...)`. Draw it with `figure(declaration, input)`.
-"""
-struct Declaration
-    ## The Grafico declaration for an input.
-    layers::Function
-    ## The type of the values of each named role of each line for an input, as `role => type`,
-    ## inferred without drawing; see `scale_kinds`.
-    types::Function
+# A value that a mapping reads from each item of the input, such as `:data.V`, the column `V` of each
+# item's data. Called on a collection of items, it gives the value of each item.
+struct Path
+    names::Vector{Symbol}
+end
+(path::Path)(items) = foldl(getproperty, path.names; init=items)
+Base.show(io::IO, path::Path) = print(io, ":", join(path.names, "."))
+
+# A value computed from paths, such as `resistance(:data.V, :data.I)`: `f` takes the value of each
+# path, in order, and runs once for each item. `code` is the expression in the `@plot` block.
+struct Formula
+    f::Function
+    paths::Vector{Path}
+    code::Any
+end
+(formula::Formula)(items) = map(formula.f, (path(items) for path in formula.paths)...)
+
+# The result of a named line of a `@plot` block, such as `f` after `f = fit(...)`, which a setting
+# such as `annotate(:fit_label, f)` takes before the plot is drawn.
+struct Named
+    name::Symbol
+end
+
+# A line of a plot that reads its values when the plot is drawn: `layer` reads paths of the input,
+# such as `:data.V`, or of the named result `result`, such as `mapping(f.a)`. With `result` and no
+# paths, the line draws that result, as `f * visual(Lines)` does. `yroles` are the roles of y that
+# the line draws.
+struct InputLine
+    layer::Any
+    result::Union{Nothing,Symbol}
+    yroles::Tuple
+end
+
+# A legend text that reads values of the input or of named results: `text(entry, rows, results)` is
+# the text of `entry`. `rows` are the `LegendRows` of `header`, the header's mapping with the paths
+# that the text reads, and `results` are the named results of the block. `code` is the expression in
+# the `@plot` block, such as `"chip $(:chip)"`.
+struct LegendText
+    text::Function
+    header::Any
+    code::Any
 end
 
 function inherit end
@@ -15,19 +46,19 @@ function resolve end
 function over_result end
 
 """
-    mappings(lines) -> Vector{Vector{Symbol}}
+    mappings(plot) -> Vector{Vector{Symbol}}
 
-For each line of a `@plot` block, drawn or not, the named mappings that its plot types can show,
-such as `:color` and `:markersize` for `Scatter`, and those of the layout, such as `:row`. A plot
-without a block has no lines.
+For each line of `plot`, drawn or not, the named mappings that its plot types can show, such as
+`:color` and `:markersize` for `Scatter`, and those that split it into subplots, such as `:row`. A
+plot without a block has one line.
 """
 mappings(_) = Vector{Symbol}[]
 
 """
-    scale_kinds(lines) -> Dict{Symbol,Symbol}
+    scale_kinds(plot) -> Dict{Symbol,Symbol}
     scale_kinds(declaration, input) -> Dict{Symbol,Symbol}
 
-For each named mapping of the lines of a `@plot` block, such as `:color`, whether its scale holds
+For each named mapping of the lines of `plot`, such as `:color`, whether its scale holds
 categories, `:categorical`, or numbers, `:continuous`. The types of a declaration's values are
 inferred from the types of `input`, without drawing it. A mapping whose type is not known, or that
 holds values of both kinds in different lines, is left out.
@@ -35,35 +66,28 @@ holds values of both kinds in different lines, is left out.
 scale_kinds(_...) = Dict{Symbol,Symbol}()
 
 """
-    scale_categories(lines) -> Dict{Symbol,Vector{Any}}
+    scale_categories(plot) -> Dict{Symbol,Vector{Any}}
 
-For each named mapping of the lines of a `@plot` block that divides the points into groups, such as
+For each named mapping of the lines of `plot` that divides the points into groups, such as
 `:color`, the values it takes in the points, sorted.
 """
 scale_categories(_) = Dict{Symbol,Vector{Any}}()
 
-# A line of a `@plot` block: its layers, the named roles that it takes from the header, and whether
-# it is drawn, which `@invisible` or a `nothing` or `false` layer turns off.
+# A line of a `@plot` block: its layers, whether it is drawn, which `@invisible` or a `nothing` or
+# `false` layer turns off, and, once the plot is drawn, the named roles that it takes from the header
+# and the name of the result it draws, such as `f` for `f * visual(Lines)`.
 struct PlotLine
     layers::Any
     shared::Vector{Symbol}
     drawn::Bool
-    PlotLine(layers, shared::Vector{Symbol}, drawn::Bool) =
-        new(layers, shared, drawn && layers !== nothing && layers !== false)
+    name::Union{Nothing,Symbol}
+    PlotLine(layers, shared::Vector{Symbol}, drawn::Bool, name = nothing) =
+        new(layers, shared, drawn && layers !== nothing && layers !== false, name)
 end
 
 # Layers grouped by the y mapping whose scale they use, such as :y or :y3.
 struct YScaleLayers
     layers::Vector{Pair{Symbol,Any}}
-end
-
-"""
-The lines of a `@plot` block, each with layers of its own. A role that a line takes from the
-header is left out of the layers that cannot show it, such as `markersize` of a `Lines` layer. Draw
-them with `figure(lines)`.
-"""
-struct PlotLines
-    lines::Vector{PlotLine}
 end
 
 # The `theme(...)` line of a plot: one of Makie's themes by name, such as `:dark` for `theme_dark` or
@@ -74,22 +98,57 @@ struct PlotTheme
 end
 
 """
-Layers with the plot's own scales, legend texts and theme, as the `scales(...)`, `legend(...)` and
-`theme(...)` lines of [`@plot`](@ref) give them. Draw it with `figure(plot)`.
+A plot: its header, its lines, each with layers of its own, and its settings, as the lines of
+[`@plot`](@ref) give them. Each line takes the data and the mapping of the header, unless it sets
+its own. A role that a line takes from the header is left out of the layers that cannot show it,
+such as `markersize` of a `Lines` layer. Draw it with `figure(plot)`, and print its code with
+`repr(plot)`.
+
+A plot without `data(...)` takes its input when it is drawn, with `figure(plot, input)`: the
+values of its lines, its named lines such as `f = fit(...)`, and the legend texts that read them
+come from that input.
 """
-struct Scaled
-    layers::Any
+struct Graphic
+    ## The layer that each line takes its data and mapping from, such as `data(df) * mapping(:x, :y)`
+    ## in `@plot data(df) * mapping(:x, :y) begin ... end`; `nothing` for a plot without a block.
+    header::Any
+    ## The lines of the plot, drawn in order. Each holds what it adds to the header, until the plot
+    ## is drawn: then it holds its layers over the data, after their fits and aggregates.
+    lines::Vector{PlotLine}
+    ## The named lines of the block, such as `:f => fit(...)`, in order, which run when the plot is
+    ## drawn over its input. Lines, legend texts and annotations read their results by name.
+    steps::Vector{Pair{Symbol,InputLine}}
     ## Each role's scale settings, such as `:color => (; categories=["72b", "719a"])`.
     scales::Vector{Pair{Symbol,Any}}
-    ## The text of each entry in the section that holds a role: `:color => entry -> text`.
-    texts::Vector{Pair{Symbol,Function}}
+    ## The text of each entry in the section that holds a role: `:color => entry -> text`, or a
+    ## `LegendText` until the plot is drawn over its input.
+    texts::Vector{Pair{Symbol,Any}}
     ## The legend's settings, such as `merge` and `position`.
     legend::NamedTuple
     theme::Union{Nothing,PlotTheme}
     ## The settings of each `coord(...)` line, in order, such as `(; y = (; scale = log10))`; the
     ## function of the points that a line takes by place is under `points`.
     coords::Vector{NamedTuple}
+    ## Optional hover inspector configuration set by `inspector(...)`.
+    inspector::Union{Nothing,InspectorSpec}
+    ## Declarative annotation specs or live Observables attached to the primary axis.
+    annotations::Vector{Any}
+    ## Zoom inset axis specifications.
+    insets::Vector{InsetSpec}
+    ## The sizes and gaps of the grid of subplots, set by `layout(...)`.
+    layout::Union{Nothing,LayoutSpec}
+    ## Colorbar guide settings set by `colorbar(...)`.
+    colorbar::NamedTuple
 end
+
+Graphic(lines::Vector{PlotLine}; header=nothing, steps=Pair{Symbol,InputLine}[], scales=Pair{Symbol,Any}[], texts=Pair{Symbol,Any}[],
+        legend=(;), theme=nothing, coords=NamedTuple[], inspector=nothing, annotations=Any[], insets=InsetSpec[],
+        layout=nothing, colorbar=(;)) =
+    Graphic(header, lines, steps, scales, texts, legend, theme, coords, inspector, annotations, insets, layout, colorbar)
+
+# The plot with `f` applied to the layers of each line.
+map_layers(f, plot::Graphic) =
+    Accessors.@set plot.lines = [PlotLine(f(line.layers), line.shared, line.drawn, line.name) for line in plot.lines]
 
 # The roles whose values a legend explains, and whose section a legend text names.
 const LEGEND_ROLES = (:color, :marker, :linestyle, :markersize, :linewidth)
@@ -107,18 +166,19 @@ describe(entry::LegendEntry) = join(("$role = $value" for (role, value) in entry
 
 """
 The values of the header that legend texts read: a table with a column for each of the header's
-roles and for each path a text reads, and the roles, as `role => value` of the header's mapping
-with each value naming its column.
+roles and for each path a text reads, the roles, as `role => value` of the header's mapping with
+each value naming its column, and the column of each path a text reads, in order.
 """
 struct LegendRows
     table::NamedTuple
     roles::Vector{Pair{Symbol,Any}}
+    reads::Vector{Symbol}
 end
 
-# The value of `name`, a column of the rows, that the entry determines: the one value of the rows
-# whose roles have the entry's values. A value of a role shows as its scale names it.
-function entry_text(entry::LegendEntry, rows::LegendRows, name::Symbol)::String
-    table = rows.table
+# The value of the `index`-th path that a legend text reads, that the entry determines: the one value
+# of the rows whose roles have the entry's values. A value of a role shows as its scale names it.
+function entry_text(entry::LegendEntry, rows::LegendRows, index::Int)::String
+    table, name = rows.table, rows.reads[index]
     shown = [role => value for (role, value) in rows.roles if column(value) === name]
     value_in(row) = isempty(shown) ? table[name][row] : category(last(first(shown)), table[name][row])
     entry_rows = filter(eachindex(table[name])) do row
@@ -181,6 +241,7 @@ drawn in order. A line that evaluates to `nothing` or `false` is left out.
 macro plot(header, block)
     Meta.isexpr(block, :block) || error("@plot takes a header and a `begin ... end` block of layers")
     assigned=Symbol[first(line.args) for line in block.args if Meta.isexpr(line,:(=))]
+    header, block = keep_function_code(header, assigned), keep_function_code(block, assigned)
     (header,block),wrap_data=bind_plot_inputs((header,block),assigned)
     header_roles_y = y_roles(header)
     raw_lines = filter(line -> !(line isa LineNumberNode), block.args)
@@ -191,40 +252,29 @@ macro plot(header, block)
     lines = [hidden ? last(line.args) : line for (line, hidden) in zip(lines, invisible)]
     statements = filter(line -> Meta.isexpr(line, :(=)), lines)
     names = Symbol[first(statement.args) for statement in statements]
-    settings = filter(line -> Meta.isexpr(line, :call) && line.args[1] in (:scales, :legend, :theme, :plot_theme, :coord), lines)
-    input = gensym("input")
-    ## Each line, named or drawn, is a layer of the header; a name holds its line's value.
-    statements = [Expr(:(=), name, declare_layers(:($inherit($header, $value)), input))
-        for (name, value) in (statement.args for statement in statements)]
-    uses(block, :fit) && pushfirst!(statements, :(fit = $Fit))
-    uses(block, :aggregate) && pushfirst!(statements, :(aggregate = $Aggregate))
-    ## The settings of x and y in the `scales` lines, which the analyses take.
-    axes = [Expr(:kw, key, value) for line in settings if line.args[1] === :scales
-        for (key, value) in last(call_arguments(line)) if key === :x || is_y_scale(key)]
-    pushfirst!(statements, :($AXES = $(Expr(:tuple, Expr(:parameters, axes...)))))
-    ## Each line that is a layer, with the named roles it takes from the header: those its own
-    ## mapping does not set.
-    call = find_call(header, :mapping)
-    header_roles = call === nothing ? Symbol[] : first.(last(call_arguments(call)))
-    own_roles(line) = (own = find_call(line, :mapping); own === nothing ? Symbol[] : first.(last(call_arguments(own))))
+    settings = filter(line -> Meta.isexpr(line, :call) && line.args[1] in (:scales, :legend, :theme, :plot_theme, :coord, :inspector, :annotate, :inset, :layout, :colorbar), lines)
+    header_value = gensym("header")
+    ## Each line, named or drawn, adds to the header, or reads the result of a named line.
+    steps = [:($(QuoteNode(name)) => $(input_line(value, names, ()))) for (name, value) in (statement.args for statement in statements)]
     drawn = map(filter(((line, _, _),) -> !Meta.isexpr(line, :(=)) && !(line in settings), collect(zip(lines, invisible, roles_y)))) do (line, hidden, roles)
-        shared = QuoteNode.(setdiff(header_roles, own_roles(line)))
-        declared = declare_line(header, line, names, input)
-        declared = :(let $AXES = (; $AXES..., yroles=$(QuoteNode(Tuple(roles))))
-            $declared
-        end)
-        :($PlotLine($declared, Symbol[$(shared...)], $(!hidden)))
+        :($PlotLine($(input_line(line, names, roles)), Symbol[], $(!hidden)))
     end
-    declared = isempty(drawn) ? declare_layers(header, input) : :($PlotLines([$(drawn...)]))
-    ## The type of each named role's values in each drawn line, for `scale_kinds`. A line with data of
-    ## its own, or that reads a named result, is left out.
-    named = call === nothing ? Pair{Symbol,Any}[] : last(call_arguments(call))
-    types = has_data(header) ? Expr[] : [:($(QuoteNode(role)) => $(per_item_type(value, input)))
-        for line in lines if !Meta.isexpr(line, :(=)) && !(line in settings) && !has_data(line) && !any(name -> uses(line, name), names)
-        for (role, value) in merge(Dict(named), Dict(find_call(line, :mapping) === nothing ? [] : last(call_arguments(find_call(line, :mapping)))))
-        if value !== :nothing]
-    return esc(wrap_data(declare(declared, statements; input, settings=declare_settings(settings, header, names, input), types)))
+    isempty(drawn) && push!(drawn, :($PlotLine($InputLine($Layer(), nothing, ()), Symbol[], true)))
+    ## A setting reads the result of a named line by its name, such as `annotate(:fit_label, f)`.
+    plot = quote
+        $(uses(block, :fit) ? :(fit = $Fit) : nothing)
+        $(uses(block, :aggregate) ? :(aggregate = $Aggregate) : nothing)
+        $header_value = $(map_mapped(path_value, header))
+        $((:($name = $Named($(QuoteNode(name)))) for name in names)...)
+        $Graphic($PlotLine[$(drawn...)]; header=$header_value, steps=Pair{Symbol,$InputLine}[$(steps...)],
+            $(declare_settings(settings, header, header_value, names)...))
+    end
+    return esc(wrap_data(:(let; $plot end)))
 end
+
+# The plot with its lines over their own data, after their fits and aggregates, as it is drawn; a plot
+# that reads paths of an input stays as it is until it takes that input.
+drawn_or_kept(plot::Graphic) = takes_input(plot) ? plot : resolve(plot, nothing)
 
 """
     @invisible line
@@ -237,23 +287,17 @@ macro invisible(line)
 end
 
 macro plot(declaration)
-    input = gensym("input")
-    (declaration,),wrap_data=bind_plot_inputs((declaration,))
-    return esc(wrap_data(declare(declare_layers(positions_named(declaration), input), [:($AXES = (;))]; input)))
+    (declaration,),wrap_data=bind_plot_inputs((keep_function_code(declaration),))
+    line = :($PlotLine($InputLine($(map_mapped(path_value, positions_named(declaration))), nothing, ()), Symbol[], true))
+    return esc(wrap_data(:($Graphic($PlotLine[$line]))))
 end
 
 is_y_scale(name::Symbol) = name === :y || occursin(r"^y[1-9]\d*$", String(name))
 
-# The name that holds the settings of the plot's x and y scales, as `(; x, y)` of the `scales` line,
-# for the analyses: they take the points inside the limits, after the scale's function.
-const AXES = Symbol("#axes")
-
-# The points of a layer with a fit or an aggregate, as code, so that a workspace can compute the
-# step again when the items change: the code of the step, such as `fit(line, (a = 1,))`, the code of
-# the value of each column, such as `:data.V` for `:V`, and the function that gives the points of a
-# collection of items.
-struct Points{T<:Function}
-    step::String
-    texts::Dict{Symbol,String}
-    table::T
+# The points of a layer with a fit or an aggregate, so that a workspace can compute the step again
+# when the items change: the value of each column, such as `:data.V` for `:V`. Called on a
+# collection of items, it gives their points, with the item of each point in the column `ITEM`.
+struct Points
+    columns::Vector{Pair{Symbol,Any}}
 end
+(points::Points)(items) = unnest_items(items; (name => value(items) for (name, value) in points.columns)...)

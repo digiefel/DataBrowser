@@ -18,7 +18,7 @@ struct AesZ <: Aesthetic end
 struct AesDeltaX <: Aesthetic end
 struct AesDeltaY <: Aesthetic end
 struct AesDeltaZ <: Aesthetic end
-struct AesLayout <: Aesthetic end
+struct AesWrap <: Aesthetic end
 struct AesRow <: Aesthetic end
 struct AesCol <: Aesthetic end
 struct AesGroup <: Aesthetic end
@@ -139,7 +139,7 @@ end
 """
     wrapped(; cols = automatic, rows = automatic, by_col = false)
 
-Create an object that can be passed to the `Layout` scale `palette` which controls how many
+Create an object that can be passed to the `Wrap` scale `palette` which controls how many
 rows or columns are allowed at maximum in the wrapped layout. Only one of `cols` or `rows` may
 be set to an integer at the same time. If both are `automatic`, the wrap is *deferred*: positions
 are produced as linear indices and resolved to `(row, col)` later when the axis aspect ratio is
@@ -199,7 +199,7 @@ Encodes how to size the axes in a faceted plot:
 - `height`: a function `(n_rows, n_cols) -> Int` returning the axis height for the resulting grid
 
 When `FacetSize` is passed as `facet = (; size = FacetSize(...))`:
-- The `Layout` scale's wrap palette uses `aspect` for choosing rows/columns.
+- The `Wrap` scale's palette uses `aspect` for choosing rows/columns.
 - If the user does not supply `width` or `height` in `axis`, both are computed
   from `aspect` and `height(n_rows, n_cols)`.
 - If the user supplies only `width`, `height` is derived as `width / aspect`.
@@ -268,13 +268,28 @@ categorical_aes_props_type(::Type{<:Aesthetic}) = EmptyCategoricalProps
 
 categorical_aes_props(type::Type{<:Aesthetic}, props_dict::Dictionary{Symbol, Any}) = aes_props(Val(:categorical), type, props_dict)
 
+const _CATEGORICAL_COMMON_SCALE_KEYS = (:legend, :show_labels, :hide_unused_legend, :label, :categories, :palette, :dim_labels)
+const _CONTINUOUS_COMMON_SCALE_KEYS = (:legend, :label, :unit)
+
+function _inactive_kind_scale_keys(::Val{:categorical}, type::Type{<:Aesthetic})
+    return (_CONTINUOUS_COMMON_SCALE_KEYS..., fieldnames(continuous_aes_props_type(type))...)
+end
+function _inactive_kind_scale_keys(::Val{:continuous}, type::Type{<:Aesthetic})
+    return (_CATEGORICAL_COMMON_SCALE_KEYS..., fieldnames(categorical_aes_props_type(type))...)
+end
+
 function aes_props(kind::Val, type::Type{<:Aesthetic}, props_dict::Dictionary{Symbol, Any})
     f_T(::Val{:categorical}) = categorical_aes_props_type
     f_T(::Val{:continuous}) = continuous_aes_props_type
     T = f_T(kind)(type)
+    valid_fields = fieldnames(T)
+    inactive_keys = _inactive_kind_scale_keys(kind, type)
+    filtered_pairs = Pair{Symbol, Any}[
+        k => v for (k, v) in pairs(props_dict) if (k in valid_fields) || !(k in inactive_keys)
+    ]
     local invalid_keys
     try
-        return T(; pairs(props_dict)...)
+        return T(; filtered_pairs...)
     catch e
         is_kw_error = @static if isdefined(Core, :kwcall)
             e isa MethodError && e.f === Core.kwcall
@@ -314,7 +329,7 @@ _dictcopy(dict::T) where {T <: Dictionary} = T(copy(keys(dict)), copy(values(dic
 
 function CategoricalScaleProps(aestype::Type{<:Aesthetic}, props::Dictionary)
     props_copy = _dictcopy(props)
-    if aestype <: Union{AesRow, AesCol, AesLayout}
+    if aestype <: Union{AesRow, AesCol, AesWrap}
         if haskey(props_copy, :show_labels) && haskey(props_copy, :legend)
             error("Found `show_labels` and `legend` keyword for the $aestype scale, these are aliases and may not be set at the same time. Use of `legend` is suggested for consistency with other scales.")
         elseif haskey(props_copy, :show_labels)

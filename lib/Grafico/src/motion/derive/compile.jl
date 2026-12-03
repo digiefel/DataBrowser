@@ -22,10 +22,7 @@ function _slice_derive_plot(layer::Layer, state)
 end
 _slice_derive_plot(layers::Layers, state) =
     foldl(+, (_slice_derive_plot(layer, state) for layer in layers.layers))
-_slice_derive_plot(plot::Scaled, state) = Scaled(_slice_derive_plot(plot.layers, state),
-    plot.scales, plot.texts, plot.legend, plot.theme, plot.coords)
-_slice_derive_plot(plot::PlotLines, state) = PlotLines([
-    PlotLine(_slice_derive_plot(line.layers, state), line.shared, line.drawn) for line in plot.lines])
+_slice_derive_plot(plot::Graphic, state) = map_layers(layers -> _slice_derive_plot(layers, state), plot)
 
 function _derive_table(columns, indices)
     names = Tables.columnnames(columns)

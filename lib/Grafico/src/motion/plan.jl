@@ -82,7 +82,7 @@ _motion_typed_value(observable, value) = _motion_copy(convert(eltype(observable)
 
 Capture starting values and compile a motion without changing its Observables.
 Planning resolves consecutive endpoints and rejects conflicting writes before
-playback. Keep the returned plan for playback, dragging, recording or export;
+playback. Keep the returned plan for playback or dragging;
 `Grafico.seek!(plan, seconds)` samples it directly at any time.
 """
 function plan(motion::Motion)

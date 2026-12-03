@@ -13,17 +13,21 @@ data of its own. The design is in
 | `src/layout.ts` | The layout as a value: a tree of splits |
 | `src/commands.ts` | Commands, key bindings and the command palette |
 | `src/picker.ts` | The picker: a list that filters as the user types |
-| `src/runtime.ts` | The runtime client: `subscribe`, `read` and `write`, through the commands of the Rust side |
+| `src/runtime.ts` | The runtime client: `subscribe`, `read`, `write` and `request`, over a WebSocket to the router |
 | `src/renderer.ts` | The renderers of this client, one for each kind of view |
-| `src/table.ts` | The renderer of the kind `table` |
-| `src/plot.ts` | The renderer of the kind `plot` |
-| `src/value.ts` | The renderer of the kind `value`: the data of items, whatever its type |
+| `src/metadata.ts` | The renderer of the kind `metadata`: the metadata of the items as one table |
+| `src/table.ts` | What every table draws with: its cells, its header and its rows |
+| `src/plot.ts` | The renderer of the kind `plot`: it opens a plot window of the host, and draws its messages with the viewer of WgpuMakie, `lib/WgpuMakie/web/viewer.js` |
+| `src/data.ts` | What every view that shows the data of items shares, and the list of displays, the ways to show one value |
+| `src/rows.ts` | The rows that a person selects in a table of data, and the cells that subitems hold |
+| `src/grid.ts`, `src/image.ts`, `src/text.ts`, `src/page.ts`, `src/structure.ts` | One display each: a table or a grid, an image, text, an HTML page, and the fields of a structure |
+| `src/smart.ts` | The renderer of the kind `smart`, which chooses a display for each value |
 | `src/terminal.ts` | The renderer of the kind `terminal`: it starts the process, draws what the process prints, and sends it the keys |
 | `src/ghostty.ts` | The terminal emulator: the program that turns the bytes printed by a process into a screen of cells with colors. It is libghostty-vt, the emulator of the terminal Ghostty, compiled to WebAssembly |
 | `fetch-ghostty-vt.mjs` | Downloads `src/ghostty-vt.wasm`, the release 1.0.1 of libghostty-vt, at `npm install`, and checks its SHA-256 |
-| `src-tauri/` | The Tauri application: one OS window that loads the shell, and the Rust side, which offers the runtime interface to the shell as commands |
-| `src-tauri/router/` | The crate `databrowser-router`: it sends each address to the host that owns it, on that host's socket |
-| `terminal-server/` | The terminal server: the program that runs the processes of the terminals and keeps their output, which the Rust side starts when a terminal needs it |
+| `src-tauri/` | The Tauri application: one OS window that loads the shell, and a router |
+| `src-tauri/router/` | The crate `databrowser-router`: it connects web pages over a WebSocket, and sends each address to the host that owns it, on that host's socket. Its program `databrowser-web` is the router for a page in a browser |
+| `terminal-server/` | The terminal server: the program that runs the processes of the terminals and keeps their output, which the router starts when a terminal needs it |
 | `test/` | A check of the shell and the renderers against the Julia host |
 
 ## Windows
@@ -33,10 +37,17 @@ workspace, a terminal or a REPL, under a title bar with its label and kind. A vi
 no renderer shows the name of its kind.
 
 A view lives as long as a window shows it. A split gives the new window a copy of the view, with
-its settings, such as the chosen plot, the hidden columns and the sort, and from then on each of
-the two views changes on its own. Closing the last window of a view removes the view from the
-workspace, for every client, as `unvisualize!` does in Julia, and undo brings back the window and
-the view as they were. To show one view in two windows, mirror the window:
+its settings, such as the chosen plot, the hidden columns and the sort, and from then on the
+settings of the two views change separately. When items can be selected in the view, the copy
+shares its selection, so the other windows follow a click in either. When parts of data can be
+selected, such as rows of a table, nothing is selected in the copy at first.
+
+A new view that you pick with Alt+O shows the items selected in the window that you used last, and
+in a new tree or metadata table, you select the same items as there.
+
+Closing the last window of a view removes the view from the workspace, for every client, as
+`unvisualize!` does in Julia, and undo brings back the window and the view as they were. To show
+one view in two windows, mirror the window:
 
 ```text
  split (Alt+V)                              mirror (command palette)
@@ -94,7 +105,7 @@ type, and runs the chosen command with Enter. Alt is the Option key on a Mac, an
 | `Ctrl+Alt+H` `J` `K` `L` | `window.resize-left`, `-down`, `-up`, `-right` | Move the nearest border of the focused window |
 | `Alt+T` | `terminal.new` | Open a new terminal in a window below the focused one |
 | `Alt+R` | `repl.new` | Open a new REPL of the workspace in a window below the focused one |
-| `Alt+C` | `table.columns` | Pick a column of the table in the focused window, to hide it or show it again |
+| `Alt+C` | `metadata.columns` | Pick a column of the metadata table in the focused window, to hide it or show it again |
 
 The arrow keys work in place of `H`, `J`, `K` and `L`.
 
@@ -150,56 +161,88 @@ shows as a line like any other item, with nothing under it; with no kind checked
 flat list of every item. The project chooses the kinds checked at first, and the workspace keeps
 the choice as the state `groupby` of the view.
 
-In a table: click a row to select it, click with Cmd or Ctrl to add a row to the selection or
+In a metadata table: click a row to select it, click with Cmd or Ctrl to add a row to the selection or
 remove it, click with Shift to select every row from the last one clicked, and press Up or Down to
 move the selection. Click a header to sort the rows by its column, again to reverse the order, and
 a third time to remove the sort. Drag a header to move its column, and drag the right border of a
 header to change the width of its column. The workspace keeps the widths, the order, the hidden
 columns and the sort, as the state of the view.
 
-In the table of an item in a value view: click a row to select it, drag across rows to select them,
+In a `TableView` or a `SmartView`, on the table that an item holds: click a row to select it, drag across rows to select them,
 click with Shift to select every row from the last one clicked, and click with Cmd or Ctrl to add
 rows to the selection or remove one. Cmd-A or Ctrl-A selects every row of every table of the view,
-and Escape or a click beside the rows clears the selection. The value view writes the selection
-once, when you release the mouse; a table linked to it with `Link("value", :selection)` then shows
-one row for each item, and every window that shows the data of the item tints the selected rows.
-In `examples/live.jl`, the views `value` and `part` show this.
+and Escape or a click beside the rows clears the selection. The view writes the selection
+once, when you release the mouse. A `TableView` that follows the selection then shows the selected
+rows, and every window that shows the data of the item as a table tints them. In
+`examples/live.jl`, the views `data` and `part` show this.
+
+A `SmartView` shows each value as a table, an image, text, an HTML page or a list of fields. The
+button at the right of the title of an item shows which one, and a click on it opens the list to
+choose from. The choice then applies to every value of that type in the view. If a value cannot
+show in the chosen way, the view shows the error, and the button still changes the choice.
 
 The key bindings are the table `keys` in `src/commands.ts`, from a key to the name of a command,
 and the commands are the table `commands`.
 
 ## Run
 
-`open_browser(workspace)` in Julia starts the built client. To start a development version, serve
-a workspace first, such as the one of `examples/live.jl`:
+`open_browser(workspace)` in Julia opens the client, once it is built. The example of the
+repository does so:
 
 ```bash
-mkdir -p /tmp/live
-julia --project=examples --threads=auto examples/live.jl /tmp/live    # from the repository
+julia --project=examples --threads=auto examples/live.jl    # from the repository
 ```
 
-`serve` logs two environment variables, with which the client finds the project:
-
-- `DATABROWSER_WORKSPACE` is the folder of the project, which holds `databrowser.toml`.
-- `DATABROWSER_SOCKETS` is the start of the paths of the sockets of the project, such as
-  `/tmp/databrowser-501/0f3a9c…`.
-
-Start the client with the values of the log. They stay the same each time the project opens:
+Build the client once, and again after a change in this folder:
 
 ```bash
 npm install
-DATABROWSER_WORKSPACE=/tmp/live DATABROWSER_SOCKETS=SOCKETS npm run tauri dev
+npm run tauri build -- --no-bundle
 ```
 
-The web page of the client reaches the workspace only through its Rust side:
+The second command also builds the viewer of the plots, which needs the target
+`wasm32-unknown-unknown` of Rust (`rustup target add wasm32-unknown-unknown`), and
+`wasm-bindgen-cli` at the version of `wasm-bindgen` in `lib/WgpuMakie/crates/Cargo.lock`.
+
+### While you change the client
+
+`npm run tauri dev` opens the client and loads each change of the page at once. Start the Julia
+host separately, because `open_browser` opens the built client. The client finds the project with
+two environment variables:
+
+- `DATABROWSER_WORKSPACE` is the folder of the project, which holds `databrowser.toml`. In Julia,
+  it is `workspace.folder`.
+- `DATABROWSER_SOCKETS` is the start of the paths of the sockets of the project, such as
+  `/tmp/databrowser-501/0f3a9c…`. In Julia, it is `DataBrowser.sockets(workspace)`.
+
+Start the client with these values, here `FOLDER` and `SOCKETS`. They stay the same each time the
+project opens. For example, `test/host.jl` serves the workspace of the checks in a new folder
+`/tmp/live`, and prints the value of `SOCKETS` after `Runtime interface at`:
+
+```bash
+mkdir /tmp/live
+julia --project=../examples --threads=auto test/host.jl /tmp/live
+DATABROWSER_WORKSPACE=FOLDER DATABROWSER_SOCKETS=SOCKETS npm run tauri dev    # in another terminal
+```
+
+The client also runs as a page in a browser that supports WebGPU, which draws the plots. The
+program `databrowser-web` takes the place of the desktop application:
+
+```bash
+sh ../lib/WgpuMakie/web/build.sh
+(cd src-tauri && cargo build -p databrowser-router -p terminal-server)
+DATABROWSER_WORKSPACE=FOLDER DATABROWSER_SOCKETS=SOCKETS src-tauri/target/debug/databrowser-web
+npm run dev    # in another terminal; then open http://localhost:1420
+```
+
+In both, the web page reaches the workspace only through the router:
 
 ```text
-    web page ── commands of Tauri ──▶ Rust side ──┬── Unix socket ──▶ Julia host
-    (shell, renderers)                (src-tauri/ └── Unix socket ──▶ terminal server
-                                       router)
+    web page ── WebSocket ──▶ router ──┬── Unix socket ──▶ Julia host
+    (shell, renderers)                 └── Unix socket ──▶ terminal server
 ```
 
-The Rust side starts the terminal server when the first terminal needs it. The server keeps the
+The router starts the terminal server when the first terminal needs it. The server keeps the
 output of the terminals in a folder of the project, inside `databrowser.terminals`, and keeps their
 processes running while the client restarts; `terminal-server/README.md` describes it.
 
@@ -222,15 +265,15 @@ closing its last window stops the REPL.
 ```bash
 npm test                                          # the shell and the renderers
 node test/check-terminal.mjs pictures             # the terminal alone, with pictures in the folder `pictures`
-(cd src-tauri && cargo test -p databrowser-router)    # the Rust side
+(cd src-tauri && cargo test -p databrowser-router)    # the router
 ```
 
-Both checks start the Julia host of `examples/live.jl` on a temporary folder. `npm test` checks
-the types, then drives the shell in headless Chromium: `test/index.html` loads the shell with
-`test/rust-side.ts` in place of the Rust side, which Tauri provides only inside the application.
+The checks start the Julia host `test/host.jl` on a temporary folder. `npm test` checks
+the types, then drives the page in headless Chromium, with the router of `databrowser-web`.
 `test/check-host.mjs` checks the shell, the tree, the table, the plot and the value, and
 `test/check-terminal.mjs` checks the terminal against the terminal server: typing, a new size,
 50 MB of output, a page that loads again, and a terminal server that starts again.
+The plots need the viewer of WgpuMakie, which `sh ../lib/WgpuMakie/web/build.sh` builds.
 The first run needs the browser of Playwright: `npx playwright install chromium`. `cargo test`
 checks the router on the socket of the host, with a second host that owns a prefix.
 
@@ -249,4 +292,4 @@ export default renderer('text', (el, rt, view) => {
 })
 ```
 
-Import the file in `src/main.ts`, as `table.ts` is.
+Import the file in `src/main.ts`, as `metadata.ts` is.

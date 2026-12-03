@@ -92,9 +92,9 @@ whatever the size of the workspace.
 ### The order of a view
 
 Each view orders what it shows, and `select` gives its answer in the order in which the items came
-to the workspace. A `TableView` has two fields of its state, `sortBy`, which names a column, and
-`descending`. A `TreeView` has the state `sort`, a list of keys such as
-`[:label => false, :pulse => true]`, and sorts the members of each group that it shows:
+to the workspace. A `MetadataTable` and a `TreeView` have the state `sort`, a list of keys such as
+`[:label => false, :pulse => true]`. The table sorts its rows, and the tree sorts the members of each
+group that it shows:
 
 ```julia
 visualize!(workspace, TreeView(; sort = [:gap => true]); id = "tree")

@@ -34,7 +34,7 @@ function AxisSpec(position, options)
 end
 
 # each Aesthetic can (potentially) have multiple separate scales associated with it, for example
-# two different color scales. For some aesthetics like AesX or AesLayout it doesn't make sense to have more than one.
+# two different color scales. For some aesthetics like AesX or AesWrap it doesn't make sense to have more than one.
 # Those should trigger meaningful error messages if they are used with multiple scales
 
 struct AxisSpecEntries

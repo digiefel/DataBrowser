@@ -136,10 +136,13 @@ explains how to declare a view and where its inputs come from.
 DataBrowserAPI.AbstractView
 DataBrowserAPI.kind
 DataBrowserAPI.ViewInput
-DataBrowserAPI.LiveSelection
+DataBrowserAPI.SelectedItems
 DataBrowserAPI.FixedItems
 DataBrowserAPI.Link
+DataBrowserAPI.Computed
+DataBrowserAPI.SelectionOutput
 DataBrowserAPI.ViewOutput
+DataBrowserAPI.cast
 ```
 
 ## Client surfaces
@@ -156,13 +159,11 @@ DataBrowserCore.wait_workspace_idle!
 DataBrowserCore.workspace_status
 ```
 
-#### Items and selection
+#### Items
 
 ```@docs
 Base.getindex(::DataBrowserCore.Workspace.Workspace, ::AbstractString)
 Base.filter(::Function, ::DataBrowserCore.Workspace.Workspace)
-DataBrowserCore.select!(::DataBrowserCore.Workspace.Workspace, ::AbstractVector{<:AbstractString})
-DataBrowserCore.selection(::DataBrowserCore.Workspace.Workspace)
 DataBrowserCore.ItemTable
 DataBrowserAPI.data(::DataBrowserCore.ItemTable)
 DataBrowserCore.query_items
@@ -199,27 +200,37 @@ DataBrowserCore.untag!
 
 ### Views
 
-`visualize!` adds a view to a workspace, and `unvisualize!` removes it. `subscribe`, `read` and `write!` then read and write the
-values of its inputs, outputs and state by their addresses, as [Views](views.md) explains.
+`visualize!` adds a view to a workspace, and `unvisualize!` removes it. `selection` gives what is
+selected in a view, and `select!` changes it. `subscribe`, `read` and `write!` read and write the
+values of the inputs, outputs and state of a view by their addresses, as [Views](views.md) explains.
 
 ```@docs
 DataBrowserCore.visualize!
 DataBrowserCore.unvisualize!
+DataBrowserCore.views
+DataBrowserCore.ViewHandle
+DataBrowserCore.selection(::DataBrowserCore.ViewHandle)
+DataBrowserCore.select!(::DataBrowserCore.ViewHandle, ::AbstractVector{<:AbstractString})
 DataBrowserCore.subscribe
 Base.read(::DataBrowserCore.Workspace.Workspace, ::AbstractString)
 DataBrowserCore.TablePart
 DataBrowserCore.write!
-DataBrowserCore.TableView
+DataBrowserCore.MetadataTable
 DataBrowserCore.TreeView
 DataBrowserCore.MetadataCondition
-DataBrowserCore.ValueView
+DataBrowserCore.SmartView
+DataBrowserCore.TableView
+DataBrowserCore.ImageView
+DataBrowserCore.TextView
+DataBrowserCore.PageView
+DataBrowserCore.StructureView
 DataBrowserCore.AllItems
 ```
 
 ### The desktop application
 
-`open_browser` shows a workspace in DataBrowserLive. A workspace with no views gets a tree, a table, a
-plot and a value view; after that, the views are the ones kept in the workspace.
+`open_browser` shows a workspace in DataBrowserLive. A workspace with no views gets a tree, a
+table of the metadata of every item, a plot and a view of the data of the selected items; after that, the views are the ones kept in the workspace.
 
 ```@docs
 DataBrowser.open_browser
@@ -259,5 +270,5 @@ Grafico.@plot
 Grafico.@invisible
 DataBrowserPlots.register_plot!
 DataBrowserPlots.PlotView
-DataBrowserPlots.serve_plots
+DataBrowserPlots.plot_windows
 ```

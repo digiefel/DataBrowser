@@ -103,7 +103,8 @@ Decisions taken during the audit of September 2026:
   by that one backend. Establish recovery/retention requirements during 0.2.2/0.2.6; complete policy
   controls, production streaming, and pipeline inspection can follow. Do not assume every missing
   payload can be recovered by rerunning its producer.
-- `query_items(workspace, sql)` becomes internal until the query model of 0.5.0 replaces it.
+- `query_items` is deprecated: `filter(f, workspace)` and `items(workspace)` replace it. The query model
+  of 0.5.0 replaces the SQL conditions that `filter` does not cover yet.
 - Files a user may want to inspect with other tools — tags, notes, layout, later the project file —
   live in the project root. Only the cache lives in the depot (and that may change too).
 - The public API has two tiers, both public and both documented: **project authors** use
@@ -252,14 +253,14 @@ workloads, completed disk writes, cache reads and process memory measurements.
   its type, as other computations do. The default is a `MemoryStore`, and a DBRecipes project keeps
   its results in one `DuckDBStore`. The cache file keeps the records of the calls and the metadata
   of their items in its table `item_metadata`, and no results.
-- [x] `selection(workspace)` reads the shared selection, which `select!(workspace, ids)` sets.
+- [x] `selection(view)` gives what is selected in a view, and `select!(view, ids)` changes it.
 
 - [ ] StructUtils saves a `Measurement` as its text, such as `"1520.0 ± 83.0"`, so a query cannot
   compare `Rc < 10`. Save the estimate and the error as numbers.
 - [x] Move the catalog file from the Julia depot to the workspace folder next to the project.
 - [ ] Let a store hand out a kept value without copying it, for callers that do not change it.
 - [ ] Generate the umbrella's `using`/`export` lists from one table instead of two hand-kept blocks.
-- [ ] Remove `query_items(workspace, sql)` once `filter(f, workspace)` covers its remaining callers.
+- [ ] Remove the deprecated `query_items` once `filter(f, workspace)` covers its remaining callers.
 - [ ] Add `errors(workspace)`, the failures of the workspace.
 - [ ] DataBrowserRecipes: select the group callback of an item by dispatch instead of a linear scan
   of registrations.
@@ -402,7 +403,8 @@ selection model.
   ([#4](https://github.com/digiefel/MeasurementBrowser/pull/4))
 - [x] Sort the members of each group of a tree view by a list of keys, each ascending or
   descending: the state `sort` of `TreeView`.
-- [x] Show the selected items in a table view, `TableView`, with one column for each metadata key.
+- [x] Show the metadata of every item in one table, `MetadataTable`, with one column for each metadata
+  key.
   A person sorts the table, and resizes, moves and hides its columns, and the workspace keeps
   these choices.
 
@@ -434,8 +436,8 @@ from the REPL everything a client allows. They find out what exists by asking th
 on it with a few verbs.
 
 - [x] `workspace[ids]` gives the items as an `ItemTable`, a Tables.jl table, and changes
-  nothing; `workspace[id]` gives one item. `select!(workspace, ids)` changes the one shared
-  selection of the workspace, and `selection(workspace)` reads it.
+  nothing; `workspace[id]` gives one item. `views(workspace)` gives the views by id, and
+  `selection(view)` and `select!(view, ids)` read and change what is selected in a view.
 
 - [ ] Define the public operations needed to drive a workspace from Julia without a client.
 - [ ] Let the workspace list what it holds: the item types, the metadata fields of an item
@@ -445,8 +447,8 @@ on it with a few verbs.
   field.
 - [ ] Draw a registered plot with one call that takes its label and the items and returns the
   figure a plot view shows.
-- [ ] Target the selection of a tab from the public API. Views may follow the shared selection, and
-  tab selections stay independent ([plans/tabs.md](plans/tabs.md)).
+- [ ] Let the views of a tab share a selection of their own
+  ([plans/tabs.md](plans/tabs.md#Selection)).
 - [ ] Move the actions of clients onto those operations and keep the state of a client limited to
   rendering and local interaction.
 - [ ] Make repeated project setup, workspace operations, and view changes idempotent where users
@@ -514,7 +516,8 @@ Add figure annotations as `DataBrowserPlots`-owned, editable objects inside comp
 describe a figure rather than an item: arrows, text, regions, fit labels, and other axis-relative
 additions.
 
-- [ ] Define figure-annotation objects and their coordinate systems.
+- [ ] Define figure-annotation objects and their coordinate systems: figure annotations become
+  marks, as [marks](plans/graphics-grammar.md#marks) proposes.
 - [ ] Add, select, edit, move, style, and remove figure annotations through Julia and a client.
 - [ ] Attach annotations to axes, data coordinates, or layout coordinates as appropriate.
 - [ ] Integrate fit results and region selections without coupling them to item tags or notes.
@@ -527,18 +530,21 @@ Views are declared in Julia and drawn by the renderers of each client. [Views](v
 [embeddable visualization plan](plans/DataBrowser%20embeddable%20visualization%20plan.md) describes the direction.
 
 - [x] Declare a view as a struct with inputs, outputs and state, and add it to a workspace with
-  `visualize!`. An input takes its items from the selection (`LiveSelection`), from fixed ids
-  (`FixedItems`), from every item (`AllItems`), or from an output of another view (`Link`).
+  `visualize!`. An input takes its items from the selection of a view (`selection(tree)`),
+  from fixed ids (`FixedItems`), or from every item (`AllItems`).
 - [x] Give each input, output and state an address and revisions, and read and write them with
   `subscribe`, `read` and `write!`. The workspace keeps the views and their values between
   sessions.
-- [x] The first kinds of view: the table (`TableView`), the tree (`TreeView`) and the plot
+- [x] The first kinds of view: the metadata table (`MetadataTable`), the tree (`TreeView`) and the plot
   (`PlotView`).
 - [x] `serve(workspace)` offers the runtime interface on a Unix domain socket.
 - [x] What a view selects is an item: a `Selection` of the selected items, or of one `SubItem` for
-  each item whose part is selected, which a `Link` gives to other views
+  each item whose part is selected, which other views follow or share
   ([selections](plans/selections.md)). The catalog keeps it.
-- [x] Select rows in the value view of the client, and highlight in other windows the part that
+- [x] Show the data of items with a view type for each way to show it (`TableView`, `ImageView`,
+  `TextView`, `PageView` and `StructureView`), which casts other data where it can, and with
+  `SmartView`, which chooses among them.
+- [x] Select rows in the tables of the client, and highlight in other windows the part that
   another view selected.
 - [x] `DataBrowserLive`, the desktop client: a shell with tiling windows, a layout kept in the
   workspace, commands, key bindings and a command palette, and renderers for the table, the tree
@@ -549,8 +555,14 @@ Views are declared in Julia and drawn by the renderers of each client. [Views](v
   long as a window shows it: a split copies the view, closing its last window removes it, and
   undo brings back the window with its view.
 
-- [ ] Draw a plot view from values that arrive through the runtime interface. Today the host draws
-  it with WGLMakie in a web page, which the client shows.
+- [x] Draw a plot view from messages that arrive through the runtime interface, with zooming and
+  panning.
+- [x] Keep the zoom of each axis of a plot view in its state `limits`, through new figures and
+  across sessions.
+- [x] Open the client as a page in a browser, which reaches the workspace over the same WebSocket
+  as the desktop client.
+- [ ] Serve the files of that page from `databrowser-web`, without Vite.
+- [ ] Show the tooltips and the editor panel of a plot in the client.
 - [ ] Let a client of another machine connect, with a token.
 - [ ] The code view, the terminal and the REPL as kinds of view.
 - [ ] Give each output a type, which the workspace restores when it opens.

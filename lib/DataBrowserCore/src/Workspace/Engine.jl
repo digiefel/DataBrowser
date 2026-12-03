@@ -190,7 +190,8 @@ the results, and the results have gone to their stores.
 function stop_workers!(workspace::Workspace)::Nothing
     @atomic workspace.stopping = true
     notify(workspace.wake)
-    workspace.bookkeeper === nothing || wait(workspace.bookkeeper)
+    ## At exit, this function can run in the bookkeeper itself (see `stop!`).
+    workspace.bookkeeper in (nothing, current_task()) || wait(workspace.bookkeeper)
     workspace.bookkeeper = nothing
     empty!(workspace.workers)
     return nothing
@@ -1165,6 +1166,7 @@ function delete_computation!(workspace::Workspace, c::Integer)::Nothing
     if haskey(engine.computation, c)
         delete!(engine.evaluated, engine.computation[c])
         delete!(engine.computation, c)
+        engine.kind[c] == ASSIGNED && (@atomic engine.assigned = Base.delete(engine.assigned, engine.ids[engine.target[c]]))
     end
     set_state!(workspace, c, REMOVED)
     recycle_computation!(workspace, c)

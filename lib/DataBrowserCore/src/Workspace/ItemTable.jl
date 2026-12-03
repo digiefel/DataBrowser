@@ -29,17 +29,16 @@
 #                  "D3"    2.0
 # ```
 #
-# An `ItemTable` comes from one of three calls: `workspace[ids]` gives the items with the ids `ids`,
-# `filter(f, workspace)` the items for which `f` returns `true`, and `selection(workspace)` the items
-# selected in the browser or with `select!`. Also, `filter` and an index, such as
+# An `ItemTable` comes from one of two calls: `workspace[ids]` gives the items with the ids `ids`,
+# and `filter(f, workspace)` the items for which `f` returns `true`. Also, `filter` and an index, such as
 # `measurements[2:5]`, give a smaller `ItemTable`. To read one item by its id instead,
 # `workspace[id]` gives the item itself, and the functions of [`Items.jl`](Items.md), such as `label`,
 # `metadata` and `readiness`, which tells how far the work on the item is, give one of its cells.
 #
 # Some of these calls wait for the items. An item is *computed* when its *latest version*, the
 # result of the last function call that gives the item, such as its `process` after its `read`, is
-# ready ([`Items.jl`](Items.md) shows how the workspace tracks it). `workspace[id]`, `workspace[ids]`,
-# `selection(workspace)` and `data(measurements)` *ask for* the items that are not computed yet: they
+# ready ([`Items.jl`](Items.md) shows how the workspace tracks it). `workspace[id]`, `workspace[ids]`
+# and `data(measurements)` *ask for* the items that are not computed yet: they
 # move these items to the front of the background work, wait for them, and throw the error of an
 # item that failed. `filter(f, workspace)` gives each item as the workspace shows it, computed or
 # not.
@@ -229,8 +228,8 @@ The workspace moves the items that are not computed yet to the front of the back
 waits for them. When an item failed, it throws an error with the message of its failure, without
 waiting for the other items, and for an id that it does not have, a `KeyError`.
 
-To change the shared selection of the workspace, the items selected in the browser, call
-[`select!`](@ref), and to read it, call [`selection`](@ref).
+For the items selected in a view, give it the members of [`selection`](@ref):
+`workspace[members(selection(tree))]`.
 """
 Base.getindex(workspace::Workspace, x::AbstractString)::AbstractDataItem = only(materialize_items(workspace, [x]))
 
@@ -342,17 +341,6 @@ function ItemTable(workspace::Workspace, version::Version, shared::Shared, numbe
     return ItemTable(ItemData(workspace, copy(ids)), ids, copied(columns.label), copied(columns.groups),
         [[tag.name for tag in tags(shared.tags, x)] for x in ids], [name => copied(version.metadata[name], at) for name in names])
 end
-
-"""
-    selection(workspace) -> ItemTable
-
-The shared selection of the workspace, the items selected in the browser or with [`select!`](@ref),
-as an [`ItemTable`](@ref). Selected ids that the workspace does not have, such as the id of an item
-whose file was removed, are left out. As `workspace[ids]` does, `selection` waits for the items that
-are not computed yet, and throws the error of an item that failed.
-"""
-selection(workspace::Workspace)::ItemTable =
-    workspace[filter(x -> haskey(workspace, x), (@atomic workspace.shared).selection)]
 
 # ## The items and the data of an `ItemTable`
 

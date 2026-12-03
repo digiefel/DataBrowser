@@ -20,6 +20,7 @@
 // in the window with the keyboard focus. The terminal server should answer them.
 // TODO: follow a change of the appearance of the system from light to dark.
 
+import { onPixels } from '../../lib/WgpuMakie/web/pixels.js'
 import './terminal.css'
 import { keyName, keys } from './commands'
 import { BOLD, Emulator, FAINT, INVERSE, INVISIBLE, ITALIC, load, STRIKETHROUGH, UNDERLINE } from './ghostty'
@@ -65,14 +66,13 @@ export default renderer('terminal', async (el, rt, view) => {
   }
   const [foreground, background, accent] = [css('--text'), css('--background'), css('--accent')]
   const dark = matchMedia('(prefers-color-scheme: dark)').matches
-  const scale = devicePixelRatio
   context.font = font
   const metrics = context.measureText('M')
-  const cellWidth = Math.round(metrics.width * scale) / scale
+  const widthOfCell = () => Math.round(metrics.width * devicePixelRatio) / devicePixelRatio
   const ascent = Math.round(metrics.fontBoundingBoxAscent)
   const cellHeight = ascent + Math.round(metrics.fontBoundingBoxDescent)
   // The rows and columns that fit the window.
-  const fit = () => ({ rows: Math.max(1, Math.floor((el.clientHeight - 2 * MARGIN) / cellHeight)), columns: Math.max(2, Math.floor((el.clientWidth - 2 * MARGIN) / cellWidth)) })
+  const fit = () => ({ rows: Math.max(1, Math.floor((el.clientHeight - 2 * MARGIN) / cellHeight)), columns: Math.max(2, Math.floor((el.clientWidth - 2 * MARGIN) / widthOfCell())) })
 
   // The emulator holds the output from the position `first` to the position `position`, where
   // a position is the number of bytes printed before a byte. `kept` is the first position
@@ -105,7 +105,7 @@ export default renderer('terminal', async (el, rt, view) => {
     requestAnimationFrame(() => {
       waiting = false
       if (!el.isConnected || !emulator) return
-      const [width, height] = [el.clientWidth, el.clientHeight]
+      const [width, height, scale, cellWidth] = [el.clientWidth, el.clientHeight, devicePixelRatio, widthOfCell()]
       if (canvas.width !== Math.round(width * scale) || canvas.height !== Math.round(height * scale)) {
         Object.assign(canvas, { width: Math.round(width * scale), height: Math.round(height * scale) })
         Object.assign(canvas.style, { width: `${width}px`, height: `${height}px` })
@@ -241,13 +241,12 @@ export default renderer('terminal', async (el, rt, view) => {
     draw()
   })
 
-  // The window closed, or changed its size.
-  const observer = new ResizeObserver(() => {
+  // The window closed, changed its size, or moved to a screen with other pixels.
+  const stop = onPixels(el, () => {
     if (el.isConnected) return resize()
-    observer.disconnect()
+    stop()
     emulator?.free()
   })
-  observer.observe(el)
 
   // The keys go to the process, except the keys of the commands of the shell and the keys of
   // the system, such as the one that pastes. Ctrl with a key and without Alt goes to the process,

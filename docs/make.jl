@@ -64,7 +64,8 @@ makedocs(
     build="build",
     clean=true,
     sitename="DataBrowser",
-    format=Documenter.HTML(prettyurls=false),
+    # The API page holds every public docstring, so it is larger than the limit for a page.
+    format=Documenter.HTML(prettyurls=false, size_threshold_ignore=["api.md"]),
     doctest=false,
     checkdocs=:none,
     # TODO: an error again once `AbstractDataItem` has a docstring and the public docstrings link

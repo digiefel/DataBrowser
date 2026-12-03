@@ -1,8 +1,7 @@
-// Checks the client against the Julia host: starts `examples/live.jl`, shows its table view and
-// its plot view in headless Chromium, and changes the selection and the code of the plot in Julia. Run with `npm test`.
+// Checks the client against the Julia host: starts `host.jl`, shows its table view and
+// its plot view in headless Chromium, zooms the plot along x, and changes the selection and the code of the plot in Julia. Run with `npm test`.
 //
-// The page is `test/index.html`, where `rust-side.ts` takes the place of the Rust side of the
-// client, and `rust-side.mjs` does its work.
+// The page reaches the host through `databrowser-web`, which `router.mjs` starts.
 
 import { chromium } from 'playwright'
 import { createServer } from 'vite'
@@ -13,21 +12,23 @@ import { join } from 'node:path'
 import { createInterface } from 'node:readline'
 import { strict as assert } from 'node:assert'
 import { fileURLToPath } from 'node:url'
-import { rustSide } from './rust-side.mjs'
+import { startRouter } from './router.mjs'
 
 const root = fileURLToPath(new URL('../..', import.meta.url))
 // The folder of the project.
 const folder = mkdtempSync(join(tmpdir(), 'databrowser-'))
-const julia = spawn('julia', ['--project=examples', '--threads=auto', '-i', 'examples/live.jl', folder], {
+const julia = spawn('julia', ['--project=examples', '--threads=auto', '-i', 'DataBrowserLive/test/host.jl', folder], {
   cwd: root,
   stdio: ['pipe', 'pipe', 'inherit'],
 })
 const vite = await createServer({ root: fileURLToPath(new URL('..', import.meta.url)), logLevel: 'error', server: { port: 0, strictPort: false } })
-const browser = await chromium.launch({ headless: true })
-let rust
+// The full Chromium without a window: its headless shell has no WebGPU, which draws the plots.
+const browser = await chromium.launch({ channel: 'chromium', headless: true, args: ['--enable-unsafe-webgpu'] })
+let router
 try {
   // The host prints the start of the path of its socket once it serves.
-  const sockets = await new Promise(resolve => createInterface(julia.stdout).on('line', line => {
+  const output = createInterface(julia.stdout)
+  const sockets = await new Promise(resolve => output.on('line', line => {
     const found = line.match(/Runtime interface at (.*)/)
     if (found) resolve(found[1])
   }))
@@ -36,8 +37,8 @@ try {
   const errors = []
   page.on('pageerror', error => errors.push(String(error)))
 
-  rust = await rustSide(page, [{ prefix: '', path: `${sockets}-host.sock` }])
-  await page.goto(`${vite.resolvedUrls.local[0]}test/index.html`)
+  router = await startRouter(page, { DATABROWSER_WORKSPACE: folder, DATABROWSER_SOCKETS: sockets }, vite)
+  await page.goto(vite.resolvedUrls.local[0])
 
   // What a screenshot of a plot shows: the number of its colours, the colour of its background,
   // and the colours of its two series, which are the two most frequent colours that are not grey.
@@ -62,7 +63,7 @@ try {
     }, `data:image/png;base64,${png}`)
   // The picture of a plot: a screenshot of its canvas, taken once the canvas has more than one
   // colour and two screenshots in a row are the same.
-  const canvas = window => page.frameLocator('.plot iframe').nth(window).locator('canvas')
+  const canvas = window => page.locator('.plot').nth(window).locator('canvas')
   const picture = async (window = 0) => {
     for (let before = '', tries = 0; tries < 200; tries++) {
       // A screenshot fails while the page replaces the canvas.
@@ -85,10 +86,38 @@ try {
   // The table shows the two selected items, and the plot draws them.
   const rows = page.locator('[data-id="w-table"] .rows .row')
   await rows.nth(1).waitFor()
+  await picture()
+
+  // The zoom of the plot, as the state `limits` of its view keeps it: [xmin, ymin, xmax, ymax], or
+  // [] before the first zoom.
+  const limits = () =>
+    new Promise(resolve => {
+      const read = line => line.startsWith('limits ') && (output.off('line', read), resolve(JSON.parse(line.slice(7))))
+      output.on('line', read)
+      julia.stdin.write('println("limits [", join(try read(workspace, "view/plot/state/limits"; path=["1,1"]).values catch; Float64[] end, ","), "]")\n')
+    })
+  // Each scroll over the plot while x is held zooms along x only, and the view keeps the zoom.
+  const box = await canvas(0).boundingBox()
+  await page.mouse.move(box.x + box.width / 2, box.y + box.height / 2)
+  const zoom = async before => {
+    await page.keyboard.down('x')
+    await page.mouse.wheel(0, -200)
+    await page.keyboard.up('x')
+    for (let tries = 0; tries < 50; tries++) {
+      const after = await limits()
+      if (JSON.stringify(after) !== JSON.stringify(before)) return after
+      await page.waitForTimeout(100)
+    }
+    throw new Error('the view kept no zoom')
+  }
+  const once = await zoom([])
+  const twice = await zoom(once)
+  assert(twice[2] - twice[0] < once[2] - once[0], 'the scroll did not zoom along x')
+  assert.deepEqual([twice[1], twice[3]], [once[1], once[3]], 'the scroll zoomed along y')
   const first = await picture()
 
-  // A selection made in Julia reaches the table and the plot without a request from the client.
-  julia.stdin.write('select!(workspace, selection(workspace).id[1:1])\n')
+  // A change of the selection in Julia reaches the table and the plot without a request from the client.
+  julia.stdin.write('select!(tree, files[1:1])\n')
   await page.waitForFunction(() => document.querySelectorAll('[data-id="w-table"] .rows .row').length === 1)
   await changed(first)
 
@@ -114,8 +143,7 @@ try {
   await named('Swapped')
   await changed(points)
 
-  // A key pressed in the page of the plot runs its command of the client: Alt+V splits the
-  // window, and the new window shows the same plot view in a page of its own.
+  // Alt+V splits the window of the plot, and the new window shows a copy of the plot view.
   await canvas(0).click()
   const windows = await page.locator('db-window').count()
   await page.keyboard.press('Alt+V')
@@ -124,20 +152,14 @@ try {
   await picture(0)
 
   if (errors.length) throw new Error(errors.join('\n'))
-
-  // Closing the host in Julia also ends the pages of the plots.
-  const url = await page.locator('.plot iframe').first().getAttribute('src')
-  julia.stdin.write('close(server)\n')
-  for (let tries = 0; await fetch(url).then(() => true, () => false); tries++) {
-    assert(tries < 50, 'the page of the plot is still served')
-    await page.waitForTimeout(100)
-  }
   console.log('ok')
 } finally {
-  rust?.close()
+  router?.close()
   await browser.close()
   await vite.close()
   // SIGTERM lets Julia remove its socket and its temporary folders.
   if (julia.kill()) await new Promise(resolve => julia.on('exit', resolve))
   rmSync(folder, { recursive: true, force: true })
 }
+// The runtime client of the check would otherwise connect again without end.
+process.exit()

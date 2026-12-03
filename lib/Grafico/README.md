@@ -157,9 +157,11 @@ The limits and scale in `scales(x = ..., y = ...)` filter points and transform `
 
 For custom diagrams, annotations, and data-driven glyphs, `Grafico` provides *graphic marks*, geometric primitives that combine with 2D transforms and styles using `*` and `+` (inspired by `Vizagrams.jl`):
 
-- Primitives: `CircleMark(; r, x, y)`, `RectMark(; w, h, x, y)`, `PolygonMark(points)`, `LineMark(points)`, `Segment(p1, p2)`, `TextMark(text; x, y)`, `SectorMark(r, θ1, θ2; r_inner)` (or `Wedge`), and `RibbonMark(points, widths)`
+- Primitives: `CircleMark(; r, x, y)`, `RectMark(; w, h, x, y)`, `PolygonMark(points)`, `LineMark(points)`, `Segment(p1, p2)`, `ArrowMark(p1, p2)` (its head stays 10 px long), `TextMark(text; x, y)`, `SectorMark(r, θ1, θ2; r_inner)` (or `Wedge`), and `RibbonMark(points, widths)`
 - Spatial algebra: `boundingbox(mark)`, `anchor(mark, :bottom)` (positions: `:center`, `:bottom`, `:top`, `:left`, `:right`, `:bottom_left`, `:top_right`), `beside(a, b; spacing)`, `above(a, b; spacing)`, and `atop(a, b)`
 - Transforms: `T(dx, dy)` (translation), `U(sx, sy)` or `U(s)` (scaling), and `R(θ)` (counterclockwise rotation in radians)
+- Shapes over the whole panel: `VSpanMark(xmin, xmax)`, `HSpanMark(ymin, ymax)`, `VLineMark(x)` and `HLineMark(y)`
+- Units inside a plot: `0.5rel` for fractions of the panel and `14px` for pixels ([Units inside a plot](#units-inside-a-plot))
 - Styling: `Style(; color, strokecolor, strokewidth, linestyle, linewidth, alpha)`
 
 Multiplying a transform or `Style` on the left applies it to every primitive in a mark tree, and `+` superimposes marks:
@@ -187,14 +189,36 @@ scatter_layer = data(rows) * mapping(:V, :I) * visual(Scatter)
 figure(scatter_layer + tilted_component)
 ```
 
-You can also add a mark directly onto any plot with `plt + badge`, or map a function `(x, y, ...) -> mark` over the rows of a layer with `mark(f)`:
+You can also add a mark directly onto any plot with `plt + badge`, or map a function `(x, y, ...) -> mark` over the rows of a layer with `visual(f)`:
 
 ```julia
 glyphs = data(rows) * mapping(:V, :I; color = :Chip) *
-    mark((v, i) -> T(v, i) * (CircleMark(r = 0.08) + Segment((-0.12, 0.0), (0.12, 0.0))))
+    visual((v, i) -> T(v, i) * (CircleMark(r = 0.08) + Segment((-0.12, 0.0), (0.12, 0.0))))
 
 figure(glyphs)
 ```
+
+### Units inside a plot
+
+A mark can also be a line of `@plot`. It is then drawn once, in the panel, and takes neither the data nor the mapping of the header. A number of a mark is a value on the axis. Inside a plot, a number can also carry a unit, written right after it: `0.85rel` is 85 % of the panel, from its left or bottom edge, and `14px` is 14 pixels, the unit of `fontsize`. For a variable, write `w * rel` or `w * px`.
+
+```julia
+scalebar = Segment((0, 0), (1, 0); linewidth = 3) + T(0.5, 0) * T(0, 4px) * TextMark("1 s"; align = (:center, :bottom))
+
+@plot data(df) * mapping(:time, :signal) begin
+    visual(Lines)
+    T(4.2, 1.6) * TextMark("peak")                       # at a point of the data
+    T(0.85rel, 0.06rel) * scalebar                       # in the corner of the panel, 1 s long
+    mapping(:time, :signal, :angle) *
+        visual((x, y, θ) -> T(x, y) * R(θ) * Segment((0, 0), (14px, 0)))   # 14 px long, once per row
+    VSpanMark(3, 5)                                      # from x = 3 to 5, over the whole height
+    VSpanMark(0rel, 1)                                   # from the left edge of the panel to x = 1
+end
+```
+
+Grafico computes the points of these marks again whenever the limits or the size of the panel change, so the scale bar stays in its corner when you zoom. Within it, the bar keeps its length of 1 on the axis, and the label stays 4 px above its middle: a `T` that comes later, on the right, moves from the place set by the `T` on its left. Besides `VSpanMark`, the shapes `HSpanMark`, `VLineMark` and `HLineMark` span the whole panel, as Makie's `vspan!`, `hspan!`, `vlines!` and `hlines!` do.
+
+The limits of the axes include a coordinate of a mark only when it is a value on the axis. So the scale bar and the band from the left edge never widen the limits.
 
 ## Composing multi-panel figures
 
@@ -237,12 +261,46 @@ end
 ```
 
 
+## Editing a plot and printing its code
+
+A plot is a value of type `Graphic`, and `repr(plot)` prints `@plot` code that makes it again. The
+editing functions each give a new plot with one part changed: a line, given by its place among the
+lines of the block or, for a named line such as `f = fit(...)`, by its name `:f`, a mapping, a
+scale, the legend, the theme and the other settings.
+
+```julia
+plot = @plot data(rows) * mapping(:V, :I) begin
+    visual(Scatter)
+end
+plot = Grafico.set_visual(plot, 1, :color, :red)
+plot = Grafico.add_line(plot, T(0.5, 2) * TextMark("peak"))
+plot = Grafico.set_legend(plot, :position, :top)
+print(repr(plot))
+```
+
+```
+@plot data(rows) * mapping(:V, :I) begin
+    visual(Scatter; color = :red)
+    T(0.5, 2) * TextMark("peak")
+    legend(position = :top)
+end
+```
+
+A table of data or a function prints as the code that gave it in the `@plot` block, such as
+`data(rows)` or `:I => (v -> 1000v)`, even when `rows` is a variable inside a function. One made
+outside a `@plot` block has no code, and prints as a comment that says what it is, such as
+`data(#= table with columns V, I, Chip =#)`. Also, `Grafico.graphic(fig)` gives the `Observable` of the plot drawn by a figure:
+setting it to an edited plot draws the new plot in the same figure, and the editor panel of the
+WgpuMakie viewer works this way. For a mark, `Grafico.mark_handles(mark)` lists the points that an
+editor drags and `Grafico.move_mark(mark, handle, x, y)` moves one of them.
+
 ## Complete charts in graphic compositions
 
-`mark(plot)` makes a complete chart, including its axes and guides, available to
-the graphic algebra. `a + b` still combines GoG layers in one chart;
-`mark(a) + T(0.55, 0.55) * U(0.4) * mark(b)` places a smaller independent chart
-over the first. Coordinates describe the chart's outer rectangle in its parent
+`T` and `U` also place a complete chart, including its axes and guides. `a + b`
+combines the layers of two charts in one chart;
+`T(0, 0) * a + T(0.55, 0.55) * U(0.4) * b` places a smaller independent chart
+over the first. A chart written in place needs parentheses, as in
+`T(0.55, 0.55) * (data(rows) * mapping(:x, :y))`. Coordinates describe the chart's outer rectangle in its parent
 frame: `(0, 0)` is the lower left and `(1, 1)` the upper right.
 
 Placement can be an ordinary Observable:
@@ -250,7 +308,7 @@ Placement can be an ordinary Observable:
 ```julia
 window = Observable((0.0, 10.0))
 placement = Observable(T(0, 0) * U(1))
-detail = mark(signal + coord(x = (limits = window,)))
+detail = signal + coord(x = (limits = window,))
 fig = figure(signal + placement * detail)
 
 story = Grafico.plan(sequence(
@@ -265,18 +323,13 @@ Makie measures the decorations and lays out the chart at its new size, keeping i
 theme and text size. An ordinary host remains part of its parent's axis linking
 and guide hiding; the placed chart keeps its independent coordinates.
 
-`beside(mark(a), mark(b))` and `above(mark(a), mark(b))` also compose complete
-charts. A diagram expands its initial frame to enclose charts beyond the unit
+`beside(a, b)` and `above(a, b)` also compose complete charts. A diagram expands its initial frame to enclose charts beyond the unit
 square, then keeps that frame fixed during playback. An overlay uses its host's
 measured outer bounds, including the native decorations.
 
 The current chart placement backend supports positive rectangular translation and
 resizing of 2D layouts. It reports an error for whole-chart rotation, reflection,
-or 3D layout placement. Ordinary Makie 3D plots remain recordable, and primitive
-marks retain their affine transforms.
-
-The executable [composition example](examples/recording/composition.jl) exports
-native offline HTML and a vector still with the same `record` call as other figures.
+or 3D layout placement. Primitive marks retain their affine transforms.
 
 ## Observable inputs and panel composition
 
@@ -390,9 +443,7 @@ replaceable value internally.
 
 `duration` and `ease` customize these defaults. When a story needs a specific
 data correspondence or path, animate its ordinary data or attribute Observables
-with `to` or `along`. The executable [morph example](examples/recording/morph.jl)
-changes a curve's data and appearance, then introduces a second panel using the
-same authoring calls and offline recorder.
+with `to` or `along`. Chart morphs match panels by their contents and layers by order.
 
 ## Showing how one plot is derived from another
 
@@ -435,35 +486,29 @@ Both examples use the same `to`, `sequence`, `together`, `retime`, and seekable
 plan as ordinary attribute animation. Observation derivation currently supports
 2D row positions and 1D count or weighted histograms. Source columns must be
 reused directly or through array views; equal copies of an array do not identify
-the same observations. Other statistics need an observation-membership rule. The executable
-[derivation example](examples/recording/derivation.jl) produces both explanations
-from a separate synthetic dataset.
+the same observations. Other statistics need an observation-membership rule.
 
-## Recording a motion for an offline document
+## Saving a figure with named states
 
-Makie's `record` accepts a Grafico `MotionPlan`:
+`save` writes several plots as the named states of one SVG file, which needs no Julia to open:
 
 ```julia
-using Grafico, WGLMakie, CairoMakie
+using Grafico, CairoMakie
 
-# fig and playback are the existing Makie figure and Grafico plan.
-record(fig, "story.html", playback; still = "final.svg")
+save("readings.svg", :points => points, :fitted => fitted, :colored => colored)
 ```
 
-The HTML contains WGLMakie and the recorded renderer state. It provides playback
-and seeking in a retained WebGL canvas without a Julia process or network
-connection. Recording includes camera and tick changes, layout, native recipe
-geometry, and panels that appear later. `framerate=60` controls temporal sampling.
-The selected still defaults to the end; `still_at` chooses another time.
-CairoMakie writes the still as vector artwork. Export restores the figure's
-previous Observable values. Other filename extensions use Makie's movie recorder.
+CairoMakie draws the states. A browser that opens the file shows the first one. Each state, and each
+part of the figure in it, is a group with a name. A part keeps its name in every state, so a program
+can animate the figure from one state to the next:
 
-Recorded playback reproduces the authored timeline. Free mathematical controls
-need their computation exported as well. [`examples/offline`](examples/offline/README.md)
-separately demonstrates compiled Julia motion and numerical dependencies,
-including typed Observable values, Lines and Scatter renderer bindings, changing
-data sizes, and pointer dragging. Its experimental compiler does not yet export
-every Makie recipe, camera computation or event callback. Chart morphs match
-panels by their contents and layers by order; correspondence between unrelated observations
-needs an authored rule. Grafico owns both export paths; Tanim embeds the prepared
-HTML and vector still and contains no Julia code.
+```xml
+<g data-state="points"> <g data-name="line 1">…</g> <g data-name="x axis/ticklabels">…</g> … </g>
+<g data-state="fitted"> <g data-name="line 1">…</g> <g data-name="f">…</g> … </g>
+```
+
+The docstring of `save` lists the names. The [states example](examples/states.jl) saves three states
+of one plot.
+
+TODO: a motion made with `Grafico.plan` plays only in Julia. The file does not hold it yet, nor the
+data behind each shape.

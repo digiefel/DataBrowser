@@ -241,8 +241,6 @@ end
 include("test_motion.jl")
 include("test_derive.jl")
 include("test_morph.jl")
-include("test_record.jl")
-include("test_recording_values.jl")
 
 @testset "Y-series selectors survive reactive macro inputs" begin
     rows = Observable((x = [0., 1., 2.], a = [1., 2., 3.], b = [4., 5., 6.]))
@@ -258,6 +256,7 @@ include("test_recording_values.jl")
     @test [last.(line[1][]) for line in lines] == [[3., 6., 9.], [2., 4., 8.]]
 end
 
-include("test_portable.jl")
-
 include("test_plotmarks.jl")
+
+
+include("test_annotations.jl")

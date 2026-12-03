@@ -33,8 +33,8 @@
 #        │
 #        │ publishes a version, with the items that changed
 #        ▼
-#     answer! ◀── the shared state: selection, tags ◀── published by tag!, untag!, select!,
-#        │                                              with the next generation
+#     answer! ◀── the shared state: tags ◀── published by tag!, untag!,
+#        │                                   with the next generation
 #        ▼
 #     the answers of filter(f, workspace)
 # ```

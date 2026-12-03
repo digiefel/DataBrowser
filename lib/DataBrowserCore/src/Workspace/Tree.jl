@@ -83,12 +83,19 @@
 """
     AllItems()
 
-Every item of the workspace. As the input of a [`TreeView`](@ref), it gives the tree the items
-that are in no group that the tree groups by at its first level.
+Every item that the sources and `process` give, groups included, in the order in which they came to
+the workspace. A source item whose read failed is one of them, and one whose read has given no
+result yet joins them once it has. Items that a script or a view assigns, such as a selection, are
+left out. As the input of a [`TreeView`](@ref), it gives the tree the items that are in no group
+that the tree groups by at its first level.
+
+`read` of an `AllItems` input with `rows` takes the time of these rows, whatever the number of
+items. With a `sort`, it also takes the time that
+[`read`](@ref read(::Workspace, ::AbstractString)) describes.
 """
 struct AllItems <: ViewInput end
-## TODO(scale): a view other than the tree, such as a table, lists every item at each read.
-items(workspace::Workspace, ::AllItems)::Vector{String} = items(workspace)
+items(workspace::Workspace, ::AllItems)::Vector{String} =
+    @lock workspace.trees copy(first(get(workspace.trees[].lists, :all, NO_LIST)))
 
 """
     MetadataCondition(key; text="", from="", to="", show="only")
@@ -177,8 +184,8 @@ shows collapsed inside itself.
   leaves them out, `"show"` shows them under their groups, and `"only"` shows them alone, one on
   each line. The address `failed` lists them, and the address `inbox` lists the source items whose
   read has given no result yet, which no tree shows.
-- The output `selection` holds the ids of the items that a person selects in the tree. A write to
-  it also selects these items in the workspace, as `select!` does.
+- The output `selection` holds the ids of the items selected in the tree, as a [`Selection`](@ref).
+  `TreeView(; selection=Selection(ids))` gives the ids that are selected at first.
 
 `read` of the input gives one row for each *line* of the tree, an item at one place of it, from the
 top down. Its columns are `id`; `label`; `depth`, which is 0 at the first level; `group`, whether
@@ -211,7 +218,7 @@ members of every group that holds an item that passes.
 ## The defaults let a view that `databrowser.toml` kept without a state take its default.
 StructUtils.@defaults struct TreeView <: AbstractView
     items::ViewInput
-    selection::ViewOutput
+    selection::SelectionOutput{AbstractDataItem}
     expanded::Vector{String} = String[]
     failed::String = "hide"
     scrollTop::Float64 = 0.0
@@ -222,10 +229,10 @@ StructUtils.@defaults struct TreeView <: AbstractView
     conditions::Vector{MetadataCondition} = MetadataCondition[]
     collapsed::Vector{String} = String[]
 end
-TreeView(; items::ViewInput=AllItems(), expanded::Vector{String}=String[], failed::AbstractString="hide", scrollTop::Real=0.0,
+TreeView(; items=AllItems(), selection=SelectionOutput{AbstractDataItem}(), expanded::Vector{String}=String[], failed::AbstractString="hide", scrollTop::Real=0.0,
     groupby::AbstractDict=Dict{String,Bool}(), sort::AbstractVector=[:label => false], filter::AbstractString="",
     tags::AbstractDict=Dict{String,String}(), conditions::AbstractVector=MetadataCondition[], collapsed::Vector{String}=String[]) =
-    TreeView(items, ViewOutput(LiveSelection()), expanded, failed, scrollTop, groupby,
+    TreeView(items, selection, expanded, failed, scrollTop, groupby,
         Pair{Symbol,Bool}[Symbol(key) => descending for (key, descending) in sort], filter, tags, conditions, collapsed)
 DataBrowserAPI.kind(::Type{TreeView}) = :tree
 
@@ -271,12 +278,19 @@ shows_under(engine::Engine, x::Int32, g::Int32)::Bool = !any(h -> h != g && g in
 """
     shown!(workspace, x)
 
-Internal. Place the value with the number `x` in each tree view (see [`place!`](@ref)).
+Internal. Put the value with the number `x` among the items that [`AllItems`](@ref) gives, or take
+it out, and place it in each tree view (see [`place!`](@ref)).
 `sync_item_row!`, `filed!` and `set_group_membership!` call it, on the bookkeeper, each time the
 versions or the groups of `x`, or of one of its groups, change.
 """
 function shown!(workspace::Workspace, x::Int32)::Nothing
-    @lock workspace.trees foreach(placement -> place!(workspace, placement, x), values(workspace.trees[].placements))
+    engine = workspace.engine
+    @lock workspace.trees begin
+        trees = workspace.trees[]
+        listed!(trees.lists, :all, engine.ids[x], x,
+            engine.versions.latest[x] != 0 && get(trees.filed, x, :tree) != :inbox && assigned(engine, x) == 0)
+        foreach(placement -> place!(workspace, placement, x), values(trees.placements))
+    end
     return nothing
 end
 
@@ -319,13 +333,13 @@ function place!(workspace::Workspace, placement::Placement, x::Int32; follow::Bo
     ## The first level holds the values that show under no group.
     changed = false
     for key in (:roots, (:failed, :roots))
-        changed |= listed!(placement, key, id, x, shows && isempty(found) && key == (filed == :failed ? (:failed, :roots) : :roots))
+        changed |= listed!(placement.lists, key, id, x, shows && isempty(found) && key == (filed == :failed ? (:failed, :roots) : :roots))
     end
     for key in before
-        key in found || (changed |= listed!(placement, key, id, x, false))
+        key in found || (changed |= listed!(placement.lists, key, id, x, false))
     end
     for key in found
-        key in before || (changed |= listed!(placement, key, id, x, true))
+        key in before || (changed |= listed!(placement.lists, key, id, x, true))
     end
     isempty(found) ? delete!(placement.places, id) : (placement.places[id] = found)
     changed || return nothing
@@ -342,14 +356,14 @@ function place!(workspace::Workspace, placement::Placement, x::Int32; follow::Bo
     return nothing
 end
 
-# Put the id `x`, with the number `n`, in the list `key` of `placement`, or take it out with
+# Put the id `x`, with the number `n`, in the list `key` of `lists`, or take it out with
 # `holds = false`. The list keeps the order of the numbers. Return whether the list changed.
-function listed!(placement::Placement, key, x::String, n::Int32, holds::Bool)::Bool
-    ids, numbers, changes = get(placement.lists, key, (String[], Int32[], 0))
+function listed!(lists::Dict{Any,Tuple{Vector{String},Vector{Int32},Int}}, key, x::String, n::Int32, holds::Bool)::Bool
+    ids, numbers, changes = get(() -> (String[], Int32[], 0), lists, key)
     at = searchsortedfirst(numbers, n)
     (at <= length(numbers) && numbers[at] == n) == holds && return false
     holds ? (insert!(ids, at, x); insert!(numbers, at, n)) : (deleteat!(ids, at); deleteat!(numbers, at))
-    isempty(ids) ? delete!(placement.lists, key) : (placement.lists[key] = (ids, numbers, changes + 1))
+    isempty(ids) ? delete!(lists, key) : (lists[key] = (ids, numbers, changes + 1))
     return true
 end
 
@@ -612,7 +626,7 @@ Internal. The ids `ids` of the list `list` of a view in the order of its keys `t
 `source` is what `ids` was taken from. The view keeps the order in `tree.orders`, so a later call
 with the same `source` gives it back at once. After a change of `source`, the ids that joined the
 list are sorted and merged with the others, which keep their place. The caller holds the lock of
-the trees. A tree view sorts each of its lists so, and a table view its rows.
+the trees. A tree view sorts each of its lists so, and `item_rows` the rows of any other view.
 """
 # TODO: a change of the label or the metadata of an item leaves it where it was.
 function ordered!(tree::ViewTree, version::Version, list, ids::Vector{String}, source)::Vector{String}

@@ -20,8 +20,8 @@ frames_of(fig) = filter(block -> block isa Grafico._GraficoPlotFrame, fig.conten
         transformation(p -> (calls[] += 1; p)) * visual(Lines)
     window = Observable((0., 1.))
     placement = Observable(T(0, 0) * U(1))
-    detail = mark(graph + coord(x = (limits = window,)))
-    fig = figure(mark(graph) + placement * detail; figure_kw = (size = (700, 450),))
+    detail = graph + coord(x = (limits = window,))
+    fig = figure(T(0, 0) * graph + placement * detail; figure_kw = (size = (700, 450),))
     frames = frames_of(fig)
     native_axes = only.(frame_axes.(frames))
     native_plots = [copy(axis.scene.plots) for axis in native_axes]
@@ -31,7 +31,7 @@ frames_of(fig) = filter(block -> block isa Grafico._GraficoPlotFrame, fig.conten
         to(placement => T(.5, .5) * U(.45); duration = 1),
     ))
     Grafico.seek!(story, 1.5)
-    @test placement[].tx ≈ .25
+    @test Grafico._plain(placement[].tx) ≈ .25
     @test placement[].a ≈ .725
     @test native_axes[2].limits[][1] == (.2, .6)
     Grafico.seek!(story, 2)
@@ -53,7 +53,7 @@ end
 @testset "Placed chart and ordinary host keep separate guide ownership" begin
     graph = data((x = [0., .5, 1.], y = [0., 1., 0.])) *
         mapping(:x, :y) * visual(Scatter)
-    placed = T(.5, .5) * U(.45) * mark(graph)
+    placed = T(.5, .5) * U(.45) * graph
     fig = figure([graph graph + placed]; layout = (colgaps = 0, linkyaxes = :rowwise,))
     host_axes = axes_of(fig)
     @test length(host_axes) == 2
@@ -61,7 +61,7 @@ end
     @test !host_axes[2].yticklabelsvisible[]
     @test only(frame_axes(only(frames_of(fig)))).yticklabelsvisible[]
 
-    diagram = figure(beside(mark(graph), mark(graph)))
+    diagram = figure(beside(graph, graph))
     areas = [only(frame_axes(frame)).scene.viewport[] for frame in frames_of(diagram)]
     @test length(areas) == 2
     @test areas[1].origin[1] + areas[1].widths[1] < areas[2].origin[1]
@@ -76,7 +76,7 @@ end
     graph = data(rows) * mapping(:x, :y) * transformation(p -> (calls[] += 1; p)) *
         visual(Lines) + coord(x = (limits = window,))
     listeners = length(Makie.Observables.listeners(placement))
-    fig = figure(placement * mark(graph))
+    fig = figure(placement * graph)
     frame = only(frames_of(fig))
     axis = only(frame_axes(frame))
     delete!(frame)
@@ -94,9 +94,9 @@ end
 
 @testset "Complete chart placement reports unsupported transforms" begin
     graph = data((x = [0., 1.], y = [0., 1.])) * mapping(:x, :y) * visual(Lines)
-    @test_throws ArgumentError figure(R(.2) * mark(graph))
-    @test_throws ArgumentError figure(U(-1) * mark(graph))
-    @test_throws ArgumentError figure(mark(Makie.SpecApi.GridLayout([(1, 1) => Makie.SpecApi.Axis3()])))
+    @test_throws ArgumentError figure(R(.2) * graph)
+    @test_throws ArgumentError figure(U(-1) * graph)
+    @test_throws ArgumentError figure(T(0, 0) * Makie.SpecApi.GridLayout([(1, 1) => Makie.SpecApi.Axis3()]))
     primitive = T(.5, .5) * (CircleMark(r=.2) + T(.2, 0) * RectMark(w=.2, h=.2))
     @test boundingbox(primitive).xmin ≈ .3
     @test colorbuffer(figure(primitive)) isa AbstractArray
@@ -105,7 +105,7 @@ end
 @testset "Empty chart sources stay empty and chart templates accept input" begin
     graph = data((x=[0., 1.], y=[0., 1.])) * mapping(:x, :y) * visual(Lines)
     source = Observable{Any}(nothing)
-    fig = figure(mark(graph) + T(.5, .5) * U(.4) * mark(source))
+    fig = figure(T(0, 0) * graph + T(.5, .5) * U(.4) * source)
     frame = frames_of(fig)[2]
     backdrop = only(frame.blockscene.plots)
     @test !backdrop.visible[]
@@ -123,7 +123,7 @@ end
         visual(Scatter)
     end
     inputs = (x = [0., 1.], y = [2., 3.])
-    templated = figure(mark(template), inputs)
+    templated = figure(T(0, 0) * template, inputs)
     native = only(plots_of_frame(only(frames_of(templated)), Scatter))
     @test native[1][] ≈ Point2d[(0, 2), (1, 3)]
 end

@@ -78,6 +78,20 @@ function _node_blocks(node)
     isempty(blocks) ? reduce(vcat,(_node_blocks(child) for child in node.children);init=Any[]) : blocks
 end
 
+# The `lift` or `map` callback that computes `observable`, or `nothing` if it holds a plain value.
+function _observable_producer(observable)
+    producers = Any[]
+    for input in observable.inputs
+        callback = input.f
+        callback isa Makie.Observables.MapCallback && callback.result === observable ||
+            throw(ArgumentError("Observable $(observable.id) is not computed by `lift` or `map`."))
+        any(x -> x === callback, producers) || push!(producers, callback)
+    end
+    length(producers) <= 1 ||
+        throw(ArgumentError("Observable $(observable.id) is computed by more than one `map!`."))
+    isempty(producers) ? nothing : only(producers)
+end
+
 # Derived data may still await its ordinary lift notification while the source
 # values of a seek are already installed. Evaluate pure map producers directly.
 function _current_value(value::Makie.Observable, cache = IdDict{Any,Any}())
@@ -92,10 +106,7 @@ _current_value(value) = value
 
 _current_plot(plot, cache = IdDict{Any,Any}()) = _snapshot(plot)
 _current_plot(plot::Makie.Observable, cache = IdDict{Any,Any}()) = _current_plot(_current_value(plot, cache), cache)
-_current_plot(plot::Scaled, cache = IdDict{Any,Any}()) = Scaled(_current_plot(plot.layers, cache), plot.scales,
-    plot.texts, plot.legend, plot.theme, plot.coords)
-_current_plot(plot::PlotLines, cache = IdDict{Any,Any}()) = PlotLines([
-    PlotLine(_current_plot(line.layers, cache), line.shared, line.drawn) for line in plot.lines])
+_current_plot(plot::Graphic, cache = IdDict{Any,Any}()) = map_layers(layers -> _current_plot(layers, cache), plot)
 
 function _map_derivation_data(f, layer::Layer)
     source = layer.data
@@ -104,10 +115,7 @@ function _map_derivation_data(f, layer::Layer)
           layer.positional, layer.named)
 end
 _map_derivation_data(f, layers::Layers) = Layers([_map_derivation_data(f, layer) for layer in layers.layers])
-_map_derivation_data(f, plot::Scaled) = Scaled(_map_derivation_data(f, plot.layers),
-    plot.scales, plot.texts, plot.legend, plot.theme, plot.coords)
-_map_derivation_data(f, plot::PlotLines) = PlotLines([
-    PlotLine(_map_derivation_data(f, line.layers), line.shared, line.drawn) for line in plot.lines])
+_map_derivation_data(f, plot::Graphic) = map_layers(layers -> _map_derivation_data(f, layers), plot)
 _map_derivation_data(f, plot) = plot
 
 function _snapshot_derivation_data(source, destination)

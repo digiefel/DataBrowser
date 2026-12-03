@@ -41,6 +41,49 @@ not promise arbitrary-function rewriting. Source identity, external-edit reconci
 revision checks before a patch remain implementation work. An insertion action does not authorize
 reformatting existing code.
 
+## From an edit to the file
+
+An edit in the GUI changes the plot first, and then the file that holds its code:
+
+```
+ Grafico            makes the new plot and prints its definition
+        │
+        ▼
+ DataBrowserPlots   compares the definitions before and after the edit, to find what changed
+        │
+        ▼
+ Julia host         finds the code of the plot, changes that part and saves the file
+        │
+        ▼
+ client             shows the code, and sends the edits of the user
+```
+
+Grafico works with plots and their definitions, and the Julia host with files and with the code
+behind each output. DataBrowserPlots connects the two, so every client edits plots in the same way.
+
+When the user sets a color, for example, Grafico's definition of the layer changes:
+
+```julia
+visual(Lines, linewidth = 2)                  # before the edit
+visual(Lines, linewidth = 2, color = :red)    # after the edit
+```
+
+The host adds the color to the code in the file, and keeps the variable and the comment there:
+
+```julia
+visual(Lines, linewidth = width)  # thin for print                  before the edit
+visual(Lines, linewidth = width, color = :red)  # thin for print    after the edit
+```
+
+When the user changes the line width instead, the value in the file is the variable `width`, so
+the client opens that line for the user to edit.
+
+TODO: the host does not know which code made a plot. It can keep track of this as it runs the code,
+for every kind of output, and `@plot` can add its file and line to the plot.
+
+TODO: comparing two definitions may not always tell what changed. DataBrowserPlots can then also
+use the edit itself, such as `set_visual(plot, 1, :color, :red)`.
+
 ## Inspector
 
 The Inspector shows evaluated values of the clicked plot element: a plot primitive, axis, legend
@@ -65,21 +108,16 @@ from the code view and overriding theme/default values are still open interactio
 
 ## What is built
 
-The plot builder of DataBrowserPlots, in
-[`BuilderView.jl`](../lib/DataBrowserPlots/ext/DataBrowserPlotsGUIExt/BuilderView.jl), is a window
-that draws a plot written as code, for the selection:
+The viewer of WgpuMakie has an editor panel for a figure drawn from a `@plot` plot. A
+plot is a value of type `Graphic`, and each change in the panel makes a new plot from the old one
+with an editing function of Grafico, such as `set_visual(plot, 1, :color, :red)`; the figure then
+draws the new plot. The code under the figure is `repr(plot)`, code that makes the plot again. Text
+typed in the panel is evaluated, so the code shows its value: `6 * 4` becomes `24`. A table of data
+or an anonymous function has no name in the plot, so it shows as a comment, such as
+`data(#= table with columns x, y =#)`.
 
-- The user names the plot in the window's header: the name `tlm` is the file `plots/tlm.jl`. The
-  code shows under the figure and is edited there or in any other editor; "Save" writes the file and
-  draws the plot again, and a change from another editor shows when the window has no unsaved code.
-- The panel at the left shows the parts of `@plot` as the code names them: its `mapping`, its layers
-  with the `mapping` and `visual` of each, its `scales`, its `legend` and its `theme`. A click on a
-  value edits it, and Enter writes it into the code. Markers, line styles, axis limits, ticks and
-  palettes have controls of their own.
-- "+" adds a value, a layer, a scale or an analysis such as `fit`, offering only what the plot can
-  use; "×" removes one. The eye button hides a layer by writing `@invisible` before its line.
-
-The Inspector panel at the right, the code overlays and selection from the code are not built.
+Edits of the file, the Inspector panel at the right, the code overlays and selection from the code
+are not built.
 Makie's own data inspector shows the values of the plot element under the mouse as a tooltip.
 
 The [graphics plan](plans/graphics-grammar.md#accepted-single-panel-source-form) owns the accepted

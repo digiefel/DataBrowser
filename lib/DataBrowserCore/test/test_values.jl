@@ -65,8 +65,8 @@ end
     workspace = W.open_workspace(ValuesProject(); cache=false)
     try
         W.wait_workspace_idle!(workspace; timeout=60)
-        W.visualize!(workspace, W.ValueView(; items=FixedItems(NAMES)); id="value")
-        address = "view/value/input/items"
+        W.visualize!(workspace, W.SmartView(; items=FixedItems(NAMES)); id="data")
+        address = "view/data/input/items"
         # A read never waits: it tells that the data is on its way, and the subscriber reads again.
         function ready(path...; asked...)
             found = Ref{Any}()
@@ -92,7 +92,7 @@ end
         @test rows.readiness[findfirst(==("broken"), rows.id)] == "FAILED"
 
         # A subscriber of the input wakes when the data of an item is there.
-        W.visualize!(workspace, W.ValueView(; items=FixedItems(["settings"])); id="late")
+        W.visualize!(workspace, W.SmartView(; items=FixedItems(["settings"])); id="late")
         kinds = Channel{Symbol}(Inf)
         W.subscribe(workspace, "view/late/input/items") do _
             found = read(workspace, "view/late/input/items"; path=["settings", "data"])

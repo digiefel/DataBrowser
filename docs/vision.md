@@ -207,7 +207,8 @@ state, and it stays in the workspace whether or not it is on screen. A *renderer
 view, and each client shows the kinds of view it has a renderer for; a *window* is a view shown on
 screen. [Views](views.md) describes the views built today, and the
 [embeddable visualization plan](plans/DataBrowser%20embeddable%20visualization%20plan.md) describes where views, renderers and clients are going. Registered plot APIs such as
-`register_plot!` add plots for one type of item, which a `PlotView` shows.
+`register_plot!` add plots for one type of item. A `PlotView` shows one of these plots, or a plot
+made by `@plot`.
 
 **Figure.** A *figure* is a composed visual artifact containing plots, layout, styling,
 annotations, and optional embedded data.
@@ -243,7 +244,8 @@ project   = define_project("ruo2.toml"; config)
 workspace = open_workspace(project)           # one live opening
 
 items = filter(x -> x.polarity == "up", workspace)
-select!(workspace, items.id)                   # views explicitly following shared selection update
+tree = views(workspace)["tree"]
+select!(tree, items.id)                        # every view that follows the tree updates
 
 fig = Figure(workspace)
 plot!(fig, items, X(:voltage_V), Y(:polarization_uCcm2); visualizer=LinePlot)
@@ -256,10 +258,11 @@ save_workspace("pund_review.jl")
 A client dispatches the same kinds of actions when users click, drag, or edit plot options, so saved
 workflows store actions in package-owned terms rather than private widget state.
 
-Workspace actions such as `select!(workspace, ids)` modify shared state and work without a client.
-Views connected to the shared selection follow updates from either the REPL or a client, while tab
-trees can keep independent selections unaffected by shared-selection changes. Public operations
-identify the target selection explicitly without relying on the focus of a client. `workspace[ids]`
+Each view in which a person can select something has a selection, which other views can follow or
+share. `select!(tree, ids)` changes the selection of the view `tree`, and works without a client.
+The views that follow or share it update after a change from either the REPL or a client, and the
+other selections stay as they are. Public operations name the view that they change, so they never
+depend on the focus of a client. `workspace[ids]`
 changes nothing and returns a table of the items; reading `data` of the table moves any unprocessed
 items ahead of other work, waits for them, and throws if an item failed. Because the workspace
 holds the views and their values, REPL code and the controls of a client share the live workspace
@@ -424,7 +427,7 @@ as agent tools, keeping every interface consistent by construction. Each client 
 views with the renderers it has: the desktop client in windows that can close while the view stays
 in the workspace, and a terminal as text or images.
 
-Scripts call the same functions as the controls of a client, such as `select!(workspace, ids)`.
+Scripts call the same functions as the controls of a client, such as `select!(tree, ids)`.
 
 Commands cover opening projects, scanning files, loading and listing items, inspecting summaries,
 running processors, creating and updating views, exporting figures and data, querying cache
@@ -571,8 +574,7 @@ later.
   semantic proofs, and the client API for values, while also proving the client API across process
   boundaries.
 - **Plots in every client.** The runtime models every Julia plot as a Makie figure drawn per client
-  by the appropriate backend: GLMakie with OpenGL in the rendering process, WGLMakie with WebGL in a
-  browser, and CairoMakie rendering PNG, SVG, or PDF on the CPU for terminals, agents, and export.
+  by the appropriate backend: WgpuMakie in the windows of a client, and CairoMakie rendering PNG, SVG, or PDF on the CPU for terminals, agents, and export.
   Makie loads once per runtime rather than per client, and serves as Julia's plot model while Python
   clients remain free to plot with their own tools (see
   [runtime and clients](plans/runtime-and-clients.md)).

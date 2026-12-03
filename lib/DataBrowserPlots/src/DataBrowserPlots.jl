@@ -12,7 +12,7 @@ import DataBrowserAPI: @timed_dbg
 import DataBrowserCore.Workspace
 using DataBrowserCore: ItemTable
 import Grafico
-using Grafico: Analysis, Declaration, Fit, ITEM, PlotLines, PlotTheme, Points, Result, Scaled,
+using Grafico: Analysis, Fit, ITEM, PlotTheme, Points, Result, Graphic,
     category, column, grouping, is_y_scale, mappings, scale_categories, scale_kinds, setting, taken
 import Tables
 
@@ -45,7 +45,7 @@ end
 # The analysis of one group of points, as the workspace computes it: the groups of the result over
 # the points of `items` in `group`. A fit gives one group, which holds its parameters.
 function (analysis::Analysis)(items::ItemTable; group::NamedTuple)
-    table, positional, named = taken(analysis, Tables.columntable(analysis.points.table(items)))
+    table, positional, named = taken(analysis, Tables.columntable(analysis.points(items)))
     rows = [row for row in eachindex(table[ITEM]) if all(k -> isequal(table[k][row], group[k]), keys(group))]
     result = Result(analysis.step, map(values -> values[rows], table), positional, named;
         scale=setting(analysis, :y, :scale, identity))
@@ -58,13 +58,13 @@ end
 # functions the step calls, such as the curve of a fit, is in the type of the analysis instead. The
 # workspace names the result of a group by this code, the items it is of and the group.
 function Workspace.function_name(analysis::Analysis)
-    texts = analysis.points.texts
+    texts = Dict(name => string(value) for (name, value) in analysis.points.columns)
     text(v) = v isa AbstractVector ? "[" * join(text.(v), ", ") * "]" : get(texts, column(v), repr(column(v)))
     by = sort(unique([text(v) for (_, v) in analysis.named]))
     settings = ["$r limits $(repr(limits))" for r in (:x, :y) for limits in (setting(analysis, r, :limits, nothing),) if limits !== nothing]
     scale = setting(analysis, :y, :scale, identity)
     scale === identity || push!(settings, "y scale $scale")
-    return string(analysis.points.step, " of ", join(text.(analysis.positional), ", "),
+    return string(analysis.step, " of ", join(text.(analysis.positional), ", "),
         isempty(by) ? "" : " by " * join(by, ", "), isempty(settings) ? "" : "; " * join(settings, ", "))
 end
 
@@ -73,8 +73,12 @@ end
 # made before.
 Base.isequal(a::Workspace.Computation{<:Analysis}, b::Workspace.Computation{<:Analysis}) = Workspace.id(a) == Workspace.id(b)
 Base.hash(value::Workspace.Computation{<:Analysis}, h::UInt) = hash(Workspace.id(value), h)
-# The code of a fit or an aggregate is the `@plot` that defines its points.
-Base.which(value::Workspace.Computation{<:Analysis}) = only(methods(value.f.points.table))
+# The code of a fit is its curve, and the code of an aggregate is its first function.
+function Base.which(value::Workspace.Computation{<:Analysis})
+    step = value.f.step
+    found = methods(step isa Fit ? step.curve : first(step.functions))
+    return length(found) == 1 ? only(found) : nothing
+end
 
 # TODO: move to DataBrowserRecipes with plots.jl.
 export register_plot!

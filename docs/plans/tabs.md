@@ -47,8 +47,9 @@ values and gives a capture measurement.
 
 ## Selection
 
-A tab can keep its own selection, independent of changes to the workspace selection. How code targets
-a tab's selection remains open.
+Each view has its own selection, which other views can follow or share
+([Selecting items](../views.md#Selecting-items)). Whether the views of a tab share one selection by
+default, and how code gets it, remains open.
 
 ## Declarations and windows
 
@@ -83,7 +84,7 @@ data persistence, indexing, and durable state.
 ## Open work
 
 1. Declarations and discovery: create a tab or window, bind a named result or helper, select inputs,
-   and target either a tab selection or the workspace selection from Julia and from the GUI.
+   and choose which selection a view follows or shares from Julia and from the GUI.
 2. File loading and reuse: detect definitions and edits without re-running unrelated side effects,
    and keep window ownership intact under ordinary code loading.
 3. Debug capture: identify the relevant run, retain locals, handle multi-item scopes, renamed

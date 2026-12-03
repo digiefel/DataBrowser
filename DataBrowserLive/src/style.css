@@ -66,7 +66,7 @@ db-window.focused::after {
 }
 
 /* While a window is dragged by its title bar, it fades, and a tinted preview shows where it would land.
-   The preview glides from one place to the next. Pages shown by views, such as plots, let the pointer pass. */
+   The preview glides from one place to the next. The pages of HTML values let the pointer pass. */
 db-tiling.dragging,
 db-tiling.dragging * {
   cursor: grabbing !important;
@@ -313,14 +313,27 @@ db-picker b {
   font-weight: 600;
 }
 
-/* The plot: the label of the plot, which opens the picker of plots, above the page that draws it. */
+/* The plot: the label of the plot, which opens the picker of plots, and the status, above the figure. */
 .plot {
-  display: flex;
-  flex-direction: column;
+  display: grid;
+  grid-template: auto minmax(0, 1fr) / auto minmax(0, 1fr);
+}
+
+.plot > span {
+  align-self: center;
+  overflow: hidden;
+  color: var(--dim);
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.plot > div {
+  grid-column: 1 / -1;
+  overflow: hidden;
 }
 
 .plot > button {
-  align-self: flex-start;
+  justify-self: start;
   margin: 2px 4px 0;
   padding: 1px 6px;
   border-radius: 4px;
@@ -334,11 +347,6 @@ db-picker b {
 .plot > button:hover {
   color: var(--text);
   background: var(--hover);
-}
-
-.plot iframe {
-  flex: 1;
-  border: 0;
 }
 
 /* The status window: above the status bar, at its left, while the windows stay usable. */

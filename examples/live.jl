@@ -1,24 +1,23 @@
-# Serve a small workspace to a client such as DataBrowserLive:
+# Open a small workspace in the desktop application DataBrowserLive:
 #
-#     julia --project=examples --threads=auto examples/live.jl [FOLDER]
+#     julia --project=examples --threads=auto examples/live.jl
 #
-# The workspace reads the CSV files of `test/fixtures/TASE`, selects them, and holds three views
-# of the selected items, a table, a plot and their data, beside a tree of every item and a table
-# of the rows selected in the data. Ctrl-C stops the script; with `julia -i`, the REPL stays open
+# The script ends when the window closes.
+#
+# The workspace reads the CSV files of `test/fixtures/TASE`. It holds a tree of every item, where
+# the files are selected, a table of the metadata of every item, a plot and the data of the
+# selected items, and a table of the rows selected in the data. Ctrl-C stops the script; with `julia -i`, the REPL stays open
 # on `workspace` instead.
 using DataBrowser
 # The functions that a client of the workspace calls, beside those of a project script.
-using DataBrowser: wait_workspace_idle!, query_items, select!, selection, visualize!, TreeView, TableView, PlotView, ValueView, Link, serve
+using DataBrowser: wait_workspace_idle!, Selection, selection, visualize!, TreeView, MetadataTable, PlotView, SmartView, TableView
 using CSV
 using DataFrames: DataFrame
-# With these two packages loaded, `serve` draws each plot view in a web page.
-using WGLMakie, Bonito
+using Makie
 
 # The project keeps its views in `databrowser.toml`, in the folder of the active Julia environment.
-# This example uses the folder given as its first argument, or a temporary folder, where each run
-# starts without views.
-folder = isempty(ARGS) ? mktempdir() : ARGS[1]
-Base.set_active_project(joinpath(folder, "Project.toml"))
+# This example uses a temporary folder, so each run starts without views.
+Base.set_active_project(joinpath(mktempdir(), "Project.toml"))
 
 project = define_project("Live"; sources=[joinpath(@__DIR__, "..", "test", "fixtures", "TASE")])
 # The results of this project go to a temporary folder, away from the Julia environment.
@@ -40,21 +39,19 @@ register_plot!(project, :iv; label="I–V",
 
 workspace = open_workspace(project; cache=false)
 wait_workspace_idle!(workspace)
-select!(workspace, filter(endswith(".csv"), query_items(workspace)))
-# The tree shows every item under its groups. A selection made in it is the selection of the
-# workspace, which the table and the plot show.
-visualize!(workspace, TreeView(); id="tree")
-visualize!(workspace, TableView(); id="table")
-visualize!(workspace, PlotView(); id="plot")
-# The value view shows the data of the selected items. The rows selected in it make one subitem of
-# each item, which the table `part` shows, and every window that shows the data of an item
-# highlights the rows selected in it.
-visualize!(workspace, ValueView(); id="value")
-visualize!(workspace, TableView(; rows=Link("value", :selection)); id="part")
+files = sort(filter(x -> endswith(x.id, ".csv"), workspace).id)
+# The tree shows every item under its groups. The table shows the metadata of every item and selects
+# together with the tree, and the plot shows the selected items.
+tree = visualize!(workspace, TreeView(; selection=Selection(files)); id="tree")
+visualize!(workspace, MetadataTable(; selection=selection(tree)); id="metadata")
+visualize!(workspace, PlotView(; items=selection(tree)); id="plot")
+# The view `data` shows the data of the selected items. The rows selected in it make one subitem of
+# each item, whose data the table `part` shows. Every window that shows the data of an item as a
+# table highlights the rows selected in it.
+smart = visualize!(workspace, SmartView(; items=selection(tree)); id="data")
+visualize!(workspace, TableView(; items=selection(smart)); id="part")
 
-server = serve(workspace)
-# The checks of DataBrowserLive read the start of the paths of the sockets from this line.
-println("Runtime interface at ", DataBrowser.sockets(workspace))
-while !isinteractive() && isopen(server)
+browser = open_browser(workspace)
+while !isinteractive() && isopen(browser)
     sleep(1)
 end

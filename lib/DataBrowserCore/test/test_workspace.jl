@@ -147,7 +147,6 @@ end
         reader = Threads.@spawn (W.workspace_status(ws), W.work_counts(ws))
         @test timedwait(() -> istaskdone(reader), 1.0) === :ok
         writer = Threads.@spawn begin
-            W.select!(ws, ["1"])
             tag!(ws, Tag("held"))
             tag!(ws, "1", "held")
             # A script reads its own writes at once.
@@ -156,7 +155,7 @@ end
         @test timedwait(() -> istaskdone(writer), 5.0) === :ok
         notify(release)
         @test fetch(writer) == ["1"]
-        @test W.selection(ws).tags == [["held"]]
+        @test ws[["1"]].tags == [["held"]]
     finally
         W.close_workspace!(ws)
     end
@@ -272,6 +271,23 @@ keyword_caller(x) = keyword_helper(x; k=2)
     @test revision() == before
     @eval keyword_helper(x; k=1) = x * k + 1
     @test revision() != before
+end
+
+@testset "the code revision changes with a dictionary that holds itself" begin
+    revision(captured) = DataBrowserCore.CodeRevisions.code_revision(Any[() -> captured]).hash
+    one = Dict{Symbol,Any}(:value => 1)
+    one[:self] = one
+    two = Dict{Symbol,Any}(:value => 2)
+    two[:self] = two
+    @test revision(one) != revision(two)
+end
+
+@testset "two equal sets in different orders give the same code revision" begin
+    revision(captured) = DataBrowserCore.CodeRevisions.code_revision(Any[() -> captured]).hash
+    one = Set(1:20)
+    # The same elements in another order: the set keeps the larger table it had with 1000 elements.
+    two = setdiff!(Set(1:1000), 21:1000)
+    @test revision(one) == revision(two)
 end
 
 # Prints the revision of `double`, then after a change of the code that `double` cannot reach, then
@@ -459,13 +475,10 @@ end
                 settled(ws)
                 @test metadata(only(W.materialize_items(ws, ["1"])))[:total] == 4
                 @test project.reads == (cache ? 1 : 2)
-                W.select!(ws, ["1", "2"])
                 project.source = EngineSource("engine", 1, false)
                 W.modify_workspace!(ws)
                 settled(ws)
                 @test items_of(ws) == ["1", "source"]
-                # The item that the source still produces stays selected.
-                @test W.selection(ws).id == ["1"]
                 @test data(only(W.materialize_items(ws, ["1"]))).x == [2]
                 project.source = EngineSource("engine", 0, false)
                 W.modify_workspace!(ws)
@@ -535,7 +548,6 @@ end
     try
         @test timedwait(() -> length(items_of(ws)) == 2, 20) === :ok
         @test sort(items_of(ws)) == ["folder/a", "folder/b"]
-        W.select!(ws, ["folder/b"])
         notify(project.gate)
         settled(ws)
         @test sort(items_of(ws)) == ["folder/a/1", "folder/b/1"]
