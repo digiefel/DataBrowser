@@ -6,9 +6,9 @@ again, the workspace reads its catalog and runs only what changed. The values th
 their stores; the catalog keeps what the workspace needs to find them and to tell whether they are
 current.
 
-Today the workspace saves its tables to `catalog.lmdb` while it runs, and opening reads all of
-them into memory. It also writes the items that each publish changes to `catalog.duckdb`, which
-`query_items` reads. This page describes the rest of the catalog: an engine that keeps only the
+Today the workspace saves its catalog to `catalog.lmdb` while it runs, and opening reads all of
+it into memory. It also writes the items that each publish changes to `catalog.duckdb`, which
+`query_items` reads. This page describes the rest of the catalog: a catalog that keeps only the
 numbers of its computations in memory, and the order of each view. The roadmap
 item "Open a workspace with no work per item" in [0.2.3](../roadmap.md) tracks the work.
 
@@ -38,21 +38,21 @@ item "Open a workspace with no work per item" in [0.2.3](../roadmap.md) tracks t
 
 ## Two files, one for each kind of reader
 
-The catalog has two kinds of readers. The engine and the tree read one computation, one item or
+The catalog has two kinds of readers. The bookkeeper and the tree read one computation, one item or
 one page of a group at a time, by number, thousands of times per second. Queries from the REPL or a
 query form read over every item: counts, filters, means of metadata. DuckDB counts a million items
 by type and state in about 2 ms, but reads one computation by number in about 1.5 ms; LMDB reads it
 in about 1.5 µs. So the catalog keeps two files, each written by its own task:
 
 ```text
-                          ┌─▶ batch ───────────────▶ LMDB writer ───▶ catalog.lmdb     engine and tree,
+                          ┌─▶ batch ───────────────▶ LMDB writer ───▶ catalog.lmdb     bookkeeper, tree,
                           │                                                             by number
   workers ─▶ bookkeeper ──┤
                           └─▶ publish: the items ──▶ DuckDB writer ─▶ catalog.duckdb   queries over
                               that changed                                              every item
 ```
 
-The *bookkeeper* is the task that applies results to the engine's tables. After each pass, it hands
+The *bookkeeper* is the task that applies results to the catalog in memory. After each pass, it hands
 the entries that changed to the LMDB writer, as a batch. When it publishes the items for windows
 and scripts, it hands the items that changed to the DuckDB writer, which writes their rows: a row
 gathers the entries of an item, of its latest version and of its value, and the publish already
@@ -67,7 +67,7 @@ bookkeeper hand its last batch.
 ### `catalog.lmdb`: read by number
 
 [LMDB](http://www.lmdb.tech/doc/) is a small key-value database in one memory-mapped file. A reader
-never waits for the writer. Its keys are the engine's integers:
+never waits for the writer. Its keys are the integers of the catalog:
 
 ```text
   key                       value
@@ -107,14 +107,14 @@ join a group as they come. With the catalog in files, a page of a group becomes 
 TODO: check that DuckDB can order labels with their numbers by value; if not, the table of items
 keeps a key for that order next to each label.
 
-### What the engine keeps in memory
+### What the catalog keeps in memory
 
-The engine keeps the numbers of every computation in memory: its entry in `catalog.lmdb`, about 100
-bytes, or 100 MB for a million items. It loads them in the background after the first frame, which
+The catalog keeps the numbers of every computation in memory: its entry in `catalog.lmdb`, about 100
+bytes, or 100 MB for a million items. The bookkeeper loads them in the background after the first frame, which
 took 0.75–1.0 s at a million items through LMDB.jl. The ids, labels and metadata stay in the files,
 and the tree reads those of the items it shows.
 
-TODO(scale): near 100 million items, 8 GB of numbers is too much, and the engine would read entries
+TODO(scale): near 100 million items, 8 GB of numbers is too much, and the bookkeeper would read entries
 from `catalog.lmdb` when needed. That pays only if a direct read of the mapped file costs about as
 much as a read from memory, which is not measured.
 
@@ -148,7 +148,7 @@ sees one consistent state even while the writer writes, and `query_items` waits 
 show the last publish.
 
 The only periodic event is DuckDB's own checkpoint, which moves its log into the file when the log
-reaches 16 MB. It holds up neither the engine nor the tree, since both read LMDB.
+reaches 16 MB. It holds up neither the bookkeeper nor the tree, since both read LMDB.
 
 TODO(catalog): opening makes every computation that ran stale, and each one becomes computed again without
 running, so the writer writes every row again at each opening. Step 2 removes that.
@@ -189,11 +189,11 @@ again, which costs a full rerun. The rules:
 
 ## What stays the same
 
-The design changes where and how the catalog saves the engine's tables. What the engine means by
-them stays the same:
+The design changes where and how the workspace saves its catalog. What the catalog means stays the
+same:
 
 - An id is a string that the project chooses, and it stays the same between sessions. Inside the
-  engine each id has one integer, and strings appear only at public boundaries.
+  catalog each id has one integer, and strings appear only at public boundaries.
 - Each version of an id has its own item key, and a computation is the identity of a call.
 - Equal values that several calls give with one id are one shared value, and the outcome never
   depends on the order in which jobs finish.
@@ -212,9 +212,9 @@ them stays the same:
 - A failure is a result: it is saved, it propagates downstream, and it turns stale like any result.
 - Julia's `hash` is never a content hash, and the workspace compares a hash saved in the catalog
   only with hashes of the same session.
-- The catalog keeps only what the engine can compute again. Values stay in their stores, and
+- `catalog.lmdb` keeps only what the engine can compute again. Values stay in their stores, and
   priorities, waits and queues are built again at each opening.
-- `cache=false` writes no catalog. `rebuild=true` starts from an empty catalog and keeps the
+- `cache=false` writes no catalog files. `rebuild=true` starts from an empty catalog and keeps the
   selection, the tags and the views.
 
 ## Steps
@@ -222,8 +222,8 @@ them stays the same:
 Each step ends with a measured change on the test project:
 
 1. Save in `catalog.lmdb` only the facts, which nothing else gives, and build the rest at opening.
-   Today it saves about 49 columns and 15 dictionaries of the engine, linked lists, heights and
-   counts included. TODO(fields): list the facts first. Measured: the size of the file and the time
+   Today it also saves most of the indexes, linked lists, heights and counts included; the fields
+   of `Catalog` in `Tables.jl` say which are facts, indexes and session state. Measured: the size of the file and the time
    of opening on the test project.
 2. Keep only the numbers of the computations in memory, and check the code per kind and type.
    Measured: time to the first frame and memory, at 73,000 items and on a synthetic million, and

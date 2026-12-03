@@ -9,7 +9,7 @@ A project has one workspace at a time: `open_workspace` throws when the project 
 this Julia process or in another one. If Julia crashed, the project opens again as usual.
 
 With `rebuild=true`, empty the cache first. With `cache=false`, keep the cache in memory and discard
-it on close; the saved catalog stays as it is.
+it on close; `catalog.lmdb` stays as it is.
 
 Close the workspace with [`close_workspace!`](@ref). A workspace that is still open when Julia exits
 is closed then.
@@ -91,8 +91,8 @@ function modify_workspace!(
                 Workspace(workspace.project, opened, workspace.folder, workspace.locked; rebuild,
                     cache=something(cache, workspace.disk_cache))
             end
-            ## The items that views and scripts assigned stay, such as selections. Without a
-            ## catalog, only the workspace itself has those that no view selects.
+            ## The items that views and scripts assigned stay, such as selections. Without
+            ## `catalog.lmdb`, only the workspace itself has those that no view selects.
             for (x, value) in (@atomic workspace.catalog.assigned)
                 assign!(fresh, x, value)
             end
@@ -213,8 +213,8 @@ function stop!(workspace::Workspace)::Nothing
             ## TODO(catalog): the catalog plan replaces this pass over every value with the notes
             ## of the values that each store must forget (see docs/plans/catalog.md).
             ## The stores delete the earlier versions of the values, which a session that saved no
-            ## catalog leaves behind. A workspace without a catalog file leaves the stores as they
-            ## are, for the catalog of the project.
+            ## `catalog.lmdb` leaves behind. A workspace without that file leaves the stores as they
+            ## are, for the file of the project.
             catalog, live = workspace.catalog, Dict{Type,Set{UInt64}}()
             for v in eachindex(catalog.value_revision)
                 catalog.value_revision[v] == 0 || push!(get!(Set{UInt64}, live, catalog.value_type[v]), catalog.value_revision[v])

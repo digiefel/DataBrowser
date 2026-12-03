@@ -3,8 +3,8 @@
 A *selection* is an item, like any other: the workspace stores it, gives it versions and tracks what
 it depends on. A view writes only what the person selected, such as some items, some rows or a
 rectangle of an image, and the workspace makes the item from it. The view then keeps only the id of
-the item. With a catalog, `databrowser.toml` therefore holds no list of its members. Without one,
-such as with `cache=false`, the file keeps what the client wrote: the ids and indices.
+the item. With `catalog.lmdb`, `databrowser.toml` therefore holds no list of its members. Without
+it, such as with `cache=false`, the file keeps what the client wrote: the ids and indices.
 `databrowser.toml` never holds the data of a selection.
 
 ```text
@@ -178,18 +178,18 @@ delete!(workspace, "view/table/output/selection/a.csv")
 Inside, the assignment adds the computation `Computation(SubItem, id, ⟨a.csv⟩, (3:5, :))`, as
 `evaluate` makes values, with two additions: its value is an item with versions, and its argument
 `⟨a.csv⟩` follows the latest version of `a.csv`, as the input of a `process` call does. Each new
-computation for an id takes the place of the one before, in the same rows of the engine tables, so a
+computation for an id takes the place of the one before, in the same rows of the catalog, so a
 session of many selections uses no more memory than one selection.
 
 ```text
- Engine table   the selection of rows 3:5 of a.csv in the view `value`
+ Catalog        the selection of rows 3:5 of a.csv in the view `value`
  ────────────   ───────────────────────────────────────────────────────────────────────────────
  items          S = "view/table/output/selection"        S * "/a.csv"
  computations   Computation(Selection, id, members)      Computation(SubItem, id, ⟨a.csv⟩, (3:5, :))
  edges          none                                     the latest version of a.csv ──▶ the SubItem
  values         an item, with members                    an item
  stores         none: made again from its computation    none: made again from a.csv, as the results of `view` are today
- catalog        the database "selections": the function and its arguments, by id
+ catalog.lmdb   the database "selections": the function and its arguments, by id
 ```
 
 The rest is what the engine already does for every item:
@@ -203,27 +203,27 @@ The rest is what the engine already does for every item:
   parent never counts it: a group `process` over that group takes the parent once.
 - **Removal.** A subitem that is no longer selected leaves the workspace as a removed source item
   does, with the calls that took it.
-- **Saving.** The catalog saves the computation, with `(3:5, :)` among its arguments, each value
+- **Saving.** `catalog.lmdb` saves the computation, with `(3:5, :)` among its arguments, each value
   with the name of its type, so that `3:5` comes back as a range and an extension's index, such as
   `Within`, as itself. The data comes again from the store of `a.csv`, so nothing is stored twice.
 
 ## Where a selection is kept
 
-Everything else in the catalog is what the engine computes again, but a selection is what the
-person did. So the catalog keeps the selections in a database of their own, `selections`, with one
-entry for each selection item: its id, and the function and arguments of its computation, as the
-catalog already writes those of an evaluated computation. `databrowser.toml` keeps only the id, with
+Everything else in `catalog.lmdb` is what the engine computes again, but a selection is what the
+person did. So the file keeps the selections in a database of their own, `selections`, with one
+entry for each selection item: its id, and the function and arguments of its computation, as it
+already writes those of an evaluated computation. `databrowser.toml` keeps only the id, with
 the view.
 
-The catalog drops the databases of the engine in three cases today: a rebuild (`rebuild_cache!`), an
-update of DataBrowser that changes the layout of their entries (`CATALOG_VERSION`), and a catalog
+The workspace empties the databases of `catalog.lmdb` in three cases today: a rebuild (`rebuild_cache!`), an
+update of DataBrowser that changes the layout of their entries (`CATALOG_VERSION`), and a file
 that cannot be read. None of them drops `selections`. When the workspace opens, it adds the
 computation of each selection item from `selections`, as it adds the read of each source item from
 the source, and the engine computes the items again from there.
 
 `selections` has a version of its own, which changes only with the layout of its entries. A
 selection is lost when that version changes, when its entry cannot be read, as when a type of its
-arguments is no longer defined, or when the folder of the catalog is deleted.
+arguments is no longer defined, or when the folder `catalog.lmdb` is deleted.
 
 ## When a view has no method, and when the parent changes
 
@@ -255,10 +255,10 @@ range, and a list of positions becomes one range for each run of evenly spaced p
 rows `[1, 3, 5, …, 999999]` become `1:2:999999`. A value whose `parentindices` throws is a part of
 no item, and the windows draw no highlight for it.
 
-The engine keeps these facts with the other cells of each value, and an index of them for each
+The catalog keeps these facts with the other cells of each value, and an index of them for each
 item:
 
-| Column of the engine | One cell for each | The cell holds |
+| Column of the catalog | One cell for each | The cell holds |
 | --- | --- | --- |
 | `value_parent` | value | the number of the item that the value is a part of, or 0 |
 | `value_parentindices` | value | for each dimension, the positions in the data of that item, as a vector of ranges |
@@ -266,7 +266,7 @@ item:
 
 `subitems` follows `value_parent` as `groups` follows the memberships that values state: the
 bookkeeper changes it as it writes and frees values, and when the workspace opens, it builds it
-again from the values that the catalog saved. At each change, the bookkeeper puts a new vector in
+again from the values that `catalog.lmdb` saved. At each change, the bookkeeper puts a new vector in
 the cell, so a window reads it without the bookkeeper, and an item without subitems holds the one
 shared empty vector. A change of `subitems`, or of the `value_parentindices` of one of its values,
 counts as a change of the item: the item goes to `workspace.changed`, as it does when it gets a

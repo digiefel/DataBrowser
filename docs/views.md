@@ -530,7 +530,7 @@ file is in the folder of the Julia environment that is active when the workspace
 
 A workspace reads the file when it opens, so it has the same views with the same values as when
 it closed. The catalog of the workspace keeps each selection with its subitems, and the output gets
-back the value that made it. A workspace opened with `cache=false` has no catalog, so the file keeps
+back the value that made it. A workspace opened with `cache=false` writes no `catalog.lmdb`, so the file keeps
 the value of each output, and the workspace makes the selections again from it. After a `visualize!` or a `write!`, the workspace writes the file within about a
 second, and it writes the file again when it closes.
 
