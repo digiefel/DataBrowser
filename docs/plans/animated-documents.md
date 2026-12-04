@@ -117,29 +117,93 @@ animation that blends from frame to frame. Its WebGPU viewer shows a figure in a
 Inferred while writing this plan from the intent; none of it is decided. The prototypes are a
 reference, not a constraint.
 
-- **The meeting point is a figure file with named parts.** Each part of a figure has a name, and a
-  part with the same name in two states is the same object. The file holds the figure for each state
-  the author names, and for sampled values of a slider or of `time`. A document moves between them;
-  the Tanim prototype's `states` already does this for named states.
+### One runtime moves everything on the page
+
+The *runtime* is a JavaScript program in the browser that moves every part of a document: Tanim's
+own text, equations and drawings, and the figures from Julia, in the same way. A document with no
+figures uses it too. Tanim and WgpuMakie write the same kind of data, and the runtime is the one
+program that reads it:
+
+```text
+ Typst                                    Julia
+┌─────────────────────────────┐    ┌─────────────────────────────────┐
+│ Tanim                       │    │ Grafico: the plot, part names   │
+│ headings, equations,        │    │ WgpuMakie: draws the parts at   │
+│ drawings, transitions       │    │ each state, time, slider value  │
+└──────────────┬──────────────┘    └────────────────┬────────────────┘
+               │ talk.html                          │ readings.svg
+               ▼                                    ▼
+      ┌──────────────────────────────────────────────────────────┐
+      │ parts         h1.0, f, x axis/ticklabels                 │
+      │ values        time, slider k, state "fitted"             │
+      │ transitions   create f, 1 s; morph h1.0, 0.5 s           │
+      │ combinations  sequence, together, stagger                │
+      └─────────────────────────────┬────────────────────────────┘
+                                    ▼
+                    ┌───────────────────────────────┐
+                    │ runtime: a library of         │
+                    │ transitions, in JavaScript    │
+                    └───────────────────────────────┘
+```
+
+- **The data holds four ideas.** Parts have names, and a part with the same name in two states is
+  the same object. Values are `time`, sliders and states. A transition is a name, its settings and
+  its timing. Transitions combine in a `sequence`, `together` or with a `stagger`, as Grafico's
+  motion functions do and as Manim's `Succession`, `AnimationGroup` and `LaggedStart` do. The Tanim
+  prototype's `states` already moves between the named states of a figure.
+- **A saved figure holds a copy of the runtime**, so it plays when opened alone in a browser. A
+  Tanim page loads the runtime once, for its own content and for every figure on it.
+- **The runtime has its own owner.** Its folder sits next to WgpuMakie for now, with its own tests
+  and no Julia, because WgpuMakie is the only program that writes figures today. TODO: where it
+  lives once Grafico and WgpuMakie have their own repository.
+
+### Transitions are a library of JavaScript functions
+
+Each kind of transition is one JavaScript function, as each kind of animation is one class in
+Manim. A transition takes a part and its progress `t`, from 0 to 1, and gives the attributes of the
+part at `t`. When CSS can do the motion, the transition hands keyframes to the browser with
+`element.animate()`, the Web Animations API: the browser runs moves, turns and fading on the
+graphics card, and a script can pause and seek them. Otherwise the transition computes the part on
+each frame. The shape of a path is the main case, because WebKit cannot animate it with CSS
+(measured in WebKit 27.2 and Safari 27.0).
+
+Each row is a kind of Manim animation:
+
+| Manim animation | What changes | How the runtime does it |
+|---|---|---|
+| `FadeIn`, `FadeOut` | opacity | `element.animate()` |
+| `Shift`, `Rotate`, `Scale`, `ApplyMatrix` | position, angle, size | `element.animate()`, with a transform |
+| `Create`, `Write`, `Uncreate` | how much of the outline is drawn | `element.animate()`, on the dash offset of the stroke |
+| `Indicate`, `set_color` | color, size | `element.animate()` |
+| `MoveAlongPath` | position along a curve | samples the curve into keyframes for `element.animate()` |
+| `Transform`, `TransformMatchingTex` | shape of a path | on each frame: pairs the points of both shapes and blends them |
+| `ApplyPointwiseFunction`, `Homotopy` | shape, bent by a function | on each frame |
+| updaters, `ValueTracker` | anything that follows a value | on each frame |
+| `LaggedStart`, `Succession`, `AnimationGroup` | timing | data: `stagger`, `sequence`, `together` |
+| camera moves | the view | 2D: a transform on the whole document; 3D: the WebGPU viewer |
+
+- **Authors add transitions.** A new transition is a JavaScript function, added to the library
+  under a name. Typst refers to it by that name and its settings, as it refers to the built-in
+  ones, because Typst cannot hand a function to the browser (the Tanim prototype checked this in
+  Typst 0.15.1).
+- **Tanim writes the light description of a transition**, in Typst next to the slide, by choosing
+  transitions from the library. With no description, parts with the same name change into each
+  other and new parts fade in, as with Morph in PowerPoint. TODO: the syntax.
+
+### Figures from Julia
+
 - **Only Julia knows which mark shows which data.** Where a transition needs that, such as dots that
   fly from a scatter plot into the bars of a histogram, Grafico writes it into the names, so a
   document matches the marks by name.
 - **WgpuMakie draws the states**, instead of CairoMakie, so one renderer draws every figure.
 - **A slider joins Typst and Julia by its name**: a value `k` in Julia and a slider `k` in Typst
   are the same value, the way two parts with the same name are the same object.
-- **A figure plays through a small JavaScript player, with CSS where CSS fits.** The file holds data:
-  the named parts, and the value of each attribute at the sampled values of `time`, of sliders and
-  of states. On each frame, the player sets those attributes, including the shape of a path, which
-  only a script can change in every browser. Moves, turns and fading go through CSS, which the
-  browser runs on the graphics card. The player is the one way to drive the figure, for Tanim and
-  for any other page.
-- **A 2D figure is an SVG, and a 3D figure is the WebGPU viewer; a document asks both the same
+- **A 2D figure is an SVG, and a 3D figure is the WebGPU viewer; the runtime asks both the same
   things**: show the figure at given values, name its parts, and give the outline of a part as the
-  reader sees it. The SVG's player answers from the figure's data; the viewer answers by drawing
-  the frame and projecting the part onto the screen. So Typst text can morph into a part of a 3D scene: it lands
-  on the part as the camera sees it at that moment, and the live 3D view takes over.
-- TODO: the light description of a transition (how a new part enters, how long it takes) belongs
-  to Tanim, written in Typst next to the slide.
+  reader sees it. For an SVG, the runtime answers from the figure's data; the viewer answers by
+  drawing the frame and projecting the part onto the screen. So Typst text can morph into a part
+  of a 3D scene: it lands on the part as the camera sees it at that moment, and the live 3D view
+  takes over.
 
 ## Examples to write out
 
