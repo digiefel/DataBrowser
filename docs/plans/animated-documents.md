@@ -198,12 +198,12 @@ Each row is a kind of Manim animation:
 - **WgpuMakie draws the states**, instead of CairoMakie, so one renderer draws every figure.
 - **A slider joins Typst and Julia by its name**: a value `k` in Julia and a slider `k` in Typst
   are the same value, the way two parts with the same name are the same object.
-- **A 2D figure is an SVG, and a 3D figure is the WebGPU viewer; the runtime asks both the same
-  things**: show the figure at given values, name its parts, and give the outline of a part as the
-  reader sees it. For an SVG, the runtime answers from the figure's data; the viewer answers by
-  drawing the frame and projecting the part onto the screen. So Typst text can morph into a part
-  of a 3D scene: it lands on the part as the camera sees it at that moment, and the live 3D view
-  takes over.
+- **The runtime asks an SVG and the WebGPU viewer the same things**: show the figure at given
+  values, name its parts, and give the outline of a part as the reader sees it. For an SVG, the
+  runtime answers from the figure's data; the viewer answers by drawing the frame and projecting
+  the part onto the screen. So Typst text can morph into a part of a figure in the viewer, 3D
+  included: it lands on the part as the camera sees it at that moment, and the live view takes
+  over. TODO: say what decides whether a figure is an SVG or goes to the viewer.
 
 ## Examples to write out
 
