@@ -14,8 +14,8 @@ item "Open a workspace with no work per item" in [0.2.3](../roadmap.md) tracks t
 
 ## What the user gets
 
-- Opening a project shows the last session's tree, selection and windows at once: in under 1 s for
-  any workspace of up to 10 million items. Opening reads only what the clients show and builds
+- Opening a project reopens the views and windows of the last session, with their selections, at
+  once: in under 1 s for any workspace of up to 10 million items. Opening reads only what the clients show and builds
   nothing again, so its time follows what is visible, whatever the number of items.
 - Reopening reuses work: an unchanged source item is not read again, and its items are not
   processed again, as long as their stores keep their values.
