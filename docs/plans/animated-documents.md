@@ -203,7 +203,7 @@ Each row is a kind of Manim animation:
   runtime answers from the figure's data; the viewer answers by drawing the frame and projecting
   the part onto the screen. So Typst text can morph into a part of a figure in the viewer, 3D
   included: it lands on the part as the camera sees it at that moment, and the live view takes
-  over. TODO: say what decides whether a figure is an SVG or goes to the viewer.
+  over. The author chooses between an SVG and the viewer when they save the figure from Julia.
 
 ## Examples to write out
 
