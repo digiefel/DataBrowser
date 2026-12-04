@@ -287,3 +287,129 @@ WIP. Each one as the code its author writes, in Typst and in Julia.
 - **Every example of [Manim's gallery](https://docs.manim.community/en/stable/examples.html)**, 27
   in all, from `ManimCELogo` to `ThreeDSurfacePlot`. `tanim-claude/probes/manim-examples/` renders
   them with Manim 0.22.1 into `gallery.html`, each beside its code, to compare against.
+- **Drawings made with [CeTZ](https://typst.app/universe/package/cetz)**, the best-known Typst
+  package for illustrations: any CeTZ drawing animates, with CeTZ's own `name:` on its parts. The
+  Tanim prototype already reads CeTZ drawings back with their names, in `tanim-claude/src/draw.typ`.
+
+### OpeningManim
+
+The first example of the gallery's last section. In Manim:
+
+```python
+class OpeningManim(Scene):
+    def construct(self):
+        title = Tex(r"This is some \LaTeX")
+        basel = MathTex(r"\sum_{n=1}^\infty \frac{1}{n^2} = \frac{\pi^2}{6}")
+        VGroup(title, basel).arrange(DOWN)
+        self.play(Write(title), FadeIn(basel, shift=DOWN))
+        self.wait()
+
+        transform_title = Tex("That was a transform")
+        transform_title.to_corner(UP + LEFT)
+        self.play(
+            Transform(title, transform_title),
+            LaggedStart(*[FadeOut(obj, shift=DOWN) for obj in basel]),
+        )
+        self.wait()
+
+        grid = NumberPlane()
+        grid_title = Tex("This is a grid", font_size=72)
+        grid_title.move_to(transform_title)
+        self.add(grid, grid_title)
+        self.play(FadeOut(title), FadeIn(grid_title, shift=UP), Create(grid, run_time=3, lag_ratio=0.1))
+        self.wait()
+
+        grid_transform_title = Tex(r"That was a non-linear function \\ applied to the grid")
+        grid_transform_title.move_to(grid_title, UL)
+        grid.prepare_for_nonlinear_transform()
+        self.play(grid.animate.apply_function(lambda p: p + np.array([np.sin(p[1]), np.sin(p[0]), 0])),
+                  run_time=3)
+        self.wait()
+        self.play(Transform(grid_title, grid_transform_title))
+        self.wait()
+```
+
+In Tanim, each `self.play` is a slide, and the document moves to the next slide by itself, as a
+video does. A slide lists the transitions it needs; any part it leaves out changes in the default
+way: a part with the same name on both slides morphs, a new part fades in, and a missing part fades
+out.
+
+```typst
+#import "@preview/tanim:0.1.0": tanim, slide, draw, write, fade-in, fade-out, create, morph, stagger
+#import "@preview/cetz:0.5.2"
+
+// Manim's frame is 14.2 by 8 units; here one unit is one centimeter.
+#set page(width: 14.2cm, height: 8cm, margin: 0pt, fill: black)
+#set text(fill: white, size: 20pt)
+// TODO: the syntax for a document that plays by itself. Here: after each slide's transitions end,
+// hold 1 s, then go on, as Manim's `self.wait()`.
+#show: tanim.with(advance: auto, hold: 1s)
+
+// Manim's NumberPlane, as a CeTZ drawing: a line every unit, each with its own name, bent by `f`.
+#let plane(f: p => p) = draw({
+  import cetz.draw: *
+  group(name: "grid", {
+    for x in range(-7, 8) {
+      let paint = if x == 0 { white } else { rgb("#29abca") }
+      line(..range(-40, 41).map(i => f((x, i / 10))), stroke: paint, name: "x" + str(x))
+    }
+    for y in range(-4, 5) {
+      let paint = if y == 0 { white } else { rgb("#29abca") }
+      line(..range(-71, 72).map(i => f((i / 10, y))), stroke: paint, name: "y" + str(y))
+    }
+  })
+})
+#let bend((x, y)) = (x + calc.sin(y), y + calc.sin(x))
+#let corner(body) = place(top + left, dx: 0.5cm, dy: 0.5cm, body)
+
+// `shift` is the way a part moves while it fades: (0cm, 1cm) is 1 cm down.
+#slide(transitions: (write(<title>), fade-in(<basel>, shift: (0cm, 1cm))))[
+  #align(center + horizon)[
+    #box[This is some Typst] <title>
+    $ sum_(n=1)^infinity 1/n^2 = pi^2/6 $ <basel>
+  ]
+]
+
+// <title> has new words in a new place, so it morphs. <basel> is gone, so it fades out.
+#slide(transitions: (fade-out(<basel>, shift: (0cm, 1cm)),))[
+  #corner[#box[That was a transform] <title>]
+]
+
+// <title> is gone, and the grid draws itself line by line, each line starting 10 % into the one
+// before.
+#slide(transitions: (
+  fade-in(<grid-title>, shift: (0cm, -1cm)),
+  stagger(create(<grid>), by: 0.1, duration: 3s),
+))[
+  #plane()
+  #corner[#box(text(size: 30pt)[This is a grid]) <grid-title>]
+]
+
+// Every line of the grid has the same name and the same number of points in both slides, so each
+// one morphs point by point into its bent shape, as in Manim.
+#slide(transitions: (morph(<grid>, duration: 3s),))[
+  #plane(f: bend)
+  #corner[#box(text(size: 30pt)[This is a grid]) <grid-title>]
+]
+
+#slide[
+  #plane(f: bend)
+  #corner[#box[That was a non-linear function \ applied to the grid] <grid-title>]
+]
+```
+
+Manim's own record of the scene, from `record.py`, matches this:
+
+| Moment | Manim's animations | In Tanim |
+|---|---|---|
+| 0–2 s | `Write` the title (2 s, as Manim stretches it for longer text), `FadeIn` the sum, moving down | `write`, `fade-in` with `shift` |
+| 3–4 s | `Transform` the title; `LaggedStart` of one `FadeOut`, since the sum is a single part | the default morph; `fade-out` |
+| 5–8 s | `FadeOut`, `FadeIn` moving up, `Create` the grid over 3 s, staggered by 0.1 | the default fade; `fade-in`, `stagger(create(…))` |
+| 9–12 s | the grid's points move to their bent places over 3 s | `morph` |
+| 13–14 s | `Transform` the title | the default morph |
+
+- **The title says "This is some Typst".** Manim's says "This is some LaTeX", with the LaTeX logo.
+- TODO: the slide repeats the grid and the title to keep them, as in `figure-states.typ`. A way to
+  keep a part from the slide before would make this shorter.
+- TODO: `draw` wraps the CeTZ drawing so that Tanim can read its names. Whether Tanim can read a
+  plain `cetz.canvas` is untested.
