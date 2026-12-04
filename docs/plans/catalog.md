@@ -96,7 +96,7 @@ Each view orders what it shows, and `select` gives its answer in the order in wh
 to the workspace. A `MetadataTable` and a `TreeView` have the state `sort`, a list of metadata names,
 each with an ordering, a registered Julia function, and a direction. A page of a group becomes one
 query of `catalog.duckdb`, ordered by a column that each ordering gives, with a limit. The plan for
-sorting describes the orderings and how DBCore answers a page: [sorting.md](sorting.md).
+views describes the orderings and how DBCore answers a page: [views.md](views.md#44-orderings-and-how-core-answers-a-page).
 
 ### What the catalog keeps in memory
 

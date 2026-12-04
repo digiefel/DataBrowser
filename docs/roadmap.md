@@ -405,7 +405,7 @@ selection model.
   descending: the state `sort` of `TreeView`.
 - [ ] Sort a view by any ordering: each entry of the state `sort` names a metadata name, an
   ordering registered as a Julia function, and a direction, and a page of a million items is one
-  query ([sorting](plans/sorting.md)).
+  query ([views](plans/views.md#44-orderings-and-how-core-answers-a-page)).
 - [x] Show the metadata of every item in one table, `MetadataTable`, with one column for each metadata
   key.
   A person sorts the table, and resizes, moves and hides its columns, and the workspace keeps
