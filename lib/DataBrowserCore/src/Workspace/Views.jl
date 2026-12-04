@@ -41,13 +41,13 @@
 # to `subscribe`. An input gets a new revision when it holds other ids, or when one of its items
 # gets a new result, label, tags, metadata, readiness or subitems, so a change of an item wakes only the subscribers of
 # the inputs that hold it. The task sleeps until a value may have changed: `select!` and `tag!` wake it when they publish the shared state,
-# the publishing task `keep!` ([`Items.jl`](Items.md)) wakes it when it publishes a version of the
-# table `items`, which also follows a change of the project's code, and `write!` and `visualize!`
-# wake it too.
+# the bookkeeper wakes it after each pass in which `publish!` ([`Items.jl`](Items.md)) publishes a
+# version of the table `items`, which also follows a change of the project's code, and `write!` and
+# `visualize!` wake it too.
 #
 # ```text
 #     select!, tag! ─────────┐
-#     keep! publishes ───────┼─ wake ─▶ tell! ── the revision of each subscribed address ──▶ f(revision)
+#     publish! ──────────────┼─ wake ─▶ tell! ── the revision of each subscribed address ──▶ f(revision)
 #       the items that changed
 #     write!, visualize! ────┘
 # ```
@@ -556,7 +556,7 @@ Internal. The task that gives the inputs of the views their revisions and calls 
 given to [`subscribe`](@ref), until the workspace stops. The workspace starts this task when it
 opens. The task sleeps until `views.event` wakes it, and then
 
-1. takes the items that changed since it last woke: the items that `keep!` gave it, which were
+1. takes the items that changed since it last woke: the items that `publish!` gave it, which were
    added or removed, or got a new result, label, groups, metadata, readiness or subitems (see
    [The subitems of an item](#The-subitems-of-an-item)); and the items whose tags changed;
 2. gives a new revision to each input that holds one of these items, and to each input whose ids
@@ -779,11 +779,6 @@ view_inputs(x::ViewInput) = ViewInput[x]
 view_inputs(x::Computation) = view_inputs(x.args)
 view_inputs(x::Tuple) = reduce(vcat, map(view_inputs, x); init=ViewInput[])
 view_inputs(_) = ViewInput[]
-
-# Among the arguments of a computation, a `Computed` stands for its computation, and any other
-# input for the computation that gives its value.
-bound_argument(workspace::Workspace, x::Computed, table, latest) = bound(workspace, x.computation, table, latest)
-bound_argument(::Workspace, x::ViewInput, _, _) = Computation(identity, x)
 
 # The value of an input, as `identity(input)` receives it when it runs: the value of the
 # output that a `Link` names, or `missing` before its first write, and the items of any other input

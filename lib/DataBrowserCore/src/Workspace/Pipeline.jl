@@ -555,8 +555,7 @@ function sync_versions!(workspace::Workspace, c::Integer, x::Int32, given::Vecto
     return nothing
 end
 
-# The computations whose values have the id with the number `x`, and these values.
-claimers(catalog::Catalog, x::Integer) = (catalog.maker[v] for v in Chain(catalog.next_claim, catalog.claims[x]))
+# The items that have the id with the number `x`.
 claims_of(catalog::Catalog, x::Integer) = Chain(catalog.next_claim, catalog.claims[x])
 
 # The keys of the values of the computation `c`, and the calls that take them.
