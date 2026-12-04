@@ -251,7 +251,7 @@ function Job(workspace::Workspace, c::Integer, kind::UInt8, previous, at::UInt64
         value = catalog.computation[c]
         arguments = map(value.args) do x
             found = taken(workspace, c, x)
-            x isa Latest && found === NO_RESULT && error("The workspace has no value of the item \"$(x.id)\"")
+            x isa Latest && found === NO_ITEM && error("The workspace has no value of the item \"$(x.id)\"")
             prepare_argument(workspace, found)
         end
         return Job(c, kind, value.f, arguments, value.settings, previous, at)

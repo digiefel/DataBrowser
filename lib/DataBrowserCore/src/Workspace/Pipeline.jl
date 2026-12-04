@@ -15,7 +15,7 @@
 # | `process(project, v, members)` | `v` is a group, and a method of the project takes it               |
 # | `process(project, v, group)`   | `v` is a member of `group`, and a method of the project takes both |
 #
-# A version without a result has the value `NO_RESULT`, of type [`NoResult`](@ref), which no method
+# A version without a result has the value `NO_ITEM`, of type [`NoResult`](@ref), which no method
 # takes. Each value that a call gives is a version with calls of its own, so a chain of calls has any
 # length, and each call runs as soon as its inputs have results. A call that gives a value
 # `isequal` to the version that it took gives no new version and replaces nothing: the chain of that
@@ -350,10 +350,10 @@ function follow!(workspace::Workspace, c::Integer)::Nothing
 end
 
 # The value that the computation `c` takes for its argument `x`: for a `Latest`, the key of the value
-# of the latest version of its item, `NO_RESULT` when that version has none.
+# of the latest version of its item, `NO_ITEM` when that version has none.
 function taken(workspace::Workspace, c::Integer, x::Latest)::ItemKey
     n = workspace.catalog.ids[x.id]
-    return n == NOWHERE ? NO_RESULT : ItemKey(find_value(workspace, latest(workspace, n; skip=c), n))
+    return n == NOWHERE ? NO_ITEM : ItemKey(find_value(workspace, latest(workspace, n; skip=c), n))
 end
 taken(::Workspace, ::Integer, x) = x
 

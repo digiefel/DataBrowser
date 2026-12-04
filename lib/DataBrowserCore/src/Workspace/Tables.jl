@@ -3,13 +3,87 @@
 # ([`Engine.jl`](Engine.md)); the *workers* run the project's code, and windows and scripts read the
 # tables without a lock.
 #
-# Each table is a set of columns, as in a spreadsheet, and a key is a position in them:
+# Each table is a set of columns, as in a spreadsheet, and a key is a position in them. Each table
+# has a key type of its own, so a key of one table cannot index the columns of another:
 #
-# | Table          | Key                         | One entry for each                                 |
-# |:---------------|:----------------------------|:---------------------------------------------------|
-# | items          | the key of an id            | id that the workspace saw: an item, a source item  |
-# | computations   | `ComputationKey`            | computation: a `read`, a `process`, an `evaluate`  |
-# | values         | `ItemKey`                   | value that a computation gave                      |
+# | Table          | Key              | One entry for each                                            |
+# |:---------------|:-----------------|:--------------------------------------------------------------|
+# | items          | `IdKey`          | id that the workspace saw: an item, a source item             |
+# | computations   | `ComputationKey` | computation: a `read`, a `process`, an `evaluate`             |
+# | edges          | `EdgeKey`        | edge: a computation that reads the result of another          |
+# | values         | `ItemKey`        | value that a computation gave, one version of an item         |
+
+"""
+    Key
+
+The key of an entry of one of the tables of the catalog: its position in the columns of that
+table, from 1. Each table has its own subtype, and the key 0 of each, such as `NO_COMPUTATION`,
+stands for no entry.
+"""
+abstract type Key end
+
+"""
+    IdKey(index)
+
+The key of an id that the workspace saw, an item or a source item: its position in the table of
+items. An id keeps its key until the workspace closes.
+"""
+struct IdKey <: Key
+    index::Int32
+end
+
+"""
+    ComputationKey(index)
+
+The key of a computation of a workspace: its position in the table of computations, so
+`ComputationKey(3)` is the third. The key of a computation stays the same in the next session,
+because the workspace saves its tables when it closes. Among the arguments of a computation, it
+stands for the result of that computation.
+"""
+struct ComputationKey <: Key
+    index::Int32
+end
+
+"""
+    EdgeKey(index)
+
+The key of an edge, which says that one computation reads the result of another: its position in
+the table of edges.
+"""
+struct EdgeKey <: Key
+    index::Int32
+end
+
+"""
+    ItemKey(index)
+
+The key of one value that a computation gave: each value has its own key, also when two
+computations give values with the same id, as two versions of one item. Among the arguments of a
+computation, it stands for that value.
+"""
+struct ItemKey <: Key
+    index::Int32
+end
+
+# The key of no entry of each table: a column holds it where it refers to no id, computation, edge
+# or value.
+const NO_ID, NO_COMPUTATION, NO_EDGE, NO_ITEM = IdKey(0), ComputationKey(0), EdgeKey(0), ItemKey(0)
+Base.isless(a::K, b::K) where {K<:Key} = a.index < b.index
+# TODO(typed keys): untyped keys, while the code moves to typed ones.
+const NOWHERE = Int32(0)
+
+"""
+    eachkey(K, last)
+
+The keys of type `K` from 1 to `last`, as a vector: `eachkey(ComputationKey, 3)` holds the first
+three computations.
+"""
+struct KeyRange{K<:Key} <: AbstractVector{K}
+    last::Int32
+end
+eachkey(::Type{K}, last::Integer) where {K<:Key} = KeyRange{K}(Int32(last))
+Base.size(keys::KeyRange) = (Int(keys.last),)
+Base.getindex(keys::KeyRange{K}, n::Int) where {K} = K(Int32(n))
 
 """
     Changes()
@@ -24,6 +98,7 @@ struct Changes
 end
 Changes() = Changes(falses(0), Int32[])
 
+mark!(changes::Changes, key::Key)::Nothing = mark!(changes, key.index)
 function mark!(changes::Changes, key::Integer)::Nothing
     marked = changes.marked
     if key > length(marked)
@@ -47,10 +122,10 @@ function Base.empty!(changes::Changes)::Changes
 end
 
 """
-    Column{T}(default)
+    Column{T,K}(default)
 
-A column of a table: one cell of type `T` for each key 1, 2, 3…, and `default` in each cell that
-was never written. A column that `catalog.lmdb` saves marks each key written in the `Changes` of its
+A column of a table: one cell of type `T` for each key of type `K`, `K(1)`, `K(2)`, `K(3)`…, and
+`default` in each cell that was never written. A column that `catalog.lmdb` saves marks each key written in the `Changes` of its
 table. The bookkeeper writes the cells with `column[key] = value`; any task reads them
 with `column[key]`, without a lock. The column keeps its cells in pages of fixed size that never
 move, and a new page goes into a new list of pages, which replaces the old one in one atomic step,
@@ -58,13 +133,15 @@ so a reader never sees a cell move. A reader can see the cells of a change that 
 only half made, so a reader reads each cell once, and asks the bookkeeper for answers that must
 agree with each other.
 """
-mutable struct Column{T} <: AbstractVector{T}
+mutable struct Column{T,K} <: AbstractVector{T}
     @atomic pages::Memory{Memory{T}}
     @atomic length::Int
     const default::T
     changes::Union{Nothing,Changes}
 end
-Column{T}(default, changes::Union{Nothing,Changes}=nothing) where {T} = Column{T}(Memory{Memory{T}}(undef, 0), 0, default, changes)
+Column{T,K}(default, changes::Union{Nothing,Changes}=nothing) where {T,K} = Column{T,K}(Memory{Memory{T}}(undef, 0), 0, default, changes)
+# TODO(typed keys): a column without a key type, while the code moves to typed keys.
+Column{T}(default, changes::Union{Nothing,Changes}=nothing) where {T} = Column{T,Int}(default, changes)
 
 # The cells in each page of a column.
 const PAGE_BITS = 12
@@ -73,6 +150,7 @@ const PAGE = 1 << PAGE_BITS
 Base.size(column::Column) = (@atomic(:acquire, column.length),)
 Base.IndexStyle(::Type{<:Column}) = IndexLinear()
 
+@inline Base.getindex(column::Column{T,K}, key::K) where {T,K<:Key} = column[key.index]
 @inline function Base.getindex(column::Column{T}, key::Integer)::T where {T}
     pages = @atomic :acquire column.pages
     at = Int(key) - 1
@@ -81,6 +159,7 @@ Base.IndexStyle(::Type{<:Column}) = IndexLinear()
     return @inbounds pages[page][at & (PAGE - 1) + 1]
 end
 
+Base.setindex!(column::Column{T,K}, value, key::K) where {T,K<:Key} = setindex!(column, value, key.index)
 function Base.setindex!(column::Column{T}, value, key::Integer) where {T}
     pages = column.pages
     at = Int(key) - 1
@@ -106,8 +185,8 @@ end
 
 # A column with the cells of `column`, of the wider type `T`: the bookkeeper replaces a column of
 # metadata with it when a value of another type comes.
-function Base.convert(::Type{Column{T}}, column::Column) where {T}
-    wider = Column{T}(column.default, column.changes)
+function Base.convert(::Type{Column{T}}, column::Column{S,K}) where {T,S,K}
+    wider = Column{T,K}(column.default, column.changes)
     for key in 1:length(column)
         wider[key] = column[key]
     end
@@ -115,7 +194,7 @@ function Base.convert(::Type{Column{T}}, column::Column) where {T}
 end
 
 """
-    Links(first=Column{Int32}(0))
+    Links(first)
 
 For each key of a table, a list of keys that is usually empty or holds one or two keys, as
 the groups of an item: the first two keys in [`Column`](@ref)s, and the others, in the rare case
@@ -123,16 +202,21 @@ that there are more, in a dictionary. `links[key]` gives the list, `push!(links,
 key at its end and `delete!(links, key, n)` removes it. Only the bookkeeper reads and writes it,
 except the column `first`, which any task can read.
 """
-struct Links
-    first::Column{Int32}
-    second::Column{Int32}
+struct Links{K}
+    first::Column{Int32,K}
+    second::Column{Int32,K}
     more::Dict{Int32,Vector{Int32}}
 end
-Links(first::Column{Int32}=Column{Int32}(Int32(0))) = Links(first, Column{Int32}(Int32(0)), Dict{Int32,Vector{Int32}}())
+Links(first::Column{Int32,K}) where {K} = Links(first, Column{Int32,K}(Int32(0)), Dict{Int32,Vector{Int32}}())
+# TODO(typed keys): untyped keys, while the code moves to typed ones.
+Base.getindex(links::Links, key::Key) = links[key.index]
+Base.haskey(links::Links, key::Key) = haskey(links, key.index)
+Base.push!(links::Links, key::Key, n) = push!(links, key.index, n)
+Base.delete!(links::Links, key::Key, n) = delete!(links, key.index, n)
 
 """The keys linked to one key of [`Links`](@ref), first the two in the columns."""
-struct Linked <: AbstractVector{Int32}
-    links::Links
+struct Linked{K} <: AbstractVector{Int32}
+    links::Links{K}
     key::Int32
 end
 Base.getindex(links::Links, key::Integer) = Linked(links, Int32(key))
@@ -186,51 +270,23 @@ A list of keys that a column links: `first`, then `next[first]`, and so on until
 values of a computation follow each other in `next_value`. A loop walks it without a vector, and
 reads the next key before the body runs, so the body can unlink the current one.
 """
-struct Chain
-    next::Column{Int32}
+struct Chain{K}
+    next::Column{Int32,K}
     first::Int32
 end
 Base.iterate(chain::Chain, v::Int32=chain.first) = v == NOWHERE ? nothing : (v, chain.next[v])
-Base.IteratorSize(::Type{Chain}) = Base.SizeUnknown()
-Base.eltype(::Type{Chain}) = Int32
+Base.IteratorSize(::Type{<:Chain}) = Base.SizeUnknown()
+Base.eltype(::Type{<:Chain}) = Int32
 
-"""
-    ComputationKey(index)
-
-The key of a computation of a workspace: its position in the table of computations, so
-`ComputationKey(3)` is the third. The key of a computation stays the same in the next session,
-because the workspace saves its tables when it closes. Among the arguments of a computation, it
-stands for the result of that computation.
-"""
-struct ComputationKey
-    index::Int32
-end
-
-"""
-    ItemKey(index)
-
-The key of one value that a computation gave: each value has its own key, also when two
-computations give values with the same id, as two versions of one item. Among the arguments of a
-computation, it stands for that value.
-"""
-struct ItemKey
-    index::Int32
-end
-
-Base.getindex(column::Column, key::Union{ComputationKey,ItemKey}) = column[key.index]
-
-# The key of nothing: a column holds it where it refers to no computation, id, item or edge.
-const NOWHERE = Int32(0)
 
 """
     NoResult
 
 The type of the value of a version without a result: a computation that did not run yet, or that
 failed. No method of `process` takes it, whatever the methods of the project. Its key is
-`NO_RESULT`, at which every cell of the values holds its default.
+`NO_ITEM`, at which every cell of the values holds its default.
 """
 struct NoResult end
-const NO_RESULT = ItemKey(0)
 
 """
     State
@@ -391,10 +447,11 @@ with the key `n` without a lock; `get!(ids, id)` assigns the next key to a new i
 """
 struct IdTable
     to_key::Dict{String,Int32}
-    to_id::Column{String}
+    to_id::Column{String,IdKey}
     lock::ReentrantLock
 end
-IdTable() = IdTable(Dict{String,Int32}(), Column{String}(""), ReentrantLock())
+IdTable() = IdTable(Dict{String,Int32}(), Column{String,IdKey}(""), ReentrantLock())
+Base.getindex(ids::IdTable, x::IdKey)::String = ids.to_id[x]
 
 Base.length(ids::IdTable) = length(ids.to_id)
 Base.eachindex(ids::IdTable) = eachindex(ids.to_id)
@@ -468,16 +525,20 @@ earlier versions after it in `links`, and the count of items with at least one v
 `c` by its depth; `delete!(versions, x, c)` removes it.
 """
 mutable struct VersionTable
-    const latest::Column{Int32}
-    const links::Links
+    const latest::Column{Int32,IdKey}
+    const links::Links{IdKey}
     items_count::Int
 end
-VersionTable(links::Links=Links()) = VersionTable(links.first, links, 0)
+VersionTable(links::Links{IdKey}) = VersionTable(links.first, links, 0)
+# TODO(typed keys): untyped keys, while the code moves to typed ones.
+Base.getindex(table::VersionTable, x::IdKey) = table[x.index]
+Base.push!(table::VersionTable, x::IdKey, c, depth) = push!(table, x.index, c, depth)
+Base.delete!(table::VersionTable, x::IdKey, c) = delete!(table, x.index, c)
 
 Base.length(table::VersionTable) = table.items_count
 Base.getindex(table::VersionTable, x::Integer) = table.links[x]
 
-function Base.push!(table::VersionTable, x::Integer, c::Integer, depth::Column{Int32})::VersionTable
+function Base.push!(table::VersionTable, x::Integer, c::Integer, depth::Column{Int32,ComputationKey})::VersionTable
     found = table[x]
     isempty(found) && (table.items_count += 1)
     push!(table.links, x, c)
@@ -508,10 +569,14 @@ removes `c`; `c in queue` reports whether `c` is queued.
 """
 mutable struct PriorityQueue
     const buckets::Vector{Vector{Int32}}
-    const level::Column{UInt8}
+    const level::Column{UInt8,ComputationKey}
     count::Int
 end
-PriorityQueue(levels::Integer) = PriorityQueue([Int32[] for _ in 1:levels], Column{UInt8}(0x00), 0)
+PriorityQueue(levels::Integer) = PriorityQueue([Int32[] for _ in 1:levels], Column{UInt8,ComputationKey}(0x00), 0)
+# TODO(typed keys): untyped keys, while the code moves to typed ones.
+Base.in(c::ComputationKey, queue::PriorityQueue) = c.index in queue
+Base.push!(queue::PriorityQueue, c::ComputationKey, p::UInt8) = push!(queue, c.index, p)
+Base.delete!(queue::PriorityQueue, c::ComputationKey) = delete!(queue, c.index)
 
 Base.length(queue::PriorityQueue) = queue.count
 Base.isempty(queue::PriorityQueue) = queue.count == 0
@@ -748,28 +813,28 @@ mutable struct Catalog
     ## again), and for a source, the ids of its source items; the `stable_hash` of the fingerprint
     ## of a source item; and the id key of the source that gives a source item, which is its own
     ## key for a source, and 0 for any other id.
-    const source_item::Column{Any}
-    const fingerprint::Column{UInt64}
-    const owner::Column{Int32}
+    const source_item::Column{Any,IdKey}
+    const fingerprint::Column{UInt64,IdKey}
+    const owner::Column{Int32,IdKey}
 
     ## For each computation: its kind; the id key of the item whose version it takes (for a read,
     ## of its source item); the computation whose version it takes; the key of the value that it
     ## takes, and for a member process, the id key of the group and the key of the group value that
     ## it takes.
-    const kind::Column{UInt8}
-    const target::Column{Int32}
-    const input::Column{Int32}
-    const argument::Column{Int32}
-    const group::Column{Int32}
-    const group_value::Column{Int32}
+    const kind::Column{UInt8,ComputationKey}
+    const target::Column{Int32,ComputationKey}
+    const input::Column{Int32,ComputationKey}
+    const argument::Column{Int32,ComputationKey}
+    const group::Column{Int32,ComputationKey}
+    const group_value::Column{Int32,ComputationKey}
     ## Its state; a new session keeps only whether it is removed, ran or never ran.
-    const state::Column{State}
+    const state::Column{State,ComputationKey}
     ## Its revision, written when its job ends; the revision and the type of its result; the code
     ## revision of the description of its values (see `revision`).
-    const revision::Column{UInt64}
-    const result::Column{UInt64}
-    const result_type::Column{Type}
-    const described::Column{UInt64}
+    const revision::Column{UInt64,ComputationKey}
+    const result::Column{UInt64,ComputationKey}
+    const result_type::Column{Type,ComputationKey}
+    const described::Column{UInt64,ComputationKey}
     ## The subject and the message of each failed computation; see `subject`.
     errors::Base.PersistentDict{Int32,Pair{String,String}}
     ## For each group process, the member values that it takes.
@@ -783,25 +848,25 @@ mutable struct Catalog
     ## The *edges*: each says that a computation, the reader, reads the result of another, the input.
     ## For each edge, its input and its reader, and whether it is *weak*, from a member version to a
     ## group process.
-    const edge_input::Column{Int32}
-    const edge_reader::Column{Int32}
-    const weak::Column{Bool}
+    const edge_input::Column{Int32,EdgeKey}
+    const edge_reader::Column{Int32,EdgeKey}
+    const weak::Column{Bool,EdgeKey}
 
     ## For each value: the key of its id; the computation that gave it; its type; its label; the
     ## ids that its `members` and its `groups` give; whether the calls of `process` that take it run
     ## without being asked (see `eager`); for a `SubItem`, the id key of its parent and where it is
     ## in the data of the parent (see `positions`), or 0 and no ranges; its revision, under which the
     ## store of its type keeps it; its hash, for a group or a value described again.
-    const idkey::Column{Int32}
-    const maker::Column{Int32}
-    const value_type::Column{Type}
-    const value_label::Column{String}
-    const value_members::Column{Union{Nothing,Vector{String}}}
-    const value_groups::Column{Vector{String}}
-    const value_eager::Column{Bool}
-    const value_parent::Column{Int32}
-    const value_parentindices::Column{Vector{Vector{StepRange{Int,Int}}}}
-    const value_revision::Column{UInt64}
+    const idkey::Column{Int32,ItemKey}
+    const maker::Column{Int32,ItemKey}
+    const value_type::Column{Type,ItemKey}
+    const value_label::Column{String,ItemKey}
+    const value_members::Column{Union{Nothing,Vector{String}},ItemKey}
+    const value_groups::Column{Vector{String},ItemKey}
+    const value_eager::Column{Bool,ItemKey}
+    const value_parent::Column{Int32,ItemKey}
+    const value_parentindices::Column{Vector{Vector{StepRange{Int,Int}}},ItemKey}
+    const value_revision::Column{UInt64,ItemKey}
     const value_hash::Dict{Int32,UInt64}
     ## The metadata of each value, one column for each metadata name.
     const metadata::MetadataColumns
@@ -819,12 +884,12 @@ mutable struct Catalog
     ## that value; the id key of the source item that it comes from; the read of a source item; the
     ## first value of the id among the values of the computations, the others following through
     ## `next_claim`.
-    const value::Column{Int32}
-    const label::Column{String}
-    const type::Column{Type}
-    const source::Column{Int32}
-    const read::Column{Int32}
-    const claims::Column{Int32}
+    const value::Column{Int32,IdKey}
+    const label::Column{String,IdKey}
+    const type::Column{Type,IdKey}
+    const source::Column{Int32,IdKey}
+    const read::Column{Int32,IdKey}
+    const claims::Column{Int32,IdKey}
     ## The *memberships*, pairs of a member and a group, both by their id keys (see
     ## [`Pipeline.jl`](Pipeline.md)): for each one that more than one value states, how many do;
     ## for each value, the memberships that it states, sorted. For each id, the groups in which it
@@ -833,14 +898,14 @@ mutable struct Catalog
     ## take it.
     const memberships::Dict{Tuple{Int32,Int32},Int32}
     const stated::Dict{Int32,Vector{Tuple{Int32,Int32}}}
-    const parents::Links
+    const parents::Links{IdKey}
     const members::Dict{Int32,Set{Int32}}
-    const groups::Links
-    const group_calls::Links
+    const groups::Links{ItemKey}
+    const group_calls::Links{ItemKey}
     ## For each id, the values of its *subitems*, the values whose `value_parent` it is (see
     ## `set_parent!`). The bookkeeper puts a new vector in the cell at each change, so a window reads
     ## it without the bookkeeper.
-    const subitems::Column{Vector{Int32}}
+    const subitems::Column{Vector{Int32},IdKey}
     ## For each id that several computations give without taking a version of it, their counts
     ## (see `count_root!`); for each id whose latest value states memberships, that value (see
     ## `restate!`).
@@ -850,18 +915,18 @@ mutable struct Catalog
     ## For each computation: its depth, -1 outside the pipeline; the id key of the source item that
     ## its values come from; its height, above the height of each computation that it reads (see
     ## `reads`).
-    const depth::Column{Int32}
-    const origin::Column{Int32}
-    const height::Column{Int32}
+    const depth::Column{Int32,ComputationKey}
+    const origin::Column{Int32,ComputationKey}
+    const height::Column{Int32,ComputationKey}
     ## Its values, the first one and the others through `next_value`, and how many, -1 when it has
     ## no result; the calls that take its versions, the first one and the others through
     ## `next_call`.
-    const first_value::Column{Int32}
-    const outputs::Column{Int32}
-    const first_call::Column{Int32}
-    const next_call::Column{Int32}
+    const first_value::Column{Int32,ComputationKey}
+    const outputs::Column{Int32,ComputationKey}
+    const first_call::Column{Int32,ComputationKey}
+    const next_call::Column{Int32,ComputationKey}
     ## The number of the type under which `type_counts` counts it, 0 for none.
-    const tally::Column{Int32}
+    const tally::Column{Int32,ComputationKey}
     ## the keys of the ids in conflict of each computation (see `replace_outputs!`).
     const conflicts::Dict{Int32,Vector{Int32}}
     ## The key of each computation given to `evaluate`.
@@ -876,21 +941,21 @@ mutable struct Catalog
     ## For each computation, the first of the edges of its inputs and the first of the edges of its
     ## readers; for each edge, the next and the previous edge of the same reader and of the same
     ## input. The keys of removed edges, and the highest key.
-    const first_input::Column{Int32}
-    const first_reader::Column{Int32}
-    const next_input::Column{Int32}
-    const prev_input::Column{Int32}
-    const next_reader::Column{Int32}
-    const prev_reader::Column{Int32}
+    const first_input::Column{Int32,ComputationKey}
+    const first_reader::Column{Int32,ComputationKey}
+    const next_input::Column{Int32,EdgeKey}
+    const prev_input::Column{Int32,EdgeKey}
+    const next_reader::Column{Int32,EdgeKey}
+    const prev_reader::Column{Int32,EdgeKey}
     const free_edges::Vector{Int32}
     edges::Int32
 
     ## For each value: the number of its type; the next value of its computation and of its id; how
     ## many computations given to `evaluate` take it. The keys of removed values, and the highest key.
-    const type_number::Column{Int32}
-    const next_value::Column{Int32}
-    const next_claim::Column{Int32}
-    const uses::Column{Int32}
+    const type_number::Column{Int32,ItemKey}
+    const next_value::Column{Int32,ItemKey}
+    const next_claim::Column{Int32,ItemKey}
+    const uses::Column{Int32,ItemKey}
     const free_values::Vector{Int32}
     values::Int32
     ## The number of each type of value.
@@ -909,19 +974,19 @@ mutable struct Catalog
     ## it last ran (see [`propagate!`](@ref)); its priority, the priority of its background want and
     ## of a request; the number of its changes, which rises at each change of what it computes; what
     ## its last run took.
-    const running::Column{Bool}
-    const again::Column{Bool}
-    const waiting::Column{Int32}
-    const changed::Column{Bool}
-    const priority::Column{UInt8}
-    const want::Column{UInt8}
-    const request::Column{UInt8}
-    const changes::Column{UInt32}
-    const execution::Column{Union{Nothing,ComputationExecution}}
+    const running::Column{Bool,ComputationKey}
+    const again::Column{Bool,ComputationKey}
+    const waiting::Column{Int32,ComputationKey}
+    const changed::Column{Bool,ComputationKey}
+    const priority::Column{UInt8,ComputationKey}
+    const want::Column{UInt8,ComputationKey}
+    const request::Column{UInt8,ComputationKey}
+    const changes::Column{UInt32,ComputationKey}
+    const execution::Column{Union{Nothing,ComputationExecution},ComputationKey}
     ## For each edge, whether its reader waits for it.
-    const pending::Column{Bool}
+    const pending::Column{Bool,EdgeKey}
     ## For each value, the value itself while a job may take it.
-    const held::Column{Any}
+    const held::Column{Any,ItemKey}
 
     ## What the methods of `process` say about each type of value; the code of each signature; the
     ## signature, and the code, of the read or the process of each kind, type number and, for a
