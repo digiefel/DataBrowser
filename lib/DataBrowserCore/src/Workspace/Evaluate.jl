@@ -117,7 +117,8 @@ function signature(workspace::Workspace, c::Integer)::Type
     item = catalog.source_item[catalog.target[c]]
     key = code_key(workspace, c)
     return get!(catalog.signatures, key) do
-        P, V = typeof(workspace.project), catalog.process_methods[key[2]].T
+        T = key[2]
+        P, V = typeof(workspace.project), catalog.process_methods[T].T
         kind == READ && return Tuple{typeof(read),P,typeof(source_of(workspace, catalog.target[c])),item isa Vector{String} ? Vector{AbstractDataSourceItem} : V}
         kind == PROCESS ? Tuple{typeof(process),P,V} : kind == GROUP ? Tuple{typeof(process),P,V,Members{catalog.process_methods[T].member_type}} :
             Tuple{typeof(process),P,V,Any}
