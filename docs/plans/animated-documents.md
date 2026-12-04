@@ -129,8 +129,8 @@ reference, not a constraint.
   only a script can change in every browser. Moves, turns and fading go through CSS, which the
   browser runs on the graphics card. The player is the one way to drive the figure, for Tanim and
   for any other page.
-- **SMIL stays only for a file shown with `<img>`**, where browsers run no script. Open: whether
-  that case matters at all.
+- **No SMIL.** Documents put figures inline, where the player runs. A page that shows the file with
+  `<img>`, as Markdown does, runs no script, so it shows the figure still.
 - **A 2D figure is an SVG, and a 3D figure is the WebGPU viewer; a document asks both the same
   things**: show the figure at given values, name its parts, and give the outline of a part as the
   reader sees it. The SVG's player answers from the figure's data; the viewer answers by drawing
