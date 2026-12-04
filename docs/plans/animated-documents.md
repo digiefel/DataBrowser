@@ -284,3 +284,6 @@ WIP. Each one as the code its author writes, in Typst and in Julia.
   sliders, and several figures are in 3D and turn under the mouse.
 - **An explanation like a 3Blue1Brown video**: one long sequence over time; equations rearrange,
   terms fly into a plot, the plot grows a new curve, the camera moves.
+- **Every example of [Manim's gallery](https://docs.manim.community/en/stable/examples.html)**, 27
+  in all, from `ManimCELogo` to `ThreeDSurfacePlot`. `tanim-claude/probes/manim-examples/` renders
+  them with Manim 0.22.1 into `gallery.html`, each beside its code, to compare against.
