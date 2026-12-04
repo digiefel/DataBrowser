@@ -95,6 +95,9 @@ open.
   commands, Python calls, and agent/MCP tools operate on the same underlying workspace operations
   (the API described in §5 and §9). A client calls the same workspace operations as scripts and
   agents.
+- **Discovery from the REPL.** From the REPL alone, a user must be able to discover what exists, for
+  example which plots a project has, and browse everything that the GUI allows them to do. Functions
+  that act are not enough: the API also needs discovery calls and readable printed output.
 - **Non-blocking REPL.** Serving a workspace to clients keeps the Julia REPL free so the user can inspect data,
   run helpers, edit project code, and drive the app in the same session.
 - **Live workspace.** Edits to visualization, processing, and analysis code automatically refresh
