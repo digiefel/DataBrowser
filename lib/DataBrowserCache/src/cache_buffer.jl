@@ -653,6 +653,8 @@ function Base.read(store::WideRowStore{K}, condition::String="", parameters=(); 
         filter!(name -> columns[name].type !== nothing, stored_columns)
         rows = Dict{K,Dict{Symbol,Any}}()
         lock(store.read_lock) do
+            ## The file may have closed since the read started.
+            _require_open(store)
             ## Column by column: a vector of each column holds its values with their own type.
             table = Tables.columntable(_execute_on_duckdb_threads(
                 store.read_connection, "SELECT * FROM $(store.quoted_table) $condition", parameters))
@@ -983,16 +985,11 @@ function TabularFamilyStore(
             storage_id USMALLINT PRIMARY KEY,
             column_names VARCHAR[],
             column_types VARCHAR[])""")
+    ## The locations of the payloads that the file holds are read when a key needs them (see
+    ## `learn_locations!`).
     locations = Dict{StoredKey,Tuple{UInt16,UInt32}}()
     containers = Dict{Tuple{UInt16,UInt32},String}()
     rows = Dict{Tuple{UInt16,UInt32},Int}()
-    for row in _execute_on_duckdb_threads(
-            read_connection, "SELECT type, revision, storage_id, seq, container, rows FROM item_data")
-        location = (UInt16(row.storage_id), UInt32(row.seq))
-        locations[(String(row.type), UInt64(row.revision))] = location
-        containers[location] = String(row.container)
-        rows[location] = Int(row.rows)
-    end
     schemas = Dict{PayloadShape,UInt16}()
     for row in _execute_on_duckdb_threads(
             read_connection, "SELECT storage_id, column_names, column_types FROM payload_schemas")
@@ -1235,6 +1232,33 @@ function Base.delete!(store::TabularFamilyStore, payload_key::StoredKey)::Nothin
     return nothing
 end
 
+# Read from `item_data` the locations of the payloads of `keys`, which the store has not seen in this
+# session, with their containers and numbers of rows. The caller makes sure that nothing writes or
+# deletes these keys meanwhile.
+function learn_locations!(store::TabularFamilyStore, keys::AbstractVector{StoredKey})::Nothing
+    found = Tuple{StoredKey,Tuple{UInt16,UInt32},String,Int}[]
+    lock(store.read_lock) do
+        ## The file may have closed since the read started.
+        _require_open(store)
+        for type in unique(first.(keys))
+            revisions = [revision for (other, revision) in keys if other == type]
+            sql = "SELECT revision, storage_id, seq, container, rows FROM item_data WHERE type = ? AND revision IN (" *
+                join(fill("?", length(revisions)), ", ") * ")"
+            for row in _execute_on_duckdb_threads(store.read_connection, sql, Any[type; revisions])
+                push!(found, ((type, UInt64(row.revision)), (UInt16(row.storage_id), UInt32(row.seq)), String(row.container), Int(row.rows)))
+            end
+        end
+    end
+    lock(store.writer.condition) do
+        for (key, location, container, rows) in found
+            store.item_locations[key] = location
+            store.containers[location] = container
+            store.rows[location] = rows
+        end
+    end
+    return nothing
+end
+
 function Base.haskey(store::TabularFamilyStore, payload_key::StoredKey)::Bool
     return lock(store.writer.condition) do
         _require_open(store)
@@ -1345,7 +1369,9 @@ function _rows!(rows::Dict{K,R}, table::NamedTuple, key_columns::Tuple)::Nothing
     return nothing
 end
 
-function Base.read(store::RowStore{K,R})::Dict{K,R} where {K,R}
+# The rows of the table, or with `condition`, a SQL `WHERE` clause with the `parameters` it takes,
+# only the rows that it selects; `wanted` then selects the same keys among the rows not written yet.
+function Base.read(store::RowStore{K,R}, condition::String="", parameters=(); wanted=Returns(true))::Dict{K,R} where {K,R}
     while true
         writing, queued = lock(store.writer.condition) do
             _require_open(store)
@@ -1353,15 +1379,17 @@ function Base.read(store::RowStore{K,R})::Dict{K,R} where {K,R}
         end
         rows = Dict{K,R}()
         lock(store.read_lock) do
+            ## The file may have closed since the read started.
+            _require_open(store)
             table = Tables.columntable(_execute_on_duckdb_threads(
-                store.read_connection, "SELECT * FROM $(store.quoted_table)"))
+                store.read_connection, "SELECT * FROM $(store.quoted_table) $condition", parameters))
             _rows!(rows, table, store.key_columns)
         end
         stable = lock(store.writer.condition) do
             _require_open(store)
             store.writing === writing && store.queued === queued || return false
-            _overlay!(rows, store.writing)
-            _overlay!(rows, store.queued)
+            _overlay!(rows, store.writing, wanted)
+            _overlay!(rows, store.queued, wanted)
             true
         end
         stable && return rows
@@ -1449,6 +1477,8 @@ function _read_direct(store::TabularFamilyStore, table::String, storage_id::UInt
     placeholders = join(fill("?", length(seqs)), ", ")
     runs = Run[]
     complete = lock(store.read_lock) do
+        ## The file may have closed since the read started.
+        _require_open(store)
         result = _execute_on_duckdb_threads(store.read_connection,
             "SELECT $selected FROM $table WHERE $MB_SEQ_COLUMN IN ($placeholders)", seqs)
         try
@@ -1485,6 +1515,8 @@ function _read_converted(store::TabularFamilyStore, table::String, storage_id::U
     ## One materialized query, which DuckDB runs on all threads. Its rows come in no order; each
     ## value goes to its place from the seq and row columns.
     result = lock(store.read_lock) do
+        ## The file may have closed since the read started.
+        _require_open(store)
         Tables.columntable(_execute_on_duckdb_threads(store.read_connection,
             "SELECT * FROM $table WHERE $MB_SEQ_COLUMN IN ($placeholders)", seqs))
     end
@@ -1835,7 +1867,8 @@ function close!(writer::Writer)::Nothing
     end
     try
         for store in writer.stores
-            DBInterface.close!(store.read_connection)
+            ## A read that holds the connection ends first; the next one finds the store closed.
+            hasfield(typeof(store), :read_connection) && lock(() -> DBInterface.close!(store.read_connection), store.read_lock)
             store isa TabularFamilyStore && foreach(DBInterface.close!, store.append_connections)
         end
     finally

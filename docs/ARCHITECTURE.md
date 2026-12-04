@@ -723,9 +723,15 @@ directly from `catalog.held[v]`.
   mutations every `2.0` s or when a buffer reaches its weight limit (`2_000_000` table rows, or
   `1/16` of DuckDB's `1024 MiB` page limit for serialized blobs), executing queries and commits on
   DuckDB's own threads (`gc_safe=true`) so Julia threads stay free. If a disk flush throws, the
-  file stops accepting writes for the rest of the session. On `close`, `DuckDBStore` drains
-  `WriteQueue`, flushes `Writer`, and runs `CHECKPOINT` to fold the write-ahead log into the
-  database file.
+  file stops accepting writes for the rest of the session. Opening the file reads none of its
+  values: `learn!` looks up the shell, the metadata and the place of the data of a key the first
+  time that `read` or `haskey` needs it, and the store keeps them, with those of each key that it
+  writes or deletes in the session (`known`). A file without values at open makes every key known.
+  A key that the store never read and now deletes or replaces goes to `ForgottenKeys`, the first
+  store of the `Writer`, whose flush deletes its rows from every table of values by their key before
+  the rest of the batch. On `close`, `DuckDBStore` drains `WriteQueue`, flushes `Writer`, deletes the
+  earlier versions of the items that `prune!` named, and runs `CHECKPOINT` to fold the write-ahead
+  log into the database file.
 
 When `fetch_argument` reads a `Stored` reference whose value is absent from both `catalog.held` and
 its store — after `MemoryStore` eviction, after restarting with a `MemoryStore`, when `storage`
