@@ -611,14 +611,14 @@ input_edges(catalog::Catalog, c::Integer) = Chain(catalog.next_input, catalog.fi
 reader_edges(catalog::Catalog, c::Integer) = Chain(catalog.next_reader, catalog.first_reader[c])
 
 """
-    add_edge!(catalog, input, reader; weak=false) -> Int32
+    add_edge!(catalog, input, reader; weak=false) -> EdgeKey
 
 A new edge: the computation `reader` reads the result of the computation `input`. A weak edge goes
 from a member version to a group process. The reader waits for the input when the input may give
 another result (see [`mark_edge_pending!`](@ref)).
 """
-function add_edge!(catalog::Catalog, input::Integer, reader::Integer; weak::Bool=false)::Int32
-    e = isempty(catalog.free_edges) ? (catalog.edges += Int32(1)) : pop!(catalog.free_edges)
+function add_edge!(catalog::Catalog, input::Integer, reader::Integer; weak::Bool=false)::EdgeKey
+    e = isempty(catalog.free_edges) ? EdgeKey(catalog.edges += Int32(1)) : pop!(catalog.free_edges)
     catalog.edge_input[e], catalog.edge_reader[e], catalog.weak[e] = input, reader, weak
     link!(catalog.first_input, catalog.next_input, catalog.prev_input, reader, e)
     link!(catalog.first_reader, catalog.next_reader, catalog.prev_reader, input, e)
@@ -628,7 +628,7 @@ function add_edge!(catalog::Catalog, input::Integer, reader::Integer; weak::Bool
 end
 
 # The edge `e` now goes from the computation `input`.
-function retarget_edge!(catalog::Catalog, e::Integer, input::Integer)::Nothing
+function retarget_edge!(catalog::Catalog, e::EdgeKey, input::Integer)::Nothing
     clear_edge_pending!(catalog, e)
     unlink!(catalog.first_reader, catalog.next_reader, catalog.prev_reader, catalog.edge_input[e], e)
     catalog.edge_input[e] = input
@@ -658,7 +658,7 @@ function raise_height!(catalog::Catalog, c::Integer, height::Int32)::Nothing
 end
 
 # The edge `e` leaves, and its key goes to a later edge.
-function remove_edge!(catalog::Catalog, e::Integer)::Nothing
+function remove_edge!(catalog::Catalog, e::EdgeKey)::Nothing
     clear_edge_pending!(catalog, e)
     unlink!(catalog.first_input, catalog.next_input, catalog.prev_input, catalog.edge_reader[e], e)
     unlink!(catalog.first_reader, catalog.next_reader, catalog.prev_reader, catalog.edge_input[e], e)
@@ -669,16 +669,16 @@ function remove_edge!(catalog::Catalog, e::Integer)::Nothing
 end
 
 # Put the edge `e` first in the list of `c`, or take it out, in a list linked both ways.
-function link!(first::Column{Int32}, next::Column{Int32}, prev::Column{Int32}, c::Integer, e::Integer)::Nothing
-    next[e], prev[e] = first[c], 0
-    first[c] == NOWHERE || (prev[first[c]] = e)
+function link!(first::Column{EdgeKey}, next::Column{EdgeKey}, prev::Column{EdgeKey}, c::Integer, e::EdgeKey)::Nothing
+    next[e], prev[e] = first[c], NO_EDGE
+    first[c] == NO_EDGE || (prev[first[c]] = e)
     first[c] = e
     return nothing
 end
-function unlink!(first::Column{Int32}, next::Column{Int32}, prev::Column{Int32}, c::Integer, e::Integer)::Nothing
-    prev[e] == NOWHERE ? (first[c] = next[e]) : (next[prev[e]] = next[e])
-    next[e] == NOWHERE || (prev[next[e]] = prev[e])
-    next[e] = prev[e] = 0
+function unlink!(first::Column{EdgeKey}, next::Column{EdgeKey}, prev::Column{EdgeKey}, c::Integer, e::EdgeKey)::Nothing
+    prev[e] == NO_EDGE ? (first[c] = next[e]) : (next[prev[e]] = next[e])
+    next[e] == NO_EDGE || (prev[next[e]] = prev[e])
+    next[e] = prev[e] = NO_EDGE
     return nothing
 end
 
@@ -694,7 +694,7 @@ TODO: a group process whose members keep getting new work, with no gap, waits wi
 wait only for the member versions that will run when it became stale, and run once more for the
 later ones.
 """
-function mark_edge_pending!(catalog::Catalog, e::Integer)::Bool
+function mark_edge_pending!(catalog::Catalog, e::EdgeKey)::Bool
     input, reader = catalog.edge_input[e], catalog.edge_reader[e]
     catalog.pending[e] && return false
     catalog.running[input] || catalog.state[input] in (MISSING, STALE) || return false
@@ -707,7 +707,7 @@ end
 
 # The reader of the edge `e` waits no more for its input, and may be decided when it waits for no
 # other input.
-function clear_edge_pending!(catalog::Catalog, e::Integer)::Nothing
+function clear_edge_pending!(catalog::Catalog, e::EdgeKey)::Nothing
     catalog.pending[e] || return nothing
     reader = catalog.edge_reader[e]
     catalog.pending[e] = false
@@ -1145,11 +1145,11 @@ function delete_computation!(workspace::Workspace, c::Integer)::Nothing
     catalog = workspace.catalog
     delete!(catalog.queue, c)
     catalog.changes[c] += UInt32(1)
-    while catalog.first_input[c] != NOWHERE
+    while catalog.first_input[c] != NO_EDGE
         remove_edge!(catalog, catalog.first_input[c])
     end
     ## The computations that waited for it wait no more.
-    while catalog.first_reader[c] != NOWHERE
+    while catalog.first_reader[c] != NO_EDGE
         e = catalog.first_reader[c]
         ## A group process that still takes a version from `c` takes none from it now.
         members_state = get(catalog.group_members, catalog.edge_reader[e], nothing)
@@ -1157,7 +1157,7 @@ function delete_computation!(workspace::Workspace, c::Integer)::Nothing
             mark!(catalog.written.computations, catalog.edge_reader[e])
             for (x, t) in members_state.versions
                 t.edge == e || continue
-                members_state.versions[x] = (edge=Int32(0), term=t.term, paths=t.paths)
+                members_state.versions[x] = (edge=NO_EDGE, term=t.term, paths=t.paths)
                 push!(catalog.written.taken, (catalog.edge_reader[e], x))
             end
         end

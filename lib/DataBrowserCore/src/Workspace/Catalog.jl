@@ -121,6 +121,9 @@ decode(io::IO, ::CatalogFile, ::Type{T}) where {T<:Union{Int32,UInt8,UInt32,UInt
 encode(io::IO, ::CatalogFile, ::Type{State}, x::State) = (write(io, UInt8(x)); nothing)
 decode(io::IO, ::CatalogFile, ::Type{State}) = State(read(io, UInt8))
 
+encode(io::IO, ::CatalogFile, ::Type{K}, x::K) where {K<:Key} = (write(io, x.index); nothing)
+decode(io::IO, ::CatalogFile, ::Type{K}) where {K<:Key} = K(read(io, Int32))
+
 encode(io::IO, ::CatalogFile, ::Type{String}, x::AbstractString) = (write(io, UInt32(ncodeunits(x))); write(io, x); nothing)
 decode(io::IO, ::CatalogFile, ::Type{String}) = String(read(io, read(io, UInt32)))
 
@@ -488,14 +491,14 @@ function encode_taken(io::IO, catalog::Catalog, (c, x)::Tuple{Int32,Int32})::Boo
     taken = get(catalog.group_members, c, nothing)
     found = taken === nothing ? nothing : get(taken.versions, x, nothing)
     found === nothing && return false
-    write(io, found.edge, found.term, found.paths)
+    write(io, found.edge.index, found.term, found.paths)
     return true
 end
 decode_member!(io::IO, catalog::Catalog, (g, m)::Tuple{Int32,Int32}) = (push!(get!(Set{Int32}, catalog.members, g), m); nothing)
 function decode_taken!(io::IO, catalog::Catalog, (c, x)::Tuple{Int32,Int32})::Nothing
     taken = get(catalog.group_members, c, nothing)
     taken === nothing && error("the catalog has an item taken by a computation that is no group process")
-    taken.versions[x] = (edge=read(io, Int32), term=read(io, UInt64), paths=read(io, Int32))
+    taken.versions[x] = (edge=EdgeKey(read(io, Int32)), term=read(io, UInt64), paths=read(io, Int32))
     push!(catalog.group_calls, x, c)
     return nothing
 end
@@ -506,7 +509,7 @@ end
 # methods of `process` say about each type of value now.
 function encode_counts(io::IO, catalog_file::CatalogFile, catalog::Catalog)::Nothing
     write(io, catalog.computations, catalog.edges, catalog.values, Int64(catalog.versions.items_count))
-    foreach(free -> encode(io, catalog_file, Vector{Int32}, free), (catalog.free_computations, catalog.free_edges, catalog.free_values))
+    foreach(free -> encode(io, catalog_file, typeof(free), free), (catalog.free_computations, catalog.free_edges, catalog.free_values))
     types = sort!(collect(catalog.type_numbers); by=last)
     encode(io, catalog_file, Vector{Type}, first.(types))
     write(io, Int32(length(catalog.code_revisions)))
@@ -521,7 +524,7 @@ end
 function decode_counts!(io::IO, catalog_file::CatalogFile, catalog::Catalog)::Nothing
     catalog.computations, catalog.edges, catalog.values = read(io, Int32), read(io, Int32), read(io, Int32)
     catalog.versions.items_count = read(io, Int64)
-    foreach(free -> append!(free, decode(io, catalog_file, Vector{Int32})), (catalog.free_computations, catalog.free_edges, catalog.free_values))
+    foreach(free -> append!(free, decode(io, catalog_file, typeof(free))), (catalog.free_computations, catalog.free_edges, catalog.free_values))
     empty!(catalog.type_numbers)
     for (n, T) in enumerate(decode(io, catalog_file, Vector{Type}))
         catalog.type_numbers[T] = Int32(n)
@@ -819,7 +822,7 @@ function load_catalog(catalog_file::CatalogFile, project::AbstractProject)::Cata
     end
     ## Each computation waits for its inputs that are missing or stale; one that waits for none is
     ## decided at the first pass. A group process waits for no member version: none has a priority yet.
-    for e in 1:catalog.edges
+    for e in eachkey(EdgeKey, catalog.edges)
         reader = catalog.edge_reader[e]
         (reader == NOWHERE || catalog.weak[e] || !(catalog.state[catalog.edge_input[e]] in (MISSING, STALE))) && continue
         catalog.pending[e] = true

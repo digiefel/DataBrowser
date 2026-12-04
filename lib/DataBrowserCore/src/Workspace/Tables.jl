@@ -69,6 +69,9 @@ end
 # or value.
 const NO_ID, NO_COMPUTATION, NO_EDGE, NO_ITEM = IdKey(0), ComputationKey(0), EdgeKey(0), ItemKey(0)
 Base.isless(a::K, b::K) where {K<:Key} = a.index < b.index
+# A typed key never equals an integer, so a comparison of the two is a mistake.
+Base.:(==)(a::Key, b::Integer) = throw(ArgumentError("cannot compare the key \$a with the integer \$b"))
+Base.:(==)(a::Integer, b::Key) = b == a
 # TODO(typed keys): untyped keys, while the code moves to typed ones.
 const NOWHERE = Int32(0)
 
@@ -270,13 +273,14 @@ A list of keys that a column links: `first`, then `next[first]`, and so on until
 values of a computation follow each other in `next_value`. A loop walks it without a vector, and
 reads the next key before the body runs, so the body can unlink the current one.
 """
-struct Chain{K}
-    next::Column{Int32,K}
-    first::Int32
+struct Chain{T,K}
+    next::Column{T,K}
+    first::T
 end
-Base.iterate(chain::Chain, v::Int32=chain.first) = v == NOWHERE ? nothing : (v, chain.next[v])
+# TODO(typed keys): `T` becomes `K` once every chain holds typed keys.
+Base.iterate(chain::Chain{T}, v::T=chain.first) where {T} = iszero(v isa Key ? v.index : v) ? nothing : (v, chain.next[v])
 Base.IteratorSize(::Type{<:Chain}) = Base.SizeUnknown()
-Base.eltype(::Type{<:Chain}) = Int32
+Base.eltype(::Type{<:Chain{T}}) where {T} = T
 
 
 """
@@ -411,14 +415,14 @@ takes(::ProcessMethods, ::Type{NoResult}) = false
 The member values that a group process takes: the values of type `T` of the members of its group,
 and for a member that is a group without one, those of its members, and so on below them. For each
 id that it reaches, `versions` holds the edge to the computation of the version that it takes (see
-[`add_edge!`](@ref)), or 0 when it takes none or takes the members of the group in its place; the
+[`add_edge!`](@ref)), or `NO_EDGE` when it takes none or takes the members of the group in its place; the
 revision of the value that it takes; and the number of ids above that lead to it. `revision` is the
 sum of these revisions, so that it follows the change of one member value at once, whatever the
 number of members, and whatever their order.
 """
 mutable struct GroupCallMembers
     T::Type
-    versions::Dict{Int32,@NamedTuple{edge::Int32, term::UInt64, paths::Int32}}
+    versions::Dict{Int32,@NamedTuple{edge::EdgeKey, term::UInt64, paths::Int32}}
     revision::UInt64
 end
 
@@ -941,13 +945,13 @@ mutable struct Catalog
     ## For each computation, the first of the edges of its inputs and the first of the edges of its
     ## readers; for each edge, the next and the previous edge of the same reader and of the same
     ## input. The keys of removed edges, and the highest key.
-    const first_input::Column{Int32,ComputationKey}
-    const first_reader::Column{Int32,ComputationKey}
-    const next_input::Column{Int32,EdgeKey}
-    const prev_input::Column{Int32,EdgeKey}
-    const next_reader::Column{Int32,EdgeKey}
-    const prev_reader::Column{Int32,EdgeKey}
-    const free_edges::Vector{Int32}
+    const first_input::Column{EdgeKey,ComputationKey}
+    const first_reader::Column{EdgeKey,ComputationKey}
+    const next_input::Column{EdgeKey,EdgeKey}
+    const prev_input::Column{EdgeKey,EdgeKey}
+    const next_reader::Column{EdgeKey,EdgeKey}
+    const prev_reader::Column{EdgeKey,EdgeKey}
+    const free_edges::Vector{EdgeKey}
     edges::Int32
 
     ## For each value: the number of its type; the next value of its computation and of its id; how

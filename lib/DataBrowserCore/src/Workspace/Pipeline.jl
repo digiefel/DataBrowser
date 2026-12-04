@@ -1346,7 +1346,7 @@ function set_group_call_members!(workspace::Workspace, c::Integer, on::Bool)::No
     for (x, taken) in something(before, (; versions=Dict())).versions
         push!(catalog.written.taken, (Int32(c), x))
         delete!(catalog.group_calls, x, c)
-        taken.edge == NOWHERE || remove_edge!(catalog, taken.edge)
+        taken.edge == NO_EDGE || remove_edge!(catalog, taken.edge)
     end
     delete!(catalog.group_members, c)
     mark!(catalog.written.computations, c)
@@ -1373,7 +1373,7 @@ function member_values(workspace::Workspace, c::Integer)::Vector{Pair{Int32,Int3
     function visit(x)
         (x in seen || !haskey(versions, x)) && return
         push!(seen, x)
-        versions[x].edge == NOWHERE ? foreach(visit, get(catalog.members, x, ())) : push!(found, x => catalog.edge_input[versions[x].edge])
+        versions[x].edge == NO_EDGE ? foreach(visit, get(catalog.members, x, ())) : push!(found, x => catalog.edge_input[versions[x].edge])
     end
     foreach(visit, get(catalog.members, catalog.target[c], ()))
     return sort!(found; by=((x, _),) -> catalog.ids[x])
@@ -1402,8 +1402,8 @@ function sync_group_call_member!(workspace::Workspace, group::Integer, x::Int32,
     followed = push!(catalog.followed, (x, Int32(change)))
     while !isempty(followed)
         x, delta = pop!(followed)
-        before = get(taken.versions, x, (edge=NOWHERE, term=UInt64(0), paths=Int32(0)))
-        taken_before = before.edge == NOWHERE ? NOWHERE : catalog.edge_input[before.edge]
+        before = get(taken.versions, x, (edge=NO_EDGE, term=UInt64(0), paths=Int32(0)))
+        taken_before = before.edge == NO_EDGE ? NOWHERE : catalog.edge_input[before.edge]
         paths, after = before.paths + delta, NOWHERE
         read = catalog.read[x]
         if paths > 0
@@ -1421,8 +1421,8 @@ function sync_group_call_member!(workspace::Workspace, group::Integer, x::Int32,
         ## The edge of the group process follows the version that it takes.
         edge = before.edge
         if after == NOWHERE
-            edge == NOWHERE || (remove_edge!(catalog, edge); edge = NOWHERE)
-        elseif edge == NOWHERE
+            edge == NO_EDGE || (remove_edge!(catalog, edge); edge = NO_EDGE)
+        elseif edge == NO_EDGE
             edge = add_edge!(catalog, after, group; weak=true)
         elseif taken_before != after
             retarget_edge!(catalog, edge, after)
@@ -1471,8 +1471,8 @@ function ask_members!(workspace::Workspace, group::Integer)::Nothing
         asked || continue
         ## The group process now takes the version that runs, and waits for it.
         sync_group_call_member!(workspace, group, x)
-        edge = get(taken.versions, x, (edge=NOWHERE,)).edge
-        edge == NOWHERE || mark_edge_pending!(catalog, edge)
+        edge = get(taken.versions, x, (edge=NO_EDGE,)).edge
+        edge == NO_EDGE || mark_edge_pending!(catalog, edge)
     end
     return nothing
 end
