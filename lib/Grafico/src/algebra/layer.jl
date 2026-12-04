@@ -225,18 +225,6 @@ to_label(label::AbstractString) = label
 to_label(label::Makie.RichText) = label
 to_label(labels::AbstractArray) = reduce(mergelabels, labels)
 
-# merge dict2 into dict but translate keys first using remapdict
-function merge_with_key_remap!(dict, dict2, remapdict)
-    for (key, value) in pairs(dict2)
-        if haskey(remapdict, key)
-            insert!(dict, remapdict[key], value)
-        else
-            insert!(dict, key, value)
-        end
-    end
-    return dict
-end
-
 
 _default_categorical_palette(::Type{<:Union{AesX, AesY}}) = Makie.automatic
 _default_categorical_palette(::Type{AesColor}) = _default_categorical_colors
@@ -468,10 +456,6 @@ end
 ## Machinery to convert a `ProcessedLayer` to a grid of slices of `ProcessedLayer`s
 
 function compute_grid_positions(categoricalscales, primary = NamedArguments())::Vector{Tuple{Int, Int}}
-
-    aes_keyword(::Type{AesRow}) = :row
-    aes_keyword(::Type{AesCol}) = :col
-
 
     rowscale = extract_single(AesRow, categoricalscales)
     colscale = extract_single(AesCol, categoricalscales)

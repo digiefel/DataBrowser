@@ -261,12 +261,3 @@ function merge_in_scale(m::MultiAesScaleDict, key::Type{<:Aesthetic}, scale)
     return new_m
 end
 
-function modified_scale(cat::CategoricalScale, newdata, newplot)
-    return CategoricalScale(
-        newdata,
-        newplot,
-        cat.label,
-        cat.props,
-        cat.aes,
-    )
-end
