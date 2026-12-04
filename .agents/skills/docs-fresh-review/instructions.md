@@ -78,11 +78,11 @@ Work through these steps in order, and keep what each step produces.
      had no reason to expect, which plants the doubt it denies ("There are no special users", "A
      draft is not a message"); a list that does not show its claim ("Users are all the same: an
      admin, a bot and a guest").
-   - **An actor buried outside the main clause**: a long opening phrase of noun phrases ("For a
-     user who has a draft, and a reply that a bot sends, the server keeps two copies" instead of
-     "When a bot replies to a user who has a draft, the server keeps two copies"); two nouns before
-     their verb ("the files that the user opens" instead of "the files opened by the user", or "the
-     user opens the files").
+   - **A sentence that does not say who or what acts, then what it does**: a long opening phrase of
+     noun phrases ("For a user who has a draft, and a reply that a bot sends, the server keeps two
+     copies" instead of "When a bot replies to a user who has a draft, the server keeps two
+     copies"); a description between a subject and its verb ("The files opened by the user are
+     locked" instead of "When the user opens a file, the server locks it").
    - **A word that can mean two things at first reading.** A noun used as a verb, above all a word
      that the page uses as a thing ("the log records each request" where a record is a thing); a
      short word that needs context the reader does not have yet ("a call" for "a function call");

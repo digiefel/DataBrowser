@@ -140,7 +140,7 @@ to `catalog.lmdb`, closes the stores and the sources, and releases the lock; an 
 any workspace still open when Julia exits. Inside `DataBrowserCore.Workspace`, `modify_workspace!`
 asks for `sources(project)` again and replaces the catalog, and `rebuild_cache!` rebuilds the
 workspace after emptying the tables of `catalog.lmdb` for its project, all but its selections. Both keep the
-selections, tags, sort order, views, folder and lock.
+selections, tags, views, folder and lock.
 
 The catalog keeps the source of each source item in its column `owner`, and `catalog.lmdb` saves it.
 When a project opens, the source items of a source that it no longer has leave, with the
@@ -206,29 +206,29 @@ key is a 1-based integer position across parallel columns:
 ```text
     table          indexed by                 one entry per
     ─────          ──────────                 ─────────────
-    items          id number (1, 2, …)        string id seen in this session (item, group, source item)
+    items          id key (1, 2, …)           string id seen in this session (item, group, source item)
     computations   ComputationKey (1, 2, …)   tracked call: READ, PROCESS, GROUP, MEMBER, EVALUATE, or ASSIGNED
     edges          edge key (1, 2, …)         dependency from an input computation to a reader computation
     values         ItemKey (1, 2, …)          item returned by a pipeline call, or result of EVALUATE
 ```
 
 Every string id seen during the session — whether of a source item, an item, a group, or the source
-itself — receives an integer *number* (`1, 2, …`) in `catalog.ids` (`IdTable`) that it keeps until
+itself — receives an integer *id key* (`1, 2, …`) in `catalog.ids` (`IdTable`) that it keeps until
 the workspace closes. Internally the catalog links computations, items, and groups by these `Int32`
-numbers and keys, converting back to string ids only at public boundaries:
+keys, converting back to string ids only at public boundaries:
 
 | Table | Columns and auxiliary maps | What they hold |
 | --- | --- | --- |
-| `items` | `ids`, `versions`, `value`, `label`, `type`, `source` | `IdTable` mapping string ids and numbers; `VersionTable` holding `latest` (`ComputationKey` of the deepest version, `0` when absent), `older` (shallower versions ordered deepest-first), and `items_count`; `ItemKey` of the deepest version that already has a result (`0` before any version finishes); label, Julia type, and origin source-item number. |
-| | `read`, `source_item`, `fingerprint`, `owner` | For a source item (or a source), its `READ` computation key, the `AbstractDataSourceItem` (or, for the source, the vector of the ids of its source items), the `UInt64` hash of its fingerprint, and the number of its source (for a source, its own number). |
-| | `claims`, `groups`, `parents`, `group_calls`, `members`, `subitems` | Head `ItemKey` of values claiming this id; groups containing this item, groups naming this id in `members(g)`, group computations reading this id, and member numbers of a group; the `ItemKey`s of the values that are parts of its data (`SubItem`s), a new vector at each change so that views read it without the bookkeeper. |
-| `computations` | `kind`, `target`, `input`, `argument`, `group`, `group_value`, `depth`, `origin`, `height` | Call kind (`READ`, `PROCESS`, `GROUP`, `MEMBER`, `EVALUATE`, `ASSIGNED` for an item that `workspace[id] = …` gives); target id number; upstream computation and input `ItemKey`; group id number and group `ItemKey` (for `MEMBER`); chain depth (`0` for `READ`, `-1` for `EVALUATE`); origin source-item number; topological `height` strictly above every input computation's height. |
+| `items` | `ids`, `versions`, `value`, `label`, `type`, `source` | `IdTable` mapping string ids and id keys; `VersionTable` holding `latest` (`ComputationKey` of the deepest version, `0` when absent), `older` (shallower versions ordered deepest-first), and `items_count`; `ItemKey` of the deepest version that already has a result (`0` before any version finishes); label, Julia type, and id key of the origin source item. |
+| | `read`, `source_item`, `fingerprint`, `owner` | For a source item (or a source), its `READ` computation key, the `AbstractDataSourceItem` (or, for the source, the vector of the ids of its source items), the `UInt64` hash of its fingerprint, and the id key of its source (for a source, its own key). |
+| | `claims`, `groups`, `parents`, `group_calls`, `members`, `subitems` | Head `ItemKey` of values claiming this id; groups containing this item, groups naming this id in `members(g)`, group computations reading this id, and the id keys of the members of a group; the `ItemKey`s of the values that are parts of its data (`SubItem`s), a new vector at each change so that views read it without the bookkeeper. |
+| `computations` | `kind`, `target`, `input`, `argument`, `group`, `group_value`, `depth`, `origin`, `height` | Call kind (`READ`, `PROCESS`, `GROUP`, `MEMBER`, `EVALUATE`, `ASSIGNED` for an item that `workspace[id] = …` gives); target id key; upstream computation and input `ItemKey`; group id key and group `ItemKey` (for `MEMBER`); chain depth (`0` for `READ`, `-1` for `EVALUATE`); id key of the origin source item; topological `height` strictly above every input computation's height. |
 | | `state`, `running`, `again`, `waiting`, `changed`, `priority`, `want`, `request`, `changes` | Current `State`; whether a worker runs it; whether it turned stale mid-run; count of pending input edges (`waiting`); whether what it reads may have changed since its last run (`changed`); effective, wanted, and requested priority (`0..3`); count of staleness transitions. |
 | | `revision`, `result`, `result_type`, `described` | Hash written when its job ends; hash of its current result (`0` before running or when `ERRORED`); Julia return type; combined code hash of `id`, `label`, `members`, `metadata`, and `eager` for its returned item types. |
 | | `first_value`, `outputs`, `first_call`, `next_call`, `execution` | Head `ItemKey` of its outputs (`outputs == -1` before running or when `ERRORED`, `>= 0` when `COMPUTED`); linked list of downstream pipeline calls; `ComputationExecution` duration and end time from this session. |
-| | `conflicts`, `group_members`, `evaluated`, `computation`, `errors`, `queue` | Conflicting id numbers; `GroupCallMembers` state for `GROUP` calls; `Computation` structs for `EVALUATE` calls; `PersistentDict` of error messages; `PriorityQueue` of ready computations. |
+| | `conflicts`, `group_members`, `evaluated`, `computation`, `errors`, `queue` | Conflicting id keys; `GroupCallMembers` state for `GROUP` calls; `Computation` structs for `EVALUATE` calls; `PersistentDict` of error messages; `PriorityQueue` of ready computations. |
 | `edges` | `first_input`, `first_reader`, `edge_input`, `edge_reader`, `next_input`, `prev_input`, `next_reader`, `prev_reader`, `weak`, `pending` | Doubly-linked input and reader edge lists per computation; whether an edge is *weak* (from a member version to a `GROUP` process) and whether its reader currently waits for it (`pending`). |
-| `values` | `number`, `maker`, `value_type`, `type_number`, `value_label`, `value_members`, `value_eager`, `value_parent`, `value_parentindices`, `value_revision` | Id number (`0` for `EVALUATE`); producing computation; Julia type and index into `process_methods`; display label; group member ids (or `nothing`); `eager` flag; for a `SubItem`, the number of its parent and its `parentindices` as sorted ranges per dimension, described once by the worker; `UInt64` store key. |
+| `values` | `idkey`, `maker`, `value_type`, `type_number`, `value_label`, `value_members`, `value_eager`, `value_parent`, `value_parentindices`, `value_revision` | Id key (`0` for `EVALUATE`); producing computation; Julia type and index into `process_methods`; display label; group member ids (or `nothing`); `eager` flag; for a `SubItem`, the id key of its parent and its `parentindices` as sorted ranges per dimension, described once by the worker; `UInt64` store key. |
 | | `held`, `next_value`, `next_claim`, `uses` | Live value kept in memory while unwritten or awaited by downstream `process` calls; next `ItemKey` of the same computation; next `ItemKey` claiming the same id; count of `EVALUATE` computations referencing this `ItemKey`. |
 | | `metadata` | `MetadataColumns` wrapping `Dict{Symbol,Column}` with one `Column` per metadata key, indexed by `ItemKey` (`missing` where an item lacks that key). |
 
@@ -240,7 +240,7 @@ writing `catalog.metadata[ItemKey(v)] = dict` replaces that key's `Column` with 
 element type `Union{Missing,Int,Float64}`, regardless of the order in which jobs finish.
 
 The fields of `Catalog` come in three parts. The *facts* are what nothing else gives, such as the
-kind, target and revision of each computation, the input and reader of each edge, and the number,
+kind, target and revision of each computation, the input and reader of each edge, and the id key,
 maker, type and metadata of each value. The *indexes* are what the bookkeeper builds from the facts
 to find things fast, such as `versions`, `claims`, `memberships`, `depth`, `height` and the linked
 lists of the edges. The *session state* is what runs, waits or is held in memory, such as `queue`,
@@ -250,8 +250,8 @@ facts and most of the indexes, so that opening runs no computation and builds on
 ### Who writes what
 
 Only the bookkeeper writes `Catalog` columns and dictionaries, with one narrow lock: `get!(catalog.ids,
-id)` adds new `String => Int32` entries to `catalog.ids.to_number` under `catalog.ids.lock`, so reader
-tasks can translate an id string to its number via `catalog.ids[id]` under that lock alone. Any other
+id)` adds new `String => Int32` entries to `catalog.ids.to_key` under `catalog.ids.lock`, so reader
+tasks can translate an id string to its key via `catalog.ids[id]` under that lock alone. Any other
 task changes the tables by adding a zero-argument function to the *inbox*, a SpinLock-protected
 queue of functions on the workspace (`post!` enqueues and returns at once; `onbookkeeper` enqueues
 and waits for the return value). At the start of every `pass!`, the bookkeeper drains the inbox and
@@ -421,8 +421,9 @@ function again.
 
 ### Source updates
 
-While the workspace is open, `watch_source` streams `SourceChanges(upserts, removals)` and
-`SourceError` events to the bookkeeper's inbox (`publish_source_event!`). In `apply!`, each id in
+While the workspace is open, `watch_source` gives each batch of changes, `SourceChanges(upserts,
+removals)`, to the bookkeeper, which applies it with `apply!`; a `SourceError` sets the error of the
+source. The batches found when the workspace opens arrive the same way. In `apply!`, each id in
 `removals` calls `remove_source_item!`, which calls `delete_pipeline_tree!` to recursively remove
 its `READ` and downstream `process` computations, drop their values from `items`, groups, and
 stores, and update any `GROUP` calls that read them. Each source item in `upserts` runs
@@ -765,7 +766,7 @@ that was written. The session state of the catalog (`held`, `process_methods`, `
 Each project keeps its own databases in `catalog.lmdb` (`items`, `computations`,
 `edges`, `values`, `members`, `taken`, `types`, `info`, and `selections`), named by a hash of
 `project_name(project)`. An entry holds the cells of one item, computation, edge
-or value under its number, with types named by a number of the file (`types`), metadata values
+or value under its key, with types named by a number of the file (`types`), metadata values
 in the form that `StructUtils.lower` gives them, and the call of an `EVALUATE` or `ASSIGNED`
 computation as its function's name and its arguments. An `EVALUATE` computation whose call cannot
 be read back is marked `REMOVED`, and its edges are unlinked. When the
@@ -827,7 +828,7 @@ columns (`Items.jl`, `Operations.jl`):
   selection, to its computation. The bookkeeper replaces it at each assignment, and any task reads
   it with an atomic load.
 - **`workspace.shared` (`Shared`).** The *shared state* is an immutable named tuple holding the
-  tags loaded from `tags.txt` and the sort order set by `sort!`. `tag!`, `untag!`, and `sort!` take `workspace.shared_lock` one writer at a time,
+  tags loaded from `tags.txt`. `tag!` and `untag!` take `workspace.shared_lock` one writer at a time,
   persist tag edits to `tags.txt` first, and atomically install a merged `Shared` tuple via
   `share!`.
 
@@ -838,7 +839,7 @@ flowchart LR
     tables["Catalog<br/>(Columns)"]
     subgraph lockfree["read with atomic loads"]
         version["items.version:<br/>published Version & Columns"]
-        shared["workspace.shared:<br/>tags, sort order"]
+        shared["workspace.shared:<br/>tags"]
     end
     answer["answer! task:<br/>filter(f, ws) answers"]
     tell["tell! task:<br/>view revisions & subscribers"]
@@ -849,7 +850,7 @@ flowchart LR
     bookkeeper -- "writes in place" --> tables
     bookkeeper -- "publishes" --> version
     callers -- "post! / onbookkeeper<br/>(evaluate, select!, write!)" --> bookkeeper
-    callers -- "tag!, sort!" --> shared
+    callers -- "tag!, untag!" --> shared
     version --> answer
     shared --> answer
     version --> tell
@@ -869,13 +870,13 @@ Tables.jl table with columns `id`, `label`, `groups`, and `tags`, plus one colum
 present on its items, while keeping item payloads outside the table in `data(table)` (`ItemData`):
 
 - **Filtering (`filter(f, workspace)`).** A background task (`answer!`) maintains an *answer*, the
-  latest `ItemTable` of items for which `f(row) === true`, sorted by the shared state's sort order
-  (by default, `SortKeys([:label => false])`, comparing embedded digit runs numerically). On the
+  latest `ItemTable` of items for which `f(row) === true`, in the order of their rows in the table
+  `items`. Each view orders its own items, as the state `sort` of a tree view does. On the
   first call for a function `===` to `f`, `answer!` evaluates `f` on every item; on subsequent
-  wakeups, it re-evaluates `f` and sort keys only on items whose cells or tags changed, merges them
-  into the sorted order, and stamps each answer with `max(version.generation, shared.generation)`.
+  wakeups, it re-evaluates `f` only on items whose cells or tags changed, merges them in row
+  order, and stamps each answer with `max(version.generation, shared.generation)`.
   `filter(f, workspace)` reads the current generation before locking and waits until the answer's
-  generation is at least that high, so a script calling `tag!` or `sort!` followed immediately by
+  generation is at least that high, so a script calling `tag!` followed immediately by
   `filter(f, workspace)` always sees its own update:
 
 ```mermaid
@@ -954,9 +955,9 @@ byte size.
 
 | Page | Contents |
 | --- | --- |
-| [`Items.jl`](code/lib/DataBrowserCore/src/Workspace/Items.md) | `publish!`, `Version`, `answer!` for `filter(f, workspace)`, `sort!`, and single-item lookups |
+| [`Items.jl`](code/lib/DataBrowserCore/src/Workspace/Items.md) | `publish!`, `Version`, `answer!` for `filter(f, workspace)`, and single-item lookups |
 | [`ItemTable.jl`](code/lib/DataBrowserCore/src/Workspace/ItemTable.md) | `ItemTable`, `ItemData`, `getindex`, `filter`, `data`, `selection`, and `unnest` |
-| [`Operations.jl`](code/lib/DataBrowserCore/src/Workspace/Operations.md) | `open_workspace`, `modify_workspace!`, `rebuild_cache!`, `close_workspace!`, `scan_source!`, `share!`, and `watch_code` |
+| [`Operations.jl`](code/lib/DataBrowserCore/src/Workspace/Operations.md) | `open_workspace`, `modify_workspace!`, `rebuild_cache!`, `close_workspace!`, `share!`, and `watch_code` |
 | [`Status.jl`](code/lib/DataBrowserCore/src/Workspace/Status.md) | `workspace_status` and `WorkspaceStatus` snapshots |
 | [`Calls.jl`](code/lib/DataBrowserCore/src/Workspace/Calls.md) | `Call` provenance graphs and `edit(call)` |
 

@@ -8,14 +8,14 @@ current.
 
 Today the workspace saves its catalog to `catalog.lmdb` while it runs, and opening reads all of
 it into memory. It also writes the items that each publish changes to `catalog.duckdb`, which
-`query_items` reads. This page describes the rest of the catalog: a catalog that keeps only the
-numbers of its computations in memory, and the order of each view. The roadmap
+`query_items` reads. Next, the catalog keeps in memory only the entries of its computations, and
+each view keeps its own order. The roadmap
 item "Open a workspace with no work per item" in [0.2.3](../roadmap.md) tracks the work.
 
 ## What the user gets
 
-- Opening a project shows the last session's tree, selection and windows at once: in under 1 s for
-  any workspace of up to 10 million items. Opening reads only what the clients show and builds
+- Opening a project reopens the views and windows of the last session, with their selections, at
+  once: in under 1 s for any workspace of up to 10 million items. Opening reads only what the clients show and builds
   nothing again, so its time follows what is visible, whatever the number of items.
 - Reopening reuses work: an unchanged source item is not read again, and its items are not
   processed again, as long as their stores keep their values.
@@ -40,14 +40,14 @@ item "Open a workspace with no work per item" in [0.2.3](../roadmap.md) tracks t
 ## Two files, one for each kind of reader
 
 The catalog has two kinds of readers. The bookkeeper and the tree read one computation, one item or
-one page of a group at a time, by number, thousands of times per second. Queries from the REPL or a
+one page of a group at a time, by key, thousands of times per second. Queries from the REPL or a
 query form read over every item: counts, filters, means of metadata. DuckDB counts a million items
-by type and state in about 2 ms, but reads one computation by number in about 1.5 ms; LMDB reads it
+by type and state in about 2 ms, but reads one computation by its key in about 1.5 ms; LMDB reads it
 in about 1.5 µs. So the catalog keeps two files, each written by its own task:
 
 ```text
                           ┌─▶ batch ───────────────▶ LMDB writer ───▶ catalog.lmdb     bookkeeper, tree,
-                          │                                                             by number
+                          │                                                             by key
   workers ─▶ bookkeeper ──┤
                           └─▶ publish: the items ──▶ DuckDB writer ─▶ catalog.duckdb   queries over
                               that changed                                              every item
@@ -65,25 +65,25 @@ writes once an item that changes after its `read` and again after its `process`.
 waits, and the end of the work, make the DuckDB writer write at once; the end of the work makes the
 bookkeeper hand its last batch.
 
-### `catalog.lmdb`: read by number
+### `catalog.lmdb`: read by key
 
 [LMDB](http://www.lmdb.tech/doc/) is a small key-value database in one memory-mapped file. A reader
-never waits for the writer. Its keys are the integers of the catalog:
+never waits for the writer. Its keys are the keys of the tables of the catalog:
 
 ```text
   key                       value
-  item number               its id, label, latest value, the type of its source item,
+  id key                    its id, label, latest value, the type of its source item,
                             fingerprint, versions, groups and memberships
-  computation number        its entry, about 100 bytes: state, kind, target, input, argument,
+  computation key           its entry, about 100 bytes: state, kind, target, input, argument,
                             group, depth, origin, height, revision, result, inputs, error
-  edge number               the computation that it reads and the one that reads it
-  value number              its id, type, label, members, memberships and metadata
+  edge key                  the computation that it reads and the one that reads it
+  item key                  its id, type, label, members, memberships and metadata
   group and member          nothing: the pair is the membership
   group process and item    the edge that reads the item, and the revision that took it
 ```
 
-Step 2 adds two keys: an id gives its item number, and a kind of computation and a type give their
-code revision and the numbers of their computations. The writer changes each entry in place, so the
+Step 2 adds two keys: an id gives its id key, and a kind of computation and a type give their
+code revision and the keys of their computations. The writer changes each entry in place, so the
 file always holds the current state.
 
 Neither file keeps an order. An order belongs to the view that shows the items, as each window of a
@@ -100,12 +100,12 @@ views describes the orderings and how DBCore answers a page: [views.md](views.md
 
 ### What the catalog keeps in memory
 
-The catalog keeps the numbers of every computation in memory: its entry in `catalog.lmdb`, about 100
+The catalog keeps the entry of every computation in memory, as in `catalog.lmdb`: about 100
 bytes, or 100 MB for a million items. The bookkeeper loads them in the background after the first frame, which
 took 0.75–1.0 s at a million items through LMDB.jl. The ids, labels and metadata stay in the files,
 and the tree reads those of the items it shows.
 
-TODO(scale): near 100 million items, 8 GB of numbers is too much, and the bookkeeper would read entries
+TODO(scale): near 100 million items, 8 GB of entries is too much, and the bookkeeper would read entries
 from `catalog.lmdb` when needed. That pays only if a direct read of the mapped file costs about as
 much as a read from memory, which is not measured.
 
@@ -209,7 +209,7 @@ same:
 
 Each step ends with a measured change on the test project:
 
-1. Keep only the numbers of the computations in memory. Today opening decodes every entry of
+1. Keep only the entries of the computations in memory. Today opening decodes every entry of
    `catalog.lmdb` into memory, which takes a time proportional to the number of items. Measured:
    time to the first frame and memory, at 73,000 items and on a synthetic 10 million, against 1 s;
    and the time of a page of a group of a million members in a view's order.

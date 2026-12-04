@@ -53,14 +53,14 @@ function calls(workspace::Workspace, definitions::AbstractVector{<:Computation})
             given = value
             value.f === pick && (value = value.args[1])
             at = key(workspace, value, nothing)
-            kind = at == 0 ? EVALUATE : catalog.kind[at]
+            kind = at == NOWHERE ? EVALUATE : catalog.kind[at]
             ## The source item that a read reads, or the value that a `process` takes, or the
             ## computation.
             ran_for = kind == READ ? (catalog.ids[catalog.target[at]], label(workspace, catalog.ids[catalog.target[at]])) :
                 kind != EVALUATE ? (value.args[2].args[2], label(workspace, value.args[2].args[2])) : (id(value), id(value))
             given === value || (ran_for = (given.args[2], label(workspace, given.args[2])))
-            failure = at == 0 ? nothing : last(get(catalog.errors, at, nothing => nothing))
-            stored = at != 0 && catalog.state[at] == COMPUTED ? catalog.result_type[at] : nothing
+            failure = at == NOWHERE ? nothing : last(get(catalog.errors, at, nothing => nothing))
+            stored = at != NOWHERE && catalog.state[at] == COMPUTED ? catalog.result_type[at] : nothing
             ## A group also reads the values of its members that it took.
             members = kind == GROUP ? Computation[public(workspace, version) for (_, version) in member_values(workspace, at)] : Computation[]
             preceding = unique!(reduce(vcat, map(calls_of, [inputs(value); members]); init=Call[]))
@@ -72,7 +72,7 @@ function calls(workspace::Workspace, definitions::AbstractVector{<:Computation})
                 result === nothing || result === Any || (entry.result = entry.result === nothing ? result : typejoin(entry.result, result))
                 return entry
             end
-            entry = if at != 0 && kind != EVALUATE && (value.f === read || value.f === process)
+            entry = if at != NOWHERE && kind != EVALUATE && (value.f === read || value.f === process)
                 ## A read is named after the type of its source item, and a `process` after the type of
                 ## the value that it takes.
                 types = fieldtypes(signature(workspace, at))[2:end]

@@ -70,7 +70,7 @@ end
 # A computation as people read it: the key of a computation among its arguments becomes that
 # computation, and the `ItemKey` of a value becomes its id.
 readable(workspace::Workspace, x::ComputationKey) = readable(workspace, public(workspace, x))
-readable(workspace::Workspace, x::ItemKey) = workspace.catalog.ids[workspace.catalog.number[x]]
+readable(workspace::Workspace, x::ItemKey) = workspace.catalog.ids[workspace.catalog.idkey[x]]
 readable(workspace::Workspace, x::Computation) = Computation(x.f, map(v -> readable(workspace, v), x.args), x.settings)
 readable(workspace::Workspace, x::Tuple) = map(v -> readable(workspace, v), x)
 readable(workspace::Workspace, x::AbstractVector) = holds_keys(x) ? map(v -> readable(workspace, v), x) : x
