@@ -155,7 +155,7 @@ function answer!(items::Items, workspace::Workspace)::Nothing
             filter!(found -> found.first in functions, passed)
             ## Without functions, the task keeps nothing, and the next function runs on every item.
             isempty(functions) && continue
-            present(n) = version.columns.version[n] != NOWHERE
+            present(n) = version.columns.version[n] != NO_COMPUTATION
             ## The answers stay as they are when no item that `filter` shows changed.
             remade = Any[]
             if !isempty(changed) || any(f -> !haskey(passed, f), functions)
@@ -240,7 +240,7 @@ end
 # the item.
 function idkey(version::Version, x::AbstractString)::Int32
     n = version.catalog.ids[x]
-    return n != NOWHERE && version.columns.version[n] != NOWHERE ? n : NOWHERE
+    return n != NOWHERE && version.columns.version[n] != NO_COMPUTATION ? n : NOWHERE
 end
 
 # The cell of the item `x` in the column `name` of `version`, or `default` when `version` does not
@@ -262,7 +262,7 @@ workspace with their ids, `workspace[ids]`.
 """
 function items(workspace::Workspace)::Vector{String}
     columns = (@atomic workspace.items.version).columns
-    return [columns.id[x] for x in eachindex(columns.id) if columns.version[x] != NOWHERE]
+    return [columns.id[x] for x in eachindex(columns.id) if columns.version[x] != NO_COMPUTATION]
 end
 
 """
@@ -367,8 +367,8 @@ An id that the workspace does not have is `UNPROCESSED` too, and `haskey` tells 
 """
 readiness(workspace::Workspace, x::AbstractString)::Readiness = readiness((@atomic workspace.items.version), x)
 readiness(version::Version, x::AbstractString)::Readiness = readiness(version.catalog, cell(version, x, :version, Int32(0)))
-function readiness(catalog::Catalog, c::Integer)::Readiness
-    c == NOWHERE && return UNPROCESSED
+function readiness(catalog::Catalog, c::ComputationKey)::Readiness
+    c == NO_COMPUTATION && return UNPROCESSED
     state = catalog.state[c]
     return state == COMPUTED ? CURRENT : state == ERRORED ? FAILED : catalog.running[c] || catalog.priority[c] > 0 ? WORKING :
         state == STALE ? OUTDATED : UNPROCESSED
@@ -384,5 +384,5 @@ version, or of a computation that it waits for. It is empty unless the readiness
 function failure(workspace::Workspace, x::AbstractString)::String
     catalog = workspace.catalog
     c = cell(workspace, x, :version, Int32(0))
-    return c != NOWHERE && catalog.state[c] == ERRORED ? last(get(catalog.errors, c, "" => "")) : ""
+    return c != NO_COMPUTATION && catalog.state[c] == ERRORED ? last(get(catalog.errors, c, "" => "")) : ""
 end

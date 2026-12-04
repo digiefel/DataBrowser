@@ -643,14 +643,14 @@ function tell!(views::Views, workspace::Workspace)::Nothing
         union!(intersect!(waiting, keys(taken)), filter(in(moved), keys(taken)))
         asked = filter(subscribed) do input
             found = key(workspace, input.computation, nothing)
-            found == NOWHERE || readiness(catalog, found) in (UNPROCESSED, OUTDATED)
+            found == NO_COMPUTATION || readiness(catalog, found) in (UNPROCESSED, OUTDATED)
         end
         isempty(waiting) && isempty(asked) || onbookkeeper(workspace) do
             workspace.closed && return nothing
             for input in collect(waiting)
                 ## The computations that take the input, and the computations that read these.
-                reading = Int32[key(workspace, taking.computation, nothing) for taking in subscribed if input in view_inputs(taking)]
-                filter!(!=(0), reading)
+                reading = ComputationKey[key(workspace, taking.computation, nothing) for taking in subscribed if input in view_inputs(taking)]
+                filter!(!=(NO_COMPUTATION), reading)
                 for reader in reading
                     append!(reading, (catalog.edge_reader[e] for e in reader_edges(catalog, reader)))
                 end
@@ -674,7 +674,7 @@ function tell!(views::Views, workspace::Workspace)::Nothing
         ## started in the meantime.
         ## The keys come from the bookkeeper, which takes the lock of the views for its own work, so
         ## this task asks for them before it takes the lock.
-        again, found_keys = false, Int32[key(workspace, input.computation, nothing) for input in subscribed]
+        again, found_keys = false, ComputationKey[key(workspace, input.computation, nothing) for input in subscribed]
         @lock views.lock begin
             filter!(found -> haskey(every, found.first), views.computed)
             for (input, found) in zip(subscribed, found_keys)
@@ -934,7 +934,7 @@ function subitems(workspace::Workspace, x::AbstractString)
     n = catalog.ids[x]
     n == NOWHERE && error("The workspace has no item with the id '$x'")
     found = @NamedTuple{id::String, indices::Vector{Vector{StepRange{Int,Int}}}}[]
-    stale = Int32[]
+    stale = ComputationKey[]
     ## The bookkeeper replaces the cell at each change, so the vector stays as it is read; an item
     ## freed in the meantime has no id key.
     for v in catalog.subitems[n]
@@ -1793,7 +1793,7 @@ end
 # the file keeps it as it is until a view with its id replaces it.
 function Views(project::AbstractProject, folder::String)
     views = Views(ReentrantLock(), Dict{String,AbstractView}(), String[], Dict{String,Any}(), Dict{String,Int}(),
-        Dict{String,Vector{Subscription}}(), Dict{Computed,Any}(), Any[], Pair{String,Any}[], false, nothing => Int32[], Base.Event(true), Base.Event(true), false)
+        Dict{String,Vector{Subscription}}(), Dict{Computed,Any}(), Any[], Pair{String,Any}[], false, nothing => ComputationKey[], Base.Event(true), Base.Event(true), false)
     path = joinpath(folder, SETTINGS_FILENAME)
     table = isfile(path) ? get(TOML.parsefile(path), project_name(project), nothing) : nothing
     table === nothing && return views

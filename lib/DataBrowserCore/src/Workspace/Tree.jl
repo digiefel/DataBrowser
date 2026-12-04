@@ -240,7 +240,7 @@ DataBrowserAPI.kind(::Type{TreeView}) = :tree
 # given no result yet, `:failed` for a source item whose read failed, and `:tree` for any other.
 function shelf(catalog::Catalog, x::Int32)::Symbol
     c = catalog.read[x]
-    (c != NOWHERE && catalog.state[c] != REMOVED && catalog.versions.latest[x] == c && catalog.outputs[c] < 0 &&
+    (c != NO_COMPUTATION && catalog.state[c] != REMOVED && catalog.versions.latest[x] == c && catalog.outputs[c] < 0 &&
         catalog.source_item[x] isa Union{Type,AbstractDataSourceItem}) ||
         return :tree
     return catalog.state[c] == ERRORED ? :failed : :inbox
@@ -288,7 +288,7 @@ function shown!(workspace::Workspace, x::Int32)::Nothing
     @lock workspace.trees begin
         trees = workspace.trees[]
         listed!(trees.lists, :all, catalog.ids[x], x,
-            catalog.versions.latest[x] != NOWHERE && get(trees.filed, x, :tree) != :inbox && assigned(catalog, x) == NOWHERE)
+            catalog.versions.latest[x] != NO_COMPUTATION && get(trees.filed, x, :tree) != :inbox && assigned(catalog, x) == NO_COMPUTATION)
         foreach(placement -> place!(workspace, placement, x), values(trees.placements))
     end
     return nothing
@@ -318,7 +318,7 @@ members that take its place.
 function place!(workspace::Workspace, placement::Placement, x::Int32; follow::Bool=true)::Nothing
     catalog = workspace.catalog
     filed = get(workspace.trees[].filed, x, :tree)
-    shows = filed != :inbox && (catalog.versions.latest[x] != NOWHERE || haskey(catalog.members, x)) && assigned(catalog, x) == NOWHERE
+    shows = filed != :inbox && (catalog.versions.latest[x] != NO_COMPUTATION || haskey(catalog.members, x)) && assigned(catalog, x) == NO_COMPUTATION
     found, seen = Any[], Set{Int32}()
     function climb(y)
         for g in catalog.groups[y]
@@ -734,7 +734,7 @@ function add!(table, shape::Shown, at::Int, range::AbstractRange{Int}, version::
             push!(table.group, count > 0)
             push!(table.expanded, k <= length(positions) && n == through)
             push!(table.count, count)
-            push!(table.readiness, READINESS_TEXT[Integer(readiness(version.catalog, row == NOWHERE ? NOWHERE : version.columns.version[row]))+1])
+            push!(table.readiness, READINESS_TEXT[Integer(readiness(version.catalog, row == NOWHERE ? NO_COMPUTATION : version.columns.version[row]))+1])
             push!(table.passes, shape.passed || passing(x))
             push!(table.color, isempty(found) ? "" : "#" * bytes2hex(collect(first(found).color)))
         end

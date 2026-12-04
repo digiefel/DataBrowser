@@ -69,9 +69,24 @@ end
 # or value.
 const NO_ID, NO_COMPUTATION, NO_EDGE, NO_ITEM = IdKey(0), ComputationKey(0), EdgeKey(0), ItemKey(0)
 Base.isless(a::K, b::K) where {K<:Key} = a.index < b.index
+# Whether `key` is the key of no entry.
+isnone(key::Key) = key.index == 0
+# TODO(typed keys): an untyped key.
+isnone(key::Integer) = key == 0
 # A typed key never equals an integer, so a comparison of the two is a mistake.
-Base.:(==)(a::Key, b::Integer) = throw(ArgumentError("cannot compare the key \$a with the integer \$b"))
+Base.:(==)(a::Key, b::Integer) = throw(ArgumentError("cannot compare the key $a with the integer $b"))
 Base.:(==)(a::Integer, b::Key) = b == a
+Base.isequal(a::Key, b::Integer) = a == b
+Base.isequal(a::Integer, b::Key) = b == a
+# TODO(typed keys): a dictionary or a set of typed keys never holds an integer, nor one of integers
+# a typed key, so a lookup of the one in the other is a mistake. Once no key is untyped, these go.
+mismatch(found, key) = throw(ArgumentError("cannot look up the key $key among keys of type $(eltype(keys(found)))"))
+Base.haskey(found::AbstractDict{<:Key}, key::Integer) = mismatch(found, key)
+Base.haskey(found::AbstractDict{<:Integer}, key::Key) = mismatch(found, key)
+Base.get(found::AbstractDict{<:Key}, key::Integer, default) = mismatch(found, key)
+Base.get(found::AbstractDict{<:Integer}, key::Key, default) = mismatch(found, key)
+Base.in(key::Integer, found::AbstractSet{<:Key}) = mismatch(found, key)
+Base.in(key::Key, found::AbstractSet{<:Integer}) = mismatch(found, key)
 # TODO(typed keys): untyped keys, while the code moves to typed ones.
 const NOWHERE = Int32(0)
 
@@ -205,40 +220,40 @@ that there are more, in a dictionary. `links[key]` gives the list, `push!(links,
 key at its end and `delete!(links, key, n)` removes it. Only the bookkeeper reads and writes it,
 except the column `first`, which any task can read.
 """
-struct Links{K}
-    first::Column{Int32,K}
-    second::Column{Int32,K}
-    more::Dict{Int32,Vector{Int32}}
+struct Links{K,V}
+    first::Column{V,K}
+    second::Column{V,K}
+    more::Dict{K,Vector{V}}
 end
-Links(first::Column{Int32,K}) where {K} = Links(first, Column{Int32,K}(Int32(0)), Dict{Int32,Vector{Int32}}())
-# TODO(typed keys): untyped keys, while the code moves to typed ones.
-Base.getindex(links::Links, key::Key) = links[key.index]
-Base.haskey(links::Links, key::Key) = haskey(links, key.index)
-Base.push!(links::Links, key::Key, n) = push!(links, key.index, n)
-Base.delete!(links::Links, key::Key, n) = delete!(links, key.index, n)
+Links(first::Column{V,K}) where {V,K} = Links(first, Column{V,K}(first.default, first.changes), Dict{K,Vector{V}}())
+
+# TODO(typed keys): a key may still be an integer while the code moves to typed keys.
+typed(::Type{K}, key::Integer) where {K<:Key} = K(key)
+typed(::Type{K}, key::K) where {K<:Key} = key
 
 """The keys linked to one key of [`Links`](@ref), first the two in the columns."""
-struct Linked{K} <: AbstractVector{Int32}
-    links::Links{K}
-    key::Int32
+struct Linked{K,V} <: AbstractVector{V}
+    links::Links{K,V}
+    key::K
 end
-Base.getindex(links::Links, key::Integer) = Linked(links, Int32(key))
-Base.size(found::Linked) = (found.links.first[found.key] == NOWHERE ? 0 : found.links.second[found.key] == NOWHERE ? 1 :
+Base.getindex(links::Links{K}, key) where {K} = Linked(links, typed(K, key))
+Base.size(found::Linked) = (isnone(found.links.first[found.key]) ? 0 : isnone(found.links.second[found.key]) ? 1 :
     2 + length(get(found.links.more, found.key, ())),)
 Base.getindex(found::Linked, n::Int) = n == 1 ? found.links.first[found.key] : n == 2 ? found.links.second[found.key] :
     found.links.more[found.key][n - 2]
 Base.setindex!(found::Linked, value, n::Int) = n == 1 ? (found.links.first[found.key] = value) :
     n == 2 ? (found.links.second[found.key] = value) : (found.links.more[found.key][n - 2] = value; touch!(found.links, found.key))
-Base.isempty(found::Linked) = found.links.first[found.key] == NOWHERE
-Base.haskey(links::Links, key::Integer) = links.first[key] != NOWHERE
+Base.isempty(found::Linked) = isnone(found.links.first[found.key])
+Base.haskey(links::Links{K}, key) where {K} = !isnone(links.first[typed(K, key)])
 
-function Base.push!(links::Links, key::Integer, n::Integer)::Links
-    if links.first[key] == NOWHERE
+function Base.push!(links::Links{K,V}, key, n)::Links where {K,V}
+    key = typed(K, key)
+    if isnone(links.first[key])
         links.first[key] = n
-    elseif links.second[key] == NOWHERE
+    elseif isnone(links.second[key])
         links.second[key] = n
     else
-        push!(get!(Vector{Int32}, links.more, key), n)
+        push!(get!(Vector{V}, links.more, key), n)
         touch!(links, key)
     end
     return links
@@ -246,8 +261,9 @@ end
 
 # A change of the keys that the dictionary of `links` holds marks the key for the catalog, as
 # the columns mark their own.
-touch!(links::Links, key::Integer) = (changes = links.first.changes; changes === nothing || mark!(changes, key); nothing)
-function Base.delete!(links::Links, key::Integer, n::Integer)::Links
+touch!(links::Links, key::Key) = (changes = links.first.changes; changes === nothing || mark!(changes, key); nothing)
+function Base.delete!(links::Links{K,V}, key, n)::Links where {K,V}
+    key = typed(K, key)
     found = links[key]
     at = findfirst(==(n), found)
     at === nothing && return links
@@ -257,7 +273,7 @@ function Base.delete!(links::Links, key::Integer, n::Integer)::Links
         found[m] = found[m + 1]
     end
     if last <= 2
-        found[last] = 0
+        found[last] = links.first.default
     else
         pop!(links.more[key])
         isempty(links.more[key]) && delete!(links.more, key)
@@ -278,7 +294,7 @@ struct Chain{T,K}
     first::T
 end
 # TODO(typed keys): `T` becomes `K` once every chain holds typed keys.
-Base.iterate(chain::Chain{T}, v::T=chain.first) where {T} = iszero(v isa Key ? v.index : v) ? nothing : (v, chain.next[v])
+Base.iterate(chain::Chain{T}, v::T=chain.first) where {T} = isnone(v) ? nothing : (v, chain.next[v])
 Base.IteratorSize(::Type{<:Chain}) = Base.SizeUnknown()
 Base.eltype(::Type{<:Chain{T}}) where {T} = T
 
@@ -437,7 +453,7 @@ mutable struct SharedRoots
     count::Int32
     matching::Int32
     hash::UInt64
-    rep::Int32
+    rep::ComputationKey
     conflicted::Bool
     shared_on::Bool
 end
@@ -529,20 +545,16 @@ earlier versions after it in `links`, and the count of items with at least one v
 `c` by its depth; `delete!(versions, x, c)` removes it.
 """
 mutable struct VersionTable
-    const latest::Column{Int32,IdKey}
-    const links::Links{IdKey}
+    const latest::Column{ComputationKey,IdKey}
+    const links::Links{IdKey,ComputationKey}
     items_count::Int
 end
-VersionTable(links::Links{IdKey}) = VersionTable(links.first, links, 0)
-# TODO(typed keys): untyped keys, while the code moves to typed ones.
-Base.getindex(table::VersionTable, x::IdKey) = table[x.index]
-Base.push!(table::VersionTable, x::IdKey, c, depth) = push!(table, x.index, c, depth)
-Base.delete!(table::VersionTable, x::IdKey, c) = delete!(table, x.index, c)
+VersionTable(links::Links{IdKey,ComputationKey}) = VersionTable(links.first, links, 0)
 
 Base.length(table::VersionTable) = table.items_count
-Base.getindex(table::VersionTable, x::Integer) = table.links[x]
+Base.getindex(table::VersionTable, x) = table.links[x]
 
-function Base.push!(table::VersionTable, x::Integer, c::Integer, depth::Column{Int32,ComputationKey})::VersionTable
+function Base.push!(table::VersionTable, x, c::ComputationKey, depth::Column{Int32,ComputationKey})::VersionTable
     found = table[x]
     isempty(found) && (table.items_count += 1)
     push!(table.links, x, c)
@@ -556,10 +568,10 @@ function Base.push!(table::VersionTable, x::Integer, c::Integer, depth::Column{I
     return table
 end
 
-function Base.delete!(table::VersionTable, x::Integer, c::Integer)::VersionTable
+function Base.delete!(table::VersionTable, x, c::ComputationKey)::VersionTable
     c in table[x] || return table
     delete!(table.links, x, c)
-    table.latest[x] == NOWHERE && (table.items_count -= 1)
+    isnone(table.latest[typed(IdKey, x)]) && (table.items_count -= 1)
     return table
 end
 
@@ -572,36 +584,32 @@ Computations waiting to run, grouped into priority buckets from 1 to `levels`, h
 removes `c`; `c in queue` reports whether `c` is queued.
 """
 mutable struct PriorityQueue
-    const buckets::Vector{Vector{Int32}}
+    const buckets::Vector{Vector{ComputationKey}}
     const level::Column{UInt8,ComputationKey}
     count::Int
 end
-PriorityQueue(levels::Integer) = PriorityQueue([Int32[] for _ in 1:levels], Column{UInt8,ComputationKey}(0x00), 0)
-# TODO(typed keys): untyped keys, while the code moves to typed ones.
-Base.in(c::ComputationKey, queue::PriorityQueue) = c.index in queue
-Base.push!(queue::PriorityQueue, c::ComputationKey, p::UInt8) = push!(queue, c.index, p)
-Base.delete!(queue::PriorityQueue, c::ComputationKey) = delete!(queue, c.index)
+PriorityQueue(levels::Integer) = PriorityQueue([ComputationKey[] for _ in 1:levels], Column{UInt8,ComputationKey}(0x00), 0)
 
 Base.length(queue::PriorityQueue) = queue.count
 Base.isempty(queue::PriorityQueue) = queue.count == 0
-Base.in(c::Integer, queue::PriorityQueue)::Bool = queue.level[c] != 0
+Base.in(c::ComputationKey, queue::PriorityQueue)::Bool = queue.level[c] != 0
 
-function Base.push!(queue::PriorityQueue, c::Integer, p::UInt8)::PriorityQueue
+function Base.push!(queue::PriorityQueue, c::ComputationKey, p::UInt8)::PriorityQueue
     queue.level[c] == p && return queue
     (queue.level[c] == 0) == (p == 0) || (queue.count += p == 0 ? -1 : 1)
     queue.level[c] = p
-    p == 0 || push!(queue.buckets[p], Int32(c))
+    p == 0 || push!(queue.buckets[p], c)
     return queue
 end
 
-function Base.delete!(queue::PriorityQueue, c::Integer)::PriorityQueue
+function Base.delete!(queue::PriorityQueue, c::ComputationKey)::PriorityQueue
     queue.level[c] == 0 && return queue
     queue.count -= 1
     queue.level[c] = 0x00
     return queue
 end
 
-function Base.pop!(queue::PriorityQueue)::Int32
+function Base.pop!(queue::PriorityQueue)::ComputationKey
     for level in length(queue.buckets):-1:1
         bucket = queue.buckets[level]
         while !isempty(bucket)
@@ -612,7 +620,7 @@ function Base.pop!(queue::PriorityQueue)::Int32
             return c
         end
     end
-    return Int32(0)
+    return NO_COMPUTATION
 end
 
 """
@@ -668,7 +676,7 @@ as a [`Stored`](@ref) to read from the stores. `previous` is the last result of 
 values of `previous` again.
 """
 struct Job
-    computation::Int32
+    computation::ComputationKey
     kind::UInt8
     f::Any
     arguments::Any
@@ -676,7 +684,7 @@ struct Job
     previous::Any
     revision::UInt64
 end
-const NO_JOB = Job(0, 0x00, nothing, (), (;), nothing, 0)
+const NO_JOB = Job(NO_COMPUTATION, 0x00, nothing, (), (;), nothing, 0)
 
 # A job that only describes values again: their labels, ids, members, metadata and `eager`.
 const DESCRIBE = 0x06
@@ -763,7 +771,7 @@ struct Write
     type::Type
     at::UInt64
     value::Any
-    computation::Int32
+    computation::ComputationKey
     key::Int32
 end
 
@@ -827,7 +835,7 @@ mutable struct Catalog
     ## it takes.
     const kind::Column{UInt8,ComputationKey}
     const target::Column{Int32,ComputationKey}
-    const input::Column{Int32,ComputationKey}
+    const input::Column{ComputationKey,ComputationKey}
     const argument::Column{Int32,ComputationKey}
     const group::Column{Int32,ComputationKey}
     const group_value::Column{Int32,ComputationKey}
@@ -840,11 +848,11 @@ mutable struct Catalog
     const result_type::Column{Type,ComputationKey}
     const described::Column{UInt64,ComputationKey}
     ## The subject and the message of each failed computation; see `subject`.
-    errors::Base.PersistentDict{Int32,Pair{String,String}}
+    errors::Base.PersistentDict{ComputationKey,Pair{String,String}}
     ## For each group process, the member values that it takes.
-    const group_members::Dict{Int32,GroupCallMembers}
+    const group_members::Dict{ComputationKey,GroupCallMembers}
     ## The computations given to `evaluate`, by their keys.
-    const computation::Dict{Int32,Computation}
+    const computation::Dict{ComputationKey,Computation}
     ## For each item that a computation is assigned to (see `assign!`), this computation, by the id
     ## of the item. The bookkeeper replaces the dictionary, so every task can read it.
     @atomic assigned::Base.PersistentDict{String,Computation}
@@ -852,8 +860,8 @@ mutable struct Catalog
     ## The *edges*: each says that a computation, the reader, reads the result of another, the input.
     ## For each edge, its input and its reader, and whether it is *weak*, from a member version to a
     ## group process.
-    const edge_input::Column{Int32,EdgeKey}
-    const edge_reader::Column{Int32,EdgeKey}
+    const edge_input::Column{ComputationKey,EdgeKey}
+    const edge_reader::Column{ComputationKey,EdgeKey}
     const weak::Column{Bool,EdgeKey}
 
     ## For each value: the key of its id; the computation that gave it; its type; its label; the
@@ -862,7 +870,7 @@ mutable struct Catalog
     ## in the data of the parent (see `positions`), or 0 and no ranges; its revision, under which the
     ## store of its type keeps it; its hash, for a group or a value described again.
     const idkey::Column{Int32,ItemKey}
-    const maker::Column{Int32,ItemKey}
+    const maker::Column{ComputationKey,ItemKey}
     const value_type::Column{Type,ItemKey}
     const value_label::Column{String,ItemKey}
     const value_members::Column{Union{Nothing,Vector{String}},ItemKey}
@@ -892,20 +900,20 @@ mutable struct Catalog
     const label::Column{String,IdKey}
     const type::Column{Type,IdKey}
     const source::Column{Int32,IdKey}
-    const read::Column{Int32,IdKey}
+    const read::Column{ComputationKey,IdKey}
     const claims::Column{Int32,IdKey}
     ## The *memberships*, pairs of a member and a group, both by their id keys (see
     ## [`Pipeline.jl`](Pipeline.md)): for each one that more than one value states, how many do;
     ## for each value, the memberships that it states, sorted. For each id, the groups in which it
     ## has a membership, and for each group, its members as they joined in `propagate!`. For each
-    ## value, the groups that hold it, also through its source item, and the group processes that
+    ## id, the groups that hold it, also through its source item, and the group processes that
     ## take it.
     const memberships::Dict{Tuple{Int32,Int32},Int32}
     const stated::Dict{Int32,Vector{Tuple{Int32,Int32}}}
-    const parents::Links{IdKey}
+    const parents::Links{IdKey,Int32}
     const members::Dict{Int32,Set{Int32}}
-    const groups::Links{ItemKey}
-    const group_calls::Links{ItemKey}
+    const groups::Links{IdKey,Int32}
+    const group_calls::Links{IdKey,ComputationKey}
     ## For each id, the values of its *subitems*, the values whose `value_parent` it is (see
     ## `set_parent!`). The bookkeeper puts a new vector in the cell at each change, so a window reads
     ## it without the bookkeeper.
@@ -927,19 +935,19 @@ mutable struct Catalog
     ## `next_call`.
     const first_value::Column{Int32,ComputationKey}
     const outputs::Column{Int32,ComputationKey}
-    const first_call::Column{Int32,ComputationKey}
-    const next_call::Column{Int32,ComputationKey}
+    const first_call::Column{ComputationKey,ComputationKey}
+    const next_call::Column{ComputationKey,ComputationKey}
     ## The number of the type under which `type_counts` counts it, 0 for none.
     const tally::Column{Int32,ComputationKey}
     ## the keys of the ids in conflict of each computation (see `replace_outputs!`).
-    const conflicts::Dict{Int32,Vector{Int32}}
+    const conflicts::Dict{ComputationKey,Vector{Int32}}
     ## The key of each computation given to `evaluate`.
-    const evaluated::Dict{Computation,Int32}
+    const evaluated::Dict{Computation,ComputationKey}
     ## For each item that computations assigned to other items take (see `Latest`), these
     ## computations.
-    const followers::Dict{Int32,Vector{Int32}}
+    const followers::Dict{Int32,Vector{ComputationKey}}
     ## The keys of removed computations, which later computations take, and the highest key.
-    const free_computations::Vector{Int32}
+    const free_computations::Vector{ComputationKey}
     computations::Int32
 
     ## For each computation, the first of the edges of its inputs and the first of the edges of its
@@ -1006,11 +1014,11 @@ mutable struct Catalog
     ## computations that are current or failed now, with whether their result changed, and the
     ## computations whose inputs are all current or failed; the computations that a request reaches;
     ## and the group processes that a request reached, whose members it asks for next (see `ask_members!`).
-    const marks::Vector{Int32}
-    const settles::Vector{Tuple{Int32,Bool}}
-    const ready::Vector{Int32}
-    const demanded::Vector{Int32}
-    const asks::Vector{Int32}
+    const marks::Vector{ComputationKey}
+    const settles::Vector{Tuple{ComputationKey,Bool}}
+    const ready::Vector{ComputationKey}
+    const demanded::Vector{ComputationKey}
+    const asks::Vector{ComputationKey}
     ## The work of the pipeline that `propagate!` does first: the versions whose calls follow their
     ## values again, each a computation and the key of an id (see `sync_downstream!`); the ids
     ## whose memberships follow their latest value again (see `restate!`); and the ids that got
@@ -1019,7 +1027,7 @@ mutable struct Catalog
     ## that a group process follows next, each with its change (see `sync_group_call_member!`). The
     ## values of a computation before its new result, the ids that it gives, and the ids of which it
     ## gives a version (see `replace_outputs!`).
-    const refreshes::Vector{Tuple{Int32,Int32}}
+    const refreshes::Vector{Tuple{ComputationKey,Int32}}
     const restates::Vector{Int32}
     const joins::Vector{Int32}
     const moves::Vector{Tuple{Int32,Int32}}
@@ -1031,7 +1039,7 @@ mutable struct Catalog
     ## and a member, and of a group process and an item that it takes, and the items whose assigned
     ## computation changed (see `Catalog.jl`).
     const written::@NamedTuple{items::Changes, computations::Changes, edges::Changes, values::Changes,
-        members::Set{Tuple{Int32,Int32}}, taken::Set{Tuple{Int32,Int32}}, selections::Set{Int32}}
+        members::Set{Tuple{Int32,Int32}}, taken::Set{Tuple{ComputationKey,Int32}}, selections::Set{Int32}}
 end
 
 """

@@ -145,7 +145,7 @@ function Catalog()
     items, computations, edges, values = Changes(), Changes(), Changes(), Changes()
     column(T, default, K, changes=nothing) = Column{T,K}(default, changes)
     ints(K, changes=nothing) = Column{Int32,K}(Int32(0), changes)
-    links(K, changes) = Links(ints(K, changes), ints(K, changes), Dict{Int32,Vector{Int32}}())
+    links(V, default, K, changes) = Links(column(V, default, K, changes), column(V, default, K, changes), Dict{K,Vector{V}}())
     ## Each field by its name, so that the fields of `Catalog` can come in any order.
     fields = (;
         ids=IdTable(Dict{String,Int32}(), column(String, "", IdKey, items), ReentrantLock()),
@@ -154,7 +154,7 @@ function Catalog()
         owner=ints(IdKey, items),
         kind=column(UInt8, 0x00, ComputationKey, computations),
         target=ints(ComputationKey, computations),
-        input=ints(ComputationKey, computations),
+        input=column(ComputationKey, NO_COMPUTATION, ComputationKey, computations),
         argument=ints(ComputationKey, computations),
         group=ints(ComputationKey, computations),
         group_value=ints(ComputationKey, computations),
@@ -163,15 +163,15 @@ function Catalog()
         result=column(UInt64, UInt64(0), ComputationKey, computations),
         result_type=column(Type, Nothing, ComputationKey, computations),
         described=column(UInt64, UInt64(0), ComputationKey, computations),
-        errors=Base.PersistentDict{Int32,Pair{String,String}}(),
-        group_members=Dict{Int32,GroupCallMembers}(),
-        computation=Dict{Int32,Computation}(),
+        errors=Base.PersistentDict{ComputationKey,Pair{String,String}}(),
+        group_members=Dict{ComputationKey,GroupCallMembers}(),
+        computation=Dict{ComputationKey,Computation}(),
         assigned=Base.PersistentDict{String,Computation}(),
-        edge_input=ints(EdgeKey, edges),
-        edge_reader=ints(EdgeKey, edges),
+        edge_input=column(ComputationKey, NO_COMPUTATION, EdgeKey, edges),
+        edge_reader=column(ComputationKey, NO_COMPUTATION, EdgeKey, edges),
         weak=column(Bool, false, EdgeKey, edges),
         idkey=ints(ItemKey, values),
-        maker=ints(ItemKey, values),
+        maker=column(ComputationKey, NO_COMPUTATION, ItemKey, values),
         value_type=column(Type, NoResult, ItemKey, values),
         value_label=column(String, "", ItemKey, values),
         value_members=column(Union{Nothing,Vector{String}}, nothing, ItemKey, values),
@@ -184,19 +184,19 @@ function Catalog()
         metadata=MetadataColumns(values),
         code_revisions=Dict{Tuple{UInt8,Int32,Int32},UInt64}(),
         method_revisions=UInt64[],
-        versions=VersionTable(links(IdKey, items)),
+        versions=VersionTable(links(ComputationKey, NO_COMPUTATION, IdKey, items)),
         value=ints(IdKey, items),
         label=column(String, "", IdKey, items),
         type=column(Type, Any, IdKey, items),
         source=ints(IdKey, items),
-        read=ints(IdKey, items),
+        read=column(ComputationKey, NO_COMPUTATION, IdKey, items),
         claims=ints(IdKey, items),
         memberships=Dict{Tuple{Int32,Int32},Int32}(),
         stated=Dict{Int32,Vector{Tuple{Int32,Int32}}}(),
-        parents=links(IdKey, items),
+        parents=links(Int32, Int32(0), IdKey, items),
         members=Dict{Int32,Set{Int32}}(),
-        groups=links(ItemKey, items),
-        group_calls=links(ItemKey, nothing),
+        groups=links(Int32, Int32(0), IdKey, items),
+        group_calls=links(ComputationKey, NO_COMPUTATION, IdKey, nothing),
         subitems=column(Vector{Int32}, NO_SUBITEMS, IdKey),
         shared=Dict{Int32,SharedRoots}(),
         stating=Dict{Int32,Int32}(),
@@ -205,13 +205,13 @@ function Catalog()
         height=ints(ComputationKey, computations),
         first_value=ints(ComputationKey, computations),
         outputs=column(Int32, Int32(-1), ComputationKey, computations),
-        first_call=ints(ComputationKey, computations),
-        next_call=ints(ComputationKey, computations),
+        first_call=column(ComputationKey, NO_COMPUTATION, ComputationKey, computations),
+        next_call=column(ComputationKey, NO_COMPUTATION, ComputationKey, computations),
         tally=ints(ComputationKey, computations),
-        conflicts=Dict{Int32,Vector{Int32}}(),
-        evaluated=Dict{Computation,Int32}(),
-        followers=Dict{Int32,Vector{Int32}}(),
-        free_computations=Int32[],
+        conflicts=Dict{ComputationKey,Vector{Int32}}(),
+        evaluated=Dict{Computation,ComputationKey}(),
+        followers=Dict{Int32,Vector{ComputationKey}}(),
+        free_computations=ComputationKey[],
         computations=Int32(0),
         first_input=column(EdgeKey, NO_EDGE, ComputationKey, computations),
         first_reader=column(EdgeKey, NO_EDGE, ComputationKey, computations),
@@ -247,12 +247,12 @@ function Catalog()
         signatures=Dict{Tuple{UInt8,Int32,Int32},Type}(),
         codes=Dict{Tuple{UInt8,Int32,Int32},Code}(),
         queue=PriorityQueue(VIEWED_ITEM),
-        marks=Int32[],
-        settles=Tuple{Int32,Bool}[],
-        ready=Int32[],
-        demanded=Int32[],
-        asks=Int32[],
-        refreshes=Tuple{Int32,Int32}[],
+        marks=ComputationKey[],
+        settles=Tuple{ComputationKey,Bool}[],
+        ready=ComputationKey[],
+        demanded=ComputationKey[],
+        asks=ComputationKey[],
+        refreshes=Tuple{ComputationKey,Int32}[],
         restates=Int32[],
         joins=Int32[],
         moves=Tuple{Int32,Int32}[],
@@ -261,7 +261,7 @@ function Catalog()
         output_ids=Int32[],
         given_ids=Int32[],
         written=(; items, computations, edges, values, members=Set{Tuple{Int32,Int32}}(),
-            taken=Set{Tuple{Int32,Int32}}(), selections=Set{Int32}()),
+            taken=Set{Tuple{ComputationKey,Int32}}(), selections=Set{Int32}()),
     )
     return Catalog((fields[name] for name in fieldnames(Catalog))...)
 end
@@ -286,7 +286,7 @@ struct SourceIds <: AbstractVector{String}
 end
 Base.size(sources::SourceIds) = size(sources.catalog.ids.to_id)
 Base.getindex(sources::SourceIds, n::Integer) = let catalog = sources.catalog
-    catalog.versions.latest[n] == NOWHERE ? "" : catalog.ids[catalog.source[n]]
+    catalog.versions.latest[n] == NO_COMPUTATION ? "" : catalog.ids[catalog.source[n]]
 end
 
 """
@@ -301,10 +301,10 @@ stay as they were published.
 """
 struct Version
     catalog::Catalog
-    columns::@NamedTuple{id::Column{String,IdKey}, version::Column{Int32,IdKey}, label::Column{String,IdKey}, type::Column{Type,IdKey},
+    columns::@NamedTuple{id::Column{String,IdKey}, version::Column{ComputationKey,IdKey}, label::Column{String,IdKey}, type::Column{Type,IdKey},
         value::Column{Int32,IdKey}, groups::GroupIds, source::SourceIds}
     metadata::Dict{Symbol,Column}
-    errors::Base.PersistentDict{Int32,Pair{String,String}}
+    errors::Base.PersistentDict{ComputationKey,Pair{String,String}}
     counts::WorkspaceCounts
     types::Vector{Pair{Type,TypeCounts}}
     generation::Int
@@ -389,7 +389,7 @@ mutable struct Views
     unsaved::Bool
     ## The errors that a read of `errors` last listed, with their computations in the order of the
     ## list; see `read`.
-    failures::Pair{Any,Vector{Int32}}
+    failures::Pair{Any,Vector{ComputationKey}}
     ## Notified when the revision of an address may have changed, and when the workspace stops: it
     ## wakes `tell!`.
     const event::Base.Event

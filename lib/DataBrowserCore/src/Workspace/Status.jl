@@ -46,7 +46,7 @@ What a failed computation computes, for a reader: the source item it reads, or t
 source group, the value its `process` takes, or else its computation, with the ids of the values
 among its arguments, as in `fit("a/1")`.
 """
-function subject(workspace::Workspace, c::Integer)::String
+function subject(workspace::Workspace, c::ComputationKey)::String
     catalog = workspace.catalog
     return catalog.kind[c] == EVALUATE ? id(readable(workspace, catalog.computation[c])) : catalog.ids[catalog.target[c]]
 end
@@ -57,7 +57,7 @@ item, or of the source for the group of the source; the `process` of a value, of
 values of its members, or of a member with the value of its group; or the computation given to
 `evaluate`. For example, `Failed to read a.csv from DirectorySource("data")`.
 """
-function failed_call(workspace::Workspace, c::Integer)::String
+function failed_call(workspace::Workspace, c::ComputationKey)::String
     catalog, x = workspace.catalog, subject(workspace, c)
     kind = catalog.kind[c]
     kind == READ && return "Failed to read $x from $(DataBrowserAPI.source_description(source_of(workspace, catalog.target[c])))"

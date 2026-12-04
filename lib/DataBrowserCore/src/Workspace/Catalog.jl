@@ -251,13 +251,13 @@ value_columns(catalog::Catalog) = (catalog.idkey, catalog.maker, catalog.value_t
     catalog.next_claim, catalog.uses)
 
 # One cell after the other, through the tuple, so that each call knows the type of its column.
-function encode_cells(io::IO, catalog_file::CatalogFile, columns::Tuple, key::Integer)::Nothing
+function encode_cells(io::IO, catalog_file::CatalogFile, columns::Tuple, key)::Nothing
     isempty(columns) && return nothing
     column = first(columns)
     encode(io, catalog_file, eltype(column), column[key])
     return encode_cells(io, catalog_file, Base.tail(columns), key)
 end
-function decode_cells!(io::IO, catalog_file::CatalogFile, columns::Tuple, key::Integer)::Nothing
+function decode_cells!(io::IO, catalog_file::CatalogFile, columns::Tuple, key)::Nothing
     isempty(columns) && return nothing
     column = first(columns)
     column[key] = decode(io, catalog_file, eltype(column))
@@ -274,11 +274,11 @@ function encode_item(io::IO, catalog_file::CatalogFile, catalog::Catalog, x::Int
     item isa Vector{String} && encode(io, catalog_file, Vector{String}, item)
     item isa Union{Type,AbstractDataSourceItem} && encode(io, catalog_file, Type, source_item_type(item))
     for links in (catalog.versions.links, catalog.parents, catalog.groups)
-        encode(io, catalog_file, Vector{Int32}, links[x])
+        encode(io, catalog_file, Vector{eltype(links.first)}, links[x])
     end
     r = get(catalog.shared, x, nothing)
     write(io, r !== nothing)
-    r === nothing || write(io, r.count, r.matching, r.hash, r.rep, r.conflicted, r.shared_on)
+    r === nothing || write(io, r.count, r.matching, r.hash, r.rep.index, r.conflicted, r.shared_on)
     write(io, get(catalog.stating, x, Int32(0)))
     counted(g) = get(catalog.memberships, (x, g), Int32(1))
     write(io, UInt32(count(g -> counted(g) > 1, catalog.parents[x])))
@@ -294,9 +294,9 @@ function decode_item!(io::IO, catalog_file::CatalogFile, catalog::Catalog, x::In
     kind = read(io, UInt8)
     catalog.source_item[x] = kind == 0x00 ? nothing : kind == 0x01 ? decode(io, catalog_file, Vector{String}) : decode(io, catalog_file, Type)
     for links in (catalog.versions.links, catalog.parents, catalog.groups)
-        foreach(n -> push!(links, x, n), decode(io, catalog_file, Vector{Int32}))
+        foreach(n -> push!(links, x, n), decode(io, catalog_file, Vector{eltype(links.first)}))
     end
-    read(io, Bool) && (catalog.shared[x] = SharedRoots(read(io, Int32), read(io, Int32), read(io, UInt64), read(io, Int32), read(io, Bool), read(io, Bool)))
+    read(io, Bool) && (catalog.shared[x] = SharedRoots(read(io, Int32), read(io, Int32), read(io, UInt64), ComputationKey(read(io, Int32)), read(io, Bool), read(io, Bool)))
     w = read(io, Int32)
     w == NOWHERE || (catalog.stating[x] = w)
     for _ in 1:read(io, UInt32)
@@ -389,7 +389,7 @@ end
 # (see `encode_call`). When the call cannot be saved, as with a closure, its bytes are empty, and
 # opening removes the computation. The call of a computation assigned to an item is in the
 # selections.
-function encode_computation(io::IO, catalog_file::CatalogFile, catalog::Catalog, c::Int32)::Nothing
+function encode_computation(io::IO, catalog_file::CatalogFile, catalog::Catalog, c::ComputationKey)::Nothing
     encode_cells(io, catalog_file, computation_columns(catalog), c)
     conflicts = get(catalog.conflicts, c, nothing)
     conflicts === nothing ? write(io, UInt32(0)) : encode(io, catalog_file, Vector{Int32}, conflicts)
@@ -415,7 +415,10 @@ function encode_computation(io::IO, catalog_file::CatalogFile, catalog::Catalog,
     return nothing
 end
 
-function decode_computation!(io::IO, catalog_file::CatalogFile, catalog::Catalog, c::Int32)::Nothing
+# TODO(typed keys): the changes of the table, and the keys of `catalog.lmdb`, are untyped.
+encode_computation(io::IO, catalog_file::CatalogFile, catalog::Catalog, c::Int32) = encode_computation(io, catalog_file, catalog, ComputationKey(c))
+
+function decode_computation!(io::IO, catalog_file::CatalogFile, catalog::Catalog, c::ComputationKey)::Nothing
     decode_cells!(io, catalog_file, computation_columns(catalog), c)
     conflicts = decode(io, catalog_file, Vector{Int32})
     isempty(conflicts) || (catalog.conflicts[c] = conflicts)
@@ -478,6 +481,8 @@ decode_edge!(io::IO, catalog_file::CatalogFile, catalog::Catalog, e::Int32) = de
 # The key of a pair of keys, which LMDB orders by the first, then by the second: the entries of
 # one group, or one group process, are next to each other.
 pair_key((a, b)::Tuple{Int32,Int32}) = UInt64(a) << 32 | UInt64(b)
+# TODO(typed keys): the first of the pair is typed.
+pair_key((a, b)::Tuple{Key,Int32}) = pair_key((a.index, b))
 pair(key::UInt64) = (Int32(key >> 32), Int32(key & 0xffffffff))
 
 # A member of a group holds nothing; an item that a group process takes holds the edge that the
@@ -487,7 +492,7 @@ pair(key::UInt64) = (Int32(key >> 32), Int32(key & 0xffffffff))
 function encode_member(io::IO, catalog::Catalog, (g, m)::Tuple{Int32,Int32})::Bool
     return m in get(catalog.members, g, ())
 end
-function encode_taken(io::IO, catalog::Catalog, (c, x)::Tuple{Int32,Int32})::Bool
+function encode_taken(io::IO, catalog::Catalog, (c, x)::Tuple{ComputationKey,Int32})::Bool
     taken = get(catalog.group_members, c, nothing)
     found = taken === nothing ? nothing : get(taken.versions, x, nothing)
     found === nothing && return false
@@ -495,7 +500,7 @@ function encode_taken(io::IO, catalog::Catalog, (c, x)::Tuple{Int32,Int32})::Boo
     return true
 end
 decode_member!(io::IO, catalog::Catalog, (g, m)::Tuple{Int32,Int32}) = (push!(get!(Set{Int32}, catalog.members, g), m); nothing)
-function decode_taken!(io::IO, catalog::Catalog, (c, x)::Tuple{Int32,Int32})::Nothing
+function decode_taken!(io::IO, catalog::Catalog, (c, x)::Tuple{ComputationKey,Int32})::Nothing
     taken = get(catalog.group_members, c, nothing)
     taken === nothing && error("the catalog has an item taken by a computation that is no group process")
     taken.versions[x] = (edge=EdgeKey(read(io, Int32)), term=read(io, UInt64), paths=read(io, Int32))
@@ -568,7 +573,7 @@ function take_batch!(catalog_file::CatalogFile, catalog::Catalog)::Batch
     empty!(batch.selections)
     for n in written.selections
         c, start = assigned(catalog, n), position(io)
-        stop = c == NOWHERE || !haskey(catalog.computation, c) ? -1 : try
+        stop = c == NO_COMPUTATION || !haskey(catalog.computation, c) ? -1 : try
             write(io, SELECTIONS_VERSION)
             encode_call(io, catalog_file, catalog.computation[c])
             position(io)
@@ -777,11 +782,11 @@ function load_catalog(catalog_file::CatalogFile, project::AbstractProject)::Cata
         end
         decode_counts!(IOBuffer(counts), catalog_file, catalog)
         each_entry((x, io) -> decode_item!(io, catalog_file, catalog, x), txn, catalog_file.items)
-        each_entry((c, io) -> decode_computation!(io, catalog_file, catalog, c), txn, catalog_file.computations)
+        each_entry((c, io) -> decode_computation!(io, catalog_file, catalog, ComputationKey(c)), txn, catalog_file.computations)
         each_entry((e, io) -> decode_edge!(io, catalog_file, catalog, e), txn, catalog_file.edges)
         each_entry((v, io) -> decode_value!(io, catalog_file, catalog, v), txn, catalog_file.values)
         each_entry((key, io) -> decode_member!(io, catalog, pair(key)), txn, catalog_file.members, UInt64)
-        each_entry((key, io) -> decode_taken!(io, catalog, pair(key)), txn, catalog_file.taken, UInt64)
+        each_entry((key, io) -> decode_taken!(io, catalog, ((c, x) = pair(key); (ComputationKey(c), x))), txn, catalog_file.taken, UInt64)
     catch error
         @warn "The catalog of the workspace could not be read: everything is computed again" exception=error
         LMDB.abort(txn)
@@ -803,7 +808,7 @@ function load_catalog(catalog_file::CatalogFile, project::AbstractProject)::Cata
     ## `confirm_code!`). A computation that failed before it could compute its revision runs again,
     ## and the computations given to `evaluate` that were not read leave.
     fill!(catalog.counts, 0)
-    for c in Int32(1):catalog.computations
+    for c in eachkey(ComputationKey, catalog.computations)
         state = catalog.state[c]
         state == REMOVED && continue
         if catalog.kind[c] == EVALUATE && !haskey(catalog.computation, c)
@@ -824,15 +829,15 @@ function load_catalog(catalog_file::CatalogFile, project::AbstractProject)::Cata
     ## decided at the first pass. A group process waits for no member version: none has a priority yet.
     for e in eachkey(EdgeKey, catalog.edges)
         reader = catalog.edge_reader[e]
-        (reader == NOWHERE || catalog.weak[e] || !(catalog.state[catalog.edge_input[e]] in (MISSING, STALE))) && continue
+        (reader == NO_COMPUTATION || catalog.weak[e] || !(catalog.state[catalog.edge_input[e]] in (MISSING, STALE))) && continue
         catalog.pending[e] = true
         catalog.waiting[reader] += 1
     end
-    for c in Int32(1):catalog.computations
+    for c in eachkey(ComputationKey, catalog.computations)
         catalog.state[c] in (MISSING, STALE) && catalog.waiting[c] == 0 && push!(catalog.ready, c)
     end
     ## The calls of `process` that take an `eager` value run without being asked, as when they were made.
-    for c in 1:catalog.computations
+    for c in eachkey(ComputationKey, catalog.computations)
         catalog.state[c] != REMOVED && catalog.kind[c] in (PROCESS, GROUP, MEMBER) && catalog.value_eager[catalog.argument[c]] &&
             want!(catalog, c, BACKGROUND_ITEM)
     end
@@ -870,7 +875,7 @@ function restore_selections!(workspace::Workspace)::Nothing
         end
     end
     foreach(x -> push!(catalog.written.selections, get!(catalog.ids, x)), dropped)
-    for c in Int32(1):catalog.computations
+    for c in eachkey(ComputationKey, catalog.computations)
         catalog.kind[c] == ASSIGNED && catalog.state[c] != REMOVED && !haskey(catalog.computation, c) && delete_pipeline_tree!(workspace, c)
     end
     return nothing
@@ -929,7 +934,7 @@ function write_items!(items::Items, version::Version, unwritten::Set{Int32})::No
     for n in unwritten
         x, c = columns.id[n], columns.version[n]
         push!(keys, columns.value[n])
-        c == NOWHERE && (push!(rows, x => nothing); continue)
+        c == NO_COMPUTATION && (push!(rows, x => nothing); continue)
         state = catalog.state[c]
         error = state == ERRORED ? last(get(version.errors, c, "" => "")) : missing
         ## The items whose versions the computation read. Another task changes the edges meanwhile,
