@@ -205,6 +205,77 @@ Each row is a kind of Manim animation:
   included: it lands on the part as the camera sees it at that moment, and the live view takes
   over. The author chooses between an SVG and the viewer when they save the figure from Julia.
 
+### What each program adds
+
+Tanim works alone, and each program added to it lets more things move. Each row adds to the one
+above:
+
+| Programs | What moves in the browser |
+|---|---|
+| Tanim | Tanim's own text, equations and drawings, with the transitions of the library |
+| Tanim and WgpuMakie | also Makie figures: saved states and frames, as SVG or in the viewer |
+| Tanim, WgpuMakie and Grafico | also parts named after the data they show, and Grafico's motion functions as transitions |
+| the same, with compiled code | also a figure's own Julia code that runs on every frame |
+
+### Code that runs on every frame
+
+Some animations are code that runs on every frame. In Manim, these are *updaters*, functions
+that change a shape from a value, such as `time` or a `ValueTracker`, at each frame. Most of
+Manim's gallery uses them. The author writes such a function in Julia, and the browser has no
+Julia, so a saved figure carries the function in one of three forms. The author picks one when
+saving:
+
+```text
+  the figure's function: y = sin.(x .+ t), at each value of t
+   │
+   ├─ saved      WgpuMakie runs it at each frame        plays in any browser;
+   │             while saving, and writes the shapes    only the values it saved
+   │
+   ├─ compiled   WasmTarget turns it into WebAssembly;  any value of t or of a slider;
+   │             the runtime calls it at each frame     only what maps onto drawn shapes
+   │
+   └─ live       Julia connects to the open page        anything Julia can do;
+                 and draws the figure                   needs Julia running
+```
+
+**Saved shapes stay small for most animations.** Two scenes of Manim's gallery, recorded by
+`tanim-claude/probes/manim-examples/record.py` at 30 frames a second, gzipped:
+
+| Manim scene | What it shows | As states and transitions | Every shape at every frame |
+|---|---|---|---|
+| `OpeningManim` | text and equations that change, then a grid bent by a function: 10 steps, 15 s | 44 kB | 5,736 kB |
+| `SineCurveUnitCircle` | a dot on a circle draws a sine curve: updaters on 255 of 285 frames | 81 kB | 631 kB |
+
+In `OpeningManim`, every animation is a transition of the library, and no shape needs saving frame by
+frame. In `SineCurveUnitCircle`, the updaters change shapes on almost every frame, and the saved
+shapes of those frames make up nearly all of its 81 kB. A slider, however, can take any value, so a
+saved figure can only follow a slider at the values it saved.
+
+**Compiled code reaches only what maps straight onto drawn shapes.** The author's function is
+usually simple enough for WasmTarget. Makie's own code, between that function and the shapes it
+draws, is not:
+
+```text
+ the author's function       Makie's recipe code               what is drawn
+ sin.(x .+ t)          ──►   turns data into shapes:     ──►   lines, points, meshes,
+ compiles                    bars, contours, histograms,       text, images
+                             axis limits, ticks, layout
+                             does not compile: untyped
+                             dictionaries, FreeType for text
+```
+
+So a compiled figure can change the points of a line or a scatter plot, the vertices of a mesh, the
+heights of a surface, the values of an image, colors and transforms. A bar plot, a contour or a
+histogram cannot follow the value, and the axes keep the limits and ticks they had when saved. For
+an SVG, the runtime writes the function's arrays into the shapes of the page; for the viewer, it
+hands them to the graphics card. TODO: the compiled function and WgpuMakie's viewer are two
+WebAssembly modules in one page; nobody has tried this yet.
+
+**WgpuMakie compiles the figure when it saves it**, because it owns the figure's computation.
+DataBrowser's compiled views, in [the embeddable visualization
+plan](DataBrowser%20embeddable%20visualization%20plan.md), reuse the same step for whole views of a
+workspace.
+
 ## Examples to write out
 
 WIP. Each one as the code its author writes, in Typst and in Julia.
