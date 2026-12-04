@@ -451,8 +451,6 @@ function _reactive_figure(plot,args...;figure_kw=(;),figure=(;),kwargs...)
     fig
 end
 
-_axis_reactive(plot::Graphic) = any(step -> any(_hasobs,values(step)),plot.coords)
-
 const ReactiveComposable = Union{ComposablePlot,ObservablePlot}
 Base.hcat(plots::ReactiveComposable...) = ComposedFigure([(1,j)=>p for (j,p) in enumerate(plots)])
 Base.vcat(plots::ReactiveComposable...) = ComposedFigure([(i,1)=>p for (i,p) in enumerate(plots)])
