@@ -74,7 +74,11 @@ fitted = @plot data(rows) * mapping(:x => "Time (s)", :y => "Reading (V)") begin
     f = fit(line, (a = 1.0, b = 0.0))
     f * visual(Lines)
 end
-colored = Grafico.set_mapping(fitted, 1, :color, :parity)
+colored = @plot data(rows) * mapping(:x => "Time (s)", :y => "Reading (V)") begin
+    mapping(color = :parity) * visual(Scatter)
+    f = fit(line, (a = 1.0, b = 0.0))
+    f * visual(Lines)
+end
 
 save("readings.svg", :points => points, :fitted => fitted, :colored => colored)
 ```
