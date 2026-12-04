@@ -242,18 +242,18 @@ function TablePart(workspace::Workspace, version::Version, ids::Vector{String}, 
     ## The metadata keys that the columns of the items take for their own names are left out, as `ItemTable` does.
     names = names === nothing ? [:id, :label, :groups, :tags, sort!([key for key in keys(version.metadata) if !(key in own) && key !== :data])..., :readiness] :
         Symbol.(names)
-    numbers = Int32[number(version, x) for x in ids]
+    idkeys = Int32[idkey(version, x) for x in ids]
     tagged = (@atomic workspace.shared).tags
     function cells(name)
         name === :id && return ids
-        name === :label && return String[version.columns.label[n] for n in numbers]
-        name === :groups && return Vector{String}[copy(version.columns.groups[n]) for n in numbers]
+        name === :label && return String[version.columns.label[n] for n in idkeys]
+        name === :groups && return Vector{String}[copy(version.columns.groups[n]) for n in idkeys]
         name === :tags && return Vector{String}[[tag.name for tag in tags(tagged, x)] for x in ids]
-        name === :readiness && return String[READINESS_TEXT[Integer(readiness(version.catalog, version.columns.version[n]))+1] for n in numbers]
+        name === :readiness && return String[READINESS_TEXT[Integer(readiness(version.catalog, version.columns.version[n]))+1] for n in idkeys]
         haskey(version.metadata, name) || throw(ArgumentError("The items have no column '$name'"))
         ## The metadata of an item sits at the key of its latest value that has a result.
         column = version.metadata[name]
-        return eltype(column)[column[version.columns.value[n]] for n in numbers]
+        return eltype(column)[column[version.columns.value[n]] for n in idkeys]
     end
     return TablePart(names, AbstractVector[cells(name) for name in names])
 end
@@ -593,12 +593,12 @@ function tell!(views::Views, workspace::Workspace)::Nothing
         ## The ids of the items that changed, together with a version of the table that shows the
         ## changes.
         table = workspace.items
-        version, numbers = @lock table.lock begin
-            numbers, table.untold = table.untold, Set{Int32}()
-            (@atomic table.version), numbers
+        version, idkeys = @lock table.lock begin
+            idkeys, table.untold = table.untold, Set{Int32}()
+            (@atomic table.version), idkeys
         end
         shared = @atomic workspace.shared
-        changed = String[version.columns.id[n] for n in numbers]
+        changed = String[version.columns.id[n] for n in idkeys]
         if tagged !== nothing && shared.tags !== tagged
             before, after, defined = tagged.assignments, shared.tags.assignments, isequal(tagged.catalog, shared.tags.catalog)
             append!(changed, x for x in union(keys(before), keys(after))
@@ -643,7 +643,7 @@ function tell!(views::Views, workspace::Workspace)::Nothing
         union!(intersect!(waiting, keys(taken)), filter(in(moved), keys(taken)))
         asked = filter(subscribed) do input
             found = key(workspace, input.computation, nothing)
-            found == 0 || readiness(catalog, found) in (UNPROCESSED, OUTDATED)
+            found == NOWHERE || readiness(catalog, found) in (UNPROCESSED, OUTDATED)
         end
         isempty(waiting) && isempty(asked) || onbookkeeper(workspace) do
             workspace.closed && return nothing
@@ -789,8 +789,8 @@ function fetch_argument(workspace::Workspace, input::Link)
 end
 function fetch_argument(workspace::Workspace, input::ViewInput)
     version = @atomic workspace.items.version
-    numbers = filter!(!iszero, Int32[number(version, x) for x in items(workspace, input)])
-    return ItemTable(workspace, version, (@atomic workspace.shared), numbers)
+    idkeys = filter!(!iszero, Int32[idkey(version, x) for x in items(workspace, input)])
+    return ItemTable(workspace, version, (@atomic workspace.shared), idkeys)
 end
 
 # The revision of an input among the arguments of `identity(input)`: the revision of the
@@ -804,7 +804,7 @@ function argument_revision(workspace::Workspace, input::ViewInput)::UInt64
     seed = hash(:items)
     for x in items(workspace, input)
         n = workspace.catalog.ids[x]
-        seed = hash(n == 0 ? UInt64(0) : workspace.catalog.result[workspace.catalog.versions.latest[n]], hash(x, seed))
+        seed = hash(n == NOWHERE ? UInt64(0) : workspace.catalog.result[workspace.catalog.versions.latest[n]], hash(x, seed))
     end
     return seed
 end
@@ -932,14 +932,14 @@ of their last value.
 function subitems(workspace::Workspace, x::AbstractString)
     catalog = workspace.catalog
     n = catalog.ids[x]
-    n == 0 && error("The workspace has no item with the id '$x'")
+    n == NOWHERE && error("The workspace has no item with the id '$x'")
     found = @NamedTuple{id::String, indices::Vector{Vector{StepRange{Int,Int}}}}[]
     stale = Int32[]
-    ## The bookkeeper replaces the cell at each change, so the vector stays as it is read; a value
-    ## freed in the meantime has no number.
+    ## The bookkeeper replaces the cell at each change, so the vector stays as it is read; an item
+    ## freed in the meantime has no id key.
     for v in catalog.subitems[n]
-        m = catalog.number[v]
-        m == 0 && continue
+        m = catalog.idkey[v]
+        m == NOWHERE && continue
         push!(found, (; id=catalog.ids[m], indices=catalog.value_parentindices[v]))
         catalog.state[catalog.maker[v]] in (MISSING, STALE) && push!(stale, catalog.maker[v])
     end
@@ -989,7 +989,7 @@ every tenth row and column, which is what a client asks for when its window has 
 the array has elements.
 
 The fields of a structure are the fields of a struct, the entries of a dictionary by the text of
-their keys, or the elements of a tuple by their numbers. Each entry of `fields` holds the `name`
+their keys, or the elements of a tuple by their id keys. Each entry of `fields` holds the `name`
 of the field, its `kind`, its `summary` and its `value` when the field is a scalar or a text of
 at most 200 bytes. The `summary` is the name of the type of the field, after its size for an
 array, such as `"201×11 Matrix{Float64}"`.

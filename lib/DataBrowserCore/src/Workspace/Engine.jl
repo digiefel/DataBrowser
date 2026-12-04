@@ -461,11 +461,11 @@ function pass!(workspace::Workspace; dispatch::Bool=true)::Bool
             while worker.out < DEPTH
                 c = pop!(catalog.queue)
                 ## A job taken back runs first when its priority is as high.
-                if !isempty(workspace.revoked) && (c == 0 || catalog.priority[last(workspace.revoked).computation] >= catalog.priority[c])
-                    c == 0 || enqueue!(catalog, c)
+                if !isempty(workspace.revoked) && (c == NOWHERE || catalog.priority[last(workspace.revoked).computation] >= catalog.priority[c])
+                    c == NOWHERE || enqueue!(catalog, c)
                     c = pop!(workspace.revoked)
                 end
-                c isa Job || c == 0 && break
+                c isa Job || c == NOWHERE && break
                 if c isa Integer && catalog.priority[c] < floor
                     enqueue!(catalog, c)
                     @atomic :monotonic workspace.timeline.counters.held += 1
@@ -671,13 +671,13 @@ end
 # Put the edge `e` first in the list of `c`, or take it out, in a list linked both ways.
 function link!(first::Column{Int32}, next::Column{Int32}, prev::Column{Int32}, c::Integer, e::Integer)::Nothing
     next[e], prev[e] = first[c], 0
-    first[c] == 0 || (prev[first[c]] = e)
+    first[c] == NOWHERE || (prev[first[c]] = e)
     first[c] = e
     return nothing
 end
 function unlink!(first::Column{Int32}, next::Column{Int32}, prev::Column{Int32}, c::Integer, e::Integer)::Nothing
-    prev[e] == 0 ? (first[c] = next[e]) : (next[prev[e]] = next[e])
-    next[e] == 0 || (prev[next[e]] = prev[e])
+    prev[e] == NOWHERE ? (first[c] = next[e]) : (next[prev[e]] = next[e])
+    next[e] == NOWHERE || (prev[next[e]] = prev[e])
     next[e] = prev[e] = 0
     return nothing
 end
@@ -800,7 +800,7 @@ function set_state!(workspace::Workspace, c::Integer, state::State)::Nothing
         before == REMOVED || t == 0 || ((read ? catalog.type_counts[t].reads : catalog.type_counts[t].processes)[Int(before) + 1] -= 1)
         argument = catalog.argument[c]
         t = state == REMOVED ? Int32(0) : read ? type_number!(workspace, source_item_type(catalog.source_item[catalog.target[c]])) :
-            argument == 0 ? Int32(0) : catalog.type_number[argument]
+            argument == NOWHERE ? NOWHERE : catalog.type_number[argument]
         t == 0 || ((read ? type_counts!(catalog, t).reads : type_counts!(catalog, t).processes)[Int(state) + 1] += 1)
         catalog.tally[c] = t
     end
@@ -1047,7 +1047,7 @@ session; else the next session runs `c` again.
 function fail_computation!(workspace::Workspace, c::Integer, errors, reports::Vector{Any}; saved::Bool=true, from::Integer=0)::Nothing
     catalog = workspace.catalog
     kind = catalog.kind[c]
-    message = if from != 0
+    message = if from != NOWHERE
         ## The computation shows the error of the input that failed.
         last(catalog.errors[from])
     else
@@ -1059,9 +1059,9 @@ function fail_computation!(workspace::Workspace, c::Integer, errors, reports::Ve
     set_state!(workspace, c, ERRORED)
     catalog.result[c] = 0
     ## A failure that the next session must not take keeps no revision.
-    saved && from == 0 || (catalog.revision[c] = 0)
+    saved && from == NOWHERE || (catalog.revision[c] = 0)
     if kind == EVALUATE
-        catalog.first_value[c] == 0 || free_value!(workspace, catalog.first_value[c])
+        catalog.first_value[c] == NOWHERE || free_value!(workspace, catalog.first_value[c])
         catalog.first_value[c], catalog.outputs[c] = 0, -1
     else
         clear_outputs!(workspace, c)
@@ -1079,7 +1079,7 @@ function set_evaluate_result!(workspace::Workspace, c::Integer, result, same::Bo
     same && return nothing
     catalog.result[c], catalog.result_type[c] = catalog.revision[c], typeof(result)
     v = catalog.first_value[c]
-    v == 0 && (v = catalog.first_value[c] = alloc_value!(workspace, c, Int32(0)); catalog.outputs[c] = 1)
+    v == NOWHERE && (v = catalog.first_value[c] = alloc_value!(workspace, c, Int32(0)); catalog.outputs[c] = 1)
     catalog.computation[c].f in (view, pick) ? (catalog.value_revision[v] = catalog.revision[c]) :
         hold_value!(workspace, c, v, result, catalog.revision[c])
     catalog.value_type[v] = typeof(result)
@@ -1119,7 +1119,7 @@ end
 """
     alloc_computation!(workspace, kind, x, argument=0) -> Int32
 
-A new computation of `kind`, which takes a version of the value with the number `x`, the value with
+A new computation of `kind`, which takes a version of the item with the id key `x`, the value with
 the key `argument`, or reads the source item `x`: missing, with no priority.
 """
 function alloc_computation!(workspace::Workspace, kind::UInt8, x::Integer, argument::Integer=0)::Int32
@@ -1145,11 +1145,11 @@ function delete_computation!(workspace::Workspace, c::Integer)::Nothing
     catalog = workspace.catalog
     delete!(catalog.queue, c)
     catalog.changes[c] += UInt32(1)
-    while catalog.first_input[c] != 0
+    while catalog.first_input[c] != NOWHERE
         remove_edge!(catalog, catalog.first_input[c])
     end
     ## The computations that waited for it wait no more.
-    while catalog.first_reader[c] != 0
+    while catalog.first_reader[c] != NOWHERE
         e = catalog.first_reader[c]
         ## A group process that still takes a version from `c` takes none from it now.
         members_state = get(catalog.group_members, catalog.edge_reader[e], nothing)

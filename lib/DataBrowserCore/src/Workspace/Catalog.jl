@@ -1,7 +1,7 @@
 # A workspace saves its catalog ([`Tables.jl`](Tables.md)) in the folder `catalog.lmdb` next to
 # `databrowser.toml`: an [LMDB](http://www.lmdb.tech/doc/) database with one entry for each item,
-# each computation, each edge and each value, under its number, and one entry for each member of a
-# group and for each item that a group process takes, under the pair of their numbers. So an entry
+# each computation, each edge and each value, under its key, and one entry for each member of a
+# group and for each item that a group process takes, under the pair of their keys. So an entry
 # has the same size whatever the size of a group. The folder keeps the catalog of each project that
 # opened in it, each in databases of its own, and the next session of a project opens its own: each
 # computation is stale, and computes its revision before it runs (see [`Evaluate.jl`](Evaluate.md)).
@@ -242,7 +242,7 @@ computation_columns(catalog::Catalog) = (catalog.kind, catalog.target, catalog.i
     catalog.next_call, catalog.tally, catalog.first_input, catalog.first_reader)
 edge_columns(catalog::Catalog) = (catalog.edge_input, catalog.edge_reader, catalog.next_input, catalog.prev_input,
     catalog.next_reader, catalog.prev_reader, catalog.weak)
-value_columns(catalog::Catalog) = (catalog.number, catalog.maker, catalog.value_type, catalog.type_number, catalog.value_label,
+value_columns(catalog::Catalog) = (catalog.idkey, catalog.maker, catalog.value_type, catalog.type_number, catalog.value_label,
     catalog.value_members, catalog.value_groups, catalog.value_eager, catalog.value_parent, catalog.value_parentindices,
     catalog.value_revision, catalog.next_value,
     catalog.next_claim, catalog.uses)
@@ -287,7 +287,7 @@ end
 
 function decode_item!(io::IO, catalog_file::CatalogFile, catalog::Catalog, x::Int32)::Nothing
     decode_cells!(io, catalog_file, item_columns(catalog), x)
-    catalog.ids.to_number[catalog.ids.to_id[x]] = x
+    catalog.ids.to_key[catalog.ids.to_id[x]] = x
     kind = read(io, UInt8)
     catalog.source_item[x] = kind == 0x00 ? nothing : kind == 0x01 ? decode(io, catalog_file, Vector{String}) : decode(io, catalog_file, Type)
     for links in (catalog.versions.links, catalog.parents, catalog.groups)
@@ -295,7 +295,7 @@ function decode_item!(io::IO, catalog_file::CatalogFile, catalog::Catalog, x::In
     end
     read(io, Bool) && (catalog.shared[x] = SharedRoots(read(io, Int32), read(io, Int32), read(io, UInt64), read(io, Int32), read(io, Bool), read(io, Bool)))
     w = read(io, Int32)
-    w == 0 || (catalog.stating[x] = w)
+    w == NOWHERE || (catalog.stating[x] = w)
     for _ in 1:read(io, UInt32)
         g, n = read(io, Int32), read(io, Int32)
         catalog.memberships[(x, g)] = n
@@ -457,7 +457,7 @@ function decode_value!(io::IO, catalog_file::CatalogFile, catalog::Catalog, v::I
     decode_cells!(io, catalog_file, value_columns(catalog), v)
     ## The subitems of each item follow from the values (see `set_parent!`).
     parent = catalog.value_parent[v]
-    parent == 0 || (catalog.subitems[parent] = push!(copy(catalog.subitems[parent]), v))
+    parent == NOWHERE || (catalog.subitems[parent] = push!(copy(catalog.subitems[parent]), v))
     n = read(io, UInt32)
     n == 0 || (catalog.stated[v] = Tuple{Int32,Int32}[(read(io, Int32), read(io, Int32)) for _ in 1:n])
     h = read(io, UInt64)
@@ -472,7 +472,7 @@ end
 encode_edge(io::IO, catalog_file::CatalogFile, catalog::Catalog, e::Int32) = encode_cells(io, catalog_file, edge_columns(catalog), e)
 decode_edge!(io::IO, catalog_file::CatalogFile, catalog::Catalog, e::Int32) = decode_cells!(io, catalog_file, edge_columns(catalog), e)
 
-# The key of a pair of numbers, which LMDB orders by the first, then by the second: the entries of
+# The key of a pair of keys, which LMDB orders by the first, then by the second: the entries of
 # one group, or one group process, are next to each other.
 pair_key((a, b)::Tuple{Int32,Int32}) = UInt64(a) << 32 | UInt64(b)
 pair(key::UInt64) = (Int32(key >> 32), Int32(key & 0xffffffff))
@@ -502,7 +502,7 @@ end
 
 # What the catalog keeps for all its tables: the highest key and the free keys of the computations,
 # the edges and the values; the count of items with a version; and the types of values by their
-# numbers.
+# type numbers.
 function encode_counts(io::IO, catalog_file::CatalogFile, catalog::Catalog)::Nothing
     write(io, catalog.computations, catalog.edges, catalog.values, Int64(catalog.versions.items_count))
     foreach(free -> encode(io, catalog_file, Vector{Int32}, free), (catalog.free_computations, catalog.free_edges, catalog.free_values))
@@ -553,7 +553,7 @@ function take_batch!(catalog_file::CatalogFile, catalog::Catalog)::Batch
     empty!(batch.selections)
     for n in written.selections
         c, start = assigned(catalog, n), position(io)
-        stop = c == 0 || !haskey(catalog.computation, c) ? -1 : try
+        stop = c == NOWHERE || !haskey(catalog.computation, c) ? -1 : try
             write(io, SELECTIONS_VERSION)
             encode_call(io, catalog_file, catalog.computation[c])
             position(io)
@@ -575,15 +575,15 @@ has_changes(catalog::Catalog) = !all(isempty, catalog.written)
 # Commit the entries of `batch` in one transaction.
 function write_batch!(catalog_file::CatalogFile, batch::Batch)::Nothing
     ## One key and one value for every entry, so that writing an entry allocates nothing.
-    number, pair, value = Ref(UInt32(0)), Ref(UInt64(0)), Ref(LMDB.MDBValue())
+    entry, pair, value = Ref(UInt32(0)), Ref(UInt64(0)), Ref(LMDB.MDBValue())
     data = batch.bytes.data
     @lock WRITE_LOCK LMDB.Transaction(catalog_file.env) do txn
         GC.@preserve batch begin
             start = 0
             for (db, entries) in zip((catalog_file.items, catalog_file.computations, catalog_file.edges, catalog_file.values), batch.entries)
                 for (key, stop) in entries
-                    number[], value[] = UInt32(key), LMDB.MDB_val(Csize_t(stop - start), pointer(data, start + 1))
-                    LMDB.put!(txn, db, number, value)
+                    entry[], value[] = UInt32(key), LMDB.MDB_val(Csize_t(stop - start), pointer(data, start + 1))
+                    LMDB.put!(txn, db, entry, value)
                     start = stop
                 end
             end
@@ -805,7 +805,7 @@ function load_catalog(catalog_file::CatalogFile, project::AbstractProject)::Cata
     end
     ## A group process waits for no member version: none has a priority yet.
     for e in 1:catalog.edges
-        (catalog.edge_reader[e] == 0 || catalog.weak[e]) && continue
+        (catalog.edge_reader[e] == NOWHERE || catalog.weak[e]) && continue
         catalog.pending[e] = true
         catalog.waiting[catalog.edge_reader[e]] += 1
     end
@@ -871,7 +871,7 @@ end
 # Queries over every item read a second file, `catalog.duckdb`, next to `catalog.lmdb`: a DuckDB
 # database with a table of the items, with their metadata in columns, and tables of their states,
 # of the members of each group, of the inputs of each item and of the tags (see `ItemTable`). DuckDB answers a query
-# over every item in milliseconds, while it reads one entry by its number about a thousand times
+# over every item in milliseconds, while it reads one entry by its key about a thousand times
 # slower than LMDB. The task `write_items!` writes the items that each publish changed, as the
 # version of the table published last gives them, in one transaction, while queries read the last
 # commit; and the tags, each time they change. `tags.txt` keeps the tags, and the table is a copy.
@@ -907,7 +907,7 @@ function write_items!(items::Items, version::Version, unwritten::Set{Int32})::No
     for n in unwritten
         x, c = columns.id[n], columns.version[n]
         push!(keys, columns.value[n])
-        c == 0 && (push!(rows, x => nothing); continue)
+        c == NOWHERE && (push!(rows, x => nothing); continue)
         state = catalog.state[c]
         error = state == ERRORED ? last(get(version.errors, c, "" => "")) : missing
         ## The items whose versions the computation read. Another task changes the edges meanwhile,

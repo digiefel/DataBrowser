@@ -236,11 +236,11 @@ TreeView(; items=AllItems(), selection=SelectionOutput{AbstractDataItem}(), expa
         Pair{Symbol,Bool}[Symbol(key) => descending for (key, descending) in sort], filter, tags, conditions, collapsed)
 DataBrowserAPI.kind(::Type{TreeView}) = :tree
 
-# Where the trees show the value with the number `x`: `:inbox` for a source item whose read has
+# Where the trees show the item with the id key `x`: `:inbox` for a source item whose read has
 # given no result yet, `:failed` for a source item whose read failed, and `:tree` for any other.
 function shelf(catalog::Catalog, x::Int32)::Symbol
     c = catalog.read[x]
-    (c != 0 && catalog.state[c] != REMOVED && catalog.versions.latest[x] == c && catalog.outputs[c] < 0 &&
+    (c != NOWHERE && catalog.state[c] != REMOVED && catalog.versions.latest[x] == c && catalog.outputs[c] < 0 &&
         catalog.source_item[x] isa Union{Type,AbstractDataSourceItem}) ||
         return :tree
     return catalog.state[c] == ERRORED ? :failed : :inbox
@@ -249,7 +249,7 @@ end
 """
     filed!(workspace, x)
 
-Internal. Move the value with the number `x` to the inbox, to the failed reads or to the tree, as
+Internal. Move the item with the id key `x` to the inbox, to the failed reads or to the tree, as
 its read says (see [`TreeView`](@ref)). `sync_item_row!` and `set_state!` call it, on the bookkeeper,
 each time the versions of `x` or the state of its read change. It takes the time of the groups of
 `x` when `x` moves, and no time otherwise.
@@ -270,7 +270,7 @@ function filed!(workspace::Workspace, x::Int32)::Nothing
     return nothing
 end
 
-# Whether the value with the number `x` shows under its group `g`: unless another group of `x` is
+# Whether the item with the id key `x` shows under its group `g`: unless another group of `x` is
 # in `g`, as for a file in a folder that the group of the source also holds.
 ## TODO: two groups that hold each other and `x` hide `x` under both.
 shows_under(catalog::Catalog, x::Int32, g::Int32)::Bool = !any(h -> h != g && g in catalog.groups[h], catalog.groups[x])
@@ -278,7 +278,7 @@ shows_under(catalog::Catalog, x::Int32, g::Int32)::Bool = !any(h -> h != g && g 
 """
     shown!(workspace, x)
 
-Internal. Put the value with the number `x` among the items that [`AllItems`](@ref) gives, or take
+Internal. Put the item with the id key `x` among the items that [`AllItems`](@ref) gives, or take
 it out, and place it in each tree view (see [`place!`](@ref)).
 `sync_item_row!`, `filed!` and `set_group_membership!` call it, on the bookkeeper, each time the
 versions or the groups of `x`, or of one of its groups, change.
@@ -288,7 +288,7 @@ function shown!(workspace::Workspace, x::Int32)::Nothing
     @lock workspace.trees begin
         trees = workspace.trees[]
         listed!(trees.lists, :all, catalog.ids[x], x,
-            catalog.versions.latest[x] != 0 && get(trees.filed, x, :tree) != :inbox && assigned(catalog, x) == 0)
+            catalog.versions.latest[x] != NOWHERE && get(trees.filed, x, :tree) != :inbox && assigned(catalog, x) == NOWHERE)
         foreach(placement -> place!(workspace, placement, x), values(trees.placements))
     end
     return nothing
@@ -297,7 +297,7 @@ end
 """
     place!(workspace, placement, x; follow=true)
 
-Internal. Place the value with the number `x` in the table of a tree view, `placement`: under its
+Internal. Place the item with the id key `x` in the table of a tree view, `placement`: under its
 *nearest groups* of a kind that the view groups by. These are its groups of such a kind, and for
 each of its other groups, the nearest groups of that group, at any depth. A value with none shows
 at the first level, and a value that no tree shows, such as a source item in the inbox or an item
@@ -318,7 +318,7 @@ members that take its place.
 function place!(workspace::Workspace, placement::Placement, x::Int32; follow::Bool=true)::Nothing
     catalog = workspace.catalog
     filed = get(workspace.trees[].filed, x, :tree)
-    shows = filed != :inbox && (catalog.versions.latest[x] != 0 || haskey(catalog.members, x)) && assigned(catalog, x) == 0
+    shows = filed != :inbox && (catalog.versions.latest[x] != NOWHERE || haskey(catalog.members, x)) && assigned(catalog, x) == NOWHERE
     found, seen = Any[], Set{Int32}()
     function climb(y)
         for g in catalog.groups[y]
@@ -356,18 +356,18 @@ function place!(workspace::Workspace, placement::Placement, x::Int32; follow::Bo
     return nothing
 end
 
-# Put the id `x`, with the number `n`, in the list `key` of `lists`, or take it out with
-# `holds = false`. The list keeps the order of the numbers. Return whether the list changed.
+# Put the id `x`, with the key `n`, in the list `key` of `lists`, or take it out with
+# `holds = false`. The list keeps the order of the keys. Return whether the list changed.
 function listed!(lists::Dict{Any,Tuple{Vector{String},Vector{Int32},Int}}, key, x::String, n::Int32, holds::Bool)::Bool
-    ids, numbers, changes = get(() -> (String[], Int32[], 0), lists, key)
-    at = searchsortedfirst(numbers, n)
-    (at <= length(numbers) && numbers[at] == n) == holds && return false
-    holds ? (insert!(ids, at, x); insert!(numbers, at, n)) : (deleteat!(ids, at); deleteat!(numbers, at))
-    isempty(ids) ? delete!(lists, key) : (lists[key] = (ids, numbers, changes + 1))
+    ids, idkeys, changes = get(() -> (String[], Int32[], 0), lists, key)
+    at = searchsortedfirst(idkeys, n)
+    (at <= length(idkeys) && idkeys[at] == n) == holds && return false
+    holds ? (insert!(ids, at, x); insert!(idkeys, at, n)) : (deleteat!(ids, at); deleteat!(idkeys, at))
+    isempty(ids) ? delete!(lists, key) : (lists[key] = (ids, idkeys, changes + 1))
     return true
 end
 
-# Whether the tree view of `placement` groups by the group with the number `g`: by the kind of its
+# Whether the tree view of `placement` groups by the group with the id key `g`: by the kind of its
 # value, as the state `groupby` says, or as the project says when the state does not name the kind.
 # A group without a value has no kind, and no tree groups by it.
 function groups_by(workspace::Workspace, placement::Placement, g::Int32)::Bool
@@ -461,10 +461,10 @@ natural_key(text::AbstractString)::Vector{Tuple{Bool,Int,String}} = [
 # value of the item as a number `(1, value, [])`, as text `(2, 0, natural_key(text))`, any other
 # value as its text, or `missing`; then the `natural_key` of the id, and the id.
 function rank(version::Version, x::String, sort::Vector{Pair{Symbol,Bool}})
-    n = number(version, x)
+    n = idkey(version, x)
     values = map(sort) do (key, _)
-        value = key === :id ? x : key === :label ? (n == 0 ? x : version.columns.label[n]) :
-            n == 0 || !haskey(version.metadata, key) ? missing : version.metadata[key][version.columns.value[n]]
+        value = key === :id ? x : key === :label ? (n == NOWHERE ? x : version.columns.label[n]) :
+            n == NOWHERE || !haskey(version.metadata, key) ? missing : version.metadata[key][version.columns.value[n]]
         value isa Union{Missing,Real} ? (value === missing ? missing : (1, value, NO_RUNS)) :
             (2, 0, natural_key(value isa AbstractString ? value : string(value)))
     end
@@ -533,16 +533,16 @@ function lines(workspace::Workspace, view::TreeView, id::AbstractString, rows; g
         ## looked at it found.
         ## TODO: a change of the label or the metadata of an item leaves it as the filters found it.
         verdict(x) = get!(tree.verdicts, x) do
-            n = number(version, x)
-            type = n == 0 ? Any : version.columns.type[n]
+            n = idkey(version, x)
+            type = n == NOWHERE ? Any : version.columns.type[n]
             own = get(shared.tags.assignments, x, ())
-            found(condition) = matches(condition, n == 0 || !haskey(version.metadata, condition.key) ? missing :
+            found(condition) = matches(condition, n == NOWHERE || !haskey(version.metadata, condition.key) ? missing :
                 version.metadata[condition.key][version.columns.value[n]])
             hidden = any(name -> get(tagged, name, "") == "hide", own) || any(c -> c.show == "hide" && found(c), conditions)
             passes = !hidden && (seeks || !(type <: AbstractGroup)) && all(((name, show),) -> show != "only" || name in own, tagged) &&
                 all(c -> c.show != "only" || found(c), conditions)
             if !hidden && !isempty(words)
-                label = n == 0 ? x : version.columns.label[n]
+                label = n == NOWHERE ? x : version.columns.label[n]
                 text = lowercase(type === Any ? label :
                     string(label, "\n", DataBrowserAPI.kind_label(workspace.project, DataBrowserAPI.label(type))))
                 ## The first word in the text decides, and a word that starts with `-` hides the item.
@@ -553,7 +553,7 @@ function lines(workspace::Workspace, view::TreeView, id::AbstractString, rows; g
             (hidden, passes)
         end
         ## The ids of the list `list` in the order of the view, where `ids` holds them in the
-        ## order of their numbers; the lists that this read sorted keep their orders.
+        ## order of their id keys; the lists that this read sorted keep their orders.
         sorted = Set{Any}()
         function ordered(list, ids, source)
             (isempty(sort) || isempty(ids)) && return ids
@@ -561,7 +561,7 @@ function lines(workspace::Workspace, view::TreeView, id::AbstractString, rows; g
             return ordered!(tree, version, list, ids, source)
         end
         ## The ids that show in the list `list` of the table, the members of a group or `:roots` for
-        ## the first level, in the order of their numbers, with the failed reads when the tree shows
+        ## the first level, in the order of their id keys, with the failed reads when the tree shows
         ## these, and what they come from.
         function members_of(list)
             own = get(placement.lists, list, NO_LIST)
@@ -667,16 +667,16 @@ function shelf_lines(workspace::Workspace, list::Symbol, rows)
 end
 
 # Apply to the lists of `trees` the values that joined or left them since the last read: each list
-# keeps the order of the numbers of its values. The caller holds the lock of the trees.
+# keeps the order of the id keys of its items. The caller holds the lock of the trees.
 function moved!(trees::Trees)::Nothing
     for (list, moved) in trees.moved
         last = Dict(x => (n, holds) for (x, n, holds) in moved)
-        held, numbers = get(trees.members, list, String[]), get(trees.numbers, list, Int32[])
+        held, idkeys = get(trees.members, list, String[]), get(trees.idkeys, list, Int32[])
         kept = [n for n in eachindex(held) if !haskey(last, held[n])]
-        held, numbers = [held[kept]; [x for (x, (_, holds)) in last if holds]], [numbers[kept]; [n for (n, holds) in values(last) if holds]]
-        order = sortperm(numbers)
-        isempty(held) ? (delete!(trees.members, list); delete!(trees.numbers, list)) :
-            (trees.members[list] = held[order]; trees.numbers[list] = numbers[order])
+        held, idkeys = [held[kept]; [x for (x, (_, holds)) in last if holds]], [idkeys[kept]; [n for (n, holds) in values(last) if holds]]
+        order = sortperm(idkeys)
+        isempty(held) ? (delete!(trees.members, list); delete!(trees.idkeys, list)) :
+            (trees.members[list] = held[order]; trees.idkeys[list] = idkeys[order])
     end
     isempty(trees.moved) || (trees.changes[] += 1)
     empty!(trees.moved)
@@ -724,17 +724,17 @@ function add!(table, shape::Shown, at::Int, range::AbstractRange{Int}, version::
         through = k <= length(positions) ? positions[k] : length(list)
         for n in max(next, first(range) - at + 1 - extra):min(through, last(range) - at + 1 - extra)
             x = list[n]
-            row = number(version, x)
+            row = idkey(version, x)
             count = counted(x)
             ## The colour of the tag of the item with the highest priority.
             found = tags(tagged, x)
             push!(table.id, x)
-            push!(table.label, row == 0 ? x : version.columns.label[row])
+            push!(table.label, row == NOWHERE ? x : version.columns.label[row])
             push!(table.depth, shape.depth)
             push!(table.group, count > 0)
             push!(table.expanded, k <= length(positions) && n == through)
             push!(table.count, count)
-            push!(table.readiness, READINESS_TEXT[Integer(readiness(version.catalog, row == 0 ? Int32(0) : version.columns.version[row]))+1])
+            push!(table.readiness, READINESS_TEXT[Integer(readiness(version.catalog, row == NOWHERE ? NOWHERE : version.columns.version[row]))+1])
             push!(table.passes, shape.passed || passing(x))
             push!(table.color, isempty(found) ? "" : "#" * bytes2hex(collect(first(found).color)))
         end

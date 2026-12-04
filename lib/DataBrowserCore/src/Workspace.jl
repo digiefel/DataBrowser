@@ -170,7 +170,7 @@ function Catalog()
         edge_input=ints(edges),
         edge_reader=ints(edges),
         weak=column(Bool, false, edges),
-        number=ints(values),
+        idkey=ints(values),
         maker=ints(values),
         value_type=column(Type, NoResult, values),
         value_label=column(String, "", values),
@@ -273,7 +273,7 @@ end
 Base.size(groups::GroupIds) = size(groups.catalog.ids.to_id)
 Base.getindex(groups::GroupIds, n::Integer) = let catalog = groups.catalog
     found = catalog.groups.first[n]
-    found == 0 ? String[] : String[catalog.ids[g] for g in catalog.groups[n]]
+    found == NOWHERE ? String[] : String[catalog.ids[g] for g in catalog.groups[n]]
 end
 
 """
@@ -284,12 +284,12 @@ struct SourceIds <: AbstractVector{String}
 end
 Base.size(sources::SourceIds) = size(sources.catalog.ids.to_id)
 Base.getindex(sources::SourceIds, n::Integer) = let catalog = sources.catalog
-    catalog.versions.latest[n] == 0 ? "" : catalog.ids[catalog.source[n]]
+    catalog.versions.latest[n] == NOWHERE ? "" : catalog.ids[catalog.source[n]]
 end
 
 """
 A *version* of the items of a workspace, as windows and scripts read it: the columns of the items
-by their numbers (`id`; `version`, the computation of the latest version, 0 when the workspace does
+by their id keys (`id`; `version`, the computation of the latest version, 0 when the workspace does
 not have the item; `label`, `type`, `value`, the key of the latest value that has a result,
 `groups` and `source`), the metadata columns by the keys of the values, the `errors` and the counts
 of the workspace, the counts of each type of value that a computation takes (see `TypeCounts`), and
@@ -399,16 +399,16 @@ end
 # What the tree views of one workspace keep, as values join and leave groups, and the order of its
 # items:
 #
-# - `lists`, under `:all`, the items that `AllItems` gives: their ids and their numbers in the table
-#   `items`, in the order of these numbers, and the number of changes of the list. The bookkeeper
+# - `lists`, under `:all`, the items that `AllItems` gives: their ids and their id keys, in the
+#   order of these keys, and the number of changes of the list. The bookkeeper
 #   changes it as an item joins or leaves (see `shown!`), so a read takes only the rows it returns.
 # - `members`, the lists `:inbox`, the source items whose read has given no result yet, and
 #   `:failed`, those whose read failed, in the order in which they first came to the workspace,
-#   which is the order of the source. `numbers` holds the number of each id in the table `items`,
+#   which is the order of the source. `idkeys` holds the key of each id,
 #   which gives that order. `moved` holds, for each list, the values that joined or left it since
-#   the last read, with their numbers; a read applies them, so that a value takes no time to join
+#   the last read, with their keys; a read applies them, so that a value takes no time to join
 #   or leave.
-# - `filed`, the list of each source item, by its number, that shows in the inbox (`:inbox`) or with
+# - `filed`, the list of each source item, by its id key, that shows in the inbox (`:inbox`) or with
 #   the failed reads (`:failed`); every other value shows in the tree. Only the bookkeeper uses it.
 # - `changes`, the number of changes of `members`.
 # - `views`, what each tree view kept from its last read, and the order of the rows of each other
@@ -458,8 +458,8 @@ ViewTree() = ViewTree(nothing, Shown(String[], 0, Int[], Shown[], Int[], 0, true
 #   or `(:failed, id)` for a failed read. An item that shows under no group has no entry.
 # - `lists`, the other direction: under the id of a group, the items that show under it, under
 #   `(:failed, id)` the failed reads among them, and under `:roots` and `(:failed, :roots)` the
-#   items at the first level. Each list holds the ids and their numbers in the table `items`, in
-#   the order of these numbers, and the number of its changes. `changes` counts every change.
+#   items at the first level. Each list holds the ids and their id keys, in the
+#   order of these keys, and the number of its changes. `changes` counts every change.
 # - `sweep`, the number of the last time that the bookkeeper started to place every item again.
 mutable struct Placement
     const view::String
@@ -477,7 +477,7 @@ Placement(view::String) = Placement(view, nothing, Dict{String,Bool}(), Dict{Typ
 struct Trees
     lists::Dict{Any,Tuple{Vector{String},Vector{Int32},Int}}
     members::Dict{Any,Vector{String}}
-    numbers::Dict{Any,Vector{Int32}}
+    idkeys::Dict{Any,Vector{Int32}}
     moved::Dict{Any,Vector{Tuple{String,Int32,Bool}}}
     filed::Dict{Int32,Symbol}
     changes::Base.RefValue{Int}
@@ -488,23 +488,23 @@ Trees() = Trees(Dict{Any,Tuple{Vector{String},Vector{Int32},Int}}(), Dict{Any,Ve
     Ref(0), Dict{String,ViewTree}(), Dict{String,Placement}())
 
 """
-    OpenSource(source, number)
+    OpenSource(source, idkey)
 
 A source of the project while the project is open: the source as `open_source` gave it, and the
-number of its id; the numbers of the source items that it reported since its last complete batch
+key of its id; the id keys of the source items that it reported since its last complete batch
 (see `SourceChanges`), and those that are not read, because another source has their ids; whether
 it sent a complete batch yet, or stopped; and its error, the last failure that it reported until
 its next batch, which says whether it has source items that are not read.
 """
 mutable struct OpenSource
     const source::AbstractDataSource
-    const number::Int32
+    const idkey::Int32
     const reported::BitSet
     const conflicts::BitSet
     listed::Bool
     error::String
 end
-OpenSource(source::AbstractDataSource, number::Integer) = OpenSource(source, number, BitSet(), BitSet(), false, "")
+OpenSource(source::AbstractDataSource, idkey::Integer) = OpenSource(source, idkey, BitSet(), BitSet(), false, "")
 
 """
 One open project and all package-managed state belonging to it.
@@ -534,7 +534,7 @@ mutable struct Workspace
     failure::Union{Nothing,Exception}
     ## The jobs that the bookkeeper took back from a worker, to give to another.
     revoked::Vector{Job}
-    ## The numbers of the items whose cells changed since the last publish.
+    ## The id keys of the items whose cells changed since the last publish.
     changed::Vector{Int32}
     ## Jobs that run now, and jobs that ended since the workspace opened; and as `work_counts` gives
     ## them, written by the bookkeeper.
@@ -621,10 +621,10 @@ function Workspace(
     foreach(x -> (filed!(workspace, x); shown!(workspace, x)), Int32(1):Int32(length(catalog.ids)))
     ## The sources that the project no longer has leave, with their source items.
     for x in 1:length(catalog.ids)
-        catalog.owner[x] == 0 || any(opened -> opened.number == catalog.owner[x], workspace.sources) ||
+        catalog.owner[x] == NOWHERE || any(opened -> opened.idkey == catalog.owner[x], workspace.sources) ||
             remove_source_item!(workspace, catalog.ids[x])
     end
-    foreach(opened -> catalog.owner[opened.number] = opened.number, workspace.sources)
+    foreach(opened -> catalog.owner[opened.idkey] = opened.idkey, workspace.sources)
     ## Each view that `databrowser.toml` kept follows its states.
     foreach(id -> stated!(workspace, id, workspace.views.views[id]), workspace.views.order)
     catalog_file === nothing || restore_selections!(workspace)
@@ -635,10 +635,10 @@ end
 # Whether the workspace has every source item that its sources had when it opened.
 sources_listed(workspace::Workspace)::Bool = all(opened -> opened.listed, workspace.sources)
 
-# The source that gives the source item with the number `x`, or the source with that number.
+# The source that gives the source item with the id key `x`, or the source with that id key.
 function source_of(workspace::Workspace, x::Integer)::AbstractDataSource
     owner = workspace.catalog.owner[x]
-    return workspace.sources[findfirst(opened -> opened.number == owner, workspace.sources)].source
+    return workspace.sources[findfirst(opened -> opened.idkey == owner, workspace.sources)].source
 end
 
 # ---------------------------------------------------------------------------

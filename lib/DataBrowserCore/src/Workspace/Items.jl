@@ -127,7 +127,7 @@ the bookkeeper. The task holds the answer of each function until 10 seconds afte
 uses any more. A later call with the function runs it on every item again.
 """
 function answer!(items::Items, workspace::Workspace)::Nothing
-    ## Owned by this task: for each function the sorted numbers of the items that pass it, and the
+    ## Owned by this task: for each function the sorted id keys of the items that pass it, and the
     ## tags that it last read.
     passed, tagged = Dict{Any,Vector{Int32}}(), nothing
     try
@@ -147,15 +147,15 @@ function answer!(items::Items, workspace::Workspace)::Nothing
                 before, after, defined = tagged.assignments, shared.tags.assignments, isequal(tagged.catalog, shared.tags.catalog)
                 for x in union(keys(before), keys(after))
                     defined && isequal(get(before, x, nothing), get(after, x, nothing)) && continue
-                    n = number(version, x)
-                    n == 0 || push!(changed, n)
+                    n = idkey(version, x)
+                    n == NOWHERE || push!(changed, n)
                 end
             end
             tagged = shared.tags
             filter!(found -> found.first in functions, passed)
             ## Without functions, the task keeps nothing, and the next function runs on every item.
             isempty(functions) && continue
-            present(n) = version.columns.version[n] != 0
+            present(n) = version.columns.version[n] != NOWHERE
             ## The answers stay as they are when no item that `filter` shows changed.
             remade = Any[]
             if !isempty(changed) || any(f -> !haskey(passed, f), functions)
@@ -185,9 +185,9 @@ function answer!(items::Items, workspace::Workspace)::Nothing
                     ## The items that did not change stay, and the others that pass join them, in
                     ## the order of their rows.
                     ## TODO(scale): this goes through all the items of the answer.
-                    numbers = before === nothing ? moved : sort!(append!(filter(!in(changed), before), moved))
-                    passed[f] = numbers
-                    (before === nothing || before != numbers || any(in(changed), numbers)) && push!(remade, f)
+                    idkeys = before === nothing ? moved : sort!(append!(filter(!in(changed), before), moved))
+                    passed[f] = idkeys
+                    (before === nothing || before != idkeys || any(in(changed), idkeys)) && push!(remade, f)
                 end
             end
             ## The answers that are new, or whose items or cells changed, copy the cells of this
@@ -236,19 +236,19 @@ end
 # `PUBLISH_INTERVAL`, 0.05 s. To wait until an item is computed, read `workspace[id]` instead,
 # which also asks for the item.
 #
-# The *number* of the item `x` in `version` is the position of its row in that version of the
-# table, or 0 when `version` does not have the item.
-function number(version::Version, x::AbstractString)::Int32
+# The key of the id `x`, the position of its row in the table, or 0 when `version` does not have
+# the item.
+function idkey(version::Version, x::AbstractString)::Int32
     n = version.catalog.ids[x]
-    return n != 0 && version.columns.version[n] != 0 ? n : Int32(0)
+    return n != NOWHERE && version.columns.version[n] != NOWHERE ? n : NOWHERE
 end
 
 # The cell of the item `x` in the column `name` of `version`, or `default` when `version` does not
 # have the item. The second method reads the version of the table published last. When `name` is a
 # literal symbol, such as `:label`, the compiler knows the type of the cell.
 Base.@constprop :aggressive function cell(version::Version, x::AbstractString, name::Symbol, default)
-    n = number(version, x)
-    return n == 0 ? default : getfield(version.columns, name)[n]
+    n = idkey(version, x)
+    return n == NOWHERE ? default : getfield(version.columns, name)[n]
 end
 Base.@constprop :aggressive cell(workspace::Workspace, x::AbstractString, name::Symbol, default) =
     cell((@atomic workspace.items.version), x, name, default)
@@ -262,7 +262,7 @@ workspace with their ids, `workspace[ids]`.
 """
 function items(workspace::Workspace)::Vector{String}
     columns = (@atomic workspace.items.version).columns
-    return [columns.id[number] for number in eachindex(columns.id) if columns.version[number] != 0]
+    return [columns.id[x] for x in eachindex(columns.id) if columns.version[x] != NOWHERE]
 end
 
 """
@@ -273,7 +273,7 @@ that come from the browser, such as the items selected in it or a view that it s
 items that the workspace does not have yet, or no longer has. `workspace[ids]` throws a `KeyError`
 for such an id, so check these ids with `haskey` first.
 """
-Base.haskey(workspace::Workspace, x::AbstractString)::Bool = number((@atomic workspace.items.version), x) != 0
+Base.haskey(workspace::Workspace, x::AbstractString)::Bool = idkey((@atomic workspace.items.version), x) != NOWHERE
 
 # TODO(query model): the browser reads the groups that hold an item with the internal `groups`,
 # until `filter` can find them with the query model planned in the roadmap (0.5.0).
@@ -368,7 +368,7 @@ An id that the workspace does not have is `UNPROCESSED` too, and `haskey` tells 
 readiness(workspace::Workspace, x::AbstractString)::Readiness = readiness((@atomic workspace.items.version), x)
 readiness(version::Version, x::AbstractString)::Readiness = readiness(version.catalog, cell(version, x, :version, Int32(0)))
 function readiness(catalog::Catalog, c::Integer)::Readiness
-    c == 0 && return UNPROCESSED
+    c == NOWHERE && return UNPROCESSED
     state = catalog.state[c]
     return state == COMPUTED ? CURRENT : state == ERRORED ? FAILED : catalog.running[c] || catalog.priority[c] > 0 ? WORKING :
         state == STALE ? OUTDATED : UNPROCESSED
@@ -384,5 +384,5 @@ version, or of a computation that it waits for. It is empty unless the readiness
 function failure(workspace::Workspace, x::AbstractString)::String
     catalog = workspace.catalog
     c = cell(workspace, x, :version, Int32(0))
-    return c != 0 && catalog.state[c] == ERRORED ? last(get(catalog.errors, c, "" => "")) : ""
+    return c != NOWHERE && catalog.state[c] == ERRORED ? last(get(catalog.errors, c, "" => "")) : ""
 end

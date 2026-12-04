@@ -206,29 +206,29 @@ key is a 1-based integer position across parallel columns:
 ```text
     table          indexed by                 one entry per
     ─────          ──────────                 ─────────────
-    items          id number (1, 2, …)        string id seen in this session (item, group, source item)
+    items          id key (1, 2, …)           string id seen in this session (item, group, source item)
     computations   ComputationKey (1, 2, …)   tracked call: READ, PROCESS, GROUP, MEMBER, EVALUATE, or ASSIGNED
     edges          edge key (1, 2, …)         dependency from an input computation to a reader computation
     values         ItemKey (1, 2, …)          item returned by a pipeline call, or result of EVALUATE
 ```
 
 Every string id seen during the session — whether of a source item, an item, a group, or the source
-itself — receives an integer *number* (`1, 2, …`) in `catalog.ids` (`IdTable`) that it keeps until
+itself — receives an integer *id key* (`1, 2, …`) in `catalog.ids` (`IdTable`) that it keeps until
 the workspace closes. Internally the catalog links computations, items, and groups by these `Int32`
-numbers and keys, converting back to string ids only at public boundaries:
+keys, converting back to string ids only at public boundaries:
 
 | Table | Columns and auxiliary maps | What they hold |
 | --- | --- | --- |
-| `items` | `ids`, `versions`, `value`, `label`, `type`, `source` | `IdTable` mapping string ids and numbers; `VersionTable` holding `latest` (`ComputationKey` of the deepest version, `0` when absent), `older` (shallower versions ordered deepest-first), and `items_count`; `ItemKey` of the deepest version that already has a result (`0` before any version finishes); label, Julia type, and origin source-item number. |
-| | `read`, `source_item`, `fingerprint`, `owner` | For a source item (or a source), its `READ` computation key, the `AbstractDataSourceItem` (or, for the source, the vector of the ids of its source items), the `UInt64` hash of its fingerprint, and the number of its source (for a source, its own number). |
-| | `claims`, `groups`, `parents`, `group_calls`, `members`, `subitems` | Head `ItemKey` of values claiming this id; groups containing this item, groups naming this id in `members(g)`, group computations reading this id, and member numbers of a group; the `ItemKey`s of the values that are parts of its data (`SubItem`s), a new vector at each change so that views read it without the bookkeeper. |
-| `computations` | `kind`, `target`, `input`, `argument`, `group`, `group_value`, `depth`, `origin`, `height` | Call kind (`READ`, `PROCESS`, `GROUP`, `MEMBER`, `EVALUATE`, `ASSIGNED` for an item that `workspace[id] = …` gives); target id number; upstream computation and input `ItemKey`; group id number and group `ItemKey` (for `MEMBER`); chain depth (`0` for `READ`, `-1` for `EVALUATE`); origin source-item number; topological `height` strictly above every input computation's height. |
+| `items` | `ids`, `versions`, `value`, `label`, `type`, `source` | `IdTable` mapping string ids and id keys; `VersionTable` holding `latest` (`ComputationKey` of the deepest version, `0` when absent), `older` (shallower versions ordered deepest-first), and `items_count`; `ItemKey` of the deepest version that already has a result (`0` before any version finishes); label, Julia type, and id key of the origin source item. |
+| | `read`, `source_item`, `fingerprint`, `owner` | For a source item (or a source), its `READ` computation key, the `AbstractDataSourceItem` (or, for the source, the vector of the ids of its source items), the `UInt64` hash of its fingerprint, and the id key of its source (for a source, its own key). |
+| | `claims`, `groups`, `parents`, `group_calls`, `members`, `subitems` | Head `ItemKey` of values claiming this id; groups containing this item, groups naming this id in `members(g)`, group computations reading this id, and the id keys of the members of a group; the `ItemKey`s of the values that are parts of its data (`SubItem`s), a new vector at each change so that views read it without the bookkeeper. |
+| `computations` | `kind`, `target`, `input`, `argument`, `group`, `group_value`, `depth`, `origin`, `height` | Call kind (`READ`, `PROCESS`, `GROUP`, `MEMBER`, `EVALUATE`, `ASSIGNED` for an item that `workspace[id] = …` gives); target id key; upstream computation and input `ItemKey`; group id key and group `ItemKey` (for `MEMBER`); chain depth (`0` for `READ`, `-1` for `EVALUATE`); id key of the origin source item; topological `height` strictly above every input computation's height. |
 | | `state`, `running`, `again`, `waiting`, `changed`, `priority`, `want`, `request`, `changes` | Current `State`; whether a worker runs it; whether it turned stale mid-run; count of pending input edges (`waiting`); whether what it reads may have changed since its last run (`changed`); effective, wanted, and requested priority (`0..3`); count of staleness transitions. |
 | | `revision`, `result`, `result_type`, `described` | Hash written when its job ends; hash of its current result (`0` before running or when `ERRORED`); Julia return type; combined code hash of `id`, `label`, `members`, `metadata`, and `eager` for its returned item types. |
 | | `first_value`, `outputs`, `first_call`, `next_call`, `execution` | Head `ItemKey` of its outputs (`outputs == -1` before running or when `ERRORED`, `>= 0` when `COMPUTED`); linked list of downstream pipeline calls; `ComputationExecution` duration and end time from this session. |
-| | `conflicts`, `group_members`, `evaluated`, `computation`, `errors`, `queue` | Conflicting id numbers; `GroupCallMembers` state for `GROUP` calls; `Computation` structs for `EVALUATE` calls; `PersistentDict` of error messages; `PriorityQueue` of ready computations. |
+| | `conflicts`, `group_members`, `evaluated`, `computation`, `errors`, `queue` | Conflicting id keys; `GroupCallMembers` state for `GROUP` calls; `Computation` structs for `EVALUATE` calls; `PersistentDict` of error messages; `PriorityQueue` of ready computations. |
 | `edges` | `first_input`, `first_reader`, `edge_input`, `edge_reader`, `next_input`, `prev_input`, `next_reader`, `prev_reader`, `weak`, `pending` | Doubly-linked input and reader edge lists per computation; whether an edge is *weak* (from a member version to a `GROUP` process) and whether its reader currently waits for it (`pending`). |
-| `values` | `number`, `maker`, `value_type`, `type_number`, `value_label`, `value_members`, `value_eager`, `value_parent`, `value_parentindices`, `value_revision` | Id number (`0` for `EVALUATE`); producing computation; Julia type and index into `process_methods`; display label; group member ids (or `nothing`); `eager` flag; for a `SubItem`, the number of its parent and its `parentindices` as sorted ranges per dimension, described once by the worker; `UInt64` store key. |
+| `values` | `idkey`, `maker`, `value_type`, `type_number`, `value_label`, `value_members`, `value_eager`, `value_parent`, `value_parentindices`, `value_revision` | Id key (`0` for `EVALUATE`); producing computation; Julia type and index into `process_methods`; display label; group member ids (or `nothing`); `eager` flag; for a `SubItem`, the id key of its parent and its `parentindices` as sorted ranges per dimension, described once by the worker; `UInt64` store key. |
 | | `held`, `next_value`, `next_claim`, `uses` | Live value kept in memory while unwritten or awaited by downstream `process` calls; next `ItemKey` of the same computation; next `ItemKey` claiming the same id; count of `EVALUATE` computations referencing this `ItemKey`. |
 | | `metadata` | `MetadataColumns` wrapping `Dict{Symbol,Column}` with one `Column` per metadata key, indexed by `ItemKey` (`missing` where an item lacks that key). |
 
@@ -240,7 +240,7 @@ writing `catalog.metadata[ItemKey(v)] = dict` replaces that key's `Column` with 
 element type `Union{Missing,Int,Float64}`, regardless of the order in which jobs finish.
 
 The fields of `Catalog` come in three parts. The *facts* are what nothing else gives, such as the
-kind, target and revision of each computation, the input and reader of each edge, and the number,
+kind, target and revision of each computation, the input and reader of each edge, and the id key,
 maker, type and metadata of each value. The *indexes* are what the bookkeeper builds from the facts
 to find things fast, such as `versions`, `claims`, `memberships`, `depth`, `height` and the linked
 lists of the edges. The *session state* is what runs, waits or is held in memory, such as `queue`,
@@ -250,8 +250,8 @@ facts and most of the indexes, so that opening runs no computation and builds on
 ### Who writes what
 
 Only the bookkeeper writes `Catalog` columns and dictionaries, with one narrow lock: `get!(catalog.ids,
-id)` adds new `String => Int32` entries to `catalog.ids.to_number` under `catalog.ids.lock`, so reader
-tasks can translate an id string to its number via `catalog.ids[id]` under that lock alone. Any other
+id)` adds new `String => Int32` entries to `catalog.ids.to_key` under `catalog.ids.lock`, so reader
+tasks can translate an id string to its key via `catalog.ids[id]` under that lock alone. Any other
 task changes the tables by adding a zero-argument function to the *inbox*, a SpinLock-protected
 queue of functions on the workspace (`post!` enqueues and returns at once; `onbookkeeper` enqueues
 and waits for the return value). At the start of every `pass!`, the bookkeeper drains the inbox and
@@ -760,7 +760,7 @@ that was written. The session state of the catalog (`held`, `process_methods`, `
 Each project keeps its own databases in `catalog.lmdb` (`items`, `computations`,
 `edges`, `values`, `members`, `taken`, `types`, `info`, and `selections`), named by a hash of
 `project_name(project)`. An entry holds the cells of one item, computation, edge
-or value under its number, with types named by a number of the file (`types`), metadata values
+or value under its key, with types named by a number of the file (`types`), metadata values
 in the form that `StructUtils.lower` gives them, and the call of an `EVALUATE` or `ASSIGNED`
 computation as its function's name and its arguments. An `EVALUATE` computation whose call cannot
 be read back is marked `REMOVED`, and its edges are unlinked. When the
