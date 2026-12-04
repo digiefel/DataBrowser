@@ -140,7 +140,7 @@ to `catalog.lmdb`, closes the stores and the sources, and releases the lock; an 
 any workspace still open when Julia exits. Inside `DataBrowserCore.Workspace`, `modify_workspace!`
 asks for `sources(project)` again and replaces the catalog, and `rebuild_cache!` rebuilds the
 workspace after emptying the tables of `catalog.lmdb` for its project, all but its selections. Both keep the
-selections, tags, sort order, views, folder and lock.
+selections, tags, views, folder and lock.
 
 The catalog keeps the source of each source item in its column `owner`, and `catalog.lmdb` saves it.
 When a project opens, the source items of a source that it no longer has leave, with the
@@ -421,8 +421,9 @@ function again.
 
 ### Source updates
 
-While the workspace is open, `watch_source` streams `SourceChanges(upserts, removals)` and
-`SourceError` events to the bookkeeper's inbox (`publish_source_event!`). In `apply!`, each id in
+While the workspace is open, `watch_source` gives each batch of changes, `SourceChanges(upserts,
+removals)`, to the bookkeeper, which applies it with `apply!`; a `SourceError` sets the error of the
+source. The batches found when the workspace opens arrive the same way. In `apply!`, each id in
 `removals` calls `remove_source_item!`, which calls `delete_pipeline_tree!` to recursively remove
 its `READ` and downstream `process` computations, drop their values from `items`, groups, and
 stores, and update any `GROUP` calls that read them. Each source item in `upserts` runs
@@ -815,7 +816,7 @@ columns (`Items.jl`, `Operations.jl`):
   selection, to its computation. The bookkeeper replaces it at each assignment, and any task reads
   it with an atomic load.
 - **`workspace.shared` (`Shared`).** The *shared state* is an immutable named tuple holding the
-  tags loaded from `tags.txt` and the sort order set by `sort!`. `tag!`, `untag!`, and `sort!` take `workspace.shared_lock` one writer at a time,
+  tags loaded from `tags.txt`. `tag!` and `untag!` take `workspace.shared_lock` one writer at a time,
   persist tag edits to `tags.txt` first, and atomically install a merged `Shared` tuple via
   `share!`.
 
@@ -826,7 +827,7 @@ flowchart LR
     tables["Catalog<br/>(Columns)"]
     subgraph lockfree["read with atomic loads"]
         version["items.version:<br/>published Version & Columns"]
-        shared["workspace.shared:<br/>tags, sort order"]
+        shared["workspace.shared:<br/>tags"]
     end
     answer["answer! task:<br/>filter(f, ws) answers"]
     tell["tell! task:<br/>view revisions & subscribers"]
@@ -837,7 +838,7 @@ flowchart LR
     bookkeeper -- "writes in place" --> tables
     bookkeeper -- "publishes" --> version
     callers -- "post! / onbookkeeper<br/>(evaluate, select!, write!)" --> bookkeeper
-    callers -- "tag!, sort!" --> shared
+    callers -- "tag!, untag!" --> shared
     version --> answer
     shared --> answer
     version --> tell
@@ -857,13 +858,13 @@ Tables.jl table with columns `id`, `label`, `groups`, and `tags`, plus one colum
 present on its items, while keeping item payloads outside the table in `data(table)` (`ItemData`):
 
 - **Filtering (`filter(f, workspace)`).** A background task (`answer!`) maintains an *answer*, the
-  latest `ItemTable` of items for which `f(row) === true`, sorted by the shared state's sort order
-  (by default, `SortKeys([:label => false])`, comparing embedded digit runs numerically). On the
+  latest `ItemTable` of items for which `f(row) === true`, in the order of their rows in the table
+  `items`. Each view orders its own items, as the state `sort` of a tree view does. On the
   first call for a function `===` to `f`, `answer!` evaluates `f` on every item; on subsequent
-  wakeups, it re-evaluates `f` and sort keys only on items whose cells or tags changed, merges them
-  into the sorted order, and stamps each answer with `max(version.generation, shared.generation)`.
+  wakeups, it re-evaluates `f` only on items whose cells or tags changed, merges them in row
+  order, and stamps each answer with `max(version.generation, shared.generation)`.
   `filter(f, workspace)` reads the current generation before locking and waits until the answer's
-  generation is at least that high, so a script calling `tag!` or `sort!` followed immediately by
+  generation is at least that high, so a script calling `tag!` followed immediately by
   `filter(f, workspace)` always sees its own update:
 
 ```mermaid
@@ -942,9 +943,9 @@ byte size.
 
 | Page | Contents |
 | --- | --- |
-| [`Items.jl`](code/lib/DataBrowserCore/src/Workspace/Items.md) | `publish!`, `Version`, `answer!` for `filter(f, workspace)`, `sort!`, and single-item lookups |
+| [`Items.jl`](code/lib/DataBrowserCore/src/Workspace/Items.md) | `publish!`, `Version`, `answer!` for `filter(f, workspace)`, and single-item lookups |
 | [`ItemTable.jl`](code/lib/DataBrowserCore/src/Workspace/ItemTable.md) | `ItemTable`, `ItemData`, `getindex`, `filter`, `data`, `selection`, and `unnest` |
-| [`Operations.jl`](code/lib/DataBrowserCore/src/Workspace/Operations.md) | `open_workspace`, `modify_workspace!`, `rebuild_cache!`, `close_workspace!`, `scan_source!`, `share!`, and `watch_code` |
+| [`Operations.jl`](code/lib/DataBrowserCore/src/Workspace/Operations.md) | `open_workspace`, `modify_workspace!`, `rebuild_cache!`, `close_workspace!`, `share!`, and `watch_code` |
 | [`Status.jl`](code/lib/DataBrowserCore/src/Workspace/Status.md) | `workspace_status` and `WorkspaceStatus` snapshots |
 | [`Calls.jl`](code/lib/DataBrowserCore/src/Workspace/Calls.md) | `Call` provenance graphs and `edit(call)` |
 
