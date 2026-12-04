@@ -182,6 +182,8 @@ function Catalog()
         value_revision=column(UInt64, UInt64(0), values),
         value_hash=Dict{Int32,UInt64}(),
         metadata=MetadataColumns(values),
+        code_revisions=Dict{Tuple{UInt8,Int32,Int32},UInt64}(),
+        method_revisions=UInt64[],
         versions=VersionTable(links(items)),
         value=ints(items),
         label=column(String, "", items),
@@ -628,6 +630,7 @@ function Workspace(
     ## Each view that `databrowser.toml` kept follows its states.
     foreach(id -> stated!(workspace, id, workspace.views.views[id]), workspace.views.order)
     catalog_file === nothing || restore_selections!(workspace)
+    confirm_code!(workspace)
     restore_outputs!(workspace)
     return workspace
 end

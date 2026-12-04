@@ -469,12 +469,22 @@ DataBrowserAPI.eager(::ClosedProject, ::EngineItem) = true
         try
             reopened(ws -> @test first_value(ws) == [2])
             reads = CLOSED_READS[]
+            ## Without changes, every result is current from the moment the workspace opens.
+            ws = W.open_workspace(ClosedProject())
+            try
+                @test sum(ws.catalog.counts[:, Int(W.STALE) + 1]) == 0
+            finally
+                W.close_workspace!(ws)
+            end
             reopened(ws -> @test first_value(ws) == [2])
             @test CLOSED_READS[] == reads
             @eval closed_scale() = 3
             reopened(ws -> @test first_value(ws) == [3])
             @eval closed_count() = 2
             reopened(ws -> @test items_of(ws) == ["1", "2", "source"])
+            ## A method of `process` that applies now processes the values again.
+            @eval DataBrowserAPI.process(::ClosedProject, i::EngineItem{:processed}) = EngineItem{:twice}(i.key, (x=10 .* i.data.x,), Dict())
+            reopened(ws -> @test first_value(ws) == [30])
         finally
             Base.set_active_project(ENVIRONMENT)
         end

@@ -337,6 +337,10 @@ ProcessMethods(project, ::Type{NoResult}) = ProcessMethods(project, NoResult, fa
 Base.:(==)(a::ProcessMethods, b::ProcessMethods) = a.T === b.T && a.alone == b.alone &&
     a.member_type === b.member_type && a.with_group == b.with_group && a.groups == b.groups
 
+# The revision of what the methods of `process` say about a type of value, the same in every
+# session, so that `catalog.lmdb` can save it.
+method_revision(found::ProcessMethods)::UInt64 = stable_hash(string(found.alone, " ", found.member_type, " ", found.with_group))
+
 """
     takes(found::ProcessMethods, G) -> Bool
 
@@ -801,6 +805,12 @@ mutable struct Catalog
     const value_hash::Dict{Int32,UInt64}
     ## The metadata of each value, one column for each metadata name.
     const metadata::MetadataColumns
+    ## The code revision of the read or the process of each kind, type number and source, under the
+    ## keys of `codes`, as the computations that run it last saw it; and the revision of what the
+    ## methods of `process` say about each type of value, by type number, as the last session saw it.
+    ## Opening compares both with the code of the new session (see `confirm_code!`).
+    const code_revisions::Dict{Tuple{UInt8,Int32,Int32},UInt64}
+    const method_revisions::Vector{UInt64}
 
     ## ━━ Indexes ━━
     ## The versions of each item, latest first, and the count of items with at least one version.

@@ -768,23 +768,29 @@ cannot read it, the databases of the project are emptied, all but `selections`, 
 warns and starts with an empty `Catalog`.
 
 When the next session opens the project, `load_catalog` reads the databases of the project: it
-restores its `Catalog` with every `COMPUTED` or `ERRORED` computation set to
-`STALE`, every other computation in its saved state (a `MISSING` one stays `MISSING`), and
-`changed = true`, rebuilds `ProcessMethods` for each saved type, and sets `pending = true` on every
-strong edge while counting `waiting` for each reader (if the databases are empty, it starts with an
-empty `Catalog`), and `restore_selections!` assigns each kept selection to its item again. `Workspace` then
-populates `Items(catalog)` and `workspace.trees` (`shown!` and `listed!`) so restored items and tree
-views display keys, labels, groups, and metadata at once. Next, the `watch!` task of each source
-passes on its batches, and `apply!` runs `upsert_source_item!` on their source items:
+restores its `Catalog` with every computation in its saved state, rebuilds `ProcessMethods` for each
+saved type, and sets `pending = true` on each strong edge whose input is `MISSING` or `STALE` (if
+the databases are empty, it starts with an empty `Catalog`). A computation that failed before it
+could compute its revision becomes `STALE`. Then `restore_selections!` assigns each kept selection
+to its item again, and `confirm_code!` compares the code of the new session with the code that the
+saved results came from: the catalog saves the code revision of each read and process by its key
+(kind, type number of the value it takes, and source), the code revision of the description of each
+type of value, and what the methods of `process` say about each type. `confirm_code!` computes each
+of these once, and calls `mark_stale!` only on the computations whose code changed, on those whose
+values are described otherwise (`downstream=false`), and on the computations given to `evaluate` or
+assigned to an item, which compute their revision again; when the methods of `process` apply
+otherwise, the calls of every version follow them. Every other result stays `COMPUTED`, so opening
+runs nothing and the writer writes nothing again. `Workspace` then populates `Items(catalog)` and
+`workspace.trees` (`shown!` and `listed!`) so restored items and tree views display keys, labels,
+groups, and metadata at once. Next, the `watch!` task of each source passes on its batches, and
+`apply!` runs `upsert_source_item!` on their source items:
 
-- For each unchanged source item, `fingerprint[x]` matches the saved hash, so when `propagate!`
-  reaches its `READ` computation in `decide!`, `reuse_if_unchanged!` sees the same `revision` and
-  `described` hash, transitions it from `STALE` back to `COMPUTED` (or `ERRORED`) with zero worker
-  jobs, and calls `settle!(ws, c, false)` so `propagate!` settles unchanged downstream `process`
-  computations in memory. Stored values stay on disk in `DuckDBStore` until a script, group
-  `process`, or view actually reads their data.
-- Changed source items have a new `fingerprint[x]`, keeping their `READ` and downstream calls
-  `STALE` to run again (with `isequal` cutting off downstream calls whose inputs end up unchanged).
+- For each unchanged source item, `fingerprint[x]` matches the saved hash, and its `READ`
+  computation and what follows it stay `COMPUTED`. Stored values stay on disk in `DuckDBStore`
+  until a script, group `process`, or view actually reads their data.
+- A changed source item has a new `fingerprint[x]`: `mark_stale!` makes its `READ` and the
+  downstream calls `STALE`, to run again (with `isequal` cutting off downstream calls whose inputs
+  end up unchanged).
 - When a source sends its complete batch, `remove_source_item!` deletes the source items of that
   source that it did not report, freeing their computations, values, and store entries.
 

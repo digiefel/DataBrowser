@@ -151,9 +151,6 @@ show the last publish.
 The only periodic event is DuckDB's own checkpoint, which moves its log into the file when the log
 reaches 16 MB. It holds up neither the bookkeeper nor the tree, since both read LMDB.
 
-TODO(catalog): opening makes every computation that ran stale, and each one becomes computed again without
-running, so the writer writes every row again at each opening. Step 2 removes that.
-
 ### Measured speeds
 
 On a synthetic catalog, with 4 Julia threads and 4 DuckDB threads:
@@ -222,10 +219,9 @@ same:
 
 Each step ends with a measured change on the test project:
 
-1. Keep only the numbers of the computations in memory, and check the code per kind and type.
-   Today opening decodes every entry of `catalog.lmdb` into memory, which takes a time
-   proportional to the number of items. Measured: time to the first frame and memory, at 73,000
-   items and on a synthetic 10 million, against 1 s; and the time of a page of a group of a million
-   members in a view's order.
+1. Keep only the numbers of the computations in memory. Today opening decodes every entry of
+   `catalog.lmdb` into memory, which takes a time proportional to the number of items. Measured:
+   time to the first frame and memory, at 73,000 items and on a synthetic 10 million, against 1 s;
+   and the time of a page of a group of a million members in a view's order.
 2. Read a page of a group in the order of a view from `catalog.duckdb`, as described above.
    Measured: the time of a page of a group of a million members.

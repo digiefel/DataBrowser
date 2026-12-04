@@ -3,12 +3,12 @@
 # each computation, each edge and each value, under its number, and one entry for each member of a
 # group and for each item that a group process takes, under the pair of their numbers. So an entry
 # has the same size whatever the size of a group. The folder keeps the catalog of each project that
-# opened in it, each in databases of its own, and the next session of a project opens its own: each
-# computation is stale, and computes its revision before it runs (see [`Evaluate.jl`](Evaluate.md)).
-# When the revision is the one that the catalog saved, the computation is computed, or failed, again
-# without running, and its values come from their stores when something needs them. So a source item
-# that did not change is not read again, and its items are not processed again, as long as their
-# stores keep them, as a `DuckDBStore` does.
+# opened in it, each in databases of its own, and the next session of a project opens its own. Each
+# result stays current until something shows that it changed: a new fingerprint of its source item,
+# or code that changed while the workspace was closed (see `confirm_code!` in
+# [`Evaluate.jl`](Evaluate.md)). The values of a current result come from their stores when
+# something needs them. So a source item that did not change is not read again, and its items are
+# not processed again, as long as their stores keep them, as a `DuckDBStore` does.
 #
 # The workspace saves its catalog while it runs. Each column that `catalog.lmdb` saves marks the
 # keys written to it (see `Changes`), and so does each change of an entry of a dictionary of the
@@ -44,7 +44,7 @@
 const CATALOG_FILENAME = "catalog.lmdb"
 
 # The version of the layout of the entries; a file of another version is emptied.
-const CATALOG_VERSION = UInt32(7)
+const CATALOG_VERSION = UInt32(8)
 
 # The version of the layout of an entry of the selections, the first bytes of the entry; an entry
 # of another version is dropped.
@@ -501,13 +501,20 @@ function decode_taken!(io::IO, catalog::Catalog, (c, x)::Tuple{Int32,Int32})::No
 end
 
 # What the catalog keeps for all its tables: the highest key and the free keys of the computations,
-# the edges and the values; the count of items with a version; and the types of values by their
-# numbers.
+# the edges and the values; the count of items with a version; the types of values by their
+# numbers; the code revision of each read and process by its key; and the revision of what the
+# methods of `process` say about each type of value now.
 function encode_counts(io::IO, catalog_file::CatalogFile, catalog::Catalog)::Nothing
     write(io, catalog.computations, catalog.edges, catalog.values, Int64(catalog.versions.items_count))
     foreach(free -> encode(io, catalog_file, Vector{Int32}, free), (catalog.free_computations, catalog.free_edges, catalog.free_values))
     types = sort!(collect(catalog.type_numbers); by=last)
     encode(io, catalog_file, Vector{Type}, first.(types))
+    write(io, Int32(length(catalog.code_revisions)))
+    for ((kind, T, source), revision) in catalog.code_revisions
+        write(io, kind, T, source, revision)
+    end
+    write(io, Int32(length(catalog.process_methods)))
+    foreach(found -> write(io, method_revision(found)), catalog.process_methods)
     return nothing
 end
 
@@ -519,6 +526,11 @@ function decode_counts!(io::IO, catalog_file::CatalogFile, catalog::Catalog)::No
     for (n, T) in enumerate(decode(io, catalog_file, Vector{Type}))
         catalog.type_numbers[T] = Int32(n)
     end
+    for _ in 1:read(io, Int32)
+        key = (read(io, UInt8), read(io, Int32), read(io, Int32))
+        catalog.code_revisions[key] = read(io, UInt64)
+    end
+    append!(catalog.method_revisions, (read(io, UInt64) for _ in 1:read(io, Int32)))
     return nothing
 end
 
@@ -742,8 +754,8 @@ end
 """
     load_catalog(catalog_file, project) -> Catalog
 
-The catalog that `catalog_file` saved, with every computation that ran stale and nothing asked for; a new catalog
-when the file has none, or cannot be read, which then is emptied.
+The catalog that `catalog_file` saved, with each computation in its saved state and nothing asked
+for; a new catalog when the file has none, or cannot be read, which then is emptied.
 """
 function load_catalog(catalog_file::CatalogFile, project::AbstractProject)::Catalog
     fresh = Catalog()
@@ -783,9 +795,10 @@ function load_catalog(catalog_file::CatalogFile, project::AbstractProject)::Cata
     ## `hash` can differ from one session to the next, so the hashes of the catalog compare only
     ## with each other (see `count_root!`).
     union!(catalog.earlier_hash, keys(catalog.value_hash))
-    ## Each computation that has a result, or failed, is stale until opening confirms it; one that
-    ## never ran stays missing. Each waits for its inputs, and the computations given to `evaluate`
-    ## that were not read leave.
+    ## Each computation keeps the state that the catalog saved: a current result stays current until
+    ## something shows that it changed, as a new fingerprint of its source item or new code (see
+    ## `confirm_code!`). A computation that failed before it could compute its revision runs again,
+    ## and the computations given to `evaluate` that were not read leave.
     fill!(catalog.counts, 0)
     for c in Int32(1):catalog.computations
         state = catalog.state[c]
@@ -797,17 +810,23 @@ function load_catalog(catalog_file::CatalogFile, project::AbstractProject)::Cata
             foreach(e -> remove_edge!(catalog, e), reader_edges(catalog, c))
             continue
         end
-        state = state in (COMPUTED, ERRORED) ? STALE : state
-        catalog.state[c], catalog.changed[c] = state, true
+        state == ERRORED && catalog.revision[c] == 0 && (state = STALE; mark!(catalog.written.computations, c))
+        catalog.state[c] = state
+        catalog.changed[c] = state in (MISSING, STALE)
         catalog.counts[catalog.kind[c] + 1, Int(state) + 1] += 1
         t = catalog.tally[c]
         t == 0 || ((catalog.kind[c] == READ ? type_counts!(catalog, t).reads : type_counts!(catalog, t).processes)[Int(state) + 1] += 1)
     end
-    ## A group process waits for no member version: none has a priority yet.
+    ## Each computation waits for its inputs that are missing or stale; one that waits for none is
+    ## decided at the first pass. A group process waits for no member version: none has a priority yet.
     for e in 1:catalog.edges
-        (catalog.edge_reader[e] == 0 || catalog.weak[e]) && continue
+        reader = catalog.edge_reader[e]
+        (reader == 0 || catalog.weak[e] || !(catalog.state[catalog.edge_input[e]] in (MISSING, STALE))) && continue
         catalog.pending[e] = true
-        catalog.waiting[catalog.edge_reader[e]] += 1
+        catalog.waiting[reader] += 1
+    end
+    for c in Int32(1):catalog.computations
+        catalog.state[c] in (MISSING, STALE) && catalog.waiting[c] == 0 && push!(catalog.ready, c)
     end
     ## The calls of `process` that take an `eager` value run without being asked, as when they were made.
     for c in 1:catalog.computations

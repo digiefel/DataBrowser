@@ -115,26 +115,34 @@ function signature(workspace::Workspace, c::Integer)::Type
         return catalog.signatures[(EVALUATE, Int32(c), Int32(0))] = Tuple{typeof(value.f),map(x -> argument_type(workspace, taken(workspace, c, x)), value.args)...}
     end
     item = catalog.source_item[catalog.target[c]]
-    T = kind == READ ? type_number!(workspace, source_item_type(item)) : catalog.type_number[catalog.argument[c]]
-    return get!(catalog.signatures, (kind, T, kind == READ ? catalog.owner[catalog.target[c]] : Int32(0))) do
-        P, V = typeof(workspace.project), catalog.process_methods[T].T
+    key = code_key(workspace, c)
+    return get!(catalog.signatures, key) do
+        P, V = typeof(workspace.project), catalog.process_methods[key[2]].T
         kind == READ && return Tuple{typeof(read),P,typeof(source_of(workspace, catalog.target[c])),item isa Vector{String} ? Vector{AbstractDataSourceItem} : V}
         kind == PROCESS ? Tuple{typeof(process),P,V} : kind == GROUP ? Tuple{typeof(process),P,V,Members{catalog.process_methods[T].member_type}} :
             Tuple{typeof(process),P,V,Any}
     end
 end
 
-# The code that the computation `c` runs. A read or a process finds it by its kind, the type number
-# of the value that it takes and, for a read, its source.
+# The key of the code of the read or the process `c`: its kind, the type number of the value that it
+# takes and, for a read, the number of its source.
+function code_key(workspace::Workspace, c::Integer)::Tuple{UInt8,Int32,Int32}
+    catalog, kind = workspace.catalog, workspace.catalog.kind[c]
+    kind == READ || return (kind, catalog.type_number[catalog.argument[c]], Int32(0))
+    x = catalog.target[c]
+    return (kind, type_number!(workspace, source_item_type(catalog.source_item[x])), catalog.owner[x])
+end
+
+# The code that the computation `c` runs. A read or a process finds it by its key (see `code_key`).
 function code!(workspace::Workspace, c::Integer)::Code
     catalog, kind = workspace.catalog, workspace.catalog.kind[c]
     kind in (EVALUATE, ASSIGNED) && return code!(workspace, signature(workspace, c), catalog.computation[c].f)
-    item = catalog.source_item[catalog.target[c]]
-    T = kind == READ ? type_number!(workspace, source_item_type(item)) : catalog.type_number[catalog.argument[c]]
-    key = (kind, T, kind == READ ? catalog.owner[catalog.target[c]] : Int32(0))
+    key = code_key(workspace, c)
     found = get(catalog.codes, key, nothing)
     found === nothing || return found
-    return catalog.codes[key] = code!(workspace, signature(workspace, c), kind == READ ? read : process)
+    found = catalog.codes[key] = code!(workspace, signature(workspace, c), kind == READ ? read : process)
+    catalog.code_revisions[key] = stable_hash(found.revision.hash)
+    return found
 end
 
 """
@@ -179,13 +187,18 @@ end
 # The code revision of the description of the values of the computation `c`: the `label`, `id`,
 # `members`, `groups`, `hash`, `metadata` and `eager` methods of their types, which it finds by their type numbers.
 description_revision(workspace::Workspace, c::Integer)::UInt64 = foldl(values_of(workspace.catalog, c); init=UInt64(0)) do seed, v
-    catalog, T = workspace.catalog, workspace.catalog.type_number[v]
-    found = get(catalog.codes, (DESCRIBE, T, Int32(0)), nothing)
-    if found === nothing
-        signature = get!(() -> Tuple{typeof(label),typeof(workspace.project),catalog.process_methods[T].T}, catalog.signatures, (DESCRIBE, T, Int32(0)))
-        found = catalog.codes[(DESCRIBE, T, Int32(0))] = code!(workspace, signature, label)
-    end
-    hash(found.revision.hash, seed)
+    hash(describe_code!(workspace, workspace.catalog.type_number[v]).revision.hash, seed)
+end
+
+# The code that describes the values of the type with the number `T`.
+function describe_code!(workspace::Workspace, T::Int32)::Code
+    catalog, key = workspace.catalog, (DESCRIBE, T, Int32(0))
+    found = get(catalog.codes, key, nothing)
+    found === nothing || return found
+    signature = get!(() -> Tuple{typeof(label),typeof(workspace.project),catalog.process_methods[T].T}, catalog.signatures, key)
+    found = catalog.codes[key] = code!(workspace, signature, label)
+    catalog.code_revisions[key] = stable_hash(found.revision.hash)
+    return found
 end
 
 """
@@ -577,6 +590,44 @@ function check_code!(workspace::Workspace)::Nothing
         end
         ## The views ask again for the inputs whose computations are stale now.
         notify(workspace.views.event)
+    end
+    return nothing
+end
+
+"""
+    confirm_code!(workspace)
+
+Make stale, while the workspace opens, the computations whose code changed since the catalog saved
+them: each read or process whose code revision differs from the one that its computations last
+saw, with the computations that take its results; and each computation whose values the code of
+their type now describes otherwise, which describes them again. When the methods of `process`
+apply otherwise, the calls of every version follow them. A computation given to `evaluate`, or
+assigned to an item, computes its revision again. The check computes the code revision of each
+read, process and type of value once, and every other computation stays current.
+
+TODO: a computation given to `evaluate` or assigned to an item could keep its result, as a read or
+a process does, when the catalog saved the code revision of its signature.
+"""
+function confirm_code!(workspace::Workspace)::Nothing
+    catalog = workspace.catalog
+    saved = copy(catalog.code_revisions)
+    known = 1:min(length(catalog.process_methods), length(catalog.method_revisions))
+    if any(t -> method_revision(catalog.process_methods[t]) != catalog.method_revisions[t], known)
+        for x in 1:length(catalog.ids), version in collect(catalog.versions[x])
+            sync_process_calls!(workspace, Int32(x), version)
+        end
+    end
+    described = Set{Int32}(T for ((kind, T, _), revision) in saved if kind == DESCRIBE && stable_hash(describe_code!(workspace, T).revision.hash) != revision)
+    changed = Dict{Tuple{UInt8,Int32,Int32},Bool}()
+    for c in Int32(1):catalog.computations
+        state, kind = catalog.state[c], catalog.kind[c]
+        state in (COMPUTED, ERRORED) || continue
+        kind in (EVALUATE, ASSIGNED) && (mark_stale!(workspace, c); continue)
+        key = code_key(workspace, c)
+        get!(() -> get(saved, key, UInt64(0)) != stable_hash(code!(workspace, c).revision.hash), changed, key) && (mark_stale!(workspace, c); continue)
+        ## The values are described again; their ids and members follow in their calls.
+        isempty(described) || (state == ERRORED || any(v -> catalog.type_number[v] in described, values_of(catalog, c))) &&
+            mark_stale!(workspace, c; downstream=false)
     end
     return nothing
 end
