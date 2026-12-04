@@ -93,20 +93,10 @@ whatever the size of the workspace.
 ### The order of a view
 
 Each view orders what it shows, and `select` gives its answer in the order in which the items came
-to the workspace. A `MetadataTable` and a `TreeView` have the state `sort`, a list of keys such as
-`[:label => false, :pulse => true]`. The table sorts its rows, and the tree sorts the members of each
-group that it shows:
-
-```julia
-visualize!(workspace, TreeView(; sort = [:gap => true]); id = "tree")
-write!(workspace, "view/tree/state/sort", [:label => false])    # what the Sort menu writes
-```
-
-Today the tree keeps each list that it shows in its order, in memory, and sorts the members that
-join a group as they come. With the catalog in files, a page of a group becomes one query of
-`catalog.duckdb`, `ORDER BY` the keys with a limit.
-TODO: check that DuckDB can order labels with their numbers by value; if not, the table of items
-keeps a key for that order next to each label.
+to the workspace. A `MetadataTable` and a `TreeView` have the state `sort`, a list of metadata names,
+each with an ordering, a registered Julia function, and a direction. A page of a group becomes one
+query of `catalog.duckdb`, ordered by a column that each ordering gives, with a limit. The plan for
+sorting describes the orderings and how DBCore answers a page: [sorting.md](sorting.md).
 
 ### What the catalog keeps in memory
 
