@@ -71,24 +71,11 @@ const NO_ID, NO_COMPUTATION, NO_EDGE, NO_ITEM = IdKey(0), ComputationKey(0), Edg
 Base.isless(a::K, b::K) where {K<:Key} = a.index < b.index
 # Whether `key` is the key of no entry.
 isnone(key::Key) = key.index == 0
-# TODO(typed keys): an untyped key.
-isnone(key::Integer) = key == 0
 # A typed key never equals an integer, so a comparison of the two is a mistake.
 Base.:(==)(a::Key, b::Integer) = throw(ArgumentError("cannot compare the key $a with the integer $b"))
 Base.:(==)(a::Integer, b::Key) = b == a
 Base.isequal(a::Key, b::Integer) = a == b
 Base.isequal(a::Integer, b::Key) = b == a
-# TODO(typed keys): a dictionary or a set of typed keys never holds an integer, nor one of integers
-# a typed key, so a lookup of the one in the other is a mistake. Once no key is untyped, these go.
-mismatch(found, key) = throw(ArgumentError("cannot look up the key $key among keys of type $(eltype(keys(found)))"))
-Base.haskey(found::AbstractDict{<:Key}, key::Integer) = mismatch(found, key)
-Base.haskey(found::AbstractDict{<:Integer}, key::Key) = mismatch(found, key)
-Base.get(found::AbstractDict{<:Key}, key::Integer, default) = mismatch(found, key)
-Base.get(found::AbstractDict{<:Integer}, key::Key, default) = mismatch(found, key)
-Base.in(key::Integer, found::AbstractSet{<:Key}) = mismatch(found, key)
-Base.in(key::Key, found::AbstractSet{<:Integer}) = mismatch(found, key)
-# TODO(typed keys): untyped keys, while the code moves to typed ones.
-const NOWHERE = Int32(0)
 
 """
     eachkey(K, last)
@@ -158,8 +145,6 @@ mutable struct Column{T,K} <: AbstractVector{T}
     changes::Union{Nothing,Changes}
 end
 Column{T,K}(default, changes::Union{Nothing,Changes}=nothing) where {T,K} = Column{T,K}(Memory{Memory{T}}(undef, 0), 0, default, changes)
-# TODO(typed keys): a column without a key type, while the code moves to typed keys.
-Column{T}(default, changes::Union{Nothing,Changes}=nothing) where {T} = Column{T,Int}(default, changes)
 
 # The cells in each page of a column.
 const PAGE_BITS = 12
@@ -227,16 +212,12 @@ struct Links{K,V}
 end
 Links(first::Column{V,K}) where {V,K} = Links(first, Column{V,K}(first.default, first.changes), Dict{K,Vector{V}}())
 
-# TODO(typed keys): a key may still be an integer while the code moves to typed keys.
-typed(::Type{K}, key::Integer) where {K<:Key} = K(key)
-typed(::Type{K}, key::K) where {K<:Key} = key
-
 """The keys linked to one key of [`Links`](@ref), first the two in the columns."""
 struct Linked{K,V} <: AbstractVector{V}
     links::Links{K,V}
     key::K
 end
-Base.getindex(links::Links{K}, key) where {K} = Linked(links, typed(K, key))
+Base.getindex(links::Links{K}, key::K) where {K} = Linked(links, key)
 Base.size(found::Linked) = (isnone(found.links.first[found.key]) ? 0 : isnone(found.links.second[found.key]) ? 1 :
     2 + length(get(found.links.more, found.key, ())),)
 Base.getindex(found::Linked, n::Int) = n == 1 ? found.links.first[found.key] : n == 2 ? found.links.second[found.key] :
@@ -244,10 +225,9 @@ Base.getindex(found::Linked, n::Int) = n == 1 ? found.links.first[found.key] : n
 Base.setindex!(found::Linked, value, n::Int) = n == 1 ? (found.links.first[found.key] = value) :
     n == 2 ? (found.links.second[found.key] = value) : (found.links.more[found.key][n - 2] = value; touch!(found.links, found.key))
 Base.isempty(found::Linked) = isnone(found.links.first[found.key])
-Base.haskey(links::Links{K}, key) where {K} = !isnone(links.first[typed(K, key)])
+Base.haskey(links::Links{K}, key::K) where {K} = !isnone(links.first[key])
 
-function Base.push!(links::Links{K,V}, key, n)::Links where {K,V}
-    key = typed(K, key)
+function Base.push!(links::Links{K,V}, key::K, n)::Links where {K,V}
     if isnone(links.first[key])
         links.first[key] = n
     elseif isnone(links.second[key])
@@ -262,8 +242,7 @@ end
 # A change of the keys that the dictionary of `links` holds marks the key for the catalog, as
 # the columns mark their own.
 touch!(links::Links, key::Key) = (changes = links.first.changes; changes === nothing || mark!(changes, key); nothing)
-function Base.delete!(links::Links{K,V}, key, n)::Links where {K,V}
-    key = typed(K, key)
+function Base.delete!(links::Links{K,V}, key::K, n)::Links where {K,V}
     found = links[key]
     at = findfirst(==(n), found)
     at === nothing && return links
@@ -289,14 +268,13 @@ A list of keys that a column links: `first`, then `next[first]`, and so on until
 values of a computation follow each other in `next_value`. A loop walks it without a vector, and
 reads the next key before the body runs, so the body can unlink the current one.
 """
-struct Chain{T,K}
-    next::Column{T,K}
-    first::T
+struct Chain{K<:Key}
+    next::Column{K,K}
+    first::K
 end
-# TODO(typed keys): `T` becomes `K` once every chain holds typed keys.
-Base.iterate(chain::Chain{T}, v::T=chain.first) where {T} = isnone(v) ? nothing : (v, chain.next[v])
+Base.iterate(chain::Chain{K}, v::K=chain.first) where {K} = isnone(v) ? nothing : (v, chain.next[v])
 Base.IteratorSize(::Type{<:Chain}) = Base.SizeUnknown()
-Base.eltype(::Type{<:Chain{T}}) where {T} = T
+Base.eltype(::Type{Chain{K}}) where {K} = K
 
 
 """
@@ -547,9 +525,9 @@ end
 VersionTable(links::Links{IdKey,ComputationKey}) = VersionTable(links.first, links, 0)
 
 Base.length(table::VersionTable) = table.items_count
-Base.getindex(table::VersionTable, x) = table.links[x]
+Base.getindex(table::VersionTable, x::IdKey) = table.links[x]
 
-function Base.push!(table::VersionTable, x, c::ComputationKey, depth::Column{Int32,ComputationKey})::VersionTable
+function Base.push!(table::VersionTable, x::IdKey, c::ComputationKey, depth::Column{Int32,ComputationKey})::VersionTable
     found = table[x]
     isempty(found) && (table.items_count += 1)
     push!(table.links, x, c)
@@ -563,10 +541,10 @@ function Base.push!(table::VersionTable, x, c::ComputationKey, depth::Column{Int
     return table
 end
 
-function Base.delete!(table::VersionTable, x, c::ComputationKey)::VersionTable
+function Base.delete!(table::VersionTable, x::IdKey, c::ComputationKey)::VersionTable
     c in table[x] || return table
     delete!(table.links, x, c)
-    isnone(table.latest[typed(IdKey, x)]) && (table.items_count -= 1)
+    isnone(table.latest[x]) && (table.items_count -= 1)
     return table
 end
 

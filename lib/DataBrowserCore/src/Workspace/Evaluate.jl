@@ -112,7 +112,7 @@ function signature(workspace::Workspace, c::ComputationKey)::Type
     catalog, kind = workspace.catalog, workspace.catalog.kind[c]
     if kind in (EVALUATE, ASSIGNED)
         value = catalog.computation[c]
-        return catalog.signatures[(EVALUATE, c.index, NOWHERE)] = Tuple{typeof(value.f),map(x -> argument_type(workspace, taken(workspace, c, x)), value.args)...}
+        return catalog.signatures[(EVALUATE, c.index, Int32(0))] = Tuple{typeof(value.f),map(x -> argument_type(workspace, taken(workspace, c, x)), value.args)...}
     end
     item = catalog.source_item[catalog.target[c]]
     key = code_key(workspace, c)
@@ -130,7 +130,7 @@ end
 # TODO(typed keys): the key holds the id key of the source as an integer, as `catalog.lmdb` saves it.
 function code_key(workspace::Workspace, c::ComputationKey)::Tuple{UInt8,Int32,Int32}
     catalog, kind = workspace.catalog, workspace.catalog.kind[c]
-    kind == READ || return (kind, catalog.type_number[catalog.argument[c]], NOWHERE)
+    kind == READ || return (kind, catalog.type_number[catalog.argument[c]], Int32(0))
     x = catalog.target[c]
     return (kind, type_number!(workspace, source_item_type(catalog.source_item[x])), catalog.owner[x].index)
 end
@@ -194,7 +194,7 @@ end
 
 # The code that describes the values of the type with the number `T`.
 function describe_code!(workspace::Workspace, T::Int32)::Code
-    catalog, key = workspace.catalog, (DESCRIBE, T, NOWHERE)
+    catalog, key = workspace.catalog, (DESCRIBE, T, Int32(0))
     found = get(catalog.codes, key, nothing)
     found === nothing || return found
     signature = get!(() -> Tuple{typeof(label),typeof(workspace.project),catalog.process_methods[T].T}, catalog.signatures, key)
