@@ -195,7 +195,7 @@ Each row is a kind of Manim animation:
 - **Only Julia knows which mark shows which data.** Where a transition needs that, such as dots that
   fly from a scatter plot into the bars of a histogram, Grafico writes it into the names, so a
   document matches the marks by name.
-- **WgpuMakie draws the states**, instead of CairoMakie, so one renderer draws every figure.
+- **WgpuMakie draws the states.**
 - **A slider joins Typst and Julia by its name**: a value `k` in Julia and a slider `k` in Typst
   are the same value, the way two parts with the same name are the same object.
 - **The runtime asks an SVG and the WebGPU viewer the same things**: show the figure at given

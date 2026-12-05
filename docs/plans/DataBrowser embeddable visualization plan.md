@@ -207,7 +207,7 @@ Embedding is choosing a client and an implementation:
 | Tauri client | Web components, Makie | Live | Nothing |
 | Web page, connected | Web components, Makie | Live, over a WebSocket | Terminals |
 | Web page or HTML document, offline | Web components, Makie | Compiled | Evaluation, code, terminals |
-| PDF from Typst or LaTeX | CairoMakie, at export | Frozen | Everything interactive |
+| PDF from Typst or LaTeX | Any Makie backend that writes PDF, such as CairoMakie, at export | Frozen | Everything interactive |
 | Another application | Makie, natively | Live or Compiled | Views drawn only as web components |
 | Terminal | Text, and Makie as images | Live | Views drawn only as web components |
 
@@ -276,7 +276,7 @@ The aim is to build on these projects where they fit and to contribute back, so 
 | [Makie.jl](https://github.com/MakieOrg/Makie.jl): `ComputePipeline`, WGLMakie, Bonito | Makie's reactive graph, and the backend that already sends a scene to a browser | What a backend receives; what WGLMakie serializes and how events return |
 | [Rerun](https://github.com/rerun-io/rerun) | Logging SDKs, a wgpu viewer that runs natively and in browsers, a catalog of datasets, segments and layers | Its renderer's structure, how its web viewer embeds, what its catalog model implies for items |
 | [Perspective](https://perspective-dev.github.io/) | Streaming table engine and viewer, with plugins and virtual servers | The viewer plugin interface; whether item tables should be exposed to it |
-| Typst HTML export | Typst's experimental HTML output; Tanim already embeds prepared HTML and SVG from Typst | Whether a document can embed a script and inline WebAssembly |
+| Typst HTML export | Typst's experimental HTML output; Tanim already embeds prepared HTML and SVG from Typst, and [the animated documents plan](animated-documents.md) covers how figures move in its documents | Whether a document can embed a script and inline WebAssembly |
 | [JuliaC.jl](https://github.com/JuliaLang/Juliac.jl) (`--trim`) | Julia's static compiler for native binaries | Whether the Julia half of the backend also builds as a trimmed native library |
 | [Herdr](https://github.com/ogulcancelik/herdr) | Agent-aware terminal multiplexer: a background server holding persistent terminal sessions, with a CLI and a JSON socket API that are the same surface | Whether DataBrowser's terminal views can sit on its sessions instead of a multiplexer of our own; its CLI-equals-socket design as a model for the agent API |
 | [RemoteREPL.jl](https://github.com/c42f/RemoteREPL.jl) | Any number of REPL clients attached to one running Julia process, each session with its own evaluation module | Whether REPL views can be terminals running such a client against the Julia host |
