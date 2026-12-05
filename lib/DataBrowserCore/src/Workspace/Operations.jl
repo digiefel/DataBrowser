@@ -216,7 +216,7 @@ function stop!(workspace::Workspace)::Nothing
             ## `catalog.lmdb` leaves behind. A workspace without that file leaves the stores as they
             ## are, for the file of the project.
             catalog, live = workspace.catalog, Dict{Type,Set{UInt64}}()
-            for v in eachindex(catalog.value_revision)
+            for v in eachkey(ItemKey, catalog.values)
                 catalog.value_revision[v] == 0 || push!(get!(Set{UInt64}, live, catalog.value_type[v]), catalog.value_revision[v])
             end
             foreach(place -> place === nothing || DataBrowserCache.prune!(place, live), unique(values(workspace.stores.by_type)))

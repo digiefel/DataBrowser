@@ -506,32 +506,30 @@ Base.copy(table::MetadataColumns) = copy(table.columns)
 # The metadata value under `name` of the value `key`.
 function Base.setindex!(table::MetadataColumns, value, name::Symbol, key::ItemKey)
     column = get(table.columns, name, nothing)
-    column === nothing && (table.columns[name] = column = Column{Union{Missing,typeof(value)}}(missing, table.changes))
-    _set_metadata_cell!(table, name, column, key.index, value)
+    column === nothing && (table.columns[name] = column = Column{Union{Missing,typeof(value)},ItemKey}(missing, table.changes))
+    _set_metadata_cell!(table, name, column, key, value)
     return value
 end
 
-function _set_metadata_cell!(table::MetadataColumns, name::Symbol, column::Column{T}, v::Integer, value)::Nothing where {T}
+function _set_metadata_cell!(table::MetadataColumns, name::Symbol, column::Column{T}, v::ItemKey, value)::Nothing where {T}
     value isa T || (table.columns[name] = column = convert(Column{Union{T,typeof(value)}}, column))
     column[v] = value isa Vector ? copy(value) : value
     return nothing
 end
 
 function Base.setindex!(table::MetadataColumns, values::AbstractDict{Symbol}, key::ItemKey)
-    v = key.index
     for (name, value) in values
         value === missing || (table[name, key] = value)
     end
     for (name, column) in table.columns
-        !haskey(values, name) && column[v] !== missing && (column[v] = missing)
+        !haskey(values, name) && column[key] !== missing && (column[key] = missing)
     end
     return values
 end
 
 function Base.delete!(table::MetadataColumns, key::ItemKey)::MetadataColumns
-    v = key.index
     for (_, column) in table.columns
-        column[v] !== missing && (column[v] = missing)
+        column[key] !== missing && (column[key] = missing)
     end
     return table
 end
@@ -712,7 +710,7 @@ end
 # of no item; and the subitems of an item without subitems.
 const NO_IDS = String[]
 const NO_PARENTINDICES = Vector{StepRange{Int,Int}}[]
-const NO_SUBITEMS = Int32[]
+const NO_SUBITEMS = ItemKey[]
 const NO_OUT = Out(nothing, "", "", nothing, NO_IDS, UInt64(0), Dict{Symbol,Any}(), false, "", NO_PARENTINDICES)
 
 """
@@ -772,7 +770,7 @@ struct Write
     at::UInt64
     value::Any
     computation::ComputationKey
-    key::Int32
+    key::ItemKey
 end
 
 """
@@ -836,9 +834,9 @@ mutable struct Catalog
     const kind::Column{UInt8,ComputationKey}
     const target::Column{Int32,ComputationKey}
     const input::Column{ComputationKey,ComputationKey}
-    const argument::Column{Int32,ComputationKey}
+    const argument::Column{ItemKey,ComputationKey}
     const group::Column{Int32,ComputationKey}
-    const group_value::Column{Int32,ComputationKey}
+    const group_value::Column{ItemKey,ComputationKey}
     ## Its state; a new session keeps only whether it is removed, ran or never ran.
     const state::Column{State,ComputationKey}
     ## Its revision, written when its job ends; the revision and the type of its result; the code
@@ -879,7 +877,7 @@ mutable struct Catalog
     const value_parent::Column{Int32,ItemKey}
     const value_parentindices::Column{Vector{Vector{StepRange{Int,Int}}},ItemKey}
     const value_revision::Column{UInt64,ItemKey}
-    const value_hash::Dict{Int32,UInt64}
+    const value_hash::Dict{ItemKey,UInt64}
     ## The metadata of each value, one column for each metadata name.
     const metadata::MetadataColumns
     ## The code revision of the read or the process of each kind, type number and source, under the
@@ -896,12 +894,12 @@ mutable struct Catalog
     ## that value; the id key of the source item that it comes from; the read of a source item; the
     ## first value of the id among the values of the computations, the others following through
     ## `next_claim`.
-    const value::Column{Int32,IdKey}
+    const value::Column{ItemKey,IdKey}
     const label::Column{String,IdKey}
     const type::Column{Type,IdKey}
     const source::Column{Int32,IdKey}
     const read::Column{ComputationKey,IdKey}
-    const claims::Column{Int32,IdKey}
+    const claims::Column{ItemKey,IdKey}
     ## The *memberships*, pairs of a member and a group, both by their id keys (see
     ## [`Pipeline.jl`](Pipeline.md)): for each one that more than one value states, how many do;
     ## for each value, the memberships that it states, sorted. For each id, the groups in which it
@@ -909,7 +907,7 @@ mutable struct Catalog
     ## id, the groups that hold it, also through its source item, and the group processes that
     ## take it.
     const memberships::Dict{Tuple{Int32,Int32},Int32}
-    const stated::Dict{Int32,Vector{Tuple{Int32,Int32}}}
+    const stated::Dict{ItemKey,Vector{Tuple{Int32,Int32}}}
     const parents::Links{IdKey,Int32}
     const members::Dict{Int32,Set{Int32}}
     const groups::Links{IdKey,Int32}
@@ -917,12 +915,12 @@ mutable struct Catalog
     ## For each id, the values of its *subitems*, the values whose `value_parent` it is (see
     ## `set_parent!`). The bookkeeper puts a new vector in the cell at each change, so a window reads
     ## it without the bookkeeper.
-    const subitems::Column{Vector{Int32},IdKey}
+    const subitems::Column{Vector{ItemKey},IdKey}
     ## For each id that several computations give without taking a version of it, their counts
     ## (see `count_root!`); for each id whose latest value states memberships, that value (see
     ## `restate!`).
     const shared::Dict{Int32,SharedRoots}
-    const stating::Dict{Int32,Int32}
+    const stating::Dict{Int32,ItemKey}
 
     ## For each computation: its depth, -1 outside the pipeline; the id key of the source item that
     ## its values come from; its height, above the height of each computation that it reads (see
@@ -933,7 +931,7 @@ mutable struct Catalog
     ## Its values, the first one and the others through `next_value`, and how many, -1 when it has
     ## no result; the calls that take its versions, the first one and the others through
     ## `next_call`.
-    const first_value::Column{Int32,ComputationKey}
+    const first_value::Column{ItemKey,ComputationKey}
     const outputs::Column{Int32,ComputationKey}
     const first_call::Column{ComputationKey,ComputationKey}
     const next_call::Column{ComputationKey,ComputationKey}
@@ -965,10 +963,10 @@ mutable struct Catalog
     ## For each value: the number of its type; the next value of its computation and of its id; how
     ## many computations given to `evaluate` take it. The keys of removed values, and the highest key.
     const type_number::Column{Int32,ItemKey}
-    const next_value::Column{Int32,ItemKey}
-    const next_claim::Column{Int32,ItemKey}
+    const next_value::Column{ItemKey,ItemKey}
+    const next_claim::Column{ItemKey,ItemKey}
     const uses::Column{Int32,ItemKey}
-    const free_values::Vector{Int32}
+    const free_values::Vector{ItemKey}
     values::Int32
     ## The number of each type of value.
     const type_numbers::IdDict{Type,Int32}
@@ -980,7 +978,7 @@ mutable struct Catalog
     ## ━━ Session state ━━
     ## The values whose hash an earlier session gave, which compares only with the hashes of that
     ## session, as `hash` can differ from one session to the next.
-    const earlier_hash::Set{Int32}
+    const earlier_hash::Set{ItemKey}
     ## For each computation: whether a job runs for it, and whether it became stale while it ran;
     ## the number of its inputs that it waits for, and whether what it reads may have changed since
     ## it last ran (see [`propagate!`](@ref)); its priority, the priority of its background want and
@@ -1032,7 +1030,7 @@ mutable struct Catalog
     const joins::Vector{Int32}
     const moves::Vector{Tuple{Int32,Int32}}
     const followed::Vector{Tuple{Int32,Int32}}
-    const old_values::Vector{Int32}
+    const old_values::Vector{ItemKey}
     const output_ids::Vector{Int32}
     const given_ids::Vector{Int32}
     ## The keys of each table written since `catalog.lmdb` last saved them, the pairs of a group

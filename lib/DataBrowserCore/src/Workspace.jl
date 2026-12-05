@@ -155,9 +155,9 @@ function Catalog()
         kind=column(UInt8, 0x00, ComputationKey, computations),
         target=ints(ComputationKey, computations),
         input=column(ComputationKey, NO_COMPUTATION, ComputationKey, computations),
-        argument=ints(ComputationKey, computations),
+        argument=column(ItemKey, NO_ITEM, ComputationKey, computations),
         group=ints(ComputationKey, computations),
-        group_value=ints(ComputationKey, computations),
+        group_value=column(ItemKey, NO_ITEM, ComputationKey, computations),
         state=column(State, REMOVED, ComputationKey),
         revision=column(UInt64, UInt64(0), ComputationKey, computations),
         result=column(UInt64, UInt64(0), ComputationKey, computations),
@@ -180,30 +180,30 @@ function Catalog()
         value_parent=ints(ItemKey, values),
         value_parentindices=column(Vector{Vector{StepRange{Int,Int}}}, NO_PARENTINDICES, ItemKey, values),
         value_revision=column(UInt64, UInt64(0), ItemKey, values),
-        value_hash=Dict{Int32,UInt64}(),
+        value_hash=Dict{ItemKey,UInt64}(),
         metadata=MetadataColumns(values),
         code_revisions=Dict{Tuple{UInt8,Int32,Int32},UInt64}(),
         method_revisions=UInt64[],
         versions=VersionTable(links(ComputationKey, NO_COMPUTATION, IdKey, items)),
-        value=ints(IdKey, items),
+        value=column(ItemKey, NO_ITEM, IdKey, items),
         label=column(String, "", IdKey, items),
         type=column(Type, Any, IdKey, items),
         source=ints(IdKey, items),
         read=column(ComputationKey, NO_COMPUTATION, IdKey, items),
-        claims=ints(IdKey, items),
+        claims=column(ItemKey, NO_ITEM, IdKey, items),
         memberships=Dict{Tuple{Int32,Int32},Int32}(),
-        stated=Dict{Int32,Vector{Tuple{Int32,Int32}}}(),
+        stated=Dict{ItemKey,Vector{Tuple{Int32,Int32}}}(),
         parents=links(Int32, Int32(0), IdKey, items),
         members=Dict{Int32,Set{Int32}}(),
         groups=links(Int32, Int32(0), IdKey, items),
         group_calls=links(ComputationKey, NO_COMPUTATION, IdKey, nothing),
-        subitems=column(Vector{Int32}, NO_SUBITEMS, IdKey),
+        subitems=column(Vector{ItemKey}, NO_SUBITEMS, IdKey),
         shared=Dict{Int32,SharedRoots}(),
-        stating=Dict{Int32,Int32}(),
+        stating=Dict{Int32,ItemKey}(),
         depth=column(Int32, Int32(-1), ComputationKey, computations),
         origin=ints(ComputationKey, computations),
         height=ints(ComputationKey, computations),
-        first_value=ints(ComputationKey, computations),
+        first_value=column(ItemKey, NO_ITEM, ComputationKey, computations),
         outputs=column(Int32, Int32(-1), ComputationKey, computations),
         first_call=column(ComputationKey, NO_COMPUTATION, ComputationKey, computations),
         next_call=column(ComputationKey, NO_COMPUTATION, ComputationKey, computations),
@@ -222,15 +222,15 @@ function Catalog()
         free_edges=EdgeKey[],
         edges=Int32(0),
         type_number=column(Int32, Int32(1), ItemKey, values),
-        next_value=ints(ItemKey, values),
-        next_claim=ints(ItemKey, values),
+        next_value=column(ItemKey, NO_ITEM, ItemKey, values),
+        next_claim=column(ItemKey, NO_ITEM, ItemKey, values),
         uses=ints(ItemKey, values),
-        free_values=Int32[],
+        free_values=ItemKey[],
         values=Int32(0),
         type_numbers=IdDict{Type,Int32}(NoResult => Int32(1)),
         counts=zeros(Int, 6, 5),
         type_counts=TypeCounts[],
-        earlier_hash=Set{Int32}(),
+        earlier_hash=Set{ItemKey}(),
         running=column(Bool, false, ComputationKey),
         again=column(Bool, false, ComputationKey),
         waiting=ints(ComputationKey),
@@ -257,7 +257,7 @@ function Catalog()
         joins=Int32[],
         moves=Tuple{Int32,Int32}[],
         followed=Tuple{Int32,Int32}[],
-        old_values=Int32[],
+        old_values=ItemKey[],
         output_ids=Int32[],
         given_ids=Int32[],
         written=(; items, computations, edges, values, members=Set{Tuple{Int32,Int32}}(),
@@ -302,7 +302,7 @@ stay as they were published.
 struct Version
     catalog::Catalog
     columns::@NamedTuple{id::Column{String,IdKey}, version::Column{ComputationKey,IdKey}, label::Column{String,IdKey}, type::Column{Type,IdKey},
-        value::Column{Int32,IdKey}, groups::GroupIds, source::SourceIds}
+        value::Column{ItemKey,IdKey}, groups::GroupIds, source::SourceIds}
     metadata::Dict{Symbol,Column}
     errors::Base.PersistentDict{ComputationKey,Pair{String,String}}
     counts::WorkspaceCounts
@@ -549,7 +549,7 @@ mutable struct Workspace
     writes::Vector{Write}
     @atomic writing::Int
     ## The values whose results wait to go to their stores: the catalog holds them until then.
-    unwritten::Set{Int32}
+    unwritten::Set{ItemKey}
     ## The store that the project chooses for each result type, or a `MemoryStore` when `storage`
     ## throws.
     stores::Stores
@@ -604,7 +604,7 @@ function Workspace(
     workspace = Workspace(
         project, OpenSource[OpenSource(source, get!(catalog.ids, id(source))) for source in opened], folder, locked, catalog,
         Worker[], nothing, false, Base.Event(true), Any[], Threads.SpinLock(), false, nothing, Job[], Int32[], 0, 0, (0, 0, 0),
-        Write[], 0, Set{Int32}(),
+        Write[], 0, Set{ItemKey}(),
         Stores(project, cache_state),
         ## Opening `catalog.duckdb` takes milliseconds, which opening does not wait for.
         Items(catalog, Threads.@spawn item_table(folder, project, catalog_file)),

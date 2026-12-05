@@ -258,16 +258,16 @@ function Job(workspace::Workspace, c::ComputationKey, kind::UInt8, previous, at:
     elseif catalog.kind[c] == READ
         return Job(c, kind, read, (project, source_of(workspace, catalog.target[c]), read_item(workspace, catalog.target[c])), (;), previous, at)
     end
-    value = prepare_argument(workspace, ItemKey(catalog.argument[c]))
+    value = prepare_argument(workspace, catalog.argument[c])
     arguments = catalog.kind[c] == PROCESS ? (project, value) : catalog.kind[c] == MEMBER ?
-        (project, value, prepare_argument(workspace, ItemKey(catalog.group_value[c]))) : (project, value, Members(workspace, c))
+        (project, value, prepare_argument(workspace, catalog.group_value[c])) : (project, value, Members(workspace, c))
     return Job(c, kind, process, arguments, (;), previous, at)
 end
 
 # ## Arguments and results
 
 """
-    Stored(workspace, c, v=0)
+    Stored(workspace, c, v=NO_ITEM)
 
 The result of the computation `c`, or with `v` its value `v`, as a worker reads it without the
 tables: the type and the revision of each value in its store, and the values that the catalog still
@@ -281,22 +281,22 @@ struct Stored
     held::Vector{Any}
     vector::Bool
 end
-function Stored(workspace::Workspace, c::ComputationKey, v::Integer=0)
+function Stored(workspace::Workspace, c::ComputationKey, v::ItemKey=NO_ITEM)
     catalog = workspace.catalog
-    keys = v == NOWHERE ? collect(values_of(catalog, c)) : Int32[v]
-    return Stored(c, v == NOWHERE ? "" : catalog.ids[catalog.idkey[v]], Tuple{Type,UInt64}[(catalog.value_type[k], catalog.value_revision[k]) for k in keys],
+    keys = v == NO_ITEM ? collect(values_of(catalog, c)) : ItemKey[v]
+    return Stored(c, v == NO_ITEM ? "" : catalog.ids[catalog.idkey[v]], Tuple{Type,UInt64}[(catalog.value_type[k], catalog.value_revision[k]) for k in keys],
         ## The result of `evaluate` is one value, also when it is a vector.
-        Any[catalog.held[k] for k in keys], v == NOWHERE && catalog.kind[c] != EVALUATE && catalog.result_type[c] <: AbstractVector)
+        Any[catalog.held[k] for k in keys], v == NO_ITEM && catalog.kind[c] != EVALUATE && catalog.result_type[c] <: AbstractVector)
 end
 
 # An argument as a worker reads it: a value that the catalog holds, or else a `Stored`.
 function prepare_argument(workspace::Workspace, x::ItemKey)
     held = workspace.catalog.held[x]
-    return held === nothing ? Stored(workspace, workspace.catalog.maker[x], x.index) : held
+    return held === nothing ? Stored(workspace, workspace.catalog.maker[x], x) : held
 end
 function prepare_argument(workspace::Workspace, x::ComputationKey)
     catalog = workspace.catalog
-    catalog.kind[x] == EVALUATE && catalog.first_value[x] != NOWHERE && return prepare_argument(workspace, ItemKey(catalog.first_value[x]))
+    catalog.kind[x] == EVALUATE && catalog.first_value[x] != NO_ITEM && return prepare_argument(workspace, catalog.first_value[x])
     return Stored(workspace, x)
 end
 prepare_argument(workspace::Workspace, x::Tuple) = map(v -> prepare_argument(workspace, v), x)
@@ -388,7 +388,7 @@ function Members(workspace::Workspace, c::ComputationKey)
     values = Stored[]
     for (x, at) in member_values(workspace, c)
         v = find_value(workspace, at, x)
-        v == NOWHERE && continue
+        v == NO_ITEM && continue
         version = at
         while catalog.kind[version] in (PROCESS, GROUP, MEMBER)
             catalog.kind[version] == MEMBER && catalog.group[version] == catalog.target[c] &&
@@ -494,7 +494,7 @@ end
 function forget!(workspace::Workspace, type::Type, at::UInt64, c::ComputationKey)::Nothing
     (at == NOWHERE || type === NoResult) && return nothing
     place = workspace.stores[type]
-    place === nothing || push!(workspace.writes, Write(place, type, at, nothing, c, 0))
+    place === nothing || push!(workspace.writes, Write(place, type, at, nothing, c, NO_ITEM))
     return nothing
 end
 
@@ -687,7 +687,7 @@ bound(workspace::Workspace, value::Computation)::Computation =
     Computation(value.f, map(x -> bound(workspace, x), value.args), value.settings)
 function bound(workspace::Workspace, x::AbstractDataItem)
     n = workspace.catalog.ids[id(x)]
-    return n == NOWHERE || workspace.catalog.value[n] == NOWHERE ? x : ItemKey(workspace.catalog.value[n])
+    return n == NOWHERE || workspace.catalog.value[n] == NO_ITEM ? x : workspace.catalog.value[n]
 end
 bound(workspace::Workspace, x::Tuple) = map(v -> bound(workspace, v), x)
 bound(workspace::Workspace, x::AbstractVector) =
@@ -731,7 +731,7 @@ function intern_evaluated!(workspace::Workspace, value::Computation)::Computatio
     ## Each computation among the arguments gets its key first.
     arguments(x::Computation) = (x.f === pick && length(x.args) == 2 && x.args[1] isa Computation && x.args[2] isa AbstractString) ?
         let c = intern_evaluated!(workspace, x.args[1]), v = find_value(workspace, c, catalog.ids[x.args[2]])
-            v == NOWHERE ? intern_evaluated!(workspace, Computation(pick, (c, x.args[2]), x.settings)) : ItemKey(v)
+            v == NO_ITEM ? intern_evaluated!(workspace, Computation(pick, (c, x.args[2]), x.settings)) : v
         end : intern_evaluated!(workspace, x)
     arguments(x::Tuple) = map(arguments, x)
     arguments(x::AbstractVector) = any(v -> v isa Union{Computation,Tuple,AbstractVector}, x) ? map(arguments, x) : x
@@ -742,7 +742,7 @@ function intern_evaluated!(workspace::Workspace, value::Computation)::Computatio
     c = alloc_computation!(workspace, EVALUATE, 0)
     catalog.computation[c], catalog.evaluated[b] = b, c
     foreach(input -> add_edge!(catalog, input, c), input_keys(workspace, b.args))
-    foreach(x -> x isa ItemKey && (catalog.uses[x.index] += 1), b.args)
+    foreach(x -> x isa ItemKey && (catalog.uses[x] += 1), b.args)
     return c
 end
 
@@ -780,10 +780,10 @@ function public(workspace::Workspace, c::ComputationKey)::Computation
     kind, x = catalog.kind[c], catalog.target[c]
     kind in (EVALUATE, ASSIGNED) && return public(workspace, catalog.computation[c])
     kind == READ && return Computation(read, project, source_of(workspace, x), read_item(workspace, x))
-    value = public(workspace, ItemKey(catalog.argument[c]))
+    value = public(workspace, catalog.argument[c])
     kind == PROCESS && return Computation(process, project, value)
     kind == GROUP && return Computation(process, project, value, MemberValues{catalog.group_members[c].T}(catalog.ids[x]))
-    return Computation(process, project, value, public(workspace, ItemKey(catalog.group_value[c])))
+    return Computation(process, project, value, public(workspace, catalog.group_value[c]))
 end
 public(workspace::Workspace, x::ItemKey) =
     Computation(pick, public(workspace, workspace.catalog.maker[x]), workspace.catalog.ids[workspace.catalog.idkey[x]])
@@ -941,8 +941,8 @@ key(workspace::Workspace, value::Computation, ::Nothing) = onbookkeeper(workspac
     function found(x::Computation)
         if x.f === pick && length(x.args) == 2 && x.args[1] isa Computation && x.args[2] isa AbstractString
             c = found(x.args[1])
-            v = c isa ComputationKey ? find_value(workspace, c, workspace.catalog.ids[x.args[2]]) : Int32(0)
-            v == NOWHERE || return ItemKey(v)
+            v = c isa ComputationKey ? find_value(workspace, c, workspace.catalog.ids[x.args[2]]) : NO_ITEM
+            v == NO_ITEM || return v
         end
         c = key(workspace, bound(workspace, Computation(x.f, map(found, x.args), x.settings)))
         c == NO_COMPUTATION ? x : c
@@ -1032,7 +1032,7 @@ function materialize_items(workspace::Workspace, ids::AbstractVector{<:AbstractS
         stored = onbookkeeper(workspace) do
             catalog = workspace.catalog
             [let v = catalog.value[catalog.ids[x]]
-                v == NOWHERE && error("The workspace has no value with the id \"$x\"")
+                v == NO_ITEM && error("The workspace has no value with the id \"$x\"")
                 Stored(workspace, catalog.maker[v], v)
             end for x in ids]
         end

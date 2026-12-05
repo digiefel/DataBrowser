@@ -800,7 +800,7 @@ function set_state!(workspace::Workspace, c::ComputationKey, state::State)::Noth
         before == REMOVED || t == 0 || ((read ? catalog.type_counts[t].reads : catalog.type_counts[t].processes)[Int(before) + 1] -= 1)
         argument = catalog.argument[c]
         t = state == REMOVED ? Int32(0) : read ? type_number!(workspace, source_item_type(catalog.source_item[catalog.target[c]])) :
-            argument == NOWHERE ? NOWHERE : catalog.type_number[argument]
+            argument == NO_ITEM ? Int32(0) : catalog.type_number[argument]
         t == 0 || ((read ? type_counts!(catalog, t).reads : type_counts!(catalog, t).processes)[Int(state) + 1] += 1)
         catalog.tally[c] = t
     end
@@ -1061,8 +1061,8 @@ function fail_computation!(workspace::Workspace, c::ComputationKey, errors, repo
     ## A failure that the next session must not take keeps no revision.
     saved && from == NO_COMPUTATION || (catalog.revision[c] = 0)
     if kind == EVALUATE
-        catalog.first_value[c] == NOWHERE || free_value!(workspace, catalog.first_value[c])
-        catalog.first_value[c], catalog.outputs[c] = 0, -1
+        catalog.first_value[c] == NO_ITEM || free_value!(workspace, catalog.first_value[c])
+        catalog.first_value[c], catalog.outputs[c] = NO_ITEM, -1
     else
         clear_outputs!(workspace, c)
     end
@@ -1079,7 +1079,7 @@ function set_evaluate_result!(workspace::Workspace, c::ComputationKey, result, s
     same && return nothing
     catalog.result[c], catalog.result_type[c] = catalog.revision[c], typeof(result)
     v = catalog.first_value[c]
-    v == NOWHERE && (v = catalog.first_value[c] = alloc_value!(workspace, c, Int32(0)); catalog.outputs[c] = 1)
+    v == NO_ITEM && (v = catalog.first_value[c] = alloc_value!(workspace, c, Int32(0)); catalog.outputs[c] = 1)
     catalog.computation[c].f in (view, pick) ? (catalog.value_revision[v] = catalog.revision[c]) :
         hold_value!(workspace, c, v, result, catalog.revision[c])
     catalog.value_type[v] = typeof(result)
@@ -1088,7 +1088,7 @@ end
 
 # Let go of the value `v`, which the engine holds for the jobs that take it, unless it waits to go to
 # its store, or a call of `process` that takes it waits to run.
-function release_held!(workspace::Workspace, v::Integer)::Nothing
+function release_held!(workspace::Workspace, v::ItemKey)::Nothing
     catalog = workspace.catalog
     (catalog.held[v] === nothing || v in workspace.unwritten) && return nothing
     any(call -> catalog.argument[call] == v && catalog.state[call] in (MISSING, STALE) && catalog.priority[call] > 0,
@@ -1117,12 +1117,12 @@ function recycle_computation!(workspace::Workspace, c::ComputationKey)::Nothing
 end
 
 """
-    alloc_computation!(workspace, kind, x, argument=0) -> ComputationKey
+    alloc_computation!(workspace, kind, x, argument=NO_ITEM) -> ComputationKey
 
 A new computation of `kind`, which takes a version of the item with the id key `x`, the value with
 the key `argument`, or reads the source item `x`: missing, with no priority.
 """
-function alloc_computation!(workspace::Workspace, kind::UInt8, x::Integer, argument::Integer=0)::ComputationKey
+function alloc_computation!(workspace::Workspace, kind::UInt8, x::Integer, argument::ItemKey=NO_ITEM)::ComputationKey
     catalog = workspace.catalog
     c = isempty(catalog.free_computations) ? ComputationKey(catalog.computations += Int32(1)) : pop!(catalog.free_computations)
     catalog.kind[c] = kind

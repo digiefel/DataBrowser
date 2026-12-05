@@ -131,7 +131,7 @@ function upsert_source_item!(workspace::Workspace, opened::OpenSource, source_it
     catalog.fingerprint[x] = at
     want!(catalog, c, SOURCES_FIRST)
     ## Before its read has a result, a source item has the label that the source gives it.
-    catalog.versions.latest[x] == c && catalog.value[x] == NOWHERE && (catalog.label[x] = label(source_item); push!(workspace.changed, x))
+    catalog.versions.latest[x] == c && catalog.value[x] == NO_ITEM && (catalog.label[x] = label(source_item); push!(workspace.changed, x))
     return nothing
 end
 
@@ -353,7 +353,7 @@ end
 # of the latest version of its item, `NO_ITEM` when that version has none.
 function taken(workspace::Workspace, c::ComputationKey, x::Latest)::ItemKey
     n = workspace.catalog.ids[x.id]
-    return n == NOWHERE ? NO_ITEM : ItemKey(find_value(workspace, latest(workspace, n; skip=c), n))
+    return n == NOWHERE ? NO_ITEM : find_value(workspace, latest(workspace, n; skip=c), n)
 end
 taken(::Workspace, ::ComputationKey, x) = x
 
@@ -410,9 +410,9 @@ function replace_outputs!(workspace::Workspace, c::ComputationKey, outs::Union{N
         all(((v, out),) -> catalog.ids[catalog.idkey[v]] == out.id && catalog.value_type[v] === typeof(out.value) &&
             catalog.value_eager[v] == out.eager, zip(before, outs))
     ## Each value that `c` gives again keeps its key, and joins the chain of the values of `c`
-    ## again; the values still marked -1 leave.
-    foreach(v -> catalog.next_value[v] = -1, before)
-    catalog.first_value[c], last = NOWHERE, NOWHERE
+    ## again; the values still marked `ItemKey(-1)` leave.
+    foreach(v -> catalog.next_value[v] = ItemKey(-1), before)
+    catalog.first_value[c], last = NO_ITEM, NO_ITEM
     for out in something(outs, ())
         ## The ids that a worker describes are distinct.
         x = get!(catalog.ids, out.id)
@@ -425,8 +425,8 @@ function replace_outputs!(workspace::Workspace, c::ComputationKey, outs::Union{N
         ## comes to stand for it. A hash of 0 is not known yet, and one of an earlier session
         ## compares only with the hashes of that session.
         r = out.hash == 0 || catalog.target[c] == x ? nothing : get(catalog.shared, x, nothing)
-        w = r === nothing || r.rep == NO_COMPUTATION || r.rep == c ? NOWHERE : find_raw(catalog, r.rep, x)
-        duplicate = w != NOWHERE && !(w in catalog.earlier_hash) && get(catalog.value_hash, w, UInt64(0)) == out.hash
+        w = r === nothing || r.rep == NO_COMPUTATION || r.rep == c ? NO_ITEM : find_raw(catalog, r.rep, x)
+        duplicate = w != NO_ITEM && !(w in catalog.earlier_hash) && get(catalog.value_hash, w, UInt64(0)) == out.hash
         ## A value whose members changed keeps its revision, since `isequal` leaves members out,
         ## but the store gets the new value.
         (revision == catalog.value_revision[v] && isequal(catalog.value_members[v], out.members) && catalog.value_groups[v] == out.groups) ||
@@ -438,18 +438,18 @@ function replace_outputs!(workspace::Workspace, c::ComputationKey, outs::Union{N
         catalog.value_groups[v] = out.groups
         catalog.value_eager[v] = out.eager
         set_parent!(workspace, v, isempty(out.parent) ? NOWHERE : get!(catalog.ids, out.parent), out.parentindices)
-        catalog.metadata[ItemKey(v)] = out.metadata
+        catalog.metadata[v] = out.metadata
         delete!(catalog.earlier_hash, v)
         if at === nothing || get(catalog.value_hash, v, UInt64(0)) != out.hash
             at === nothing || count_root!(workspace, v, false)
             out.hash == 0 ? delete!(catalog.value_hash, v) : (catalog.value_hash[v] = out.hash)
             count_root!(workspace, v, true)
         end
-        last == NOWHERE ? (catalog.first_value[c] = v) : (catalog.next_value[last] = v)
-        catalog.next_value[v], last = 0, v
+        last == NO_ITEM ? (catalog.first_value[c] = v) : (catalog.next_value[last] = v)
+        catalog.next_value[v], last = NO_ITEM, v
     end
     for v in before
-        catalog.next_value[v] == -1 || continue
+        catalog.next_value[v] == ItemKey(-1) || continue
         push!(ids, catalog.idkey[v])
         free_value!(workspace, v)
     end
@@ -504,7 +504,7 @@ function resolve!(workspace::Workspace, x::Int32, c::ComputationKey, follow::Boo
         end
         ## The computation that stands for the shared value: the one before, as long as it gives it.
         old = r.rep
-        rep = conflicted ? NO_COMPUTATION : old != NO_COMPUTATION && find_raw(catalog, old, x) != NOWHERE && catalog.target[old] != x ? old : first_root(catalog, x)
+        rep = conflicted ? NO_COMPUTATION : old != NO_COMPUTATION && find_raw(catalog, old, x) != NO_ITEM && catalog.target[old] != x ? old : first_root(catalog, x)
         if rep != old
             old != NO_COMPUTATION && rep != NO_COMPUTATION && move_calls!(workspace, old, rep, x)
             r.rep = rep
@@ -564,7 +564,7 @@ calls_of(catalog::Catalog, c::ComputationKey) = Chain(catalog.next_call, catalog
 
 # Whether the computation that gave the value `v` takes no version of its id: a read, or a call
 # whose value has a new id. Only such values are shared.
-is_root(catalog::Catalog, v::Integer)::Bool = catalog.target[catalog.maker[v]] != catalog.idkey[v]
+is_root(catalog::Catalog, v::ItemKey)::Bool = catalog.target[catalog.maker[v]] != catalog.idkey[v]
 
 # Whether the computations that take no version of the id `x` give values that are not all equal,
 # or whose hashes are not all known yet. One such value alone is in no conflict.
@@ -593,7 +593,7 @@ constant time, but the first count, a value that leaves while no other has its h
 this session that meets those of an earlier one, and a conflict take the time of the values of the
 id.
 """
-function count_root!(workspace::Workspace, v::Int32, on::Bool)::Nothing
+function count_root!(workspace::Workspace, v::ItemKey, on::Bool)::Nothing
     catalog = workspace.catalog
     x = catalog.idkey[v]
     (x == NOWHERE || !is_root(catalog, v)) && return nothing
@@ -601,11 +601,11 @@ function count_root!(workspace::Workspace, v::Int32, on::Bool)::Nothing
     if r === nothing
         on || return nothing
         ## The first other value of the id that no version of it takes, if any, starts the counts.
-        other = NOWHERE
+        other = NO_ITEM
         for w in claims_of(catalog, x)
             w != v && is_root(catalog, w) && (other = w; break)
         end
-        other == NOWHERE && return nothing
+        other == NO_ITEM && return nothing
         r = catalog.shared[x] = SharedRoots(0, 0, 0, catalog.maker[other], false, false)
         add_root!(r, get(catalog.value_hash, other, UInt64(0)))
     end
@@ -667,7 +667,7 @@ stands for that shared value, to `new`, which gives an equal value. The calls ke
 computations, with the values that they gave, and take the value of `new`; they run again when
 their revision changed.
 """
-function move_calls!(workspace::Workspace, old::Integer, new::Integer, x::Int32)::Nothing
+function move_calls!(workspace::Workspace, old::ComputationKey, new::ComputationKey, x::Int32)::Nothing
     catalog = workspace.catalog
     for call in collect(calls_of(catalog, old))
         catalog.target[call] == x || continue
@@ -676,7 +676,7 @@ function move_calls!(workspace::Workspace, old::Integer, new::Integer, x::Int32)
         catalog.input[call], catalog.argument[call] = new, find_raw(catalog, new, x)
         foreach(e -> catalog.edge_input[e] == old && retarget_edge!(catalog, e, new), collect(input_edges(catalog, call)))
         ## The calls below it come from the source item of `new` now.
-        pending = Int32[call]
+        pending = ComputationKey[call]
         while !isempty(pending)
             at = pop!(pending)
             catalog.origin[at] = catalog.origin[new]
@@ -728,9 +728,9 @@ function hand_over!(workspace::Workspace, c::ComputationKey)::Nothing
 end
 
 # A new item of `c` with the id key `x`, among the claims of its id.
-function alloc_value!(workspace::Workspace, c::ComputationKey, x::Int32)::Int32
+function alloc_value!(workspace::Workspace, c::ComputationKey, x::Int32)::ItemKey
     catalog = workspace.catalog
-    v = isempty(catalog.free_values) ? (catalog.values += Int32(1)) : pop!(catalog.free_values)
+    v = isempty(catalog.free_values) ? ItemKey(catalog.values += Int32(1)) : pop!(catalog.free_values)
     catalog.idkey[v], catalog.maker[v] = x, c
     ## The one value of a computation given to `evaluate` has no id.
     x == NOWHERE && return v
@@ -742,13 +742,13 @@ end
 # The value `v` leaves: its memberships, its claim and its result in its store. When it stood for a
 # shared value, its calls pass to another computation that gives the value. A computation given to
 # `evaluate` that takes it keeps its key until it leaves too.
-function free_value!(workspace::Workspace, v::Int32)::Nothing
+function free_value!(workspace::Workspace, v::ItemKey)::Nothing
     catalog = workspace.catalog
     x = catalog.idkey[v]
     if x != NOWHERE
         hand_over!(workspace, catalog.maker[v])
         restate_value!(workspace, v, false)
-        get(catalog.stating, x, 0) == v && delete!(catalog.stating, x)
+        get(catalog.stating, x, NO_ITEM) == v && delete!(catalog.stating, x)
         count_root!(workspace, v, false)
         if catalog.claims[x] == v
             catalog.claims[x] = catalog.next_claim[v]
@@ -763,7 +763,7 @@ function free_value!(workspace::Workspace, v::Int32)::Nothing
     set_parent!(workspace, v, NOWHERE, NO_PARENTINDICES)
     forget!(workspace, catalog.value_type[v], catalog.value_revision[v], catalog.maker[v])
     delete!(workspace.unwritten, v)
-    delete!(catalog.metadata, ItemKey(v))
+    delete!(catalog.metadata, v)
     delete!(catalog.value_hash, v)
     delete!(catalog.earlier_hash, v)
     for column in (catalog.maker, catalog.value_type, catalog.type_number, catalog.value_label, catalog.value_members, catalog.value_groups,
@@ -783,7 +783,7 @@ Make the value `v` a part of the data of the item with the id key `parent`, at `
 `parent`. An item whose subitems or their `indices` change counts as changed, so the inputs that
 hold it get a new revision at the next publish, and the windows that show it highlight them again.
 """
-function set_parent!(workspace::Workspace, v::Int32, parent::Int32, indices::Vector{Vector{StepRange{Int,Int}}})::Nothing
+function set_parent!(workspace::Workspace, v::ItemKey, parent::Int32, indices::Vector{Vector{StepRange{Int,Int}}})::Nothing
     catalog = workspace.catalog
     before = catalog.value_parent[v]
     before == parent == NOWHERE && return nothing
@@ -802,7 +802,7 @@ end
 
 # The value `value` of `c` under the key `v` gets the revision `revision`, and with `store`, goes to
 # the store of its type; the store forgets the last value under that key.
-function hold_value!(workspace::Workspace, c::ComputationKey, v::Int32, @nospecialize(value), revision::UInt64; store::Bool=true)::Nothing
+function hold_value!(workspace::Workspace, c::ComputationKey, v::ItemKey, @nospecialize(value), revision::UInt64; store::Bool=true)::Nothing
     catalog = workspace.catalog
     catalog.value_revision[v] == 0 || forget!(workspace, catalog.value_type[v], catalog.value_revision[v], c)
     catalog.value_revision[v] = revision
@@ -831,7 +831,7 @@ function update_conflicts!(workspace::Workspace, c::ComputationKey)::Bool
             other = first(catalog.maker[w] for w in claims_of(catalog, x) if is_root(catalog, w) && catalog.maker[w] != c)
             "the item \"$(catalog.ids[x])\" also comes from \"$(subject(workspace, other))\", with a value that is not isequal"
         else
-            (unreplaced(catalog, c, x) && any(other -> other != c && catalog.target[other] == x && find_raw(catalog, other, x) != NOWHERE &&
+            (unreplaced(catalog, c, x) && any(other -> other != c && catalog.target[other] == x && find_raw(catalog, other, x) != NO_ITEM &&
                 unreplaced(catalog, other, x), catalog.versions[x])) || continue
             "two calls of process give a version of \"$(catalog.ids[x])\" that no call replaced: change the id or the type of the result of one of them"
         end
@@ -853,7 +853,7 @@ end
 # Whether no call replaced the version of `x` that `c` gives: no call of `c` gives `x`, or will.
 function unreplaced(catalog::Catalog, c::ComputationKey, x::Integer)::Bool
     for call in calls_of(catalog, c)
-        catalog.target[call] == x && (catalog.outputs[call] < 0 || find_raw(catalog, call, x) != NOWHERE) && return false
+        catalog.target[call] == x && (catalog.outputs[call] < 0 || find_raw(catalog, call, x) != NO_ITEM) && return false
     end
     return true
 end
@@ -909,9 +909,9 @@ function sync_item_row!(workspace::Workspace, x::Int32)::Nothing
     ## Before its read has a result, a source item, or the source, has the label that the source
     ## gives it.
     item = catalog.source_item[x]
-    catalog.label[x] = v != NOWHERE ? catalog.value_label[v] : item isa AbstractDataSourceItem ? label(item) :
+    catalog.label[x] = v != NO_ITEM ? catalog.value_label[v] : item isa AbstractDataSourceItem ? label(item) :
         item isa AbstractDataSource ? label(item) : item isa Type ? catalog.label[x] : catalog.ids[x]
-    earlier, catalog.type[x] = catalog.type[x], v == NOWHERE ? Any : catalog.value_type[v]
+    earlier, catalog.type[x] = catalog.type[x], v == NO_ITEM ? Any : catalog.value_type[v]
     ## When the kind of a group changes, its members take their places again in the tree views.
     if earlier != catalog.type[x] && haskey(catalog.members, x)
         @lock workspace.trees for placement in values(workspace.trees[].placements), m in catalog.members[x]
@@ -958,14 +958,14 @@ function restate!(workspace::Workspace, x::Int32)::Nothing
     catalog = workspace.catalog
     w = latest_value(workspace, x)
     r = get(catalog.shared, x, nothing)
-    on = r !== nothing && w != NOWHERE && r.rep == catalog.maker[w] && is_root(catalog, w)
-    before = get(catalog.stating, x, NOWHERE)
-    before != NOWHERE && before != w && restate_value!(workspace, before, on && is_root(catalog, before) && !root_conflict(catalog, x))
-    w != NOWHERE && restate_value!(workspace, w, true)
+    on = r !== nothing && w != NO_ITEM && r.rep == catalog.maker[w] && is_root(catalog, w)
+    before = get(catalog.stating, x, NO_ITEM)
+    before != NO_ITEM && before != w && restate_value!(workspace, before, on && is_root(catalog, before) && !root_conflict(catalog, x))
+    w != NO_ITEM && restate_value!(workspace, w, true)
     ## Only a value that states memberships is kept, as most state none.
-    stating = w != NOWHERE && haskey(catalog.stated, w) ? w : NOWHERE
+    stating = w != NO_ITEM && haskey(catalog.stated, w) ? w : NO_ITEM
     if stating != before
-        stating == NOWHERE ? delete!(catalog.stating, x) : (catalog.stating[x] = stating)
+        stating == NO_ITEM ? delete!(catalog.stating, x) : (catalog.stating[x] = stating)
         mark!(catalog.written.items, x)
     end
     if r !== nothing && on != r.shared_on
@@ -986,7 +986,7 @@ Count the memberships that the value `v` states (see [`statements`](@ref)), or w
 no longer: only the memberships that changed since its last count change their counts. It takes the
 time of the memberships of `v`.
 """
-function restate_value!(workspace::Workspace, v::Int32, on::Bool)::Nothing
+function restate_value!(workspace::Workspace, v::ItemKey, on::Bool)::Nothing
     catalog = workspace.catalog
     before = get(catalog.stated, v, nothing)
     after = on ? statements(workspace, v) : nothing
@@ -1018,7 +1018,7 @@ When `v` comes from a member process of `g`, or from a later call, the membershi
 the one that the version taken by the first such member process states. `nothing` when it states
 none. It takes the time of the memberships of `v` and of the calls of its chain of versions.
 """
-function statements(workspace::Workspace, v::Int32)::Union{Nothing,Vector{Tuple{Int32,Int32}}}
+function statements(workspace::Workspace, v::ItemKey)::Union{Nothing,Vector{Tuple{Int32,Int32}}}
     catalog = workspace.catalog
     x, listed, named = catalog.idkey[v], catalog.value_members[v], catalog.value_groups[v]
     ## Most values state nothing, and come from no member process: they allocate nothing.
@@ -1040,7 +1040,7 @@ function statements(workspace::Workspace, v::Int32)::Union{Nothing,Vector{Tuple{
             group = catalog.group[at]
             filter!(!=((x, group)), found)
             taken = find_value(workspace, catalog.input[at], x)
-            taken != NOWHERE && catalog.ids[group] in catalog.value_groups[taken] && push!(found, (x, group))
+            taken != NO_ITEM && catalog.ids[group] in catalog.value_groups[taken] && push!(found, (x, group))
         end
         at = catalog.input[at]
     end
@@ -1146,14 +1146,14 @@ function find_call(catalog::Catalog, kind::UInt8, x::Integer, c::ComputationKey,
 end
 
 """
-    upsert_process_call!(workspace, kind, x, c, argument, group=0, group_value=0)
+    upsert_process_call!(workspace, kind, x, c, argument, group=0, group_value=NO_ITEM)
 
 The call of `kind` that takes the value `argument`, the version of `x` that `c` gives: a new
 computation, or the one that exists, stale when it takes another value now. A new call is a version
 of `x` one deeper than `c`, without a result. A call runs without being asked when the value that it
 takes is [`eager`](@ref).
 """
-function upsert_process_call!(workspace::Workspace, kind::UInt8, x::Int32, c::ComputationKey, argument::Integer, group::Integer=0, group_value::Integer=0)::Nothing
+function upsert_process_call!(workspace::Workspace, kind::UInt8, x::Int32, c::ComputationKey, argument::ItemKey, group::Integer=0, group_value::ItemKey=NO_ITEM)::Nothing
     catalog = workspace.catalog
     found = find_call(catalog, kind, x, c, group)
     wanted = catalog.value_eager[argument] ? BACKGROUND_ITEM : 0x00
@@ -1227,7 +1227,7 @@ function sync_process_calls!(workspace::Workspace, x::Int32, c::ComputationKey):
     catalog = workspace.catalog
     ## A computation that gives no version of `x`, such as one that shares its value with the
     ## computation that stands for it, has no calls for it.
-    v = c in catalog.versions[x] ? find_value(workspace, c, x) : NOWHERE
+    v = c in catalog.versions[x] ? find_value(workspace, c, x) : NO_ITEM
     found = catalog.process_methods[catalog.type_number[v]]
     found.alone ? upsert_process_call!(workspace, PROCESS, x, c, v) : delete_pipeline_tree!(workspace, find_call(catalog, PROCESS, x, c))
     found.member_type !== nothing && catalog.value_type[v] <: AbstractGroup ? upsert_process_call!(workspace, GROUP, x, c, v) :
@@ -1247,7 +1247,7 @@ the two are not `isequal`.
 """
 function sync_member_call!(workspace::Workspace, x::Int32, c::ComputationKey, group::Int32)::Nothing
     catalog = workspace.catalog
-    v = c in catalog.versions[x] ? find_value(workspace, c, x) : NOWHERE
+    v = c in catalog.versions[x] ? find_value(workspace, c, x) : NO_ITEM
     found = catalog.process_methods[catalog.type_number[v]]
     existing = find_call(catalog, MEMBER, x, c, group)
     catalog.kind[c] == MEMBER && catalog.group[c] == group && return delete_pipeline_tree!(workspace, existing)
@@ -1274,7 +1274,7 @@ function latest(workspace::Workspace, x::Int32; T=nothing, skip::ComputationKey=
         if skip == NO_COMPUTATION || !reads(workspace, version, skip)
             T === nothing && return version
             v = find_value(workspace, version, x)
-            v != NOWHERE && catalog.value_type[v] <: T && return version
+            v != NO_ITEM && catalog.value_type[v] <: T && return version
         end
     end
     return NO_COMPUTATION
@@ -1296,39 +1296,39 @@ function reads(workspace::Workspace, c::ComputationKey, other::ComputationKey)::
     return false
 end
 
-# The key of the item with the id key `x` that `c` gave, or 0, also when it conflicts with the
+# The key of the item with the id key `x` that `c` gave, or `NO_ITEM`, also when it conflicts with the
 # value of another computation (see `replace_outputs!`).
-function find_value(workspace::Workspace, c::ComputationKey, x::Integer)::Int32
+function find_value(workspace::Workspace, c::ComputationKey, x::Integer)::ItemKey
     catalog = workspace.catalog
-    c == NO_COMPUTATION && return NOWHERE
-    haskey(catalog.conflicts, c) && x in catalog.conflicts[c] && return NOWHERE
+    c == NO_COMPUTATION && return NO_ITEM
+    haskey(catalog.conflicts, c) && x in catalog.conflicts[c] && return NO_ITEM
     return find_raw(catalog, c, x)
 end
 
-# The key of the item with the id key `x` that `c` gave, or 0, whether it conflicts or not. The
+# The key of the item with the id key `x` that `c` gave, or `NO_ITEM`, whether it conflicts or not. The
 # value is both among the values of `c` and among the values with the id, and either list can be
 # long: a read can give many items, and the group of a device can come from the read of each of its
 # files. So the walk takes a step in each list in turn, and ends with the shorter one. The value of
 # a computation given to `evaluate` has no id, and is only among the values of `c`.
-function find_raw(catalog::Catalog, c::ComputationKey, x::Integer)::Int32
-    c == NO_COMPUTATION && return NOWHERE
+function find_raw(catalog::Catalog, c::ComputationKey, x::Integer)::ItemKey
+    c == NO_COMPUTATION && return NO_ITEM
     if x == NOWHERE
         for v in values_of(catalog, c)
             catalog.idkey[v] == NOWHERE && return v
         end
-        return NOWHERE
+        return NO_ITEM
     end
     mine, claim = catalog.first_value[c], catalog.claims[x]
-    while mine > 0 && claim > 0
+    while mine.index > 0 && claim.index > 0
         catalog.idkey[mine] == x && return mine
         catalog.maker[claim] == c && return claim
         mine, claim = catalog.next_value[mine], catalog.next_claim[claim]
     end
-    return NOWHERE
+    return NO_ITEM
 end
 
-# The key of the latest version of the item with the id key `x` that has a result, or 0.
-latest_value(workspace::Workspace, x::Integer)::Int32 = find_value(workspace, latest(workspace, Int32(x); T=Any), x)
+# The key of the latest version of the item with the id key `x` that has a result, or `NO_ITEM`.
+latest_value(workspace::Workspace, x::Integer)::ItemKey = find_value(workspace, latest(workspace, Int32(x); T=Any), x)
 
 """
     set_group_call_members!(workspace, c, on)
@@ -1411,7 +1411,7 @@ function sync_group_call_member!(workspace::Workspace, group::ComputationKey, x:
             for version in catalog.versions[x]
                 if !reads(workspace, version, group)
                     v = find_value(workspace, version, x)
-                    (v == NOWHERE ? runs(version) : catalog.value_type[v] <: taken.T) && (after = version; break)
+                    (v == NO_ITEM ? runs(version) : catalog.value_type[v] <: taken.T) && (after = version; break)
                 end
             end
             after == NO_COMPUTATION && read != NO_COMPUTATION && runs(read) && (after = read)

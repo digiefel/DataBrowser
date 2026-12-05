@@ -279,7 +279,7 @@ function encode_item(io::IO, catalog_file::CatalogFile, catalog::Catalog, x::Int
     r = get(catalog.shared, x, nothing)
     write(io, r !== nothing)
     r === nothing || write(io, r.count, r.matching, r.hash, r.rep.index, r.conflicted, r.shared_on)
-    write(io, get(catalog.stating, x, Int32(0)))
+    write(io, get(catalog.stating, x, NO_ITEM).index)
     counted(g) = get(catalog.memberships, (x, g), Int32(1))
     write(io, UInt32(count(g -> counted(g) > 1, catalog.parents[x])))
     for g in catalog.parents[x]
@@ -297,8 +297,8 @@ function decode_item!(io::IO, catalog_file::CatalogFile, catalog::Catalog, x::In
         foreach(n -> push!(links, x, n), decode(io, catalog_file, Vector{eltype(links.first)}))
     end
     read(io, Bool) && (catalog.shared[x] = SharedRoots(read(io, Int32), read(io, Int32), read(io, UInt64), ComputationKey(read(io, Int32)), read(io, Bool), read(io, Bool)))
-    w = read(io, Int32)
-    w == NOWHERE || (catalog.stating[x] = w)
+    w = ItemKey(read(io, Int32))
+    w == NO_ITEM || (catalog.stating[x] = w)
     for _ in 1:read(io, UInt32)
         g, n = read(io, Int32), read(io, Int32)
         catalog.memberships[(x, g)] = n
@@ -442,7 +442,7 @@ function decode_computation!(io::IO, catalog_file::CatalogFile, catalog::Catalog
 end
 
 # A value: the memberships that it states, its hash and its metadata.
-function encode_value(io::IO, catalog_file::CatalogFile, catalog::Catalog, v::Int32)::Nothing
+function encode_value(io::IO, catalog_file::CatalogFile, catalog::Catalog, v::ItemKey)::Nothing
     encode_cells(io, catalog_file, value_columns(catalog), v)
     stated = get(catalog.stated, v, ())
     write(io, UInt32(length(stated)))
@@ -459,7 +459,10 @@ function encode_value(io::IO, catalog_file::CatalogFile, catalog::Catalog, v::In
     return nothing
 end
 
-function decode_value!(io::IO, catalog_file::CatalogFile, catalog::Catalog, v::Int32)::Nothing
+# TODO(typed keys): the changes of the table, and the keys of `catalog.lmdb`, are untyped.
+encode_value(io::IO, catalog_file::CatalogFile, catalog::Catalog, v::Int32) = encode_value(io, catalog_file, catalog, ItemKey(v))
+
+function decode_value!(io::IO, catalog_file::CatalogFile, catalog::Catalog, v::ItemKey)::Nothing
     decode_cells!(io, catalog_file, value_columns(catalog), v)
     ## The subitems of each item follow from the values (see `set_parent!`).
     parent = catalog.value_parent[v]
@@ -470,7 +473,7 @@ function decode_value!(io::IO, catalog_file::CatalogFile, catalog::Catalog, v::I
     h == 0 || (catalog.value_hash[v] = h)
     for _ in 1:read(io, UInt32)
         name = Symbol(decode(io, catalog_file, String))
-        catalog.metadata[name, ItemKey(v)] = decode(io, catalog_file, Any)
+        catalog.metadata[name, v] = decode(io, catalog_file, Any)
     end
     return nothing
 end
@@ -784,7 +787,7 @@ function load_catalog(catalog_file::CatalogFile, project::AbstractProject)::Cata
         each_entry((x, io) -> decode_item!(io, catalog_file, catalog, x), txn, catalog_file.items)
         each_entry((c, io) -> decode_computation!(io, catalog_file, catalog, ComputationKey(c)), txn, catalog_file.computations)
         each_entry((e, io) -> decode_edge!(io, catalog_file, catalog, e), txn, catalog_file.edges)
-        each_entry((v, io) -> decode_value!(io, catalog_file, catalog, v), txn, catalog_file.values)
+        each_entry((v, io) -> decode_value!(io, catalog_file, catalog, ItemKey(v)), txn, catalog_file.values)
         each_entry((key, io) -> decode_member!(io, catalog, pair(key)), txn, catalog_file.members, UInt64)
         each_entry((key, io) -> decode_taken!(io, catalog, ((c, x) = pair(key); (ComputationKey(c), x))), txn, catalog_file.taken, UInt64)
     catch error
@@ -928,7 +931,7 @@ end
 function write_items!(items::Items, version::Version, unwritten::Set{Int32})::Nothing
     catalog, columns = version.catalog, version.columns
     ## The rows, and the key of the value of each.
-    rows, keys = Pair{String,Union{Nothing,ItemRow}}[], Int32[]
+    rows, keys = Pair{String,Union{Nothing,ItemRow}}[], ItemKey[]
     ## Printing a type takes microseconds, so each type is printed once.
     type_names, state_names = IdDict{Type,String}(), Dict(state => lowercase(string(state)) for state in instances(State))
     for n in unwritten
@@ -953,7 +956,7 @@ function write_items!(items::Items, version::Version, unwritten::Set{Int32})::No
 end
 
 # Add to each row of `rows` its cell of `cells` under `name`, unless it is `missing`.
-function add_cells!(rows::Vector{Pair{String,Union{Nothing,ItemRow}}}, keys::Vector{Int32}, name::Symbol, cells::Column)::Nothing
+function add_cells!(rows::Vector{Pair{String,Union{Nothing,ItemRow}}}, keys::Vector{ItemKey}, name::Symbol, cells::Column)::Nothing
     for ((_, row), key) in zip(rows, keys)
         row === nothing && continue
         value = cells[key]
