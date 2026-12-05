@@ -91,11 +91,7 @@ function modify_workspace!(
                 Workspace(workspace.project, opened, workspace.folder, workspace.locked; rebuild,
                     cache=something(cache, workspace.disk_cache))
             end
-            ## The items that views and scripts assigned stay, such as selections. Without
-            ## `catalog.lmdb`, only the workspace itself has those that no view selects.
-            for (x, value) in (@atomic workspace.catalog.assigned)
-                assign!(fresh, x, value)
-            end
+            assigned = @atomic workspace.catalog.assigned
             ## What a browser keeps of the workspace stays: its lock, its shared state, its views, its
             ## generation. The table `items` comes last, with its catalog: a frame that finds it open
             ## reads the other fields of the rebuilt workspace.
@@ -110,6 +106,10 @@ function modify_workspace!(
             @atomic workspace.work = (0, 0, 0)
             changed!(workspace)
             start!(workspace)
+            ## The items that views and scripts assigned stay, such as selections. Without
+            ## `catalog.lmdb`, only the workspace itself has those that no view selects. The
+            ## bookkeeper assigns them once it has finished opening.
+            onbookkeeper(() -> foreach(((x, value),) -> assign!(workspace, x, value), assigned), workspace)
         catch
             workspace.closed = true
             try
@@ -158,12 +158,18 @@ end
 # while a job runs. Without an interactive thread, as with `--threads=4,0`, Julia runs them on the
 # default threads.
 function start!(workspace::Workspace)::Nothing
+    start_workers!(workspace)
+    return nothing
+end
+
+# Start the tasks that serve windows and scripts, and those that watch the sources and the code of
+# the project, once the bookkeeper has finished opening (see `finish_opening!`).
+function start_tasks!(workspace::Workspace)::Nothing
     track_task!(workspace, Threads.@spawn answer!(workspace.items, workspace))
     track_task!(workspace, Threads.@spawn write_items!(workspace.items, workspace))
     @atomic workspace.views.closed = false
     track_task!(workspace, Threads.@spawn :interactive tell!(workspace.views, workspace))
     track_task!(workspace, Threads.@spawn save!(workspace.views, workspace))
-    start_workers!(workspace)
     track_task!(workspace, Threads.@spawn :interactive record!(workspace.timeline, workspace))
     foreach(opened -> track_task!(workspace, Threads.@spawn watch!(workspace, opened)), workspace.sources)
     track_task!(workspace, watch_code(workspace))
@@ -208,7 +214,9 @@ function stop!(workspace::Workspace)::Nothing
     end
     close(fetch(items.table), stamp)
     try
-        if workspace.cache.persistent
+        ## A workspace that closes before it finished opening has not read all its values, so the
+        ## stores keep every value.
+        if workspace.cache.persistent && workspace.pending_sources === nothing
             close_catalog!(workspace, stamp)
             ## TODO(catalog): the catalog plan replaces this pass over every value with the notes
             ## of the values that each store must forget (see docs/plans/catalog.md).

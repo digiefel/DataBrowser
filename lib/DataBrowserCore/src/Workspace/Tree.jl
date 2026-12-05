@@ -493,7 +493,7 @@ Internal. The lines `rows` of the tree view `view`, which the workspace holds un
 the columns and for the time that it takes.
 """
 function lines(workspace::Workspace, view::TreeView, id::AbstractString, rows; group=nothing)
-    version, views = (@atomic workspace.items.version), workspace.views
+    version, views = published(workspace), workspace.views
     ## The states of the view, and their revisions, which tell a write that gives the same vector again.
     fields = (:expanded, :collapsed, :failed, :sort, :filter, :tags, :conditions, :groupby)
     states, revisions = @lock views.lock (map(name -> views.values["view/$id/state/$name"], fields),
@@ -652,7 +652,7 @@ order of the source, with the columns of the lines of a tree. It takes the time 
 it returns, and after a change of the list, of the length of the list.
 """
 function shelf_lines(workspace::Workspace, list::Symbol, rows)
-    version = @atomic workspace.items.version
+    version = published(workspace)
     table = (id=String[], label=String[], depth=Int[], group=Bool[], expanded=Bool[], count=Int[], readiness=String[],
         passes=Bool[], color=String[])
     total = @lock workspace.trees begin

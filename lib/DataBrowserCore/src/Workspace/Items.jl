@@ -251,7 +251,7 @@ Base.@constprop :aggressive function cell(version::Version, x::AbstractString, n
     return isnone(n) ? default : getfield(version.columns, name)[n]
 end
 Base.@constprop :aggressive cell(workspace::Workspace, x::AbstractString, name::Symbol, default) =
-    cell((@atomic workspace.items.version), x, name, default)
+    cell(published(workspace), x, name, default)
 
 """
     items(workspace) -> Vector{String}
@@ -261,7 +261,7 @@ ids for which `haskey` is true. To read the label, tags and metadata of many ite
 workspace with their ids, `workspace[ids]`.
 """
 function items(workspace::Workspace)::Vector{String}
-    columns = (@atomic workspace.items.version).columns
+    columns = published(workspace).columns
     return [columns.id[x] for x in eachindex(columns.id) if columns.version[x] != NO_COMPUTATION]
 end
 
@@ -273,7 +273,7 @@ that come from the browser, such as the items selected in it or a view that it s
 items that the workspace does not have yet, or no longer has. `workspace[ids]` throws a `KeyError`
 for such an id, so check these ids with `haskey` first.
 """
-Base.haskey(workspace::Workspace, x::AbstractString)::Bool = !isnone(idkey((@atomic workspace.items.version), x))
+Base.haskey(workspace::Workspace, x::AbstractString)::Bool = !isnone(idkey(published(workspace), x))
 
 # TODO(query model): the browser reads the groups that hold an item with the internal `groups`,
 # until `filter` can find them with the query model planned in the roadmap (0.5.0).
@@ -332,7 +332,7 @@ have, where an `ItemTable` has `missing`. An id that the workspace does not have
 dictionary.
 """
 function metadata(workspace::Workspace, x::AbstractString)::Dict{Symbol,Any}
-    version, found = (@atomic workspace.items.version), Dict{Symbol,Any}()
+    version, found = published(workspace), Dict{Symbol,Any}()
     key = cell(version, x, :value, NO_ITEM)
     for (name, cells) in version.metadata
         value = cells[key]
@@ -347,7 +347,7 @@ end
 Internal. The metadata keys that have a column in the latest version of the table, in alphabetical
 order.
 """
-metadata_keys(workspace::Workspace)::Vector{Symbol} = sort!(collect(keys((@atomic workspace.items.version).metadata)))
+metadata_keys(workspace::Workspace)::Vector{Symbol} = sort!(collect(keys(published(workspace).metadata)))
 
 """
     readiness(workspace, id) -> Readiness
@@ -365,7 +365,7 @@ How far the work on the latest version of the item `id` is, as a value of the ty
 
 An id that the workspace does not have is `UNPROCESSED` too, and `haskey` tells the two apart.
 """
-readiness(workspace::Workspace, x::AbstractString)::Readiness = readiness((@atomic workspace.items.version), x)
+readiness(workspace::Workspace, x::AbstractString)::Readiness = readiness(published(workspace), x)
 readiness(version::Version, x::AbstractString)::Readiness = readiness(version.catalog, cell(version, x, :version, NO_COMPUTATION))
 function readiness(catalog::Catalog, c::ComputationKey)::Readiness
     c == NO_COMPUTATION && return UNPROCESSED

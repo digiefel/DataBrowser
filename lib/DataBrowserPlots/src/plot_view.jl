@@ -116,7 +116,7 @@ TODO: a group whose `process` gives it another kind finds its plot only once ano
 script asked for the group.
 """
 function fitting(workspace, ids::AbstractVector{<:AbstractString}, chosen::Union{AbstractString,Graphic}, before=nothing)
-    version = @atomic workspace.items.version
+    version = Workspace.published(workspace)
     columns = version.columns
     again = before !== nothing && !isempty(before.waiting) && before.chosen == chosen && before.ids == ids
     drawn, failed = again ? (before.drawn, before.failed) : (String[], String[])

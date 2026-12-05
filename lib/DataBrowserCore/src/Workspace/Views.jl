@@ -788,7 +788,7 @@ function fetch_argument(workspace::Workspace, input::Link)
     return @lock views.lock output(workspace, address)
 end
 function fetch_argument(workspace::Workspace, input::ViewInput)
-    version = @atomic workspace.items.version
+    version = published(workspace)
     idkeys = filter!(!isnone, IdKey[idkey(version, x) for x in items(workspace, input)])
     return ItemTable(workspace, version, (@atomic workspace.shared), idkeys)
 end
@@ -1130,6 +1130,9 @@ the value, with these exceptions:
 """
 function read(workspace::Workspace, address::AbstractString; path=(), rows=nothing, columns=nothing, asked...)
     views = workspace.views
+    ## Until the bookkeeper has finished opening, the outputs of the views are not restored yet. The
+    ## status never waits.
+    address == "status" || published(workspace)
     ## The revision is read before the value: when the value changes in between, its subscribers get
     ## a later revision and read again.
     at, working = revision(workspace, address), false
@@ -1185,7 +1188,7 @@ function read(workspace::Workspace, address::AbstractString; path=(), rows=nothi
     elseif address == "types"
         ## The types of one name, as the stages of a registration of DataBrowserRecipes, share a row.
         types = Pair{String,TypeCounts}[]
-        for (T, x) in (@atomic workspace.items.version).types
+        for (T, x) in published(workspace).types
             name = type_name(workspace, T)
             at = findfirst(row -> first(row) == name, types)
             at === nothing && (push!(types, name => TypeCounts()); at = length(types))
@@ -1202,7 +1205,7 @@ function read(workspace::Workspace, address::AbstractString; path=(), rows=nothi
             failed=Int[x.reads[Int(ERRORED) + 1] + x.processes[Int(ERRORED) + 1] for (_, x) in types],
             seconds=Float64[x.seconds for (_, x) in types], jobs=Int[x.jobs for (_, x) in types]); rows, columns)
     elseif address == "errors"
-        errors = (@atomic workspace.items.version).errors
+        errors = published(workspace).errors
         ## The list is ordered again only after the errors changed.
         order = @lock views.lock begin
             views.failures.first === errors ||
@@ -1244,7 +1247,7 @@ function read(workspace::Workspace, address::AbstractString; path=(), rows=nothi
     elseif address == "metadata"
         ## The metadata keys in alphabetical order, each with whether its values have a range: whether
         ## Julia reads them from text and compares them, as numbers and dates.
-        cells = (@atomic workspace.items.version).metadata
+        cells = published(workspace).metadata
         names = sort!(collect(keys(cells)))
         ranged(T) = T <: Real || !(T <: AbstractString) && isconcretetype(T) && hasmethod(tryparse, Tuple{Type{T},String}) && hasmethod(isless, Tuple{T,T})
         found = part((; key=String.(names), range=Bool[ranged(nonmissingtype(eltype(cells[name]))) for name in names]); rows, columns)
@@ -1269,7 +1272,7 @@ function read(workspace::Workspace, address::AbstractString; path=(), rows=nothi
             total, table = lines(workspace, view, split(address, '/')[2], rows; group=get(asked, :group, nothing))
             found = (; kind=:items, table, total)
         else
-            version = @atomic workspace.items.version
+            version = published(workspace)
             total, ids = item_rows(workspace, version, input, address, rows, get(asked, :sort, ()))
             found = (; kind=:items, table=TablePart(workspace, version, ids, columns), total)
         end

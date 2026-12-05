@@ -348,6 +348,9 @@ them, and waits for the results to go to their stores.
 function bookkeep!(workspace::Workspace)::Nothing
     idle, failure = UInt64(0), ErrorException("The workspace was closed")
     try
+        ## `start_workers!` may not have stored the task yet, and `onbookkeeper` needs it during the opening.
+        workspace.bookkeeper = current_task()
+        workspace.pending_sources === nothing || finish_opening!(workspace)
         counters = workspace.timeline.counters
         while !(@atomic workspace.stopping)
             started = time_ns()
@@ -400,6 +403,8 @@ function bookkeep!(workspace::Workspace)::Nothing
         end
         ## The functions given from now on throw, and the pass below runs the ones given before.
         @lock workspace.inbox_lock workspace.failure = failure
+        ## Windows and scripts that wait for the opening learn that it failed (see `published`).
+        notify(workspace.opened)
         failure isa CapturedException && changed!(workspace)
         try
             pass!(workspace; dispatch=false)

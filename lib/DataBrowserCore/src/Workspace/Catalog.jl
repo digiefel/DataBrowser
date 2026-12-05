@@ -765,12 +765,12 @@ end
 """
     load_catalog(catalog_file, project) -> Catalog
 
-The catalog that `catalog_file` saved, with each computation in its saved state and nothing asked
-for; a new catalog when the file has none, or cannot be read, which then is emptied.
+The catalog that `catalog_file` saved, without its items and values, which [`load_items!`](@ref)
+reads: its computations, each in its saved state and nothing asked for, its edges and the members of
+its groups. A new catalog when the file has none, or cannot be read, which then is emptied.
 """
 function load_catalog(catalog_file::CatalogFile, project::AbstractProject)::Catalog
-    fresh = Catalog()
-    push!(fresh.process_methods, ProcessMethods(project, NoResult))
+    fresh = fresh_catalog(project)
     catalog = Catalog()
     txn = LMDB.Transaction(catalog_file.env; flags=LMDB.MDB_RDONLY)
     try
@@ -784,10 +784,8 @@ function load_catalog(catalog_file::CatalogFile, project::AbstractProject)::Cata
             catalog_file.type_numbers[T] = UInt32(n)
         end
         decode_counts!(IOBuffer(counts), catalog_file, catalog)
-        each_entry((x, io) -> decode_item!(io, catalog_file, catalog, IdKey(x)), txn, catalog_file.items)
         each_entry((c, io) -> decode_computation!(io, catalog_file, catalog, ComputationKey(c)), txn, catalog_file.computations)
         each_entry((e, io) -> decode_edge!(io, catalog_file, catalog, e), txn, catalog_file.edges)
-        each_entry((v, io) -> decode_value!(io, catalog_file, catalog, ItemKey(v)), txn, catalog_file.values)
         each_entry((key, io) -> decode_member!(io, catalog, pair(IdKey, IdKey, key)), txn, catalog_file.members, UInt64)
         each_entry((key, io) -> decode_taken!(io, catalog, pair(ComputationKey, IdKey, key)), txn, catalog_file.taken, UInt64)
     catch error
@@ -803,9 +801,6 @@ function load_catalog(catalog_file::CatalogFile, project::AbstractProject)::Cata
     for T in sort!(collect(keys(catalog.type_numbers)); by=T -> catalog.type_numbers[T])[2:end]
         push!(catalog.process_methods, ProcessMethods(project, T))
     end
-    ## `hash` can differ from one session to the next, so the hashes of the catalog compare only
-    ## with each other (see `count_root!`).
-    union!(catalog.earlier_hash, keys(catalog.value_hash))
     ## Each computation keeps the state that the catalog saved: a current result stays current until
     ## something shows that it changed, as a new fingerprint of its source item or new code (see
     ## `confirm_code!`). A computation that failed before it could compute its revision runs again,
@@ -839,12 +834,47 @@ function load_catalog(catalog_file::CatalogFile, project::AbstractProject)::Cata
     for c in eachkey(ComputationKey, catalog.computations)
         catalog.state[c] in (MISSING, STALE) && catalog.waiting[c] == 0 && push!(catalog.ready, c)
     end
+    return catalog
+end
+
+# An empty catalog for `project`. Its first type is that of a version without a result.
+function fresh_catalog(project::AbstractProject)::Catalog
+    catalog = Catalog()
+    push!(catalog.process_methods, ProcessMethods(project, NoResult))
+    return catalog
+end
+
+"""
+    load_items!(catalog_file, catalog) -> Bool
+
+Read into `catalog`, which [`load_catalog`](@ref) gave, the items and the values that `catalog_file`
+saved. Return `false` when they cannot be read: the file is then emptied, and `catalog` is to be
+dropped.
+"""
+function load_items!(catalog_file::CatalogFile, catalog::Catalog)::Bool
+    txn = LMDB.Transaction(catalog_file.env; flags=LMDB.MDB_RDONLY)
+    try
+        each_entry((x, io) -> decode_item!(io, catalog_file, catalog, IdKey(x)), txn, catalog_file.items)
+        each_entry((v, io) -> decode_value!(io, catalog_file, catalog, ItemKey(v)), txn, catalog_file.values)
+    catch error
+        @warn "The catalog of the workspace could not be read: everything is computed again" exception=error
+        LMDB.abort(txn)
+        empty_catalog_file!(catalog_file)
+        return false
+    end
+    LMDB.abort(txn)
+    ## What reading wrote is in the file already.
+    empty!(catalog.written.items)
+    empty!(catalog.written.values)
+    ## `hash` can differ from one session to the next, so the hashes of the catalog compare only
+    ## with each other (see `count_root!`).
+    union!(catalog.earlier_hash, keys(catalog.value_hash))
     ## The calls of `process` that take an `eager` value run without being asked, as when they were made.
     for c in eachkey(ComputationKey, catalog.computations)
         catalog.state[c] != REMOVED && catalog.kind[c] in (PROCESS, GROUP, MEMBER) && catalog.value_eager[catalog.argument[c]] &&
             want!(catalog, c, BACKGROUND_ITEM)
     end
-    return catalog
+    return true
 end
 
 """

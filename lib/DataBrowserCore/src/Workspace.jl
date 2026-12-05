@@ -582,12 +582,16 @@ mutable struct Workspace
     closed::Bool
     ## What the engine did in each second; see `Timeline.jl`.
     timeline::Timeline
+    ## The sources of the project until the bookkeeper finishes opening, `nothing` after; and the
+    ## event that windows and scripts wait for before they read the items (see `finish_opening!`).
+    pending_sources::Union{Nothing,Vector{AbstractDataSource}}
+    opened::Base.Event
 end
 
 """
-Create the state of `project` with its sources `opened`, with the tables that the cache saved in
-`folder`. The lock of the project, `locked`, is held already.
-Nothing runs until [`start!`](@ref).
+Create the state of `project` with its sources `opened`, with the computations that the cache saved
+in `folder`. The lock of the project, `locked`, is held already. Nothing runs until
+[`start!`](@ref), and the bookkeeper then finishes opening (see [`finish_opening!`](@ref)).
 """
 function Workspace(
     project::AbstractProject,
@@ -599,11 +603,10 @@ function Workspace(
 )::Workspace
     ## A rebuild empties the tables that `catalog.lmdb` saved for this project.
     catalog_file = cache ? open_catalog_file(joinpath(folder, CATALOG_FILENAME), project; rebuild) : nothing
-    catalog = catalog_file === nothing ? Catalog() : load_catalog(catalog_file, project)
-    catalog_file === nothing && push!(catalog.process_methods, ProcessMethods(project, NoResult))
+    catalog = catalog_file === nothing ? fresh_catalog(project) : load_catalog(catalog_file, project)
     cache_state = WorkspaceCache(cache, nothing, rebuild ? :rebuild : :update)
     workspace = Workspace(
-        project, OpenSource[OpenSource(source, get!(catalog.ids, id(source))) for source in opened], folder, locked, catalog,
+        project, OpenSource[], folder, locked, catalog,
         Worker[], nothing, false, Base.Event(true), Any[], Threads.SpinLock(), false, nothing, Job[], IdKey[], 0, 0, (0, 0, 0),
         Write[], 0, Set{ItemKey}(),
         Stores(project, cache_state),
@@ -619,7 +622,26 @@ function Workspace(
         Base.Threads.Atomic{Int}(0), -1 => WorkspaceStatus(),
         CancellationTokenSource(), false,
         Timeline(),
+        opened, Base.Event(),
     )
+    return workspace
+end
+
+"""
+    finish_opening!(workspace)
+
+Internal. Finish opening the workspace, as the first work of its bookkeeper: read the items and
+the values that `catalog.lmdb` saved, place the items in the views, remove the sources that the
+project no longer has, restore the selections and the outputs of the views, check the code, and
+start the tasks that serve windows and scripts. Until it ends, [`published`](@ref) waits.
+"""
+function finish_opening!(workspace::Workspace)::Nothing
+    catalog, catalog_file = workspace.catalog, workspace.catalog_file
+    if catalog_file !== nothing && !load_items!(catalog_file, catalog)
+        ## The computations that were read go too: everything is computed again.
+        workspace.catalog = catalog = fresh_catalog(workspace.project)
+    end
+    append!(workspace.sources, OpenSource(source, get!(catalog.ids, id(source))) for source in workspace.pending_sources)
     ## The views show the items of the catalog at once.
     foreach(x -> (filed!(workspace, x); shown!(workspace, x)), eachkey(IdKey, length(catalog.ids)))
     ## The sources that the project no longer has leave, with their source items.
@@ -633,7 +655,25 @@ function Workspace(
     catalog_file === nothing || restore_selections!(workspace)
     confirm_code!(workspace)
     restore_outputs!(workspace)
-    return workspace
+    workspace.pending_sources = nothing
+    ## The version that the workspace published when it opened has no metadata yet.
+    @atomic workspace.items.version = Version(catalog, catalog.errors, WorkspaceCounts(), 0)
+    start_tasks!(workspace)
+    notify(workspace.opened)
+    return nothing
+end
+
+"""
+    published(workspace) -> Version
+
+Internal. The items of `workspace` as windows and scripts read them: the [`Version`](@ref) that the
+bookkeeper published last, once the workspace has finished opening. It waits until then, and throws
+when opening failed.
+"""
+function published(workspace::Workspace)::Version
+    wait(workspace.opened)
+    workspace.pending_sources === nothing || error("The workspace failed to open: ", something(workspace.failure, "closed"))
+    return @atomic workspace.items.version
 end
 
 # Whether the workspace has every source item that its sources had when it opened.

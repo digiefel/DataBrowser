@@ -1089,7 +1089,7 @@ function wait_processed(workspace::Workspace, ids::AbstractVector{<:AbstractStri
         ## A later version that nothing asks for yet, as a `process` that a `read` added, is asked for.
         waited(() -> all(n -> done(catalog, catalog.versions.latest[n]), idkeys) || !all(n -> asked(catalog, catalog.versions.latest[n]), idkeys), workspace)
     end
-    return @atomic workspace.items.version
+    return published(workspace)
 end
 
 """
