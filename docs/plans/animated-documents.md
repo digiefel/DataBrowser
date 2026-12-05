@@ -47,13 +47,14 @@ DataBrowser, since they will move to their own repository.
 
 ## Today
 
-**The Tanim prototype's model** is in `tanim-claude/docs/model.md`. It records the choices of that
-prototype, not the intent above. A document is a set of *cels*, named things
+**The Tanim prototype's model** is in its runtime, `tanim-claude/src/runtime.js`. It follows the
+choices of that prototype, not the intent above. A document is a set of *cels*, named things
 with geometry, such as a heading, a term inside an equation or a circle in a drawing. *Named
 values*, numbers such as the `playhead` that moves from slide to slide, a slider, or `time`, decide
 which cels exist and where. When a value changes, Tanim compares the cels before and after and
 animates the difference: a cel with the same name on both sides moves or changes its paint, a new
-cel enters, and a missing one exits. Geometry is carried from place to place, never averaged. A
+cel enters, and a missing one exits. Text and drawings are carried from place to place, never
+averaged; only the outline of a part of a figure of states bends into its new shape. A
 `canvas`, such as a WebGL scene, is one opaque cel that crossfades.
 
 **A talk with figures that grow from one another already runs** with the prototypes, in
