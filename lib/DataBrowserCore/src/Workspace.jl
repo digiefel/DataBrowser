@@ -145,10 +145,10 @@ function Catalog()
     items, computations, edges, values = Changes(), Changes(), Changes(), Changes()
     column(T, default, K, changes=nothing) = Column{T,K}(default, changes)
     ints(K, changes=nothing) = Column{Int32,K}(Int32(0), changes)
-    links(V, default, K, changes) = Links(column(V, default, K, changes), column(V, default, K, changes), Dict{K,Vector{V}}())
+    links(V, default, K, changes) = Links(column(V, default, K, changes))
     ## Each field by its name, so that the fields of `Catalog` can come in any order.
     fields = (;
-        ids=IdTable(Dict{String,IdKey}(), column(String, "", IdKey, items), ReentrantLock()),
+        ids=IdTable(Dict{String,IdKey}(), column(String, "", IdKey, items), ReentrantLock(), IdKey[], nothing),
         source_item=column(Any, nothing, IdKey, items),
         fingerprint=column(UInt64, UInt64(0), IdKey, items),
         owner=column(IdKey, NO_ID, IdKey, items),
@@ -191,15 +191,15 @@ function Catalog()
         source=column(IdKey, NO_ID, IdKey, items),
         read=column(ComputationKey, NO_COMPUTATION, IdKey, items),
         claims=column(ItemKey, NO_ITEM, IdKey, items),
-        memberships=Dict{Tuple{IdKey,IdKey},Int32}(),
+        memberships=column(Vector{Tuple{IdKey,Int32}}, Tuple{IdKey,Int32}[], IdKey, items),
         stated=Dict{ItemKey,Vector{Tuple{IdKey,IdKey}}}(),
         parents=links(IdKey, NO_ID, IdKey, items),
         members=Dict{IdKey,Set{IdKey}}(),
         groups=links(IdKey, NO_ID, IdKey, items),
         group_calls=links(ComputationKey, NO_COMPUTATION, IdKey, nothing),
-        subitems=column(Vector{ItemKey}, NO_SUBITEMS, IdKey),
-        shared=Dict{IdKey,SharedRoots}(),
-        stating=Dict{IdKey,ItemKey}(),
+        subitems=column(Vector{ItemKey}, NO_SUBITEMS, IdKey, items),
+        shared=column(Union{Nothing,SharedRoots}, nothing, IdKey, items),
+        stating=column(ItemKey, NO_ITEM, IdKey, items),
         depth=column(Int32, Int32(-1), ComputationKey, computations),
         origin=column(IdKey, NO_ID, ComputationKey, computations),
         height=ints(ComputationKey, computations),

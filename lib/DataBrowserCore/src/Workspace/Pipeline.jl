@@ -440,7 +440,7 @@ function replace_outputs!(workspace::Workspace, c::ComputationKey, outs::Union{N
         ## the store keeps the value of that computation, and a call computes this one again if `c`
         ## comes to stand for it. A hash of 0 is not known yet, and one of an earlier session
         ## compares only with the hashes of that session.
-        r = out.hash == 0 || catalog.target[c] == x ? nothing : get(catalog.shared, x, nothing)
+        r = out.hash == 0 || catalog.target[c] == x ? nothing : catalog.shared[x]
         w = r === nothing || r.rep == NO_COMPUTATION || r.rep == c ? NO_ITEM : find_raw(catalog, r.rep, x)
         duplicate = w != NO_ITEM && !(w in catalog.earlier_hash) && get(catalog.value_hash, w, UInt64(0)) == out.hash
         ## A value whose members changed keeps its revision, since `isequal` leaves members out,
@@ -480,7 +480,7 @@ function replace_outputs!(workspace::Workspace, c::ComputationKey, outs::Union{N
     ## the shared value is the latest value of its id.
     for v in values_of(catalog, c)
         x = catalog.idkey[v]
-        r = get(catalog.shared, x, nothing)
+        r = catalog.shared[x]
         r === nothing || is_root(catalog, v) && r.rep != c && restate_value!(workspace, v, r.shared_on && !root_conflict(catalog, x))
     end
     return nothing
@@ -506,7 +506,7 @@ function resolve!(workspace::Workspace, x::IdKey, c::ComputationKey, follow::Boo
         sync_versions!(workspace, other, catalog.target[other], given, follow, true)
     end
     ## An id that one computation at most gives without taking a version of it shares nothing.
-    r = get(catalog.shared, x, nothing)
+    r = catalog.shared[x]
     if r !== nothing
         conflicted = root_conflict(catalog, x)
         if conflicted != r.conflicted
@@ -529,7 +529,7 @@ function resolve!(workspace::Workspace, x::IdKey, c::ComputationKey, follow::Boo
             rep != NO_COMPUTATION && sync_other!(rep)
         end
         ## Back to one computation, which stands for the value.
-        r.count <= 1 && !r.shared_on && (delete!(catalog.shared, x); mark!(catalog.written.items, x))
+        r.count <= 1 && !r.shared_on && (catalog.shared[x] = nothing; mark!(catalog.written.items, x))
     end
     ## The versions of `x` that no call replaced conflict. Most ids have no such other version, and
     ## the list is copied only when one may change.
@@ -584,7 +584,7 @@ is_root(catalog::Catalog, v::ItemKey)::Bool = catalog.target[catalog.maker[v]] !
 
 # Whether the computations that take no version of the id `x` give values that are not all equal,
 # or whose hashes are not all known yet. One such value alone is in no conflict.
-root_conflict(catalog::Catalog, x::IdKey)::Bool = (r = get(catalog.shared, x, nothing); r !== nothing && r.count > 1 && r.count != r.matching)
+root_conflict(catalog::Catalog, x::IdKey)::Bool = (r = catalog.shared[x]; r !== nothing && r.count > 1 && r.count != r.matching)
 
 # The first computation that gives `x` and takes no version of it, or `NO_COMPUTATION`.
 function first_root(catalog::Catalog, x::IdKey)::ComputationKey
@@ -613,7 +613,7 @@ function count_root!(workspace::Workspace, v::ItemKey, on::Bool)::Nothing
     catalog = workspace.catalog
     x = catalog.idkey[v]
     (isnone(x) || !is_root(catalog, v)) && return nothing
-    r = get(catalog.shared, x, nothing)
+    r = catalog.shared[x]
     if r === nothing
         on || return nothing
         ## The first other value of the id that no version of it takes, if any, starts the counts.
@@ -725,7 +725,7 @@ function hand_over!(workspace::Workspace, c::ComputationKey)::Nothing
     catalog = workspace.catalog
     for v in values_of(catalog, c)
         x = catalog.idkey[v]
-        r = get(catalog.shared, x, nothing)
+        r = catalog.shared[x]
         (r === nothing || r.rep != c) && continue
         other = NO_COMPUTATION
         for w in claims_of(catalog, x)
@@ -764,7 +764,7 @@ function free_value!(workspace::Workspace, v::ItemKey)::Nothing
     if !isnone(x)
         hand_over!(workspace, catalog.maker[v])
         restate_value!(workspace, v, false)
-        get(catalog.stating, x, NO_ITEM) == v && delete!(catalog.stating, x)
+        catalog.stating[x] == v && (catalog.stating[x] = NO_ITEM)
         count_root!(workspace, v, false)
         if catalog.claims[x] == v
             catalog.claims[x] = catalog.next_claim[v]
@@ -904,7 +904,7 @@ function versions_given!(workspace::Workspace, c::ComputationKey)::Vector{IdKey}
     conflicts = get(catalog.conflicts, c, ())
     for v in values_of(catalog, c)
         x = catalog.idkey[v]
-        (x in conflicts || is_root(catalog, v) && haskey(catalog.shared, x) && catalog.shared[x].rep != c) || push!(given, x)
+        (x in conflicts || is_root(catalog, v) && catalog.shared[x] !== nothing && catalog.shared[x].rep != c) || push!(given, x)
     end
     isempty(given) && !isempty(conflicts) && push!(given, catalog.target[c])
     return sort!(given)
@@ -973,15 +973,15 @@ that gives it states the memberships of its own value; this changes in the time 
 function restate!(workspace::Workspace, x::IdKey)::Nothing
     catalog = workspace.catalog
     w = latest_value(workspace, x)
-    r = get(catalog.shared, x, nothing)
+    r = catalog.shared[x]
     on = r !== nothing && w != NO_ITEM && r.rep == catalog.maker[w] && is_root(catalog, w)
-    before = get(catalog.stating, x, NO_ITEM)
+    before = catalog.stating[x]
     before != NO_ITEM && before != w && restate_value!(workspace, before, on && is_root(catalog, before) && !root_conflict(catalog, x))
     w != NO_ITEM && restate_value!(workspace, w, true)
     ## Only a value that states memberships is kept, as most state none.
     stating = w != NO_ITEM && haskey(catalog.stated, w) ? w : NO_ITEM
     if stating != before
-        stating == NO_ITEM ? delete!(catalog.stating, x) : (catalog.stating[x] = stating)
+        catalog.stating[x] = stating
         mark!(catalog.written.items, x)
     end
     if r !== nothing && on != r.shared_on
@@ -990,7 +990,7 @@ function restate!(workspace::Workspace, x::IdKey)::Nothing
         for v in claims_of(catalog, x)
             v != w && is_root(catalog, v) && !root_conflict(catalog, x) && restate_value!(workspace, v, on)
         end
-        r.count <= 1 && !r.shared_on && !r.conflicted && (delete!(catalog.shared, x); mark!(catalog.written.items, x))
+        r.count <= 1 && !r.shared_on && !r.conflicted && (catalog.shared[x] = nothing; mark!(catalog.written.items, x))
     end
     return nothing
 end
@@ -1063,6 +1063,13 @@ function statements(workspace::Workspace, v::ItemKey)::Union{Nothing,Vector{Tupl
     return isempty(found) ? nothing : unique!(sort!(found))
 end
 
+# How many values state that `m` is a member of the group `g`, when `g` is among the `parents` of
+# `m`: 1, unless `memberships` holds a higher count.
+function membership_count(catalog::Catalog, m::IdKey, g::IdKey)::Int32
+    at = findfirst(((h, _),) -> h == g, catalog.memberships[m])
+    return at === nothing ? Int32(1) : catalog.memberships[m][at][2]
+end
+
 """
     count_membership!(workspace, m, g, change)
 
@@ -1073,12 +1080,14 @@ id keys. A count of 1 is `g` among the `parents` of `m`, and only a higher count
 """
 function count_membership!(workspace::Workspace, m::IdKey, g::IdKey, change::Int)::Nothing
     catalog = workspace.catalog
-    before = g in catalog.parents[m] ? get(catalog.memberships, (m, g), Int32(1)) : Int32(0)
+    before = g in catalog.parents[m] ? membership_count(catalog, m, g) : Int32(0)
     n = before + Int32(change)
     before == 0 && push!(catalog.parents, m, g)
     n == 0 && delete!(catalog.parents, m, g)
-    n > 1 ? (catalog.memberships[(m, g)] = n) : before > 1 && delete!(catalog.memberships, (m, g))
-    (n > 1 || before > 1) && mark!(catalog.written.items, m)
+    if n > 1 || before > 1
+        others = filter(((h, _),) -> h != g, catalog.memberships[m])
+        catalog.memberships[m] = n > 1 ? push!(others, (g, n)) : others
+    end
     (n == 0 || before == 0) && push!(catalog.moves, (m, g))
     return nothing
 end

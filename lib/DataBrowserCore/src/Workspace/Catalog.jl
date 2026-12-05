@@ -37,14 +37,16 @@
 # version of the layout of its entry changes, when its entry cannot be read, as when the type of an
 # argument is no longer defined, and when the folder `catalog.lmdb` is deleted.
 #
-# TODO(opening): opening decodes every entry into memory, which takes a time proportional to the
-# number of items. A workspace of up to 10 million items should open in under 1 s, reading entries
-# when something needs them (see the steps of docs/plans/catalog.md).
+# Opening decodes the computations, the edges and the members of the groups; the items stay in the
+# file until a task reads one of them, a page at a time (see `Saved`).
+# TODO(opening): the values are still decoded at once, as the first work of the bookkeeper (see
+# `load_items!`). A workspace of up to 10 million items should open in under 1 s (see the steps of
+# docs/plans/catalog.md).
 
 const CATALOG_FILENAME = "catalog.lmdb"
 
 # The version of the layout of the entries; a file of another version is emptied.
-const CATALOG_VERSION = UInt32(8)
+const CATALOG_VERSION = UInt32(9)
 
 # The version of the layout of an entry of the selections, the first bytes of the entry; an entry
 # of another version is dropped.
@@ -223,14 +225,16 @@ end
 function type_number!(catalog_file::CatalogFile, T::Type)::UInt32
     n = get(catalog_file.type_numbers, T, UInt32(0))
     n == 0 || return n
-    push!(catalog_file.numbered_types, T)
-    n = catalog_file.type_numbers[T] = UInt32(length(catalog_file.numbered_types))
+    n = @lock catalog_file.types_lock begin
+        push!(catalog_file.numbered_types, T)
+        catalog_file.type_numbers[T] = UInt32(length(catalog_file.numbered_types))
+    end
     push!(catalog_file.batch.types, n => DataBrowserCache._type_name(T))
     return n
 end
 
 # The type that the entries name by the number `n`.
-catalog_type(catalog_file::CatalogFile, n::UInt32)::Type = catalog_file.numbered_types[n]
+catalog_type(catalog_file::CatalogFile, n::UInt32)::Type = @lock catalog_file.types_lock catalog_file.numbered_types[n]
 
 # ## The entries
 #
@@ -257,10 +261,11 @@ function encode_cells(io::IO, catalog_file::CatalogFile, columns::Tuple, key)::N
     encode(io, catalog_file, eltype(column), column[key])
     return encode_cells(io, catalog_file, Base.tail(columns), key)
 end
+# Reading leaves the cells unmarked, as `catalog.lmdb` has them already.
 function decode_cells!(io::IO, catalog_file::CatalogFile, columns::Tuple, key)::Nothing
     isempty(columns) && return nothing
     column = first(columns)
-    column[key] = decode(io, catalog_file, eltype(column))
+    store!(column, decode(io, catalog_file, eltype(column)), key isa Key ? key.index : key)
     return decode_cells!(io, catalog_file, Base.tail(columns), key)
 end
 
@@ -275,38 +280,45 @@ function encode_item(io::IO, catalog_file::CatalogFile, catalog::Catalog, x::IdK
     item isa Union{Type,AbstractDataSourceItem} && encode(io, catalog_file, Type, source_item_type(item))
     ## The three lists have different types: `map` over the tuple compiles the code for each, in order.
     map(links -> encode(io, catalog_file, Vector{eltype(links.first)}, links[x]), (catalog.versions.links, catalog.parents, catalog.groups))
-    r = get(catalog.shared, x, nothing)
+    r = catalog.shared[x]
     write(io, r !== nothing)
     r === nothing || write(io, r.count, r.matching, r.hash, r.rep.index, r.conflicted, r.shared_on)
-    write(io, get(catalog.stating, x, NO_ITEM).index)
-    counted(g) = get(catalog.memberships, (x, g), Int32(1))
-    write(io, UInt32(count(g -> counted(g) > 1, catalog.parents[x])))
-    for g in catalog.parents[x]
-        counted(g) > 1 && write(io, g.index, counted(g))
-    end
+    write(io, catalog.stating[x].index)
+    counted = filter(((g, _),) -> g in catalog.parents[x], catalog.memberships[x])
+    write(io, UInt32(length(counted)))
+    foreach(((g, n),) -> write(io, g.index, n), counted)
+    encode(io, catalog_file, Vector{ItemKey}, catalog.subitems[x])
     return nothing
 end
 
 # TODO(typed keys): the changes of the table, and the keys of `catalog.lmdb`, are untyped.
 encode_item(io::IO, catalog_file::CatalogFile, catalog::Catalog, x::Int32) = encode_item(io, catalog_file, catalog, IdKey(x))
 
+# Any task can read an item, when it reads a page of the items (see `Saved`): it stores the cells
+# with `store!`, and only in the columns of the items.
 function decode_item!(io::IO, catalog_file::CatalogFile, catalog::Catalog, x::IdKey)::Nothing
+    n = x.index
     decode_cells!(io, catalog_file, item_columns(catalog), x)
-    catalog.ids.to_key[catalog.ids.to_id[x]] = x
     kind = read(io, UInt8)
-    catalog.source_item[x] = kind == 0x00 ? nothing : kind == 0x01 ? decode(io, catalog_file, Vector{String}) : decode(io, catalog_file, Type)
+    kind == 0x00 || store!(catalog.source_item, kind == 0x01 ? decode(io, catalog_file, Vector{String}) : decode(io, catalog_file, Type), n)
     map((catalog.versions.links, catalog.parents, catalog.groups)) do links
-        foreach(n -> push!(links, x, n), decode(io, catalog_file, Vector{eltype(links.first)}))
+        found = decode(io, catalog_file, Vector{eltype(links.first)})
+        length(found) >= 1 && store!(links.first, found[1], n)
+        length(found) >= 2 && store!(links.second, found[2], n)
+        length(found) >= 3 && store!(links.more, found[3:end], n)
     end
-    read(io, Bool) && (catalog.shared[x] = SharedRoots(read(io, Int32), read(io, Int32), read(io, UInt64), ComputationKey(read(io, Int32)), read(io, Bool), read(io, Bool)))
-    w = ItemKey(read(io, Int32))
-    w == NO_ITEM || (catalog.stating[x] = w)
-    for _ in 1:read(io, UInt32)
-        g, n = IdKey(read(io, Int32)), read(io, Int32)
-        catalog.memberships[(x, g)] = n
-    end
+    read(io, Bool) && store!(catalog.shared, SharedRoots(read(io, Int32), read(io, Int32), read(io, UInt64), ComputationKey(read(io, Int32)), read(io, Bool), read(io, Bool)), n)
+    store!(catalog.stating, ItemKey(read(io, Int32)), n)
+    counted = Tuple{IdKey,Int32}[(IdKey(read(io, Int32)), read(io, Int32)) for _ in 1:read(io, UInt32)]
+    isempty(counted) || store!(catalog.memberships, counted, n)
+    subitems = decode(io, catalog_file, Vector{ItemKey})
+    isempty(subitems) || store!(catalog.subitems, subitems, n)
     return nothing
 end
+
+# The columns of the items that `catalog.lmdb` saves, which read their pages from it.
+paged_item_columns(catalog::Catalog) = (item_columns(catalog)..., catalog.source_item, columns(catalog.versions.links)...,
+    columns(catalog.parents)..., columns(catalog.groups)..., catalog.shared, catalog.stating, catalog.memberships, catalog.subitems)
 
 # A call (see `Computation`): its function, by the name that binds it, then its arguments and its
 # settings, as `encode_value` writes them. The names keep their meaning whatever the numbers of the
@@ -466,9 +478,6 @@ encode_value(io::IO, catalog_file::CatalogFile, catalog::Catalog, v::Int32) = en
 
 function decode_value!(io::IO, catalog_file::CatalogFile, catalog::Catalog, v::ItemKey)::Nothing
     decode_cells!(io, catalog_file, value_columns(catalog), v)
-    ## The subitems of each item follow from the values (see `set_parent!`).
-    parent = catalog.value_parent[v]
-    isnone(parent) || (catalog.subitems[parent] = push!(copy(catalog.subitems[parent]), v))
     n = read(io, UInt32)
     n == 0 || (catalog.stated[v] = Tuple{IdKey,IdKey}[(IdKey(read(io, Int32)), IdKey(read(io, Int32))) for _ in 1:n])
     h = read(io, UInt64)
@@ -516,7 +525,7 @@ end
 # numbers; the code revision of each read and process by its code key; and the revision of what the
 # methods of `process` say about each type of value now.
 function encode_counts(io::IO, catalog_file::CatalogFile, catalog::Catalog)::Nothing
-    write(io, catalog.computations, catalog.edges, catalog.values, Int64(catalog.versions.items_count))
+    write(io, catalog.computations, catalog.edges, catalog.values, Int64(catalog.versions.items_count), Int32(length(catalog.ids)))
     foreach(free -> encode(io, catalog_file, typeof(free), free), (catalog.free_computations, catalog.free_edges, catalog.free_values))
     types = sort!(collect(catalog.type_numbers); by=last)
     encode(io, catalog_file, Vector{Type}, first.(types))
@@ -532,6 +541,9 @@ end
 function decode_counts!(io::IO, catalog_file::CatalogFile, catalog::Catalog)::Nothing
     catalog.computations, catalog.edges, catalog.values = read(io, Int32), read(io, Int32), read(io, Int32)
     catalog.versions.items_count = read(io, Int64)
+    ## The items come from `catalog.lmdb` page by page (see `load_catalog`), and their number first.
+    ids = read(io, Int32)
+    foreach(column -> @atomic(column.length = ids), paged_item_columns(catalog))
     foreach(free -> append!(free, decode(io, catalog_file, typeof(free))), (catalog.free_computations, catalog.free_edges, catalog.free_values))
     empty!(catalog.type_numbers)
     for (n, T) in enumerate(decode(io, catalog_file, Vector{Type}))
@@ -588,12 +600,15 @@ function take_batch!(catalog_file::CatalogFile, catalog::Catalog)::Batch
         push!(batch.selections, (catalog.ids[n], stop))
     end
     empty!(written.selections)
+    empty!(batch.ids)
+    foreach(x -> push!(batch.ids, (catalog.ids[x], x.index)), catalog.ids.added)
+    empty!(catalog.ids.added)
     encode_counts(batch.counts, catalog_file, catalog)
     return batch
 end
 
 # Whether the bookkeeper wrote an entry since the last batch.
-has_changes(catalog::Catalog) = !all(isempty, catalog.written)
+has_changes(catalog::Catalog) = !all(isempty, catalog.written) || !isempty(catalog.ids.added)
 
 # Commit the entries of `batch` in one transaction.
 function write_batch!(catalog_file::CatalogFile, batch::Batch)::Nothing
@@ -625,6 +640,7 @@ function write_batch!(catalog_file::CatalogFile, batch::Batch)::Nothing
                 LMDB.put!(txn, catalog_file.selections, x, value)
                 start = stop
             end
+            foreach(((x, n),) -> LMDB.put!(txn, catalog_file.ids, x, Ref(n)), batch.ids)
             value[] = LMDB.MDB_val(Csize_t(batch.counts.size), pointer(batch.counts.data))
             LMDB.put!(txn, catalog_file.info, "counts", value)
         end
@@ -687,6 +703,11 @@ function close_catalog!(workspace::Workspace, stamp::UInt64)::Nothing
     catch error
         @error "The catalog of the workspace could not be saved: the next session reads what it saved before" exception=(error, catch_backtrace())
     end
+    ## A window that still reads the items after the file closes finds the defaults in the pages
+    ## that no task read.
+    catalog, saved = workspace.catalog, workspace.catalog.ids.to_id.saved
+    saved === nothing || @lock saved.lock saved.read = nothing
+    @lock catalog.ids.lock catalog.ids.find = nothing
     @lock ENVIRONMENTS_LOCK begin
         path = LMDB.path(catalog_file.env)
         env, users = ENVIRONMENTS[path]
@@ -740,24 +761,41 @@ function open_catalog_file(path::AbstractString, project::AbstractProject; rebui
             LMDB.put!(txn, info, "project", project_name(project))
         end
         push!(dbs, LMDB.Database(txn, "$prefix selections"; flags=LMDB.MDB_CREATE))
+        ## A rebuild empties the ids too, as their keys are those of the items.
+        ids = LMDB.Database(txn, "$prefix ids"; flags=LMDB.MDB_CREATE)
+        (rebuild || version != CATALOG_VERSION) && LMDB.drop(txn, ids)
+        push!(dbs, ids)
     end
-    return CatalogFile(env, dbs..., IdDict{Type,UInt32}(), Type[], Batch(), false, 0.0)
+    return CatalogFile(env, dbs..., IdDict{Type,UInt32}(), Type[], ReentrantLock(), Batch(), false, 0.0)
 end
 
 # Call `f(key, io)` for each entry of `db`, with its key of type `K`, a number or a `String`, where
-# `io` reads its bytes.
-function each_entry(f, txn::LMDB.Transaction, db::LMDB.Database, ::Type{K}=UInt32)::Nothing where {K}
+# `io` reads its bytes; with `keys`, a range of numbers, only for the entries of these keys.
+function each_entry(f, txn::LMDB.Transaction, db::LMDB.Database, ::Type{K}=UInt32; keys=nothing)::Nothing where {K}
     cursor = LMDB.Cursor(txn, db)
+    start = Ref(UInt32(keys === nothing ? 0 : first(keys)))
     try
-        key, value = Ref(LMDB.MDBValue()), Ref(LMDB.MDBValue())
-        op = LMDB.MDB_FIRST
-        while LMDB.unchecked_mdb_cursor_get(cursor, key, value, op) == 0
-            found = K === String ? unsafe_string(Ptr{UInt8}(key[].mv_data), key[].mv_size) : unsafe_load(Ptr{K}(key[].mv_data))
-            f(K === UInt32 ? Int32(found) : found, Entry(value[]))
-            op = LMDB.MDB_NEXT
+        GC.@preserve start begin
+            key, value = Ref(LMDB.MDB_val(Csize_t(4), Base.unsafe_convert(Ptr{UInt32}, start))), Ref(LMDB.MDBValue())
+            op = keys === nothing ? LMDB.MDB_FIRST : LMDB.MDB_SET_RANGE
+            while LMDB.unchecked_mdb_cursor_get(cursor, key, value, op) == 0
+                found = K === String ? unsafe_string(Ptr{UInt8}(key[].mv_data), key[].mv_size) : unsafe_load(Ptr{K}(key[].mv_data))
+                keys === nothing || found <= last(keys) || break
+                f(K === UInt32 ? Int32(found) : found, Entry(value[]))
+                op = LMDB.MDB_NEXT
+            end
         end
     finally
         close(cursor)
+    end
+    return nothing
+end
+
+# Decode the items of `catalog_file` with the keys `keys` into `catalog`; any task can call it, while
+# it holds the lock of the pages of the items (see `Saved`).
+function read_items!(catalog_file::CatalogFile, catalog::Catalog, keys::UnitRange{Int})::Nothing
+    LMDB.Transaction(catalog_file.env; flags=LMDB.MDB_RDONLY) do txn
+        each_entry((x, io) -> decode_item!(io, catalog_file, catalog, IdKey(x)), txn, catalog_file.items; keys)
     end
     return nothing
 end
@@ -784,6 +822,12 @@ function load_catalog(catalog_file::CatalogFile, project::AbstractProject)::Cata
             catalog_file.type_numbers[T] = UInt32(n)
         end
         decode_counts!(IOBuffer(counts), catalog_file, catalog)
+        ## The items stay in `catalog.lmdb` until a task reads them, a page at a time, and the key of
+        ## each id until a task looks for it.
+        saved = Saved(cld(length(catalog.ids), PAGE), keys -> read_items!(catalog_file, catalog, keys))
+        foreach(column -> column.saved = saved, paged_item_columns(catalog))
+        catalog.ids.find = x -> LMDB.Transaction(txn -> IdKey(LMDB.get(txn, catalog_file.ids, String(x), Int32, Int32(0))),
+            catalog_file.env; flags=LMDB.MDB_RDONLY)
         each_entry((c, io) -> decode_computation!(io, catalog_file, catalog, ComputationKey(c)), txn, catalog_file.computations)
         each_entry((e, io) -> decode_edge!(io, catalog_file, catalog, e), txn, catalog_file.edges)
         each_entry((key, io) -> decode_member!(io, catalog, pair(IdKey, IdKey, key)), txn, catalog_file.members, UInt64)
@@ -854,7 +898,6 @@ dropped.
 function load_items!(catalog_file::CatalogFile, catalog::Catalog)::Bool
     txn = LMDB.Transaction(catalog_file.env; flags=LMDB.MDB_RDONLY)
     try
-        each_entry((x, io) -> decode_item!(io, catalog_file, catalog, IdKey(x)), txn, catalog_file.items)
         each_entry((v, io) -> decode_value!(io, catalog_file, catalog, ItemKey(v)), txn, catalog_file.values)
     catch error
         @warn "The catalog of the workspace could not be read: everything is computed again" exception=error
@@ -864,7 +907,6 @@ function load_items!(catalog_file::CatalogFile, catalog::Catalog)::Bool
     end
     LMDB.abort(txn)
     ## What reading wrote is in the file already.
-    empty!(catalog.written.items)
     empty!(catalog.written.values)
     ## `hash` can differ from one session to the next, so the hashes of the catalog compare only
     ## with each other (see `count_root!`).
@@ -917,7 +959,7 @@ end
 # Remove every entry of `catalog` but its selections, which keeps its version.
 function empty_catalog_file!(catalog_file::CatalogFile)::Nothing
     @lock WRITE_LOCK LMDB.Transaction(catalog_file.env) do txn
-        foreach(db -> LMDB.drop(txn, db), (catalog_file.items, catalog_file.computations, catalog_file.edges, catalog_file.values, catalog_file.members, catalog_file.taken, catalog_file.types))
+        foreach(db -> LMDB.drop(txn, db), (catalog_file.items, catalog_file.computations, catalog_file.edges, catalog_file.values, catalog_file.members, catalog_file.taken, catalog_file.types, catalog_file.ids))
         LMDB.delete!(txn, catalog_file.info, "counts")
         LMDB.delete!(txn, catalog_file.info, "closed")
     end

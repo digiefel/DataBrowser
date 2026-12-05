@@ -126,6 +126,61 @@ function Base.empty!(changes::Changes)::Changes
     return changes
 end
 
+# The cells in each page of a column.
+const PAGE_BITS = 12
+const PAGE = 1 << PAGE_BITS
+
+"""
+    Saved(pages, read)
+
+The pages of a table that `catalog.lmdb` saved and that no task has read yet, which the columns of
+the table share (see [`Column`](@ref)). The first task that reads or writes a cell of such a page
+calls `read(keys)`, which decodes the saved entries of the keys `keys` into every column of the
+table, with `store!`; meanwhile the other tasks wait for it. A table opens with `pages` pages
+unread.
+"""
+mutable struct Saved
+    const unread::AtomicMemory{Bool}
+    const lock::ReentrantLock
+    ## Decodes the entries of a range of keys; `nothing` once the file is closed, when the pages
+    ## that are still unread give the default of each cell.
+    read::Any
+    ## The pages that the task holding `lock` reads: when the task reads or writes a cell of one of
+    ## them meanwhile, it goes on.
+    const reading::Vector{Int}
+end
+function Saved(pages::Integer, read)
+    unread = AtomicMemory{Bool}(undef, pages)
+    foreach(n -> @atomic(unread[n] = true), 1:pages)
+    return Saved(unread, ReentrantLock(), read, Int[])
+end
+
+# Read the page `page` of the table of `saved` unless a task read it already.
+@inline function read_page!(saved::Saved, page::Int)::Nothing
+    (1 <= page <= length(saved.unread) && @atomic(:acquire, saved.unread[page])) || return nothing
+    return read_unread_page!(saved, page)
+end
+@noinline function read_unread_page!(saved::Saved, page::Int)::Nothing
+    @lock saved.lock begin
+        (page in saved.reading || !@atomic(saved.unread[page])) && return nothing
+        push!(saved.reading, page)
+        try
+            ## TODO(catalog): an entry that cannot be read leaves the defaults in the cells of its
+            ## page, and the next session reads the page again.
+            read = saved.read
+            read === nothing || try
+                read(PAGE * (page - 1) + 1:PAGE * page)
+            catch error
+                @error "Some items of the catalog cannot be read: they are left out" exception=(error, catch_backtrace())
+            end
+        finally
+            pop!(saved.reading)
+        end
+        @atomic :release saved.unread[page] = false
+    end
+    return nothing
+end
+
 """
     Column{T,K}(default)
 
@@ -137,53 +192,72 @@ move, and a new page goes into a new list of pages, which replaces the old one i
 so a reader never sees a cell move. A reader can see the cells of a change that the bookkeeper has
 only half made, so a reader reads each cell once, and asks the bookkeeper for answers that must
 agree with each other.
+
+A column of a table that `catalog.lmdb` saved reads each page of its cells from the file the first
+time that a task reads or writes a cell of the page (see [`Saved`](@ref)).
 """
 mutable struct Column{T,K} <: AbstractVector{T}
     @atomic pages::Memory{Memory{T}}
     @atomic length::Int
     const default::T
     changes::Union{Nothing,Changes}
+    saved::Union{Nothing,Saved}
 end
-Column{T,K}(default, changes::Union{Nothing,Changes}=nothing) where {T,K} = Column{T,K}(Memory{Memory{T}}(undef, 0), 0, default, changes)
-
-# The cells in each page of a column.
-const PAGE_BITS = 12
-const PAGE = 1 << PAGE_BITS
+Column{T,K}(default, changes::Union{Nothing,Changes}=nothing) where {T,K} = Column{T,K}(Memory{Memory{T}}(undef, 0), 0, default, changes, nothing)
 
 Base.size(column::Column) = (@atomic(:acquire, column.length),)
 Base.IndexStyle(::Type{<:Column}) = IndexLinear()
 
 @inline Base.getindex(column::Column{T,K}, key::K) where {T,K<:Key} = column[key.index]
 @inline function Base.getindex(column::Column{T}, key::Integer)::T where {T}
-    pages = @atomic :acquire column.pages
     at = Int(key) - 1
     page = at >> PAGE_BITS + 1
+    saved = column.saved
+    saved === nothing || read_page!(saved, page)
+    pages = @atomic :acquire column.pages
     (at < 0 || page > length(pages)) && return column.default
     return @inbounds pages[page][at & (PAGE - 1) + 1]
 end
 
 Base.setindex!(column::Column{T,K}, value, key::K) where {T,K<:Key} = setindex!(column, value, key.index)
 function Base.setindex!(column::Column{T}, value, key::Integer) where {T}
+    saved = column.saved
+    saved === nothing || read_page!(saved, (Int(key) - 1) >> PAGE_BITS + 1)
+    ## A cell that keeps its value leaves the entry as `catalog.lmdb` saved it.
+    changes = column.changes
+    store!(column, value, key) && changes !== nothing && mark!(changes, key)
+    return column
+end
+
+# Write the cell `key` of `column` without reading its page from `catalog.lmdb` and without
+# marking it, as reading the page does, and give whether the cell changed.
+function store!(column::Column{T}, value, key::Integer)::Bool where {T}
     pages = column.pages
     at = Int(key) - 1
     page = at >> PAGE_BITS + 1
     if page > length(pages)
-        added = Memory{Memory{T}}(undef, page)
-        copyto!(added, pages)
-        for n in length(pages)+1:page
-            added[n] = fill!(Memory{T}(undef, PAGE), column.default)
-        end
-        @atomic :release column.pages = added
-        pages = added
+        ## A task that reads a page from `catalog.lmdb` adds pages too, under the lock of `saved`.
+        saved = column.saved
+        pages = saved === nothing ? add_pages!(column, page) : @lock(saved.lock, add_pages!(column, page))
     end
     cells = @inbounds pages[page]
     before = @inbounds cells[at & (PAGE - 1) + 1]
     @inbounds cells[at & (PAGE - 1) + 1] = value
-    key > column.length && @atomic :release column.length = Int(key)
-    ## A cell that keeps its value leaves the entry as `catalog.lmdb` saved it.
-    changes = column.changes
-    changes === nothing || @inbounds(cells[at & (PAGE - 1) + 1]) === before || mark!(changes, key)
-    return column
+    key > column.length && @atomic column.length max Int(key)
+    return @inbounds(cells[at & (PAGE - 1) + 1]) !== before
+end
+
+# The pages of `column`, with new pages up to `page`.
+function add_pages!(column::Column{T}, page::Int)::Memory{Memory{T}} where {T}
+    pages = column.pages
+    page <= length(pages) && return pages
+    added = Memory{Memory{T}}(undef, page)
+    copyto!(added, pages)
+    for n in length(pages)+1:page
+        added[n] = fill!(Memory{T}(undef, PAGE), column.default)
+    end
+    @atomic :release column.pages = added
+    return added
 end
 
 # A column with the cells of `column`, of the wider type `T`: the bookkeeper replaces a column of
@@ -201,16 +275,19 @@ end
 
 For each key of a table, a list of keys that is usually empty or holds one or two keys, as
 the groups of an item: the first two keys in [`Column`](@ref)s, and the others, in the rare case
-that there are more, in a dictionary. `links[key]` gives the list, `push!(links, key, n)` adds a
+that there are more, as a vector in a third column. `links[key]` gives the list, `push!(links, key, n)` adds a
 key at its end and `delete!(links, key, n)` removes it. Only the bookkeeper reads and writes it,
 except the column `first`, which any task can read.
 """
 struct Links{K,V}
     first::Column{V,K}
     second::Column{V,K}
-    more::Dict{K,Vector{V}}
+    ## A new vector at each change, as the default vector is shared.
+    more::Column{Vector{V},K}
 end
-Links(first::Column{V,K}) where {V,K} = Links(first, Column{V,K}(first.default, first.changes), Dict{K,Vector{V}}())
+Links(first::Column{V,K}) where {V,K} = Links(first, Column{V,K}(first.default, first.changes), Column{Vector{V},K}(V[], first.changes))
+# The columns of `links`, which the table of its keys reads from `catalog.lmdb` (see `Saved`).
+columns(links::Links) = (links.first, links.second, links.more)
 
 """The keys linked to one key of [`Links`](@ref), first the two in the columns."""
 struct Linked{K,V} <: AbstractVector{V}
@@ -219,11 +296,11 @@ struct Linked{K,V} <: AbstractVector{V}
 end
 Base.getindex(links::Links{K}, key::K) where {K} = Linked(links, key)
 Base.size(found::Linked) = (isnone(found.links.first[found.key]) ? 0 : isnone(found.links.second[found.key]) ? 1 :
-    2 + length(get(found.links.more, found.key, ())),)
+    2 + length(found.links.more[found.key]),)
 Base.getindex(found::Linked, n::Int) = n == 1 ? found.links.first[found.key] : n == 2 ? found.links.second[found.key] :
     found.links.more[found.key][n - 2]
 Base.setindex!(found::Linked, value, n::Int) = n == 1 ? (found.links.first[found.key] = value) :
-    n == 2 ? (found.links.second[found.key] = value) : (found.links.more[found.key][n - 2] = value; touch!(found.links, found.key))
+    n == 2 ? (found.links.second[found.key] = value) : (found.links.more[found.key] = setindex!(copy(found.links.more[found.key]), value, n - 2))
 Base.isempty(found::Linked) = isnone(found.links.first[found.key])
 Base.haskey(links::Links{K}, key::K) where {K} = !isnone(links.first[key])
 
@@ -233,15 +310,11 @@ function Base.push!(links::Links{K,V}, key::K, n)::Links where {K,V}
     elseif isnone(links.second[key])
         links.second[key] = n
     else
-        push!(get!(Vector{V}, links.more, key), n)
-        touch!(links, key)
+        links.more[key] = push!(copy(links.more[key]), n)
     end
     return links
 end
 
-# A change of the keys that the dictionary of `links` holds marks the key for the catalog, as
-# the columns mark their own.
-touch!(links::Links, key::Key) = (changes = links.first.changes; changes === nothing || mark!(changes, key); nothing)
 function Base.delete!(links::Links{K,V}, key::K, n)::Links where {K,V}
     found = links[key]
     at = findfirst(==(n), found)
@@ -254,9 +327,8 @@ function Base.delete!(links::Links{K,V}, key::K, n)::Links where {K,V}
     if last <= 2
         found[last] = links.first.default
     else
-        pop!(links.more[key])
-        isempty(links.more[key]) && delete!(links.more, key)
-        touch!(links, key)
+        more = links.more[key][1:end-1]
+        links.more[key] = isempty(more) ? links.more.default : more
     end
     return links
 end
@@ -442,23 +514,42 @@ end
 The table of ids of a workspace: maps each string id to its [`IdKey`](@ref), and back. `ids[id]`
 gives the key of `id`, or `NO_ID` when the workspace never saw it; `ids[x]` gives the id with the
 key `x` without a lock; `get!(ids, id)` assigns the next key to a new id.
+
+The keys of the ids that `catalog.lmdb` saved come from the file the first time that a task asks
+for them, through `find`, and the keys that `get!` assigned since the last batch wait in `added`
+for the next batch (see `take_batch!`).
 """
-struct IdTable
-    to_key::Dict{String,IdKey}
-    to_id::Column{String,IdKey}
-    lock::ReentrantLock
+mutable struct IdTable
+    const to_key::Dict{String,IdKey}
+    const to_id::Column{String,IdKey}
+    const lock::ReentrantLock
+    const added::Vector{IdKey}
+    ## The key that `catalog.lmdb` saved for an id, or `NO_ID`; `nothing` without a file.
+    find::Any
 end
-IdTable() = IdTable(Dict{String,IdKey}(), Column{String,IdKey}(""), ReentrantLock())
+IdTable() = IdTable(Dict{String,IdKey}(), Column{String,IdKey}(""), ReentrantLock(), IdKey[], nothing)
 Base.getindex(ids::IdTable, x::IdKey)::String = ids.to_id[x]
 Base.length(ids::IdTable) = length(ids.to_id)
-Base.getindex(ids::IdTable, x::AbstractString)::IdKey = @lock ids.lock get(ids.to_key, x, NO_ID)
+function Base.getindex(ids::IdTable, x::AbstractString)::IdKey
+    @lock ids.lock begin
+        found = get(ids.to_key, x, NO_ID)
+        if isnone(found) && ids.find !== nothing
+            found = ids.find(x)::IdKey
+            isnone(found) || (ids.to_key[String(x)] = found)
+        end
+        return found
+    end
+end
 function Base.get!(ids::IdTable, x::AbstractString)::IdKey
-    found = get(ids.to_key, x, NO_ID)
-    isnone(found) || return found
-    s = String(x)
-    found = @lock ids.lock (ids.to_key[s] = IdKey(length(ids.to_key) + 1))
-    ids.to_id[found] = s
-    return found
+    @lock ids.lock begin
+        found = ids[x]
+        isnone(found) || return found
+        s = String(x)
+        found = ids.to_key[s] = IdKey(length(ids.to_id) + 1)
+        ids.to_id[found] = s
+        push!(ids.added, found)
+        return found
+    end
 end
 
 """
@@ -876,12 +967,13 @@ mutable struct Catalog
     const read::Column{ComputationKey,IdKey}
     const claims::Column{ItemKey,IdKey}
     ## The *memberships*, pairs of a member and a group, both by their id keys (see
-    ## [`Pipeline.jl`](Pipeline.md)): for each one that more than one value states, how many do;
+    ## [`Pipeline.jl`](Pipeline.md)): for each member, the groups of the memberships that more than
+    ## one value states, with how many do, in a new vector at each change;
     ## for each value, the memberships that it states, sorted. For each id, the groups in which it
     ## has a membership, and for each group, its members as they joined in `propagate!`. For each
     ## id, the groups that hold it, also through its source item, and the group processes that
     ## take it.
-    const memberships::Dict{Tuple{IdKey,IdKey},Int32}
+    const memberships::Column{Vector{Tuple{IdKey,Int32}},IdKey}
     const stated::Dict{ItemKey,Vector{Tuple{IdKey,IdKey}}}
     const parents::Links{IdKey,IdKey}
     const members::Dict{IdKey,Set{IdKey}}
@@ -894,8 +986,8 @@ mutable struct Catalog
     ## For each id that several computations give without taking a version of it, their counts
     ## (see `count_root!`); for each id whose latest value states memberships, that value (see
     ## `restate!`).
-    const shared::Dict{IdKey,SharedRoots}
-    const stating::Dict{IdKey,ItemKey}
+    const shared::Column{Union{Nothing,SharedRoots},IdKey}
+    const stating::Column{ItemKey,IdKey}
 
     ## For each computation: its depth, -1 outside the pipeline; the id key of the source item that
     ## its values come from; its height, above the height of each computation that it reads (see
@@ -1037,11 +1129,13 @@ struct Batch
     entries::NTuple{4,Vector{Tuple{Int32,Int}}}
     pairs::NTuple{2,Vector{Tuple{UInt64,Int}}}
     selections::Vector{Tuple{String,Int}}
+    ## The ids that the workspace saw first since the last batch, with their keys.
+    ids::Vector{Tuple{String,Int32}}
     types::Vector{Pair{UInt32,String}}
     counts::Bytes
 end
 Batch() = Batch(Bytes(), ntuple(_ -> Tuple{Int32,Int}[], 4), ntuple(_ -> Tuple{UInt64,Int}[], 2), Tuple{String,Int}[],
-    Pair{UInt32,String}[], Bytes())
+    Tuple{String,Int32}[], Pair{UInt32,String}[], Bytes())
 
 """
 The open file `catalog.lmdb` of a workspace (see [`Catalog.jl`](Catalog.md)): its LMDB environment
@@ -1060,8 +1154,13 @@ mutable struct CatalogFile
     const types::LMDB.Database
     const info::LMDB.Database
     const selections::LMDB.Database
+    ## The key of each id, by the id.
+    const ids::LMDB.Database
     const type_numbers::IdDict{Type,UInt32}
     const numbered_types::Vector{Type}
+    ## Held to add a type to `numbered_types`, and to read it from another task than the
+    ## bookkeeper, as when a window reads a page of items (see `Saved`).
+    const types_lock::ReentrantLock
     const batch::Batch
     @atomic writing::Bool
     ## When the bookkeeper last took a batch (see `save_changes!`).
