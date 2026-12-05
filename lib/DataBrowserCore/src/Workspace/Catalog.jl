@@ -273,9 +273,8 @@ function encode_item(io::IO, catalog_file::CatalogFile, catalog::Catalog, x::IdK
     write(io, item === nothing ? 0x00 : item isa Vector{String} ? 0x01 : 0x02)
     item isa Vector{String} && encode(io, catalog_file, Vector{String}, item)
     item isa Union{Type,AbstractDataSourceItem} && encode(io, catalog_file, Type, source_item_type(item))
-    for links in (catalog.versions.links, catalog.parents, catalog.groups)
-        encode(io, catalog_file, Vector{eltype(links.first)}, links[x])
-    end
+    ## The three lists have different types: `map` over the tuple compiles the code for each, in order.
+    map(links -> encode(io, catalog_file, Vector{eltype(links.first)}, links[x]), (catalog.versions.links, catalog.parents, catalog.groups))
     r = get(catalog.shared, x, nothing)
     write(io, r !== nothing)
     r === nothing || write(io, r.count, r.matching, r.hash, r.rep.index, r.conflicted, r.shared_on)
@@ -296,7 +295,7 @@ function decode_item!(io::IO, catalog_file::CatalogFile, catalog::Catalog, x::Id
     catalog.ids.to_key[catalog.ids.to_id[x]] = x
     kind = read(io, UInt8)
     catalog.source_item[x] = kind == 0x00 ? nothing : kind == 0x01 ? decode(io, catalog_file, Vector{String}) : decode(io, catalog_file, Type)
-    for links in (catalog.versions.links, catalog.parents, catalog.groups)
+    map((catalog.versions.links, catalog.parents, catalog.groups)) do links
         foreach(n -> push!(links, x, n), decode(io, catalog_file, Vector{eltype(links.first)}))
     end
     read(io, Bool) && (catalog.shared[x] = SharedRoots(read(io, Int32), read(io, Int32), read(io, UInt64), ComputationKey(read(io, Int32)), read(io, Bool), read(io, Bool)))
