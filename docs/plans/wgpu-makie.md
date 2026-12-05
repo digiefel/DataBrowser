@@ -30,3 +30,27 @@ Running out of process keeps macOS `winit` event handling on the viewer's main t
 2. **Milestone 2**: Figure annotations and direct-manipulation layout/annotation tools (arrows, text, callouts, regions, fit labels, dragging subplot borders, legends, colorbars, insets, annotations, brushing, and round-tripping into Grafico code).
 3. **Milestone 3**: Remaining Makie primitives (`Volume`, `Voxels`, advanced 3D lighting and order-independent transparency), and composition and animation timeline editor tools.
 4. **Milestone 4**: Rust SVG/PDF vector writer for direct publication export without `CairoMakie`.
+
+## What documents need
+
+[Animated documents](animated-documents.md), written with Tanim, play WgpuMakie's figures in the
+browser. Their needs decide what WgpuMakie's SVG export writes and which features its WebAssembly
+viewer has.
+
+The SVG export writes:
+
+- each part of the figure as a group named after its part of the plot, such as `f` or
+  `x axis/ticklabels`, so that a part with the same name in two states is the same object;
+- several states of a figure in one file, each a group with `data-state`;
+- the transitions between the states, in the format of the animated documents plan;
+- for code that runs on every frame, the shapes it gave at each saved frame;
+- a copy of the runtime, so that the figure plays when opened alone in a browser.
+
+TODO: the SVG export still writes SMIL animation; the runtime replaces it.
+
+The viewer answers the same three questions as an SVG, so that the runtime treats both alike:
+
+1. show the figure at given values: a state, `time`, or a slider;
+2. name the parts of the figure;
+3. give the outline of a part as the reader sees it, projected onto the screen, so that Typst text
+   can morph into a part of a 3D figure.

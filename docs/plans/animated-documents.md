@@ -153,9 +153,42 @@ program that reads it:
   prototype's `states` already moves between the named states of a figure.
 - **A saved figure holds a copy of the runtime**, so it plays when opened alone in a browser. A
   Tanim page loads the runtime once, for its own content and for every figure on it.
-- **The runtime has its own owner.** Its folder sits next to WgpuMakie for now, with its own tests
-  and no Julia, because WgpuMakie is the only program that writes figures today. TODO: where it
-  lives once Grafico and WgpuMakie have their own repository.
+- **The runtime is a package of its own**, a JavaScript package with its own tests, which Tanim and
+  WgpuMakie both embed. Tanim needs it with no Julia installed, so the runtime cannot live inside
+  WgpuMakie. TODO: its repository and name.
+
+### The file, on OpeningManim
+
+The file extends the one that the Tanim prototype's `states` reads today
+(`tanim-claude/src/states.typ`): an SVG in which each state is a group with `data-state`, and each
+part of the figure is a group inside it with `data-name`. One element is new: the transitions,
+which the runtime plays when it moves into a state. Any part they leave out changes in the default
+way. These are the first two steps of [OpeningManim](#openingmanim):
+
+```xml
+<svg viewBox="0 0 1420 800">
+  <g data-state="1">
+    <g data-name="title">  … the outlines of "This is some Typst" …        </g>
+    <g data-name="basel">  … the outlines of the sum …                     </g>
+  </g>
+  <g data-state="2">
+    <g data-name="title">  … the outlines of "That was a transform", top left … </g>
+  </g>
+  <metadata data-transitions>
+    [{"to": "1", "together": [{"write": "title", "duration": 2},
+                              {"fade-in": "basel", "shift": [0, 100]}]},
+     {"to": "2", "together": [{"fade-out": "basel", "shift": [0, 100]}]}]
+  </metadata>
+</svg>
+```
+
+In state 2, `title` is on both sides, so it morphs by default; `basel` is gone, and its transition
+says how it leaves. A Tanim page holds the same elements inside its HTML, and WgpuMakie writes them
+into the SVG files it saves.
+
+WIP: this sketch is to be written out in full by hand for the whole of OpeningManim, and played by a
+first runtime, before Tanim or WgpuMakie write it. TODO: how the file holds sliders and `time`,
+updaters' saved frames, and a pointer to compiled code.
 
 ### Transitions are a library of JavaScript functions
 
@@ -182,6 +215,11 @@ Each row is a kind of Manim animation:
 | `LaggedStart`, `Succession`, `AnimationGroup` | timing | data: `stagger`, `sequence`, `together` |
 | camera moves | the view | 2D: a transform on the whole document; 3D: the WebGPU viewer |
 
+- **Shapes are blended point by point.** `Transform` and `morph` pair the points of two outlines
+  and move each point between them, as Manim does, and as OpeningManim's grid needs. This replaces
+  the prototype's rule that geometry is never averaged. Its reason still holds for one case: a part
+  that turns around a center, such as the Moon on its orbit, moves through the angle, with a
+  rotation, and not along the straight line between its two outlines.
 - **Authors add transitions.** A new transition is a JavaScript function, added to the library
   under a name. Typst refers to it by that name and its settings, as it refers to the built-in
   ones, because Typst cannot hand a function to the browser (the Tanim prototype checked this in
@@ -204,6 +242,8 @@ Each row is a kind of Manim animation:
   the part onto the screen. So Typst text can morph into a part of a figure in the viewer, 3D
   included: it lands on the part as the camera sees it at that moment, and the live view takes
   over. The author chooses between an SVG and the viewer when they save the figure from Julia.
+- **These needs decide WgpuMakie's SVG export and the features of its viewer.** The list is in
+  [the WgpuMakie plan](wgpu-makie.md#what-documents-need).
 
 ### What each program adds
 
@@ -288,8 +328,11 @@ WIP. Each one as the code its author writes, in Typst and in Julia.
   in all, from `ManimCELogo` to `ThreeDSurfacePlot`. `tanim-claude/probes/manim-examples/` renders
   them with Manim 0.22.1 into `gallery.html`, each beside its code, to compare against.
 - **Drawings made with [CeTZ](https://typst.app/universe/package/cetz)**, the best-known Typst
-  package for illustrations: any CeTZ drawing animates, with CeTZ's own `name:` on its parts. The
-  Tanim prototype already reads CeTZ drawings back with their names, in `tanim-claude/src/draw.typ`.
+  package for illustrations: any CeTZ drawing animates, with CeTZ's own `name:` on its parts.
+  Nothing reads a CeTZ drawing today: the Tanim prototype dropped CeTZ for drawing functions of its
+  own (`tanim-claude/src/draw.typ`), and `tanim-claude/probes/tracing` shelved a patched CeTZ.
+  TODO: how Tanim gets the named parts out of a CeTZ drawing, which `cetz.canvas` returns as one
+  picture.
 
 ### OpeningManim
 
@@ -411,5 +454,5 @@ Manim's own record of the scene, from `record.py`, matches this:
 - **The title says "This is some Typst".** Manim's says "This is some LaTeX", with the LaTeX logo.
 - TODO: the slide repeats the grid and the title to keep them, as in `figure-states.typ`. A way to
   keep a part from the slide before would make this shorter.
-- TODO: `draw` wraps the CeTZ drawing so that Tanim can read its names. Whether Tanim can read a
-  plain `cetz.canvas` is untested.
+- TODO: `draw` stands for a function that reads the names out of a CeTZ drawing, which does not
+  exist yet; see [Examples to write out](#examples-to-write-out).
