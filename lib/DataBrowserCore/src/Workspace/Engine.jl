@@ -66,6 +66,8 @@ const UNWRITTEN = 256
 const REVOKE_SECONDS = 0.05
 # How long a task that finds no work looks again before it sleeps.
 const SPIN_NS = 50_000
+# The longest time that the bookkeeper keeps the interactive thread while it has work (see `bookkeep!`).
+const YIELD_NS = 2_000_000
 # The values that the queue `outs` of a worker holds.
 const OUTS = 4096
 # The states of a job in the queue of a worker: waiting, taken by the worker, taken back by the
@@ -346,7 +348,7 @@ to do, until the workspace stops. Then it stops the workers, waits for their las
 them, and waits for the results to go to their stores.
 """
 function bookkeep!(workspace::Workspace)::Nothing
-    idle, failure = UInt64(0), ErrorException("The workspace was closed")
+    idle, yielded, failure = UInt64(0), time_ns(), ErrorException("The workspace was closed")
     try
         ## `start_workers!` may not have stored the task yet, and `onbookkeeper` needs it during the opening.
         workspace.bookkeeper = current_task()
@@ -363,6 +365,11 @@ function bookkeep!(workspace::Workspace)::Nothing
                 @atomic :monotonic counters.given max sum(worker -> worker.out, workspace.workers)
                 @atomic :monotonic counters.unwritten max length(workspace.unwritten)
                 idle = UInt64(0)
+                ## The other tasks of the interactive thread, such as a script that waits for the
+                ## workspace to open, run between two passes, once every `YIELD_NS` at most: a
+                ## task switch at each short pass would slow the bookkeeper down.
+                now = time_ns()
+                now - yielded > YIELD_NS && (yield(); yielded = now)
                 continue
             end
             ## A worker that gives back a job wakes the bookkeeper; until it sleeps, it looks again.

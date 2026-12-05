@@ -189,21 +189,16 @@ function remove_source_item!(workspace::Workspace, read_id::AbstractString)::Not
 end
 
 """
-    apply!(workspace, opened, changes::SourceChanges)
+    upsert_batch!(workspace, opened, upserts) -> Vector{String}
 
-Apply one batch of changes that the source `opened` reported: the source items that were removed,
-and the source items that are new or may have changed (the field `upserts`). After a complete batch,
-the source items that this source did not report since its last complete batch leave. The read of
-the whole source follows them.
-
-Two sources cannot give one id. A source item that another source gave in this session keeps its
-source: the one reported later is not read, and is an error of its source. A source item that the
-catalog has from another source moved between them while the project was closed.
+Internal. Add or update the source items `upserts` that the source `opened` reported, and give the
+ids of those it takes: a source item whose id another source gave in this session is not read (see
+[`apply!`](@ref)).
 """
-function apply!(workspace::Workspace, opened::OpenSource, changes::SourceChanges)::Nothing
+function upsert_batch!(workspace::Workspace, opened::OpenSource, upserts::AbstractVector{<:AbstractDataSourceItem})::Vector{String}
     catalog = workspace.catalog
     moved = IdKey[]
-    upserts = filter(changes.upserts) do source_item
+    taken = filter(upserts) do source_item
         x = catalog.ids[id(source_item)]
         isnone(x) && return true
         delete!(opened.conflicts, x.index)
@@ -221,13 +216,34 @@ function apply!(workspace::Workspace, opened::OpenSource, changes::SourceChanges
         foreach(x -> remove_source_item!(workspace, x), ids)
         read_source!(workspace, other, setdiff(something(catalog.source_item[other.idkey], String[]), ids))
     end
+    foreach(source_item -> upsert_source_item!(workspace, opened, source_item), taken)
+    return String[id(x) for x in taken]
+end
+
+"""
+    apply!(workspace, opened, changes::SourceChanges; upserted=String[])
+
+Apply one batch of changes that the source `opened` reported: the source items that were removed,
+and the source items that are new or may have changed (the field `upserts`). After a complete batch,
+the source items that this source did not report since its last complete batch leave. The read of
+the whole source follows them.
+
+Two sources cannot give one id. A source item that another source gave in this session keeps its
+source: the one reported later is not read, and is an error of its source. A source item that the
+catalog has from another source moved between them while the project was closed.
+
+`upserted` holds the ids of the source items of the same batch that [`upsert_batch!`](@ref) added
+before, when [`watch!`](@ref) splits a large batch.
+"""
+function apply!(workspace::Workspace, opened::OpenSource, changes::SourceChanges; upserted::Vector{String}=String[])::Nothing
+    catalog = workspace.catalog
     foreach(x -> delete!(opened.conflicts, catalog.ids[x].index), changes.removals)
     removals = filter(changes.removals) do source_item_id
         x = catalog.ids[source_item_id]
         !isnone(x) && catalog.owner[x] == opened.idkey
     end
     foreach(x -> remove_source_item!(workspace, x), removals)
-    foreach(source_item -> upsert_source_item!(workspace, opened, source_item), upserts)
+    upserts = upsert_batch!(workspace, opened, changes.upserts)
     gone = String[]
     if changes.complete
         for x in eachkey(IdKey, length(catalog.ids))
@@ -241,7 +257,7 @@ function apply!(workspace::Workspace, opened::OpenSource, changes::SourceChanges
     ## TODO(scale): the read of the source runs again over every source item for each batch of
     ## changes, so each added file costs the time of all of them; this needs an incremental design.
     ids = something(catalog.source_item[opened.idkey], String[])
-    read_source!(workspace, opened, union(setdiff(ids, removals, gone), String[id(x) for x in upserts]))
+    read_source!(workspace, opened, union(setdiff(ids, removals, gone), upserted, upserts))
     opened.error = isempty(opened.conflicts) ? "" :
         "$(length(opened.conflicts)) source items are not read, because another source has their ids, such as $(catalog.ids[IdKey(first(opened.conflicts))])"
     return nothing

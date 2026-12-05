@@ -294,19 +294,33 @@ function wait_workspace_idle!(workspace::Workspace; timeout::Real=60)::Workspace
     return workspace
 end
 
+# The number of source items that the bookkeeper adds at a time (see `watch!`).
+const SOURCE_BATCH = 4096
+
 """
     watch!(workspace, opened)
 
 Internal. The task that takes the source items of the source `opened` from [`watch_source`](@ref): the
 bookkeeper applies each batch with [`apply!`](@ref), the batches found when the workspace opens and
 those that come later alike. A failure of the source shows in the status of the workspace.
+
+The bookkeeper adds the source items of a large batch `SOURCE_BATCH` at a time, so that between two
+parts it serves windows and scripts, as when a source with a million files opens.
 """
 function watch!(workspace::Workspace, opened::OpenSource)::Nothing
     token = get_token(workspace.cancel_source)
     report(f) = is_cancellation_requested(token) || onbookkeeper(() -> (f(); changed!(workspace)), workspace)
+    function take(changes)
+        changes isa SourceError && return report(() -> opened.error = changes.message)
+        parts, upserted = collect(Iterators.partition(changes.upserts, SOURCE_BATCH)), String[]
+        for part in parts[1:end-1]
+            report(() -> append!(upserted, upsert_batch!(workspace, opened, part)))
+        end
+        last = isempty(parts) ? changes.upserts : collect(parts[end])
+        report(() -> apply!(workspace, opened, SourceChanges(last, changes.removals, changes.complete); upserted))
+    end
     try
-        watch_source(opened.source, changes -> report(() -> changes isa SourceError ?
-            (opened.error = changes.message) : apply!(workspace, opened, changes)); cancel_token=token)
+        watch_source(opened.source, take; cancel_token=token)
     catch error
         error isa OperationCanceledException && return nothing
         @error "The source failed" source=id(opened.source) exception=(error, catch_backtrace())
