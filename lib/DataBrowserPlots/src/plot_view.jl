@@ -106,8 +106,8 @@ because the `process` of a group takes the data of every member, and a plot view
 only when a plot draws the group.
 
 `before` is an earlier answer. When it has the same `ids` and `chosen` and still waits, `fitting`
-goes through its `waiting` alone, by the numbers of these items in the table `items`, which the
-answer holds in `numbers`. So a view that waits for many items takes, at each new revision, a few
+goes through its `waiting` alone, by the id keys of these items in the table `items`, which the
+answer holds in `idkeys`. So a view that waits for many items takes, at each new revision, a few
 nanoseconds for each item that it still waits for, as `select` does while it waits.
 
 TODO(scale): take the time of the items that changed, as `tell!` does.
@@ -121,15 +121,14 @@ function fitting(workspace, ids::AbstractVector{<:AbstractString}, chosen::Union
     again = before !== nothing && !isempty(before.waiting) && before.chosen == chosen && before.ids == ids
     drawn, failed = again ? (before.drawn, before.failed) : (String[], String[])
     kinds = again ? Set{Symbol}(label(Workspace.cell(version, x, :type, Any)) for x in first(drawn, 1)) : Set{Symbol}()
-    ## `numbers` holds the number of each item of `waiting` in the table `items`, so that the next
-    ## call finds its cells without looking up its id. A number can pass to another item when an
-    ## item leaves the workspace, so the id is checked.
-    waiting, numbers, asking, last = String[], Int32[], String[], nothing
+    ## `idkeys` holds the id key of each item of `waiting` in the table `items`, so that the next
+    ## call finds its cells without looking up its id. The key of an item that left the workspace
+    ## gives no version.
+    waiting, idkeys, asking, last = String[], Workspace.IdKey[], String[], nothing
     for (at, x) in enumerate(again ? before.waiting : ids)
-        n = again ? before.numbers[at] : Int32(0)
-        n != 0 && n <= length(columns.id) && columns.id[n] == x || (n = Workspace.number(version, x))
-        T = n == 0 ? Any : columns.type[n]
-        readiness = Workspace.readiness(version.catalog, n == 0 ? 0 : columns.version[n])
+        n = again ? before.idkeys[at] : Workspace.idkey(version, x)
+        T = Workspace.isnone(n) ? Any : columns.type[n]
+        readiness = Workspace.readiness(version.catalog, columns.version[n])
         if readiness == Workspace.FAILED
             push!(failed, x)
         elseif readiness == Workspace.CURRENT
@@ -139,16 +138,16 @@ function fitting(workspace, ids::AbstractVector{<:AbstractString}, chosen::Union
         else
             T <: AbstractGroup && T !== last && (push!(kinds, label(T)); last = T)
             push!(waiting, x)
-            push!(numbers, n)
+            push!(idkeys, n)
         end
         readiness in (Workspace.UNPROCESSED, Workspace.OUTDATED) && push!(asking, x)
         ## Items of two kinds have no registered plot, whatever the other items are.
-        length(kinds) > 1 && chosen isa AbstractString && return (; ids, chosen, plot=nothing, labels=String[], drawn, failed, waiting=String[], numbers=Int32[], asking=String[])
+        length(kinds) > 1 && chosen isa AbstractString && return (; ids, chosen, plot=nothing, labels=String[], drawn, failed, waiting=String[], idkeys=Workspace.IdKey[], asking=String[])
     end
-    chosen isa Graphic && return (; ids, chosen, plot=chosen, labels=String[], drawn, failed, waiting, numbers, asking)
+    chosen isa Graphic && return (; ids, chosen, plot=chosen, labels=String[], drawn, failed, waiting, idkeys, asking)
     plots = isempty(kinds) ? RegisteredPlot[] : registered_plots(workspace.project, only(kinds))
     at = findfirst(plot -> isempty(chosen) || plot.label == chosen, plots)
     ## Items of a kind without a plot are not asked for.
-    isempty(kinds) || at !== nothing || (empty!(waiting); empty!(numbers); empty!(asking))
-    return (; ids, chosen, plot=at === nothing ? nothing : plots[at], labels=String[plot.label for plot in plots], drawn, failed, waiting, numbers, asking)
+    isempty(kinds) || at !== nothing || (empty!(waiting); empty!(idkeys); empty!(asking))
+    return (; ids, chosen, plot=at === nothing ? nothing : plots[at], labels=String[plot.label for plot in plots], drawn, failed, waiting, idkeys, asking)
 end
