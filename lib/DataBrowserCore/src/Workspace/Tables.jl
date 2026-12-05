@@ -438,7 +438,7 @@ number of members, and whatever their order.
 """
 mutable struct GroupCallMembers
     T::Type
-    versions::Dict{Int32,@NamedTuple{edge::EdgeKey, term::UInt64, paths::Int32}}
+    versions::Dict{IdKey,@NamedTuple{edge::EdgeKey, term::UInt64, paths::Int32}}
     revision::UInt64
 end
 
@@ -461,27 +461,24 @@ end
 """
     IdTable()
 
-The table of ids of a workspace: maps each string id to its key, a positive `Int32`, and back.
-`ids[id]` gives the key of `id`, or 0 when the workspace never saw it; `ids[n]` gives the id
-with the key `n` without a lock; `get!(ids, id)` assigns the next key to a new id.
+The table of ids of a workspace: maps each string id to its [`IdKey`](@ref), and back. `ids[id]`
+gives the key of `id`, or `NO_ID` when the workspace never saw it; `ids[x]` gives the id with the
+key `x` without a lock; `get!(ids, id)` assigns the next key to a new id.
 """
 struct IdTable
-    to_key::Dict{String,Int32}
+    to_key::Dict{String,IdKey}
     to_id::Column{String,IdKey}
     lock::ReentrantLock
 end
-IdTable() = IdTable(Dict{String,Int32}(), Column{String,IdKey}(""), ReentrantLock())
+IdTable() = IdTable(Dict{String,IdKey}(), Column{String,IdKey}(""), ReentrantLock())
 Base.getindex(ids::IdTable, x::IdKey)::String = ids.to_id[x]
-
 Base.length(ids::IdTable) = length(ids.to_id)
-Base.eachindex(ids::IdTable) = eachindex(ids.to_id)
-Base.getindex(ids::IdTable, n::Integer)::String = ids.to_id[n]
-Base.getindex(ids::IdTable, x::AbstractString)::Int32 = @lock ids.lock get(ids.to_key, x, NOWHERE)
-function Base.get!(ids::IdTable, x::AbstractString)::Int32
-    found = get(ids.to_key, x, NOWHERE)
-    found == NOWHERE || return found
+Base.getindex(ids::IdTable, x::AbstractString)::IdKey = @lock ids.lock get(ids.to_key, x, NO_ID)
+function Base.get!(ids::IdTable, x::AbstractString)::IdKey
+    found = get(ids.to_key, x, NO_ID)
+    isnone(found) || return found
     s = String(x)
-    found = @lock ids.lock (ids.to_key[s] = Int32(length(ids.to_key) + 1))
+    found = @lock ids.lock (ids.to_key[s] = IdKey(length(ids.to_key) + 1))
     ids.to_id[found] = s
     return found
 end
@@ -825,17 +822,17 @@ mutable struct Catalog
     ## key for a source, and 0 for any other id.
     const source_item::Column{Any,IdKey}
     const fingerprint::Column{UInt64,IdKey}
-    const owner::Column{Int32,IdKey}
+    const owner::Column{IdKey,IdKey}
 
     ## For each computation: its kind; the id key of the item whose version it takes (for a read,
     ## of its source item); the computation whose version it takes; the key of the value that it
     ## takes, and for a member process, the id key of the group and the key of the group value that
     ## it takes.
     const kind::Column{UInt8,ComputationKey}
-    const target::Column{Int32,ComputationKey}
+    const target::Column{IdKey,ComputationKey}
     const input::Column{ComputationKey,ComputationKey}
     const argument::Column{ItemKey,ComputationKey}
-    const group::Column{Int32,ComputationKey}
+    const group::Column{IdKey,ComputationKey}
     const group_value::Column{ItemKey,ComputationKey}
     ## Its state; a new session keeps only whether it is removed, ran or never ran.
     const state::Column{State,ComputationKey}
@@ -867,14 +864,14 @@ mutable struct Catalog
     ## without being asked (see `eager`); for a `SubItem`, the id key of its parent and where it is
     ## in the data of the parent (see `positions`), or 0 and no ranges; its revision, under which the
     ## store of its type keeps it; its hash, for a group or a value described again.
-    const idkey::Column{Int32,ItemKey}
+    const idkey::Column{IdKey,ItemKey}
     const maker::Column{ComputationKey,ItemKey}
     const value_type::Column{Type,ItemKey}
     const value_label::Column{String,ItemKey}
     const value_members::Column{Union{Nothing,Vector{String}},ItemKey}
     const value_groups::Column{Vector{String},ItemKey}
     const value_eager::Column{Bool,ItemKey}
-    const value_parent::Column{Int32,ItemKey}
+    const value_parent::Column{IdKey,ItemKey}
     const value_parentindices::Column{Vector{Vector{StepRange{Int,Int}}},ItemKey}
     const value_revision::Column{UInt64,ItemKey}
     const value_hash::Dict{ItemKey,UInt64}
@@ -897,7 +894,7 @@ mutable struct Catalog
     const value::Column{ItemKey,IdKey}
     const label::Column{String,IdKey}
     const type::Column{Type,IdKey}
-    const source::Column{Int32,IdKey}
+    const source::Column{IdKey,IdKey}
     const read::Column{ComputationKey,IdKey}
     const claims::Column{ItemKey,IdKey}
     ## The *memberships*, pairs of a member and a group, both by their id keys (see
@@ -906,11 +903,11 @@ mutable struct Catalog
     ## has a membership, and for each group, its members as they joined in `propagate!`. For each
     ## id, the groups that hold it, also through its source item, and the group processes that
     ## take it.
-    const memberships::Dict{Tuple{Int32,Int32},Int32}
-    const stated::Dict{ItemKey,Vector{Tuple{Int32,Int32}}}
-    const parents::Links{IdKey,Int32}
-    const members::Dict{Int32,Set{Int32}}
-    const groups::Links{IdKey,Int32}
+    const memberships::Dict{Tuple{IdKey,IdKey},Int32}
+    const stated::Dict{ItemKey,Vector{Tuple{IdKey,IdKey}}}
+    const parents::Links{IdKey,IdKey}
+    const members::Dict{IdKey,Set{IdKey}}
+    const groups::Links{IdKey,IdKey}
     const group_calls::Links{IdKey,ComputationKey}
     ## For each id, the values of its *subitems*, the values whose `value_parent` it is (see
     ## `set_parent!`). The bookkeeper puts a new vector in the cell at each change, so a window reads
@@ -919,14 +916,14 @@ mutable struct Catalog
     ## For each id that several computations give without taking a version of it, their counts
     ## (see `count_root!`); for each id whose latest value states memberships, that value (see
     ## `restate!`).
-    const shared::Dict{Int32,SharedRoots}
-    const stating::Dict{Int32,ItemKey}
+    const shared::Dict{IdKey,SharedRoots}
+    const stating::Dict{IdKey,ItemKey}
 
     ## For each computation: its depth, -1 outside the pipeline; the id key of the source item that
     ## its values come from; its height, above the height of each computation that it reads (see
     ## `reads`).
     const depth::Column{Int32,ComputationKey}
-    const origin::Column{Int32,ComputationKey}
+    const origin::Column{IdKey,ComputationKey}
     const height::Column{Int32,ComputationKey}
     ## Its values, the first one and the others through `next_value`, and how many, -1 when it has
     ## no result; the calls that take its versions, the first one and the others through
@@ -938,12 +935,12 @@ mutable struct Catalog
     ## The number of the type under which `type_counts` counts it, 0 for none.
     const tally::Column{Int32,ComputationKey}
     ## the keys of the ids in conflict of each computation (see `replace_outputs!`).
-    const conflicts::Dict{ComputationKey,Vector{Int32}}
+    const conflicts::Dict{ComputationKey,Vector{IdKey}}
     ## The key of each computation given to `evaluate`.
     const evaluated::Dict{Computation,ComputationKey}
     ## For each item that computations assigned to other items take (see `Latest`), these
     ## computations.
-    const followers::Dict{Int32,Vector{ComputationKey}}
+    const followers::Dict{IdKey,Vector{ComputationKey}}
     ## The keys of removed computations, which later computations take, and the highest key.
     const free_computations::Vector{ComputationKey}
     computations::Int32
@@ -1025,19 +1022,19 @@ mutable struct Catalog
     ## that a group process follows next, each with its change (see `sync_group_call_member!`). The
     ## values of a computation before its new result, the ids that it gives, and the ids of which it
     ## gives a version (see `replace_outputs!`).
-    const refreshes::Vector{Tuple{ComputationKey,Int32}}
-    const restates::Vector{Int32}
-    const joins::Vector{Int32}
-    const moves::Vector{Tuple{Int32,Int32}}
-    const followed::Vector{Tuple{Int32,Int32}}
+    const refreshes::Vector{Tuple{ComputationKey,IdKey}}
+    const restates::Vector{IdKey}
+    const joins::Vector{IdKey}
+    const moves::Vector{Tuple{IdKey,IdKey}}
+    const followed::Vector{Tuple{IdKey,Int32}}
     const old_values::Vector{ItemKey}
-    const output_ids::Vector{Int32}
-    const given_ids::Vector{Int32}
+    const output_ids::Vector{IdKey}
+    const given_ids::Vector{IdKey}
     ## The keys of each table written since `catalog.lmdb` last saved them, the pairs of a group
     ## and a member, and of a group process and an item that it takes, and the items whose assigned
     ## computation changed (see `Catalog.jl`).
     const written::@NamedTuple{items::Changes, computations::Changes, edges::Changes, values::Changes,
-        members::Set{Tuple{Int32,Int32}}, taken::Set{Tuple{ComputationKey,Int32}}, selections::Set{Int32}}
+        members::Set{Tuple{IdKey,IdKey}}, taken::Set{Tuple{ComputationKey,IdKey}}, selections::Set{IdKey}}
 end
 
 """

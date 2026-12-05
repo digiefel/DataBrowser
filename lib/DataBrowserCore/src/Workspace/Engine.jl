@@ -1079,7 +1079,7 @@ function set_evaluate_result!(workspace::Workspace, c::ComputationKey, result, s
     same && return nothing
     catalog.result[c], catalog.result_type[c] = catalog.revision[c], typeof(result)
     v = catalog.first_value[c]
-    v == NO_ITEM && (v = catalog.first_value[c] = alloc_value!(workspace, c, Int32(0)); catalog.outputs[c] = 1)
+    v == NO_ITEM && (v = catalog.first_value[c] = alloc_value!(workspace, c, NO_ID); catalog.outputs[c] = 1)
     catalog.computation[c].f in (view, pick) ? (catalog.value_revision[v] = catalog.revision[c]) :
         hold_value!(workspace, c, v, result, catalog.revision[c])
     catalog.value_type[v] = typeof(result)
@@ -1122,7 +1122,7 @@ end
 A new computation of `kind`, which takes a version of the item with the id key `x`, the value with
 the key `argument`, or reads the source item `x`: missing, with no priority.
 """
-function alloc_computation!(workspace::Workspace, kind::UInt8, x::Integer, argument::ItemKey=NO_ITEM)::ComputationKey
+function alloc_computation!(workspace::Workspace, kind::UInt8, x::IdKey, argument::ItemKey=NO_ITEM)::ComputationKey
     catalog = workspace.catalog
     c = isempty(catalog.free_computations) ? ComputationKey(catalog.computations += Int32(1)) : pop!(catalog.free_computations)
     catalog.kind[c] = kind

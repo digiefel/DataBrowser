@@ -242,7 +242,7 @@ function TablePart(workspace::Workspace, version::Version, ids::Vector{String}, 
     ## The metadata keys that the columns of the items take for their own names are left out, as `ItemTable` does.
     names = names === nothing ? [:id, :label, :groups, :tags, sort!([key for key in keys(version.metadata) if !(key in own) && key !== :data])..., :readiness] :
         Symbol.(names)
-    idkeys = Int32[idkey(version, x) for x in ids]
+    idkeys = IdKey[idkey(version, x) for x in ids]
     tagged = (@atomic workspace.shared).tags
     function cells(name)
         name === :id && return ids
@@ -594,7 +594,7 @@ function tell!(views::Views, workspace::Workspace)::Nothing
         ## changes.
         table = workspace.items
         version, idkeys = @lock table.lock begin
-            idkeys, table.untold = table.untold, Set{Int32}()
+            idkeys, table.untold = table.untold, Set{IdKey}()
             (@atomic table.version), idkeys
         end
         shared = @atomic workspace.shared
@@ -789,7 +789,7 @@ function fetch_argument(workspace::Workspace, input::Link)
 end
 function fetch_argument(workspace::Workspace, input::ViewInput)
     version = @atomic workspace.items.version
-    idkeys = filter!(!iszero, Int32[idkey(version, x) for x in items(workspace, input)])
+    idkeys = filter!(!isnone, IdKey[idkey(version, x) for x in items(workspace, input)])
     return ItemTable(workspace, version, (@atomic workspace.shared), idkeys)
 end
 
@@ -804,7 +804,7 @@ function argument_revision(workspace::Workspace, input::ViewInput)::UInt64
     seed = hash(:items)
     for x in items(workspace, input)
         n = workspace.catalog.ids[x]
-        seed = hash(n == NOWHERE ? UInt64(0) : workspace.catalog.result[workspace.catalog.versions.latest[n]], hash(x, seed))
+        seed = hash(isnone(n) ? UInt64(0) : workspace.catalog.result[workspace.catalog.versions.latest[n]], hash(x, seed))
     end
     return seed
 end
@@ -866,7 +866,7 @@ function loaded(workspace::Workspace, address::AbstractString, id::AbstractStrin
     views = workspace.views
     haskey(workspace, id) || error("The workspace has no item with the id '$id'")
     processed(workspace, [id]) || return nothing
-    c = cell(workspace, id, :version, Int32(0))
+    c = cell(workspace, id, :version, NO_COMPUTATION)
     readiness(workspace.catalog, c) == FAILED && return Some(Failure(last(get(workspace.catalog.errors, c, "" => ""))))
     at = revision(workspace, [id])
     @lock views.lock begin
@@ -932,14 +932,14 @@ of their last value.
 function subitems(workspace::Workspace, x::AbstractString)
     catalog = workspace.catalog
     n = catalog.ids[x]
-    n == NOWHERE && error("The workspace has no item with the id '$x'")
+    isnone(n) && error("The workspace has no item with the id '$x'")
     found = @NamedTuple{id::String, indices::Vector{Vector{StepRange{Int,Int}}}}[]
     stale = ComputationKey[]
     ## The bookkeeper replaces the cell at each change, so the vector stays as it is read; an item
     ## freed in the meantime has no id key.
     for v in catalog.subitems[n]
         m = catalog.idkey[v]
-        m == NOWHERE && continue
+        isnone(m) && continue
         push!(found, (; id=catalog.ids[m], indices=catalog.value_parentindices[v]))
         catalog.state[catalog.maker[v]] in (MISSING, STALE) && push!(stale, catalog.maker[v])
     end

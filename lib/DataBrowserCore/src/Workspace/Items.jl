@@ -129,7 +129,7 @@ uses any more. A later call with the function runs it on every item again.
 function answer!(items::Items, workspace::Workspace)::Nothing
     ## Owned by this task: for each function the sorted id keys of the items that pass it, and the
     ## tags that it last read.
-    passed, tagged = Dict{Any,Vector{Int32}}(), nothing
+    passed, tagged = Dict{Any,Vector{IdKey}}(), nothing
     try
         while true
             wait(items.asking)
@@ -137,7 +137,7 @@ function answer!(items::Items, workspace::Workspace)::Nothing
             ## The answers that nobody asked for in the last 10 seconds are dropped.
             version, shared, changed, functions = @lock items.lock begin
                 filter!(answer -> time() - answer.second.asked < 10, items.answers)
-                changed, items.pending = items.pending, Set{Int32}()
+                changed, items.pending = items.pending, Set{IdKey}()
                 (@atomic items.version), (@atomic workspace.shared), changed, collect(keys(items.answers))
             end
             generation = max(version.generation, shared.generation)
@@ -148,7 +148,7 @@ function answer!(items::Items, workspace::Workspace)::Nothing
                 for x in union(keys(before), keys(after))
                     defined && isequal(get(before, x, nothing), get(after, x, nothing)) && continue
                     n = idkey(version, x)
-                    n == NOWHERE || push!(changed, n)
+                    isnone(n) || push!(changed, n)
                 end
             end
             tagged = shared.tags
@@ -163,14 +163,14 @@ function answer!(items::Items, workspace::Workspace)::Nothing
                 ## item does not have: of the changed items, or of every item when a function is
                 ## new.
                 ## TODO(scale): a new function runs on every item.
-                asked = any(f -> !haskey(passed, f), functions) ? filter(present, Int32(1):Int32(length(version.columns.id))) :
+                asked = any(f -> !haskey(passed, f), functions) ? filter(present, eachkey(IdKey, length(version.columns.id))) :
                     filter(present, collect(changed))
                 table = ItemTable(workspace, version, shared, asked; every=true)
                 ## The functions of a script run in the latest world, so that they can call the code
                 ## that the script defined after the workspace opened.
                 for f in functions
                     before = get(passed, f, nothing)
-                    moved = Int32[]
+                    moved = IdKey[]
                     for (n, row) in zip(asked, table)
                         before === nothing || n in changed || continue
                         pass = try
@@ -236,11 +236,11 @@ end
 # `PUBLISH_INTERVAL`, 0.05 s. To wait until an item is computed, read `workspace[id]` instead,
 # which also asks for the item.
 #
-# The key of the id `x`, the position of its row in the table, or 0 when `version` does not have
-# the item.
-function idkey(version::Version, x::AbstractString)::Int32
+# The key of the id `x`, the position of its row in the table, or `NO_ID` when `version` does not
+# have the item.
+function idkey(version::Version, x::AbstractString)::IdKey
     n = version.catalog.ids[x]
-    return n != NOWHERE && version.columns.version[n] != NO_COMPUTATION ? n : NOWHERE
+    return !isnone(n) && version.columns.version[n] != NO_COMPUTATION ? n : NO_ID
 end
 
 # The cell of the item `x` in the column `name` of `version`, or `default` when `version` does not
@@ -248,7 +248,7 @@ end
 # literal symbol, such as `:label`, the compiler knows the type of the cell.
 Base.@constprop :aggressive function cell(version::Version, x::AbstractString, name::Symbol, default)
     n = idkey(version, x)
-    return n == NOWHERE ? default : getfield(version.columns, name)[n]
+    return isnone(n) ? default : getfield(version.columns, name)[n]
 end
 Base.@constprop :aggressive cell(workspace::Workspace, x::AbstractString, name::Symbol, default) =
     cell((@atomic workspace.items.version), x, name, default)
@@ -273,7 +273,7 @@ that come from the browser, such as the items selected in it or a view that it s
 items that the workspace does not have yet, or no longer has. `workspace[ids]` throws a `KeyError`
 for such an id, so check these ids with `haskey` first.
 """
-Base.haskey(workspace::Workspace, x::AbstractString)::Bool = idkey((@atomic workspace.items.version), x) != NOWHERE
+Base.haskey(workspace::Workspace, x::AbstractString)::Bool = !isnone(idkey((@atomic workspace.items.version), x))
 
 # TODO(query model): the browser reads the groups that hold an item with the internal `groups`,
 # until `filter` can find them with the query model planned in the roadmap (0.5.0).
@@ -333,7 +333,7 @@ dictionary.
 """
 function metadata(workspace::Workspace, x::AbstractString)::Dict{Symbol,Any}
     version, found = (@atomic workspace.items.version), Dict{Symbol,Any}()
-    key = cell(version, x, :value, Int32(0))
+    key = cell(version, x, :value, NO_ITEM)
     for (name, cells) in version.metadata
         value = cells[key]
         value === missing || (found[name] = value isa Vector ? copy(value) : value)
@@ -366,7 +366,7 @@ How far the work on the latest version of the item `id` is, as a value of the ty
 An id that the workspace does not have is `UNPROCESSED` too, and `haskey` tells the two apart.
 """
 readiness(workspace::Workspace, x::AbstractString)::Readiness = readiness((@atomic workspace.items.version), x)
-readiness(version::Version, x::AbstractString)::Readiness = readiness(version.catalog, cell(version, x, :version, Int32(0)))
+readiness(version::Version, x::AbstractString)::Readiness = readiness(version.catalog, cell(version, x, :version, NO_COMPUTATION))
 function readiness(catalog::Catalog, c::ComputationKey)::Readiness
     c == NO_COMPUTATION && return UNPROCESSED
     state = catalog.state[c]
@@ -383,6 +383,6 @@ version, or of a computation that it waits for. It is empty unless the readiness
 """
 function failure(workspace::Workspace, x::AbstractString)::String
     catalog = workspace.catalog
-    c = cell(workspace, x, :version, Int32(0))
+    c = cell(workspace, x, :version, NO_COMPUTATION)
     return c != NO_COMPUTATION && catalog.state[c] == ERRORED ? last(get(catalog.errors, c, "" => "")) : ""
 end

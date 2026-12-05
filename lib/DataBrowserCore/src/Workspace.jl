@@ -148,15 +148,15 @@ function Catalog()
     links(V, default, K, changes) = Links(column(V, default, K, changes), column(V, default, K, changes), Dict{K,Vector{V}}())
     ## Each field by its name, so that the fields of `Catalog` can come in any order.
     fields = (;
-        ids=IdTable(Dict{String,Int32}(), column(String, "", IdKey, items), ReentrantLock()),
+        ids=IdTable(Dict{String,IdKey}(), column(String, "", IdKey, items), ReentrantLock()),
         source_item=column(Any, nothing, IdKey, items),
         fingerprint=column(UInt64, UInt64(0), IdKey, items),
-        owner=ints(IdKey, items),
+        owner=column(IdKey, NO_ID, IdKey, items),
         kind=column(UInt8, 0x00, ComputationKey, computations),
-        target=ints(ComputationKey, computations),
+        target=column(IdKey, NO_ID, ComputationKey, computations),
         input=column(ComputationKey, NO_COMPUTATION, ComputationKey, computations),
         argument=column(ItemKey, NO_ITEM, ComputationKey, computations),
-        group=ints(ComputationKey, computations),
+        group=column(IdKey, NO_ID, ComputationKey, computations),
         group_value=column(ItemKey, NO_ITEM, ComputationKey, computations),
         state=column(State, REMOVED, ComputationKey),
         revision=column(UInt64, UInt64(0), ComputationKey, computations),
@@ -170,14 +170,14 @@ function Catalog()
         edge_input=column(ComputationKey, NO_COMPUTATION, EdgeKey, edges),
         edge_reader=column(ComputationKey, NO_COMPUTATION, EdgeKey, edges),
         weak=column(Bool, false, EdgeKey, edges),
-        idkey=ints(ItemKey, values),
+        idkey=column(IdKey, NO_ID, ItemKey, values),
         maker=column(ComputationKey, NO_COMPUTATION, ItemKey, values),
         value_type=column(Type, NoResult, ItemKey, values),
         value_label=column(String, "", ItemKey, values),
         value_members=column(Union{Nothing,Vector{String}}, nothing, ItemKey, values),
         value_groups=column(Vector{String}, NO_IDS, ItemKey, values),
         value_eager=column(Bool, false, ItemKey, values),
-        value_parent=ints(ItemKey, values),
+        value_parent=column(IdKey, NO_ID, ItemKey, values),
         value_parentindices=column(Vector{Vector{StepRange{Int,Int}}}, NO_PARENTINDICES, ItemKey, values),
         value_revision=column(UInt64, UInt64(0), ItemKey, values),
         value_hash=Dict{ItemKey,UInt64}(),
@@ -188,29 +188,29 @@ function Catalog()
         value=column(ItemKey, NO_ITEM, IdKey, items),
         label=column(String, "", IdKey, items),
         type=column(Type, Any, IdKey, items),
-        source=ints(IdKey, items),
+        source=column(IdKey, NO_ID, IdKey, items),
         read=column(ComputationKey, NO_COMPUTATION, IdKey, items),
         claims=column(ItemKey, NO_ITEM, IdKey, items),
-        memberships=Dict{Tuple{Int32,Int32},Int32}(),
-        stated=Dict{ItemKey,Vector{Tuple{Int32,Int32}}}(),
-        parents=links(Int32, Int32(0), IdKey, items),
-        members=Dict{Int32,Set{Int32}}(),
-        groups=links(Int32, Int32(0), IdKey, items),
+        memberships=Dict{Tuple{IdKey,IdKey},Int32}(),
+        stated=Dict{ItemKey,Vector{Tuple{IdKey,IdKey}}}(),
+        parents=links(IdKey, NO_ID, IdKey, items),
+        members=Dict{IdKey,Set{IdKey}}(),
+        groups=links(IdKey, NO_ID, IdKey, items),
         group_calls=links(ComputationKey, NO_COMPUTATION, IdKey, nothing),
         subitems=column(Vector{ItemKey}, NO_SUBITEMS, IdKey),
-        shared=Dict{Int32,SharedRoots}(),
-        stating=Dict{Int32,ItemKey}(),
+        shared=Dict{IdKey,SharedRoots}(),
+        stating=Dict{IdKey,ItemKey}(),
         depth=column(Int32, Int32(-1), ComputationKey, computations),
-        origin=ints(ComputationKey, computations),
+        origin=column(IdKey, NO_ID, ComputationKey, computations),
         height=ints(ComputationKey, computations),
         first_value=column(ItemKey, NO_ITEM, ComputationKey, computations),
         outputs=column(Int32, Int32(-1), ComputationKey, computations),
         first_call=column(ComputationKey, NO_COMPUTATION, ComputationKey, computations),
         next_call=column(ComputationKey, NO_COMPUTATION, ComputationKey, computations),
         tally=ints(ComputationKey, computations),
-        conflicts=Dict{ComputationKey,Vector{Int32}}(),
+        conflicts=Dict{ComputationKey,Vector{IdKey}}(),
         evaluated=Dict{Computation,ComputationKey}(),
-        followers=Dict{Int32,Vector{ComputationKey}}(),
+        followers=Dict{IdKey,Vector{ComputationKey}}(),
         free_computations=ComputationKey[],
         computations=Int32(0),
         first_input=column(EdgeKey, NO_EDGE, ComputationKey, computations),
@@ -252,16 +252,16 @@ function Catalog()
         ready=ComputationKey[],
         demanded=ComputationKey[],
         asks=ComputationKey[],
-        refreshes=Tuple{ComputationKey,Int32}[],
-        restates=Int32[],
-        joins=Int32[],
-        moves=Tuple{Int32,Int32}[],
-        followed=Tuple{Int32,Int32}[],
+        refreshes=Tuple{ComputationKey,IdKey}[],
+        restates=IdKey[],
+        joins=IdKey[],
+        moves=Tuple{IdKey,IdKey}[],
+        followed=Tuple{IdKey,Int32}[],
         old_values=ItemKey[],
-        output_ids=Int32[],
-        given_ids=Int32[],
-        written=(; items, computations, edges, values, members=Set{Tuple{Int32,Int32}}(),
-            taken=Set{Tuple{ComputationKey,Int32}}(), selections=Set{Int32}()),
+        output_ids=IdKey[],
+        given_ids=IdKey[],
+        written=(; items, computations, edges, values, members=Set{Tuple{IdKey,IdKey}}(),
+            taken=Set{Tuple{ComputationKey,IdKey}}(), selections=Set{IdKey}()),
     )
     return Catalog((fields[name] for name in fieldnames(Catalog))...)
 end
@@ -273,9 +273,9 @@ struct GroupIds <: AbstractVector{Vector{String}}
     catalog::Catalog
 end
 Base.size(groups::GroupIds) = size(groups.catalog.ids.to_id)
-Base.getindex(groups::GroupIds, n::Integer) = let catalog = groups.catalog
+Base.getindex(groups::GroupIds, n::Union{Integer,IdKey}) = let catalog = groups.catalog
     found = catalog.groups.first[n]
-    found == NOWHERE ? String[] : String[catalog.ids[g] for g in catalog.groups[n]]
+    isnone(found) ? String[] : String[catalog.ids[g] for g in catalog.groups[n]]
 end
 
 """
@@ -285,7 +285,7 @@ struct SourceIds <: AbstractVector{String}
     catalog::Catalog
 end
 Base.size(sources::SourceIds) = size(sources.catalog.ids.to_id)
-Base.getindex(sources::SourceIds, n::Integer) = let catalog = sources.catalog
+Base.getindex(sources::SourceIds, n::Union{Integer,IdKey}) = let catalog = sources.catalog
     catalog.versions.latest[n] == NO_COMPUTATION ? "" : catalog.ids[catalog.source[n]]
 end
 
@@ -326,8 +326,8 @@ mutable struct Items
     ## shows and the time when it was last asked for; the items whose cells shown by `filter` changed
     ## in the versions that `answer!` did not answer from yet; and the same items for `tell!`.
     const answers::Dict{Any,@NamedTuple{selection::Any, generation::Int, asked::Float64}}
-    pending::Set{Int32}
-    untold::Set{Int32}
+    pending::Set{IdKey}
+    untold::Set{IdKey}
     ## Notified when answers are asked for, after a publish that changes them, and at each write of
     ## the shared state: it wakes `answer!`.
     const asking::Base.Event
@@ -343,13 +343,13 @@ mutable struct Items
     ## gives; under `lock`, the items that changed since `write_items!` last wrote them there, the
     ## generation that the tables show, and the calls of `query_items` that wait for them.
     const table::Task
-    unwritten::Set{Int32}
+    unwritten::Set{IdKey}
     written::Int
     queries::Int
 end
 Items(catalog::Catalog, table::Task) = (lock = ReentrantLock(); Items(Version(catalog, catalog.errors, WorkspaceCounts(), 0), lock, Threads.Condition(lock),
-    Dict{Any,@NamedTuple{selection::Any, generation::Int, asked::Float64}}(), Set{Int32}(), Set{Int32}(), Base.Event(true), 0, 0, false, 0.0, false,
-    table, Set{Int32}(), -1, 0))
+    Dict{Any,@NamedTuple{selection::Any, generation::Int, asked::Float64}}(), Set{IdKey}(), Set{IdKey}(), Base.Event(true), 0, 0, false, 0.0, false,
+    table, Set{IdKey}(), -1, 0))
 
 """
 A function that [`subscribe`](@ref) registered for the value at an address. `close(subscription)`
@@ -469,24 +469,24 @@ mutable struct Placement
     groupby::Dict{String,Bool}
     hooked::Dict{Type,Bool}
     places::Dict{String,Vector{Any}}
-    lists::Dict{Any,Tuple{Vector{String},Vector{Int32},Int}}
+    lists::Dict{Any,Tuple{Vector{String},Vector{IdKey},Int}}
     changes::Int
     sweep::Int
 end
 Placement(view::String) = Placement(view, nothing, Dict{String,Bool}(), Dict{Type,Bool}(), Dict{String,Vector{Any}}(),
-    Dict{Any,Tuple{Vector{String},Vector{Int32},Int}}(), 0, 0)
+    Dict{Any,Tuple{Vector{String},Vector{IdKey},Int}}(), 0, 0)
 
 struct Trees
-    lists::Dict{Any,Tuple{Vector{String},Vector{Int32},Int}}
+    lists::Dict{Any,Tuple{Vector{String},Vector{IdKey},Int}}
     members::Dict{Any,Vector{String}}
-    idkeys::Dict{Any,Vector{Int32}}
-    moved::Dict{Any,Vector{Tuple{String,Int32,Bool}}}
-    filed::Dict{Int32,Symbol}
+    idkeys::Dict{Any,Vector{IdKey}}
+    moved::Dict{Any,Vector{Tuple{String,IdKey,Bool}}}
+    filed::Dict{IdKey,Symbol}
     changes::Base.RefValue{Int}
     views::Dict{String,ViewTree}
     placements::Dict{String,Placement}
 end
-Trees() = Trees(Dict{Any,Tuple{Vector{String},Vector{Int32},Int}}(), Dict{Any,Vector{String}}(), Dict{Any,Vector{Int32}}(), Dict{Any,Vector{Tuple{String,Int32,Bool}}}(), Dict{Int32,Symbol}(),
+Trees() = Trees(Dict{Any,Tuple{Vector{String},Vector{IdKey},Int}}(), Dict{Any,Vector{String}}(), Dict{Any,Vector{IdKey}}(), Dict{Any,Vector{Tuple{String,IdKey,Bool}}}(), Dict{IdKey,Symbol}(),
     Ref(0), Dict{String,ViewTree}(), Dict{String,Placement}())
 
 """
@@ -500,13 +500,14 @@ its next batch, which says whether it has source items that are not read.
 """
 mutable struct OpenSource
     const source::AbstractDataSource
-    const idkey::Int32
+    const idkey::IdKey
+    ## TODO(typed keys): the id keys as integers, which a `BitSet` holds.
     const reported::BitSet
     const conflicts::BitSet
     listed::Bool
     error::String
 end
-OpenSource(source::AbstractDataSource, idkey::Integer) = OpenSource(source, idkey, BitSet(), BitSet(), false, "")
+OpenSource(source::AbstractDataSource, idkey::IdKey) = OpenSource(source, idkey, BitSet(), BitSet(), false, "")
 
 """
 One open project and all package-managed state belonging to it.
@@ -537,7 +538,7 @@ mutable struct Workspace
     ## The jobs that the bookkeeper took back from a worker, to give to another.
     revoked::Vector{Job}
     ## The id keys of the items whose cells changed since the last publish.
-    changed::Vector{Int32}
+    changed::Vector{IdKey}
     ## Jobs that run now, and jobs that ended since the workspace opened; and as `work_counts` gives
     ## them, written by the bookkeeper.
     running::Int
@@ -603,7 +604,7 @@ function Workspace(
     cache_state = WorkspaceCache(cache, nothing, rebuild ? :rebuild : :update)
     workspace = Workspace(
         project, OpenSource[OpenSource(source, get!(catalog.ids, id(source))) for source in opened], folder, locked, catalog,
-        Worker[], nothing, false, Base.Event(true), Any[], Threads.SpinLock(), false, nothing, Job[], Int32[], 0, 0, (0, 0, 0),
+        Worker[], nothing, false, Base.Event(true), Any[], Threads.SpinLock(), false, nothing, Job[], IdKey[], 0, 0, (0, 0, 0),
         Write[], 0, Set{ItemKey}(),
         Stores(project, cache_state),
         ## Opening `catalog.duckdb` takes milliseconds, which opening does not wait for.
@@ -620,10 +621,10 @@ function Workspace(
         Timeline(),
     )
     ## The views show the items of the catalog at once.
-    foreach(x -> (filed!(workspace, x); shown!(workspace, x)), Int32(1):Int32(length(catalog.ids)))
+    foreach(x -> (filed!(workspace, x); shown!(workspace, x)), eachkey(IdKey, length(catalog.ids)))
     ## The sources that the project no longer has leave, with their source items.
-    for x in 1:length(catalog.ids)
-        catalog.owner[x] == NOWHERE || any(opened -> opened.idkey == catalog.owner[x], workspace.sources) ||
+    for x in eachkey(IdKey, length(catalog.ids))
+        isnone(catalog.owner[x]) || any(opened -> opened.idkey == catalog.owner[x], workspace.sources) ||
             remove_source_item!(workspace, catalog.ids[x])
     end
     foreach(opened -> catalog.owner[opened.idkey] = opened.idkey, workspace.sources)
@@ -639,7 +640,7 @@ end
 sources_listed(workspace::Workspace)::Bool = all(opened -> opened.listed, workspace.sources)
 
 # The source that gives the source item with the id key `x`, or the source with that id key.
-function source_of(workspace::Workspace, x::Integer)::AbstractDataSource
+function source_of(workspace::Workspace, x::IdKey)::AbstractDataSource
     owner = workspace.catalog.owner[x]
     return workspace.sources[findfirst(opened -> opened.idkey == owner, workspace.sources)].source
 end

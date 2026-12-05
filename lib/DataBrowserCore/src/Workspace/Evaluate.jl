@@ -126,12 +126,13 @@ function signature(workspace::Workspace, c::ComputationKey)::Type
 end
 
 # The key of the code of the read or the process `c`: its kind, the type number of the value that it
-# takes and, for a read, the number of its source.
+# takes and, for a read, the id key of its source.
+# TODO(typed keys): the key holds the id key of the source as an integer, as `catalog.lmdb` saves it.
 function code_key(workspace::Workspace, c::ComputationKey)::Tuple{UInt8,Int32,Int32}
     catalog, kind = workspace.catalog, workspace.catalog.kind[c]
     kind == READ || return (kind, catalog.type_number[catalog.argument[c]], NOWHERE)
     x = catalog.target[c]
-    return (kind, type_number!(workspace, source_item_type(catalog.source_item[x])), catalog.owner[x])
+    return (kind, type_number!(workspace, source_item_type(catalog.source_item[x])), catalog.owner[x].index)
 end
 
 # The code that the computation `c` runs. A read or a process finds it by its key (see `code_key`).
@@ -492,7 +493,7 @@ end
 # Delete the value of type `type` and revision `at`, which the computation `c` gave, from its store,
 # after the values written before.
 function forget!(workspace::Workspace, type::Type, at::UInt64, c::ComputationKey)::Nothing
-    (at == NOWHERE || type === NoResult) && return nothing
+    (at == 0 || type === NoResult) && return nothing
     place = workspace.stores[type]
     place === nothing || push!(workspace.writes, Write(place, type, at, nothing, c, NO_ITEM))
     return nothing
@@ -569,8 +570,8 @@ function check_code!(workspace::Workspace)::Nothing
         if answers != catalog.process_methods
             catalog.process_methods = answers
             ## The calls of every version follow the methods that apply now.
-            for x in 1:length(catalog.ids), version in collect(catalog.versions[x])
-                sync_process_calls!(workspace, Int32(x), version)
+            for x in eachkey(IdKey, length(catalog.ids)), version in collect(catalog.versions[x])
+                sync_process_calls!(workspace, x, version)
             end
         end
         ## A tree view places its items again when `DataBrowserAPI.groupby` answers otherwise now.
@@ -614,8 +615,8 @@ function confirm_code!(workspace::Workspace)::Nothing
     saved = copy(catalog.code_revisions)
     known = 1:min(length(catalog.process_methods), length(catalog.method_revisions))
     if any(t -> method_revision(catalog.process_methods[t]) != catalog.method_revisions[t], known)
-        for x in 1:length(catalog.ids), version in collect(catalog.versions[x])
-            sync_process_calls!(workspace, Int32(x), version)
+        for x in eachkey(IdKey, length(catalog.ids)), version in collect(catalog.versions[x])
+            sync_process_calls!(workspace, x, version)
         end
     end
     described = Set{Int32}(T for ((kind, T, _), revision) in saved if kind == DESCRIBE && stable_hash(describe_code!(workspace, T).revision.hash) != revision)
@@ -687,7 +688,7 @@ bound(workspace::Workspace, value::Computation)::Computation =
     Computation(value.f, map(x -> bound(workspace, x), value.args), value.settings)
 function bound(workspace::Workspace, x::AbstractDataItem)
     n = workspace.catalog.ids[id(x)]
-    return n == NOWHERE || workspace.catalog.value[n] == NO_ITEM ? x : workspace.catalog.value[n]
+    return isnone(n) || workspace.catalog.value[n] == NO_ITEM ? x : workspace.catalog.value[n]
 end
 bound(workspace::Workspace, x::Tuple) = map(v -> bound(workspace, v), x)
 bound(workspace::Workspace, x::AbstractVector) =
@@ -711,9 +712,9 @@ function key(workspace::Workspace, value::Computation)::ComputationKey
     elseif value.f === read && length(args) == 3 && args[3] isa AbstractVector{<:AbstractDataSourceItem}
         return catalog.read[catalog.ids[id(args[2])]]
     elseif value.f === process && length(args) >= 2 && args[2] isa ItemKey
-        v = args[2].index
-        kind, group = length(args) == 2 ? (PROCESS, 0) : args[3] isa MemberValues ? (GROUP, 0) :
-            args[3] isa ItemKey ? (MEMBER, catalog.idkey[args[3]]) : (EVALUATE, 0)
+        v = args[2]
+        kind, group = length(args) == 2 ? (PROCESS, NO_ID) : args[3] isa MemberValues ? (GROUP, NO_ID) :
+            args[3] isa ItemKey ? (MEMBER, catalog.idkey[args[3]]) : (EVALUATE, NO_ID)
         kind == EVALUATE || return find_call(catalog, kind, catalog.idkey[v], catalog.maker[v], group)
     end
     return NO_COMPUTATION
@@ -739,7 +740,7 @@ function intern_evaluated!(workspace::Workspace, value::Computation)::Computatio
     b = bound(workspace, Computation(value.f, map(arguments, value.args), value.settings))
     c = key(workspace, b)
     c == NO_COMPUTATION || return c
-    c = alloc_computation!(workspace, EVALUATE, 0)
+    c = alloc_computation!(workspace, EVALUATE, NO_ID)
     catalog.computation[c], catalog.evaluated[b] = b, c
     foreach(input -> add_edge!(catalog, input, c), input_keys(workspace, b.args))
     foreach(x -> x isa ItemKey && (catalog.uses[x] += 1), b.args)
@@ -760,7 +761,7 @@ function inputs(workspace::Workspace, selection::ItemTable)::Vector{ComputationK
     data = selection.data::ItemData
     found = ComputationKey[]
     for x in getfield(data, :items)
-        c = x isa String ? (n = workspace.catalog.ids[x]; n == NOWHERE ? NO_COMPUTATION : workspace.catalog.versions.latest[n]) : key(workspace, bound(workspace, x))
+        c = x isa String ? (n = workspace.catalog.ids[x]; isnone(n) ? NO_COMPUTATION : workspace.catalog.versions.latest[n]) : key(workspace, bound(workspace, x))
         c == NO_COMPUTATION || push!(found, c)
     end
     return found
@@ -789,7 +790,7 @@ public(workspace::Workspace, x::ItemKey) =
     Computation(pick, public(workspace, workspace.catalog.maker[x]), workspace.catalog.ids[workspace.catalog.idkey[x]])
 ## The latest version of an item, or its id while the workspace has none.
 public(workspace::Workspace, x::Latest) = let n = workspace.catalog.ids[x.id]
-    n == NOWHERE || workspace.catalog.versions.latest[n] == NO_COMPUTATION ? x.id : Computation(pick, public(workspace, workspace.catalog.versions.latest[n]), x.id)
+    isnone(n) || workspace.catalog.versions.latest[n] == NO_COMPUTATION ? x.id : Computation(pick, public(workspace, workspace.catalog.versions.latest[n]), x.id)
 end
 public(workspace::Workspace, value::Computation) = Computation(value.f, map(x -> public(workspace, x), value.args), value.settings)
 public(workspace::Workspace, x::Tuple) = map(v -> public(workspace, v), x)
@@ -917,7 +918,7 @@ function computation(workspace::Workspace, value::Union{AbstractString,AbstractD
     x = value isa AbstractDataItem ? id(value) : String(value)
     return onbookkeeper(workspace) do
         n = workspace.catalog.ids[x]
-        (n == NOWHERE || workspace.catalog.versions.latest[n] == NO_COMPUTATION) && error("The workspace has no value with the id \"$x\"")
+        (isnone(n) || workspace.catalog.versions.latest[n] == NO_COMPUTATION) && error("The workspace has no value with the id \"$x\"")
         public(workspace, workspace.catalog.versions.latest[n])
     end
 end
@@ -1051,7 +1052,7 @@ showing what it showed until the values are ready.
 function processed(workspace::Workspace, ids::AbstractVector{<:AbstractString})::Bool
     catalog = workspace.catalog
     idkeys = [catalog.ids[x] for x in ids]
-    all(n -> n != NOWHERE && catalog.versions.latest[n] != NO_COMPUTATION && done(catalog, catalog.versions.latest[n]), idkeys) && return true
+    all(n -> !isnone(n) && catalog.versions.latest[n] != NO_COMPUTATION && done(catalog, catalog.versions.latest[n]), idkeys) && return true
     post!(() -> request_items!(workspace, ids), workspace)
     return false
 end
@@ -1062,7 +1063,7 @@ function request_items!(workspace::Workspace, ids)::Bool
     catalog, waiting = workspace.catalog, false
     for x in ids
         n = catalog.ids[x]
-        n == NOWHERE && throw(KeyError(x))
+        isnone(n) && throw(KeyError(x))
         catalog.versions.latest[n] == NO_COMPUTATION && error("The workspace has no value with the id \"$x\"")
         c = catalog.versions.latest[n]
         catalog.state[c] == ERRORED && error(last(catalog.errors[c]))
@@ -1082,9 +1083,9 @@ computed, and return the version of the items where they are. A failed value thr
 function wait_processed(workspace::Workspace, ids::AbstractVector{<:AbstractString})::Version
     check_code!(workspace)
     catalog = workspace.catalog
-    idkeys = Int32[]
+    idkeys = IdKey[]
     while onbookkeeper(() -> request_items!(workspace, ids), workspace)
-        isempty(idkeys) && (idkeys = Int32[catalog.ids[x] for x in ids])
+        isempty(idkeys) && (idkeys = IdKey[catalog.ids[x] for x in ids])
         ## A later version that nothing asks for yet, as a `process` that a `read` added, is asked for.
         waited(() -> all(n -> done(catalog, catalog.versions.latest[n]), idkeys) || !all(n -> asked(catalog, catalog.versions.latest[n]), idkeys), workspace)
     end
@@ -1100,7 +1101,7 @@ its value with, and computes the value again when it differs.
 """
 revision(workspace::Workspace, ids::AbstractVector{<:AbstractString})::UInt = foldl(ids; init=UInt(0)) do seed, x
     n = workspace.catalog.ids[x]
-    hash(revision(workspace.catalog, n == NOWHERE ? NO_COMPUTATION : workspace.catalog.versions.latest[n]), hash(x, seed))
+    hash(revision(workspace.catalog, isnone(n) ? NO_COMPUTATION : workspace.catalog.versions.latest[n]), hash(x, seed))
 end
 
 """

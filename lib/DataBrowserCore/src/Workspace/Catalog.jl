@@ -267,7 +267,7 @@ end
 # An item: the type of its source item, or the ids of the source items of the source; its versions,
 # the groups in which it has a membership and the groups that hold it; the counts of the values of its id that take no version of it; the value that states its
 # memberships; and the memberships that more than one value states.
-function encode_item(io::IO, catalog_file::CatalogFile, catalog::Catalog, x::Int32)::Nothing
+function encode_item(io::IO, catalog_file::CatalogFile, catalog::Catalog, x::IdKey)::Nothing
     encode_cells(io, catalog_file, item_columns(catalog), x)
     item = catalog.source_item[x]
     write(io, item === nothing ? 0x00 : item isa Vector{String} ? 0x01 : 0x02)
@@ -283,12 +283,15 @@ function encode_item(io::IO, catalog_file::CatalogFile, catalog::Catalog, x::Int
     counted(g) = get(catalog.memberships, (x, g), Int32(1))
     write(io, UInt32(count(g -> counted(g) > 1, catalog.parents[x])))
     for g in catalog.parents[x]
-        counted(g) > 1 && write(io, g, counted(g))
+        counted(g) > 1 && write(io, g.index, counted(g))
     end
     return nothing
 end
 
-function decode_item!(io::IO, catalog_file::CatalogFile, catalog::Catalog, x::Int32)::Nothing
+# TODO(typed keys): the changes of the table, and the keys of `catalog.lmdb`, are untyped.
+encode_item(io::IO, catalog_file::CatalogFile, catalog::Catalog, x::Int32) = encode_item(io, catalog_file, catalog, IdKey(x))
+
+function decode_item!(io::IO, catalog_file::CatalogFile, catalog::Catalog, x::IdKey)::Nothing
     decode_cells!(io, catalog_file, item_columns(catalog), x)
     catalog.ids.to_key[catalog.ids.to_id[x]] = x
     kind = read(io, UInt8)
@@ -300,7 +303,7 @@ function decode_item!(io::IO, catalog_file::CatalogFile, catalog::Catalog, x::In
     w = ItemKey(read(io, Int32))
     w == NO_ITEM || (catalog.stating[x] = w)
     for _ in 1:read(io, UInt32)
-        g, n = read(io, Int32), read(io, Int32)
+        g, n = IdKey(read(io, Int32)), read(io, Int32)
         catalog.memberships[(x, g)] = n
     end
     return nothing
@@ -392,7 +395,7 @@ end
 function encode_computation(io::IO, catalog_file::CatalogFile, catalog::Catalog, c::ComputationKey)::Nothing
     encode_cells(io, catalog_file, computation_columns(catalog), c)
     conflicts = get(catalog.conflicts, c, nothing)
-    conflicts === nothing ? write(io, UInt32(0)) : encode(io, catalog_file, Vector{Int32}, conflicts)
+    conflicts === nothing ? write(io, UInt32(0)) : encode(io, catalog_file, Vector{IdKey}, conflicts)
     taken = get(catalog.group_members, c, nothing)
     write(io, taken !== nothing)
     if taken !== nothing
@@ -420,7 +423,7 @@ encode_computation(io::IO, catalog_file::CatalogFile, catalog::Catalog, c::Int32
 
 function decode_computation!(io::IO, catalog_file::CatalogFile, catalog::Catalog, c::ComputationKey)::Nothing
     decode_cells!(io, catalog_file, computation_columns(catalog), c)
-    conflicts = decode(io, catalog_file, Vector{Int32})
+    conflicts = decode(io, catalog_file, Vector{IdKey})
     isempty(conflicts) || (catalog.conflicts[c] = conflicts)
     if read(io, Bool)
         T = decode(io, catalog_file, Type)
@@ -446,7 +449,7 @@ function encode_value(io::IO, catalog_file::CatalogFile, catalog::Catalog, v::It
     encode_cells(io, catalog_file, value_columns(catalog), v)
     stated = get(catalog.stated, v, ())
     write(io, UInt32(length(stated)))
-    foreach(((m, g),) -> write(io, m, g), stated)
+    foreach(((m, g),) -> write(io, m.index, g.index), stated)
     write(io, get(catalog.value_hash, v, UInt64(0)))
     ## A name is written as `encode` writes its text.
     columns = catalog.metadata.columns
@@ -466,9 +469,9 @@ function decode_value!(io::IO, catalog_file::CatalogFile, catalog::Catalog, v::I
     decode_cells!(io, catalog_file, value_columns(catalog), v)
     ## The subitems of each item follow from the values (see `set_parent!`).
     parent = catalog.value_parent[v]
-    parent == NOWHERE || (catalog.subitems[parent] = push!(copy(catalog.subitems[parent]), v))
+    isnone(parent) || (catalog.subitems[parent] = push!(copy(catalog.subitems[parent]), v))
     n = read(io, UInt32)
-    n == 0 || (catalog.stated[v] = Tuple{Int32,Int32}[(read(io, Int32), read(io, Int32)) for _ in 1:n])
+    n == 0 || (catalog.stated[v] = Tuple{IdKey,IdKey}[(IdKey(read(io, Int32)), IdKey(read(io, Int32))) for _ in 1:n])
     h = read(io, UInt64)
     h == 0 || (catalog.value_hash[v] = h)
     for _ in 1:read(io, UInt32)
@@ -483,27 +486,25 @@ decode_edge!(io::IO, catalog_file::CatalogFile, catalog::Catalog, e::Int32) = de
 
 # The key of a pair of keys, which LMDB orders by the first, then by the second: the entries of
 # one group, or one group process, are next to each other.
-pair_key((a, b)::Tuple{Int32,Int32}) = UInt64(a) << 32 | UInt64(b)
-# TODO(typed keys): the first of the pair is typed.
-pair_key((a, b)::Tuple{Key,Int32}) = pair_key((a.index, b))
-pair(key::UInt64) = (Int32(key >> 32), Int32(key & 0xffffffff))
+pair_key((a, b)::Tuple{Key,Key}) = UInt64(a.index) << 32 | UInt64(b.index)
+pair(::Type{A}, ::Type{B}, key::UInt64) where {A<:Key,B<:Key} = (A(Int32(key >> 32)), B(Int32(key & 0xffffffff)))
 
 # A member of a group holds nothing; an item that a group process takes holds the edge that the
 # group process reads it by, the term of the revision of the group process, and the number of ids
 # that lead to it. Each gives whether the pair still holds. The group processes that take an item
 # (`group_calls`) are the pairs read the other way, which opening builds again.
-function encode_member(io::IO, catalog::Catalog, (g, m)::Tuple{Int32,Int32})::Bool
+function encode_member(io::IO, catalog::Catalog, (g, m)::Tuple{IdKey,IdKey})::Bool
     return m in get(catalog.members, g, ())
 end
-function encode_taken(io::IO, catalog::Catalog, (c, x)::Tuple{ComputationKey,Int32})::Bool
+function encode_taken(io::IO, catalog::Catalog, (c, x)::Tuple{ComputationKey,IdKey})::Bool
     taken = get(catalog.group_members, c, nothing)
     found = taken === nothing ? nothing : get(taken.versions, x, nothing)
     found === nothing && return false
     write(io, found.edge.index, found.term, found.paths)
     return true
 end
-decode_member!(io::IO, catalog::Catalog, (g, m)::Tuple{Int32,Int32}) = (push!(get!(Set{Int32}, catalog.members, g), m); nothing)
-function decode_taken!(io::IO, catalog::Catalog, (c, x)::Tuple{ComputationKey,Int32})::Nothing
+decode_member!(io::IO, catalog::Catalog, (g, m)::Tuple{IdKey,IdKey}) = (push!(get!(Set{IdKey}, catalog.members, g), m); nothing)
+function decode_taken!(io::IO, catalog::Catalog, (c, x)::Tuple{ComputationKey,IdKey})::Nothing
     taken = get(catalog.group_members, c, nothing)
     taken === nothing && error("the catalog has an item taken by a computation that is no group process")
     taken.versions[x] = (edge=EdgeKey(read(io, Int32)), term=read(io, UInt64), paths=read(io, Int32))
@@ -784,12 +785,12 @@ function load_catalog(catalog_file::CatalogFile, project::AbstractProject)::Cata
             catalog_file.type_numbers[T] = UInt32(n)
         end
         decode_counts!(IOBuffer(counts), catalog_file, catalog)
-        each_entry((x, io) -> decode_item!(io, catalog_file, catalog, x), txn, catalog_file.items)
+        each_entry((x, io) -> decode_item!(io, catalog_file, catalog, IdKey(x)), txn, catalog_file.items)
         each_entry((c, io) -> decode_computation!(io, catalog_file, catalog, ComputationKey(c)), txn, catalog_file.computations)
         each_entry((e, io) -> decode_edge!(io, catalog_file, catalog, e), txn, catalog_file.edges)
         each_entry((v, io) -> decode_value!(io, catalog_file, catalog, ItemKey(v)), txn, catalog_file.values)
-        each_entry((key, io) -> decode_member!(io, catalog, pair(key)), txn, catalog_file.members, UInt64)
-        each_entry((key, io) -> decode_taken!(io, catalog, ((c, x) = pair(key); (ComputationKey(c), x))), txn, catalog_file.taken, UInt64)
+        each_entry((key, io) -> decode_member!(io, catalog, pair(IdKey, IdKey, key)), txn, catalog_file.members, UInt64)
+        each_entry((key, io) -> decode_taken!(io, catalog, pair(ComputationKey, IdKey, key)), txn, catalog_file.taken, UInt64)
     catch error
         @warn "The catalog of the workspace could not be read: everything is computed again" exception=error
         LMDB.abort(txn)
@@ -928,7 +929,7 @@ function item_table(folder::AbstractString, project::AbstractProject, catalog_fi
 end
 
 # Write to the tables of `items` the rows of the items `unwritten`, as `version` gives them.
-function write_items!(items::Items, version::Version, unwritten::Set{Int32})::Nothing
+function write_items!(items::Items, version::Version, unwritten::Set{IdKey})::Nothing
     catalog, columns = version.catalog, version.columns
     ## The rows, and the key of the value of each.
     rows, keys = Pair{String,Union{Nothing,ItemRow}}[], ItemKey[]
@@ -978,11 +979,11 @@ const WRITE_INTERVAL = 10.0
 # bookkeeper stops (see `stop!`). A query that waits, and the end of the work, end the wait between
 # two writes.
 function write_items!(items::Items, workspace::Workspace)::Nothing
-    tags, unwritten, wrote = nothing, Set{Int32}(), time()
+    tags, unwritten, wrote = nothing, Set{IdKey}(), time()
     try
         table = fetch(items.table)
         ## Tables that do not hold the last session get every item.
-        table.kept || @lock items.lock union!(items.unwritten, Int32(1):Int32(length((@atomic items.version).catalog.ids)))
+        table.kept || @lock items.lock union!(items.unwritten, eachkey(IdKey, length((@atomic items.version).catalog.ids)))
         while true
             ## The version, its changed items and the tags, together.
             version, unwritten, shared = @lock items.lock begin
@@ -991,7 +992,7 @@ function write_items!(items::Items, workspace::Workspace)::Nothing
                     wait(items.published)
                 end
                 items.closed && return nothing
-                (@atomic items.version), (found = items.unwritten; items.unwritten = Set{Int32}(); found), (@atomic workspace.shared)
+                (@atomic items.version), (found = items.unwritten; items.unwritten = Set{IdKey}(); found), (@atomic workspace.shared)
             end
             wrote = time()
             write_items!(items, version, unwritten)
