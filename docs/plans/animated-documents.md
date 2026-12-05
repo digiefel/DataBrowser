@@ -243,8 +243,29 @@ Each row is a kind of Manim animation:
   the part onto the screen. So Typst text can morph into a part of a figure in the viewer, 3D
   included: it lands on the part as the camera sees it at that moment, and the live view takes
   over. The author chooses between an SVG and the viewer when they save the figure from Julia.
-- **These needs decide WgpuMakie's SVG export and the features of its viewer.** The list is in
-  [the WgpuMakie plan](wgpu-makie.md#what-documents-need).
+
+### What documents need from WgpuMakie
+
+The needs of documents decide what WgpuMakie's SVG export writes and which features its WebAssembly
+viewer has.
+
+The SVG export writes:
+
+- each part of the figure as a group named after its part of the plot, such as `f` or
+  `x axis/ticklabels`, so that a part with the same name in two states is the same object;
+- several states of a figure in one file, each a group with `data-state`;
+- the transitions between the states, in the format of [The file, on OpeningManim](#the-file-on-openingmanim);
+- for code that runs on every frame, the shapes it gave at each saved frame;
+- a copy of the runtime, so that the figure plays when opened alone in a browser.
+
+TODO: the SVG export still writes SMIL animation; the runtime replaces it.
+
+The viewer answers the same three questions as an SVG, so that the runtime treats both alike:
+
+1. show the figure at given values: a state, `time`, or a slider;
+2. name the parts of the figure;
+3. give the outline of a part as the reader sees it, projected onto the screen, so that Typst text
+   can morph into a part of a 3D figure.
 
 ### What each program adds
 
