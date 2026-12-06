@@ -147,7 +147,7 @@ Base.@kwdef struct TreeView <: AbstractView
     failed::String = "hide"
     filter::Conditions = []                       # section 4
     search::String = ""                           # words, as `filter` holds today: "run, -old"
-    sort::SortKeys = [(:label, natural, false)]   # section 4
+    sort::String = "label"                        # a SQL ORDER BY, section 4
 end
 ```
 
@@ -521,13 +521,14 @@ by its name. A person can add, remove or negate it there, and change what it doe
 
 ### 4.3 The cost, and the same filters in other views
 
-Any workspace view gets a page of its items in one call, with its filter and its sort:
+Any workspace view gets a page of its items from `read(workspace, view)`, with its filter and its
+sort as state:
 
 ```julia
-total, ids = items(workspace, view.items; view.sort, view.filter, rows=1:40)
+read(workspace, MetadataTable(; first=1, count=40, sort="pulse DESC, label", filter=[:wafer => contains("w1")]))
 ```
 
-[4.4](#44-how-core-answers-a-page) describes the call, and how Core answers it at 10 million items.
+[4.4](#44-how-core-answers-a-page) describes how Core answers it at 10 million items.
 
 On one thread, with the values of a million items in plain vectors, a comparison of numbers took
 15–19 ms, `contains("w1")` took 30 ms, and the form that ignores case took 53 ms. Sorting a million
@@ -544,36 +545,43 @@ items, fast at 10 million items.
 
 #### What a view does
 
-A view asks for one page of its items in one call, and gets back the ids on that page and the total:
+A view gets one page of its items from `read(workspace, view)`, as [2.2](#22-the-fields-of-a-view)
+describes. The page and the order are state fields of the view:
 
 ```julia
-total, ids = items(workspace, view.items; view.sort, view.filter, rows=1:40)
-total, ids = items(workspace, view.items; group="w1", view.sort, view.filter, rows=1:40)
+read(workspace, TreeView(; first=101, count=50, sort="pulse DESC, label"))
+read(workspace, TreeView(; group="w1", first=1, count=50, sort="label"))     # the members of w1
+read(workspace, MetadataTable(; items=selection(tree), first=1, count=40, sort="label"))
 ```
 
-- `view.items` is the input of the view, such as `AllItems()` or the selection of another view.
+- `first` and `count` pick the page, and `read` also returns `total`.
 - `sort` is the text of a SQL `ORDER BY` over the columns of the table `items` of
   `catalog.duckdb`: `id`, `label` and one column for each metadata key, such as
   `"pulse DESC, label"`. Any `ORDER BY` that DuckDB accepts is a valid sort. Items that tie keep the
   order in which they came to the workspace. A `sort` that DuckDB rejects throws an `ArgumentError`
   with DuckDB's message.
-- `filter` keeps the items that meet its conditions (see [4.1](#41-one-form-for-code-and-the-window) and [4.2](#42-the-rules)).
-  A group that holds an item that meets them stays on the page too, so that a tree can open it.
+- `filter` and `search` keep the items that meet them (see [4.1](#41-one-form-for-code-and-the-window)
+  and [4.2](#42-the-rules)). A group that holds an item that meets them stays on the page too, so
+  that a tree can open it.
 - `group` gives the members of one group instead of the first level.
-- `rows` picks the page.
 
-The view writes no SQL other than its `sort`, opens no table and holds no transaction. Everything
-else a view does with its page is its own: a tree places the members of its opened groups under
-their group, and asks for each opened group with `group`; a table reads the cells of the ids on
-screen.
+The `read` of a view writes no SQL other than its `sort`, opens no table and holds no transaction.
+
+#### The sorted lists that Core keeps
+
+Core sorts and filters the items of a view once, in DuckDB, and keeps the result as a list that each
+later `read` takes its page from. Views whose input, `groupby`, `filter`, `search` and `sort` are
+the same share one list, as two trees with the same `groupby` share one table in
+[2.3](#23-workspace-views). Core makes a list again after the items change, and drops it 10 seconds
+after its last read, unless a window shows a view that uses it.
 
 ```text
-  view                         Core                                catalog.duckdb
-  ─────────────────────────    ────────────────────────────────    ──────────────────────
-  items(workspace, input;  ──▶ the query of the input, the     ──▶ items, states,
-    sort, filter, group,       group, the filter and the sort,     members, tags
-    rows)                      as SQL, with LIMIT and OFFSET
-                          ◀──  total, ids of the page          ◀──
+  read(workspace, view)        Core                                 catalog.duckdb
+  ─────────────────────────    ─────────────────────────────────    ──────────────────────
+  first, count, group,     ──▶ the list for input, groupby,     ──▶ items, states,
+  sort, filter, search         filter, search and sort: made        members, tags
+                               once, then one page of it
+                          ◀──  total, the lines of the page    ◀──
 ```
 
 #### What Core does
@@ -613,8 +621,8 @@ that the stores of values use (`Writer`, `RowStore` and `WideRowStore` in `cache
 #### Steps
 
 1. Writes of `catalog.duckdb` go through the write queue, with one transaction per write.
-2. `items(workspace, input; sort, filter, group, rows)` answers every view, and the views drop their
-   own queries.
+2. `read(workspace, view)` of every view takes its page from the sorted lists of Core, and the
+   views drop their own queries.
 
 ### 4.5 Other forms
 
