@@ -707,16 +707,24 @@ function write_batch!(catalog_file::CatalogFile, batch::Batch)::Nothing
         end
         foreach(((n, name),) -> LMDB.put!(txn, catalog_file.types, Ref(n), name), batch.types)
     end
-    ## A large batch, as the first opening of many items gives, gives its memory back: the next
-    ## batches are usually small, and the next large one grows it again.
-    if length(data) > LARGE_BATCH_BYTES
-        sizehint!(resize!(data, 0), 0)
+    return nothing
+end
+
+# Give back the memory of the batch of the catalog when it holds more than `LARGE_BATCH_BYTES`,
+# unless the writer writes it. The bookkeeper calls this before it sleeps: while work runs, the next
+# batch is likely as large, and keeping the memory avoids growing it again; after the first opening
+# of many items, the batches are usually small.
+function release_batch!(workspace::Workspace)::Nothing
+    catalog_file = workspace.catalog_file
+    (catalog_file === nothing || (@atomic catalog_file.writing)) && return nothing
+    batch = catalog_file.batch
+    if length(batch.bytes.data) > LARGE_BATCH_BYTES
+        sizehint!(resize!(batch.bytes.data, 0), 0)
         foreach(entries -> sizehint!(empty!(entries), 0), (batch.entries..., batch.pairs..., batch.ids))
     end
     return nothing
 end
 
-# The bytes of a batch above which writing it gives its memory back (see `write_batch!`).
 const LARGE_BATCH_BYTES = 16 * 2^20
 
 """

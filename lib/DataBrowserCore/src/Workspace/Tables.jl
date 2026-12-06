@@ -1156,7 +1156,7 @@ Batch() = Batch(Bytes(), ntuple(_ -> Tuple{Int32,Int}[], 4), ntuple(_ -> Tuple{U
 The open file `catalog.lmdb` of a workspace (see [`Catalog.jl`](Catalog.md)): its LMDB environment
 and the databases of its tables and of its selections, the number under which its entries name
 each type, the type of each number, its batch, and whether the writer writes the batch. Each batch takes the memory of
-the one before, which the writer has written, unless that one was large (see `write_batch!`).
+the one before, which the writer has written, unless the bookkeeper gave back the memory of a large one (see `release_batch!`).
 """
 mutable struct CatalogFile
     const env::LMDB.Environment
