@@ -126,11 +126,6 @@ function with_presorted_indices(arr::AbstractArray{<:AbstractArray{<:Presorted}}
     return with_indices
 end
 
-function extract_values!(pairs, labels)
-    merge!(labels, Dictionary(map(first, pairs)))
-    return map(last, pairs)
-end
-
 function process_mappings(layer::Layer)
     # the labels extracted here are directly related to their positional or named arguments
     # but some may later be remapped using `positional_mapping`

@@ -235,7 +235,7 @@ Base.getindex(workspace::Workspace, x::AbstractString)::AbstractDataItem = only(
 
 function Base.getindex(workspace::Workspace, ids::AbstractVector{<:AbstractString})::ItemTable
     version = wait_processed(workspace, ids)
-    return ItemTable(workspace, version, (@atomic workspace.shared), Int32[number(version, x) for x in ids])
+    return ItemTable(workspace, version, (@atomic workspace.shared), Int32[idkey(version, x) for x in ids])
 end
 
 """
@@ -325,7 +325,7 @@ function ItemTable(data::ItemData, ids, labels, groups, tags, metadata)
     return ItemTable(StructArray(NamedTuple{(:id, :label, :groups, :tags, first.(metadata)..., :data)}((columns..., data))))
 end
 
-# An `ItemTable` of the items at the positions `numbers` in the table `items` of `version`, with
+# An `ItemTable` of the items with the id keys `idkeys` in the table `items` of `version`, with
 # their tags from the shared state `shared`. Its metadata columns are the keys that one of the
 # items has, in alphabetical order; with `every=true`, the metadata columns are all the metadata
 # keys of `version`, as `filter(f, workspace)` gives them to `f`. The columns are copies
@@ -333,8 +333,8 @@ end
 # as it is. The metadata of an item sits in each metadata column at the `ItemKey` of its latest
 # value that has a result, the column `value` of the table `items`. An item without such a value has
 # the key `NO_RESULT`, where every metadata column holds `missing`.
-function ItemTable(workspace::Workspace, version::Version, shared::Shared, numbers::Vector{Int32}; every::Bool=false)
-    copied(cells, at=numbers) = eltype(cells)[(cell = cells[n]; cell isa Vector ? copy(cell) : cell) for n in at]
+function ItemTable(workspace::Workspace, version::Version, shared::Shared, idkeys::Vector{Int32}; every::Bool=false)
+    copied(cells, at=idkeys) = eltype(cells)[(cell = cells[n]; cell isa Vector ? copy(cell) : cell) for n in at]
     columns, ids = version.columns, copied(version.columns.id)
     at = copied(columns.value)
     names = sort!([name for (name, cells) in version.metadata if every || any(key -> cells[key] !== missing, at)])
