@@ -660,13 +660,18 @@ function finish_opening!(workspace::Workspace)::Nothing
     foreach(id -> stated!(workspace, id, workspace.views.views[id]), workspace.views.order)
     catalog_file === nothing || restore_selections!(workspace)
     catalog_file === nothing || restore_orders!(workspace)
-    confirm_code!(workspace)
     restore_outputs!(workspace)
     workspace.pending_sources = nothing
     ## Windows and scripts start from the items as opening placed them.
     @atomic workspace.items.version = Version(catalog, catalog.errors, WorkspaceCounts(), 0)
-    start_tasks!(workspace)
     notify(workspace.opened)
+    ## Comparing the code of every computation with the saved code takes the time of the number of
+    ## computations, and only turns results stale: windows read meanwhile, and a later version
+    ## shows the stale results. The bookkeeper shares its thread with the tasks that waited for
+    ## the opening, so it lets them run first.
+    yield()
+    confirm_code!(workspace)
+    start_tasks!(workspace)
     return nothing
 end
 
