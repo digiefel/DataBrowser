@@ -153,8 +153,8 @@ shows collapsed inside itself.
   tree does not group by shows as a line like any other item, with nothing under it, and its
   members show under their own nearest groups. A project groups by no kind unless it says
   otherwise, so by default the tree is a flat list of every item, the groups among them. After a
-  change of `groupby`, the items move to their new places over the next reads, as the workspace
-  places them again between its other work. The address `grouptypes` lists the kinds of the groups
+  change of `groupby`, and after the workspace opens, the items move to their places over the next
+  reads, as the workspace places them between its other work. The address `grouptypes` lists the kinds of the groups
   of the workspace.
 - The input `items` gives the items at the first level of the tree. With [`AllItems`](@ref), they
   are the items of the workspace that are in no group that the tree groups by, so that every other

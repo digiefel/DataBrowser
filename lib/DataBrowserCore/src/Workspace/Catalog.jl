@@ -39,9 +39,9 @@
 #
 # Opening decodes the computations, the edges and the members of the groups; the items and the
 # values stay in the file until a task reads one of them, a page at a time (see `Saved`).
-# TODO(opening): opening still places every item in the views, which reads every page of the items
-# (see `finish_opening!`). A workspace of up to 10 million items should open in under 1 s (see the
-# steps of docs/plans/catalog.md).
+# TODO(opening): after opening, the bookkeeper still places every item in the views, in batches,
+# which reads every page of the items and keeps them in memory (see `finish_opening!`). A workspace
+# of up to 10 million items should open in under 1 s (see the steps of docs/plans/catalog.md).
 
 const CATALOG_FILENAME = "catalog.lmdb"
 

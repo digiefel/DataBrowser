@@ -648,14 +648,27 @@ function finish_opening!(workspace::Workspace)::Nothing
     end
     empty!(catalog.eager)
     append!(workspace.sources, OpenSource(source, get!(catalog.ids, id(source))) for source in workspace.pending_sources)
-    ## The views show the items of the catalog at once.
-    foreach(x -> (filed!(workspace, x); shown!(workspace, x)), eachkey(IdKey, length(catalog.ids)))
-    ## The sources that the project no longer has leave, with their source items.
-    for x in eachkey(IdKey, length(catalog.ids))
-        isnone(catalog.owner[x]) || any(opened -> opened.idkey == catalog.owner[x], workspace.sources) ||
-            remove_source_item!(workspace, catalog.ids[x])
-    end
     foreach(opened -> catalog.owner[opened.idkey] = opened.idkey, workspace.sources)
+    ## The views show the items of the catalog, and the source items of the sources that the
+    ## project no longer has leave. Both read every item, so the bookkeeper does them in batches
+    ## between its other work, as after a change of `groupby` (see `regroup!`): windows read at
+    ## once, and a view shows the items placed so far until every item has its place.
+    next = Int32(1)
+    function place_batch()
+        stop = time_ns() + PLACING_NS
+        while next <= length(catalog.ids) && time_ns() < stop
+            x = IdKey(next)
+            if isnone(catalog.owner[x]) || any(opened -> opened.idkey == catalog.owner[x], workspace.sources)
+                filed!(workspace, x); shown!(workspace, x)
+            else
+                remove_source_item!(workspace, catalog.ids[x])
+            end
+            next += Int32(1)
+        end
+        next <= length(catalog.ids) && post!(place_batch, workspace)
+        return nothing
+    end
+    post!(place_batch, workspace)
     ## Each view that `databrowser.toml` kept follows its states.
     foreach(id -> stated!(workspace, id, workspace.views.views[id]), workspace.views.order)
     catalog_file === nothing || restore_selections!(workspace)
