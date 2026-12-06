@@ -46,11 +46,10 @@ through every value to find them.
 
 | Step | What it does |
 | --- | --- |
-| 1 | Keep the thread that answers windows free during opening. |
-| 2 | Read ids, labels and metadata from disk, only for the items that a view shows. |
-| 3 | Load the entries of computations from `catalog.lmdb` a page at a time, on first use. |
-| 4 | Read the workspace through every view with `read(workspace, view)` ([views.md](views.md#steps)). |
-| 5 | Note replaced values for their stores when they are replaced, so that closing takes constant time. |
+| 1 | Read ids, labels and metadata from disk, only for the items that a view shows. |
+| 2 | Load the entries of computations from `catalog.lmdb` a page at a time, on first use. |
+| 3 | Read the workspace through every view with `read(workspace, view)` ([views.md](views.md#steps)). |
+| 4 | Note replaced values for their stores when they are replaced, so that closing takes constant time. |
 
 Each step ends with `bench/status.txt` measured and committed.
 

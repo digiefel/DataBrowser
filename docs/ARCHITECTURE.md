@@ -431,6 +431,13 @@ stores, and update any `GROUP` calls that read them. Each source item in `upsert
 `fingerprint(s)` changed, and `read_source!` gives the read of the whole source the new list of
 source items.
 
+The bookkeeper shares the interactive thread with the tasks that answer windows, so `watch!` gives
+it a large batch in slices of at most `SLICE_NS` (1 ms), and windows get answers between them. This
+matters most when a workspace of a million items reopens: the source reports every source item
+again, and the bookkeeper compares each one with the catalog. Also, the list of source items of the
+whole source is built again only when a source item left the source or is new to it, since
+comparing a million ids takes a large part of a second.
+
 ## Priorities, revisions, staleness, and failures
 
 ### Computation states and item readiness

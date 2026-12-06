@@ -159,10 +159,14 @@ they change.
 function read_source!(workspace::Workspace, opened::OpenSource, ids::Vector{String})::Nothing
     catalog, x = workspace.catalog, opened.idkey
     ## The ids, which `catalog.lmdb` saves without their source items, are the fingerprint. The same
-    ## ids are not written again, so that `catalog.lmdb` does not save them again.
-    isequal(catalog.source_item[x], ids) || (catalog.source_item[x] = ids)
+    ## ids are not written again, so that `catalog.lmdb` does not save them again. The list that the
+    ## catalog has already keeps its fingerprint.
+    at = catalog.fingerprint[x]
+    if ids !== catalog.source_item[x]
+        isequal(catalog.source_item[x], ids) || (catalog.source_item[x] = ids)
+        catalog.fingerprint[x] = stable_hash(join(ids, '\n'))
+    end
     catalog.label[x] = label(opened.source)
-    at, catalog.fingerprint[x] = catalog.fingerprint[x], stable_hash(join(ids, '\n'))
     catalog.read[x] == NO_COMPUTATION ? add_read!(workspace, x) : at == catalog.fingerprint[x] || mark_stale!(workspace, catalog.read[x])
     ## It runs before the reads queued earlier, which the queue takes last in first out, so that
     ## the source items show under the group of the source as soon as they arrive.
@@ -206,9 +210,11 @@ function upsert_batch!(workspace::Workspace, opened::OpenSource, upserts::Abstra
     moved = IdKey[]
     taken = filter(upserts) do source_item
         x = catalog.ids[id(source_item)]
-        isnone(x) && return true
+        isnone(x) && return (opened.added = true)
         delete!(opened.conflicts, x.index)
-        catalog.owner[x] in (NO_ID, opened.idkey) && return true
+        catalog.owner[x] == opened.idkey && return true
+        opened.added = true
+        catalog.owner[x] == NO_ID && return true
         catalog.source_item[x] isa Type && (push!(moved, x); return true)
         ## TODO: once the other source removes its source item, this one stays unread until its
         ## source reports it again.
@@ -227,21 +233,23 @@ function upsert_batch!(workspace::Workspace, opened::OpenSource, upserts::Abstra
 end
 
 """
-    apply!(workspace, opened, changes::SourceChanges; upserted=String[])
+    apply!(workspace, opened, changes::SourceChanges; upserted=String[], gone=String[])
 
 Apply one batch of changes that the source `opened` reported: the source items that were removed,
 and the source items that are new or may have changed (the field `upserts`). After a complete batch,
-the source items that this source did not report since its last complete batch leave. The read of
-the whole source follows them.
+the source items `gone`, which this source did not report since its last complete batch, leave. The
+read of the whole source follows them.
 
 Two sources cannot give one id. A source item that another source gave in this session keeps its
 source: the one reported later is not read, and is an error of its source. A source item that the
 catalog has from another source moved between them while the project was closed.
 
+[`watch!`](@ref) splits a large batch into slices, so that no call holds the bookkeeper for long:
 `upserted` holds the ids of the source items of the same batch that [`upsert_batch!`](@ref) added
-before, when [`watch!`](@ref) splits a large batch.
+before, and `gone` the source items that `watch!` found gone.
 """
-function apply!(workspace::Workspace, opened::OpenSource, changes::SourceChanges; upserted::Vector{String}=String[])::Nothing
+function apply!(workspace::Workspace, opened::OpenSource, changes::SourceChanges;
+        upserted::Vector{String}=String[], gone::Vector{String}=String[])::Nothing
     catalog = workspace.catalog
     foreach(x -> delete!(opened.conflicts, catalog.ids[x].index), changes.removals)
     removals = filter(changes.removals) do source_item_id
@@ -250,20 +258,22 @@ function apply!(workspace::Workspace, opened::OpenSource, changes::SourceChanges
     end
     foreach(x -> remove_source_item!(workspace, x), removals)
     upserts = upsert_batch!(workspace, opened, changes.upserts)
-    gone = String[]
     if changes.complete
-        for x in eachkey(IdKey, length(catalog.ids))
-            catalog.owner[x] == opened.idkey && x != opened.idkey && !(x.index in opened.reported) && push!(gone, catalog.ids[x])
-        end
         foreach(x -> remove_source_item!(workspace, x), gone)
         intersect!(opened.conflicts, opened.reported)
         empty!(opened.reported)
         opened.listed = true
     end
-    ## TODO(scale): the read of the source runs again over every source item for each batch of
-    ## changes, so each added file costs the time of all of them; this needs an incremental design.
+    ## The list of the source items changes only when one left or is new to this source. Comparing
+    ## a million ids again would hold the bookkeeper for a large part of a second.
+    ## TODO(scale): a change still makes the read of the source go over every source item, so each
+    ## added file costs the time of all of them; this needs an incremental design.
     ids = something(catalog.source_item[opened.idkey], String[])
-    read_source!(workspace, opened, union(setdiff(ids, removals, gone), upserted, upserts))
+    if opened.added || !isempty(removals) || !isempty(gone)
+        ids = union(setdiff(ids, removals, gone), upserted, upserts)
+    end
+    opened.added = false
+    read_source!(workspace, opened, ids)
     opened.error = isempty(opened.conflicts) ? "" :
         "$(length(opened.conflicts)) source items are not read, because another source has their ids, such as $(catalog.ids[IdKey(first(opened.conflicts))])"
     return nothing

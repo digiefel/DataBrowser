@@ -294,9 +294,6 @@ function wait_workspace_idle!(workspace::Workspace; timeout::Real=60)::Workspace
     return workspace
 end
 
-# The number of source items that the bookkeeper adds at a time (see `watch!`).
-const SOURCE_BATCH = 4096
-
 """
     watch!(workspace, opened)
 
@@ -304,20 +301,45 @@ Internal. The task that takes the source items of the source `opened` from [`wat
 bookkeeper applies each batch with [`apply!`](@ref), the batches found when the workspace opens and
 those that come later alike. A failure of the source shows in the status of the workspace.
 
-The bookkeeper adds the source items of a large batch `SOURCE_BATCH` at a time, so that between two
-parts it serves windows and scripts, as when a source with a million files opens.
+The bookkeeper compares a large batch with the catalog in slices of at most `SLICE_NS`, so that
+between two slices it serves windows and scripts, as when a source with a million files opens.
 """
 function watch!(workspace::Workspace, opened::OpenSource)::Nothing
     token = get_token(workspace.cancel_source)
     report(f) = is_cancellation_requested(token) || onbookkeeper(() -> (f(); changed!(workspace)), workspace)
     function take(changes)
         changes isa SourceError && return report(() -> opened.error = changes.message)
-        parts, upserted = collect(Iterators.partition(changes.upserts, SOURCE_BATCH)), String[]
-        for part in parts[1:end-1]
-            report(() -> append!(upserted, upsert_batch!(workspace, opened, part)))
+        catalog, upserts, upserted, gone = workspace.catalog, changes.upserts, String[], String[]
+        ## The removals come first, as when an id is both removed and upserted in one batch.
+        isempty(changes.removals) || report(() -> apply!(workspace, opened, SourceChanges(empty(upserts), changes.removals, false)))
+        ## The source items of the batch, 64 at a time until the slice ends.
+        next = 1
+        while next <= length(upserts) && !is_cancellation_requested(token)
+            report() do
+                stop = time_ns() + SLICE_NS
+                while next <= length(upserts) && time_ns() < stop
+                    part = next:min(next + 63, length(upserts))
+                    append!(upserted, upsert_batch!(workspace, opened, view(upserts, part)))
+                    next = last(part) + 1
+                end
+            end
         end
-        last = isempty(parts) ? changes.upserts : collect(parts[end])
-        report(() -> apply!(workspace, opened, SourceChanges(last, changes.removals, changes.complete); upserted))
+        ## After a complete batch, the source items of this source that it did not report since its
+        ## last complete batch leave.
+        ## TODO(catalog): this reads the owner of every item, and so every page of the items.
+        x, scanned = 1, !changes.complete
+        while !scanned && !is_cancellation_requested(token)
+            report() do
+                stop = time_ns() + SLICE_NS
+                while x <= length(catalog.ids) && time_ns() < stop
+                    owner = catalog.owner[IdKey(x)]
+                    owner == opened.idkey && IdKey(x) != opened.idkey && !(x in opened.reported) && push!(gone, catalog.ids[IdKey(x)])
+                    x += 1
+                end
+                scanned = x > length(catalog.ids)
+            end
+        end
+        report(() -> apply!(workspace, opened, SourceChanges(empty(upserts), String[], changes.complete); upserted, gone))
     end
     try
         watch_source(opened.source, take; cancel_token=token)

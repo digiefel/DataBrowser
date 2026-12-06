@@ -444,8 +444,9 @@ Trees() = Trees(Dict{String,ViewTree}(), Dict{Type,Bool}())
 A source of the project while the project is open: the source as `open_source` gave it, and the
 key of its id; the id keys of the source items that it reported since its last complete batch
 (see `SourceChanges`), and those that are not read, because another source has their ids; whether
-it sent a complete batch yet, or stopped; and its error, the last failure that it reported until
-its next batch, which says whether it has source items that are not read.
+it reported a source item that its list lacks, since the last batch; whether it sent a complete
+batch yet, or stopped; and its error, the last failure that it reported until its next batch, which
+says whether it has source items that are not read.
 """
 mutable struct OpenSource
     const source::AbstractDataSource
@@ -453,10 +454,11 @@ mutable struct OpenSource
     ## TODO(typed keys): the id keys as integers, which a `BitSet` holds.
     const reported::BitSet
     const conflicts::BitSet
+    added::Bool
     listed::Bool
     error::String
 end
-OpenSource(source::AbstractDataSource, idkey::IdKey) = OpenSource(source, idkey, BitSet(), BitSet(), false, "")
+OpenSource(source::AbstractDataSource, idkey::IdKey) = OpenSource(source, idkey, BitSet(), BitSet(), false, false, "")
 
 """
 One open project and all package-managed state belonging to it.
@@ -598,7 +600,7 @@ function finish_opening!(workspace::Workspace)::Nothing
     left = catalog_file === nothing ? Int32[] : setdiff(saved_sources!(catalog_file, workspace.sources), (opened.idkey.index for opened in workspace.sources))
     next = Int32(isempty(left) ? length(catalog.ids) + 1 : 1)
     function leave_batch()
-        stop = time_ns() + 1_000_000
+        stop = time_ns() + SLICE_NS
         while next <= length(catalog.ids) && time_ns() < stop
             x = IdKey(next)
             isnone(catalog.owner[x]) || any(opened -> opened.idkey == catalog.owner[x], workspace.sources) ||

@@ -68,6 +68,9 @@ const REVOKE_SECONDS = 0.05
 const SPIN_NS = 50_000
 # The longest time that the bookkeeper keeps the interactive thread while it has work (see `bookkeep!`).
 const YIELD_NS = 2_000_000
+# The longest that one function given to the bookkeeper runs when it splits a long task into
+# slices, such as comparing a listing of a million source items with the catalog (see `watch!`).
+const SLICE_NS = 1_000_000
 # The values that the queue `outs` of a worker holds.
 const OUTS = 4096
 # The states of a job in the queue of a worker: waiting, taken by the worker, taken back by the
