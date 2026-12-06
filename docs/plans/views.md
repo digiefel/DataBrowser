@@ -145,8 +145,7 @@ Base.@kwdef struct TreeView <: AbstractView
     expanded::Vector{String} = String[]
     collapsed::Vector{String} = String[]
     failed::String = "hide"
-    filter::Conditions = []                       # section 4
-    search::String = ""                           # words, as `filter` holds today: "run, -old"
+    filter::String = ""                           # a SQL condition, section 4
     sort::String = "label"                        # a SQL ORDER BY, section 4
 end
 ```
@@ -157,7 +156,7 @@ A script can also read a tree that no window shows. A tree shows all items of th
 Core's `read` no longer needs a special case for the tree.
 
 `MetadataTable` works the same way. It returns `(; first, total, names, cells)`, and its fields
-include `first`, `count`, `columns`, `filter`, `search` and `sort`. Its field
+include `first`, `count`, `columns`, `filter` and `sort`. Its field
 `items::Union{Nothing,ViewInput}` is `nothing` for the whole workspace, and an input for selected
 items only.
 
@@ -295,7 +294,7 @@ contract works for any data.
 
 ### 2.5 New names
 
-The rest of this page also defines `Conditions`, the keywords of `items`, and `results`,
+The rest of this page also defines the keywords of `items`, and `results`,
 and section 7 lists the names used in JavaScript. These are all the other new Julia names:
 
 | New name | Why it is needed |
@@ -432,18 +431,26 @@ content in section 5 always covers the whole signal, so panning never reads it a
 | an edit to the fields | Core makes each open view again from its saved form. New fields take their defaults, and removed ones are dropped, as when a workspace reopens today. |
 | an edit to a renderer | DBLive loads the file again and calls `render` with the same state and the same content. |
 | a save and reopen | The state, inputs and selections return from `databrowser.toml`. Until a type is defined, its saved view stays in the file, and it opens when the type is defined. |
-| a script | `write!(tree; search="run")` changes every window of the view, and `read(tree)` returns the content. |
+| a script | `write!(tree; filter="contains(label, 'run')")` changes every window of the view, and `read(tree)` returns the content. |
 | a lost connection | Drawing goes on. After reconnecting, DBLive sends its subscriptions and reads again, as today. |
-| a million items | `read` returns the items on screen. Core updates the order and the filters only for the items that change (section 4.3). |
+| a million items | `read` returns the items on screen. Core updates the order and the filters only for the items that change (section 4.4). |
 
 ## 4. Filtering and sorting
 
-### 4.1 One form for code and the window
+### 4.1 One form for every client
 
-Today, a script can filter with a Julia function, as in `filter(f, workspace)`, and a tree has three
-state fields for filters: `filter`, `tags` and `conditions`. In a condition, the limits of a range
-are text. We want a person and a script to edit the same filter, so a filter becomes a list of
-*conditions*. A condition is a key and a Julia function that takes the value of that key:
+A view's `filter` and `sort` are SQL text over the columns of the items: `id`, `label` and one
+column for each metadata key, with the tables of tags, members and states beside them (see
+[4.4](#44-how-core-answers-a-page)). Text is the one form that every client can send, whatever its
+language, and agents write SQL well. Views pass the text through to Core and never build it.
+
+```julia
+write!(tree; filter="pulse >= 2 AND contains(wafer, 'w1')", sort="pulse DESC, label")
+```
+
+Not everyone knows SQL, so each client translates from what its users write. A Julia client, the
+REPL included, writes a filter as a list of *conditions*, each a key and a Julia function that
+takes the value of that key, and Core's Julia API translates the list into SQL:
 
 ```julia
 write!(tree; filter=[
@@ -453,35 +460,20 @@ write!(tree; filter=[
     :date  => >=(Date(2026, 11, 5)),    # after `using Dates`
     promising,                          # a named function of the whole item
 ])
-write!(tree; sort="pulse DESC, label")
-# largest pulse first, then by label
 ```
 
 Nothing in this syntax is new. Julia already gives `>=(2)`, the function `x -> x >= 2`, as an object
 with the fields `f` (`>=`) and `x` (`2`). In the same way, `contains("w1")` holds the function
 `contains` and the text `"w1"`, and `∋("check")` asks whether a list contains `"check"`. A `!`
-before any of them gives its opposite. Because these objects hold ordinary values, a window can show
-each condition as a key, an operation and a value, and edit every one of them. DataFrames.jl uses
-the same `key => function` pairs in `filter` and `subset`.
+before any of them gives its opposite. Because these objects hold ordinary values, the translation
+reads each condition as a key, an operation and a value. DataFrames.jl uses the same
+`key => function` pairs in `filter` and `subset`.
 
-A key is `:id`, `:label`, `:groups`, `:tags` or a metadata key. The window offers `==`, `!=`, `<`,
-`<=`, `>`, `>=`, `in`, `contains`, `startswith`, `endswith`, `∋` and `ismissing`. A condition in code
-can also use any named function. `promising` is such a function of the project or the script, and
-gets the same item as the function that `filter(f, workspace)` takes today.
-
-`sort` is the text of a SQL `ORDER BY` over the columns of the items: `id`, `label` and one column
-for each metadata key (see [4.4](#44-how-core-answers-a-page)).
-
-The field type of a filter is a new name for a list. Core uses the name to change saved values and
-messages back into conditions, and any workspace view can use it:
-
-```julia
-const Conditions = Vector{Union{Function,Pair{Symbol,<:Function}}}
-```
-
-`search` is what the person types in the search field of the tree: words as today, such as
-`"run, -old"`. It stays a text of its own, because it looks for words in the label and in the kind
-of the item, the label of its type, and a person types it quickly.
+A key is `:id`, `:label`, `:groups`, `:tags` or a metadata key. The operations are `==`, `!=`, `<`,
+`<=`, `>`, `>=`, `in`, `contains`, `startswith`, `endswith`, `∋` and `ismissing`. A named function
+such as `promising`, of the project or the script, takes the whole item; Core registers it with
+DuckDB as a scalar function, so the SQL calls it. A sort can call such a function too, as in
+`ORDER BY roman(label)`. A client's filter builder and its search field write SQL in the same way.
 
 ### 4.2 The rules
 
@@ -498,22 +490,8 @@ of the item, the label of its type, and a person types it quickly.
   holds a matching item shows above it. A condition with `!` hides items everywhere in the tree.
   These rules are the same as today's `only` and `hide`.
 
-Saved views and messages use lists and text, which any language can read and write:
-
-| Julia | In a message, and in `databrowser.toml` |
-| --- | --- |
-| `:pulse => >=(2)` | `["pulse", ">=", 2]` |
-| `:wafer => !contains("w1")` | `["wafer", "!contains", "w1"]` |
-| `:wafer => contains(r"w1"i)`, which ignores case | `["wafer", "contains", {"type": "Regex", "pattern": "w1", "flags": "i"}]` |
-| `:date => >=(Date(2026, 11, 5))` | `["date", ">=", {"type": "Dates.Date", "value": "2026-11-05"}]` |
-| `:pulse => !ismissing` | `["pulse", "!ismissing"]` |
-| `promising`, defined in `Main` | `{"function": "Main.promising"}` |
-| `sort="pulse DESC, label"` | `"pulse DESC, label"` |
-
-Functions of Base use their short names, and other functions include their module. As with a
-`Computed` today, a function must have a name to be saved. Core still uses one without a name for
-the current session and warns that it cannot be saved. The window shows a function of the whole item
-by its name. A person can add, remove or negate it there, and change what it does in its code.
+Messages and `databrowser.toml` hold the SQL text. A function in a condition must have a name, so
+that DuckDB can call it.
 
 ### 4.3 The cost, and the same filters in other views
 
@@ -521,16 +499,11 @@ Any workspace view gets a page of its items from `read(workspace, view)`, with i
 sort as state:
 
 ```julia
-read(workspace, MetadataTable(; first=1, count=40, sort="pulse DESC, label", filter=[:wafer => contains("w1")]))
+read(workspace, MetadataTable(; first=1, count=40, sort="pulse DESC, label", filter="contains(wafer, 'w1')"))
 ```
 
-[4.4](#44-how-core-answers-a-page) describes how Core answers it at 10 million items.
-
-On one thread, with the values of a million items in plain vectors, a comparison of numbers took
-15–19 ms, `contains("w1")` took 30 ms, and the form that ignores case took 53 ms. Sorting a million
-texts in plain order took 0.35 s. These times don't include looking up metadata in Core's tables,
-the order for numbers in labels, the groups of a tree, or the first compilation of a new type of
-condition. While Core does this for the first time, the window shows the last order.
+[4.4](#44-how-core-answers-a-page) describes how Core answers it at 10 million items. While Core
+sorts and filters, the window shows the last order.
 
 ### 4.4 How Core answers a page
 
@@ -556,17 +529,25 @@ read(workspace, MetadataTable(; items=selection(tree), first=1, count=40, sort="
   `"pulse DESC, label"`. Any `ORDER BY` that DuckDB accepts is a valid sort. Items that tie keep the
   order in which they came to the workspace. A `sort` that DuckDB rejects throws an `ArgumentError`
   with DuckDB's message.
-- `filter` and `search` keep the items that meet them (see [4.1](#41-one-form-for-code-and-the-window)
+- `filter` keeps the items that meet it (see [4.1](#41-one-form-for-every-client)
   and [4.2](#42-the-rules)). A group that holds an item that meets them stays on the page too, so
   that a tree can open it.
 - `group` gives the members of one group instead of the first level.
 
-The `read` of a view writes no SQL other than its `sort`, opens no table and holds no transaction.
+The `read` of a view writes no SQL other than its `sort` and `filter`, opens no table and holds no transaction.
 
 #### The order that each view keeps
 
-Each view keeps the order of its items: Core sorts and filters them once, in DuckDB, and each later
-`read` of the view takes from that order. Core sorts them again after the items or the view change.
+Each view instance keeps the order of its items: Core sorts and filters them once, in DuckDB, and
+each later `read` of the view takes its page from that order without sorting again. Core sorts them
+again after the sort, the filter or the items of the view change, and when one item changes, Core
+moves it to its new place without sorting the rest.
+
+The state of a view, such as its `sort`, `filter`, `groupby` and `expanded`, is what the person
+chose: it is small, and `databrowser.toml` keeps it. The order follows from that state and the
+workspace, and its size follows the number of items, so `catalog.lmdb` keeps it under the id of the
+view instance, written periodically with the rest of the file. A reopen therefore does not sort
+again, and a lost order costs one sort.
 
 ```text
   read(workspace, view)        Core                                 catalog.duckdb
@@ -581,50 +562,27 @@ Each view keeps the order of its items: Core sorts and filters them once, in Duc
 Core keeps nothing per item in memory to answer a view, and does nothing per item when a workspace
 opens:
 
-- The data is on disk, in `catalog.duckdb`, and Core reads it by query, for the rows on screen.
+- The data is on disk, in `catalog.duckdb`, and Core reads it by query, for the items on screen.
 - DuckDB sorts and filters. The time of a page follows the size of the page and of the list it
   comes from, not a pass in Julia over every item.
 - Core saves nothing at close. Whatever must be kept is written while the workspace runs, by a
   periodic task.
 
-#### How `catalog.duckdb` is written
-
-The bookkeeper puts each changed row on the bounded write queue of DataBrowserCache, the same one
-that the stores of values use (`Writer`, `RowStore` and `WideRowStore` in `cache_buffer.jl`):
-
-```text
-  bookkeeper ──▶ queue of each table ──▶ writer ──▶ catalog.duckdb
-                 (items, states,          every 2 s, or when a queue
-                  members, tags)          reaches its weight limit;
-                                          the appender writes the rows
-```
-
-- `items` is a `WideRowStore`, which adds a column when a new metadata key appears; `states` is a
-  `RowStore` keyed by id; `members` is a `RowStore` keyed by group and member, so that a changed
-  membership deletes the old pair and appends the new one.
-- When a queue reaches its weight limit, the bookkeeper waits for the writer. This wait is the
-  memory pressure that keeps the queue bounded.
-- The writer writes the batches of all the tables of the file in one transaction, so that a query
-  never sees an item in `states` without its memberships.
-- TODO: today both files save the stamp that keeps them in step when the workspace closes (see
-  [catalog.md](catalog.md)). Under the rule that nothing is saved at close, the writers save it
-  with their writes instead.
+[catalog.md](catalog.md#open-questions) holds the open question of which writer writes
+`catalog.duckdb`.
 
 #### Steps
 
-1. Writes of `catalog.duckdb` go through the write queue, with one transaction per write.
-2. `read(workspace, view)` of every view takes from the order that the view keeps, and the views
-   drop their own queries.
+1. `read(workspace, view)` of every view takes from the order that the view instance keeps, and the
+   views drop their own queries, such as the temporary tables of `TreeView`.
 
-### 4.5 Other forms
+### 4.5 Other forms of conditions in Julia
 
 | Form | Why it isn't used |
 | --- | --- |
 | only plain functions, such as `x -> x.pulse >= 2` | A window can't show or edit their parts, a file can't save functions without names, and a client in another language can't write them. Named functions still hold any other rule. |
 | a struct for conditions, such as today's `MetadataCondition` | It repeats comparisons that Julia already has, and each new one needs new Julia code and window controls. |
 | an expression or a macro, such as `:(pulse >= 2)` | Every client would need to parse Julia, and Core would need to find each name in the right module and compile the code. Grafico has an internal type `Formula`, which the macro `@plot` makes from expressions in a plot, but it has nothing for filters. Grafico has no `@formula`. |
-| text such as `"pulse >= 2"` | It needs a new language and its rules for names, dates and missing values. |
-| SQL | Users would need to know how Core stores values, and a project could not use its own functions. Open: whether a client such as DBLive sends SQL that it builds, or the lists above, is not decided yet (see [10](#10-choices-to-make)). |
 
 ## 5. Data views and panning
 
@@ -980,7 +938,7 @@ drawing code and needs no changes for a new client.
 | Where | Change | Deleted |
 | --- | --- | --- |
 | DataBrowserAPI | `AbstractDataView` and its default method | `kind`, `cast` |
-| Core | ordinary `read` methods for its views; the addresses for content and data; reads again when a view's items or code change; `workspace[input]`, and `members`, `groups` and `items` as described above; conditions, and sorting by SQL text; trees kept by `groupby`; values for views kept up to a total size, and wrapped once as a table if they are one; an end to waits for replaced reads | the special case for `TreeView` in `read`; reading an input by its address; the keywords of `read` that slice values or turn them into others (`rows`, `columns`, `ranges`, `mime` and `as`), and `part`, which does the slicing, where workspace addresses don't use them; `AllItems`; `MetadataCondition`; the tree fields `items`, `tags`, `conditions` and `scrollTop`; the fields `items` and `selection` of `TableView`, and `items` of the other views that show data; `scrollTop` of `MetadataTable`, and `expanded` of `SmartView`, which its `StructureView` keeps instead |
+| Core | ordinary `read` methods for its views; the addresses for content and data; reads again when a view's items or code change; `workspace[input]`, and `members`, `groups` and `items` as described above; filters and sorts as SQL text, and the translation of Julia conditions into SQL; trees kept by `groupby`; values for views kept up to a total size, and wrapped once as a table if they are one; an end to waits for replaced reads | the special case for `TreeView` in `read`; reading an input by its address; the keywords of `read` that slice values or turn them into others (`rows`, `columns`, `ranges`, `mime` and `as`), and `part`, which does the slicing, where workspace addresses don't use them; `AllItems`; `MetadataCondition`; the tree fields `items`, `tags`, `conditions` and `scrollTop`; the fields `items` and `selection` of `TableView`, and `items` of the other views that show data; `scrollTop` of `MetadataTable`, and `expanded` of `SmartView`, which its `StructureView` keeps instead |
 | the host | each read in its own task, with at most one calculating for each subscription; a limit on reads, and a warning with only one interactive thread; `state`, `replaces`, `known` and `unchanged`; replies to writes; typed arrays and figures in any content | `plot.open` for the id of a view: a plot window now opens for a figure |
 | DataBrowserPlots and Grafico | `PlotView` as a view with a `read` method, its `limits` and `mime`; `results` | the state field `plots` |
 | DBLive | the mod object; the `mods` folder; `view` with its functions; a picker for data views and one for conditions | `display`, `fits`, `as` and the empty read that tries out each value; the limit of 20 items, because `SmartView` reads them in pages |
@@ -1010,7 +968,7 @@ If the view is still the default, the write saves it under the name of that type
   table stored by row, so that it can read it by column.
 - Every item in a plot must be ready, or have failed, before it is drawn. A saved plot made by
   `@plot` returns only when its script adds it again, as today.
-- A change to the tree's filter has the cost given in section 4.3. A condition that is turned off
+- A change to the tree's filter has the cost given in section 4.4. A condition that is turned off
   leaves the filter (section 10).
 
 ### 8.3 The first step
@@ -1079,7 +1037,6 @@ These smaller variants of the proposed model were also considered:
    changes nothing. In this proposal, the filter holds only conditions that apply, and a window keeps the
    ones that are turned off until it closes. To keep them after reopening, they need a second list
    in the state, which scripts can also change.
-4. **What a client sends to filter and sort a view.** This proposal has the client send the lists of
-   [4.2](#42-the-rules), and Core writes the SQL for `catalog.duckdb`. The other choice is that a
-   client such as DBLive builds the SQL itself from what the person picks in its sort and filter
-   builder. Core then needs to give clients the names of its tables and columns.
+4. **How a builder shows a filter written as SQL.** A filter builder edits the conditions that it
+   wrote. To show a filter that a person or an agent wrote as SQL, it has to read the SQL back into
+   conditions, or show it as text.
