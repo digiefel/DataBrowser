@@ -698,7 +698,7 @@ function _flush_to_db!(
     batch::Dict{K,BufferMutation{Dict{Symbol,Any}}},
 )::Nothing where {K}
     deleted_keys = K[]
-    rows = Pair{K,Dict{Symbol,Any}}[]
+    rows = sizehint!(Pair{K,Dict{Symbol,Any}}[], length(batch))
     for (key, mutation) in batch
         if mutation.kind === BUFFER_DELETE
             push!(deleted_keys, key)
@@ -926,6 +926,16 @@ end
 # The key of a value in a store file: the name of its type, and the revision of the value.
 const StoredKey = Tuple{String,UInt64}
 
+# Where the store keeps the payload of a key: its location, the storage id of its table and its
+# sequence number; the hex-serialized type of its container, rebuilt on read with
+# `Tables.materializer`; and its number of rows, which sets how many payloads one query of a read
+# takes.
+struct PayloadPlace
+    location::Tuple{UInt16,UInt32}
+    container::String
+    rows::Int
+end
+
 # Tables kept as DuckDB columns, one DuckDB table per set of column names and types, under the key
 # of their value. Writes are queued and written in batches by a background task.
 
@@ -958,12 +968,8 @@ mutable struct TabularFamilyStore <:
     queued_weight::Int
     writing_weight::Int
     weight_limit::Union{Nothing,Int}
-    item_locations::Dict{StoredKey,Tuple{UInt16,UInt32}}
+    places::Dict{StoredKey,PayloadPlace}
     payload_schemas::Dict{PayloadShape,UInt16}
-    ## Hex-serialized container type per stored payload, rebuilt on read via Tables.materializer.
-    containers::Dict{Tuple{UInt16,UInt32},String}
-    ## Number of rows per stored payload, which sets how many payloads one query of a read takes.
-    rows::Dict{Tuple{UInt16,UInt32},Int}
     ## The hex-serialized name of each container type stored so far.
     container_names::IdDict{Type,String}
     next_seq::UInt32
@@ -993,9 +999,7 @@ function TabularFamilyStore(
             column_types VARCHAR[])""")
     ## The locations of the payloads that the file holds are read when a key needs them (see
     ## `learn_locations!`).
-    locations = Dict{StoredKey,Tuple{UInt16,UInt32}}()
-    containers = Dict{Tuple{UInt16,UInt32},String}()
-    rows = Dict{Tuple{UInt16,UInt32},Int}()
+    places = Dict{StoredKey,PayloadPlace}()
     schemas = Dict{PayloadShape,UInt16}()
     for row in _execute_on_duckdb_threads(
             read_connection, "SELECT storage_id, column_names, column_types FROM payload_schemas")
@@ -1026,10 +1030,8 @@ function TabularFamilyStore(
         0,
         0,
         weight_limit,
-        locations,
+        places,
         schemas,
-        containers,
-        rows,
         IdDict{Type,String}(),
         UInt32(max_seq + 1),
     )
@@ -1153,8 +1155,6 @@ function _queue_delete_location!(
     store::TabularFamilyStore,
     location::Tuple{UInt16,UInt32},
 )::Nothing
-    delete!(store.containers, location)
-    delete!(store.rows, location)
     previous = get(store.queued, location, nothing)
     if previous !== nothing && previous.kind === BUFFER_APPEND
         _set_queued!(store, location, nothing)
@@ -1180,17 +1180,17 @@ function Base.append!(
         batch = TabularBodyBatch(
             payload_key, body,
             get!(() -> something(_serialize_hex(typeof(body))), store.container_names, typeof(body)))
-        old_location = get(store.item_locations, payload_key, nothing)
-        old_mutation = old_location === nothing ?
-            nothing : get(store.queued, old_location, nothing)
+        old_place = get(store.places, payload_key, nothing)
+        old_mutation = old_place === nothing ?
+            nothing : get(store.queued, old_place.location, nothing)
         old_weight = _mutation_weight(store, old_mutation)
         ## A writer waits only while the queue is at its limit, which is also when a flush is due.
         while store.weight_limit !== nothing && store.queued_weight - old_weight >= store.weight_limit
             wait(store.writer.condition)
             _writable(store) || return false
-            old_location = get(store.item_locations, payload_key, nothing)
-            old_mutation = old_location === nothing ?
-                nothing : get(store.queued, old_location, nothing)
+            old_place = get(store.places, payload_key, nothing)
+            old_mutation = old_place === nothing ?
+                nothing : get(store.queued, old_place.location, nothing)
             old_weight = _mutation_weight(store, old_mutation)
         end
         shape = _payload_shape(body)
@@ -1207,11 +1207,9 @@ function Base.append!(
         end
         location = (storage_id, store.next_seq)
         store.next_seq += UInt32(1)
-        old_location = pop!(store.item_locations, payload_key, nothing)
-        store.item_locations[payload_key] = location
-        store.containers[location] = batch.container
-        store.rows[location] = _payload_rows(batch.body)
-        old_location === nothing || _queue_delete_location!(store, old_location)
+        old_place = get(store.places, payload_key, nothing)
+        store.places[payload_key] = PayloadPlace(location, batch.container, _payload_rows(batch.body))
+        old_place === nothing || _queue_delete_location!(store, old_place.location)
         _set_queued!(
             store,
             location,
@@ -1226,8 +1224,8 @@ end
 function Base.delete!(store::TabularFamilyStore, payload_key::StoredKey)::Nothing
     lock(store.writer.condition) do
         _writable(store) || return
-        location = pop!(store.item_locations, payload_key, nothing)
-        location === nothing || _queue_delete_location!(store, location)
+        place = pop!(store.places, payload_key, nothing)
+        place === nothing || _queue_delete_location!(store, place.location)
     end
     return nothing
 end
@@ -1256,9 +1254,7 @@ end
 function learn_locations!(store::TabularFamilyStore, found::AbstractVector{Tuple{StoredKey,Tuple{UInt16,UInt32},String,Int}})::Nothing
     lock(store.writer.condition) do
         for (key, location, container, rows) in found
-            store.item_locations[key] = location
-            store.containers[location] = container
-            store.rows[location] = rows
+            store.places[key] = PayloadPlace(location, container, rows)
         end
     end
     return nothing
@@ -1267,7 +1263,7 @@ end
 function Base.haskey(store::TabularFamilyStore, payload_key::StoredKey)::Bool
     return lock(store.writer.condition) do
         _require_open(store)
-        haskey(store.item_locations, payload_key)
+        haskey(store.places, payload_key)
     end
 end
 
@@ -1421,7 +1417,7 @@ const READ_BATCH_PAYLOADS = 1024
 
 """
 Read the stored payloads at `locations`, each as a `NamedTuple` of columns. `locations` gives the
-number of values of each payload, rows times columns.
+number of rows of each payload.
 
 A read is split into queries of at most `READ_BATCH_VALUES` values, and a payload larger than that
 has a query of its own.
@@ -1439,19 +1435,22 @@ function _read_tabular_locations(
     shapes = lock(() -> Dict(storage_id => shape for (shape, storage_id) in store.payload_schemas), store.writer.condition)
     for (storage_id, seqs) in by_storage
         table = _quote_identifier(_payload_table_name(storage_id))
+        names, types = shapes[storage_id]
+        ## The number of values of each payload: its rows times its columns.
+        payload_values(seq) = locations[(storage_id, seq)] * length(names)
         remaining = sort!(seqs)
         while !isempty(remaining)
-            batch, batch_values = 1, locations[(storage_id, remaining[1])]
+            batch, batch_values = 1, payload_values(remaining[1])
             while batch < min(length(remaining), READ_BATCH_PAYLOADS) &&
-                    batch_values + locations[(storage_id, remaining[batch+1])] <= READ_BATCH_VALUES
+                    batch_values + payload_values(remaining[batch+1]) <= READ_BATCH_VALUES
                 batch += 1
-                batch_values += locations[(storage_id, remaining[batch])]
+                batch_values += payload_values(remaining[batch])
             end
             batch_seqs = splice!(remaining, 1:batch)
-            names, types = shapes[storage_id]
+            rows = Dict(seq => locations[(storage_id, seq)] for seq in batch_seqs)
             payloads = all(type -> haskey(DIRECT_READ_TYPES, type), types) ?
-                _read_direct(store, table, storage_id, batch_seqs, names, types) : nothing
-            payloads === nothing && (payloads = _read_converted(store, table, storage_id, batch_seqs))
+                _read_direct(store, table, rows, names, types) : nothing
+            payloads === nothing && (payloads = _read_converted(store, table, rows))
             for seq in batch_seqs
                 rows_by_location[(storage_id, seq)] = payloads[seq]
             end
@@ -1468,16 +1467,17 @@ const DIRECT_READ_TYPES = Dict{String,DataType}(
     "FLOAT" => Float32, "DOUBLE" => Float64)
 
 """
-Read the payloads `seqs` of one payload table whose column types are all in `DIRECT_READ_TYPES`.
+Read the payloads of one payload table whose column types are all in `DIRECT_READ_TYPES`, given by
+their sequence numbers with their numbers of rows in `rows`.
 Each value is copied from the chunks of the query result to its row in its payload, with no other
 copy. `nothing` when a column has a missing value; the caller reads those payloads with
 `_read_converted`.
 """
-function _read_direct(store::TabularFamilyStore, table::String, storage_id::UInt16, seqs::Vector{UInt32}, names, types)
+function _read_direct(store::TabularFamilyStore, table::String, rows::Dict{UInt32,Int}, names, types)
+    seqs = collect(keys(rows))
     element_types = [DIRECT_READ_TYPES[type] for type in types]
     columns = Dict{UInt32,Vector{AbstractVector}}(
-        seq => AbstractVector[Vector{T}(undef, store.rows[(storage_id, seq)]) for T in element_types]
-        for seq in seqs)
+        seq => AbstractVector[Vector{T}(undef, count) for T in element_types] for (seq, count) in rows)
     selected = join([MB_SEQ_COLUMN; MB_ROW_COLUMN; _quote_identifier.(collect(names))], ", ")
     placeholders = join(fill("?", length(seqs)), ", ")
     runs = Run[]
@@ -1511,10 +1511,11 @@ function _read_direct(store::TabularFamilyStore, table::String, storage_id::UInt
 end
 
 """
-Read the payloads `seqs` of one payload table through DuckDB.jl's conversion of the query result to
+Read the payloads of one payload table, given as in `_read_direct`, through DuckDB.jl's conversion of the query result to
 Julia columns, which handles every column type and missing values.
 """
-function _read_converted(store::TabularFamilyStore, table::String, storage_id::UInt16, seqs::Vector{UInt32})
+function _read_converted(store::TabularFamilyStore, table::String, rows::Dict{UInt32,Int})
+    seqs = collect(keys(rows))
     seq_name, row_name = Symbol(MB_SEQ_COLUMN), Symbol(MB_ROW_COLUMN)
     placeholders = join(fill("?", length(seqs)), ", ")
     ## One materialized query, which DuckDB runs on all threads. Its rows come in no order; each
@@ -1528,8 +1529,7 @@ function _read_converted(store::TabularFamilyStore, table::String, storage_id::U
     data_names = Tuple(name for name in keys(result) if name ∉ (seq_name, row_name))
     seq_column, row_column = result[seq_name], result[row_name]
     columns = Dict{UInt32,Vector{AbstractVector}}(
-        seq => AbstractVector[similar(result[name], store.rows[(storage_id, seq)]) for name in data_names]
-        for seq in seqs)
+        seq => AbstractVector[similar(result[name], count) for name in data_names] for (seq, count) in rows)
     runs = _runs!(Run[], columns, seq_column, row_column, length(seq_column))
     for (index, name) in enumerate(data_names)
         _scatter!(runs, index, result[name])
@@ -1572,13 +1572,11 @@ function _scatter!(runs::Vector{Run}, index::Int, values::AbstractVector{T}) whe
 end
 
 """
-Build the columns of the payload at `location` as the type of table it had when written, with
-`Tables.materializer`. `nothing` when that type no longer exists, as after a change of the
+Build the columns of a payload as `hex`, the hex-serialized type of table that it had when written,
+with `Tables.materializer`. `nothing` when that type no longer exists, as after a change of the
 project's code: the value counts as missing, so Core computes it again.
 """
-function _materialize_payload(store::TabularFamilyStore, location::Tuple{UInt16,UInt32}, columns)
-    hex = get(store.containers, location, nothing)
-    hex === nothing && return columns
+function _materialize_payload(hex::String, columns)
     container = try
         _deserialize_hex(hex)
     catch
@@ -1599,42 +1597,41 @@ function Base.read(
     remaining::Vector{StoredKey} = unique(payload_keys)
     results = Dict{StoredKey,Any}()
     while !isempty(remaining)
-        locations = Dict{StoredKey,Tuple{UInt16,UInt32}}()
-        stored_values = Dict{Tuple{UInt16,UInt32},Int}()
+        places = Dict{StoredKey,PayloadPlace}()
+        stored_rows = Dict{Tuple{UInt16,UInt32},Int}()
         lock(store.writer.condition) do
             _require_open(store)
-            columns = Dict(storage_id => length(first(shape)) for (shape, storage_id) in store.payload_schemas)
             for key in remaining
-                location = get(store.item_locations, key, nothing)
-                if location === nothing
+                place = get(store.places, key, nothing)
+                if place === nothing
                     results[key] = nothing
                     continue
                 end
-                handled, data = _pending_tabular_body(store, location)
+                handled, data = _pending_tabular_body(store, place.location)
                 if handled
                     results[key] = data
                 else
-                    locations[key] = location
-                    stored_values[location] = store.rows[location] * columns[first(location)]
+                    places[key] = place
+                    stored_rows[place.location] = place.rows
                 end
             end
         end
-        isempty(locations) && break
-        stored_rows = _read_tabular_locations(store, stored_values)
+        isempty(places) && break
+        stored = _read_tabular_locations(store, stored_rows)
         retry = StoredKey[]
         lock(store.writer.condition) do
             _require_open(store)
-            for (key, location) in locations
-                current_location = get(store.item_locations, key, nothing)
-                if current_location === nothing
+            for (key, place) in places
+                current = get(store.places, key, nothing)
+                if current === nothing
                     results[key] = nothing
                     continue
                 end
-                handled, data = _pending_tabular_body(store, current_location)
+                handled, data = _pending_tabular_body(store, current.location)
                 if handled
                     results[key] = data
-                elseif current_location == location
-                    results[key] = _materialize_payload(store, location, stored_rows[location])
+                elseif current.location == place.location
+                    results[key] = _materialize_payload(place.container, stored[place.location])
                 else
                     push!(retry, key)
                 end
@@ -1714,7 +1711,7 @@ function _flush_to_db!(
     batch::Dict{K,BufferMutation{R}},
 )::Nothing where {K,R}
     deleted_keys = K[]
-    rows = R[]
+    rows = sizehint!(R[], length(batch))
     for (key, mutation) in batch
         if mutation.kind === BUFFER_DELETE
             push!(deleted_keys, key)
@@ -1778,7 +1775,7 @@ function _flush_to_db!(
     },
 )::Nothing
     deleted = Tuple{UInt16,UInt32}[]
-    appends = Pair{Tuple{UInt16,UInt32},TabularBodyBatch}[]
+    appends = sizehint!(Pair{Tuple{UInt16,UInt32},TabularBodyBatch}[], length(batch))
     for (location, mutation) in batch
         if mutation.kind === BUFFER_DELETE
             push!(deleted, location)
@@ -1826,8 +1823,8 @@ function _flush_to_db!(
                     ## the shape.
                     for (location, entry) in part
                         body_columns = Tables.columns(entry.body)
-                        _append_rows!(appender, location[2], _payload_rows(entry.body), Tuple(
-                            Tables.getcolumn(body_columns, Symbol(name)) for name in columns))
+                        _append_rows!(appender, location[2], _payload_rows(entry.body),
+                            ntuple(i -> Tables.getcolumn(body_columns, i), length(columns)))
                     end
                 end
             end
