@@ -104,9 +104,15 @@ const MAX_VERSIONS = 100
 
 # ## Source items
 
-# The first 8 bytes of the SHA-1 of `text`: unlike `hash`, the same in every session, so that
+# The 64-bit FNV-1a hash of the bytes of `text`: unlike `hash`, the same in every session, so that
 # `catalog.lmdb` can save it.
-stable_hash(text::AbstractString)::UInt64 = reinterpret(UInt64, sha1(text)[1:8])[1]
+function stable_hash(text::AbstractString)::UInt64
+    h = 0xcbf29ce484222325
+    for byte in codeunits(text)
+        h = (h ⊻ byte) * 0x00000100000001b3
+    end
+    return h
+end
 
 """
     upsert_source_item!(workspace, opened, source_item)
