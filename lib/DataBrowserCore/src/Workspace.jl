@@ -446,7 +446,8 @@ ViewTree() = ViewTree(nothing, Shown(String[], 0, Int[], Shown[], Int[], 0, true
 
 # What one view with a `sort` keeps from its last read: the entries `sort` that it sorted by, and
 # under the key of each list that it sorted, in `orders`, what the list was sorted from, the ids in
-# the order of the view and the sort key of each (see `ordered!`). A tree view sorts each list that
+# the order of the view, and a place for the sort key of each, which `ordered!` fills only while it
+# searches (see `ordered!`). A tree view sorts each list that
 # it shows, and another view the rows of its input.
 mutable struct ViewOrder
     sort::Vector{Tuple{Symbol,Function,Bool}}

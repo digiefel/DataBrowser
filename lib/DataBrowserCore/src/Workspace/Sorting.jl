@@ -172,9 +172,9 @@ Internal. The ids `ids` of the list `list` of a view in the order of its entries
 where `source` is what `ids` was taken from. The view keeps the order in `order.orders`, so a later
 call with the same `source` gives it back at once. After a change of `source`, the ids that left
 the list leave the order, and each id that joined goes into it by a binary search, while the
-others keep their place. The sort key of an id is computed the first time that a search compares
-it, so an order that the catalog saved (see `restore_orders!`) needs the keys of only the ids
-that the searches pass. The caller holds the lock of the trees. Every view with a `sort` orders
+others keep their place. The view keeps no sort keys: a search computes the key of each id that it
+compares, so placing an id that joined computes about `log2(length(ids))` keys, and an order that
+the catalog saved (see `restore_orders!`) needs nothing more. The caller holds the lock of the trees. Every view with a `sort` orders
 its lists so: a tree view each list that it shows, and another view the rows of its input (see
 `item_rows`).
 """
@@ -213,6 +213,8 @@ function ordered!(order::ViewOrder, version::Version, list, ids::Vector{String},
         n = place
     end
     append!(found, view(staying, n:length(staying))); append!(found_keys, view(keys, n:length(keys)))
-    order.orders[list] = (source, found, found_keys)
+    ## The sort keys take more memory than the ids, as a text keeps its runs: the view keeps none,
+    ## and the next search computes those that it compares.
+    order.orders[list] = (source, found, fill!(found_keys, nothing))
     return found
 end
