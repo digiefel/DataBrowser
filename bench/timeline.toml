@@ -1,670 +1,670 @@
 [[spans]]
-stop = 1.796518366689059e9
+stop = 1.796519443143719e9
 name = "prepare"
-start = 1.7965183666801e9
+start = 1.796519443135787e9
 row = "run"
 [[spans]]
-stop = 1.796518370424422e9
+stop = 1.796519446926744e9
 name = "cache"
-start = 1.796518366689096e9
+start = 1.796519443143755e9
 row = "cache"
 [[spans]]
-stop = 1.796518370527924e9
+stop = 1.79651944703499e9
 name = "open 2500"
-start = 1.796518370424683e9
+start = 1.796519446926968e9
 row = "scaling memory"
 [[spans]]
-stop = 1.796518370556252e9
+stop = 1.796519447063262e9
 name = "close 2500"
-start = 1.796518370528273e9
+start = 1.796519447035327e9
 row = "scaling memory"
 [[spans]]
-stop = 1.796518370587716e9
+stop = 1.796519447081309e9
 name = "reopen 2500"
-start = 1.796518370556272e9
+start = 1.796519447063288e9
 row = "scaling memory"
 [[spans]]
-stop = 1.796518370778927e9
+stop = 1.796519447272045e9
 name = "open 10000"
-start = 1.796518370613763e9
+start = 1.796519447116778e9
 row = "scaling memory"
 [[spans]]
-stop = 1.796518370826229e9
+stop = 1.796519447360086e9
 name = "close 10000"
-start = 1.796518370780323e9
+start = 1.796519447273397e9
 row = "scaling memory"
 [[spans]]
-stop = 1.796518370884874e9
+stop = 1.79651944741391e9
 name = "reopen 10000"
-start = 1.79651837082624e9
+start = 1.796519447360105e9
 row = "scaling memory"
 [[spans]]
-stop = 1.796518371519423e9
+stop = 1.796519448121634e9
 name = "open 40000"
-start = 1.796518370919393e9
+start = 1.796519447457689e9
 row = "scaling memory"
 [[spans]]
-stop = 1.79651837165679e9
+stop = 1.796519448259098e9
 name = "close 40000"
-start = 1.796518371531977e9
+start = 1.796519448128149e9
 row = "scaling memory"
 [[spans]]
-stop = 1.796518371863104e9
+stop = 1.796519448469556e9
 name = "reopen 40000"
-start = 1.796518371656808e9
+start = 1.796519448259112e9
 row = "scaling memory"
 [[spans]]
-stop = 1.79651837197027e9
+stop = 1.796519448602726e9
 name = "open 2500"
-start = 1.796518371911233e9
+start = 1.796519448547585e9
 row = "scaling duckdb"
 [[spans]]
-stop = 1.796518372045028e9
+stop = 1.796519448679188e9
 name = "close 2500"
-start = 1.796518371970602e9
+start = 1.79651944860306e9
 row = "scaling duckdb"
 [[spans]]
-stop = 1.796518372087007e9
+stop = 1.796519448697103e9
 name = "reopen 2500"
-start = 1.79651837204504e9
+start = 1.796519448679206e9
 row = "scaling duckdb"
 [[spans]]
-stop = 1.79651837229378e9
+stop = 1.796519449036191e9
 name = "open 10000"
-start = 1.796518372114307e9
+start = 1.796519448723811e9
 row = "scaling duckdb"
 [[spans]]
-stop = 1.796518372571667e9
+stop = 1.796519449198754e9
 name = "close 10000"
-start = 1.796518372295236e9
+start = 1.796519449037551e9
 row = "scaling duckdb"
 [[spans]]
-stop = 1.796518372624443e9
+stop = 1.796519449259937e9
 name = "reopen 10000"
-start = 1.796518372571685e9
+start = 1.796519449198771e9
 row = "scaling duckdb"
 [[spans]]
-stop = 1.796518373314871e9
+stop = 1.79651944992555e9
 name = "open 40000"
-start = 1.79651837266117e9
+start = 1.796519449294276e9
 row = "scaling duckdb"
 [[spans]]
-stop = 1.796518373853591e9
+stop = 1.796519450473189e9
 name = "close 40000"
-start = 1.79651837332253e9
+start = 1.796519449931998e9
 row = "scaling duckdb"
 [[spans]]
-stop = 1.796518374064601e9
+stop = 1.796519450742079e9
 name = "reopen 40000"
-start = 1.796518373853611e9
+start = 1.796519450473204e9
 row = "scaling duckdb"
 [[spans]]
-stop = 1.796518374126827e9
+stop = 1.796519450818091e9
 name = "warmup"
-start = 1.79651836668909e9
+start = 1.796519443143749e9
 row = "run"
 [[spans]]
-stop = 1.79651837424296e9
+stop = 1.796519450936913e9
 name = "GC"
-start = 1.796518374126864e9
+start = 1.79651945081813e9
 row = "run"
 [[spans]]
-stop = 1.796518375297495e9
+stop = 1.79651945203872e9
 name = "cache"
-start = 1.796518374242985e9
+start = 1.796519450936933e9
 row = "cache"
 [[spans]]
-stop = 1.796518375377815e9
+stop = 1.796519452078849e9
 name = "open 2500"
-start = 1.796518375297707e9
+start = 1.79651945203914e9
 row = "scaling memory"
 [[spans]]
-stop = 1.796518375404585e9
+stop = 1.796519452106889e9
 name = "close 2500"
-start = 1.796518375378146e9
+start = 1.796519452079174e9
 row = "scaling memory"
 [[spans]]
-stop = 1.796518375422743e9
+stop = 1.796519452180903e9
 name = "reopen 2500"
-start = 1.796518375404595e9
+start = 1.796519452106901e9
 row = "scaling memory"
 [[spans]]
-stop = 1.796518375615343e9
+stop = 1.796519452354834e9
 name = "open 10000"
-start = 1.796518375450032e9
+start = 1.796519452217488e9
 row = "scaling memory"
 [[spans]]
-stop = 1.796518375658717e9
+stop = 1.796519452402507e9
 name = "close 10000"
-start = 1.796518375616736e9
+start = 1.796519452356163e9
 row = "scaling memory"
 [[spans]]
-stop = 1.796518375734975e9
+stop = 1.796519452454858e9
 name = "reopen 10000"
-start = 1.79651837565873e9
+start = 1.796519452402521e9
 row = "scaling memory"
 [[spans]]
-stop = 1.796518376265613e9
+stop = 1.796519453006917e9
 name = "open 40000"
-start = 1.796518375755909e9
+start = 1.796519452490163e9
 row = "scaling memory"
 [[spans]]
-stop = 1.796518376395681e9
+stop = 1.796519453140802e9
 name = "close 40000"
-start = 1.796518376271709e9
+start = 1.79651945301356e9
 row = "scaling memory"
 [[spans]]
-stop = 1.796518376624022e9
+stop = 1.796519453425321e9
 name = "reopen 40000"
-start = 1.796518376395697e9
+start = 1.796519453140819e9
 row = "scaling memory"
 [[spans]]
-stop = 1.79651837681379e9
+stop = 1.796519453558182e9
 name = "open 2500"
-start = 1.796518376758822e9
+start = 1.796519453488888e9
 row = "scaling duckdb"
 [[spans]]
-stop = 1.796518376886697e9
+stop = 1.796519453636688e9
 name = "close 2500"
-start = 1.796518376814109e9
+start = 1.796519453558508e9
 row = "scaling duckdb"
 [[spans]]
-stop = 1.796518376904691e9
+stop = 1.796519453654079e9
 name = "reopen 2500"
-start = 1.796518376886714e9
+start = 1.796519453636709e9
 row = "scaling duckdb"
 [[spans]]
-stop = 1.796518377127076e9
+stop = 1.79651945385621e9
 name = "open 10000"
-start = 1.796518376931479e9
+start = 1.796519453680079e9
 row = "scaling duckdb"
 [[spans]]
-stop = 1.796518377296396e9
+stop = 1.796519454023798e9
 name = "close 10000"
-start = 1.796518377137772e9
+start = 1.796519453866834e9
 row = "scaling duckdb"
 [[spans]]
-stop = 1.796518377348916e9
+stop = 1.796519454075795e9
 name = "reopen 10000"
-start = 1.796518377296412e9
+start = 1.796519454023813e9
 row = "scaling duckdb"
 [[spans]]
-stop = 1.79651837808244e9
+stop = 1.796519454856638e9
 name = "open 40000"
-start = 1.796518377369573e9
+start = 1.79651945411218e9
 row = "scaling duckdb"
 [[spans]]
-stop = 1.796518378627317e9
+stop = 1.796519455416321e9
 name = "close 40000"
-start = 1.796518378089511e9
+start = 1.79651945486313e9
 row = "scaling duckdb"
 [[spans]]
-stop = 1.796518378850694e9
+stop = 1.796519455613162e9
 name = "reopen 40000"
-start = 1.796518378627333e9
+start = 1.79651945541634e9
 row = "scaling duckdb"
 [[spans]]
-stop = 1.796518378918886e9
+stop = 1.796519455696445e9
 name = "repeat 1"
-start = 1.796518374126851e9
+start = 1.796519450818118e9
 row = "run"
 [[spans]]
-stop = 1.796518379027494e9
+stop = 1.796519455812129e9
 name = "GC"
-start = 1.7965183789189e9
+start = 1.79651945569646e9
 row = "run"
 [[spans]]
-stop = 1.796518380088999e9
+stop = 1.796519456938143e9
 name = "cache"
-start = 1.796518379027504e9
+start = 1.796519455812138e9
 row = "cache"
 [[spans]]
-stop = 1.796518380141736e9
+stop = 1.796519456977476e9
 name = "open 2500"
-start = 1.796518380089214e9
+start = 1.796519456938311e9
 row = "scaling memory"
 [[spans]]
-stop = 1.796518380169336e9
+stop = 1.796519457003854e9
 name = "close 2500"
-start = 1.79651838014207e9
+start = 1.796519456977805e9
 row = "scaling memory"
 [[spans]]
-stop = 1.796518380187355e9
+stop = 1.79651945702158e9
 name = "reopen 2500"
-start = 1.796518380169351e9
+start = 1.796519457003868e9
 row = "scaling memory"
 [[spans]]
-stop = 1.796518380402656e9
+stop = 1.796519457237363e9
 name = "open 10000"
-start = 1.796518380215133e9
+start = 1.79651945709794e9
 row = "scaling memory"
 [[spans]]
-stop = 1.796518380449391e9
+stop = 1.796519457285014e9
 name = "close 10000"
-start = 1.796518380404024e9
+start = 1.796519457238735e9
 row = "scaling memory"
 [[spans]]
-stop = 1.796518380509472e9
+stop = 1.796519457338693e9
 name = "reopen 10000"
-start = 1.79651838044941e9
+start = 1.796519457285027e9
 row = "scaling memory"
 [[spans]]
-stop = 1.796518381130724e9
+stop = 1.796519457944248e9
 name = "open 40000"
-start = 1.796518380543402e9
+start = 1.796519457373842e9
 row = "scaling memory"
 [[spans]]
-stop = 1.79651838126283e9
+stop = 1.796519458077557e9
 name = "close 40000"
-start = 1.796518381136696e9
+start = 1.796519457950678e9
 row = "scaling memory"
 [[spans]]
-stop = 1.79651838145525e9
+stop = 1.796519458288848e9
 name = "reopen 40000"
-start = 1.796518381262847e9
+start = 1.796519458077575e9
 row = "scaling memory"
 [[spans]]
-stop = 1.796518381585542e9
+stop = 1.796519458479644e9
 name = "open 2500"
-start = 1.796518381529891e9
+start = 1.796519458421745e9
 row = "scaling duckdb"
 [[spans]]
-stop = 1.79651838165767e9
+stop = 1.796519458554651e9
 name = "close 2500"
-start = 1.796518381585887e9
+start = 1.796519458479966e9
 row = "scaling duckdb"
 [[spans]]
-stop = 1.796518381675603e9
+stop = 1.796519458572123e9
 name = "reopen 2500"
-start = 1.796518381657692e9
+start = 1.79651945855467e9
 row = "scaling duckdb"
 [[spans]]
-stop = 1.796518381878535e9
+stop = 1.796519458774251e9
 name = "open 10000"
-start = 1.796518381702609e9
+start = 1.796519458600361e9
 row = "scaling duckdb"
 [[spans]]
-stop = 1.796518382039057e9
+stop = 1.796519458933808e9
 name = "close 10000"
-start = 1.796518381879941e9
+start = 1.796519458775597e9
 row = "scaling duckdb"
 [[spans]]
-stop = 1.796518382092946e9
+stop = 1.796519458993515e9
 name = "reopen 10000"
-start = 1.796518382039076e9
+start = 1.796519458933828e9
 row = "scaling duckdb"
 [[spans]]
-stop = 1.796518382817366e9
+stop = 1.796519459714991e9
 name = "open 40000"
-start = 1.796518382127639e9
+start = 1.796519459028762e9
 row = "scaling duckdb"
 [[spans]]
-stop = 1.796518383338341e9
+stop = 1.796519460243677e9
 name = "close 40000"
-start = 1.796518382824455e9
+start = 1.796519459721049e9
 row = "scaling duckdb"
 [[spans]]
-stop = 1.796518383599251e9
+stop = 1.796519460449751e9
 name = "reopen 40000"
-start = 1.796518383338362e9
+start = 1.796519460243694e9
 row = "scaling duckdb"
 [[spans]]
-stop = 1.796518383661036e9
+stop = 1.796519460512937e9
 name = "repeat 2"
-start = 1.796518378918899e9
+start = 1.796519455696459e9
 row = "run"
 [[spans]]
-stop = 1.796518383741185e9
+stop = 1.796519460620942e9
 name = "GC"
-start = 1.796518383661048e9
+start = 1.796519460512949e9
 row = "run"
 [[spans]]
-stop = 1.796518384781085e9
+stop = 1.796519461704851e9
 name = "cache"
-start = 1.796518383741194e9
+start = 1.796519460620952e9
 row = "cache"
 [[spans]]
-stop = 1.796518384826309e9
+stop = 1.796519461772989e9
 name = "open 2500"
-start = 1.796518384781301e9
+start = 1.796519461705037e9
 row = "scaling memory"
 [[spans]]
-stop = 1.796518384853509e9
+stop = 1.796519461809207e9
 name = "close 2500"
-start = 1.796518384826639e9
+start = 1.796519461773328e9
 row = "scaling memory"
 [[spans]]
-stop = 1.796518384871832e9
+stop = 1.796519461828073e9
 name = "reopen 2500"
-start = 1.796518384853525e9
+start = 1.796519461809215e9
 row = "scaling memory"
 [[spans]]
-stop = 1.796518385045209e9
+stop = 1.796519462027251e9
 name = "open 10000"
-start = 1.796518384898175e9
+start = 1.796519461855081e9
 row = "scaling memory"
 [[spans]]
-stop = 1.796518385092144e9
+stop = 1.796519462071868e9
 name = "close 10000"
-start = 1.79651838504657e9
+start = 1.796519462028575e9
 row = "scaling memory"
 [[spans]]
-stop = 1.796518385145363e9
+stop = 1.796519462124841e9
 name = "reopen 10000"
-start = 1.79651838509216e9
+start = 1.79651946207188e9
 row = "scaling memory"
 [[spans]]
-stop = 1.796518385762692e9
+stop = 1.796519462760912e9
 name = "open 40000"
-start = 1.796518385180228e9
+start = 1.796519462160524e9
 row = "scaling memory"
 [[spans]]
-stop = 1.796518385895696e9
+stop = 1.79651946289433e9
 name = "close 40000"
-start = 1.796518385769827e9
+start = 1.796519462767506e9
 row = "scaling memory"
 [[spans]]
-stop = 1.796518386094429e9
+stop = 1.796519463102699e9
 name = "reopen 40000"
-start = 1.796518385895711e9
+start = 1.796519462894346e9
 row = "scaling memory"
 [[spans]]
-stop = 1.796518386232253e9
+stop = 1.796519463220635e9
 name = "open 2500"
-start = 1.796518386157283e9
+start = 1.79651946316535e9
 row = "scaling duckdb"
 [[spans]]
-stop = 1.796518386305987e9
+stop = 1.796519463290408e9
 name = "close 2500"
-start = 1.796518386232607e9
+start = 1.796519463220948e9
 row = "scaling duckdb"
 [[spans]]
-stop = 1.796518386323438e9
+stop = 1.796519463326866e9
 name = "reopen 2500"
-start = 1.796518386306003e9
+start = 1.796519463290419e9
 row = "scaling duckdb"
 [[spans]]
-stop = 1.796518386628365e9
+stop = 1.796519463533978e9
 name = "open 10000"
-start = 1.796518386350668e9
+start = 1.796519463352362e9
 row = "scaling duckdb"
 [[spans]]
-stop = 1.796518386795939e9
+stop = 1.796519463692093e9
 name = "close 10000"
-start = 1.796518386629726e9
+start = 1.796519463535375e9
 row = "scaling duckdb"
 [[spans]]
-stop = 1.796518386848112e9
+stop = 1.796519463744355e9
 name = "reopen 10000"
-start = 1.796518386795952e9
+start = 1.79651946369211e9
 row = "scaling duckdb"
 [[spans]]
-stop = 1.796518387490166e9
+stop = 1.796519464544425e9
 name = "open 40000"
-start = 1.796518386868998e9
+start = 1.796519463780574e9
 row = "scaling duckdb"
 [[spans]]
-stop = 1.79651838801709e9
+stop = 1.796519465107903e9
 name = "close 40000"
-start = 1.796518387497206e9
+start = 1.796519464550946e9
 row = "scaling duckdb"
 [[spans]]
-stop = 1.796518388253213e9
+stop = 1.796519465297063e9
 name = "reopen 40000"
-start = 1.796518388017109e9
+start = 1.796519465107922e9
 row = "scaling duckdb"
 [[spans]]
-stop = 1.796518388314052e9
+stop = 1.79651946536208e9
 name = "repeat 3"
-start = 1.796518383661048e9
+start = 1.796519460512949e9
 row = "run"
 [[spans]]
-stop = 1.796518439467173e9
+stop = 1.796519513349599e9
 name = "reopen"
-start = 1.796518388456882e9
+start = 1.79651946550586e9
 row = "run"
 [[spans]]
-stop = 1.796518439768604e9
+stop = 1.796519513610854e9
 name = "loop 20 × 100000 µs"
-start = 1.796518439467938e9
+start = 1.796519513350431e9
 row = "work 10t"
 [[spans]]
-stop = 1.796518441319511e9
+stop = 1.796519515207251e9
 name = "scan 20 × 100000 µs"
-start = 1.796518439768872e9
+start = 1.796519513611728e9
 row = "work 10t"
 [[spans]]
-stop = 1.796518441994331e9
+stop = 1.796519515830725e9
 name = "loop 20 × 100000 µs"
-start = 1.796518441788633e9
+start = 1.796519515630563e9
 row = "work 10t"
 [[spans]]
-stop = 1.796518443542397e9
+stop = 1.796519517419794e9
 name = "scan 20 × 100000 µs"
-start = 1.79651844199455e9
+start = 1.796519515832268e9
 row = "work 10t"
 [[spans]]
-stop = 1.79651844380687e9
+stop = 1.796519517681535e9
 name = "loop 20 × 100000 µs"
-start = 1.79651844360534e9
+start = 1.796519517480483e9
 row = "work 10t"
 [[spans]]
-stop = 1.796518445352383e9
+stop = 1.79651951926532e9
 name = "scan 20 × 100000 µs"
-start = 1.796518443807105e9
+start = 1.796519517682032e9
 row = "work 10t"
 [[spans]]
-stop = 1.796518445620206e9
+stop = 1.796519519529739e9
 name = "loop 20 × 100000 µs"
-start = 1.796518445418584e9
+start = 1.796519519327885e9
 row = "work 10t"
 [[spans]]
-stop = 1.796518447195702e9
+stop = 1.79651952110631e9
 name = "scan 20 × 100000 µs"
-start = 1.796518445620438e9
+start = 1.796519519529924e9
 row = "work 10t"
 [[spans]]
-stop = 1.796518447534532e9
+stop = 1.796519521447807e9
 name = "loop 20000 × 100 µs"
-start = 1.79651844722286e9
+start = 1.796519521142479e9
 row = "work 10t"
 [[spans]]
-stop = 1.796518448106418e9
+stop = 1.796519522035068e9
 name = "scan 20000 × 100 µs"
-start = 1.796518447534783e9
+start = 1.796519521449019e9
 row = "work 10t"
 [[spans]]
-stop = 1.796518448553001e9
+stop = 1.796519522455994e9
 name = "loop 20000 × 100 µs"
-start = 1.796518448254358e9
+start = 1.796519522166477e9
 row = "work 10t"
 [[spans]]
-stop = 1.796518449124408e9
+stop = 1.796519523023782e9
 name = "scan 20000 × 100 µs"
-start = 1.796518448553253e9
+start = 1.796519522456257e9
 row = "work 10t"
 [[spans]]
-stop = 1.796518449560292e9
+stop = 1.796519523452301e9
 name = "loop 20000 × 100 µs"
-start = 1.796518449270148e9
+start = 1.796519523161389e9
 row = "work 10t"
 [[spans]]
-stop = 1.796518450126829e9
+stop = 1.796519524036845e9
 name = "scan 20000 × 100 µs"
-start = 1.796518449561851e9
+start = 1.79651952345253e9
 row = "work 10t"
 [[spans]]
-stop = 1.796518450575053e9
+stop = 1.796519524458894e9
 name = "loop 20000 × 100 µs"
-start = 1.796518450269943e9
+start = 1.796519524173764e9
 row = "work 10t"
 [[spans]]
-stop = 1.796518451153754e9
+stop = 1.796519525039882e9
 name = "scan 20000 × 100 µs"
-start = 1.796518450575309e9
+start = 1.796519524460458e9
 row = "work 10t"
 [[spans]]
-stop = 1.796518451231504e9
+stop = 1.796519525115007e9
 name = "work scans"
-start = 1.796518439467689e9
+start = 1.796519513350349e9
 row = "run"
 [[spans]]
-stop = 1.796518473724623e9
+stop = 1.796519547728419e9
 name = "work 1t"
-start = 1.796518451261274e9
+start = 1.796519525144085e9
 row = "processes"
 [[spans]]
-stop = 1.796518456561483e9
+stop = 1.796519530534859e9
 name = "loop 20 × 100000 µs"
-start = 1.796518454265362e9
+start = 1.79651952824291e9
 row = "work 1t"
 [[spans]]
-stop = 1.796518461146346e9
+stop = 1.796519535147086e9
 name = "scan 20 × 100000 µs"
-start = 1.796518456561796e9
+start = 1.796519530535141e9
 row = "work 1t"
 [[spans]]
-stop = 1.796518463258303e9
+stop = 1.796519537263147e9
 name = "loop 20 × 100000 µs"
-start = 1.796518461258179e9
+start = 1.796519535261952e9
 row = "work 1t"
 [[spans]]
-stop = 1.796518465284235e9
+stop = 1.796519539291376e9
 name = "scan 20 × 100000 µs"
-start = 1.796518463258533e9
+start = 1.79651953726338e9
 row = "work 1t"
 [[spans]]
-stop = 1.796518467356285e9
+stop = 1.796519541370707e9
 name = "loop 20 × 100000 µs"
-start = 1.796518465355834e9
+start = 1.796519539370397e9
 row = "work 1t"
 [[spans]]
-stop = 1.796518469386275e9
+stop = 1.796519543400516e9
 name = "scan 20 × 100000 µs"
-start = 1.796518467356495e9
+start = 1.796519541371272e9
 row = "work 1t"
 [[spans]]
-stop = 1.79651847146243e9
+stop = 1.796519545474714e9
 name = "loop 20 × 100000 µs"
-start = 1.796518469462093e9
+start = 1.796519543474258e9
 row = "work 1t"
 [[spans]]
-stop = 1.796518473492822e9
+stop = 1.796519547503868e9
 name = "scan 20 × 100000 µs"
-start = 1.796518471462649e9
+start = 1.796519545474927e9
 row = "work 1t"
 [[spans]]
-stop = 1.796518493546887e9
+stop = 1.796519567632784e9
 name = "work 4t"
-start = 1.796518473757466e9
+start = 1.796519547763482e9
 row = "processes"
 [[spans]]
-stop = 1.796518477117462e9
+stop = 1.796519551194489e9
 name = "loop 20 × 100000 µs"
-start = 1.796518476485524e9
+start = 1.796519550552279e9
 row = "work 4t"
 [[spans]]
-stop = 1.796518480985348e9
+stop = 1.796519555078836e9
 name = "scan 20 × 100000 µs"
-start = 1.796518477117732e9
+start = 1.796519551195944e9
 row = "work 4t"
 [[spans]]
-stop = 1.796518481567209e9
+stop = 1.796519555662204e9
 name = "loop 20 × 100000 µs"
-start = 1.79651848106709e9
+start = 1.796519555161872e9
 row = "work 4t"
 [[spans]]
-stop = 1.796518483103632e9
+stop = 1.796519557245995e9
 name = "scan 20 × 100000 µs"
-start = 1.796518481568379e9
+start = 1.796519555662426e9
 row = "work 4t"
 [[spans]]
-stop = 1.796518483648527e9
+stop = 1.796519557799856e9
 name = "loop 20 × 100000 µs"
-start = 1.796518483147783e9
+start = 1.796519557299497e9
 row = "work 4t"
 [[spans]]
-stop = 1.796518485185569e9
+stop = 1.796519559338575e9
 name = "scan 20 × 100000 µs"
-start = 1.796518483648759e9
+start = 1.796519557800088e9
 row = "work 4t"
 [[spans]]
-stop = 1.796518485737032e9
+stop = 1.796519559883473e9
 name = "loop 20 × 100000 µs"
-start = 1.796518485236866e9
+start = 1.796519559382701e9
 row = "work 4t"
 [[spans]]
-stop = 1.796518487273724e9
+stop = 1.796519561416737e9
 name = "scan 20 × 100000 µs"
-start = 1.796518485737273e9
+start = 1.79651955988504e9
 row = "work 4t"
 [[spans]]
-stop = 1.796518487907723e9
+stop = 1.796519562012748e9
 name = "loop 20000 × 100 µs"
-start = 1.796518487310806e9
+start = 1.796519561442015e9
 row = "work 4t"
 [[spans]]
-stop = 1.79651848871979e9
+stop = 1.796519562828557e9
 name = "scan 20000 × 100 µs"
-start = 1.796518487907972e9
+start = 1.796519562014334e9
 row = "work 4t"
 [[spans]]
-stop = 1.796518489420199e9
+stop = 1.796519563518653e9
 name = "loop 20000 × 100 µs"
-start = 1.796518488842288e9
+start = 1.79651956294448e9
 row = "work 4t"
 [[spans]]
-stop = 1.796518490232272e9
+stop = 1.796519564335711e9
 name = "scan 20000 × 100 µs"
-start = 1.79651848942044e9
+start = 1.796519563519802e9
 row = "work 4t"
 [[spans]]
-stop = 1.79651849093759e9
+stop = 1.796519565024705e9
 name = "loop 20000 × 100 µs"
-start = 1.796518490361319e9
+start = 1.796519564450007e9
 row = "work 4t"
 [[spans]]
-stop = 1.796518491750398e9
+stop = 1.796519565832639e9
 name = "scan 20000 × 100 µs"
-start = 1.796518490937839e9
+start = 1.796519565026284e9
 row = "work 4t"
 [[spans]]
-stop = 1.796518492451608e9
+stop = 1.796519566527262e9
 name = "loop 20000 × 100 µs"
-start = 1.796518491873627e9
+start = 1.796519565952846e9
 row = "work 4t"
 [[spans]]
-stop = 1.796518493261821e9
+stop = 1.796519567344332e9
 name = "scan 20000 × 100 µs"
-start = 1.796518492451851e9
+start = 1.796519566528454e9
 row = "work 4t"
 [[spans]]
-stop = 1.796518493547702e9
+stop = 1.796519567633788e9
 name = "work processes"
-start = 1.79651845123152e9
+start = 1.796519525115022e9
 row = "run"
 [[spans]]
-stop = 1.796518507136488e9
+stop = 1.796519581415018e9
 name = "startup open"
-start = 1.796518493547874e9
+start = 1.796519567633966e9
 row = "processes"
 [[spans]]
-stop = 1.796518518923989e9
+stop = 1.796519593290268e9
 name = "startup reopen"
-start = 1.796518507136613e9
+start = 1.796519581415155e9
 row = "processes"
 [[spans]]
-stop = 1.796518518925288e9
+stop = 1.796519593291605e9
 name = "startup"
-start = 1.796518493547724e9
+start = 1.796519567633808e9
 row = "run"
 [[spans]]
-stop = 1.7965183666801e9
+stop = 1.796519443135787e9
 name = "load"
-start = 1.796518359099884e9
+start = 1.796519437633732e9
 row = "run"
 [[spans]]
-stop = 1.796518519298743e9
+stop = 1.796519593751833e9
 name = "benchmark"
-start = 1.796518359099884e9
+start = 1.796519437633732e9
 row = "benchmark"

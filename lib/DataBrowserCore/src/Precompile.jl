@@ -46,7 +46,7 @@ DataBrowserAPI.process(::PrecompileProject, item::PrecompileItem{:read}) =
         merge(item.metadata, Dict{Symbol,Any}(:total => sum(item.data.value))))
 
 # Open a workspace of the precompile project with each store, read its items, select some of them in
-# a tree and show their metadata, then open it again from the cache.
+# a tree and show their metadata, then open it again from the cache and read what a window shows.
 function precompile_engine()::Nothing
     ## A project keeps its saved data beside the active environment, which is the user's: a temporary
     ## environment keeps it away from the user's files.
@@ -65,8 +65,17 @@ function precompile_engine()::Nothing
                 select!(tree, ids[1:2])
                 wait_workspace_idle!(workspace)
                 close_workspace!(workspace)
-                ## Open it again: now the items come from the cache.
+                ## Open it again: now the items come from the cache, and a window reads what it shows
+                ## first, as before the workspace closed.
                 workspace = open_workspace(project)
+                foreach(address -> read(workspace, address), ("layout", "views", "status", "grouptypes", "tags", "metadata", "orderings"))
+                read(workspace, "view/tree/input/items"; rows=1:100)
+                foreach(("scrollTop", "expanded", "failed", "collapsed", "sort", "groupby", "filter", "tags", "conditions")) do state
+                    read(workspace, "view/tree/state/$state")
+                end
+                read(workspace, "view/tree/output/selection")
+                read(workspace, "view/metadata/input/items"; rows=1:50, sort=[(:label, natural, true)])
+                read(workspace, "inbox"; rows=1:100)
                 wait_workspace_idle!(workspace)
                 Workspace.materialize_items(workspace, sort!(query_items(workspace)))
                 close_workspace!(workspace)
