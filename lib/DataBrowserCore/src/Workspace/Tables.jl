@@ -1160,6 +1160,8 @@ mutable struct CatalogFile
     const selections::LMDB.Database
     ## The key of each id, by the id.
     const ids::LMDB.Database
+    ## The orders of the views, which closing saves (see `save_orders!`).
+    const orders::LMDB.Database
     const type_numbers::IdDict{Type,UInt32}
     const numbered_types::Vector{Type}
     ## Held to add a type to `numbered_types`, and to read it from another task than the

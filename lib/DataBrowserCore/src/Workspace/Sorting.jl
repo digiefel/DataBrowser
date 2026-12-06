@@ -20,8 +20,8 @@
 # directions. Items that tie on every entry keep the order in which they came to the workspace.
 #
 # Each view keeps its own order of each list that it shows, in its `ViewOrder` (see `ordered!`), as
-# each window of a file manager sorts its own folder.
-# TODO(sorting): keep each view's order with the catalog, so that a reopen sorts nothing again.
+# each window of a file manager sorts its own folder. Closing saves these orders in `catalog.lmdb`,
+# and opening reads them back (see `restore_orders!`), so a reopen sorts only the items that joined.
 
 """
     SortKeys
@@ -165,44 +165,54 @@ function before(sort::SortKeys, a, b)::Bool
     return isless((a[2], a[3]), (b[2], b[3]))
 end
 
-# The ids `ids`, sorted by their keys `ranks` in the order `order`, merged with `joined`, whose keys
-# are `added`: the ids and the keys of both, sorted.
-function merged(order, ids, ranks, joined, added)
-    at = sortperm(added; order)
-    joined, added = joined[at], added[at]
-    found, keys = sizehint!(String[], length(ids) + length(joined)), sizehint!(Any[], length(ids) + length(joined))
-    n, m = 1, 1
-    while n <= length(ids) || m <= length(joined)
-        if m > length(joined) || n <= length(ids) && !Base.Order.lt(order, added[m], ranks[n])
-            push!(found, ids[n]); push!(keys, ranks[n]); n += 1
-        else
-            push!(found, joined[m]); push!(keys, added[m]); m += 1
-        end
-    end
-    return found, keys
-end
-
 """
-    ordered!(view::ViewOrder, version, list, ids, source) -> Vector{String}
+    ordered!(order::ViewOrder, version, list, ids, source) -> Vector{String}
 
-Internal. The ids `ids` of the list `list` of a view in the order of its entries `view.sort`,
-where `source` is what `ids` was taken from. The view keeps the order in `view.orders`, so a later call
-with the same `source` gives it back at once. After a change of `source`, the ids that joined the
-list are sorted and merged with the others, which keep their place. The caller holds the lock of
-the trees. Every view with a `sort` orders its lists so: a tree view each list that it shows, and
-another view the rows of its input (see `item_rows`).
+Internal. The ids `ids` of the list `list` of a view in the order of its entries `order.sort`,
+where `source` is what `ids` was taken from. The view keeps the order in `order.orders`, so a later
+call with the same `source` gives it back at once. After a change of `source`, the ids that left
+the list leave the order, and each id that joined goes into it by a binary search, while the
+others keep their place. The sort key of an id is computed the first time that a search compares
+it, so an order that the catalog saved (see `restore_orders!`) needs the keys of only the ids
+that the searches pass. The caller holds the lock of the trees. Every view with a `sort` orders
+its lists so: a tree view each list that it shows, and another view the rows of its input (see
+`item_rows`).
 """
 # TODO: a change of the label or the metadata of an item leaves it where it was.
-function ordered!(view::ViewOrder, version::Version, list, ids::Vector{String}, source)::Vector{String}
-    isempty(view.sort) && return ids
-    kept = get(view.orders, list, nothing)
+# TODO(scale): after a change of `source`, finding the ids that joined and left goes through every
+# id of the list, as after each reopen.
+function ordered!(order::ViewOrder, version::Version, list, ids::Vector{String}, source)::Vector{String}
+    isempty(order.sort) && return ids
+    kept = get(order.orders, list, nothing)
     kept !== nothing && kept[1] === source && return kept[2]
     earlier, ranks = kept === nothing ? (NO_IDS, Any[]) : (kept[2], kept[3])
     present, known = Set(ids), Set(earlier)
     at = [n for n in eachindex(earlier) if earlier[n] in present]
+    staying, keys = earlier[at], ranks[at]
+    ## The sort key of the id at the position `n` of `staying`.
+    key(n) = keys[n] === nothing ? (keys[n] = rank(version, staying[n], order.sort)) : keys[n]
     joined = String[x for x in ids if !(x in known)]
-    order = Base.Order.Lt((a, b) -> before(view.sort, a, b))
-    found, keys = merged(order, earlier[at], ranks[at], joined, Any[rank(version, x, view.sort) for x in joined])
-    view.orders[list] = (source, found, keys)
+    added = Any[rank(version, x, order.sort) for x in joined]
+    sorted = sortperm(added; order=Base.Order.Lt((a, b) -> before(order.sort, a, b)))
+    joined, added = joined[sorted], added[sorted]
+    ## The place of each id that joined: before the first id that it comes before, so it comes after
+    ## the ids with which it ties.
+    places = map(added) do a
+        low, high = 1, length(staying) + 1
+        while low < high
+            middle = (low + high) >>> 1
+            before(order.sort, a, key(middle)) ? (high = middle) : (low = middle + 1)
+        end
+        low
+    end
+    found, found_keys = sizehint!(String[], length(ids)), sizehint!(Any[], length(ids))
+    n = 1
+    for (m, place) in enumerate(places)
+        append!(found, view(staying, n:place-1)); append!(found_keys, view(keys, n:place-1))
+        push!(found, joined[m]); push!(found_keys, added[m])
+        n = place
+    end
+    append!(found, view(staying, n:length(staying))); append!(found_keys, view(keys, n:length(keys)))
+    order.orders[list] = (source, found, found_keys)
     return found
 end

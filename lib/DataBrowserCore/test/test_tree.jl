@@ -116,12 +116,19 @@ end
     mktempdir() do depot
         Base.set_active_project(joinpath(depot, "Project.toml"))
         try
-            for _ in 1:2
+            # The orders of the view, by list, as the workspace keeps them.
+            orders(workspace) = @lock workspace.trees Dict(list => kept[2] for (list, kept) in workspace.trees[].orders["tree"].orders)
+            sorted = nothing
+            for round in 1:2
                 workspace = W.open_workspace(TreeProject(TreeSource()))
                 try
                     W.wait_workspace_idle!(workspace; timeout=20)
+                    # The second opening reads back the orders that the first one saved, before any read.
+                    round == 2 && @test orders(workspace) == sorted
                     W.visualize!(workspace, W.TreeView(); id="tree")
                     @test placed(workspace).table.count == [2]
+                    sorted = orders(workspace)
+                    @test !isempty(sorted)
                 finally
                     W.close_workspace!(workspace)
                 end

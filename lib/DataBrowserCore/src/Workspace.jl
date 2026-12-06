@@ -659,6 +659,7 @@ function finish_opening!(workspace::Workspace)::Nothing
     ## Each view that `databrowser.toml` kept follows its states.
     foreach(id -> stated!(workspace, id, workspace.views.views[id]), workspace.views.order)
     catalog_file === nothing || restore_selections!(workspace)
+    catalog_file === nothing || restore_orders!(workspace)
     confirm_code!(workspace)
     restore_outputs!(workspace)
     workspace.pending_sources = nothing

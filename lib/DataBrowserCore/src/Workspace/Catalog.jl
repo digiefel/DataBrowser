@@ -730,7 +730,10 @@ function close_catalog!(workspace::Workspace, stamp::UInt64)::Nothing
     end
     try
         has_changes(workspace.catalog) && write_batch!(catalog_file, take_batch!(catalog_file, workspace.catalog))
-        stamp == 0 || @lock WRITE_LOCK LMDB.Transaction(txn -> LMDB.put!(txn, catalog_file.info, "closed", Ref(stamp)), catalog_file.env)
+        @lock WRITE_LOCK LMDB.Transaction(catalog_file.env) do txn
+            save_orders!(txn, catalog_file, workspace)
+            stamp == 0 || LMDB.put!(txn, catalog_file.info, "closed", Ref(stamp))
+        end
     catch error
         @error "The catalog of the workspace could not be saved: the next session reads what it saved before" exception=(error, catch_backtrace())
     end
@@ -794,10 +797,14 @@ function open_catalog_file(path::AbstractString, project::AbstractProject; rebui
             LMDB.put!(txn, info, "project", project_name(project))
         end
         push!(dbs, LMDB.Database(txn, "$prefix selections"; flags=LMDB.MDB_CREATE))
-        ## A rebuild empties the ids too, as their keys are those of the items.
-        ids = LMDB.Database(txn, "$prefix ids"; flags=LMDB.MDB_CREATE)
-        (rebuild || version != CATALOG_VERSION) && LMDB.drop(txn, ids)
-        push!(dbs, ids)
+        ## A rebuild empties the ids too, as their keys are those of the items, and the orders of
+        ## the views, which hold these keys.
+        for name in ("ids", "orders")
+            db = LMDB.Database(txn, "$prefix $name"; flags=LMDB.MDB_CREATE)
+            (rebuild || version != CATALOG_VERSION) && LMDB.drop(txn, db)
+            push!(dbs, db)
+        end
+        dbs
     end
     return CatalogFile(env, dbs..., IdDict{Type,UInt32}(), Type[], ReentrantLock(), Batch(), false, 0.0)
 end
@@ -964,10 +971,77 @@ function restore_selections!(workspace::Workspace)::Nothing
     return nothing
 end
 
+# ## The orders of the views
+#
+# Each view with a `sort` keeps the order of each list that it shows (see `ordered!`). Closing saves
+# these orders in the database `orders`, one entry for each list of each view, and opening reads
+# them back, so that a view sorts again only the items that joined its lists meanwhile. An entry
+# holds the `sort` that made the order, as the JSON text that `databrowser.toml` holds, then the id
+# key of each item of the list, in the order of the view:
+#
+# ```text
+#     key                 "tree\0:roots"            the view "tree", its first level
+#     value               25  [["label","natural"]]   the length of the text, the text
+#                         17  3  42  …                the id keys, in the order of the view
+# ```
+
+# The key of the list `list` of the view `view` in the database `orders`, or `nothing` for a list
+# that has no such key: a list is a group, by its id, or another list, by a symbol, such as `:roots`.
+order_key(view::AbstractString, list)::Union{Nothing,String} =
+    list isa Symbol ? "$view\0:$list" : list isa AbstractString ? "$view\0\"$list" : nothing
+
+# Write the orders of the views of `workspace` in place of the ones that `catalog_file` holds. A list
+# with an item that the catalog does not know, as a `FixedItems` can give, is left out.
+function save_orders!(txn::LMDB.Transaction, catalog_file::CatalogFile, workspace::Workspace)::Nothing
+    LMDB.drop(txn, catalog_file.orders)
+    io = IOBuffer()
+    @lock workspace.trees for (view, order) in workspace.trees[].orders, (list, (_, ids, _)) in order.orders
+        name = order_key(view, list)
+        keys = IdKey[workspace.catalog.ids[x] for x in ids]
+        (name === nothing || isempty(order.sort) || any(isnone, keys)) && continue
+        sort = JSON.json(map(stored_entry, order.sort))
+        truncate(io, 0)
+        write(io, UInt32(ncodeunits(sort)), sort, Int32[x.index for x in keys])
+        LMDB.put!(txn, catalog_file.orders, name, take!(io))
+    end
+    return nothing
+end
+
+"""
+    restore_orders!(workspace)
+
+Internal. Give each view the orders of its lists that `catalog.lmdb` saved when the workspace last
+closed, with the `sort` that made them. A saved order whose `sort` names an ordering that no longer
+exists is dropped. The sort keys of the items are computed when a search needs them (see
+`ordered!`).
+"""
+function restore_orders!(workspace::Workspace)::Nothing
+    catalog_file, catalog = workspace.catalog_file, workspace.catalog
+    LMDB.Transaction(catalog_file.env; flags=LMDB.MDB_RDONLY) do txn
+        ## A read of a view waits for the end of opening, so no view sorts meanwhile.
+        each_entry(txn, catalog_file.orders, String) do name, io
+            view, list = split(name, '\0'; limit=2)
+            sort = try
+                sort_keys(JSON.parse(String(read(io, read(io, UInt32)))))
+            catch error
+                @debug "The saved order of a view names an ordering that no longer exists: it is dropped" view exception=error
+                return
+            end
+            ids = String[catalog.ids.to_id[IdKey(read(io, Int32))] for _ in 1:div(io.size - io.at, 4)]
+            @lock workspace.trees begin
+                order = get!(ViewOrder, workspace.trees[].orders, String(view))
+                isequal(order.sort, sort) || (order.sort = sort; empty!(order.orders))
+                order.orders[list[1] == ':' ? Symbol(list[2:end]) : String(list[2:end])] = (nothing, ids, fill!(Vector{Any}(undef, length(ids)), nothing))
+            end
+        end
+    end
+    return nothing
+end
+
 # Remove every entry of `catalog` but its selections, which keeps its version.
 function empty_catalog_file!(catalog_file::CatalogFile)::Nothing
     @lock WRITE_LOCK LMDB.Transaction(catalog_file.env) do txn
-        foreach(db -> LMDB.drop(txn, db), (catalog_file.items, catalog_file.computations, catalog_file.edges, catalog_file.values, catalog_file.members, catalog_file.taken, catalog_file.types, catalog_file.ids))
+        foreach(db -> LMDB.drop(txn, db), (catalog_file.items, catalog_file.computations, catalog_file.edges, catalog_file.values, catalog_file.members, catalog_file.taken, catalog_file.types, catalog_file.ids, catalog_file.orders))
         LMDB.delete!(txn, catalog_file.info, "counts")
         LMDB.delete!(txn, catalog_file.info, "closed")
     end
