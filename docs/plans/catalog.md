@@ -94,7 +94,7 @@ whatever the size of the workspace.
 
 Each view orders what it shows with its state `sort`, the text of a SQL `ORDER BY` over the columns
 of the table `items` of `catalog.duckdb`. A page of a view, or of a group in a view, is one query
-with a limit, which Core runs for the view: [view-items.md](view-items.md).
+with a limit, which Core runs for the view: [views.md, section 4.4](views.md#44-how-core-answers-a-page).
 
 ### What the catalog keeps in memory
 
