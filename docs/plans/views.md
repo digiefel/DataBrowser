@@ -457,8 +457,8 @@ write!(tree; filter=[
     :date  => >=(Date(2026, 11, 5)),    # after `using Dates`
     promising,                          # a named function of the whole item
 ])
-write!(tree; sort=[(:pulse, magnitude, true), (:label, natural, false)])
-# largest pulse first, then by label, with `run_2` before `run_10`
+write!(tree; sort="pulse DESC, label")
+# largest pulse first, then by label
 ```
 
 Nothing in this syntax is new. Julia already gives `>=(2)`, the function `x -> x >= 2`, as an object
@@ -473,17 +473,14 @@ A key is `:id`, `:label`, `:groups`, `:tags` or a metadata key. The window offer
 can also use any named function. `promising` is such a function of the project or the script, and
 gets the same item as the function that `filter(f, workspace)` takes today.
 
-Each entry of `sort` is a key, an *ordering* and a direction. The key is `:id`, `:label` or a
-metadata key, and the ordering is a named Julia function that orders the values of that key, such as
-`natural` or `magnitude` (see [4.4](#44-orderings-and-how-core-answers-a-page)). `true` puts the
-last value of the ordering first. The first entry decides, and the next one breaks its ties.
+`sort` is the text of a SQL `ORDER BY` over the columns of the items: `id`, `label` and one column
+for each metadata key (see [4.4](#44-how-core-answers-a-page)).
 
-The two field types are new names for lists. Core uses the names to change saved values and messages
-back into conditions and sort keys, and any workspace view can use them:
+The field type of a filter is a new name for a list. Core uses the name to change saved values and
+messages back into conditions, and any workspace view can use it:
 
 ```julia
 const Conditions = Vector{Union{Function,Pair{Symbol,<:Function}}}
-const SortKeys = Vector{Tuple{Symbol,Function,Bool}}    # key, ordering, last value first
 ```
 
 `search` is what the person types in the search field of the tree: words as today, such as
@@ -515,29 +512,22 @@ Saved views and messages use lists and text, which any language can read and wri
 | `:date => >=(Date(2026, 11, 5))` | `["date", ">=", {"type": "Dates.Date", "value": "2026-11-05"}]` |
 | `:pulse => !ismissing` | `["pulse", "!ismissing"]` |
 | `promising`, defined in `Main` | `{"function": "Main.promising"}` |
-| `sort=[(:color, rainbow, false), (:label, natural, true)]`, with `rainbow` defined in `Main` | `[["color", "Main.rainbow"], ["label", "natural", "descending"]]` |
+| `sort="pulse DESC, label"` | `"pulse DESC, label"` |
 
 Functions of Base use their short names, and other functions include their module. As with a
-`Computed` today, a function must have a name to be saved, and so must an ordering. Core still uses one without a name for
+`Computed` today, a function must have a name to be saved. Core still uses one without a name for
 the current session and warns that it cannot be saved. The window shows a function of the whole item
 by its name. A person can add, remove or negate it there, and change what it does in its code.
 
 ### 4.3 The cost, and the same filters in other views
 
-Any workspace view can get its items with new keywords of an existing function:
+Any workspace view gets a page of its items in one call, with its filter and its sort:
 
 ```julia
-ids = items(workspace; view.filter, view.search, view.sort)
-shown = ids[view.first:min(view.first + view.count - 1, length(ids))]
+total, ids = items(workspace, view.items; view.sort, view.filter, rows=1:40)
 ```
 
-Julia reads `items(workspace; view.filter)` as `items(workspace; filter=view.filter)`. Without these
-keywords, `items(workspace)` returns what it returns today. With them, it returns a vector of ids
-that Core shares between all the reads that use the same values. The first read checks each condition
-on all items. Later reads check only the items whose values changed. Because this happens only when
-a view reads, there is no order for the whole workspace. Core drops the result 10 seconds after its
-last use, and creates it again when needed. [4.4](#44-orderings-and-how-core-answers-a-page)
-describes how a sorted view stays fast for a million items and after a reopen.
+[view-items.md](view-items.md) describes the call, and how Core answers it at 10 million items.
 
 On one thread, with the values of a million items in plain vectors, a comparison of numbers took
 15–19 ms, `contains("w1")` took 30 ms, and the form that ignores case took 53 ms. Sorting a million
@@ -545,46 +535,10 @@ texts in plain order took 0.35 s. These times don't include looking up metadata 
 the order for numbers in labels, the groups of a tree, or the first compilation of a new type of
 condition. While Core does this for the first time, the window shows the last order.
 
-### 4.4 Orderings, and how Core answers a page
+### 4.4 How Core answers a page
 
-Sorting belongs to a view: each view orders what it shows, as each window of a file manager sorts
-its own folder. Two windows can show the same items in two orders, and the workspace itself has
-no order. Core orders nothing by itself, not even text: every order comes from an ordering that the
-sort names. An item without the value comes after the items that have one, and items that tie on
-every entry keep the order in which they came to the workspace.
-
-An ordering is a Julia function, registered under a name. DataBrowser has a library of common
-ones, such as `alphabetic`, `natural` (`run_2` before `run_10`) and `magnitude`, and a project, a
-package or a script can register any other, such as one that orders colors along the rainbow or
-text as Roman numerals. A client asks the workspace which orderings exist, as it asks which
-metadata keys exist, and offers them to the person. A new ordering needs no change to Core or to
-any client. The client uses the names of the metadata keys that it shows to the person, and Core
-matches them to the way it stores the values.
-
-An ordering is written in one of two ways, as for Julia's `sort`:
-
-- **A `by` function**, which gives each value something to compare, such as the hue of a color.
-  Core calls it once for each item and key, and keeps the results in a column of the table of
-  items of `catalog.duckdb`. It calls it again only for an item whose value changed, and for every
-  item when the code of the ordering changes. A page of the view is then one query, `ORDER BY`
-  that column with a limit, whatever the number of items. For a small workspace, DuckDB can call
-  the registered Julia function in the query itself, and no column is needed.
-- **An `lt` function**, which tells whether one value comes before another. No query can sort by
-  it, so Core sorts in Julia once, and saves the order with the catalog. A reopen reads the saved
-  order back, and only the items that changed since are sorted into it.
-
-The groups, filters and tags of a view apply in the same query: the members of a group are a table
-of `catalog.duckdb`, and the conditions and tags become `WHERE` clauses.
-
-This changes three things of today:
-
-- The tree no longer sorts labels in natural order by itself: `natural` becomes an ordering of the
-  library, and the default sort of a tree view names it.
-- The state `sort` of a `TreeView` and a `MetadataTable`, today a list of `name => descending`,
-  takes the ordering of each entry.
-- Today the tree sorts each list in memory the first time a client reads it, which takes 12 s for
-  a million items at the first level. With the columns and the saved orders, a reopen sorts nothing
-  again (see the steps of [catalog.md](catalog.md)).
+A sort is the text of a SQL `ORDER BY` over the columns of the items, and Core answers every view
+with one call that gives a page of its items: [view-items.md](view-items.md).
 
 ### 4.5 Other forms
 
@@ -1052,5 +1006,4 @@ These smaller variants of the proposed model were also considered:
 4. **What a client sends to filter and sort a view.** This proposal has the client send the lists of
    [4.2](#42-the-rules), and Core writes the SQL for `catalog.duckdb`. The other choice is that a
    client such as DBLive builds the SQL itself from what the person picks in its sort and filter
-   builder. Core then needs to give clients the names of its tables and columns, and the columns of
-   the orderings.
+   builder. Core then needs to give clients the names of its tables and columns.

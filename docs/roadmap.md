@@ -405,7 +405,7 @@ selection model.
   descending: the state `sort` of `TreeView`.
 - [ ] Sort a view by any SQL `ORDER BY` over the table `items` of `catalog.duckdb`, so that a page
   of a million items is one query
-  ([views](plans/views.md#44-orderings-and-how-core-answers-a-page)). A `MetadataTable` of every
+  ([views](plans/view-items.md)). A `MetadataTable` of every
   item reads its pages so; a tree view still sends the ids of each list that it shows to DuckDB.
 - [x] Show the metadata of every item in one table, `MetadataTable`, with one column for each metadata
   key.

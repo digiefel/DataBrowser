@@ -92,11 +92,9 @@ whatever the size of the workspace.
 
 ### The order of a view
 
-Each view orders what it shows, and `select` gives its answer in the order in which the items came
-to the workspace. A `MetadataTable` and a `TreeView` have the state `sort`, a list of metadata names,
-each with an ordering, a registered Julia function, and a direction. A page of a group becomes one
-query of `catalog.duckdb`, ordered by a column that each ordering gives, with a limit. The plan for
-views describes the orderings and how DBCore answers a page: [views.md](views.md#44-orderings-and-how-core-answers-a-page).
+Each view orders what it shows with its state `sort`, the text of a SQL `ORDER BY` over the columns
+of the table `items` of `catalog.duckdb`. A page of a view, or of a group in a view, is one query
+with a limit, which Core runs for the view: [view-items.md](view-items.md).
 
 ### What the catalog keeps in memory
 
