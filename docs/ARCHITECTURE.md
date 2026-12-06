@@ -788,9 +788,9 @@ of these once, and calls `mark_stale!` only on the computations whose code chang
 values are described otherwise (`downstream=false`), and on the computations given to `evaluate` or
 assigned to an item, which compute their revision again; when the methods of `process` apply
 otherwise, the calls of every version follow them. Every other result stays `COMPUTED`, so opening
-runs nothing and the writer writes nothing again. `Workspace` then populates `Items(catalog)` and
-`workspace.trees` (`shown!` and `listed!`) so restored items and tree views display keys, labels,
-groups, and metadata at once. Next, the `watch!` task of each source passes on its batches, and
+runs nothing and the writer writes nothing again. The items and values stay in
+`catalog.lmdb`, which a window or a script reads a page at a time, and a tree view reads its lines
+from `catalog.duckdb`. Next, the `watch!` task of each source passes on its batches, and
 `apply!` runs `upsert_source_item!` on their source items:
 
 - For each unchanged source item, `fingerprint[x]` matches the saved hash, and its `READ`
