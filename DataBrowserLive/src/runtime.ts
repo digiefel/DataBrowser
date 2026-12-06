@@ -24,8 +24,8 @@ export type Part = {
   /** For a table or a list of items: the rows, and the names of the columns. */
   rows?: Span
   columns?: string[]
-  /** For a list of items: the entries to sort the rows by, each a key (`label`, `id` or a metadata key), the name of an ordering, and `'descending'` when the last value comes first, as `['pulse', 'magnitude', 'descending']`. */
-  sort?: string[][]
+  /** For a list of items: the text of a SQL ORDER BY over the columns `id`, `label` and the metadata keys, such as `'pulse DESC, label'`. */
+  sort?: string
   /** For an array: a range for each dimension, where null is the whole dimension. */
   ranges?: (Span | null)[]
   /** For a text or bytes: a range of bytes. */

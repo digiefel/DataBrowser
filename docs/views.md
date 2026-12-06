@@ -66,7 +66,7 @@ struct MetadataTable <: AbstractView
     widths::Dict{String,Float64}    # state: the width of each resized column, in pixels
     order::Vector{String}           # state: the names of the columns, in the order to show them
     hidden::Vector{String}          # state: the names of the columns that the table does not show
-    sort::SortKeys                  # state: the columns to sort by, each with its ordering and direction
+    sort::String                    # state: the order of the rows, as a SQL ORDER BY, such as "pulse DESC"
 end
 DataBrowserAPI.kind(::Type{MetadataTable}) = :metadata
 ```
@@ -358,19 +358,15 @@ found.table.label    # the labels of the first 30 items, at most
 found.total          # the number of items of the input
 ```
 
-A read of items can also sort them. `sort` is a list of entries `(key, ordering, last_first)`: the
-key is `:label`, `:id` or a metadata key, the *ordering* is a function that gives each value
-something to compare, such as `natural`, which puts `run_2` before `run_10`, and `last_first =
-true` puts the last value first. Any view can sort its items this way, and the workspace does the
-sorting, so a client reads only the rows on screen:
+A read of items can also sort them. `sort` is the text of a SQL `ORDER BY` over the table `items`
+of `catalog.duckdb`, which has the columns `id`, `label` and one for each metadata key, so any
+expression that DuckDB can order by works. Any view can sort its items this way, and DuckDB does
+the sorting, so a client reads only the rows on screen:
 
 ```julia
-read(workspace, "view/metadata/input/items"; rows=1:30, sort=[(:device, alphabetic, false), (:label, natural, true)])
+read(workspace, "view/metadata/input/items"; rows=1:30, sort="device, label DESC")
+read(workspace, "view/metadata/input/items"; rows=1:30, sort="lower(label)")   # without regard to case
 ```
-
-The function `orderings()` and the address `orderings` list the orderings that a `sort` can name:
-`natural`, `alphabetic`, `magnitude`, and those that a project or a script adds with
-`register_ordering`.
 
 What `read` returns depends on the address:
 
@@ -388,7 +384,6 @@ What `read` returns depends on the address:
 | `viewtypes` | `:table` | `table`, with one row for each view type that a client can add, sorted by kind, and the columns `type`, the name of the type with its modules, such as `"DataBrowserPlots.PlotView"`, and `kind` |
 | `layout` | `:text` | `text`, the layout as JSON text; `missing` before the first write |
 | `grouptypes` | `:table` | `table`, with one row for each kind of the groups of the workspace, sorted by label, and the columns `kind`, the name that the state `groupby` of a tree takes, `label`, the name that the browser shows, and `groupby`, whether the project groups by it |
-| `orderings` | `:table` | `table`, with one row for each ordering that a `sort` can name, and the column `name`, such as `"natural"` or `"Main.rainbow"` |
 
 The data of an item is a value of any type, and a read gives a part of it in the terms of its
 kind: rows and columns of a table, a range for each dimension of an array, a range of bytes of a
@@ -510,7 +505,7 @@ The state `sort` orders the members of each group, and the first level, as it or
 read of items:
 
 ```julia
-write!(workspace, "view/tree/state/sort", [(:label, natural, false), (:pulse, magnitude, true)])
+write!(workspace, "view/tree/state/sort", "label, pulse DESC")
 ```
 
 The states `filter`, `tags` and `conditions` filter the tree. The tree shows the items that pass

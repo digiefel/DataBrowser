@@ -24,7 +24,7 @@ using DataBrowserAPI: metadata_dict
 
 using DataBrowserCache: ProjectCacheSchemaError
 import DataBrowserCache
-import DataBrowserCache: query_items, edit!, ItemDatabase, ItemRow
+import DataBrowserCache: query_items, sorted_items, edit!, ItemDatabase, ItemRow
 import DataBrowserAnnotations: Tags
 import DataBrowserAnnotations.Tags: Tag, TagState, Untagged
 import ..DataBrowserCore
@@ -414,8 +414,7 @@ end
 # - `filed`, the list of each source item, by its id key, that shows in the inbox (`:inbox`) or with
 #   the failed reads (`:failed`); every other value shows in the tree. Only the bookkeeper uses it.
 # - `changes`, the number of changes of `members`.
-# - `views`, what each tree view kept from its last read (see `ViewTree`), and `orders`, the
-#   orders of each view with a `sort`, by the id of the view (see `ViewOrder`).
+# - `views`, what each tree view kept from its last read (see `ViewTree`).
 # - `placements`, where each tree view places the items, by the id of the view (see `Placement`).
 
 # One list of ids as a tree view shows it, at one place of the tree: the first level, or the
@@ -443,17 +442,6 @@ mutable struct ViewTree
     verdicts::Dict{String,Tuple{Bool,Bool}}
 end
 ViewTree() = ViewTree(nothing, Shown(String[], 0, Int[], Shown[], Int[], 0, true), nothing, Dict{String,Tuple{Bool,Bool}}())
-
-# What one view with a `sort` keeps from its last read: the entries `sort` that it sorted by, and
-# under the key of each list that it sorted, in `orders`, what the list was sorted from, the ids in
-# the order of the view, and a place for the sort key of each, which `ordered!` fills only while it
-# searches (see `ordered!`). A tree view sorts each list that
-# it shows, and another view the rows of its input.
-mutable struct ViewOrder
-    sort::Vector{Tuple{Symbol,Function,Bool}}
-    orders::Dict{Any,Tuple{Any,Vector{String},Vector{Any}}}
-end
-ViewOrder() = ViewOrder(Tuple{Symbol,Function,Bool}[], Dict{Any,Tuple{Any,Vector{String},Vector{Any}}}())
 
 # The table of the tree view with the id `view`: where it places each item, as its state `groupby`
 # says (see `place!`). The bookkeeper changes it, under the lock of the trees, except for `wanted`,
@@ -489,11 +477,10 @@ struct Trees
     filed::Dict{IdKey,Symbol}
     changes::Base.RefValue{Int}
     views::Dict{String,ViewTree}
-    orders::Dict{String,ViewOrder}
     placements::Dict{String,Placement}
 end
 Trees() = Trees(Dict{Any,Tuple{Vector{String},Vector{IdKey},Int}}(), Dict{Any,Vector{String}}(), Dict{Any,Vector{IdKey}}(), Dict{Any,Vector{Tuple{String,IdKey,Bool}}}(), Dict{IdKey,Symbol}(),
-    Ref(0), Dict{String,ViewTree}(), Dict{String,ViewOrder}(), Dict{String,Placement}())
+    Ref(0), Dict{String,ViewTree}(), Dict{String,Placement}())
 
 """
     OpenSource(source, idkey)
@@ -673,12 +660,13 @@ function finish_opening!(workspace::Workspace)::Nothing
     ## Each view that `databrowser.toml` kept follows its states.
     foreach(id -> stated!(workspace, id, workspace.views.views[id]), workspace.views.order)
     catalog_file === nothing || restore_selections!(workspace)
-    catalog_file === nothing || restore_orders!(workspace)
     restore_outputs!(workspace)
     workspace.pending_sources = nothing
     ## Windows and scripts start from the items as opening placed them.
     @atomic workspace.items.version = Version(catalog, catalog.errors, WorkspaceCounts(), 0)
     notify(workspace.opened)
+    ## A sorted read of a window waits for `catalog.duckdb`, so its writer starts first.
+    track_task!(workspace, Threads.@spawn write_items!(workspace.items, workspace))
     ## Comparing the code of every computation with the saved code takes the time of the number of
     ## computations, and only turns results stale: windows read meanwhile, and a later version
     ## shows the stale results. The bookkeeper shares its thread with the tasks that waited for
@@ -741,7 +729,6 @@ include("Workspace/Operations.jl")
 include("Workspace/Status.jl")
 include("Workspace/Calls.jl")
 include("Workspace/Values.jl")
-include("Workspace/Sorting.jl")
 include("Workspace/Views.jl")
 include("Workspace/Tree.jl")
 

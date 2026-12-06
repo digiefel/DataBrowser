@@ -68,13 +68,13 @@ function precompile_engine()::Nothing
                 ## Open it again: now the items come from the cache, and a window reads what it shows
                 ## first, as before the workspace closed.
                 workspace = open_workspace(project)
-                foreach(address -> read(workspace, address), ("layout", "views", "status", "grouptypes", "tags", "metadata", "orderings"))
+                foreach(address -> read(workspace, address), ("layout", "views", "status", "grouptypes", "tags", "metadata"))
                 read(workspace, "view/tree/input/items"; rows=1:100)
                 foreach(("scrollTop", "expanded", "failed", "collapsed", "sort", "groupby", "filter", "tags", "conditions")) do state
                     read(workspace, "view/tree/state/$state")
                 end
                 read(workspace, "view/tree/output/selection")
-                read(workspace, "view/metadata/input/items"; rows=1:50, sort=[(:label, natural, true)])
+                read(workspace, "view/metadata/input/items"; rows=1:50, sort="label DESC")
                 read(workspace, "inbox"; rows=1:100)
                 wait_workspace_idle!(workspace)
                 Workspace.materialize_items(workspace, sort!(query_items(workspace)))

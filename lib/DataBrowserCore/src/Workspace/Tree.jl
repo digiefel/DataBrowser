@@ -46,8 +46,8 @@
 #        └── in the inbox until then
 # ```
 #
-# The state `sort` of a tree view orders the members of each group, and the first level, as it
-# orders the rows of any other view (see Sorting.jl).
+# The state `sort` of a tree view orders the members of each group, and the first level: it is the
+# text of a SQL `ORDER BY` over the table `items` of `catalog.duckdb`, as for a `MetadataTable`.
 #
 # For each tree view, the bookkeeper keeps one table, the `Placement`, with the place of each item as
 # the state `groupby` of the view says: the groups that the item shows under, and for each group
@@ -88,8 +88,8 @@ left out. As the input of a [`TreeView`](@ref), it gives the tree the items that
 that the tree groups by at its first level.
 
 `read` of an `AllItems` input with `rows` takes the time of these rows, whatever the number of
-items. With a `sort`, it also takes the time that
-[`read`](@ref read(::Workspace, ::AbstractString)) describes.
+items. With a `sort`, DuckDB orders the items, as [`read`](@ref read(::Workspace, ::AbstractString))
+describes.
 """
 struct AllItems <: ViewInput end
 items(workspace::Workspace, ::AllItems)::Vector{String} =
@@ -139,7 +139,7 @@ end
 
 """
     TreeView(; items=AllItems(), expanded=String[], failed="hide", scrollTop=0.0, groupby=Dict(),
-        sort=[(:label, natural, false)], filter="", tags=Dict(), conditions=MetadataCondition[], collapsed=String[])
+        sort="label", filter="", tags=Dict(), conditions=MetadataCondition[], collapsed=String[])
 
 A view of kind `:tree`: a tree of the items of its input `items`, in which a group holds its members,
 for the groups that the tree groups by. An item shows under its nearest groups that the tree groups
@@ -161,10 +161,11 @@ shows collapsed inside itself.
   item shows under its groups.
 - The state `expanded` holds the ids of the expanded groups, and the state `scrollTop` how far the
   tree is scrolled, in pixels.
-- The state `sort` orders the members of each group and the first level, as [`SortKeys`](@ref)
-  describes: a list of entries `(key, ordering, last_first)`, such as `(:label, natural, false)`.
-  With `sort=[]`, the items show in the order in which they came to the workspace, which is the
-  order of the source for the items read from it.
+- The state `sort` orders the members of each group and the first level. It is the text of a
+  SQL `ORDER BY` over the table `items` of `catalog.duckdb`, which has the columns `id`, `label`
+  and one for each metadata key, such as `"pulse DESC, label"` (see [`query_items`](@ref)). Items
+  that tie keep the order in which they came to the workspace, and with `sort=""`, every item
+  does, which is the order of the source for the items read from it.
 - The states `filter`, `tags` and `conditions` filter the items. `filter` holds words separated by
   commas, such as `"run, -old"`: an item passes when its label or the name of its kind holds one
   of the words, ignoring case, and the first word that it holds decides. A word that starts with
@@ -193,9 +194,9 @@ which counts the members of the opened groups only. A read with `group`, the id 
 instead one line for each id that shows under the group, whatever the filters.
 
 ```julia
-visualize!(workspace, TreeView(; sort=[(:pulse, magnitude, true)]); id="tree")
+visualize!(workspace, TreeView(; sort="pulse DESC"); id="tree")
 write!(workspace, "view/tree/state/expanded", ["run"])
-write!(workspace, "view/tree/state/sort", [(:label, natural, false), (:pulse, magnitude, true)])
+write!(workspace, "view/tree/state/sort", "label, pulse DESC")
 write!(workspace, "view/tree/state/conditions", [MetadataCondition(:pulse; from="2", to="5")])
 write!(workspace, "view/tree/state/groupby", Dict("Folder" => true))
 read(workspace, "view/tree/input/items"; rows=1:40)
@@ -203,12 +204,13 @@ read(workspace, "inbox"; rows=1:40)
 ```
 
 An item keeps its line while its computations run, finish or fail, and its place among the
-members of a group while its label and metadata change, until the state `sort` changes. A read
-never waits for the work of the workspace. It takes the time of the lines that it returns. After a
-change of the places of the items or of the state of the view, the next read also goes once
-through the first level and through the members of each expanded group, and sorts the items that
-joined them, or all of them after a change of `sort`. With filters, it also goes through the
-members of every group that holds an item that passes.
+members of a group while its label and metadata change, until the places of the items or the
+state of the view change. A read takes the time of the lines that it returns. After a change of
+the places of the items or of the state of the view, the next read also goes once through the
+first level and through the members of each expanded group, and with a `sort`, waits until
+`catalog.duckdb` holds what the workspace published last, and has DuckDB order each of these
+lists. With filters, it also goes through the members of every group that holds an item that
+passes.
 """
 ## The defaults let a view that `databrowser.toml` kept without a state take its default.
 StructUtils.@defaults struct TreeView <: AbstractView
@@ -218,17 +220,17 @@ StructUtils.@defaults struct TreeView <: AbstractView
     failed::String = "hide"
     scrollTop::Float64 = 0.0
     groupby::Dict{String,Bool} = Dict{String,Bool}()
-    sort::SortKeys = SortKeys([(:label, natural, false)])
+    sort::String = "label"
     filter::String = ""
     tags::Dict{String,String} = Dict{String,String}()
     conditions::Vector{MetadataCondition} = MetadataCondition[]
     collapsed::Vector{String} = String[]
 end
 TreeView(; items=AllItems(), selection=SelectionOutput{AbstractDataItem}(), expanded::Vector{String}=String[], failed::AbstractString="hide", scrollTop::Real=0.0,
-    groupby::AbstractDict=Dict{String,Bool}(), sort::AbstractVector=[(:label, natural, false)], filter::AbstractString="",
+    groupby::AbstractDict=Dict{String,Bool}(), sort::AbstractString="label", filter::AbstractString="",
     tags::AbstractDict=Dict{String,String}(), conditions::AbstractVector=MetadataCondition[], collapsed::Vector{String}=String[]) =
     TreeView(items, selection, expanded, failed, scrollTop, groupby,
-        sort_keys(sort), filter, tags, conditions, collapsed)
+        sort, filter, tags, conditions, collapsed)
 DataBrowserAPI.kind(::Type{TreeView}) = :tree
 
 # Where the trees show the item with the id key `x`: `:inbox` for a source item whose read has
@@ -440,11 +442,13 @@ function lines(workspace::Workspace, view::TreeView, id::AbstractString, rows; g
     expanded = states[1]::Vector{String}
     collapsed = states[2]::Vector{String}
     failed = states[3]::String
-    sort = states[4]::SortKeys
+    sort = states[4]::String
     filter = states[5]::String
     tagged = states[6]::Dict{String,String}
     conditions = states[7]::Vector{MetadataCondition}
     shared = @atomic workspace.shared
+    ## The tables that order the lists, once they hold what the workspace published last.
+    sorting = isempty(strip(sort)) ? nothing : written_table(workspace)
     ## TODO(scale): a `Link` gives a new vector at each read, so its first level is sorted each time.
     given = view.items isa AllItems ? nothing : items(workspace, view.items)
     table = (id=String[], label=String[], depth=Int[], group=Bool[], expanded=Bool[], count=Int[], readiness=String[],
@@ -463,9 +467,8 @@ function lines(workspace::Workspace, view::TreeView, id::AbstractString, rows; g
         ## The table where the bookkeeper places the items of the view (see `place!`).
         placement = get(() -> Placement(String(id)), trees.placements, String(id))
         moved!(trees)
-        tree, order = get!(ViewTree, trees.views, String(id)), get!(ViewOrder, trees.orders, String(id))
-        ## Another order sorts every list again, and other filters or tags look at every item again.
-        isequal(order.sort, sort) || (order.sort = copy(sort); empty!(order.orders))
+        tree = get!(ViewTree, trees.views, String(id))
+        ## Other filters or tags look at every item again.
         filters = (filter, tagged, conditions, shared.tags)
         tree.filters === filters || (tree.filters = filters; empty!(tree.verdicts))
         ## Whether the filters hide the item `x`, and whether it passes them, as the last read that
@@ -491,25 +494,21 @@ function lines(workspace::Workspace, view::TreeView, id::AbstractString, rows; g
             end
             (hidden, passes)
         end
-        ## The ids of the list `list` in the order of the view, where `ids` holds them in the
-        ## order of their id keys; the lists that this read sorted keep their orders.
-        sorted = Set{Any}()
-        function ordered(list, ids, source)
-            (isempty(sort) || isempty(ids)) && return ids
-            push!(sorted, list)
-            return ordered!(order, version, list, ids, source)
-        end
+        ## The ids `ids`, in the order of their id keys, in the order of the view.
+        ## TODO(scale): DuckDB orders each list while the bookkeeper waits for the lock of the trees,
+        ## and the ids of the list go to DuckDB first: read the lists from DuckDB instead.
+        ordered(ids) = sorting === nothing || isempty(ids) ? ids : last(sorted_items(sorting, sort, nothing; ids))
         ## The ids that show in the list `list` of the table, the members of a group or `:roots` for
         ## the first level, in the order of their id keys, with the failed reads when the tree shows
-        ## these, and what they come from.
+        ## these.
         function members_of(list)
             own = get(placement.lists, list, NO_LIST)
             failing = failed == "show" ? get(placement.lists, (:failed, list), NO_LIST) : NO_LIST
-            isempty(failing[1]) && return own[1], own
-            return [own[1]; failing[1]][sortperm([own[2]; failing[2]])], (own, failing)
+            isempty(failing[1]) && return own[1]
+            return [own[1]; failing[1]][sortperm([own[2]; failing[2]])]
         end
         ## The ids that show in the list `list`, in the order of the view.
-        held(list) = ordered(list, members_of(list)...)
+        held(list) = ordered(members_of(list))
         ## The lists that the tree shows, as the last read found them, or found again after a
         ## change of the groups, of the first level, of the tags or of the state of the view.
         ## TODO(scale): a change finds them again in a pass through the members of each expanded
@@ -524,7 +523,7 @@ function lines(workspace::Workspace, view::TreeView, id::AbstractString, rows; g
             function holds(x)
                 haskey(holding, x) && return holding[x]
                 holding[x] = false
-                return holding[x] = any(m -> !verdict(m)[1] && (verdict(m)[2] || holds(m)), first(members_of(x)))
+                return holding[x] = any(m -> !verdict(m)[1] && (verdict(m)[2] || holds(m)), members_of(x))
             end
             ## The items of `ids` that show below a group that passes the filters when `passed`:
             ## those that no filter hides; and else those that also pass, or hold an item that does.
@@ -541,18 +540,16 @@ function lines(workspace::Workspace, view::TreeView, id::AbstractString, rows; g
                 return isempty(found) ? nothing : (found, passes)
             end
             ## With `"only"`, the failed reads alone, one on each line.
-            roots = failed == "only" ? ordered(:failed, get(trees.members, :failed, NO_IDS), get(trees.members, :failed, NO_IDS)) :
-                given === nothing ? held(:roots) : ordered(:given, unique(given), given)
+            roots = failed == "only" ? ordered(get(trees.members, :failed, NO_IDS)) :
+                given === nothing ? held(:roots) : ordered(unique(given))
             tree.key, tree.shape = key, shown(shows(roots, false), 0, !narrowed, opened, String[])
-            ## The orders of the lists that the tree no longer shows are dropped.
-            filter!(entry -> entry.first in sorted, order.orders)
         end
         ## With `group`, the members of the group alone, each on one line.
         shape = group === nothing ? tree.shape : shown(held(String(group)), 0, true, (_, _) -> nothing, String[])
         range = rows === nothing ? (1:shape.height) : intersect(rows, 1:shape.height)
         sizehint!.(values(table), length(range))
         ## A group counts the ids that show under it.
-        isempty(range) || add!(table, shape, 1, range, version, x -> length(first(members_of(x))), shared.tags, x -> verdict(x)[2])
+        isempty(range) || add!(table, shape, 1, range, version, x -> length(members_of(x)), shared.tags, x -> verdict(x)[2])
         shape.height
     end
     return total, table

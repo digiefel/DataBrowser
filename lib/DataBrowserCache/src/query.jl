@@ -1,10 +1,11 @@
 """
 One row of the table `items` of an [`ItemDatabase`](@ref): the id, label, type, state and error of an
-item, the ids of its groups and of the items that its computation read, and its metadata. `error`
-is `missing` unless the item failed.
+item, whether `AllItems` lists it, its position in the order in which the items came to the
+workspace, the ids of its groups and of the items that its computation read, and its metadata.
+`error` is `missing` unless the item failed.
 """
 const ItemRow = @NamedTuple{id::String, label::String, type::String, state::String, error::Union{Missing,String},
-    groups::Vector{String}, inputs::Vector{String}, metadata::Vector{Pair{Symbol,Any}}}
+    listed::Bool, position::Int, groups::Vector{String}, inputs::Vector{String}, metadata::Vector{Pair{Symbol,Any}}}
 
 """
     ItemDatabase(path, schema, stamp)
@@ -14,7 +15,9 @@ or in memory when `path` is `nothing`, for [`query_items`](@ref) and for any Duc
 
 - `items`: one row for each item, with the columns `id` and `label`, and one column for each
   metadata name other than `id` and `label`;
-- `states`: one row for each item, with the columns `id`, `type`, `state` and `error`;
+- `states`: one row for each item, with the columns `id`, `type`, `state`, `error`, `listed`,
+  whether the workspace lists the item among all its items, and `position`, its position in the
+  order in which the items came to the workspace;
 - `members`: one row for each member of each group, with the columns `group_id` and `member_id`;
 - `inputs`: one row for each item that the computation of an item read, with the columns `id` and
   `input_id`;
@@ -25,7 +28,7 @@ metadata name whose values have several types, such as an `Int` and a `String`, 
 an `Int` and a `Float64` give a column of `DOUBLE`.
 
 Opening keeps the tables when the last session closed them with `close(table, stamp)`, and
-`table.kept` is then `true`; otherwise it empties them. [`edit!`](@ref) replaces rows.
+`table.kept` is then `true`; otherwise it empties them, as it does for tables of an earlier format. [`edit!`](@ref) replaces rows.
 """
 mutable struct ItemDatabase
     ## `edit!` writes through `writer`, and queries read through `reader` under `reading`: DuckDB
@@ -39,7 +42,12 @@ mutable struct ItemDatabase
     const kept::Bool
 end
 
+# The format of the tables: a session saves it with its stamp, so that opening empties tables of
+# another format. Change it with the columns of the tables.
+const TABLES_FORMAT = UInt64(2)
+
 function ItemDatabase(path::Union{Nothing,AbstractString}, schema::AbstractString, stamp::UInt64)
+    stamp = stamp == 0 ? stamp : stamp ⊻ TABLES_FORMAT
     database = path === nothing ? DuckDB.DB() : DuckDB.DB(path)
     writer, reader = DBInterface.connect(database), DBInterface.connect(database)
     ## As for a store (see `open_duckdb_store`): DuckDB runs queries on threads of its own, which
@@ -63,7 +71,7 @@ function ItemDatabase(path::Union{Nothing,AbstractString}, schema::AbstractStrin
         _run(writer, "DROP SCHEMA IF EXISTS $quoted CASCADE")
         _run(writer, "CREATE SCHEMA $quoted")
         _run(writer, "CREATE TABLE $quoted.items (id VARCHAR, label VARCHAR)")
-        _run(writer, "CREATE TABLE $quoted.states (id VARCHAR, type VARCHAR, state VARCHAR, error VARCHAR)")
+        _run(writer, "CREATE TABLE $quoted.states (id VARCHAR, type VARCHAR, state VARCHAR, error VARCHAR, listed BOOLEAN, position BIGINT)")
         _run(writer, "CREATE TABLE $quoted.members (group_id VARCHAR, member_id VARCHAR)")
         _run(writer, "CREATE TABLE $quoted.inputs (id VARCHAR, input_id VARCHAR)")
         _run(writer, "CREATE TABLE $quoted.tags (id VARCHAR, tag VARCHAR)")
@@ -114,7 +122,7 @@ function edit!(table::ItemDatabase, rows::AbstractVector{<:Pair{String,<:Union{N
     _run(connection, "CREATE OR REPLACE TEMP TABLE edited (id VARCHAR)")
     _run(connection, "CREATE OR REPLACE TEMP TABLE staged_members (group_id VARCHAR, member_id VARCHAR)")
     _run(connection, "CREATE OR REPLACE TEMP TABLE staged_inputs (id VARCHAR, input_id VARCHAR)")
-    _run(connection, "CREATE OR REPLACE TEMP TABLE staged_states (id VARCHAR, type VARCHAR, state VARCHAR, error VARCHAR)")
+    _run(connection, "CREATE OR REPLACE TEMP TABLE staged_states (id VARCHAR, type VARCHAR, state VARCHAR, error VARCHAR, listed BOOLEAN, position BIGINT)")
     _run(connection, "CREATE OR REPLACE TEMP TABLE staged_items (id VARCHAR, label VARCHAR" *
         join(", $column $(nested(sql) ? "VARCHAR" : sql)" for (column, _, sql) in columns) * ")")
     _append_table!(connection, "edited") do appender
@@ -136,7 +144,7 @@ function edit!(table::ItemDatabase, rows::AbstractVector{<:Pair{String,<:Union{N
     _append_table!(connection, "staged_states") do appender
         for (_, row) in rows
             row === nothing && continue
-            foreach(x -> DuckDB.append(appender, x), (row.id, row.type, row.state, row.error))
+            foreach(x -> DuckDB.append(appender, x), (row.id, row.type, row.state, row.error, row.listed, row.position))
             DuckDB.end_row(appender)
         end
     end
@@ -200,13 +208,58 @@ query_items(table::ItemDatabase, predicate::AbstractString)::Vector{String} = @l
 end
 
 """
+    sorted_items(table::ItemDatabase, sort, rows; ids=nothing) -> (total, ids)
+
+The ids of the items of `table` in the order of `sort`, the text of a SQL `ORDER BY` over the
+columns of the table `items`, such as `"pulse DESC, label"`, and their number, `total`. Without
+`ids`, the items are those that the table lists (the column `listed` of `states`), and items that
+tie keep the order in which they came to the workspace. With `ids`, they are these ids, which
+keep their order when they tie, and an id that the table does not have sorts as a row of missing
+values. `rows`, a range of positions in the order or `nothing` for all, chooses the ids returned.
+
+A `sort` that is not a valid `ORDER BY`, such as one that names a column that the table does not
+have, throws an `ArgumentError` with the message of DuckDB.
+"""
+function sorted_items(table::ItemDatabase, sort::AbstractString, rows::Union{Nothing,AbstractUnitRange}; ids=nothing)
+    page = rows === nothing ? "" : " LIMIT $(length(rows)) OFFSET $(first(rows) - 1)"
+    ## The columns of the other tables have names that start with `_`, so that the names in `sort`
+    ## are those of `items`.
+    @lock table.reading begin
+        connection = table.reader
+        if ids === nothing
+            total = only(_execute_on_duckdb_threads(connection, "SELECT count(*) AS n FROM states WHERE listed")).n
+            sql = "SELECT id AS _found FROM items JOIN (SELECT id AS _id, position AS _position FROM states WHERE listed) ON _id = items.id " *
+                "ORDER BY $sort, _position$page"
+        else
+            _run(connection, "CREATE OR REPLACE TEMP TABLE _given (_id VARCHAR, _position BIGINT)")
+            _append_table!(connection, "_given") do appender
+                for (n, x) in enumerate(ids)
+                    DuckDB.append(appender, x)
+                    DuckDB.append(appender, n)
+                    DuckDB.end_row(appender)
+                end
+            end
+            total = length(ids)
+            sql = "SELECT _id AS _found FROM _given LEFT JOIN items ON items.id = _id ORDER BY $sort, _position$page"
+        end
+        found = try
+            String[String(row._found) for row in _execute_on_duckdb_threads(connection, sql)]
+        catch error
+            error isa Union{ErrorException,DuckDB.QueryException} || rethrow()
+            throw(ArgumentError("The sort \"$sort\" cannot order the items: $(sprint(showerror, error))"))
+        end
+        return Int(total), found
+    end
+end
+
+"""
     close(table::ItemDatabase, stamp)
 
 Close the connections of `table`, after saving `stamp`, unless it is 0: the next opening with the
 same stamp keeps the tables.
 """
 function Base.close(table::ItemDatabase, stamp::UInt64)::Nothing
-    stamp == 0 || _run(table.writer, "INSERT INTO closed VALUES (?)", (stamp,))
+    stamp == 0 || _run(table.writer, "INSERT INTO closed VALUES (?)", (stamp ⊻ TABLES_FORMAT,))
     DBInterface.close!(table.writer)
     @lock table.reading DBInterface.close!(table.reader)
     return nothing

@@ -61,8 +61,8 @@ import JSON
 import MsgPack
 import Sockets
 
-# A cell as an Arrow column can hold it: numbers, strings and lists of them stay, a pair or an entry
-# of a `sort` becomes the JSON text of a list, as `databrowser.toml` holds it, and any other value,
+# A cell as an Arrow column can hold it: numbers, strings and lists of them stay, a pair becomes
+# the JSON text of the list of its two values, as `databrowser.toml` holds it, and any other value,
 # such as a dictionary or a struct, becomes its JSON text.
 # TODO: the stores will give each value a type that Arrow holds.
 held(cell::Union{Missing,Real,AbstractString}) = cell
@@ -70,8 +70,6 @@ held(cell::Symbol) = String(cell)
 # An empty list has no entry to take its type from.
 held(cell::AbstractVector) = isempty(cell) ? String[] : map(held, cell)
 held(cell::Pair) = JSON.json([held(cell.first), held(cell.second)])
-# An entry of a `sort`, as `databrowser.toml` holds it, such as `["pulse", "magnitude", "descending"]`.
-held(cell::Tuple{Symbol,Function,Bool}) = JSON.json(DataBrowserCore.Workspace.stored_entry(cell))
 held(cell) = JSON.json(cell)
 # Whether `held` gives the JSON text of `cell`.
 encoded(cell) = !(cell isa Union{Missing,Real,AbstractString,Symbol,AbstractVector})

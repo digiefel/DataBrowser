@@ -218,12 +218,6 @@ DataBrowserCore.write!
 DataBrowserCore.MetadataTable
 DataBrowserCore.TreeView
 DataBrowserCore.MetadataCondition
-DataBrowserCore.SortKeys
-DataBrowserCore.natural
-DataBrowserCore.alphabetic
-DataBrowserCore.magnitude
-DataBrowserCore.register_ordering
-DataBrowserCore.orderings
 DataBrowserCore.SmartView
 DataBrowserCore.TableView
 DataBrowserCore.ImageView

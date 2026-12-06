@@ -64,15 +64,18 @@ end
         W.write!(workspace, "view/tree/state/expanded", ["samples"])
         @test lines().table.id == ["samples", "c", "run"]
 
-        # Each group sorts its members by the state `sort` of the view; `[]` keeps the order of the source.
-        W.write!(workspace, "view/tree/state/sort", [(:label, W.natural, true)])
+        # Each group sorts its members by the state `sort` of the view, a SQL ORDER BY; "" keeps the
+        # order of the source.
+        W.write!(workspace, "view/tree/state/sort", "label DESC")
         @test lines().table.id == ["samples", "run", "c"]
-        # A client writes each entry as a list, with the name of the ordering.
-        W.write!(workspace, "view/tree/state/sort", Any[Any["id", "alphabetic"]])
+        W.write!(workspace, "view/tree/state/sort", "id")
         @test lines().table.id == ["samples", "c", "run"]
-        @test read(workspace, "view/tree/state/sort").values == [(:id, W.alphabetic, false)]
+        @test read(workspace, "view/tree/state/sort").text == "id"
+        # A sort that DuckDB cannot run throws.
+        W.write!(workspace, "view/tree/state/sort", "nothing_like_this")
+        @test_throws ArgumentError lines()
         W.write!(workspace, "view/tree/state/expanded", ["samples", "run"])
-        W.write!(workspace, "view/tree/state/sort", [])
+        W.write!(workspace, "view/tree/state/sort", "")
         @test lines().table.id == ["samples", "c", "run", "a", "b"]
 
         # The output holds what is selected, which a view that shares the selection shows too.
@@ -116,19 +119,12 @@ end
     mktempdir() do depot
         Base.set_active_project(joinpath(depot, "Project.toml"))
         try
-            # The orders of the view, by list, as the workspace keeps them.
-            orders(workspace) = @lock workspace.trees Dict(list => kept[2] for (list, kept) in workspace.trees[].orders["tree"].orders)
-            sorted = nothing
-            for round in 1:2
+            for _ in 1:2
                 workspace = W.open_workspace(TreeProject(TreeSource()))
                 try
                     W.wait_workspace_idle!(workspace; timeout=20)
-                    # The second opening reads back the orders that the first one saved, before any read.
-                    round == 2 && @test orders(workspace) == sorted
                     W.visualize!(workspace, W.TreeView(); id="tree")
                     @test placed(workspace).table.count == [2]
-                    sorted = orders(workspace)
-                    @test !isempty(sorted)
                 finally
                     W.close_workspace!(workspace)
                 end
@@ -153,7 +149,7 @@ API.read(project::TreeProject, ::LiveTreeSource, file::TreeFile) = API.read(proj
     workspace = W.open_workspace(TreeProject(source); cache=false)
     try
         # Without a sort, the members show in the order in which they came to the workspace.
-        W.visualize!(workspace, W.TreeView(; sort=[]); id="tree")
+        W.visualize!(workspace, W.TreeView(; sort=""); id="tree")
         lines() = read(workspace, "view/tree/input/items").table
         put!(source.batches, API.SourceChanges(TreeFile.(["run", "a"])))
         put!(source.batches, API.SourceChanges(TreeFile.(["b"])))

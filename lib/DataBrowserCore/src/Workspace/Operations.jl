@@ -166,7 +166,6 @@ end
 # the project, once the bookkeeper has finished opening (see `finish_opening!`).
 function start_tasks!(workspace::Workspace)::Nothing
     track_task!(workspace, Threads.@spawn answer!(workspace.items, workspace))
-    track_task!(workspace, Threads.@spawn write_items!(workspace.items, workspace))
     @atomic workspace.views.closed = false
     track_task!(workspace, Threads.@spawn :interactive tell!(workspace.views, workspace))
     track_task!(workspace, Threads.@spawn save!(workspace.views, workspace))

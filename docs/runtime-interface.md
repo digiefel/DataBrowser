@@ -224,9 +224,8 @@ Here the subitem holds the rows 3 to 5 and both columns, after a write of
 | `failed` | `items` | one row for each source item whose read failed, in the same form |
 | `tags` | `table` | one row for each tag, the highest priority first, with the columns `name`, `color`, as `"#rrggbb"`, and `priority` |
 | `metadata` | `table` | one row for each metadata key, in alphabetical order, with the columns `key` and `range`, whether Julia reads its values from text and compares them, as numbers and dates |
-| `orderings` | `table` | one row for each ordering that an entry of a `sort` can name, with the column `name`, such as `natural`, `alphabetic`, `magnitude` or `Main.rainbow`, one that a script added |
 | a view, such as `view/metadata` | `view` | `view`, the view as `databrowser.toml` keeps it: an object with the view as it was declared under `view`, with the name of its type under `type`; its `label`; and the value written to each output and state, under `output` and `state`. It gets a new revision when a value of the view is written |
-| an input, such as `view/metadata/input/items` | `items` | one row for each item, with the columns `id`, `label`, `groups`, `tags`, one for each metadata key of the workspace, and `readiness`. With `sort`, a list of entries such as `[["pulse", "magnitude", "descending"], ["label", "natural"]]`, the rows come in that order; a key is `label`, `id` or a metadata key, and the address `orderings` lists the orderings |
+| an input, such as `view/metadata/input/items` | `items` | one row for each item, with the columns `id`, `label`, `groups`, `tags`, one for each metadata key of the workspace, and `readiness`. With `sort`, the text of a SQL `ORDER BY` over the columns `id`, `label` and the metadata keys, such as `"pulse DESC, label"`, the rows come in that order |
 | the input of a tree view | `items` | one row for each line of the tree, with the columns `id`, `label`, `depth`, `group`, `expanded`, `count`, `readiness`, `passes` and `color`; a read with `group`, the id of a group, gives one line for each of its members; the source items of `inbox` show in no tree, and those of `failed` only as the state `failed` of the view says |
 | an input with a `path` | the kind of the value that the path reaches | an item, its data, its metadata, or its subitems, as the kind `subitems` |
 | an input with a `path` that starts with the id of an item that failed | `failure` | `message`, the text of the error |
@@ -252,9 +251,7 @@ For example, the row of a tree view with the id `tree` in a read of `views` hold
 A `write` gives a new value, with a new revision, to an output, to a state, to the label of a view or to `layout`. An empty label gives the view its id again. The
 host sends no reply, and the subscribers of the address get the new revision. `value` is any JSON
 value. A state takes it made into the type of its field in Julia, such as a number for
-`scrollTop`. An entry of a `sort` is a list of the key, the name of the ordering and, for the last value
-first, `"descending"`: the state `sort` of a tree view, `[(:label, natural, false), (:pulse,
-magnitude, true)]` in Julia, is `[["label", "natural"], ["pulse", "magnitude", "descending"]]`. A
+`scrollTop`, or the text of a SQL `ORDER BY` for the state `sort`, such as `"pulse DESC, label"`. A
 list of pairs in Julia is a list of lists of two values in JSON, and a struct is an object with a member for each
 field, as `{"key":"pulse","text":"","from":"2","to":"5","show":"only"}` for a `MetadataCondition`.
 A write to an input fails, because an input takes its value from its declaration.

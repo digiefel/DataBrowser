@@ -3,7 +3,7 @@
 // as lines, one for each item at one place of the tree, so the renderer holds only the lines on
 // screen. The host also sorts and filters the tree, by the states that the header writes.
 //
-//     [Filter   ] [Group by: wafer] [Sort: Label ▲]   ← the states filter, groupby and sort
+//     [Filter   ] [Group by: wafer] [Sort: label]      ← the states filter, groupby and sort
 //     (check ✕) (2 ≤ pulse ≤ 5 ✓) + Filter    ← the states tags and conditions: shown, hidden ✕ or alone ✓
 //     ▾ samples              4
 //         a                  ●
@@ -100,14 +100,6 @@ const MARK: Record<string, string> = { hide: '✕', only: '✓', show: '' }
 // A click on a tag or a condition moves it from shown to hidden, to shown alone, and back.
 const STEP: Record<string, string> = { show: 'hide', hide: 'only', only: 'show' }
 
-// An entry of the state `sort`: the key, the name of its ordering, and `'descending'` when the last
-// value comes first, as `["pulse", "magnitude", "descending"]`.
-type SortEntry = string[]
-const descending = (entry: SortEntry) => entry[2] === 'descending'
-
-// The name of a key of the state `sort`.
-const keyName = (key: string) => (key === 'label' ? 'Label' : key === 'id' ? 'Id' : key)
-
 // The text of the button of a condition, as `2 ≤ pulse ≤ 5`.
 const conditionText = (c: Condition) => {
   const from = c.from.trim()
@@ -173,7 +165,7 @@ export default renderer('tree', (el, rt, view) => {
   const header = document.createElement('div')
   const field = document.createElement('input')
   const groupButton = button('Group by: None', () => openGroup())
-  const sortButton = button('Sort: Label ▲', () => openSort())
+  const sortButton = button('Sort: label', () => openSort())
   const filters = document.createElement('div')
   const empty = document.createElement('div')
   header.className = 'tree-header'
@@ -196,8 +188,7 @@ export default renderer('tree', (el, rt, view) => {
   let settling = 0 // the timer that writes the scroll position once the scroll stops
   let expanded: string[] = [] // the ids of the expanded groups, as the view's state holds them
   let collapsed: string[] = [] // the ids of the groups collapsed while the filters open them
-  let sort: SortEntry[] = [['label', 'natural']] // the state sort
-  let orderings: string[] = ['natural'] // the names of the orderings that an entry of sort can name
+  let sort = 'label' // the state sort: the text of a SQL ORDER BY, such as "pulse DESC, label"
   let groupby: Record<string, boolean> = {} // the state groupby: the kinds of groups checked or unchecked
   let kinds: { kind: string; label: string; groupby: boolean }[] = [] // the kinds of the groups of the workspace
   let tags: Record<string, string> = {} // the state tags: the name of a tag, and "hide" or "only"
@@ -278,46 +269,27 @@ export default renderer('tree', (el, rt, view) => {
     }, 150)
   }
 
-  // The Sort button names the keys. Its menu has one line for each entry, by the first and then by
-  // the others: the key and the ordering, which a click changes through the picker, the direction, and ×.
+  // The Sort button shows the state sort. Its menu holds the text of the SQL ORDER BY, which Enter
+  // writes, such as "pulse DESC, label"; the columns are id, label and the metadata keys.
   const drawSort = () => {
-    sortButton.textContent = `Sort: ${sort.map(entry => `${keyName(entry[0])} ${descending(entry) ? '▼' : '▲'}`).join(', ') || 'None'}`
+    sortButton.textContent = `Sort: ${sort || 'None'}`
   }
   let closeSort = () => {}
-  const writeSort = () => {
-    rt.write(view.state.sort, sort)
-    drawSort()
-    draw()
-    openSort()
-  }
-  const choose = (chosen: (key: string) => void) =>
-    pick('Sort by', ['label', 'id', ...keys.map(k => k.key)].map(key => ({ label: keyName(key), value: key })), chosen)
   const openSort = () => {
     closeSort()
-    const rows = sort.map((entry, i) => {
-      const [key, ordering] = entry
-      const down = descending(entry)
-      const entered = (key: string, ordering: string, down: boolean) => (down ? [key, ordering, 'descending'] : [key, ordering])
-      const row = document.createElement('div')
-      row.className = 'tree-menu-row'
-      row.append(
-        Object.assign(document.createElement('span'), { className: 'tree-menu-word', textContent: i === 0 ? 'by' : 'then' }),
-        button(`${keyName(key)} ▾`, () => choose(next => ((sort[i] = entered(next, ordering, down)), writeSort()))),
-        Object.assign(
-          button(`${ordering} ▾`, () =>
-            pick('Ordering', orderings.map(name => ({ label: name, value: name })), next => ((sort[i] = entered(key, next, down)), writeSort())),
-          ),
-          { title: 'Ordering' },
-        ),
-        Object.assign(button(down ? '▼' : '▲', () => ((sort[i] = entered(key, ordering, !down)), writeSort())), { title: down ? 'Descending' : 'Ascending' }),
-      )
-      // The only key stays: the tree has an order.
-      if (sort.length > 1) row.append(button('×', () => (sort.splice(i, 1), writeSort())))
-      return row
-    })
-    const more = button(sort.length ? '+ Then by' : '+ Sort by', () => choose(key => (sort.push([key, 'natural']), writeSort())))
+    const text = Object.assign(document.createElement('input'), { className: 'tree-filter', value: sort, spellcheck: false })
+    text.placeholder = 'ORDER BY, such as: pulse DESC, label'
+    text.title = `Columns: id, label${keys.map(k => `, "${k.key}"`).join('')}`
+    text.onkeydown = event => {
+      if (event.key !== 'Enter') return
+      rt.write(view.state.sort, (sort = text.value.trim()))
+      drawSort()
+      draw()
+      closeSort()
+    }
     const rect = sortButton.getBoundingClientRect()
-    closeSort = menu(rect.left, rect.bottom + 2, [...rows, more])
+    closeSort = menu(rect.left, rect.bottom + 2, [text])
+    text.focus()
   }
 
   // The Group by button names the kinds of groups that the tree groups by. Its menu has a line for
@@ -572,12 +544,8 @@ export default renderer('tree', (el, rt, view) => {
   // types while it has the keyboard.
   rt.subscribe(view.state.collapsed, async () => (collapsed = ids(await rt.read(view.state.collapsed))))
   rt.subscribe(view.state.sort, async () => {
-    sort = ((whole(await rt.read(view.state.sort)) as unknown[][] | null) ?? []).map(entry => entry.map(String))
+    sort = String(whole(await rt.read(view.state.sort)) ?? '')
     drawSort()
-  })
-  rt.subscribe('orderings', async () => {
-    const batch = await rt.read('orderings')
-    orderings = batch.kind === 'table' ? batch.table.toArray().map(row => String(row.name)) : orderings
   })
   rt.subscribe(view.state.groupby, async () => {
     groupby = { ...((whole(await rt.read(view.state.groupby)) as Record<string, boolean> | null) ?? {}) }

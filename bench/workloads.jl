@@ -414,7 +414,7 @@ end
 
 """
 The reopen of a workspace of `n` one-row items in a `DuckDBStore`, with a tree that
-selects two items and that the person saw, as a person leaves it. `reopen_open_s` is the time until `open_workspace` returns
+selects two items, as a person leaves it. `reopen_open_s` is the time until `open_workspace` returns
 and lists every item; `reopen_usable_s`, until [`client!`](@ref) got what it asks for; and
 `reopen_idle_s`, until the workspace confirmed every computation current. `reopen_scan_s` is the
 time of the first opening, which reads and processes every item.
@@ -433,8 +433,6 @@ function measure_reopen(n=REOPEN_ITEMS)
             settle!(ws)
             Workspace.visualize!(ws, Workspace.TreeView(; selection=API.Selection(selected)); id="tree")
             settle!(ws)
-            ## The person saw the tree, so the workspace saves its order.
-            Workspace.read(ws, "view/tree/input/items"; rows=1:TREE_ROWS)
             listed = length(Workspace.items(ws))
         finally
             Workspace.close_workspace!(ws)
