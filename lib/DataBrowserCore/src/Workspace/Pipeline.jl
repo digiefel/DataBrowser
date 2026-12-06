@@ -104,9 +104,15 @@ const MAX_VERSIONS = 100
 
 # ## Source items
 
-# The first 8 bytes of the SHA-1 of `text`: unlike `hash`, the same in every session, so that
+# The 64-bit FNV-1a hash of the bytes of `text`: unlike `hash`, the same in every session, so that
 # `catalog.lmdb` can save it.
-stable_hash(text::AbstractString)::UInt64 = reinterpret(UInt64, sha1(text)[1:8])[1]
+function stable_hash(text::AbstractString)::UInt64
+    h = 0xcbf29ce484222325
+    for byte in codeunits(text)
+        h = (h ⊻ byte) * 0x00000100000001b3
+    end
+    return h
+end
 
 """
     upsert_source_item!(workspace, opened, source_item)
@@ -423,7 +429,7 @@ function replace_outputs!(workspace::Workspace, c::ComputationKey, outs::Union{N
     catalog = workspace.catalog
     before, ids = append!(empty!(catalog.old_values), values_of(catalog, c)), empty!(catalog.output_ids)
     ## The types of the values before, whose lists of `catalog.lmdb` `c` may leave (see `code_lists`).
-    types = Set{Int32}(catalog.type_number[v] for v in before)
+    types = Int32[catalog.type_number[v] for v in before]
     same = catalog.outputs[c] >= 0 && outs !== nothing && length(before) == length(outs) &&
         all(((v, out),) -> catalog.ids[catalog.idkey[v]] == out.id && catalog.value_type[v] === typeof(out.value) &&
             catalog.value_eager[v] == out.eager, zip(before, outs))
@@ -474,8 +480,9 @@ function replace_outputs!(workspace::Workspace, c::ComputationKey, outs::Union{N
     catalog.target[c] in ids || push!(ids, catalog.target[c])
     catalog.outputs[c] = outs === nothing ? -1 : length(outs)
     ## `c` leaves the lists of the types that it gives no more, and joins those of the new ones.
-    after = Set{Int32}(catalog.type_number[v] for v in values_of(catalog, c))
-    foreach(T -> push!(catalog.written.coded, ((DESCRIBE, T, Int32(0)), c)), symdiff(types, after))
+    ## `catalog.written.coded` keeps each pair once, so a type that repeats needs no check.
+    foreach(T -> any(v -> catalog.type_number[v] == T, values_of(catalog, c)) || push!(catalog.written.coded, ((DESCRIBE, T, Int32(0)), c)), types)
+    foreach(v -> catalog.type_number[v] in types || push!(catalog.written.coded, ((DESCRIBE, catalog.type_number[v], Int32(0)), c)), values_of(catalog, c))
     ## The other computations that give these ids follow from the results now.
     foreach(x -> resolve!(workspace, x, c, follow), ids)
     update_conflicts!(workspace, c)

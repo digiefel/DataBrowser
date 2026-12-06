@@ -47,7 +47,7 @@
 const CATALOG_FILENAME = "catalog.lmdb"
 
 # The version of the layout of the entries; a file of another version is emptied.
-const CATALOG_VERSION = UInt32(10)
+const CATALOG_VERSION = UInt32(11)
 
 # The version of the layout of an entry of the selections, the first bytes of the entry; an entry
 # of another version is dropped.
@@ -637,7 +637,7 @@ function take_batch!(catalog_file::CatalogFile, catalog::Catalog)::Batch
     ## Each pair of a code key and a computation joins its list, or leaves it.
     empty!(batch.coded)
     for (key, c) in written.coded
-        push!(batch.coded, (code_list_key(key, c), key in code_lists(catalog, c)))
+        push!(batch.coded, (key, c, key in code_lists(catalog, c)))
     end
     empty!(written.coded)
     ## The selection of each item whose assigned computation changed, or -1 when it has none now.
@@ -697,24 +697,34 @@ function write_batch!(catalog_file::CatalogFile, batch::Batch)::Nothing
                 start = stop
             end
             foreach(((x, n),) -> LMDB.put!(txn, catalog_file.ids, x, Ref(n)), batch.ids)
-            for (key, joins) in batch.coded
-                joins ? LMDB.put!(txn, catalog_file.coded, key, Ref(0x00)) : LMDB.delete!(txn, catalog_file.coded, key)
+            bytes = Vector{UInt8}(undef, 13)
+            for (key, c, joins) in batch.coded
+                code_list_key!(bytes, key, c)
+                joins ? LMDB.put!(txn, catalog_file.coded, bytes, Ref(0x00)) : LMDB.delete!(txn, catalog_file.coded, bytes)
             end
             value[] = LMDB.MDB_val(Csize_t(batch.counts.size), pointer(batch.counts.data))
             LMDB.put!(txn, catalog_file.info, "counts", value)
         end
         foreach(((n, name),) -> LMDB.put!(txn, catalog_file.types, Ref(n), name), batch.types)
     end
-    ## A large batch, as the first opening of many items gives, gives its memory back: the next
-    ## batches are usually small, and the next large one grows it again.
-    if length(data) > LARGE_BATCH_BYTES
-        sizehint!(resize!(data, 0), 0)
+    return nothing
+end
+
+# Give back the memory of the batch of the catalog when it holds more than `LARGE_BATCH_BYTES`,
+# unless the writer writes it. The bookkeeper calls this before it sleeps: while work runs, the next
+# batch is likely as large, and keeping the memory avoids growing it again; after the first opening
+# of many items, the batches are usually small.
+function release_batch!(workspace::Workspace)::Nothing
+    catalog_file = workspace.catalog_file
+    (catalog_file === nothing || (@atomic catalog_file.writing)) && return nothing
+    batch = catalog_file.batch
+    if length(batch.bytes.data) > LARGE_BATCH_BYTES
+        sizehint!(resize!(batch.bytes.data, 0), 0)
         foreach(entries -> sizehint!(empty!(entries), 0), (batch.entries..., batch.pairs..., batch.ids))
     end
     return nothing
 end
 
-# The bytes of a batch above which writing it gives its memory back (see `write_batch!`).
 const LARGE_BATCH_BYTES = 16 * 2^20
 
 """
@@ -835,7 +845,7 @@ function open_catalog_file(path::AbstractString, project::AbstractProject; rebui
         ids = LMDB.Database(txn, "$prefix ids"; flags=LMDB.MDB_CREATE)
         (rebuild || version != CATALOG_VERSION) && LMDB.drop(txn, ids)
         push!(dbs, ids)
-        ## The lists of the code keys have keys of 13 bytes (see `code_list_key`).
+        ## The lists of the code keys have keys of 13 bytes (see `code_list_key!`).
         coded = LMDB.Database(txn, "$prefix coded"; flags=LMDB.MDB_CREATE)
         (rebuild || version != CATALOG_VERSION) && LMDB.drop(txn, coded)
         push!(dbs, coded)
@@ -1020,10 +1030,9 @@ function saved_sources!(catalog_file::CatalogFile, sources)::Vector{Int32}
     return isempty(text) ? Int32[] : parse.(Int32, split(text, ','))
 end
 
-# The key in `coded` of the computation `c` in the list of the code key `key`: the code key, 9
-# bytes, then `c`, so that the computations of one code key follow each other.
-function code_list_key((kind, T, source)::Tuple{UInt8,Int32,Int32}, c::ComputationKey)::Vector{UInt8}
-    key = Vector{UInt8}(undef, 13)
+# Write in the 13 bytes `key` the key in `coded` of the computation `c` in the list of the code key:
+# the code key, 9 bytes, then `c`, so that the computations of one code key follow each other.
+function code_list_key!(key::Vector{UInt8}, (kind, T, source)::Tuple{UInt8,Int32,Int32}, c::ComputationKey)::Vector{UInt8}
     key[1] = kind
     foreach(((at, n),) -> GC.@preserve(key, unsafe_store!(Ptr{Int32}(pointer(key, at)), n)), ((2, T), (6, source), (10, c.index)))
     return key
@@ -1037,7 +1046,7 @@ batch (see `code_lists`).
 """
 function coded_computations(catalog_file::CatalogFile, key::Tuple{UInt8,Int32,Int32})::Vector{ComputationKey}
     found = ComputationKey[]
-    prefix = code_list_key(key, ComputationKey(0))[1:9]
+    prefix = code_list_key!(Vector{UInt8}(undef, 13), key, ComputationKey(0))
     transaction(catalog_file.env; flags=LMDB.MDB_RDONLY) do txn
         cursor = LMDB.Cursor(txn, catalog_file.coded)
         try

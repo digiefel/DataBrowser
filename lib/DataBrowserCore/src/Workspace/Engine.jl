@@ -380,6 +380,7 @@ function bookkeep!(workspace::Workspace)::Nothing
             @atomic workspace.sleeping = true
             Threads.atomic_fence()
             if all(worker -> isempty(worker.done), workspace.workers) && isempty(workspace.inbox) && !(@atomic workspace.stopping)
+                release_batch!(workspace)
                 ## Items that changed are published after `PUBLISH_INTERVAL`, and a job that waits behind
                 ## a long one goes to another worker after `REVOKE_SECONDS`.
                 delay = !isempty(workspace.changed) ? PUBLISH_INTERVAL : any(worker -> worker.out > 1, workspace.workers) ? REVOKE_SECONDS : 0.0

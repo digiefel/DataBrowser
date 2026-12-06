@@ -261,6 +261,7 @@ function Catalog()
         old_values=ItemKey[],
         output_ids=IdKey[],
         given_ids=IdKey[],
+        lists=Tuple{UInt8,Int32,Int32}[],
         written=(; items, computations, edges, values, members=Set{Tuple{IdKey,IdKey}}(),
             taken=Set{Tuple{ComputationKey,IdKey}}(), coded=Set{Tuple{Tuple{UInt8,Int32,Int32},ComputationKey}}(),
             selections=Set{IdKey}()),
