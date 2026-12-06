@@ -214,7 +214,7 @@ The goal: a workspace of 1 million items reopens in under 1 s (`reopen_open_s` i
 | 1 | Opening reads the items and the values of `catalog.lmdb` a page at a time, when a window or a script needs them | done |
 | 2 | A view is sorted by a SQL `ORDER BY` over `catalog.duckdb` | done |
 | 3 | Closing closes `catalog.duckdb`; once the work ends, DuckDB moves its log into the file | done |
-| 4 | Opening checks the code of the computations by reading, from `catalog.lmdb`, only the computations whose code changed | tested, not committed |
+| 4 | Opening checks the code of the computations by reading, from `catalog.lmdb`, only the computations whose code changed | done |
 | 5 | `catalog.duckdb` is written through the bounded write queue of DataBrowserCache, all its tables in one transaction | next |
 | 6 | `read(workspace, view)` of each view takes its items from the order that the view keeps; no view writes SQL | after 5 |
 | 7 | The labels, ids and metadata of the items stay in the files, and windows read those that they show (300 MB at 1 million items) | after 6 |
