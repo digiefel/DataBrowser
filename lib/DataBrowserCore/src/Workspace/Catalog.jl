@@ -710,11 +710,13 @@ function write_batch!(catalog_file::CatalogFile, batch::Batch)::Nothing
     return nothing
 end
 
-# Give back the memory of the batch of the catalog when it holds more than `LARGE_BATCH_BYTES`,
-# unless the writer writes it. The bookkeeper calls this before it sleeps: while work runs, the next
-# batch is likely as large, and keeping the memory avoids growing it again; after the first opening
-# of many items, the batches are usually small.
-function release_batch!(workspace::Workspace)::Nothing
+# Give back the memory of the lists of changes that are empty, and of the batch of the catalog when it
+# holds more than `LARGE_BATCH_BYTES`, unless the writer writes it. The bookkeeper calls this before it
+# sleeps: while work runs, the next batch is likely as large, and keeping the memory avoids growing
+# it again; after the first opening of many items, the batches are usually small.
+function release_memory!(workspace::Workspace)::Nothing
+    ## A list that is already small stays as it is.
+    foreach(changes -> isempty(changes) && sizehint!(changes isa Changes ? changes.keys : changes, 0), workspace.catalog.written)
     catalog_file = workspace.catalog_file
     (catalog_file === nothing || (@atomic catalog_file.writing)) && return nothing
     batch = catalog_file.batch
