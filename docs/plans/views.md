@@ -152,12 +152,8 @@ end
 ```
 
 Its `read` returns `(; first, total, lines)`, where `lines` has the same columns as a read of a tree
-today. To find the lines, it uses the table in which the bookkeeper keeps the place of each item in a
-tree, as today. Core now keeps one such table for each value of `groupby`, instead of one for each
-tree, so two trees with the same `groupby` share a table. A script can also read a tree that no
-window shows. Core makes the table at the first read, and drops it 10 seconds after the last read
-unless a window shows a tree that uses it, just as it keeps the results of `filter(f, workspace)`
-today. A tree shows all items of the workspace, so it needs no input, and `AllItems` goes away.
+today. To find the lines, it uses the order that the tree keeps (see [4.4](#44-how-core-answers-a-page)).
+A script can also read a tree that no window shows. A tree shows all items of the workspace, so it needs no input, and `AllItems` goes away.
 Core's `read` no longer needs a special case for the tree.
 
 `MetadataTable` works the same way. It returns `(; first, total, names, cells)`, and its fields
@@ -567,21 +563,17 @@ read(workspace, MetadataTable(; items=selection(tree), first=1, count=40, sort="
 
 The `read` of a view writes no SQL other than its `sort`, opens no table and holds no transaction.
 
-#### The sorted lists that Core keeps
+#### The order that each view keeps
 
-Core sorts and filters the items of a view once, in DuckDB, and keeps the result as a list that each
-later `read` takes its page from. Views whose input, `groupby`, `filter`, `search` and `sort` are
-the same share one list, as two trees with the same `groupby` share one table in
-[2.3](#23-workspace-views). Core makes a list again after the items change, and drops it 10 seconds
-after its last read, unless a window shows a view that uses it.
+Each view keeps the order of its items: Core sorts and filters them once, in DuckDB, and each later
+`read` of the view takes from that order. Core sorts them again after the items or the view change.
 
 ```text
   read(workspace, view)        Core                                 catalog.duckdb
   ─────────────────────────    ─────────────────────────────────    ──────────────────────
-  first, count, group,     ──▶ the list for input, groupby,     ──▶ items, states,
-  sort, filter, search         filter, search and sort: made        members, tags
-                               once, then one page of it
-                          ◀──  total, the lines of the page    ◀──
+  the view, with its       ──▶ the order of this view: made     ──▶ items, states,
+  sort and its filter          once, then read from                 members, tags
+                          ◀──  what the view shows             ◀──
 ```
 
 #### What Core does
@@ -621,8 +613,8 @@ that the stores of values use (`Writer`, `RowStore` and `WideRowStore` in `cache
 #### Steps
 
 1. Writes of `catalog.duckdb` go through the write queue, with one transaction per write.
-2. `read(workspace, view)` of every view takes its page from the sorted lists of Core, and the
-   views drop their own queries.
+2. `read(workspace, view)` of every view takes from the order that the view keeps, and the views
+   drop their own queries.
 
 ### 4.5 Other forms
 
