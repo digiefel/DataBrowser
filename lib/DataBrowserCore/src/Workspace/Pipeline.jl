@@ -442,7 +442,7 @@ function replace_outputs!(workspace::Workspace, c::ComputationKey, outs::Union{N
         ## compares only with the hashes of that session.
         r = out.hash == 0 || catalog.target[c] == x ? nothing : catalog.shared[x]
         w = r === nothing || r.rep == NO_COMPUTATION || r.rep == c ? NO_ITEM : find_raw(catalog, r.rep, x)
-        duplicate = w != NO_ITEM && !(w in catalog.earlier_hash) && get(catalog.value_hash, w, UInt64(0)) == out.hash
+        duplicate = w != NO_ITEM && !earlier_hash(catalog, w) && catalog.value_hash[w] == out.hash
         ## A value whose members changed keeps its revision, since `isequal` leaves members out,
         ## but the store gets the new value.
         (revision == catalog.value_revision[v] && isequal(catalog.value_members[v], out.members) && catalog.value_groups[v] == out.groups) ||
@@ -455,10 +455,10 @@ function replace_outputs!(workspace::Workspace, c::ComputationKey, outs::Union{N
         catalog.value_eager[v] = out.eager
         set_parent!(workspace, v, isempty(out.parent) ? NO_ID : get!(catalog.ids, out.parent), out.parentindices)
         catalog.metadata[v] = out.metadata
-        delete!(catalog.earlier_hash, v)
-        if at === nothing || get(catalog.value_hash, v, UInt64(0)) != out.hash
+        push!(catalog.hashed, v.index)
+        if at === nothing || catalog.value_hash[v] != out.hash
             at === nothing || count_root!(workspace, v, false)
-            out.hash == 0 ? delete!(catalog.value_hash, v) : (catalog.value_hash[v] = out.hash)
+            catalog.value_hash[v] = out.hash
             count_root!(workspace, v, true)
         end
         last == NO_ITEM ? (catalog.first_value[c] = v) : (catalog.next_value[last] = v)
@@ -584,6 +584,9 @@ is_root(catalog::Catalog, v::ItemKey)::Bool = catalog.target[catalog.maker[v]] !
 
 # Whether the computations that take no version of the id `x` give values that are not all equal,
 # or whose hashes are not all known yet. One such value alone is in no conflict.
+# Whether the value `w` has the hash that an earlier session gave (see `hashed`).
+earlier_hash(catalog::Catalog, w::ItemKey)::Bool = catalog.value_hash[w] != 0 && !(w.index in catalog.hashed)
+
 root_conflict(catalog::Catalog, x::IdKey)::Bool = (r = catalog.shared[x]; r !== nothing && r.count > 1 && r.count != r.matching)
 
 # The first computation that gives `x` and takes no version of it, or `NO_COMPUTATION`.
@@ -623,18 +626,18 @@ function count_root!(workspace::Workspace, v::ItemKey, on::Bool)::Nothing
         end
         other == NO_ITEM && return nothing
         r = catalog.shared[x] = SharedRoots(0, 0, 0, catalog.maker[other], false, false)
-        add_root!(r, get(catalog.value_hash, other, UInt64(0)))
+        add_root!(r, catalog.value_hash[other])
     end
     mark!(catalog.written.items, x)
-    h = get(catalog.value_hash, v, UInt64(0))
+    h = catalog.value_hash[v]
     if on
         ## Values of an earlier session with the hash `r.hash` were equal in that session. When no
         ## value of this session has that hash, `v` takes their place, with its hash, and they are
         ## described again, which tells whether they equal `v`.
-        if h != 0 && r.hash != 0 && h != r.hash && !any(w -> is_root(catalog, w) && !(w in catalog.earlier_hash) &&
-                get(catalog.value_hash, w, UInt64(0)) == r.hash, claims_of(catalog, x))
+        if h != 0 && r.hash != 0 && h != r.hash && !any(w -> is_root(catalog, w) && !earlier_hash(catalog, w) &&
+                catalog.value_hash[w] == r.hash, claims_of(catalog, x))
             for w in claims_of(catalog, x)
-                (is_root(catalog, w) && w in catalog.earlier_hash && get(catalog.value_hash, w, UInt64(0)) == r.hash) || continue
+                (is_root(catalog, w) && earlier_hash(catalog, w) && catalog.value_hash[w] == r.hash) || continue
                 catalog.value_hash[w] = h
                 mark!(catalog.written.values, w)
                 c = catalog.maker[w]
@@ -647,7 +650,7 @@ function count_root!(workspace::Workspace, v::ItemKey, on::Bool)::Nothing
         if root_conflict(catalog, x)
             for w in claims_of(catalog, x)
                 c = catalog.maker[w]
-                (is_root(catalog, w) && (!haskey(catalog.value_hash, w) || w in catalog.earlier_hash) && catalog.described[c] != 0) || continue
+                (is_root(catalog, w) && (catalog.value_hash[w] == 0 || earlier_hash(catalog, w)) && catalog.described[c] != 0) || continue
                 catalog.described[c] = 0
                 mark_stale!(workspace, c)
             end
@@ -659,7 +662,7 @@ function count_root!(workspace::Workspace, v::ItemKey, on::Bool)::Nothing
     if r.matching == 0
         r.hash = 0
         for w in claims_of(catalog, x)
-            (w != v && is_root(catalog, w) && haskey(catalog.value_hash, w)) || continue
+            (w != v && is_root(catalog, w) && catalog.value_hash[w] != 0) || continue
             r.hash == 0 && (r.hash = catalog.value_hash[w])
             catalog.value_hash[w] == r.hash && (r.matching += Int32(1))
         end
@@ -780,8 +783,8 @@ function free_value!(workspace::Workspace, v::ItemKey)::Nothing
     forget!(workspace, catalog.value_type[v], catalog.value_revision[v], catalog.maker[v])
     delete!(workspace.unwritten, v)
     delete!(catalog.metadata, v)
-    delete!(catalog.value_hash, v)
-    delete!(catalog.earlier_hash, v)
+    catalog.value_hash[v] = 0
+    push!(catalog.hashed, v.index)
     for column in (catalog.maker, catalog.value_type, catalog.type_number, catalog.value_label, catalog.value_members, catalog.value_groups,
             catalog.value_eager, catalog.value_revision, catalog.held, catalog.next_value, catalog.next_claim)
         column[v] = column.default
@@ -979,7 +982,7 @@ function restate!(workspace::Workspace, x::IdKey)::Nothing
     before != NO_ITEM && before != w && restate_value!(workspace, before, on && is_root(catalog, before) && !root_conflict(catalog, x))
     w != NO_ITEM && restate_value!(workspace, w, true)
     ## Only a value that states memberships is kept, as most state none.
-    stating = w != NO_ITEM && haskey(catalog.stated, w) ? w : NO_ITEM
+    stating = w != NO_ITEM && catalog.stated[w] !== nothing ? w : NO_ITEM
     if stating != before
         catalog.stating[x] = stating
         mark!(catalog.written.items, x)
@@ -1004,7 +1007,7 @@ time of the memberships of `v`.
 """
 function restate_value!(workspace::Workspace, v::ItemKey, on::Bool)::Nothing
     catalog = workspace.catalog
-    before = get(catalog.stated, v, nothing)
+    before = catalog.stated[v]
     after = on ? statements(workspace, v) : nothing
     before === nothing && after === nothing && return nothing
     before == after && return nothing
@@ -1020,7 +1023,7 @@ function restate_value!(workspace::Workspace, v::ItemKey, on::Bool)::Nothing
             i += 1; j += 1
         end
     end
-    after === nothing ? delete!(catalog.stated, v) : (catalog.stated[v] = after)
+    catalog.stated[v] = after
     mark!(catalog.written.values, v)
     return nothing
 end

@@ -180,7 +180,7 @@ function Catalog()
         value_parent=column(IdKey, NO_ID, ItemKey, values),
         value_parentindices=column(Vector{Vector{StepRange{Int,Int}}}, NO_PARENTINDICES, ItemKey, values),
         value_revision=column(UInt64, UInt64(0), ItemKey, values),
-        value_hash=Dict{ItemKey,UInt64}(),
+        value_hash=column(UInt64, UInt64(0), ItemKey, values),
         metadata=MetadataColumns(values),
         code_revisions=Dict{Tuple{UInt8,Int32,Int32},UInt64}(),
         method_revisions=UInt64[],
@@ -192,7 +192,7 @@ function Catalog()
         read=column(ComputationKey, NO_COMPUTATION, IdKey, items),
         claims=column(ItemKey, NO_ITEM, IdKey, items),
         memberships=column(Vector{Tuple{IdKey,Int32}}, Tuple{IdKey,Int32}[], IdKey, items),
-        stated=Dict{ItemKey,Vector{Tuple{IdKey,IdKey}}}(),
+        stated=column(Union{Nothing,Vector{Tuple{IdKey,IdKey}}}, nothing, ItemKey, values),
         parents=links(IdKey, NO_ID, IdKey, items),
         members=Dict{IdKey,Set{IdKey}}(),
         groups=links(IdKey, NO_ID, IdKey, items),
@@ -230,7 +230,8 @@ function Catalog()
         type_numbers=IdDict{Type,Int32}(NoResult => Int32(1)),
         counts=zeros(Int, 6, 5),
         type_counts=TypeCounts[],
-        earlier_hash=Set{ItemKey}(),
+        hashed=BitSet(),
+        eager=ComputationKey[],
         running=column(Bool, false, ComputationKey),
         again=column(Bool, false, ComputationKey),
         waiting=ints(ComputationKey),
@@ -630,17 +631,18 @@ end
 """
     finish_opening!(workspace)
 
-Internal. Finish opening the workspace, as the first work of its bookkeeper: read the items and
-the values that `catalog.lmdb` saved, place the items in the views, remove the sources that the
+Internal. Finish opening the workspace, as the first work of its bookkeeper: place the items in the
+views, remove the sources that the
 project no longer has, restore the selections and the outputs of the views, check the code, and
 start the tasks that serve windows and scripts. Until it ends, [`published`](@ref) waits.
 """
 function finish_opening!(workspace::Workspace)::Nothing
     catalog, catalog_file = workspace.catalog, workspace.catalog_file
-    if catalog_file !== nothing && !load_items!(catalog_file, catalog)
-        ## The computations that were read go too: everything is computed again.
-        workspace.catalog = catalog = fresh_catalog(workspace.project)
+    ## The calls of `process` that take an `eager` value run without being asked, as when they were made.
+    for c in catalog.eager
+        catalog.state[c] != REMOVED && catalog.kind[c] in (PROCESS, GROUP, MEMBER) && want!(catalog, c, BACKGROUND_ITEM)
     end
+    empty!(catalog.eager)
     append!(workspace.sources, OpenSource(source, get!(catalog.ids, id(source))) for source in workspace.pending_sources)
     ## The views show the items of the catalog at once.
     foreach(x -> (filed!(workspace, x); shown!(workspace, x)), eachkey(IdKey, length(catalog.ids)))
@@ -656,7 +658,7 @@ function finish_opening!(workspace::Workspace)::Nothing
     confirm_code!(workspace)
     restore_outputs!(workspace)
     workspace.pending_sources = nothing
-    ## The version that the workspace published when it opened has no metadata yet.
+    ## Windows and scripts start from the items as opening placed them.
     @atomic workspace.items.version = Version(catalog, catalog.errors, WorkspaceCounts(), 0)
     start_tasks!(workspace)
     notify(workspace.opened)

@@ -217,9 +217,9 @@ function stop!(workspace::Workspace)::Nothing
         ## A workspace that closes before it finished opening has not read all its values, so the
         ## stores keep every value.
         if workspace.cache.persistent && workspace.pending_sources === nothing
-            close_catalog!(workspace, stamp)
             ## TODO(catalog): the catalog plan replaces this pass over every value with the notes
-            ## of the values that each store must forget (see docs/plans/catalog.md).
+            ## of the values that each store must forget (see docs/plans/catalog.md). The pass reads
+            ## every page of the values from `catalog.lmdb`, before it closes.
             ## The stores delete the earlier versions of the values, which a session that saved no
             ## `catalog.lmdb` leaves behind. A workspace without that file leaves the stores as they
             ## are, for the file of the project.
@@ -227,6 +227,7 @@ function stop!(workspace::Workspace)::Nothing
             for v in eachkey(ItemKey, catalog.values)
                 catalog.value_revision[v] == 0 || push!(get!(Set{UInt64}, live, catalog.value_type[v]), catalog.value_revision[v])
             end
+            close_catalog!(workspace, stamp)
             foreach(place -> place === nothing || DataBrowserCache.prune!(place, live), unique(values(workspace.stores.by_type)))
         end
         close(workspace.stores)

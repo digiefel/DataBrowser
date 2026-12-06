@@ -943,7 +943,7 @@ mutable struct Catalog
     const value_parent::Column{IdKey,ItemKey}
     const value_parentindices::Column{Vector{Vector{StepRange{Int,Int}}},ItemKey}
     const value_revision::Column{UInt64,ItemKey}
-    const value_hash::Dict{ItemKey,UInt64}
+    const value_hash::Column{UInt64,ItemKey}
     ## The metadata of each value, one column for each metadata name.
     const metadata::MetadataColumns
     ## The code revision of the read or the process of each kind, type number and source, under the
@@ -974,7 +974,7 @@ mutable struct Catalog
     ## id, the groups that hold it, also through its source item, and the group processes that
     ## take it.
     const memberships::Column{Vector{Tuple{IdKey,Int32}},IdKey}
-    const stated::Dict{ItemKey,Vector{Tuple{IdKey,IdKey}}}
+    const stated::Column{Union{Nothing,Vector{Tuple{IdKey,IdKey}}},ItemKey}
     const parents::Links{IdKey,IdKey}
     const members::Dict{IdKey,Set{IdKey}}
     const groups::Links{IdKey,IdKey}
@@ -1043,9 +1043,13 @@ mutable struct Catalog
     const type_counts::Vector{TypeCounts}
 
     ## ━━ Session state ━━
-    ## The values whose hash an earlier session gave, which compares only with the hashes of that
-    ## session, as `hash` can differ from one session to the next.
-    const earlier_hash::Set{ItemKey}
+    ## The keys of the values that got their hash in this session, or left. Any other value with a
+    ## hash has the hash that an earlier session gave, which compares only with the hashes of that
+    ## session, as `hash` can differ from one session to the next (see `earlier_hash`).
+    const hashed::BitSet
+    ## The calls of `process` that take an `eager` value, which opening read, and which the
+    ## bookkeeper wants once it has finished opening (see `finish_opening!`).
+    const eager::Vector{ComputationKey}
     ## For each computation: whether a job runs for it, and whether it became stale while it ran;
     ## the number of its inputs that it waits for, and whether what it reads may have changed since
     ## it last ran (see [`propagate!`](@ref)); its priority, the priority of its background want and
