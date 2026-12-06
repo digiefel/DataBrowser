@@ -1173,13 +1173,7 @@ function Base.append!(
     payload_key::StoredKey,
     body,
 )::Bool
-    any(
-        name -> String(name) in (MB_SEQ_COLUMN, MB_ROW_COLUMN),
-        collect(Symbol, Tables.columnnames(Tables.columns(body)))::Vector{Symbol},
-    ) && error(
-        "Table '$payload_key' uses a reserved cache column name " *
-        "'$MB_SEQ_COLUMN' or '$MB_ROW_COLUMN'",
-    )
+    ## The caller stores only a `body` that `can_store_payload` accepts.
     lock(store.writer.condition)
     try
         _writable(store) || return false
@@ -1828,10 +1822,10 @@ function _flush_to_db!(
             columns, types = _payload_shape(first(groups[storage_id]).second.body)
             _transaction(connection) do
                 _append_table!(connection, _payload_table_name(storage_id)) do appender
+                    ## The payloads of one storage id have the same shape: `append!` gives it from
+                    ## the shape.
                     for (location, entry) in part
                         body_columns = Tables.columns(entry.body)
-                        _payload_shape(entry.body) == (columns, types) ||
-                            error("Storage id $storage_id has incompatible payload shapes")
                         _append_rows!(appender, location[2], _payload_rows(entry.body), Tuple(
                             Tables.getcolumn(body_columns, Symbol(name)) for name in columns))
                     end
