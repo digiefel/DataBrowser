@@ -1239,9 +1239,8 @@ function Base.delete!(store::TabularFamilyStore, payload_key::StoredKey)::Nothin
 end
 
 # Read from `item_data` the locations of the payloads of `keys`, which the store has not seen in this
-# session, with their containers and numbers of rows. The caller makes sure that nothing writes or
-# deletes these keys meanwhile.
-function learn_locations!(store::TabularFamilyStore, keys::AbstractVector{StoredKey})::Nothing
+# session, with their containers and numbers of rows, for `learn_locations!`.
+function read_locations(store::TabularFamilyStore, keys::AbstractVector{StoredKey})::Vector{Tuple{StoredKey,Tuple{UInt16,UInt32},String,Int}}
     found = Tuple{StoredKey,Tuple{UInt16,UInt32},String,Int}[]
     lock(store.read_lock) do
         ## The file may have closed since the read started.
@@ -1255,6 +1254,12 @@ function learn_locations!(store::TabularFamilyStore, keys::AbstractVector{Stored
             end
         end
     end
+    return found
+end
+
+# Add the locations given by `read_locations`. The caller makes sure that nothing wrote or deleted
+# these keys since.
+function learn_locations!(store::TabularFamilyStore, found::AbstractVector{Tuple{StoredKey,Tuple{UInt16,UInt32},String,Int}})::Nothing
     lock(store.writer.condition) do
         for (key, location, container, rows) in found
             store.item_locations[key] = location
