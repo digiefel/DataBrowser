@@ -79,10 +79,14 @@ Base.set_active_project(joinpath(mktempdir(), "Project.toml"))
         @test W.revision(workspace, "view/one/input/items") == before
         @test read(workspace, "view/two/input/items"; columns=[:measured]).table.measured == [true]
 
-        # A read with `sort` gives the rows in the order of the key.
+        # A read with `sort` gives the rows in the order of its entries.
         W.visualize!(workspace, W.MetadataTable(; items=FixedItems(["w2", "w1"])); id="sorted")
-        @test read(workspace, "view/sorted/input/items"; rows=1:1, sort=[:lot => false]).table.id == ["w1"]
-        @test read(workspace, "view/sorted/input/items"; sort=Any[Any["lot", true]]).table.id == ["w2", "w1"]
+        @test read(workspace, "view/sorted/input/items"; rows=1:1, sort=[(:lot, W.natural, false)]).table.id == ["w1"]
+        @test read(workspace, "view/sorted/input/items"; sort=Any[Any["lot", "natural", "descending"]]).table.id == ["w2", "w1"]
+        @test "magnitude" in W.orderings() && read(workspace, "orderings").table.name == W.orderings()
+        @test sort(["run_10", "Run_2", "x"]; by=W.natural) == ["Run_2", "run_10", "x"]
+        @test sort(["run_10", "Run_2", 3]; by=W.alphabetic) == [3, "run_10", "Run_2"]
+        @test W.magnitude("text") === missing
 
         # A view without an id gets an id that no view has.
         W.visualize!(workspace, W.MetadataTable(); id="metadata7")

@@ -100,6 +100,11 @@ const MARK: Record<string, string> = { hide: '✕', only: '✓', show: '' }
 // A click on a tag or a condition moves it from shown to hidden, to shown alone, and back.
 const STEP: Record<string, string> = { show: 'hide', hide: 'only', only: 'show' }
 
+// An entry of the state `sort`: the key, the name of its ordering, and `'descending'` when the last
+// value comes first, as `["pulse", "magnitude", "descending"]`.
+type SortEntry = string[]
+const descending = (entry: SortEntry) => entry[2] === 'descending'
+
 // The name of a key of the state `sort`.
 const keyName = (key: string) => (key === 'label' ? 'Label' : key === 'id' ? 'Id' : key)
 
@@ -191,7 +196,8 @@ export default renderer('tree', (el, rt, view) => {
   let settling = 0 // the timer that writes the scroll position once the scroll stops
   let expanded: string[] = [] // the ids of the expanded groups, as the view's state holds them
   let collapsed: string[] = [] // the ids of the groups collapsed while the filters open them
-  let sort: [string, boolean][] = [['label', false]] // the state sort: each key, and whether it is descending
+  let sort: SortEntry[] = [['label', 'natural']] // the state sort
+  let orderings: string[] = ['natural'] // the names of the orderings that an entry of sort can name
   let groupby: Record<string, boolean> = {} // the state groupby: the kinds of groups checked or unchecked
   let kinds: { kind: string; label: string; groupby: boolean }[] = [] // the kinds of the groups of the workspace
   let tags: Record<string, string> = {} // the state tags: the name of a tag, and "hide" or "only"
@@ -272,10 +278,10 @@ export default renderer('tree', (el, rt, view) => {
     }, 150)
   }
 
-  // The Sort button names the keys. Its menu has one line for each key, by the first and then by
-  // the others: the key, which a click changes through the picker, its direction, and ×.
+  // The Sort button names the keys. Its menu has one line for each entry, by the first and then by
+  // the others: the key and the ordering, which a click changes through the picker, the direction, and ×.
   const drawSort = () => {
-    sortButton.textContent = `Sort: ${sort.map(([key, down]) => `${keyName(key)} ${down ? '▼' : '▲'}`).join(', ') || 'None'}`
+    sortButton.textContent = `Sort: ${sort.map(entry => `${keyName(entry[0])} ${descending(entry) ? '▼' : '▲'}`).join(', ') || 'None'}`
   }
   let closeSort = () => {}
   const writeSort = () => {
@@ -288,19 +294,28 @@ export default renderer('tree', (el, rt, view) => {
     pick('Sort by', ['label', 'id', ...keys.map(k => k.key)].map(key => ({ label: keyName(key), value: key })), chosen)
   const openSort = () => {
     closeSort()
-    const rows = sort.map(([key, down], i) => {
+    const rows = sort.map((entry, i) => {
+      const [key, ordering] = entry
+      const down = descending(entry)
+      const entered = (key: string, ordering: string, down: boolean) => (down ? [key, ordering, 'descending'] : [key, ordering])
       const row = document.createElement('div')
       row.className = 'tree-menu-row'
       row.append(
         Object.assign(document.createElement('span'), { className: 'tree-menu-word', textContent: i === 0 ? 'by' : 'then' }),
-        button(`${keyName(key)} ▾`, () => choose(next => ((sort[i] = [next, down]), writeSort()))),
-        Object.assign(button(down ? '▼' : '▲', () => ((sort[i] = [key, !down]), writeSort())), { title: down ? 'Descending' : 'Ascending' }),
+        button(`${keyName(key)} ▾`, () => choose(next => ((sort[i] = entered(next, ordering, down)), writeSort()))),
+        Object.assign(
+          button(`${ordering} ▾`, () =>
+            pick('Ordering', orderings.map(name => ({ label: name, value: name })), next => ((sort[i] = entered(key, next, down)), writeSort())),
+          ),
+          { title: 'Ordering' },
+        ),
+        Object.assign(button(down ? '▼' : '▲', () => ((sort[i] = entered(key, ordering, !down)), writeSort())), { title: down ? 'Descending' : 'Ascending' }),
       )
       // The only key stays: the tree has an order.
       if (sort.length > 1) row.append(button('×', () => (sort.splice(i, 1), writeSort())))
       return row
     })
-    const more = button(sort.length ? '+ Then by' : '+ Sort by', () => choose(key => (sort.push([key, false]), writeSort())))
+    const more = button(sort.length ? '+ Then by' : '+ Sort by', () => choose(key => (sort.push([key, 'natural']), writeSort())))
     const rect = sortButton.getBoundingClientRect()
     closeSort = menu(rect.left, rect.bottom + 2, [...rows, more])
   }
@@ -557,8 +572,12 @@ export default renderer('tree', (el, rt, view) => {
   // types while it has the keyboard.
   rt.subscribe(view.state.collapsed, async () => (collapsed = ids(await rt.read(view.state.collapsed))))
   rt.subscribe(view.state.sort, async () => {
-    sort = ((whole(await rt.read(view.state.sort)) as [string, boolean][] | null) ?? []).map(([key, down]) => [String(key), Boolean(down)])
+    sort = ((whole(await rt.read(view.state.sort)) as unknown[][] | null) ?? []).map(entry => entry.map(String))
     drawSort()
+  })
+  rt.subscribe('orderings', async () => {
+    const batch = await rt.read('orderings')
+    orderings = batch.kind === 'table' ? batch.table.toArray().map(row => String(row.name)) : orderings
   })
   rt.subscribe(view.state.groupby, async () => {
     groupby = { ...((whole(await rt.read(view.state.groupby)) as Record<string, boolean> | null) ?? {}) }

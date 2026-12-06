@@ -46,10 +46,8 @@
 #        └── in the inbox until then
 # ```
 #
-# The state `sort` of a tree view orders the members of each group, and the first level, by a list
-# of keys: `[:label => false, :pulse => true]` sorts by label, and the items of one label by the
-# metadata key `pulse`, the largest first. Each view has its own order, as each window of a file
-# manager sorts its own folder.
+# The state `sort` of a tree view orders the members of each group, and the first level, as it
+# orders the rows of any other view (see Sorting.jl).
 #
 # For each tree view, the bookkeeper keeps one table, the `Placement`, with the place of each item as
 # the state `groupby` of the view says: the groups that the item shows under, and for each group
@@ -141,7 +139,7 @@ end
 
 """
     TreeView(; items=AllItems(), expanded=String[], failed="hide", scrollTop=0.0, groupby=Dict(),
-        sort=[:label => false], filter="", tags=Dict(), conditions=MetadataCondition[], collapsed=String[])
+        sort=[(:label, natural, false)], filter="", tags=Dict(), conditions=MetadataCondition[], collapsed=String[])
 
 A view of kind `:tree`: a tree of the items of its input `items`, in which a group holds its members,
 for the groups that the tree groups by. An item shows under its nearest groups that the tree groups
@@ -163,13 +161,10 @@ shows collapsed inside itself.
   item shows under its groups.
 - The state `expanded` holds the ids of the expanded groups, and the state `scrollTop` how far the
   tree is scrolled, in pixels.
-- The state `sort` orders the members of each group and the first level by a list of keys, each
-  `key => descending`. A key is `:label`, `:id` or a metadata key, and `descending = true` puts
-  the largest value first. The items sort by the first key, then by the second where the first is
-  equal, and so on, and last by their ids. Numbers come before text, text sorts with the numbers in
-  it by their value, so that `a2` comes before `a10`, and an item without a key comes after the
-  items that have it, in both directions. With `sort=[]`, the items show in the order in which
-  they came to the workspace, which is the order of the source for the items read from it.
+- The state `sort` orders the members of each group and the first level, as [`SortKeys`](@ref)
+  describes: a list of entries `(key, ordering, last_first)`, such as `(:label, natural, false)`.
+  With `sort=[]`, the items show in the order in which they came to the workspace, which is the
+  order of the source for the items read from it.
 - The states `filter`, `tags` and `conditions` filter the items. `filter` holds words separated by
   commas, such as `"run, -old"`: an item passes when its label or the name of its kind holds one
   of the words, ignoring case, and the first word that it holds decides. A word that starts with
@@ -198,9 +193,9 @@ which counts the members of the opened groups only. A read with `group`, the id 
 instead one line for each id that shows under the group, whatever the filters.
 
 ```julia
-visualize!(workspace, TreeView(; sort=[:pulse => true]); id="tree")
+visualize!(workspace, TreeView(; sort=[(:pulse, magnitude, true)]); id="tree")
 write!(workspace, "view/tree/state/expanded", ["run"])
-write!(workspace, "view/tree/state/sort", [:label => false, :pulse => true])
+write!(workspace, "view/tree/state/sort", [(:label, natural, false), (:pulse, magnitude, true)])
 write!(workspace, "view/tree/state/conditions", [MetadataCondition(:pulse; from="2", to="5")])
 write!(workspace, "view/tree/state/groupby", Dict("Folder" => true))
 read(workspace, "view/tree/input/items"; rows=1:40)
@@ -223,17 +218,17 @@ StructUtils.@defaults struct TreeView <: AbstractView
     failed::String = "hide"
     scrollTop::Float64 = 0.0
     groupby::Dict{String,Bool} = Dict{String,Bool}()
-    sort::Vector{Pair{Symbol,Bool}} = [:label => false]
+    sort::SortKeys = SortKeys([(:label, natural, false)])
     filter::String = ""
     tags::Dict{String,String} = Dict{String,String}()
     conditions::Vector{MetadataCondition} = MetadataCondition[]
     collapsed::Vector{String} = String[]
 end
 TreeView(; items=AllItems(), selection=SelectionOutput{AbstractDataItem}(), expanded::Vector{String}=String[], failed::AbstractString="hide", scrollTop::Real=0.0,
-    groupby::AbstractDict=Dict{String,Bool}(), sort::AbstractVector=[:label => false], filter::AbstractString="",
+    groupby::AbstractDict=Dict{String,Bool}(), sort::AbstractVector=[(:label, natural, false)], filter::AbstractString="",
     tags::AbstractDict=Dict{String,String}(), conditions::AbstractVector=MetadataCondition[], collapsed::Vector{String}=String[]) =
     TreeView(items, selection, expanded, failed, scrollTop, groupby,
-        Pair{Symbol,Bool}[Symbol(key) => descending for (key, descending) in sort], filter, tags, conditions, collapsed)
+        sort_keys(sort), filter, tags, conditions, collapsed)
 DataBrowserAPI.kind(::Type{TreeView}) = :tree
 
 # Where the trees show the item with the id key `x`: `:inbox` for a source item whose read has
@@ -427,63 +422,7 @@ function stated!(workspace::Workspace, id::AbstractString, ::TreeView)::Nothing
     return nothing
 end
 
-# The ids `ids`, sorted by their keys `ranks` in the order `order`, merged with `joined`, whose keys
-# are `added`: the ids and the keys of both, sorted.
-function merged(order, ids, ranks, joined, added)
-    at = sortperm(added; order)
-    joined, added = joined[at], added[at]
-    found, keys = sizehint!(String[], length(ids) + length(joined)), sizehint!(Any[], length(ids) + length(joined))
-    n, m = 1, 1
-    while n <= length(ids) || m <= length(joined)
-        if m > length(joined) || n <= length(ids) && !Base.Order.lt(order, added[m], ranks[n])
-            push!(found, ids[n]); push!(keys, ranks[n]); n += 1
-        else
-            push!(found, joined[m]); push!(keys, added[m]); m += 1
-        end
-    end
-    return found, keys
-end
-
-"""
-    natural_key(text) -> Vector{Tuple{Bool,Int,String}}
-
-Internal. A sort key for text that compares each run of digits in it as a whole number, so that
-`"a2"` comes before `"a10"`, and the rest of the text without regard to case. A decimal point or a
-minus sign counts as text, so `"1.5"` comes before `"1.25"`. Each run is `(false, 0, text)` or
-`(true, number, "")`. The keys of all texts have one type, so that comparing two of them compiles
-nothing new.
-"""
-natural_key(text::AbstractString)::Vector{Tuple{Bool,Int,String}} = [
-    all(isdigit, part.match) ? (true, parse(Int, part.match), "") : (false, 0, lowercase(part.match))
-    for part in eachmatch(r"\d+|\D+", String(text))]
-
-# The sort key of the item `x` in `version` for the keys `sort` of a tree view: for each key, the
-# value of the item as a number `(1, value, [])`, as text `(2, 0, natural_key(text))`, any other
-# value as its text, or `missing`; then the `natural_key` of the id, and the id.
-function rank(version::Version, x::String, sort::Vector{Pair{Symbol,Bool}})
-    n = idkey(version, x)
-    values = map(sort) do (key, _)
-        value = key === :id ? x : key === :label ? (isnone(n) ? x : version.columns.label[n]) :
-            isnone(n) || !haskey(version.metadata, key) ? missing : version.metadata[key][version.columns.value[n]]
-        value isa Union{Missing,Real} ? (value === missing ? missing : (1, value, NO_RUNS)) :
-            (2, 0, natural_key(value isa AbstractString ? value : string(value)))
-    end
-    return (values, natural_key(x), x)
-end
-const NO_RUNS = Tuple{Bool,Int,String}[]
 const NO_LIST = (String[], IdKey[], 0)
-
-# Whether the sort key `a` of an item comes before the key `b` of another: the first key where they
-# differ decides, in the direction of that key, with `missing` last. When every key is equal, the
-# ids decide, so that no two items tie.
-function before(sort::Vector{Pair{Symbol,Bool}}, a, b)::Bool
-    for (x, y, (_, descending)) in zip(a[1], b[1], sort)
-        isequal(x, y) && continue
-        (ismissing(x) || ismissing(y)) && return ismissing(y)
-        return descending ? isless(y, x) : isless(x, y)
-    end
-    return isless((a[2], a[3]), (b[2], b[3]))
-end
 
 """
     lines(workspace, view::TreeView, id, rows) -> (total, table)
@@ -501,7 +440,7 @@ function lines(workspace::Workspace, view::TreeView, id::AbstractString, rows; g
     expanded = states[1]::Vector{String}
     collapsed = states[2]::Vector{String}
     failed = states[3]::String
-    sort = states[4]::Vector{Pair{Symbol,Bool}}
+    sort = states[4]::SortKeys
     filter = states[5]::String
     tagged = states[6]::Dict{String,String}
     conditions = states[7]::Vector{MetadataCondition}
@@ -524,9 +463,9 @@ function lines(workspace::Workspace, view::TreeView, id::AbstractString, rows; g
         ## The table where the bookkeeper places the items of the view (see `place!`).
         placement = get(() -> Placement(String(id)), trees.placements, String(id))
         moved!(trees)
-        tree = get!(ViewTree, trees.views, String(id))
+        tree, order = get!(ViewTree, trees.views, String(id)), get!(ViewOrder, trees.orders, String(id))
         ## Another order sorts every list again, and other filters or tags look at every item again.
-        isequal(tree.sort, sort) || (tree.sort = copy(sort); empty!(tree.orders))
+        isequal(order.sort, sort) || (order.sort = copy(sort); empty!(order.orders))
         filters = (filter, tagged, conditions, shared.tags)
         tree.filters === filters || (tree.filters = filters; empty!(tree.verdicts))
         ## Whether the filters hide the item `x`, and whether it passes them, as the last read that
@@ -558,7 +497,7 @@ function lines(workspace::Workspace, view::TreeView, id::AbstractString, rows; g
         function ordered(list, ids, source)
             (isempty(sort) || isempty(ids)) && return ids
             push!(sorted, list)
-            return ordered!(tree, version, list, ids, source)
+            return ordered!(order, version, list, ids, source)
         end
         ## The ids that show in the list `list` of the table, the members of a group or `:roots` for
         ## the first level, in the order of their id keys, with the failed reads when the tree shows
@@ -606,7 +545,7 @@ function lines(workspace::Workspace, view::TreeView, id::AbstractString, rows; g
                 given === nothing ? held(:roots) : ordered(:given, unique(given), given)
             tree.key, tree.shape = key, shown(shows(roots, false), 0, !narrowed, opened, String[])
             ## The orders of the lists that the tree no longer shows are dropped.
-            filter!(entry -> entry.first in sorted, tree.orders)
+            filter!(entry -> entry.first in sorted, order.orders)
         end
         ## With `group`, the members of the group alone, each on one line.
         shape = group === nothing ? tree.shape : shown(held(String(group)), 0, true, (_, _) -> nothing, String[])
@@ -617,30 +556,6 @@ function lines(workspace::Workspace, view::TreeView, id::AbstractString, rows; g
         shape.height
     end
     return total, table
-end
-
-"""
-    ordered!(tree::ViewTree, version, list, ids, source) -> Vector{String}
-
-Internal. The ids `ids` of the list `list` of a view in the order of its keys `tree.sort`, where
-`source` is what `ids` was taken from. The view keeps the order in `tree.orders`, so a later call
-with the same `source` gives it back at once. After a change of `source`, the ids that joined the
-list are sorted and merged with the others, which keep their place. The caller holds the lock of
-the trees. A tree view sorts each of its lists so, and `item_rows` the rows of any other view.
-"""
-# TODO: a change of the label or the metadata of an item leaves it where it was.
-function ordered!(tree::ViewTree, version::Version, list, ids::Vector{String}, source)::Vector{String}
-    isempty(tree.sort) && return ids
-    kept = get(tree.orders, list, nothing)
-    kept !== nothing && kept[1] === source && return kept[2]
-    earlier, ranks = kept === nothing ? (NO_IDS, Any[]) : (kept[2], kept[3])
-    present, known = Set(ids), Set(earlier)
-    at = [n for n in eachindex(earlier) if earlier[n] in present]
-    joined = String[x for x in ids if !(x in known)]
-    order = Base.Order.Lt((a, b) -> before(tree.sort, a, b))
-    found, keys = merged(order, earlier[at], ranks[at], joined, Any[rank(version, x, tree.sort) for x in joined])
-    tree.orders[list] = (source, found, keys)
-    return found
 end
 
 """

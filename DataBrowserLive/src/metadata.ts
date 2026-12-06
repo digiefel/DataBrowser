@@ -53,11 +53,12 @@ export default renderer('metadata', (el, rt, view) => {
   let left = 0 // the horizontal scroll position drawn
   // The state of the view, as the workspace holds it: the width of each resized column in pixels,
   // the names of the columns in the order to show them, the names of the hidden columns, and the
-  // columns that the rows are sorted by, each with whether its largest cell comes first.
+  // entries of its sort, each the name of a column, the name of an ordering, and `'descending'` when
+  // the last value comes first.
   let widths: Record<string, number> = {}
   let order: string[] = []
   let hidden: string[] = []
-  let sort: [string, boolean][] = []
+  let sort: string[][] = []
   let waiting = 5 // the number of values of the state that the host has not given yet
   let names: string[] = [] // the name of every column of the input, once the host has given them
   let drawing = false
@@ -112,7 +113,7 @@ export default renderer('metadata', (el, rt, view) => {
         // Each name has a grip at its right border, which changes the width of the column.
         for (const name of header.children as Iterable<HTMLElement>) {
           const by = sort.find(([column]) => column === name.dataset.column)
-          if (by) name.ariaSort = by[1] ? 'descending' : 'ascending'
+          if (by) name.ariaSort = by[2] === 'descending' ? 'descending' : 'ascending'
           name.append(Object.assign(document.createElement('i'), { className: 'grip' }))
         }
         header.append(marker, button)
@@ -210,7 +211,8 @@ export default renderer('metadata', (el, rt, view) => {
     if (grip) return rt.write(view.state.widths, widths)
     if (marker.hidden) {
       const by = sort.find(([column]) => column === name)
-      rt.write(view.state.sort, (sort = !by ? [[name, false]] : by[1] ? [] : [[name, true]]))
+      // TODO(sorting): let the person choose the ordering of a column, as the tree does.
+      rt.write(view.state.sort, (sort = !by ? [[name, 'natural']] : by[2] === 'descending' ? [] : [[name, by[1], 'descending']]))
       return draw()
     }
     marker.hidden = true
@@ -245,7 +247,7 @@ export default renderer('metadata', (el, rt, view) => {
   follow(view.state.widths, value => (widths = value))
   follow(view.state.order, value => (order = [...value]))
   follow(view.state.hidden, value => (hidden = [...value]))
-  follow(view.state.sort, value => (sort = value.map(([key, down]: [string, boolean]) => [String(key), Boolean(down)])))
+  follow(view.state.sort, value => (sort = value.map((entry: unknown[]) => entry.map(String))))
   // The selection can also change in the host, or in another view that shares it.
   rt.subscribe(view.outputs.selection, async () => {
     selected = ((whole(await rt.read(view.outputs.selection)) as unknown[] | null) ?? []).map(String)

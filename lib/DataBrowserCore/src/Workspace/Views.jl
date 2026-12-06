@@ -72,15 +72,15 @@ and a script can write them too:
 - `order` holds the names of the columns in the order in which the table shows them. The columns
   that `order` leaves out follow, in the order of the input.
 - `hidden` holds the names of the columns that the table does not show.
-- `sort` orders the rows by a list of keys, each `key => descending`, as the state `sort` of a
-  [`TreeView`](@ref) orders its items. A key is `:label`, `:id` or a metadata key. With `sort=[]`,
-  the rows have the order of the input. A client gives this state to its reads of the rows, as the
+- `sort` orders the rows, as [`SortKeys`](@ref) describes: a list of entries
+  `(key, ordering, last_first)`, such as `(:pulse, magnitude, true)`. With `sort=[]`, the rows
+  have the order of the input. A client gives this state to its reads of the rows, as the
   option `sort` of [`read`](@ref read(::Workspace, ::AbstractString)).
 
 ```julia
 visualize!(workspace, MetadataTable(; selection=selection(tree), hidden=["id", "groups"]); id="metadata")
 write!(workspace, "view/metadata/state/order", ["label", "device"])
-write!(workspace, "view/metadata/state/sort", [:pulse => true])
+write!(workspace, "view/metadata/state/sort", [(:pulse, magnitude, true)])
 ```
 """
 struct MetadataTable <: AbstractView
@@ -90,12 +90,12 @@ struct MetadataTable <: AbstractView
     widths::Dict{String,Float64}
     order::Vector{String}
     hidden::Vector{String}
-    sort::Vector{Pair{Symbol,Bool}}
+    sort::SortKeys
 end
 MetadataTable(; items=AllItems(), selection=SelectionOutput{AbstractDataItem}(), scrollTop::Real=0.0,
     widths::AbstractDict=Dict{String,Float64}(), order::Vector{String}=String[], hidden::Vector{String}=["id", "readiness"],
-    sort::AbstractVector=Pair{Symbol,Bool}[]) =
-    MetadataTable(items, selection, scrollTop, widths, order, hidden, Pair{Symbol,Bool}[Symbol(key) => descending for (key, descending) in sort])
+    sort::AbstractVector=SortKeys()) =
+    MetadataTable(items, selection, scrollTop, widths, order, hidden, sort_keys(sort))
 DataBrowserAPI.kind(::Type{MetadataTable}) = :metadata
 
 """
@@ -210,24 +210,23 @@ StructureView(; items=FixedItems(String[]), expanded::Vector{String}=String[]) =
 DataBrowserAPI.kind(::Type{StructureView}) = :structure
 
 # The ids in the rows `rows` of `input`, which is at `address`, and the number of all its rows, in the
-# order of the keys `by`, each `(key, descending)`, or of the input without keys. The workspace keeps
-# the order with the orders of the tree views, under the id of the view (see `ordered!`).
+# order of the entries `by` of a `sort`, or of the input without entries. The workspace keeps the
+# order under the id of the view (see `ordered!`).
 # TODO(scale): after an item joins or leaves, a sorted read goes through every id of the input, and
 # the first one sorts them all, while the bookkeeper waits for the lock of the trees to change them.
 # TODO(scale): a `Link` gives a new vector at each read, so its rows are sorted at each read.
 function item_rows(workspace::Workspace, version::Version, input::ViewInput, address::AbstractString, rows, by)
     given = input isa AllItems ? nothing : items(workspace, input)
-    keys = Pair{Symbol,Bool}[Symbol(key) => descending for (key, descending) in by
-        if Symbol(key) in (:label, :id) || haskey(version.metadata, Symbol(key))]
+    keys = SortKeys([entry for entry in sort_keys(by) if entry[1] in (:label, :id) || haskey(version.metadata, entry[1])])
     ## The list of every item changes in place, so its rows are taken under the lock.
     return @lock workspace.trees begin
         trees = workspace.trees[]
         source = something(given, get(trees.lists, :all, NO_LIST))
         ids = source isa Tuple ? first(source) : source
         if !isempty(keys)
-            tree = get!(ViewTree, trees.views, String(split(address, '/')[2]))
-            isequal(tree.sort, keys) || (tree.sort = keys; empty!(tree.orders))
-            ids = ordered!(tree, version, address, ids, source)
+            order = get!(ViewOrder, trees.orders, String(split(address, '/')[2]))
+            isequal(order.sort, keys) || (order.sort = keys; empty!(order.orders))
+            ids = ordered!(order, version, address, ids, source)
         end
         length(ids), ids[within(rows, length(ids))]
     end
@@ -500,7 +499,7 @@ function revision(workspace::Workspace, address::AbstractString)::Int
     views = workspace.views
     @lock views.lock begin
         ## An address without a value throws here.
-        address in ("views", "viewtypes", "layout", "status", "types", "errors", "inbox", "failed", "tags", "metadata", "grouptypes", "timeline") ||
+        address in ("views", "viewtypes", "layout", "status", "types", "errors", "inbox", "failed", "tags", "metadata", "grouptypes", "orderings", "timeline") ||
             labeled(views, address) !== nothing || viewed(views, address) !== nothing || located(views, address)
         return get(views.revisions, address, 0)
     end
@@ -712,7 +711,7 @@ function tell!(views::Views, workspace::Workspace)::Nothing
         ## The next pass gives these inputs their new revisions.
         again && notify(views.event)
         @lock views.lock begin
-            for address in ("status", "types", "errors", "inbox", "failed", "tags", "metadata", "grouptypes")
+            for address in ("status", "types", "errors", "inbox", "failed", "tags", "metadata", "grouptypes", "orderings")
                 views.revisions[address] = generation(workspace)
             end
             ## A view type that a package or a script defines is a new method of `kind`.
@@ -972,6 +971,7 @@ whether a later value is on its way.
 | `tags` | one row for each tag, with its `name`, `color` as `"#rrggbb"` and `priority`, the highest priority first | `:table` |
 | `metadata` | one row for each metadata key, with whether its values have a `range`, as numbers and dates do | `:table` |
 | `grouptypes` | one row for each kind of the groups of the workspace, sorted by `label`: the `kind` that the state `groupby` of a [`TreeView`](@ref) names, its `label` in the browser, and `groupby`, whether the project groups by it | `:table` |
+| `orderings` | one row for each ordering that a `sort` can name, with its `name`, as [`orderings`](@ref) lists them | `:table` |
 
 **The kinds of value.** The kind comes from the type of the value. Every range counts from 1, and
 a request without a range asks for the whole value.
@@ -1019,14 +1019,12 @@ the number of items of the input. The columns are those of an [`ItemTable`](@ref
 `groups`, `tags` and one for each metadata key of the workspace, and the column `readiness`, which
 holds `"CURRENT"`, `"WORKING"`, `"UNPROCESSED"`, `"OUTDATED"` or `"FAILED"` (see [`readiness`](@ref)).
 A read gives only the cells of the rows and the columns asked for. The option `sort` gives the rows
-in the order of a list of keys, each `key => descending`, where a key is `:label`, `:id` or a
-metadata key, and any other key is ignored. The rows sort as the items of a [`TreeView`](@ref) sort:
-numbers come before text, text sorts with the numbers in it by their value, rows with a missing
-cell come last, and rows with equal cells sort by their ids. A row keeps its place while the label
-and the metadata of its item change, until the items of the input or `sort` change:
+in the order of a list of entries `(key, ordering, last_first)`, as [`SortKeys`](@ref) describes;
+an entry whose key the items do not have is ignored. A row keeps its place while the label and the
+metadata of its item change, until the items of the input or `sort` change:
 
 ```julia
-read(workspace, "view/metadata/input/items"; rows=1:30, columns=["label", "pulse"], sort=[:pulse => true])
+read(workspace, "view/metadata/input/items"; rows=1:30, columns=["label", "pulse"], sort=[(:pulse, magnitude, true)])
 ```
 
 This table is one way to show the items; the items
@@ -1245,6 +1243,8 @@ function read(workspace::Workspace, address::AbstractString; path=(), rows=nothi
         named = Dict(kind => DataBrowserAPI.kind_label(workspace.project, Symbol(kind)) for kind in keys(types))
         kinds = sort!(collect(keys(types)); by=kind -> named[kind])
         found = part((; kind=kinds, label=String[named[kind] for kind in kinds], groupby=Bool[last(types[kind]) for kind in kinds]); rows, columns)
+    elseif address == "orderings"
+        found = part((; name=orderings()); rows, columns)
     elseif address == "metadata"
         ## The metadata keys in alphabetical order, each with whether its values have a range: whether
         ## Julia reads them from text and compares them, as numbers and dates.
@@ -1688,6 +1688,8 @@ const SETTINGS_LOCK = ReentrantLock()
 # otherwise read as a dictionary, without its order.
 struct ViewStyle <: StructUtils.StructStyle end
 StructUtils.dictlike(::ViewStyle, ::Type{<:AbstractVector{<:Pair}}) = false
+# An entry of a `sort`, from a tuple of Julia or the list that `stored_entry` gives.
+StructUtils.make(::ViewStyle, ::Type{Tuple{Symbol,Function,Bool}}, source) = (sort_entry(source), nothing)
 
 # The name of a type or a function with the modules that hold it, such as "DataBrowserAPI.Link",
 # which `named` finds again.
@@ -1703,6 +1705,7 @@ function stored(value)
     ## keeps the name of the function, so the function of a `Computed` has a name.
     value isa Computed && return stored((; type=qualified(Computed), var"function"=value.computation.f,
         arguments=collect(Any, value.computation.args), settings=value.computation.settings))
+    value isa Tuple{Symbol,Function,Bool} && return stored_entry(value)
     lowered = StructUtils.lower(value)
     lowered isa Symbol && return String(lowered)
     lowered isa Union{Nothing,Missing,Real,AbstractString} && return lowered

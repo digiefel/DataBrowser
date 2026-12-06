@@ -66,7 +66,7 @@ struct MetadataTable <: AbstractView
     widths::Dict{String,Float64}    # state: the width of each resized column, in pixels
     order::Vector{String}           # state: the names of the columns, in the order to show them
     hidden::Vector{String}          # state: the names of the columns that the table does not show
-    sort::Vector{Pair{Symbol,Bool}} # state: the columns to sort by, each with whether its largest cell comes first
+    sort::SortKeys                  # state: the columns to sort by, each with its ordering and direction
 end
 DataBrowserAPI.kind(::Type{MetadataTable}) = :metadata
 ```
@@ -358,13 +358,19 @@ found.table.label    # the labels of the first 30 items, at most
 found.total          # the number of items of the input
 ```
 
-A read of items can also sort them. `sort` is a list of keys, each `key => descending`, where a key
-is `:label`, `:id` or a metadata key. Any view can sort its items this way, and the workspace does
-the sorting, so a client reads only the rows on screen:
+A read of items can also sort them. `sort` is a list of entries `(key, ordering, last_first)`: the
+key is `:label`, `:id` or a metadata key, the *ordering* is a function that gives each value
+something to compare, such as `natural`, which puts `run_2` before `run_10`, and `last_first =
+true` puts the last value first. Any view can sort its items this way, and the workspace does the
+sorting, so a client reads only the rows on screen:
 
 ```julia
-read(workspace, "view/metadata/input/items"; rows=1:30, sort=[:device => false, :label => true])
+read(workspace, "view/metadata/input/items"; rows=1:30, sort=[(:device, alphabetic, false), (:label, natural, true)])
 ```
+
+The function `orderings()` and the address `orderings` list the orderings that a `sort` can name:
+`natural`, `alphabetic`, `magnitude`, and those that a project or a script adds with
+`register_ordering`.
 
 What `read` returns depends on the address:
 
@@ -382,6 +388,7 @@ What `read` returns depends on the address:
 | `viewtypes` | `:table` | `table`, with one row for each view type that a client can add, sorted by kind, and the columns `type`, the name of the type with its modules, such as `"DataBrowserPlots.PlotView"`, and `kind` |
 | `layout` | `:text` | `text`, the layout as JSON text; `missing` before the first write |
 | `grouptypes` | `:table` | `table`, with one row for each kind of the groups of the workspace, sorted by label, and the columns `kind`, the name that the state `groupby` of a tree takes, `label`, the name that the browser shows, and `groupby`, whether the project groups by it |
+| `orderings` | `:table` | `table`, with one row for each ordering that a `sort` can name, and the column `name`, such as `"natural"` or `"Main.rainbow"` |
 
 The data of an item is a value of any type, and a read gives a part of it in the terms of its
 kind: rows and columns of a table, a range for each dimension of an array, a range of bytes of a
@@ -499,11 +506,11 @@ The address `grouptypes` lists the kinds of the groups of the workspace, each wi
 whether the project groups by it. A project groups by the groups of a type `T` when it defines
 `DataBrowserAPI.groupby(project, ::Type{<:T}) = true`.
 
-The state `sort` orders the members of each group, and the first level, by a list of keys, each
-`key => descending`. The key is `:label`, `:id` or a metadata key:
+The state `sort` orders the members of each group, and the first level, as it orders the rows of a
+read of items:
 
 ```julia
-write!(workspace, "view/tree/state/sort", [:label => false, :pulse => true])
+write!(workspace, "view/tree/state/sort", [(:label, natural, false), (:pulse, magnitude, true)])
 ```
 
 The states `filter`, `tags` and `conditions` filter the tree. The tree shows the items that pass

@@ -65,12 +65,14 @@ end
         @test lines().table.id == ["samples", "c", "run"]
 
         # Each group sorts its members by the state `sort` of the view; `[]` keeps the order of the source.
-        W.write!(workspace, "view/tree/state/sort", [:label => true])
+        W.write!(workspace, "view/tree/state/sort", [(:label, W.natural, true)])
         @test lines().table.id == ["samples", "run", "c"]
-        W.write!(workspace, "view/tree/state/sort", Any[Any["id", false]])
+        # A client writes each entry as a list, with the name of the ordering.
+        W.write!(workspace, "view/tree/state/sort", Any[Any["id", "alphabetic"]])
         @test lines().table.id == ["samples", "c", "run"]
+        @test read(workspace, "view/tree/state/sort").values == [(:id, W.alphabetic, false)]
         W.write!(workspace, "view/tree/state/expanded", ["samples", "run"])
-        W.write!(workspace, "view/tree/state/sort", Pair{Symbol,Bool}[])
+        W.write!(workspace, "view/tree/state/sort", [])
         @test lines().table.id == ["samples", "c", "run", "a", "b"]
 
         # The output holds what is selected, which a view that shares the selection shows too.
