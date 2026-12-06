@@ -122,7 +122,7 @@ keep values, such as the last zoom, the renderer also *writes* them to the state
 saves them as it does today. A script can use the same fields to get exactly what the window shows:
 
 ```julia
-read(workspace, TreeView(; first=101, count=50))     # 50 lines of a tree, from line 101
+read(workspace, TreeView(; first=101, count=50))     # 50 items through TreeView, from item 101
 read(SignalView(; from=2e6, to=3e6), signal)         # what a window zoomed to that range needs
 ```
 
@@ -137,9 +137,9 @@ The tree becomes an ordinary workspace view. The comments say what its new field
 ```julia
 Base.@kwdef struct TreeView <: AbstractView
     selection::SelectionOutput{AbstractDataItem} = SelectionOutput{AbstractDataItem}()
-    first::Int = 1                                # the first line to return
-    count::Int = 100                              # the largest number of lines to return
-    columns::Vector{String} = String[]            # the columns of the lines; empty returns all
+    first::Int = 1                                # the position of the first item to return
+    count::Int = 100                              # the largest number of items to return
+    columns::Vector{String} = String[]            # the columns to return; empty returns all
     group::String = ""                            # show only the members of this group
     groupby::Dict{String,Bool} = Dict{String,Bool}()
     expanded::Vector{String} = String[]
@@ -151,8 +151,8 @@ Base.@kwdef struct TreeView <: AbstractView
 end
 ```
 
-Its `read` returns `(; first, total, lines)`, where `lines` has the same columns as a read of a tree
-today. To find the lines, it uses the order that the tree keeps (see [4.4](#44-how-core-answers-a-page)).
+Its `read` returns `(; first, total, items)`, where `items` has the same columns as a read of the
+tree today. To find the items, it uses the order that the tree keeps (see [4.4](#44-how-core-answers-a-page)).
 A script can also read a tree that no window shows. A tree shows all items of the workspace, so it needs no input, and `AllItems` goes away.
 Core's `read` no longer needs a special case for the tree.
 
