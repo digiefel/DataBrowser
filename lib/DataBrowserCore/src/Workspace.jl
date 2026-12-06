@@ -262,7 +262,8 @@ function Catalog()
         output_ids=IdKey[],
         given_ids=IdKey[],
         written=(; items, computations, edges, values, members=Set{Tuple{IdKey,IdKey}}(),
-            taken=Set{Tuple{ComputationKey,IdKey}}(), selections=Set{IdKey}()),
+            taken=Set{Tuple{ComputationKey,IdKey}}(), coded=Set{Tuple{Tuple{UInt8,Int32,Int32},ComputationKey}}(),
+            selections=Set{IdKey}()),
     )
     return Catalog((fields[name] for name in fieldnames(Catalog))...)
 end

@@ -2,7 +2,9 @@
 # `databrowser.toml`: an [LMDB](http://www.lmdb.tech/doc/) database with one entry for each item,
 # each computation, each edge and each value, under its key, and one entry for each member of a
 # group and for each item that a group process takes, under the pair of their keys. So an entry
-# has the same size whatever the size of a group. The folder keeps the catalog of each project that
+# has the same size whatever the size of a group. Besides, the database `coded` lists the
+# computations of each code key, so that opening reads only those whose code changed (see
+# `code_lists` and `confirm_code!` in [`Evaluate.jl`](Evaluate.md)). The folder keeps the catalog of each project that
 # opened in it, each in databases of its own, and the next session of a project opens its own. Each
 # result stays current until something shows that it changed: a new fingerprint of its source item,
 # or code that changed while the workspace was closed (see `confirm_code!` in
@@ -45,7 +47,7 @@
 const CATALOG_FILENAME = "catalog.lmdb"
 
 # The version of the layout of the entries; a file of another version is emptied.
-const CATALOG_VERSION = UInt32(9)
+const CATALOG_VERSION = UInt32(10)
 
 # The version of the layout of an entry of the selections, the first bytes of the entry; an entry
 # of another version is dropped.
@@ -59,6 +61,24 @@ const ENVIRONMENTS_LOCK = ReentrantLock()
 # Held for each write transaction: LMDB lets one thread write at a time, and two tasks on one
 # thread would wait for each other.
 const WRITE_LOCK = ReentrantLock()
+
+# Held to begin a transaction: LMDB.jl adds each transaction to a vector of its environment that it
+# does not lock, so tasks on several threads begin theirs one at a time.
+const BEGIN_LOCK = ReentrantLock()
+
+# Call `f(txn)` in a new transaction of `env`, which commits when `f` returns, and aborts when it
+# throws, as `LMDB.Transaction(f, env)`.
+function transaction(f, env::LMDB.Environment; flags::Integer=zero(Cuint))
+    txn = @lock BEGIN_LOCK LMDB.Transaction(env; flags)
+    try
+        found = f(txn)
+        LMDB.commit(txn)
+        return found
+    catch
+        LMDB.abort(txn)
+        rethrow()
+    end
+end
 
 # ## Encoding
 #
@@ -499,7 +519,7 @@ paged_value_columns(catalog::Catalog) = (value_columns(catalog)..., catalog.stat
 
 # Decode the values of `catalog_file` with the keys `keys` into `catalog`, as `read_items!`.
 function read_values!(catalog_file::CatalogFile, catalog::Catalog, keys::UnitRange{Int}, metadata::Dict{Symbol,Column})::Nothing
-    LMDB.Transaction(catalog_file.env; flags=LMDB.MDB_RDONLY) do txn
+    transaction(catalog_file.env; flags=LMDB.MDB_RDONLY) do txn
         each_entry((v, io) -> decode_value!(io, catalog_file, catalog, ItemKey(v), metadata), txn, catalog_file.values; keys)
     end
     return nothing
@@ -614,6 +634,12 @@ function take_batch!(catalog_file::CatalogFile, catalog::Catalog)::Batch
         end
         empty!(changes)
     end
+    ## Each pair of a code key and a computation joins its list, or leaves it.
+    empty!(batch.coded)
+    for (key, c) in written.coded
+        push!(batch.coded, (code_list_key(key, c), key in code_lists(catalog, c)))
+    end
+    empty!(written.coded)
     ## The selection of each item whose assigned computation changed, or -1 when it has none now.
     empty!(batch.selections)
     for n in written.selections
@@ -645,7 +671,7 @@ function write_batch!(catalog_file::CatalogFile, batch::Batch)::Nothing
     ## One key and one value for every entry, so that writing an entry allocates nothing.
     entry, pair, value = Ref(UInt32(0)), Ref(UInt64(0)), Ref(LMDB.MDBValue())
     data = batch.bytes.data
-    @lock WRITE_LOCK LMDB.Transaction(catalog_file.env) do txn
+    @lock WRITE_LOCK transaction(catalog_file.env) do txn
         GC.@preserve batch begin
             start = 0
             for (db, entries) in zip((catalog_file.items, catalog_file.computations, catalog_file.edges, catalog_file.values), batch.entries)
@@ -671,6 +697,9 @@ function write_batch!(catalog_file::CatalogFile, batch::Batch)::Nothing
                 start = stop
             end
             foreach(((x, n),) -> LMDB.put!(txn, catalog_file.ids, x, Ref(n)), batch.ids)
+            for (key, joins) in batch.coded
+                joins ? LMDB.put!(txn, catalog_file.coded, key, Ref(0x00)) : LMDB.delete!(txn, catalog_file.coded, key)
+            end
             value[] = LMDB.MDB_val(Csize_t(batch.counts.size), pointer(batch.counts.data))
             LMDB.put!(txn, catalog_file.info, "counts", value)
         end
@@ -738,7 +767,7 @@ function close_catalog!(workspace::Workspace, stamp::UInt64)::Nothing
     end
     try
         has_changes(workspace.catalog) && write_batch!(catalog_file, take_batch!(catalog_file, workspace.catalog))
-        stamp == 0 || @lock WRITE_LOCK LMDB.Transaction(txn -> LMDB.put!(txn, catalog_file.info, "closed", Ref(stamp)), catalog_file.env)
+        stamp == 0 || @lock WRITE_LOCK transaction(txn -> LMDB.put!(txn, catalog_file.info, "closed", Ref(stamp)), catalog_file.env)
     catch error
         @error "The catalog of the workspace could not be saved: the next session reads what it saved before" exception=(error, catch_backtrace())
     end
@@ -790,7 +819,7 @@ function open_catalog_file(path::AbstractString, project::AbstractProject; rebui
         env
     end
     prefix = catalog_prefix(project)
-    dbs = @lock WRITE_LOCK LMDB.Transaction(env) do txn
+    dbs = @lock WRITE_LOCK transaction(env) do txn
         integer = LMDB.MDB_CREATE | LMDB.MDB_INTEGERKEY
         dbs = [LMDB.Database(txn, "$prefix $name"; flags=name == "info" ? LMDB.MDB_CREATE : integer)
             for name in ("items", "computations", "edges", "values", "members", "taken", "types", "info")]
@@ -806,6 +835,10 @@ function open_catalog_file(path::AbstractString, project::AbstractProject; rebui
         ids = LMDB.Database(txn, "$prefix ids"; flags=LMDB.MDB_CREATE)
         (rebuild || version != CATALOG_VERSION) && LMDB.drop(txn, ids)
         push!(dbs, ids)
+        ## The lists of the code keys have keys of 13 bytes (see `code_list_key`).
+        coded = LMDB.Database(txn, "$prefix coded"; flags=LMDB.MDB_CREATE)
+        (rebuild || version != CATALOG_VERSION) && LMDB.drop(txn, coded)
+        push!(dbs, coded)
     end
     return CatalogFile(env, dbs..., IdDict{Type,UInt32}(), Type[], ReentrantLock(), Batch(), false, 0.0)
 end
@@ -835,7 +868,7 @@ end
 # Decode the items of `catalog_file` with the keys `keys` into `catalog`; any task can call it, while
 # it holds the lock of the pages of the items (see `Saved`).
 function read_items!(catalog_file::CatalogFile, catalog::Catalog, keys::UnitRange{Int})::Nothing
-    LMDB.Transaction(catalog_file.env; flags=LMDB.MDB_RDONLY) do txn
+    transaction(catalog_file.env; flags=LMDB.MDB_RDONLY) do txn
         each_entry((x, io) -> decode_item!(io, catalog_file, catalog, IdKey(x)), txn, catalog_file.items; keys)
     end
     return nothing
@@ -852,7 +885,7 @@ Its items and its values stay in the file until a task reads them, a page at a t
 function load_catalog(catalog_file::CatalogFile, project::AbstractProject)::Catalog
     fresh = fresh_catalog(project)
     catalog = Catalog()
-    txn = LMDB.Transaction(catalog_file.env; flags=LMDB.MDB_RDONLY)
+    txn = @lock BEGIN_LOCK LMDB.Transaction(catalog_file.env; flags=LMDB.MDB_RDONLY)
     try
         counts = LMDB.get(txn, catalog_file.info, "counts", Vector{UInt8}, nothing)
         counts === nothing && return fresh
@@ -868,7 +901,7 @@ function load_catalog(catalog_file::CatalogFile, project::AbstractProject)::Cata
         ## each id until a task looks for it.
         saved = Saved(cld(length(catalog.ids), PAGE), keys -> read_items!(catalog_file, catalog, keys))
         foreach(column -> column.saved = saved, paged_item_columns(catalog))
-        catalog.ids.find = x -> LMDB.Transaction(txn -> IdKey(LMDB.get(txn, catalog_file.ids, String(x), Int32, Int32(0))),
+        catalog.ids.find = x -> transaction(txn -> IdKey(LMDB.get(txn, catalog_file.ids, String(x), Int32, Int32(0))),
             catalog_file.env; flags=LMDB.MDB_RDONLY)
         metadata = copy(catalog.metadata.columns)
         values_saved = Saved(cld(catalog.values, PAGE), keys -> read_values!(catalog_file, catalog, keys, metadata))
@@ -903,11 +936,12 @@ function load_catalog(catalog_file::CatalogFile, project::AbstractProject)::Cata
         if catalog.kind[c] == EVALUATE && !haskey(catalog.computation, c)
             catalog.state[c] = REMOVED
             mark!(catalog.written.computations, c)
+            push!(catalog.written.coded, ((EVALUATE, Int32(0), Int32(0)), c))
             foreach(e -> remove_edge!(catalog, e), input_edges(catalog, c))
             foreach(e -> remove_edge!(catalog, e), reader_edges(catalog, c))
             continue
         end
-        state == ERRORED && catalog.revision[c] == 0 && (state = STALE; mark!(catalog.written.computations, c))
+        state == ERRORED && catalog.revision[c] == 0 && (state = STALE; mark!(catalog.written.computations, c); push!(catalog.written.coded, (FAILED_LIST, c)))
         catalog.state[c] = state
         catalog.changed[c] = state in (MISSING, STALE)
         catalog.counts[catalog.kind[c] + 1, Int(state) + 1] += 1
@@ -946,7 +980,7 @@ computation without a selection leaves with its item.
 function restore_selections!(workspace::Workspace)::Nothing
     catalog_file, catalog = workspace.catalog_file, workspace.catalog
     found, dropped = Pair{String,Computation}[], String[]
-    LMDB.Transaction(catalog_file.env; flags=LMDB.MDB_RDONLY) do txn
+    transaction(catalog_file.env; flags=LMDB.MDB_RDONLY) do txn
         each_entry(txn, catalog_file.selections, String) do x, io
             try
                 read(io, UInt32) == SELECTIONS_VERSION || error("the selection was saved by another version of DataBrowser")
@@ -975,7 +1009,7 @@ end
 # The id keys of the sources that `catalog_file` saved at the last opening, after saving those of
 # `sources` in their place.
 function saved_sources!(catalog_file::CatalogFile, sources)::Vector{Int32}
-    saved = @lock WRITE_LOCK LMDB.Transaction(catalog_file.env) do txn
+    saved = @lock WRITE_LOCK transaction(catalog_file.env) do txn
         found = LMDB.get(txn, catalog_file.info, "sources", Vector{UInt8}, nothing)
         LMDB.put!(txn, catalog_file.info, "sources", join((opened.idkey.index for opened in sources), ','))
         found
@@ -986,10 +1020,48 @@ function saved_sources!(catalog_file::CatalogFile, sources)::Vector{Int32}
     return isempty(text) ? Int32[] : parse.(Int32, split(text, ','))
 end
 
+# The key in `coded` of the computation `c` in the list of the code key `key`: the code key, 9
+# bytes, then `c`, so that the computations of one code key follow each other.
+function code_list_key((kind, T, source)::Tuple{UInt8,Int32,Int32}, c::ComputationKey)::Vector{UInt8}
+    key = Vector{UInt8}(undef, 13)
+    key[1] = kind
+    foreach(((at, n),) -> GC.@preserve(key, unsafe_store!(Ptr{Int32}(pointer(key, at)), n)), ((2, T), (6, source), (10, c.index)))
+    return key
+end
+
+"""
+    coded_computations(catalog_file, key) -> Vector{ComputationKey}
+
+Internal. The computations that the list of the code key `key` held in `catalog.lmdb` at its last
+batch (see `code_lists`).
+"""
+function coded_computations(catalog_file::CatalogFile, key::Tuple{UInt8,Int32,Int32})::Vector{ComputationKey}
+    found = ComputationKey[]
+    prefix = code_list_key(key, ComputationKey(0))[1:9]
+    transaction(catalog_file.env; flags=LMDB.MDB_RDONLY) do txn
+        cursor = LMDB.Cursor(txn, catalog_file.coded)
+        try
+            GC.@preserve prefix begin
+                at, value = Ref(LMDB.MDB_val(Csize_t(9), pointer(prefix))), Ref(LMDB.MDBValue())
+                op = LMDB.MDB_SET_RANGE
+                while LMDB.unchecked_mdb_cursor_get(cursor, at, value, op) == 0
+                    bytes = Ptr{UInt8}(at[].mv_data)
+                    (at[].mv_size == 13 && all(i -> unsafe_load(bytes, i) == prefix[i], 1:9)) || break
+                    push!(found, ComputationKey(unsafe_load(Ptr{Int32}(bytes + 9))))
+                    op = LMDB.MDB_NEXT
+                end
+            end
+        finally
+            close(cursor)
+        end
+    end
+    return found
+end
+
 # Remove every entry of `catalog` but its selections, which keeps its version.
 function empty_catalog_file!(catalog_file::CatalogFile)::Nothing
-    @lock WRITE_LOCK LMDB.Transaction(catalog_file.env) do txn
-        foreach(db -> LMDB.drop(txn, db), (catalog_file.items, catalog_file.computations, catalog_file.edges, catalog_file.values, catalog_file.members, catalog_file.taken, catalog_file.types, catalog_file.ids))
+    @lock WRITE_LOCK transaction(catalog_file.env) do txn
+        foreach(db -> LMDB.drop(txn, db), (catalog_file.items, catalog_file.computations, catalog_file.edges, catalog_file.values, catalog_file.members, catalog_file.taken, catalog_file.types, catalog_file.ids, catalog_file.coded))
         LMDB.delete!(txn, catalog_file.info, "counts")
         LMDB.delete!(txn, catalog_file.info, "closed")
         LMDB.delete!(txn, catalog_file.info, "sources")
@@ -1021,7 +1093,7 @@ const QUERY_FILENAME = "catalog.duckdb"
 function item_table(folder::AbstractString, project::AbstractProject, catalog_file::Union{Nothing,CatalogFile})::ItemDatabase
     schema = "project $(project_name(project))"
     catalog_file === nothing && return ItemDatabase(nothing, schema, UInt64(0))
-    stamp = LMDB.Transaction(txn -> LMDB.get(txn, catalog_file.info, "closed", UInt64, UInt64(0)), catalog_file.env; flags=LMDB.MDB_RDONLY)
+    stamp = transaction(txn -> LMDB.get(txn, catalog_file.info, "closed", UInt64, UInt64(0)), catalog_file.env; flags=LMDB.MDB_RDONLY)
     try
         return ItemDatabase(joinpath(folder, QUERY_FILENAME), schema, stamp)
     catch error

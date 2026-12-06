@@ -135,6 +135,28 @@ function code_key(workspace::Workspace, c::ComputationKey)::Tuple{UInt8,Int32,In
     return (kind, type_number!(workspace, source_item_type(catalog.source_item[x])), catalog.owner[x].index)
 end
 
+# The code keys of the lists of `catalog.lmdb` that hold the computation `c`, for `confirm_code!`:
+# the list of its code key, of the values of each type that it gives, `(DESCRIBE, type number, 0)`,
+# and `FAILED_LIST` while it failed. A computation given to `evaluate` or assigned is in the list
+# `(EVALUATE, 0, 0)` or `(ASSIGNED, 0, 0)`. Without `values`, the lists of the types of its values
+# are left out. A removed computation is in no list.
+function code_lists(catalog::Catalog, c::ComputationKey; values::Bool=true)::Vector{Tuple{UInt8,Int32,Int32}}
+    lists = Tuple{UInt8,Int32,Int32}[]
+    state, kind = catalog.state[c], catalog.kind[c]
+    state == REMOVED && return lists
+    ## The code key of a read or a process, as `code_key` gives it: `tally` holds the type number
+    ## that it takes (see `set_state!`).
+    push!(lists, kind in (EVALUATE, ASSIGNED) ? (kind, Int32(0), Int32(0)) :
+        (kind, catalog.tally[c], kind == READ ? catalog.owner[catalog.target[c]].index : Int32(0)))
+    state == ERRORED && push!(lists, FAILED_LIST)
+    values || return lists
+    for v in values_of(catalog, c)
+        key = (DESCRIBE, catalog.type_number[v], Int32(0))
+        key in lists || push!(lists, key)
+    end
+    return lists
+end
+
 # The code that the computation `c` runs. A read or a process finds it by its key (see `code_key`).
 function code!(workspace::Workspace, c::ComputationKey)::Code
     catalog, kind = workspace.catalog, workspace.catalog.kind[c]
@@ -610,31 +632,44 @@ saw, with the computations that take its results; and each computation whose val
 their type now describes otherwise, which describes them again. When the methods of `process`
 apply otherwise, the calls of every version follow them. A computation given to `evaluate`, or
 assigned to an item, computes its revision again. The check computes the code revision of each
-read, process and type of value once, and every other computation stays current.
+read, process and type of value once, and reads from `catalog.lmdb` only the computations of the
+code keys whose code changed (see `code_lists`): every other computation stays current, and the
+check takes no time for them.
 
 TODO: a computation given to `evaluate` or assigned to an item could keep its result, as a read or
 a process does, when the catalog saved the code revision of its signature.
 """
 function confirm_code!(workspace::Workspace)::Nothing
-    catalog = workspace.catalog
+    catalog, catalog_file = workspace.catalog, workspace.catalog_file
+    ## Without `catalog.lmdb`, the catalog is new and holds no result.
+    catalog_file === nothing && return nothing
     saved = copy(catalog.code_revisions)
     known = 1:min(length(catalog.process_methods), length(catalog.method_revisions))
+    ## TODO(scale): the calls of the versions of the types whose methods changed alone.
     if any(t -> method_revision(catalog.process_methods[t]) != catalog.method_revisions[t], known)
         for x in eachkey(IdKey, length(catalog.ids)), version in collect(catalog.versions[x])
             sync_process_calls!(workspace, x, version)
         end
     end
-    described = Set{Int32}(T for ((kind, T, _), revision) in saved if kind == DESCRIBE && stable_hash(describe_code!(workspace, T).revision.hash) != revision)
-    changed = Dict{Tuple{UInt8,Int32,Int32},Bool}()
-    for c in eachkey(ComputationKey, catalog.computations)
-        state, kind = catalog.state[c], catalog.kind[c]
-        state in (COMPUTED, ERRORED) || continue
-        kind in (EVALUATE, ASSIGNED) && (mark_stale!(workspace, c); continue)
-        key = code_key(workspace, c)
-        get!(() -> get(saved, key, UInt64(0)) != stable_hash(code!(workspace, c).revision.hash), changed, key) && (mark_stale!(workspace, c); continue)
+    ## The lists of the code keys whose code changed, read from `catalog.lmdb`: a computation of the
+    ## list gives the signature whose code revision is computed again (see `code!`). The lists of
+    ## descriptions come last, so that a computation in both runs again with its readers.
+    changed, described = Tuple{UInt8,Int32,Int32}[(EVALUATE, Int32(0), Int32(0)), (ASSIGNED, Int32(0), Int32(0))], Tuple{UInt8,Int32,Int32}[]
+    for (key, revision) in saved
+        if first(key) == DESCRIBE
+            stable_hash(describe_code!(workspace, key[2]).revision.hash) != revision && push!(described, key)
+            continue
+        end
+        listed = coded_computations(catalog_file, key)
+        at = findfirst(c -> key in code_lists(catalog, c; values=false), listed)
+        at === nothing || stable_hash(code!(workspace, listed[at]).revision.hash) == revision || push!(changed, key)
+    end
+    isempty(described) || push!(described, FAILED_LIST)
+    for key in [changed; described], c in coded_computations(catalog_file, key)
+        ## A key that went to another computation since its pair was saved is in other lists.
+        catalog.state[c] in (COMPUTED, ERRORED) && key in code_lists(catalog, c) || continue
         ## The values are described again; their ids and members follow in their calls.
-        isempty(described) || (state == ERRORED || any(v -> catalog.type_number[v] in described, values_of(catalog, c))) &&
-            mark_stale!(workspace, c; downstream=false)
+        mark_stale!(workspace, c; downstream=!(key in described))
     end
     return nothing
 end

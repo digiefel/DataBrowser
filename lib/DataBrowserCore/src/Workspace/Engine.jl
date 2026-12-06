@@ -805,6 +805,10 @@ function set_state!(workspace::Workspace, c::ComputationKey, state::State)::Noth
     kind <= size(catalog.counts, 1) || (kind = size(catalog.counts, 1))
     before == REMOVED || (catalog.counts[kind, Int(before) + 1] -= 1)
     state == REMOVED || (catalog.counts[kind, Int(state) + 1] += 1)
+    ## The lists of `catalog.lmdb` that hold `c` change when it is added or removed, when it fails or
+    ## stops failing, and when the type that it takes changes (see `code_lists`).
+    tally, listed = catalog.tally[c], (before == REMOVED) != (state == REMOVED) || (before == ERRORED) != (state == ERRORED)
+    listed && foreach(key -> push!(catalog.written.coded, (key, c)), code_lists(catalog, c; values=false))
     if catalog.kind[c] != EVALUATE
         ## `c` leaves the counts of the type that it was counted under, and joins those of the type
         ## that it takes now: the type of its source item, or of the value that it takes.
@@ -817,6 +821,12 @@ function set_state!(workspace::Workspace, c::ComputationKey, state::State)::Noth
         catalog.tally[c] = t
     end
     catalog.state[c] = state
+    if listed || catalog.tally[c] != tally
+        foreach(key -> push!(catalog.written.coded, (key, c)), code_lists(catalog, c; values=false))
+        ## The list of the type that `c` took before leaves it.
+        k = catalog.kind[c]
+        k in (EVALUATE, ASSIGNED) || push!(catalog.written.coded, ((k, tally, k == READ ? catalog.owner[catalog.target[c]].index : Int32(0)), c))
+    end
     ## `catalog.lmdb` keeps only whether a computation is removed: opening turns the others stale.
     (before == REMOVED) == (state == REMOVED) || mark!(catalog.written.computations, c)
     ## A source item whose read fails, or runs again after it failed, moves between the inbox and

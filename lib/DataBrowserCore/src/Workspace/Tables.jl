@@ -753,6 +753,10 @@ const NO_JOB = Job(NO_COMPUTATION, 0x00, nothing, (), (;), nothing, 0)
 # A job that only describes values again: their labels, ids, members, metadata and `eager`.
 const DESCRIBE = 0x06
 
+# The code key of the list of the computations that failed, which `catalog.lmdb` keeps beside the
+# lists of each code key (see `code_lists`).
+const FAILED_LIST = (0xff, Int32(0), Int32(0))
+
 """
 One value that a job gave, as the worker describes it: the value, its id and label; the ids that
 [`members`](@ref) gives, or `nothing` for a value without a `members` method, and the ids that
@@ -1105,10 +1109,12 @@ mutable struct Catalog
     const output_ids::Vector{IdKey}
     const given_ids::Vector{IdKey}
     ## The keys of each table written since `catalog.lmdb` last saved them, the pairs of a group
-    ## and a member, and of a group process and an item that it takes, and the items whose assigned
+    ## and a member, and of a group process and an item that it takes, the pairs of a code key and
+    ## a computation whose list may have changed (see `code_lists`), and the items whose assigned
     ## computation changed (see `Catalog.jl`).
     const written::@NamedTuple{items::Changes, computations::Changes, edges::Changes, values::Changes,
-        members::Set{Tuple{IdKey,IdKey}}, taken::Set{Tuple{ComputationKey,IdKey}}, selections::Set{IdKey}}
+        members::Set{Tuple{IdKey,IdKey}}, taken::Set{Tuple{ComputationKey,IdKey}},
+        coded::Set{Tuple{Tuple{UInt8,Int32,Int32},ComputationKey}}, selections::Set{IdKey}}
 end
 
 """
@@ -1133,13 +1139,15 @@ struct Batch
     entries::NTuple{4,Vector{Tuple{Int32,Int}}}
     pairs::NTuple{2,Vector{Tuple{UInt64,Int}}}
     selections::Vector{Tuple{String,Int}}
+    ## The keys of `coded` to add, `true`, or to delete, `false` (see `code_list_key`).
+    coded::Vector{Tuple{Vector{UInt8},Bool}}
     ## The ids that the workspace saw first since the last batch, with their keys.
     ids::Vector{Tuple{String,Int32}}
     types::Vector{Pair{UInt32,String}}
     counts::Bytes
 end
 Batch() = Batch(Bytes(), ntuple(_ -> Tuple{Int32,Int}[], 4), ntuple(_ -> Tuple{UInt64,Int}[], 2), Tuple{String,Int}[],
-    Tuple{String,Int32}[], Pair{UInt32,String}[], Bytes())
+    Tuple{Vector{UInt8},Bool}[], Tuple{String,Int32}[], Pair{UInt32,String}[], Bytes())
 
 """
 The open file `catalog.lmdb` of a workspace (see [`Catalog.jl`](Catalog.md)): its LMDB environment
@@ -1160,6 +1168,8 @@ mutable struct CatalogFile
     const selections::LMDB.Database
     ## The key of each id, by the id.
     const ids::LMDB.Database
+    ## The computations of each code key, one entry for each pair (see `code_lists`).
+    const coded::LMDB.Database
     const type_numbers::IdDict{Type,UInt32}
     const numbered_types::Vector{Type}
     ## Held to add a type to `numbered_types`, and to read it from another task than the

@@ -422,6 +422,8 @@ take each value that it gives now.
 function replace_outputs!(workspace::Workspace, c::ComputationKey, outs::Union{Nothing,Vector{Out}}; follow::Bool=false)::Nothing
     catalog = workspace.catalog
     before, ids = append!(empty!(catalog.old_values), values_of(catalog, c)), empty!(catalog.output_ids)
+    ## The types of the values before, whose lists of `catalog.lmdb` `c` may leave (see `code_lists`).
+    types = Set{Int32}(catalog.type_number[v] for v in before)
     same = catalog.outputs[c] >= 0 && outs !== nothing && length(before) == length(outs) &&
         all(((v, out),) -> catalog.ids[catalog.idkey[v]] == out.id && catalog.value_type[v] === typeof(out.value) &&
             catalog.value_eager[v] == out.eager, zip(before, outs))
@@ -471,6 +473,9 @@ function replace_outputs!(workspace::Workspace, c::ComputationKey, outs::Union{N
     end
     catalog.target[c] in ids || push!(ids, catalog.target[c])
     catalog.outputs[c] = outs === nothing ? -1 : length(outs)
+    ## `c` leaves the lists of the types that it gives no more, and joins those of the new ones.
+    after = Set{Int32}(catalog.type_number[v] for v in values_of(catalog, c))
+    foreach(T -> push!(catalog.written.coded, ((DESCRIBE, T, Int32(0)), c)), symdiff(types, after))
     ## The other computations that give these ids follow from the results now.
     foreach(x -> resolve!(workspace, x, c, follow), ids)
     update_conflicts!(workspace, c)
