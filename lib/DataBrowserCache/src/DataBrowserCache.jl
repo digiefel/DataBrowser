@@ -26,6 +26,7 @@ export MemoryStore,
     ProjectCacheSchemaError,
     query_items,
     sorted_items,
+    read_tables,
     set_cache_memory_limit!
 
 end

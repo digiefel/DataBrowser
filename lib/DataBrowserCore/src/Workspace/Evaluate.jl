@@ -532,7 +532,7 @@ end
 
 Make the computations whose code changed stale, so that they are computed again, and add or release
 the calls of the pipeline whose methods apply now, or no longer apply. A tree view whose groups
-[`DataBrowserAPI.groupby`](@ref) now chooses otherwise places its items again (see `regroup!`).
+[`DataBrowserAPI.groupby`](@ref) now chooses otherwise groups its items again.
 The code revision of a signature is computed again only when a method was defined since the last
 check, or when [`code_roots`](@ref) gives other roots.
 """
@@ -574,10 +574,15 @@ function check_code!(workspace::Workspace)::Nothing
                 sync_process_calls!(workspace, x, version)
             end
         end
-        ## A tree view places its items again when `DataBrowserAPI.groupby` answers otherwise now.
-        for (id, placement) in @lock(workspace.trees, collect(workspace.trees[].placements))
-            answers = Dict{Type,Bool}(T => Base.invokelatest(DataBrowserAPI.groupby, workspace.project, T)::Bool for T in keys(placement.hooked))
-            answers == placement.hooked || (@lock(workspace.trees, merge!(placement.hooked, answers)); regroup!(workspace, id))
+        ## When `DataBrowserAPI.groupby` answers otherwise now for a type, the rows of its values
+        ## in `catalog.duckdb` are written again, and the tree views group them so.
+        hooked = @lock workspace.trees copy(workspace.trees[].hooked)
+        moved = Set{Type}(T for T in keys(hooked) if Base.invokelatest(DataBrowserAPI.groupby, workspace.project, T)::Bool != hooked[T])
+        if !isempty(moved)
+            @lock workspace.trees foreach(T -> delete!(workspace.trees[].hooked, T), moved)
+            for x in eachkey(IdKey, length(catalog.ids))
+                catalog.type[x] in moved && push!(workspace.changed, x)
+            end
         end
         isempty(changed) && return nothing
         described_by = Set{Type}(fieldtypes(signature)[3] for signature in changed if signature <: Tuple{typeof(label),Any,Any})

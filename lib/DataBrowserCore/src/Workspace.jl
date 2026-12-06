@@ -24,7 +24,7 @@ using DataBrowserAPI: metadata_dict
 
 using DataBrowserCache: ProjectCacheSchemaError
 import DataBrowserCache
-import DataBrowserCache: query_items, sorted_items, edit!, ItemDatabase, ItemRow
+import DataBrowserCache: query_items, sorted_items, read_tables, edit!, ItemDatabase, ItemRow
 import DataBrowserAnnotations: Tags
 import DataBrowserAnnotations.Tags: Tag, TagState, Untagged
 import ..DataBrowserCore
@@ -399,32 +399,22 @@ mutable struct Views
     @atomic closed::Bool
 end
 
-# What the tree views of one workspace keep, as values join and leave groups, and the order of its
-# items:
-#
-# - `lists`, under `:all`, the items that `AllItems` gives: their ids and their id keys, in the
-#   order of these keys, and the number of changes of the list. The bookkeeper
-#   changes it as an item joins or leaves (see `shown!`), so a read takes only the rows it returns.
-# - `members`, the lists `:inbox`, the source items whose read has given no result yet, and
-#   `:failed`, those whose read failed, in the order in which they first came to the workspace,
-#   which is the order of the source. `idkeys` holds the key of each id,
-#   which gives that order. `moved` holds, for each list, the values that joined or left it since
-#   the last read, with their keys; a read applies them, so that a value takes no time to join
-#   or leave.
-# - `filed`, the list of each source item, by its id key, that shows in the inbox (`:inbox`) or with
-#   the failed reads (`:failed`); every other value shows in the tree. Only the bookkeeper uses it.
-# - `changes`, the number of changes of `members`.
-# - `views`, what each tree view kept from its last read (see `ViewTree`).
-# - `placements`, where each tree view places the items, by the id of the view (see `Placement`).
+# What the tree views of one workspace keep: for each tree view, by its id, what it kept from its
+# last read (see `ViewTree`); and `hooked`, what `DataBrowserAPI.groupby` answered for each type of
+# the values (see `groups_by`).
 
-# One list of ids as a tree view shows it, at one place of the tree: the first level, or the
-# members of an expanded group. `positions` holds the positions in `list` of the expanded groups
-# that open there, `inner` the lists shown under each of them, and `after` the number of lines of
-# this list up to the last line under each of them. `height` is the number of lines of the list,
-# and `passed` whether a group above it passes the filters of the view, or the view has none.
+# One list of ids as a tree view shows it, at one place of the tree: the first level
+# (`group = missing`), or the members of an expanded group, in the variant `variant` of the list
+# (see "Reading the lines of a tree" in Tree.jl). `length` is the number of its ids, `positions`
+# holds the positions of the expanded groups that open there, `inner` the lists shown under each
+# of them, and `after` the number of lines of this list up to the last line under each of them.
+# `height` is the number of lines of the list, and `passed` whether a group above it passes the
+# filters of the view, or the view has none. DuckDB holds the ids themselves.
 struct Shown
-    list::Vector{String}
+    group::Union{Missing,String}
+    variant::String
     depth::Int
+    length::Int
     positions::Vector{Int}
     inner::Vector{Shown}
     after::Vector{Int}
@@ -432,55 +422,19 @@ struct Shown
     passed::Bool
 end
 
-# What one tree view keeps from its last read: the lists that it showed, as `shape`, with `key`,
-# what they were made from (see `lines`); and the filters `filters` of the view, with what they
-# found for each item in `verdicts`: whether they hide the item, and whether it passes them.
+# What one tree view keeps from its last read: the shape of its lines, `shape`, and `key`, what
+# DuckDB made its tables and the shape from (see `lines`).
 mutable struct ViewTree
     key::Any
     shape::Shown
-    filters::Any
-    verdicts::Dict{String,Tuple{Bool,Bool}}
 end
-ViewTree() = ViewTree(nothing, Shown(String[], 0, Int[], Shown[], Int[], 0, true), nothing, Dict{String,Tuple{Bool,Bool}}())
-
-# The table of the tree view with the id `view`: where it places each item, as its state `groupby`
-# says (see `place!`). The bookkeeper changes it, under the lock of the trees, except for `wanted`,
-# the state `groupby` that the view last had:
-#
-# - `groupby`, the state `groupby` that the items are placed by, and `hooked`, what
-#   `DataBrowserAPI.groupby` answered for each type that a group of the workspace has.
-# - `places`, the groups that each item shows under, by the id of the item: the id of each group,
-#   or `(:failed, id)` for a failed read. An item that shows under no group has no entry.
-# - `lists`, the other direction: under the id of a group, the items that show under it, under
-#   `(:failed, id)` the failed reads among them, and under `:roots` and `(:failed, :roots)` the
-#   items at the first level. Each list holds the ids and their id keys, in the
-#   order of these keys, and the number of its changes. `changes` counts every change.
-# - `sweep`, the number of the last time that the bookkeeper started to place every item again.
-mutable struct Placement
-    const view::String
-    wanted::Union{Nothing,Dict{String,Bool}}
-    groupby::Dict{String,Bool}
-    hooked::Dict{Type,Bool}
-    places::Dict{String,Vector{Any}}
-    lists::Dict{Any,Tuple{Vector{String},Vector{IdKey},Int}}
-    changes::Int
-    sweep::Int
-end
-Placement(view::String) = Placement(view, nothing, Dict{String,Bool}(), Dict{Type,Bool}(), Dict{String,Vector{Any}}(),
-    Dict{Any,Tuple{Vector{String},Vector{IdKey},Int}}(), 0, 0)
+ViewTree() = ViewTree(nothing, Shown(missing, "all", 0, 0, Int[], Shown[], Int[], 0, true))
 
 struct Trees
-    lists::Dict{Any,Tuple{Vector{String},Vector{IdKey},Int}}
-    members::Dict{Any,Vector{String}}
-    idkeys::Dict{Any,Vector{IdKey}}
-    moved::Dict{Any,Vector{Tuple{String,IdKey,Bool}}}
-    filed::Dict{IdKey,Symbol}
-    changes::Base.RefValue{Int}
     views::Dict{String,ViewTree}
-    placements::Dict{String,Placement}
+    hooked::Dict{Type,Bool}
 end
-Trees() = Trees(Dict{Any,Tuple{Vector{String},Vector{IdKey},Int}}(), Dict{Any,Vector{String}}(), Dict{Any,Vector{IdKey}}(), Dict{Any,Vector{Tuple{String,IdKey,Bool}}}(), Dict{IdKey,Symbol}(),
-    Ref(0), Dict{String,ViewTree}(), Dict{String,Placement}())
+Trees() = Trees(Dict{String,ViewTree}(), Dict{Type,Bool}())
 
 """
     OpenSource(source, idkey)
@@ -552,7 +506,7 @@ mutable struct Workspace
     @atomic shared::Shared
     shared_lock::ReentrantLock
     views::Views
-    ## What the tree views keep, under its lock; `filed!`, `place!` and `regroup!` change it.
+    ## What the tree views keep, under its lock.
     trees::Base.Lockable{Trees,ReentrantLock}
     cache::WorkspaceCache
     ## The open file `catalog.lmdb`, which saves `catalog` while the workspace runs with a cache.
@@ -623,9 +577,8 @@ end
 """
     finish_opening!(workspace)
 
-Internal. Finish opening the workspace, as the first work of its bookkeeper: place the items in the
-views, remove the sources that the
-project no longer has, restore the selections and the outputs of the views, check the code, and
+Internal. Finish opening the workspace, as the first work of its bookkeeper: remove the source
+items of the sources that the project no longer has, restore the selections and the outputs of the views, check the code, and
 start the tasks that serve windows and scripts. Until it ends, [`published`](@ref) waits.
 """
 function finish_opening!(workspace::Workspace)::Nothing
@@ -637,32 +590,29 @@ function finish_opening!(workspace::Workspace)::Nothing
     empty!(catalog.eager)
     append!(workspace.sources, OpenSource(source, get!(catalog.ids, id(source))) for source in workspace.pending_sources)
     foreach(opened -> catalog.owner[opened.idkey] = opened.idkey, workspace.sources)
-    ## The views show the items of the catalog, and the source items of the sources that the
-    ## project no longer has leave. Both read every item, so the bookkeeper does them in batches
-    ## between its other work, as after a change of `groupby` (see `regroup!`): windows read at
-    ## once, and a view shows the items placed so far until every item has its place.
-    next = Int32(1)
-    function place_batch()
-        stop = time_ns() + PLACING_NS
+    ## The source items of the sources that the project no longer has leave. Finding them reads
+    ## the owner of every item, so it happens only when a source that the catalog saved at the last
+    ## opening left, in batches between the other work of the bookkeeper.
+    left = catalog_file === nothing ? Int32[] : setdiff(saved_sources!(catalog_file, workspace.sources), (opened.idkey.index for opened in workspace.sources))
+    next = Int32(isempty(left) ? length(catalog.ids) + 1 : 1)
+    function leave_batch()
+        stop = time_ns() + 1_000_000
         while next <= length(catalog.ids) && time_ns() < stop
             x = IdKey(next)
-            if isnone(catalog.owner[x]) || any(opened -> opened.idkey == catalog.owner[x], workspace.sources)
-                filed!(workspace, x); shown!(workspace, x)
-            else
+            isnone(catalog.owner[x]) || any(opened -> opened.idkey == catalog.owner[x], workspace.sources) ||
                 remove_source_item!(workspace, catalog.ids[x])
-            end
             next += Int32(1)
         end
-        next <= length(catalog.ids) && post!(place_batch, workspace)
+        next <= length(catalog.ids) && post!(leave_batch, workspace)
         return nothing
     end
-    post!(place_batch, workspace)
+    isempty(left) || post!(leave_batch, workspace)
     ## Each view that `databrowser.toml` kept follows its states.
     foreach(id -> stated!(workspace, id, workspace.views.views[id]), workspace.views.order)
     catalog_file === nothing || restore_selections!(workspace)
     restore_outputs!(workspace)
     workspace.pending_sources = nothing
-    ## Windows and scripts start from the items as opening placed them.
+    ## Windows and scripts start from the items of the catalog.
     @atomic workspace.items.version = Version(catalog, catalog.errors, WorkspaceCounts(), 0)
     notify(workspace.opened)
     ## A sorted read of a window waits for `catalog.duckdb`, so its writer starts first.

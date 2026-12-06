@@ -211,17 +211,14 @@ StructureView(; items=FixedItems(String[]), expanded::Vector{String}=String[]) =
 DataBrowserAPI.kind(::Type{StructureView}) = :structure
 
 # The ids in the rows `rows` of `input`, and the number of all its rows, in the order of `sort`, the
-# text of a SQL `ORDER BY`, or of the input when `sort` is empty. A sorted read queries
-# `catalog.duckdb`, once it holds what the workspace published last.
+# text of a SQL `ORDER BY`, or of the input when `sort` is empty. A read of `AllItems`, and a sorted
+# read, query `catalog.duckdb`, once it holds what the workspace published last.
 # TODO(scale): a sorted read of an input other than `AllItems` copies its ids to DuckDB.
 function item_rows(workspace::Workspace, input::ViewInput, rows, sort::AbstractString)
     given = input isa AllItems ? nothing : items(workspace, input)
-    isempty(strip(sort)) || return sorted_items(written_table(workspace), sort, rows === nothing ? nothing : max(first(rows), 1):last(rows); ids=given)
-    ## The list of every item changes in place, so its rows are taken under the lock.
-    return @lock workspace.trees begin
-        ids = something(given, first(get(workspace.trees[].lists, :all, NO_LIST)))
-        length(ids), ids[within(rows, length(ids))]
-    end
+    given === nothing || !isempty(strip(sort)) ||
+        return length(given), given[within(rows, length(given))]
+    return sorted_items(written_table(workspace), sort, rows === nothing ? nothing : max(first(rows), 1):last(rows); ids=given)
 end
 
 # The cells of the items `ids` in `version`, in the columns `names` of the input of a view: `id`,
@@ -440,7 +437,7 @@ function unvisualize!(workspace::Workspace, id::AbstractString)::Dict{String,Any
         views.unsaved = true
         removed
     end
-    @lock workspace.trees (delete!(workspace.trees[].views, id); delete!(workspace.trees[].placements, id))
+    @lock workspace.trees delete!(workspace.trees[].views, id)
     post!(() -> release_selections!(workspace), workspace)
     notify(views.event)
     notify(views.changed)
@@ -708,8 +705,10 @@ function tell!(views::Views, workspace::Workspace)::Nothing
             end
             ## A view type that a package or a script defines is a new method of `kind`.
             views.revisions["viewtypes"] = Int(Base.get_world_counter())
+            ## A tree also shows the members of its groups, so any change of the items moves it.
             for (address, input, _) in declared
-                input in moved && (views.revisions[address] = get(views.revisions, address, 0) + 1)
+                (input in moved || !isempty(changed) && get(views.views, split(address, '/')[2], nothing) isa TreeView) &&
+                    (views.revisions[address] = get(views.revisions, address, 0) + 1)
             end
             for (address, subscriptions) in views.subscriptions
                 filter!(subscription -> !(@atomic subscription.closed), subscriptions)
@@ -1225,17 +1224,14 @@ function read(workspace::Workspace, address::AbstractString; path=(), rows=nothi
         found = part((; name=String[tag.name for tag in sorted], color=String["#" * bytes2hex(collect(tag.color)) for tag in sorted],
             priority=Int[tag.priority for tag in sorted]); rows, columns)
     elseif address == "grouptypes"
-        ## The kinds of the groups that the tree views met, each with a type of its groups and
-        ## whether the project groups by it.
-        ## TODO: a kind stays after its last group leaves the workspace, and a kind that the first
-        ## tree view meets after the last change of the workspace waits for the next change to show.
-        types = Dict{String,Pair{Type,Bool}}()
-        @lock workspace.trees for placement in values(workspace.trees[].placements), (T, hooked) in placement.hooked
-            types[String(DataBrowserAPI.label(T))] = T => hooked
+        ## The kinds of the groups of the workspace, each with whether the project groups by it.
+        types = read_tables(written_table(workspace)) do run, _
+            run("SELECT kind, bool_or(groupby) AS groupby FROM states WHERE kind IS NOT NULL AND id IN (SELECT group_id FROM members) GROUP BY kind")
         end
-        named = Dict(kind => DataBrowserAPI.kind_label(workspace.project, Symbol(kind)) for kind in keys(types))
-        kinds = sort!(collect(keys(types)); by=kind -> named[kind])
-        found = part((; kind=kinds, label=String[named[kind] for kind in kinds], groupby=Bool[last(types[kind]) for kind in kinds]); rows, columns)
+        named = Dict(String(kind) => DataBrowserAPI.kind_label(workspace.project, Symbol(kind)) for kind in types.kind)
+        kinds = sort!(collect(keys(named)); by=kind -> named[kind])
+        on = Dict(zip(String.(types.kind), types.groupby))
+        found = part((; kind=kinds, label=String[named[kind] for kind in kinds], groupby=Bool[on[kind] for kind in kinds]); rows, columns)
     elseif address == "metadata"
         ## The metadata keys in alphabetical order, each with whether its values have a range: whether
         ## Julia reads them from text and compares them, as numbers and dates.

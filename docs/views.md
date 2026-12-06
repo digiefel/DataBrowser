@@ -489,9 +489,8 @@ that holds a file `a.dat`, a group of kind `File` that lists the two items read 
                                                       a.dat#2
 ```
 
-When the state `groupby` changes, the workspace places every item again, a batch at a time between
-its other work. Each read of the tree shows the items placed so far, so in a large workspace the
-items move to their new places over the next moments.
+The tree reads its lines from `catalog.duckdb`, where the table `members` holds the groups of each
+item. So after a change of `groupby`, the next read shows every item in its new place.
 
 ```julia
 write!(workspace, "view/tree/state/groupby", Dict("Folder" => true, "File" => true))

@@ -930,19 +930,11 @@ function sync_item_row!(workspace::Workspace, x::IdKey)::Nothing
     item = catalog.source_item[x]
     catalog.label[x] = v != NO_ITEM ? catalog.value_label[v] : item isa AbstractDataSourceItem ? label(item) :
         item isa AbstractDataSource ? label(item) : item isa Type ? catalog.label[x] : catalog.ids[x]
-    earlier, catalog.type[x] = catalog.type[x], v == NO_ITEM ? Any : catalog.value_type[v]
-    ## When the kind of a group changes, its members take their places again in the tree views.
-    if earlier != catalog.type[x] && haskey(catalog.members, x)
-        @lock workspace.trees for placement in values(workspace.trees[].placements), m in catalog.members[x]
-            x in catalog.groups[m] && place!(workspace, placement, m)
-        end
-    end
+    catalog.type[x] = v == NO_ITEM ? Any : catalog.value_type[v]
     source = version == NO_COMPUTATION ? NO_ID : catalog.origin[last(catalog.versions[x])]
     source == catalog.source[x] || (catalog.source[x] = source; push!(catalog.joins, x))
     push!(workspace.changed, x)
     push!(catalog.restates, x)
-    filed!(workspace, x)
-    shown!(workspace, x)
     return nothing
 end
 
@@ -1138,7 +1130,6 @@ function rejoin!(workspace::Workspace, x::IdKey)::Nothing
     foreach(g -> set_group_membership!(workspace, x, g, holds(catalog, x, g)), catalog.parents[x])
     any(g -> !holds(catalog, x, g), catalog.groups[x]) &&
         foreach(g -> set_group_membership!(workspace, x, g, holds(catalog, x, g)), collect(catalog.groups[x]))
-    shown!(workspace, x)
     return nothing
 end
 
@@ -1153,11 +1144,6 @@ function set_group_membership!(workspace::Workspace, x::IdKey, group::IdKey, hol
     if holds != (group in catalog.groups[x])
         holds ? push!(catalog.groups, x, group) : delete!(catalog.groups, x, group)
         push!(workspace.changed, x)
-        shown!(workspace, x)
-        ## The members of `x` that `group` also holds show under `group` only through `x` now.
-        for m in get(catalog.members, x, ())
-            group in catalog.groups[m] && shown!(workspace, m)
-        end
     end
     for version in collect(catalog.versions[x])
         holds ? sync_member_call!(workspace, x, version, group) : delete_pipeline_tree!(workspace, find_call(catalog, MEMBER, x, version, group))

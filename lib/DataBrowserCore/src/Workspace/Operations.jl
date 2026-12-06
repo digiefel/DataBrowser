@@ -204,7 +204,7 @@ function stop!(workspace::Workspace)::Nothing
     items, catalog = workspace.items, workspace.catalog
     stamp = workspace.catalog_file === nothing ? UInt64(0) : rand(UInt64(1):typemax(UInt64))
     try
-        write_items!(items, Version(catalog, catalog.errors, WorkspaceCounts(), (@atomic items.version).generation),
+        write_items!(workspace, Version(catalog, catalog.errors, WorkspaceCounts(), (@atomic items.version).generation),
             union!(items.unwritten, workspace.changed))
         edit!(fetch(items.table), (@atomic workspace.shared).tags.assignments)
     catch error

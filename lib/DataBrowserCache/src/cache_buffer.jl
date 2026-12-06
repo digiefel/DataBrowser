@@ -83,7 +83,13 @@ statement to end.
 """
 function _execute_on_duckdb_threads(connection::DuckDB.Connection, sql::AbstractString, parameters=())
     ## TODO(maintenance): uses DuckDB.jl internals (`Stmt`, `bind_parameters`, `QueryResult`).
-    statement = DuckDB.Stmt(connection, sql, DuckDB.MaterializedResult)
+    ## A statement that DuckDB cannot prepare fails as one that it cannot run.
+    statement = try
+        DuckDB.Stmt(connection, sql, DuckDB.MaterializedResult)
+    catch failure
+        failure isa DuckDB.QueryException || rethrow()
+        error("DuckDB could not run `$sql`: $(failure.var)")
+    end
     try
         DuckDB.bind_parameters(statement, parameters)
         result = Ref{DuckDB.duckdb_result}()

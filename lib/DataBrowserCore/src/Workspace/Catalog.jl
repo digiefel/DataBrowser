@@ -39,9 +39,8 @@
 #
 # Opening decodes the computations, the edges and the members of the groups; the items and the
 # values stay in the file until a task reads one of them, a page at a time (see `Saved`).
-# TODO(opening): after opening, the bookkeeper still places every item in the views, in batches,
-# which reads every page of the items and keeps them in memory (see `finish_opening!`). A workspace
-# of up to 10 million items should open in under 1 s (see the steps of docs/plans/catalog.md).
+# A workspace of up to 10 million items should open in under 1 s (see the steps of
+# docs/plans/catalog.md).
 
 const CATALOG_FILENAME = "catalog.lmdb"
 
@@ -964,12 +963,27 @@ function restore_selections!(workspace::Workspace)::Nothing
     return nothing
 end
 
+# The id keys of the sources that `catalog_file` saved at the last opening, after saving those of
+# `sources` in their place.
+function saved_sources!(catalog_file::CatalogFile, sources)::Vector{Int32}
+    saved = @lock WRITE_LOCK LMDB.Transaction(catalog_file.env) do txn
+        found = LMDB.get(txn, catalog_file.info, "sources", Vector{UInt8}, nothing)
+        LMDB.put!(txn, catalog_file.info, "sources", join((opened.idkey.index for opened in sources), ','))
+        found
+    end
+    ## A catalog that saved no sources may hold the items of any source.
+    saved === nothing && return Int32[-1]
+    text = String(saved)
+    return isempty(text) ? Int32[] : parse.(Int32, split(text, ','))
+end
+
 # Remove every entry of `catalog` but its selections, which keeps its version.
 function empty_catalog_file!(catalog_file::CatalogFile)::Nothing
     @lock WRITE_LOCK LMDB.Transaction(catalog_file.env) do txn
         foreach(db -> LMDB.drop(txn, db), (catalog_file.items, catalog_file.computations, catalog_file.edges, catalog_file.values, catalog_file.members, catalog_file.taken, catalog_file.types, catalog_file.ids))
         LMDB.delete!(txn, catalog_file.info, "counts")
         LMDB.delete!(txn, catalog_file.info, "closed")
+        LMDB.delete!(txn, catalog_file.info, "sources")
     end
     empty!(catalog_file.type_numbers)
     empty!(catalog_file.numbered_types)
@@ -1007,8 +1021,9 @@ function item_table(folder::AbstractString, project::AbstractProject, catalog_fi
     end
 end
 
-# Write to the tables of `items` the rows of the items `unwritten`, as `version` gives them.
-function write_items!(items::Items, version::Version, unwritten::Set{IdKey})::Nothing
+# Write to the tables of the items of `workspace` the rows of the items `unwritten`, as `version`
+# gives them.
+function write_items!(workspace::Workspace, version::Version, unwritten::Set{IdKey})::Nothing
     catalog, columns = version.catalog, version.columns
     ## The rows, and the key of the value of each.
     rows, keys = Pair{String,Union{Nothing,ItemRow}}[], ItemKey[]
@@ -1024,17 +1039,17 @@ function write_items!(items::Items, version::Version, unwritten::Set{IdKey})::No
         ## and a change of the edges of `c` changes its state, which writes the row again.
         inputs = unique!(String[columns.id[catalog.target[catalog.edge_input[e]]] for e in input_edges(catalog, c)
             if catalog.target[catalog.edge_input[e]] != n])
-        ## Whether `AllItems` lists the item, as `shown!` decides.
-        ## TODO(catalog): an item that changes its place without a new version keeps its old row.
-        listed = catalog.versions.latest[n] != NO_COMPUTATION && shelf(catalog, n) != :inbox && assigned(catalog, n) == NO_COMPUTATION
-        push!(rows, x => ItemRow((x, columns.label[n], get!(() -> string(columns.type[n]), type_names, columns.type[n]), state_names[state],
-            error, listed, Int(n.index), columns.groups[n], inputs, Pair{Symbol,Any}[])))
+        T = columns.type[n]
+        kind = T <: AbstractDataItem ? String(DataBrowserAPI.label(T)) : missing
+        push!(rows, x => ItemRow((x, columns.label[n], get!(() -> string(T), type_names, T), state_names[state],
+            error, shelf_name(catalog, n), Int(n.index), kind, T <: AbstractGroup, kind !== missing && groups_by(workspace, T),
+            columns.groups[n], inputs, Pair{Symbol,Any}[])))
     end
     ## The metadata, column by column, each read with the type of its cells.
     for (name, cells) in version.metadata
         add_cells!(rows, keys, name, cells)
     end
-    isempty(rows) || edit!(fetch(items.table), rows)
+    isempty(rows) || edit!(fetch(workspace.items.table), rows)
     return nothing
 end
 
@@ -1077,7 +1092,7 @@ function write_items!(items::Items, workspace::Workspace)::Nothing
                 (@atomic items.version), (found = items.unwritten; items.unwritten = Set{IdKey}(); found), (@atomic workspace.shared)
             end
             wrote = time()
-            write_items!(items, version, unwritten)
+            write_items!(workspace, version, unwritten)
             shared.tags === tags || edit!(table, (tags = shared.tags).assignments)
             @lock items.lock (items.written = max(version.generation, shared.generation); notify(items.published))
         end
