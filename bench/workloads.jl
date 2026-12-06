@@ -412,6 +412,25 @@ function client!(ws, selected, fixed)
     return nothing
 end
 
+# The first opening of the workspace of `measure_reopen`, which reads and processes every item, then
+# shows them in a tree that selects `selected`: the number of items and the time until it closed.
+# A function of its own, so that the closed workspace is freed before the reopen: Julia keeps a
+# value that a function got alive until the function returns, even after its variable changes.
+@noinline function first_opening(source, file, selected)
+    started = time()
+    ws = Workspace.open_workspace(BenchProject(; source, values=file, eager=true))
+    local listed
+    try
+        settle!(ws)
+        Workspace.visualize!(ws, Workspace.TreeView(; selection=API.Selection(selected)); id="tree")
+        settle!(ws)
+        listed = length(Workspace.items(ws))
+    finally
+        Workspace.close_workspace!(ws)
+    end
+    return listed, time() - started
+end
+
 """
 The reopen of a workspace of `n` one-row items in a `DuckDBStore`, with a tree that
 selects two items, as a person leaves it. `reopen_open_s` is the time until `open_workspace` returns
@@ -425,19 +444,7 @@ function measure_reopen(n=REOPEN_ITEMS)
     selected, fixed = ids[1:2], ids[round.(Int, range(1, length(ids); length=12))]
     with_benchmark_cache() do
         file = joinpath(dirname(Base.active_project()), "values.duckdb")
-        project = BenchProject(; source, values=file, eager=true)
-        started = time()
-        ws = Workspace.open_workspace(project)
-        local listed
-        try
-            settle!(ws)
-            Workspace.visualize!(ws, Workspace.TreeView(; selection=API.Selection(selected)); id="tree")
-            settle!(ws)
-            listed = length(Workspace.items(ws))
-        finally
-            Workspace.close_workspace!(ws)
-        end
-        scan_s = time() - started
+        listed, scan_s = first_opening(source, file, selected)
         project = BenchProject(; source, values=file, eager=true)
         started = time()
         ws = Workspace.open_workspace(project)
