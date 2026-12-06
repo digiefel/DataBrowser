@@ -877,7 +877,8 @@ function loaded(workspace::Workspace, address::AbstractString, id::AbstractStrin
             length(views.loaded) >= 16 && pop!(views.loaded)
             kept = (; id=String(id), at, result=Ref{Any}(nothing), waiting=Set([String(address)]))
             pushfirst!(views.loaded, kept)
-            Threads.@spawn begin
+            ## Closing waits for the task, which reads the stores.
+            track_task!(workspace, Threads.@spawn begin
                 result = try
                     Some(only(materialize_items(workspace, [kept.id])))
                 catch error
@@ -888,7 +889,7 @@ function loaded(workspace::Workspace, address::AbstractString, id::AbstractStrin
                     foreach(x -> views.revisions[x] = get(views.revisions, x, 0) + 1, kept.waiting)
                 end
                 notify(views.event)
-            end
+            end)
             return nothing
         end
         kept = views.loaded[found]
