@@ -24,7 +24,7 @@ using DataBrowserAPI: metadata_dict
 
 using DataBrowserCache: ProjectCacheSchemaError
 import DataBrowserCache
-import DataBrowserCache: query_items, sorted_items, read_tables, edit!, ItemDatabase, ItemRow
+import DataBrowserCache: query_items, sorted_items, read_tables, checkpoint!, edit!, ItemDatabase, ItemRow
 import DataBrowserAnnotations: Tags
 import DataBrowserAnnotations.Tags: Tag, TagState, Untagged
 import ..DataBrowserCore

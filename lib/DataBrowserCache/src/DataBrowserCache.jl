@@ -27,6 +27,7 @@ export MemoryStore,
     query_items,
     sorted_items,
     read_tables,
+    checkpoint!,
     set_cache_memory_limit!
 
 end

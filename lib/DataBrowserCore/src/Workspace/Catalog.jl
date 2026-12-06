@@ -1094,7 +1094,10 @@ function write_items!(items::Items, workspace::Workspace)::Nothing
             wrote = time()
             write_items!(workspace, version, unwritten)
             shared.tags === tags || edit!(table, (tags = shared.tags).assignments)
-            @lock items.lock (items.written = max(version.generation, shared.generation); notify(items.published))
+            working = @lock items.lock (items.written = max(version.generation, shared.generation); notify(items.published); items.working)
+            ## Once the work ends, the rows leave the log of DuckDB for the file, so that the next
+            ## opening does not read the log again, whichever way this session ends.
+            working || checkpoint!(table)
         end
     catch error
         @error "The workspace stops writing $QUERY_FILENAME: queries read what it wrote before" exception=(error, catch_backtrace())

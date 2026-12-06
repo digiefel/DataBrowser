@@ -38,7 +38,8 @@ Opening keeps the tables when the last session closed them with `close(table, st
 """
 mutable struct ItemDatabase
     ## `edit!` writes through `writer`, and queries read through `reader` under `reading`: DuckDB
-    ## gives each query the state of the last commit.
+    ## gives each query the state of the last commit. Closing `database` closes the file.
+    const database::DuckDB.DB
     const writer::DuckDB.Connection
     const reader::DuckDB.Connection
     const reading::ReentrantLock
@@ -88,7 +89,7 @@ function ItemDatabase(path::Union{Nothing,AbstractString}, schema::AbstractStrin
     end
     ## A query names the tables without their schema.
     foreach(connection -> _run(connection, "USE $quoted"), (writer, reader))
-    return ItemDatabase(writer, reader, ReentrantLock(), columns, kept)
+    return ItemDatabase(database, writer, reader, ReentrantLock(), columns, kept)
 end
 
 """
@@ -300,14 +301,24 @@ function read_tables(f, table::ItemDatabase)
 end
 
 """
+    checkpoint!(table::ItemDatabase)
+
+Move what the last commits of `table` wrote from the write-ahead log of DuckDB into the file, so
+that the next opening does not read the log again. It takes the time of the rows written since
+the last checkpoint.
+"""
+checkpoint!(table::ItemDatabase)::Nothing = _run(table.writer, "CHECKPOINT")
+
+"""
     close(table::ItemDatabase, stamp)
 
-Close the connections of `table`, after saving `stamp`, unless it is 0: the next opening with the
-same stamp keeps the tables.
+Close the file of `table`, after saving `stamp`, unless it is 0: the next opening with the same
+stamp keeps the tables.
 """
 function Base.close(table::ItemDatabase, stamp::UInt64)::Nothing
     stamp == 0 || _run(table.writer, "INSERT INTO closed VALUES (?)", (stamp ⊻ TABLES_FORMAT,))
     DBInterface.close!(table.writer)
     @lock table.reading DBInterface.close!(table.reader)
+    DBInterface.close!(table.database)
     return nothing
 end
