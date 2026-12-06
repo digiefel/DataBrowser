@@ -936,7 +936,12 @@ sequenceDiagram
   `SelectionOutput` has a `Selection` under the address of the output, such as
   `"view/tree/output/selection"`, or under the id of the selection that it shares. `select!`, which
   waits for the bookkeeper, and `write!`, which does not, assign this `Selection` and one `SubItem`
-  `"<selection id>/<item id>"` for each item with a selected part. The `Selection` is the only copy
+  `"<selection id>/<item id>"` for each item with a selected part. A client writes, for each item, one
+  index for each dimension: a list of positions, `":"`, or a value with the name of its type under
+  `type`, which `rebuilt` makes, so a package's kind of index, with its `view` method, needs no
+  code to arrive from a client. A client writes once, when the mouse is released. A subitem
+  follows new versions of its parent with the same indices, and fails as any computation fails
+  when the data has no `view` method for them or they no longer fit. The `Selection` is the only copy
   of what is selected: outputs and inputs hold its id and read its members from
   `catalog.assigned`. `reselected!` gives a new revision to every output and input that uses it, and
   `release_selections!` removes one made for an output once no view uses it. `catalog.lmdb` keeps each assigned computation in its `selections`
@@ -945,7 +950,7 @@ sequenceDiagram
   `VIEWED_ITEM`; the worker that makes it describes its `parent` and `parentindices`, which
   `set_parent!` keeps in the `subitems` of the parent, and the parent goes to `workspace.changed`,
   so the inputs that hold it get a new revision. A read of `[id, "subitems"]` gives them to a
-  client, and requests the subitems that are stale ([selections](plans/selections.md#Highlighting-the-subitems-of-an-item)).
+  client, and requests the subitems that are stale.
 - **Waiting for idle (`wait_workspace_idle!`).** Blocks until a bookkeeper pass completes with zero
   running jobs, zero queued computations, zero pending or active store `write_to_stores!` tasks,
   and no running source scan, throwing on timeout.

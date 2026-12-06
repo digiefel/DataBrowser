@@ -544,7 +544,7 @@ Views are declared in Julia and drawn by the renderers of each client. [Views](v
 - [x] `serve(workspace)` offers the runtime interface on a Unix domain socket.
 - [x] What a view selects is an item: a `Selection` of the selected items, or of one `SubItem` for
   each item whose part is selected, which other views follow or share
-  ([selections](plans/selections.md)). The catalog keeps it.
+  ([ARCHITECTURE](ARCHITECTURE.md#Selections-and-waiting-for-work)). The catalog keeps it.
 - [x] Show the data of items with a view type for each way to show it (`TableView`, `ImageView`,
   `TextView`, `PageView` and `StructureView`), which casts other data where it can, and with
   `SmartView`, which chooses among them.
