@@ -710,8 +710,9 @@ directly from `catalog.held[v]`.
   evicts the oldest quarter of entries (`min(length ÷ 4 + 1, length - 1)`).
 - **`DuckDBStore` (`DuckDBStore.jl`, `cache_buffer.jl`).** Persists values in a DuckDB database
   keyed by two plain columns, `type` (`VARCHAR`, holding `string(T)`) and `revision` (`UBIGINT`,
-  holding the `UInt64` revision). It keeps no copy of the values in memory beyond its queues and
-  DuckDB's page buffer, so its memory does not grow with the number of values. `write` pushes `(key, value)` onto a bounded `WriteQueue` (`Channel` of 256
+  holding the `UInt64` revision). Beyond its queues and DuckDB's page buffer, it keeps in memory
+  only the key of each value that it knows, and the place of the data of each item in its tables:
+  `read` takes the id, the type and the metadata of an item from the file. `write` pushes `(key, value)` onto a bounded `WriteQueue` (`Channel` of 256
   entries, keeping `pending` readable by `read_hit` meanwhile). A `prepare!` task drains that
   channel: for an `AbstractDataItem` that `reconstruct(T, id, data, metadata)` can rebuild, it puts
   metadata into `WideRowStore` (`stored_item_metadata`, with one typed DuckDB column
@@ -725,9 +726,9 @@ directly from `catalog.held[v]`.
   `1/16` of DuckDB's `1024 MiB` page limit for serialized blobs), executing queries and commits on
   DuckDB's own threads (`gc_safe=true`) so Julia threads stay free. If a disk flush throws, the
   file stops accepting writes for the rest of the session. Opening the file reads none of its
-  values: `learn!` looks up the shell, the metadata and the place of the data of a key the first
-  time that `read` or `haskey` needs it, and the store keeps them, with those of each key that it
-  writes or deletes in the session (`known`). A file without values at open makes every key known.
+  values: `learn!` looks up which tables hold a key, and the place of its data, the first time that
+  `read` or `haskey` needs it, and the store keeps them, with those of each key that it writes or
+  deletes in the session (`known`). A file without values at open makes every key known.
   A key that the store never read and now deletes or replaces goes to `ForgottenKeys`, the first
   store of the `Writer`, whose flush deletes its rows from every table of values by their key before
   the rest of the batch. On `close`, `DuckDBStore` drains `WriteQueue`, flushes `Writer`, deletes the

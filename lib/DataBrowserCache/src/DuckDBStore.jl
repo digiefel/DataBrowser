@@ -334,11 +334,10 @@ mutable struct DuckDBStore <: DataBrowserAPI.AbstractStore
     ## The parts of the values kept in parts, and the number of parts of each.
     part_rows::WideRowStore{PartKey}
     parts::Dict{StoredKey,Int}
-    ## The id and the type of each item.
-    shells::Dict{StoredKey,StoredShell}
+    ## The keys of the items, whose id and type are in `stored_item_types` and whose metadata is in
+    ## `stored_item_metadata`; a read takes them from there.
+    items::Set{StoredKey}
     metadata_rows::WideRowStore{StoredKey}
-    ## The metadata of each item.
-    metadata::Dict{StoredKey,Dict{Symbol,Any}}
     ## The fields above hold the keys that this session wrote, deleted or looked up in the file:
     ## `known` holds those keys, unless the file held no values when it opened, and so every key is
     ## known. The file holds the rest.
@@ -424,8 +423,8 @@ function open_duckdb_store(path::String)
     all_known = only(_execute_on_duckdb_threads(serialized, "SELECT " * join(("NOT EXISTS (SELECT 1 FROM $table)"
         for table in ("stored_values", "stored_value_parts", "stored_item_types", "item_data")), " AND ") * " AS all_known")).all_known
     store = DuckDBStore(path, lock, database, serialized, WriteQueue(lock), writer, Set{StoredKey}(),
-        serialized_rows, tables, shell_rows, part_rows, Dict{StoredKey,Int}(), Dict{StoredKey,StoredShell}(), metadata_rows,
-        Dict{StoredKey,Dict{Symbol,Any}}(), Set{StoredKey}(), all_known, forgotten, nothing,
+        serialized_rows, tables, shell_rows, part_rows, Dict{StoredKey,Int}(), Set{StoredKey}(), metadata_rows,
+        Set{StoredKey}(), all_known, forgotten, nothing,
         DBInterface.connect(database), ReentrantLock())
     start!(store.queue, store)
     return store
@@ -457,16 +456,16 @@ Base.write(store::DuckDBStore, key::Integer, value) = put!(store.queue, UInt64(k
 function learn!(store::DuckDBStore, keys::AbstractVector{StoredKey})::Nothing
     unknown = @lock store.lock unique!([key for key in keys if !known(store, key)])
     isempty(unknown) && return nothing
-    shells, metadata = Dict{StoredKey,StoredShell}(), Dict{StoredKey,Dict{Symbol,Any}}()
-    serialized, parts = StoredKey[], Dict{StoredKey,Int}()
+    items, serialized, parts = StoredKey[], StoredKey[], Dict{StoredKey,Int}()
     @lock store.lookup_lock begin
         _require_open(store.tables)
         for type in unique(first.(unknown))
             revisions = [revision for (other, revision) in unknown if other == type]
             condition = "WHERE type = ? AND revision IN (" * join(fill("?", length(revisions)), ", ") * ")"
             parameters = Any[type; revisions]
-            merge!(shells, read(store.shell_rows, condition, parameters; wanted=Returns(false)))
-            merge!(metadata, read(store.metadata_rows, condition, parameters; wanted=Returns(false)))
+            for row in _execute_on_duckdb_threads(store.lookup, "SELECT revision FROM stored_item_types $condition", parameters)
+                push!(items, (type, UInt64(row.revision)))
+            end
             for row in _execute_on_duckdb_threads(store.lookup, "SELECT revision FROM stored_values $condition", parameters)
                 push!(serialized, (type, UInt64(row.revision)))
             end
@@ -479,8 +478,7 @@ function learn!(store::DuckDBStore, keys::AbstractVector{StoredKey})::Nothing
     locations = read_locations(store.tables, unknown)
     @lock store.lock begin
         learned = Set(key for key in unknown if !known(store, key))
-        merge!(store.shells, filter(((key, _),) -> key in learned, shells))
-        merge!(store.metadata, filter(((key, _),) -> key in learned, metadata))
+        union!(store.items, filter(in(learned), items))
         union!(store.serialized_ids, filter(in(learned), serialized))
         merge!(store.parts, filter(((key, _),) -> key in learned, parts))
         learn_locations!(store.tables, filter(found -> first(found) in learned, locations))
@@ -514,7 +512,7 @@ function prepare!(store::DuckDBStore, key::UInt64, value)::Nothing
             ## The value replaces what was written before under its key, also in an earlier session.
             ## After this deletion, `append!` writes a new key to the file without first deleting
             ## it there.
-            fresh = haskey(store.metadata, stored) ? () : (stored,)
+            fresh = stored in store.items ? () : (stored,)
             delete!(store, stored)
             if item
                 ## TODO: when a code change gives a metadata name values of another type, each
@@ -522,10 +520,8 @@ function prepare!(store::DuckDBStore, key::UInt64, value)::Nothing
                 ## the new type; the workspace cache and the metadata of the workspace in memory
                 ## keep the first type of a name too.
                 edit!(store.metadata_rows, [stored => given]; fresh)
-                store.metadata[stored] = given
-                shell = StoredShell(stored..., String(id(value)), _serialize_type(typeof(value)))
-                append!(store.shell_rows, stored, shell)
-                store.shells[stored] = shell
+                append!(store.shell_rows, stored, StoredShell(stored..., String(id(value)), _serialize_type(typeof(value))))
+                push!(store.items, stored)
             end
             if table
                 append!(store.tables, stored, data)
@@ -567,14 +563,26 @@ function Base.read(store::DuckDBStore, ::Type{T}, keys::AbstractVector)::Vector{
     ## The shell of an item whose data was serialized or kept in parts, or `nothing` for a value kept whole.
     serialized = Pair{Int,Union{Nothing,StoredShell}}[]
     lowered = Pair{Int,Union{Nothing,StoredShell}}[]
-    for (position, key) in pairs(stored)
+    remaining = Int[]
+    for position in eachindex(stored)
         found = read_hit(store.queue, T, UInt64(keys[position]))
-        if found !== nothing
-            items[position] = something(found)
-            continue
-        end
+        found === nothing ? push!(remaining, position) : (items[position] = something(found))
+    end
+    ## The id, the type and the metadata of the items among the rest, from the file or from the
+    ## queues of its writer: one query for each table, type and `READ_BATCH_IDS` keys.
+    shells, metadata = Dict{StoredKey,StoredShell}(), Dict{StoredKey,Dict{Symbol,Any}}()
+    wanted = @lock store.lock [stored[position] for position in remaining if stored[position] in store.items]
+    for type in unique(first.(wanted)), batch in Iterators.partition([key for key in wanted if key[1] == type], READ_BATCH_IDS)
+        revisions = Set(last.(batch))
+        condition = "WHERE type = ? AND revision IN (" * join(fill("?", length(revisions)), ", ") * ")"
+        parameters, selected = Any[type; collect(revisions)], key -> key[1] == type && key[2] in revisions
+        merge!(shells, read(store.shell_rows, condition, parameters; wanted=selected))
+        merge!(metadata, read(store.metadata_rows, condition, parameters; wanted=selected))
+    end
+    for position in remaining
+        key = stored[position]
         @lock store.lock begin
-            shell = get(store.shells, key, nothing)
+            shell = get(shells, key, nothing)
             if key in store.serialized_ids
                 push!(serialized, position => shell)
             elseif haskey(store.parts, key)
@@ -590,7 +598,7 @@ function Base.read(store::DuckDBStore, ::Type{T}, keys::AbstractVector)::Vector{
         for (position, shell) in tables
             data = get(found, stored[position], nothing)
             data === nothing && continue
-            item = _rebuilt(store, shell, data)
+            item = _rebuilt(shell, data, get(metadata, stored[position], nothing))
             item isa T && (items[position] = item)
         end
     end
@@ -600,7 +608,7 @@ function Base.read(store::DuckDBStore, ::Type{T}, keys::AbstractVector)::Vector{
             ## The data of an item can be `nothing`.
             haskey(found, stored[position]) || continue
             data = found[stored[position]]
-            item = shell === nothing ? data : _rebuilt(store, shell, data)
+            item = shell === nothing ? data : _rebuilt(shell, data, get(metadata, stored[position], nothing))
             item isa T && (items[position] = item)
         end
     end
@@ -612,10 +620,9 @@ const READ_BATCH_IDS = 1_000
 # A serialized value weighs its bytes in the queue of `stored_values`.
 _weight(row::SerializedRow)::Int = length(row.value)
 
-# The item of `shell`, rebuilt from `data` and its metadata, or `nothing` when it was deleted
-# meanwhile.
-function _rebuilt(store::DuckDBStore, shell::StoredShell, data)
-    given = @lock store.lock get(store.metadata, (shell.type, shell.revision), nothing)
+# The item of `shell`, rebuilt from `data` and its metadata `given`, or `nothing` when it was
+# deleted meanwhile, and `given` is `nothing`.
+function _rebuilt(shell::StoredShell, data, given)
     given === nothing && return nothing
     try
         ## A copy of the metadata, so that a reader that changes the item never changes the store.
@@ -694,7 +701,7 @@ function Base.haskey(store::DuckDBStore, ::Type{T}, key::Integer)::Bool where {T
     haskey(store.queue, T, UInt64(key)) && return true
     learn!(store, [stored])
     return @lock store.lock begin
-        haskey(store.shells, stored) || stored in store.serialized_ids || haskey(store.parts, stored)
+        stored in store.items || stored in store.serialized_ids || haskey(store.parts, stored)
     end
 end
 
@@ -715,8 +722,8 @@ function Base.delete!(store::DuckDBStore, stored::StoredKey)
             delete!(store.forgotten, stored)
             return store
         end
-        pop!(store.metadata, stored, nothing) === nothing || delete!(store.metadata_rows, stored)
-        if pop!(store.shells, stored, nothing) !== nothing
+        if pop!(store.items, stored, nothing) !== nothing
+            delete!(store.metadata_rows, stored)
             delete!(store.shell_rows, stored)
             delete!(store.tables, stored)
         end
