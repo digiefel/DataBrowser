@@ -1099,7 +1099,8 @@ mutable struct Catalog
     ## memberships whose count left 0 or came back to 0 (see `join!`). The ids
     ## that a group process follows next, each with its change (see `sync_group_call_member!`). The
     ## values of a computation before its new result, the ids that it gives, and the ids of which it
-    ## gives a version (see `replace_outputs!`).
+    ## gives a version (see `replace_outputs!`). The lists of `catalog.lmdb` that hold one
+    ## computation (see `code_lists`).
     const refreshes::Vector{Tuple{ComputationKey,IdKey}}
     const restates::Vector{IdKey}
     const joins::Vector{IdKey}
@@ -1108,6 +1109,7 @@ mutable struct Catalog
     const old_values::Vector{ItemKey}
     const output_ids::Vector{IdKey}
     const given_ids::Vector{IdKey}
+    const lists::Vector{Tuple{UInt8,Int32,Int32}}
     ## The keys of each table written since `catalog.lmdb` last saved them, the pairs of a group
     ## and a member, and of a group process and an item that it takes, the pairs of a code key and
     ## a computation whose list may have changed (see `code_lists`), and the items whose assigned
@@ -1139,15 +1141,16 @@ struct Batch
     entries::NTuple{4,Vector{Tuple{Int32,Int}}}
     pairs::NTuple{2,Vector{Tuple{UInt64,Int}}}
     selections::Vector{Tuple{String,Int}}
-    ## The keys of `coded` to add, `true`, or to delete, `false` (see `code_list_key`).
-    coded::Vector{Tuple{Vector{UInt8},Bool}}
+    ## The pairs of a code key and a computation to add to `coded`, `true`, or to delete from it,
+    ## `false` (see `code_list_key!`).
+    coded::Vector{Tuple{Tuple{UInt8,Int32,Int32},ComputationKey,Bool}}
     ## The ids that the workspace saw first since the last batch, with their keys.
     ids::Vector{Tuple{String,Int32}}
     types::Vector{Pair{UInt32,String}}
     counts::Bytes
 end
 Batch() = Batch(Bytes(), ntuple(_ -> Tuple{Int32,Int}[], 4), ntuple(_ -> Tuple{UInt64,Int}[], 2), Tuple{String,Int}[],
-    Tuple{Vector{UInt8},Bool}[], Tuple{String,Int32}[], Pair{UInt32,String}[], Bytes())
+    Tuple{Tuple{UInt8,Int32,Int32},ComputationKey,Bool}[], Tuple{String,Int32}[], Pair{UInt32,String}[], Bytes())
 
 """
 The open file `catalog.lmdb` of a workspace (see [`Catalog.jl`](Catalog.md)): its LMDB environment

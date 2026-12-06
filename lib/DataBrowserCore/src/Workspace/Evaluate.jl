@@ -139,9 +139,10 @@ end
 # the list of its code key, of the values of each type that it gives, `(DESCRIBE, type number, 0)`,
 # and `FAILED_LIST` while it failed. A computation given to `evaluate` or assigned is in the list
 # `(EVALUATE, 0, 0)` or `(ASSIGNED, 0, 0)`. Without `values`, the lists of the types of its values
-# are left out. A removed computation is in no list.
+# are left out. A removed computation is in no list. Each call fills the same vector,
+# `catalog.lists`: use it before the next call.
 function code_lists(catalog::Catalog, c::ComputationKey; values::Bool=true)::Vector{Tuple{UInt8,Int32,Int32}}
-    lists = Tuple{UInt8,Int32,Int32}[]
+    lists = empty!(catalog.lists)
     state, kind = catalog.state[c], catalog.kind[c]
     state == REMOVED && return lists
     ## The code key of a read or a process, as `code_key` gives it: `tally` holds the type number
