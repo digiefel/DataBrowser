@@ -301,17 +301,35 @@ Internal. The task that takes the source items of the source `opened` from [`wat
 bookkeeper applies each batch with [`apply!`](@ref), the batches found when the workspace opens and
 those that come later alike. A failure of the source shows in the status of the workspace.
 
-The bookkeeper compares a large batch with the catalog in slices of at most `SLICE_NS`, so that
-between two slices it serves windows and scripts, as when a source with a million files opens.
+Until its first complete batch, a source reports again the source items that `catalog.lmdb` saved.
+This task compares them with the file, on its own thread, and the bookkeeper gets only those that
+are new or changed; the others stay in `opened.unchanged`. The bookkeeper applies the rest of a
+large batch in slices of at most `SLICE_NS`, so that between two slices it serves windows and
+scripts, as when a source with a million files opens.
 """
 function watch!(workspace::Workspace, opened::OpenSource)::Nothing
     token = get_token(workspace.cancel_source)
     report(f) = is_cancellation_requested(token) || onbookkeeper(() -> (f(); changed!(workspace)), workspace)
+    catalog_file = workspace.catalog_file
+    comparing, unchanged = catalog_file !== nothing, Dict{Int32,AbstractDataSourceItem}()
     function take(changes)
         changes isa SourceError && return report(() -> opened.error = changes.message)
         catalog, upserts, upserted, gone = workspace.catalog, changes.upserts, String[], String[]
         ## The removals come first, as when an id is both removed and upserted in one batch.
         isempty(changes.removals) || report(() -> apply!(workspace, opened, SourceChanges(empty(upserts), changes.removals, false)))
+        ## A source item is unchanged when the file gives it to this source, with the same fingerprint.
+        if comparing
+            upserts = transaction(catalog_file.env; flags=LMDB.MDB_RDONLY) do txn
+                filter(upserts) do source_item
+                    k = LMDB.get(txn, catalog_file.ids, String(id(source_item)), Int32, Int32(0))
+                    k == 0 && return true
+                    saved = LMDB.get(txn, catalog_file.listed, Ref(UInt32(k)), UInt128, UInt128(0))
+                    saved == listed_entry(opened.idkey.index, stable_hash(repr(fingerprint(source_item)))) || return true
+                    unchanged[k] = source_item
+                    return false
+                end
+            end
+        end
         ## The source items of the batch, 64 at a time until the slice ends.
         next = 1
         while next <= length(upserts) && !is_cancellation_requested(token)
@@ -325,9 +343,35 @@ function watch!(workspace::Workspace, opened::OpenSource)::Nothing
             end
         end
         ## After a complete batch, the source items of this source that it did not report since its
-        ## last complete batch leave.
+        ## last complete batch leave. After the first, they are among those that the file gives to
+        ## this source and that were not unchanged; the bookkeeper sets apart those that changed.
+        if changes.complete && comparing
+            left = Int32[]
+            transaction(catalog_file.env; flags=LMDB.MDB_RDONLY) do txn
+                each_entry(txn, catalog_file.listed) do k, io
+                    owner = (read(io, UInt128) >> 64) % Int32
+                    owner == opened.idkey.index && k != owner && !haskey(unchanged, k) && push!(left, k)
+                end
+            end
+            report() do
+                union!(opened.reported, keys(unchanged))
+                opened.unchanged = unchanged
+                for k in left
+                    catalog.owner[IdKey(k)] == opened.idkey && !(k in opened.reported) && push!(gone, catalog.ids[IdKey(k)])
+                end
+                ## The reads of the unchanged source items run again in the background once they
+                ## turn stale, as those that `upsert_source_item!` takes; those stale now run.
+                ## TODO(catalog): this goes over every computation, once the catalog loads them
+                ## a page at a time.
+                for c in eachkey(ComputationKey, catalog.computations)
+                    catalog.kind[c] == READ && haskey(unchanged, catalog.target[c].index) || continue
+                    catalog.state[c] in (MISSING, STALE) ? want!(catalog, c, SOURCES_FIRST) : (catalog.want[c] = SOURCES_FIRST)
+                end
+            end
+        end
         ## TODO(catalog): this reads the owner of every item, and so every page of the items.
-        x, scanned = 1, !changes.complete
+        x, scanned = 1, !changes.complete || comparing
+        comparing &= !changes.complete
         while !scanned && !is_cancellation_requested(token)
             report() do
                 stop = time_ns() + SLICE_NS

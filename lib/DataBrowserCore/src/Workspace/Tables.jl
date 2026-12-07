@@ -1146,11 +1146,14 @@ struct Batch
     coded::Vector{Tuple{Tuple{UInt8,Int32,Int32},ComputationKey,Bool}}
     ## The ids that the workspace saw first since the last batch, with their keys.
     ids::Vector{Tuple{String,Int32}}
+    ## The key, the owner and the fingerprint of each item of `entries` (see `listed` of `CatalogFile`).
+    listed::Vector{Tuple{Int32,Int32,UInt64}}
     types::Vector{Pair{UInt32,String}}
     counts::Bytes
 end
 Batch() = Batch(Bytes(), ntuple(_ -> Tuple{Int32,Int}[], 4), ntuple(_ -> Tuple{UInt64,Int}[], 2), Tuple{String,Int}[],
-    Tuple{Tuple{UInt8,Int32,Int32},ComputationKey,Bool}[], Tuple{String,Int32}[], Pair{UInt32,String}[], Bytes())
+    Tuple{Tuple{UInt8,Int32,Int32},ComputationKey,Bool}[], Tuple{String,Int32}[], Tuple{Int32,Int32,UInt64}[],
+    Pair{UInt32,String}[], Bytes())
 
 """
 The open file `catalog.lmdb` of a workspace (see [`Catalog.jl`](Catalog.md)): its LMDB environment
@@ -1173,6 +1176,9 @@ mutable struct CatalogFile
     const ids::LMDB.Database
     ## The computations of each code key, one entry for each pair (see `code_lists`).
     const coded::LMDB.Database
+    ## The owner and the fingerprint of each item, by its key, as one `UInt128` (see `listed_entry`):
+    ## a listing of a source compares with them, without reading the entries of the items.
+    const listed::LMDB.Database
     const type_numbers::IdDict{Type,UInt32}
     const numbered_types::Vector{Type}
     ## Held to add a type to `numbered_types`, and to read it from another task than the
