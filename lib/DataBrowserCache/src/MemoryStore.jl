@@ -21,7 +21,13 @@ DataBrowserAPI.storage(::Type) = MemoryStore()
 Base.write(store::MemoryStore, key::Integer, item) = append!(store.values, (typeof(item), UInt64(key)), item)
 
 function Base.read(store::MemoryStore, ::Type{T}, keys::AbstractVector)::Vector{Union{Nothing,T}} where {T}
-    return map(key -> something(read_hit(store.values, (T, UInt64(key))), Some(nothing)), keys)
+    found = Vector{Union{Nothing,T}}(nothing, length(keys))
+    copy = !unchangeable(T)
+    for (n, key) in enumerate(keys)
+        hit = read_hit(store.values, (T, UInt64(key)); copy)
+        hit === nothing || (found[n] = something(hit)::T)
+    end
+    return found
 end
 
 Base.haskey(store::MemoryStore, ::Type{T}, key::Integer) where {T} = haskey(store.values, (T, UInt64(key)))

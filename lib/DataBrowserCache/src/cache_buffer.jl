@@ -783,16 +783,25 @@ collection that leaves more than [`memory_limit`](@ref) bytes alive in the proce
 the least recently used quarter of the values, keeping the newest. Nothing measures the values, so
 writing, reading and removing a value take the same time for any number and size of values. A value
 removed stays alive for the code that still holds it.
+
+The values are spread over `SHARDS` dictionaries by the hash of their keys, each with its own lock,
+so that the workers that read and write at once seldom wait for each other.
 """
-mutable struct RecentValues{K,R}
-    lock::ReentrantLock
-    ## The least recently used first.
-    entries::OrderedDict{K,R}
+struct RecentValues{K,R}
+    ## Each value with the number of its last use: a write or a read counts one use.
+    shards::Vector{Tuple{ReentrantLock,Dict{K,Tuple{R,Int}}}}
+    uses::Threads.Atomic{Int}
     ## The number of garbage collections when `append!` last looked at the memory of the process.
-    collections::Int
+    collections::Threads.Atomic{Int}
 end
 
-RecentValues{K,R}() where {K,R} = RecentValues{K,R}(ReentrantLock(), OrderedDict{K,R}(), 0)
+const SHARDS = 64
+
+RecentValues{K,R}() where {K,R} =
+    RecentValues{K,R}([(ReentrantLock(), Dict{K,Tuple{R,Int}}()) for _ in 1:SHARDS], Threads.Atomic{Int}(0), Threads.Atomic{Int}(0))
+
+# The lock and the dictionary of the values under `key`.
+shard(store::RecentValues{K}, key::K) where {K} = store.shards[hash(key) % SHARDS + 1]
 
 """
     memory_limit() -> Int
@@ -806,50 +815,67 @@ function memory_limit()::Int
 end
 
 function Base.append!(store::RecentValues{K,R}, key::K, value::R)::Nothing where {K,R}
-    @lock store.lock begin
-        delete!(store.entries, key)
-        store.entries[key] = value
-        ## The live bytes of the process change only at a garbage collection, so the values that this
-        ## removes count once.
-        collections = Int(Base.gc_num().pause)
-        collections == store.collections && return nothing
-        store.collections = collections
-        Base.gc_live_bytes() > memory_limit() || return nothing
-        for _ in 1:min(length(store.entries) ÷ 4 + 1, length(store.entries) - 1)
-            popfirst!(store.entries)
-        end
-    end
+    use = Threads.atomic_add!(store.uses, 1) + 1
+    lock, entries = shard(store, key)
+    @lock lock entries[key] = (value, use)
+    ## The live bytes of the process change only at a garbage collection, so the values that this
+    ## removes count once, by the task that first sees the collection.
+    collections = Int(Base.gc_num().pause)
+    seen = store.collections[]
+    (collections == seen || Threads.atomic_cas!(store.collections, seen, collections) != seen) && return nothing
+    Base.gc_live_bytes() > memory_limit() || return nothing
+    ## The quarter of the values used least recently, but never the one just written.
+    uses = Int[]
+    foreach(((lock, entries),) -> @lock(lock, append!(uses, (use for (_, use) in values(entries)))), store.shards)
+    removed = min(length(uses) ÷ 4 + 1, length(uses) - 1)
+    removed > 0 || return nothing
+    last_use = partialsort!(uses, removed)
+    foreach(((lock, entries),) -> @lock(lock, filter!(((_, (_, use)),) -> use > last_use, entries)), store.shards)
     return nothing
 end
 
 function Base.delete!(store::RecentValues{K}, key::K)::Nothing where {K}
-    @lock store.lock delete!(store.entries, key)
+    lock, entries = shard(store, key)
+    @lock lock delete!(entries, key)
     return nothing
 end
 
 """
 `Some` copy of the value under `key`, which the caller may change, or `nothing` when the store has
-no value under `key`. The value becomes the most recently used.
+no value under `key`. The value becomes the most recently used. With `copy=false`, as for a value
+that holds nothing that its caller could change (see `unchangeable`), the value itself.
 """
-function read_hit(store::RecentValues{K,R}, key::K)::Union{Nothing,Some} where {K,R}
-    found = lock(store.lock) do
-        found = pop!(store.entries, key, nothing)
-        found === nothing && return nothing
-        ## The value read becomes the most recently used.
-        store.entries[key] = found
-        return Some(found)
+function read_hit(store::RecentValues{K,R}, key::K; copy::Bool=true)::Union{Nothing,Some} where {K,R}
+    use = Threads.atomic_add!(store.uses, 1) + 1
+    lock, entries = shard(store, key)
+    found = @lock lock begin
+        entry = get(entries, key, nothing)
+        entry === nothing ? nothing : (entries[key] = (first(entry), use); Some(first(entry)))
     end
+    found === nothing && return nothing
+    value = something(found)
+    copy || return Some(value)
     ## `deepcopy` of a value of any type is a dynamic call: a `deepcopy` method of a package loaded later then
     ## does not invalidate the compiled code here.
-    return found === nothing ? nothing : Some(Base.invokelatest(deepcopy, something(found)))
+    return Some(Base.invokelatest(deepcopy, value))
 end
 
-Base.haskey(store::RecentValues{K}, key::K) where {K} = @lock store.lock haskey(store.entries, key)
+# Whether a value of type `T` holds nothing that can change: numbers, strings, symbols, and immutable
+# structs of them.
+unchangeable(::Type{<:Union{Number,AbstractChar,String,Symbol,Nothing,Missing}}) = true
+## The answer depends only on `T`, so the compiler computes it once for each `T` it knows.
+Base.@assume_effects :foldable unchangeable(T::Type) = isconcretetype(T) && !ismutabletype(T) && all(unchangeable, fieldtypes(T))
+
+function Base.haskey(store::RecentValues{K}, key::K)::Bool where {K}
+    lock, entries = shard(store, key)
+    return @lock lock haskey(entries, key)
+end
 
 """The size in bytes of the value under `key`, measured now, or 0 when there is none."""
 function DataBrowserAPI.stored_size(store::RecentValues{K}, key::K)::Int where {K}
-    found = @lock store.lock get(store.entries, key, nothing)
-    return found === nothing ? 0 : Base.summarysize(found)
+    lock, entries = shard(store, key)
+    found = @lock lock get(entries, key, nothing)
+    return found === nothing ? 0 : Base.summarysize(first(found))
 end
 
 # The queue of the values given to `write`

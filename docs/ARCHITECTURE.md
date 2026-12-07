@@ -726,12 +726,15 @@ directly from `catalog.held[v]`.
 `DataBrowserCache` provides two `AbstractStore` implementations, both returning deep copies on
 `read` so caller mutations leave stored values intact:
 
-- **`MemoryStore` (`MemoryStore.jl`).** Wraps `RecentValues{Tuple{Type,UInt64},Any}`, an
-  `OrderedDict` ordered from least to most recently accessed. `write` inserts the live object
-  synchronously under `RecentValues.lock` in constant time regardless of value size. Whenever a
-  garbage collection has occurred since the last `append!` and `Base.gc_live_bytes()` exceeds
-  `memory_limit()` (Julia's `--heap-size-hint`, or half of physical RAM without one), `append!`
-  evicts the oldest quarter of entries (`min(length ÷ 4 + 1, length - 1)`).
+- **`MemoryStore` (`MemoryStore.jl`).** Wraps `RecentValues{Tuple{Type,UInt64},Any}`: 64
+  dictionaries, chosen by the hash of the key, each with its own lock, so that workers that read and
+  write at once seldom wait for each other. Each entry keeps the number of its last use. `write`
+  inserts the live object in constant time regardless of value size; `read` gives a `deepcopy`, or
+  the object itself when its type holds nothing mutable (numbers, strings, symbols and immutable
+  structs of them). Whenever a garbage collection has occurred since the last `append!` and
+  `Base.gc_live_bytes()` exceeds `memory_limit()` (Julia's `--heap-size-hint`, or half of physical
+  RAM without one), `append!` evicts the least recently used quarter of entries
+  (`min(length ÷ 4 + 1, length - 1)`).
 - **`DuckDBStore` (`DuckDBStore.jl`, `cache_buffer.jl`).** Persists values in a DuckDB database
   keyed by two plain columns, `type` (`VARCHAR`, holding `string(T)`) and `revision` (`UBIGINT`,
   holding the `UInt64` revision). Beyond its queues and DuckDB's page buffer, it keeps in memory
