@@ -196,6 +196,31 @@ DataBrowserAPI.eager(::RetypedProject, ::EngineItem) = true
     end
 end
 
+@testset "a reopened workspace lists its items, labels and metadata as soon as it opens" begin
+    mktempdir() do depot
+        Base.set_active_project(joinpath(depot, "Project.toml"))
+        try
+            project = EngineProject("open at once", 0, joinpath(depot, "values.duckdb"), EngineSource("engine", 3, false))
+            ws = W.open_workspace(project)
+            settled(ws)
+            W.close_workspace!(ws)
+            ws = W.open_workspace(project)
+            try
+                # No wait: a script that starts right after `open_workspace` finds every item.
+                @test sort(W.items(ws)) == ["1", "2", "3", "engine", "source"]
+                @test W.label(ws, "2") == "2" && W.metadata(ws, "2")[:total] == 6
+                @test length(filter(x -> x.total == 6, ws)) == 3
+                settled(ws)
+                @test project.reads == 1
+            finally
+                W.close_workspace!(ws)
+            end
+        finally
+            Base.set_active_project(ENVIRONMENT)
+        end
+    end
+end
+
 struct LateProject <: AbstractProject end
 DataBrowserAPI.project_name(::LateProject) = "late"
 DataBrowserAPI.sources(::LateProject) = [EngineSource("engine", 1, false)]
@@ -444,12 +469,22 @@ DataBrowserAPI.eager(::ClosedProject, ::EngineItem) = true
         try
             reopened(ws -> @test first_value(ws) == [2])
             reads = CLOSED_READS[]
+            ## Without changes, every result is current from the moment the workspace opens.
+            ws = W.open_workspace(ClosedProject())
+            try
+                @test sum(ws.catalog.counts[:, Int(W.STALE) + 1]) == 0
+            finally
+                W.close_workspace!(ws)
+            end
             reopened(ws -> @test first_value(ws) == [2])
             @test CLOSED_READS[] == reads
             @eval closed_scale() = 3
             reopened(ws -> @test first_value(ws) == [3])
             @eval closed_count() = 2
             reopened(ws -> @test items_of(ws) == ["1", "2", "source"])
+            ## A method of `process` that applies now processes the values again.
+            @eval DataBrowserAPI.process(::ClosedProject, i::EngineItem{:processed}) = EngineItem{:twice}(i.key, (x=10 .* i.data.x,), Dict())
+            reopened(ws -> @test first_value(ws) == [30])
         finally
             Base.set_active_project(ENVIRONMENT)
         end

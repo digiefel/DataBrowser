@@ -92,21 +92,9 @@ whatever the size of the workspace.
 
 ### The order of a view
 
-Each view orders what it shows, and `select` gives its answer in the order in which the items came
-to the workspace. A `MetadataTable` and a `TreeView` have the state `sort`, a list of keys such as
-`[:label => false, :pulse => true]`. The table sorts its rows, and the tree sorts the members of each
-group that it shows:
-
-```julia
-visualize!(workspace, TreeView(; sort = [:gap => true]); id = "tree")
-write!(workspace, "view/tree/state/sort", [:label => false])    # what the Sort menu writes
-```
-
-Today the tree keeps each list that it shows in its order, in memory, and sorts the members that
-join a group as they come. With the catalog in files, a page of a group becomes one query of
-`catalog.duckdb`, `ORDER BY` the keys with a limit.
-TODO: check that DuckDB can order labels with their numbers by value; if not, the table of items
-keeps a key for that order next to each label.
+Each view orders what it shows with its state `sort`, the text of a SQL `ORDER BY` over the columns
+of the table `items` of `catalog.duckdb`. A page of a view, or of a group in a view, is one query
+with a limit, which Core runs for the view: [views.md, section 4.4](views.md#44-how-core-answers-a-page).
 
 ### What the catalog keeps in memory
 
@@ -150,9 +138,6 @@ show the last publish.
 
 The only periodic event is DuckDB's own checkpoint, which moves its log into the file when the log
 reaches 16 MB. It holds up neither the bookkeeper nor the tree, since both read LMDB.
-
-TODO(catalog): opening makes every computation that ran stale, and each one becomes computed again without
-running, so the writer writes every row again at each opening. Step 2 removes that.
 
 ### Measured speeds
 
@@ -220,12 +205,38 @@ same:
 
 ## Steps
 
-Each step ends with a measured change on the test project:
+The goal: a workspace of 1 million items reopens in under 1 s (`reopen_open_s` in
+`bench/status.txt`), and its windows can be used in under 2 s (`reopen_usable_s`). On 6 December
+2026 they took 1.39 s and 4.36 s.
 
-1. Keep only the entries of the computations in memory, and check the code per kind and type.
-   Today opening decodes every entry of `catalog.lmdb` into memory, which takes a time
-   proportional to the number of items. Measured: time to the first frame and memory, at 73,000
-   items and on a synthetic 10 million, against 1 s; and the time of a page of a group of a million
-   members in a view's order.
-2. Read a page of a group in the order of a view from `catalog.duckdb`, as described above.
-   Measured: the time of a page of a group of a million members.
+| Step | What it does | State |
+| --- | --- | --- |
+| 1 | Opening reads the items and the values of `catalog.lmdb` a page at a time, when a window or a script needs them | done |
+| 2 | A view is sorted by a SQL `ORDER BY` over `catalog.duckdb` | done |
+| 3 | Closing closes `catalog.duckdb`; once the work ends, DuckDB moves its log into the file | done |
+| 4 | Opening checks the code of the computations by reading, from `catalog.lmdb`, only the computations whose code changed | done |
+| 5 | `catalog.duckdb` is written through the bounded write queue of DataBrowserCache, all its tables in one transaction | next |
+| 6 | `read(workspace, view)` of each view takes its items from the order that the view keeps; no view writes SQL | after 5 |
+| 7 | The labels, ids and metadata of the items stay in the files, and windows read those that they show (300 MB at 1 million items) | after 6 |
+| 8 | No pass of the bookkeeper holds the interactive thread long enough to delay a window | after 7 |
+
+Each step ends with `bench/status.txt` measured and committed.
+
+### Open questions
+
+1. **How a view says which part of its items it shows.** [views.md](views.md#22-the-fields-of-a-view)
+   gives a view the state fields `first` and `count`: a tree with `first=101, count=50` shows 50
+   lines from line 101. Today a client asks for `rows` instead. What should a view hold?
+2. **Where the order of a view lives, and until when.** Each view keeps its own order. In step 6,
+   Core keeps it as a table of DuckDB that holds the ids of the view in their order, made again
+   after the items or the view change. When should Core drop it: when the view is removed, or
+   also while no window shows it?
+3. **The stamp that keeps the two files in step.** Rule 1 above saves a stamp in both files when
+   the workspace closes, so that the next opening knows `catalog.duckdb` holds what `catalog.lmdb`
+   holds. Nothing should be saved at close. How should opening know that the two files agree?
+4. **What a filter is.** A tree filters today by words, by tags and by conditions on metadata
+   (`MetadataCondition`). [views.md](views.md#41-one-form-for-code-and-the-window) plans
+   conditions written as `:pulse => >=(2)`. Which of these stays?
+5. **The input of a tree.** [views.md](views.md#23-workspace-views) says a tree shows every item,
+   needs no input, and `AllItems` goes away. Today a tree can also show the items of another
+   view, such as its selection. Should a tree keep its input?

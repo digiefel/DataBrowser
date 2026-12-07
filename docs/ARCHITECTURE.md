@@ -431,6 +431,13 @@ stores, and update any `GROUP` calls that read them. Each source item in `upsert
 `fingerprint(s)` changed, and `read_source!` gives the read of the whole source the new list of
 source items.
 
+The bookkeeper shares the interactive thread with the tasks that answer windows, so `watch!` gives
+it a large batch in slices of at most `SLICE_NS` (1 ms), and windows get answers between them. This
+matters most when a workspace of a million items reopens: the source reports every source item
+again, and the bookkeeper compares each one with the catalog. Also, the list of source items of the
+whole source is built again only when a source item left the source or is new to it, since
+comparing a million ids takes a large part of a second.
+
 ## Priorities, revisions, staleness, and failures
 
 ### Computation states and item readiness
@@ -710,8 +717,9 @@ directly from `catalog.held[v]`.
   evicts the oldest quarter of entries (`min(length ÷ 4 + 1, length - 1)`).
 - **`DuckDBStore` (`DuckDBStore.jl`, `cache_buffer.jl`).** Persists values in a DuckDB database
   keyed by two plain columns, `type` (`VARCHAR`, holding `string(T)`) and `revision` (`UBIGINT`,
-  holding the `UInt64` revision). It keeps no copy of the values in memory beyond its queues and
-  DuckDB's page buffer, so its memory does not grow with the number of values. `write` pushes `(key, value)` onto a bounded `WriteQueue` (`Channel` of 256
+  holding the `UInt64` revision). Beyond its queues and DuckDB's page buffer, it keeps in memory
+  only the key of each value that it knows, and the place of the data of each item in its tables:
+  `read` takes the id, the type and the metadata of an item from the file. `write` pushes `(key, value)` onto a bounded `WriteQueue` (`Channel` of 256
   entries, keeping `pending` readable by `read_hit` meanwhile). A `prepare!` task drains that
   channel: for an `AbstractDataItem` that `reconstruct(T, id, data, metadata)` can rebuild, it puts
   metadata into `WideRowStore` (`stored_item_metadata`, with one typed DuckDB column
@@ -724,9 +732,15 @@ directly from `catalog.held[v]`.
   mutations every `2.0` s or when a buffer reaches its weight limit (`2_000_000` table rows, or
   `1/16` of DuckDB's `1024 MiB` page limit for serialized blobs), executing queries and commits on
   DuckDB's own threads (`gc_safe=true`) so Julia threads stay free. If a disk flush throws, the
-  file stops accepting writes for the rest of the session. On `close`, `DuckDBStore` drains
-  `WriteQueue`, flushes `Writer`, and runs `CHECKPOINT` to fold the write-ahead log into the
-  database file.
+  file stops accepting writes for the rest of the session. Opening the file reads none of its
+  values: `learn!` looks up which tables hold a key, and the place of its data, the first time that
+  `read` or `haskey` needs it, and the store keeps them, with those of each key that it writes or
+  deletes in the session (`known`). A file without values at open makes every key known.
+  A key that the store never read and now deletes or replaces goes to `ForgottenKeys`, the first
+  store of the `Writer`, whose flush deletes its rows from every table of values by their key before
+  the rest of the batch. On `close`, `DuckDBStore` drains `WriteQueue`, flushes `Writer`, deletes the
+  earlier versions of the items that `prune!` named, and runs `CHECKPOINT` to fold the write-ahead
+  log into the database file.
 
 When `fetch_argument` reads a `Stored` reference whose value is absent from both `catalog.held` and
 its store — after `MemoryStore` eviction, after restarting with a `MemoryStore`, when `storage`
@@ -751,7 +765,7 @@ The workspace does not wait for closing to save. Each column that `catalog.lmdb`
 written to it (`catalog.written`), and so does each change of an entry of a dictionary of the catalog.
 After a pass, `save_changes!` encodes the changed entries (`take_batch!`) and hands them to a
 writer task, which commits them in one LMDB transaction (`write_batch!`); while work remains, it
-hands a batch at most every `WRITE_INTERVAL` (10 s). So a session that ends in any way, even when
+hands a batch at most every `WRITE_INTERVAL` (1 s). So a session that ends in any way, even when
 Julia is killed, loses only its last batch, whose computations run again. If a batch cannot be
 encoded or written, the workspace warns and stops saving, and the next session reads the last batch
 that was written. The session state of the catalog (`held`, `process_methods`, `code`, `signatures`, `codes`,
@@ -769,23 +783,29 @@ cannot read it, the databases of the project are emptied, all but `selections`, 
 warns and starts with an empty `Catalog`.
 
 When the next session opens the project, `load_catalog` reads the databases of the project: it
-restores its `Catalog` with every `COMPUTED` or `ERRORED` computation set to
-`STALE`, every other computation in its saved state (a `MISSING` one stays `MISSING`), and
-`changed = true`, rebuilds `ProcessMethods` for each saved type, and sets `pending = true` on every
-strong edge while counting `waiting` for each reader (if the databases are empty, it starts with an
-empty `Catalog`), and `restore_selections!` assigns each kept selection to its item again. `Workspace` then
-populates `Items(catalog)` and `workspace.trees` (`shown!` and `listed!`) so restored items and tree
-views display keys, labels, groups, and metadata at once. Next, the `watch!` task of each source
-passes on its batches, and `apply!` runs `upsert_source_item!` on their source items:
+restores its `Catalog` with every computation in its saved state, rebuilds `ProcessMethods` for each
+saved type, and sets `pending = true` on each strong edge whose input is `MISSING` or `STALE` (if
+the databases are empty, it starts with an empty `Catalog`). A computation that failed before it
+could compute its revision becomes `STALE`. Then `restore_selections!` assigns each kept selection
+to its item again, and `confirm_code!` compares the code of the new session with the code that the
+saved results came from: the catalog saves the code revision of each read and process by its key
+(kind, type number of the value it takes, and source), the code revision of the description of each
+type of value, and what the methods of `process` say about each type. `confirm_code!` computes each
+of these once, and calls `mark_stale!` only on the computations whose code changed, on those whose
+values are described otherwise (`downstream=false`), and on the computations given to `evaluate` or
+assigned to an item, which compute their revision again; when the methods of `process` apply
+otherwise, the calls of every version follow them. Every other result stays `COMPUTED`, so opening
+runs nothing and the writer writes nothing again. `Workspace` then populates `Items(catalog)` and
+`workspace.trees` (`shown!` and `listed!`) so restored items and tree views display keys, labels,
+groups, and metadata at once. Next, the `watch!` task of each source passes on its batches, and
+`apply!` runs `upsert_source_item!` on their source items:
 
-- For each unchanged source item, `fingerprint[x]` matches the saved hash, so when `propagate!`
-  reaches its `READ` computation in `decide!`, `reuse_if_unchanged!` sees the same `revision` and
-  `described` hash, transitions it from `STALE` back to `COMPUTED` (or `ERRORED`) with zero worker
-  jobs, and calls `settle!(ws, c, false)` so `propagate!` settles unchanged downstream `process`
-  computations in memory. Stored values stay on disk in `DuckDBStore` until a script, group
-  `process`, or view actually reads their data.
-- Changed source items have a new `fingerprint[x]`, keeping their `READ` and downstream calls
-  `STALE` to run again (with `isequal` cutting off downstream calls whose inputs end up unchanged).
+- For each unchanged source item, `fingerprint[x]` matches the saved hash, and its `READ`
+  computation and what follows it stay `COMPUTED`. Stored values stay on disk in `DuckDBStore`
+  until a script, group `process`, or view actually reads their data.
+- A changed source item has a new `fingerprint[x]`: `mark_stale!` makes its `READ` and the
+  downstream calls `STALE`, to run again (with `isequal` cutting off downstream calls whose inputs
+  end up unchanged).
 - When a source sends its complete batch, `remove_source_item!` deletes the source items of that
   source that it did not report, freeing their computations, values, and store entries.
 
@@ -996,7 +1016,7 @@ viewer of WgpuMakie, compiled to WebAssembly.
 | [The runtime interface](runtime-interface.md) | Socket framing, MessagePack messages, Arrow tables, terminals, and writing renderers |
 | [`view_contract.jl`](code/lib/DataBrowserAPI/src/view_contract.md) | `AbstractView`, `ViewInput`, `SelectedItems`, `FixedItems`, `Link`, `Computed`, `SelectionOutput`, and `ViewOutput` |
 | [`Views.jl`](code/lib/DataBrowserCore/src/Workspace/Views.md) | `MetadataTable`, `SmartView` and the other view types that show data, `visualize!`, `tell!`, `loaded`, `read`, `write!`, and `databrowser.toml` |
-| [`Tree.jl`](code/lib/DataBrowserCore/src/Workspace/Tree.md) | `TreeView`, `AllItems`, the inbox and the failed reads in `Trees`, the table of each tree view (`Placement`: the groups of each item and the items under each group and at the first level, which the bookkeeper keeps per change and fills again in batches after a change of `groupby`), and windowed tree line reads |
+| [`Tree.jl`](code/lib/DataBrowserCore/src/Workspace/Tree.md) | `TreeView`, `AllItems`, the inbox and the failed reads, and the reads of the lines of a tree from `catalog.duckdb`: the first level and the members of each group, as DuckDB finds them in the tables `members` and `states` |
 | [`RuntimeInterface.jl`](code/src/RuntimeInterface.md) | `serve` and Unix-socket client handling |
 
 ## Subpackages

@@ -66,7 +66,7 @@ struct MetadataTable <: AbstractView
     widths::Dict{String,Float64}    # state: the width of each resized column, in pixels
     order::Vector{String}           # state: the names of the columns, in the order to show them
     hidden::Vector{String}          # state: the names of the columns that the table does not show
-    sort::Vector{Pair{Symbol,Bool}} # state: the columns to sort by, each with whether its largest cell comes first
+    sort::String                    # state: the order of the rows, as a SQL ORDER BY, such as "pulse DESC"
 end
 DataBrowserAPI.kind(::Type{MetadataTable}) = :metadata
 ```
@@ -358,12 +358,14 @@ found.table.label    # the labels of the first 30 items, at most
 found.total          # the number of items of the input
 ```
 
-A read of items can also sort them. `sort` is a list of keys, each `key => descending`, where a key
-is `:label`, `:id` or a metadata key. Any view can sort its items this way, and the workspace does
+A read of items can also sort them. `sort` is the text of a SQL `ORDER BY` over the table `items`
+of `catalog.duckdb`, which has the columns `id`, `label` and one for each metadata key, so any
+expression that DuckDB can order by works. Any view can sort its items this way, and DuckDB does
 the sorting, so a client reads only the rows on screen:
 
 ```julia
-read(workspace, "view/metadata/input/items"; rows=1:30, sort=[:device => false, :label => true])
+read(workspace, "view/metadata/input/items"; rows=1:30, sort="device, label DESC")
+read(workspace, "view/metadata/input/items"; rows=1:30, sort="lower(label)")   # without regard to case
 ```
 
 What `read` returns depends on the address:
@@ -487,9 +489,8 @@ that holds a file `a.dat`, a group of kind `File` that lists the two items read 
                                                       a.dat#2
 ```
 
-When the state `groupby` changes, the workspace places every item again, a batch at a time between
-its other work. Each read of the tree shows the items placed so far, so in a large workspace the
-items move to their new places over the next moments.
+The tree reads its lines from `catalog.duckdb`, where the table `members` holds the groups of each
+item. So after a change of `groupby`, the next read shows every item in its new place.
 
 ```julia
 write!(workspace, "view/tree/state/groupby", Dict("Folder" => true, "File" => true))
@@ -499,11 +500,11 @@ The address `grouptypes` lists the kinds of the groups of the workspace, each wi
 whether the project groups by it. A project groups by the groups of a type `T` when it defines
 `DataBrowserAPI.groupby(project, ::Type{<:T}) = true`.
 
-The state `sort` orders the members of each group, and the first level, by a list of keys, each
-`key => descending`. The key is `:label`, `:id` or a metadata key:
+The state `sort` orders the members of each group, and the first level, as it orders the rows of a
+read of items:
 
 ```julia
-write!(workspace, "view/tree/state/sort", [:label => false, :pulse => true])
+write!(workspace, "view/tree/state/sort", "label, pulse DESC")
 ```
 
 The states `filter`, `tags` and `conditions` filter the tree. The tree shows the items that pass

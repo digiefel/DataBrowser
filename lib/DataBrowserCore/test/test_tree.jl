@@ -64,13 +64,18 @@ end
         W.write!(workspace, "view/tree/state/expanded", ["samples"])
         @test lines().table.id == ["samples", "c", "run"]
 
-        # Each group sorts its members by the state `sort` of the view; `[]` keeps the order of the source.
-        W.write!(workspace, "view/tree/state/sort", [:label => true])
+        # Each group sorts its members by the state `sort` of the view, a SQL ORDER BY; "" keeps the
+        # order of the source.
+        W.write!(workspace, "view/tree/state/sort", "label DESC")
         @test lines().table.id == ["samples", "run", "c"]
-        W.write!(workspace, "view/tree/state/sort", Any[Any["id", false]])
+        W.write!(workspace, "view/tree/state/sort", "id")
         @test lines().table.id == ["samples", "c", "run"]
+        @test read(workspace, "view/tree/state/sort").text == "id"
+        # A sort that DuckDB cannot run throws.
+        W.write!(workspace, "view/tree/state/sort", "nothing_like_this")
+        @test_throws ArgumentError lines()
         W.write!(workspace, "view/tree/state/expanded", ["samples", "run"])
-        W.write!(workspace, "view/tree/state/sort", Pair{Symbol,Bool}[])
+        W.write!(workspace, "view/tree/state/sort", "")
         @test lines().table.id == ["samples", "c", "run", "a", "b"]
 
         # The output holds what is selected, which a view that shares the selection shows too.
@@ -144,7 +149,7 @@ API.read(project::TreeProject, ::LiveTreeSource, file::TreeFile) = API.read(proj
     workspace = W.open_workspace(TreeProject(source); cache=false)
     try
         # Without a sort, the members show in the order in which they came to the workspace.
-        W.visualize!(workspace, W.TreeView(; sort=[]); id="tree")
+        W.visualize!(workspace, W.TreeView(; sort=""); id="tree")
         lines() = read(workspace, "view/tree/input/items").table
         put!(source.batches, API.SourceChanges(TreeFile.(["run", "a"])))
         put!(source.batches, API.SourceChanges(TreeFile.(["b"])))

@@ -72,15 +72,16 @@ and a script can write them too:
 - `order` holds the names of the columns in the order in which the table shows them. The columns
   that `order` leaves out follow, in the order of the input.
 - `hidden` holds the names of the columns that the table does not show.
-- `sort` orders the rows by a list of keys, each `key => descending`, as the state `sort` of a
-  [`TreeView`](@ref) orders its items. A key is `:label`, `:id` or a metadata key. With `sort=[]`,
-  the rows have the order of the input. A client gives this state to its reads of the rows, as the
-  option `sort` of [`read`](@ref read(::Workspace, ::AbstractString)).
+- `sort` orders the rows: it is the text of a SQL `ORDER BY` over the table `items` of
+  `catalog.duckdb`, which has the columns `id`, `label` and one for each metadata key, such as
+  `"pulse DESC, label"` (see [`query_items`](@ref)). With `sort=""`, the rows have the order of
+  the input. A client gives this state to its reads of the rows, as the option `sort` of
+  [`read`](@ref read(::Workspace, ::AbstractString)).
 
 ```julia
 visualize!(workspace, MetadataTable(; selection=selection(tree), hidden=["id", "groups"]); id="metadata")
 write!(workspace, "view/metadata/state/order", ["label", "device"])
-write!(workspace, "view/metadata/state/sort", [:pulse => true])
+write!(workspace, "view/metadata/state/sort", "pulse DESC, label")
 ```
 """
 struct MetadataTable <: AbstractView
@@ -90,12 +91,12 @@ struct MetadataTable <: AbstractView
     widths::Dict{String,Float64}
     order::Vector{String}
     hidden::Vector{String}
-    sort::Vector{Pair{Symbol,Bool}}
+    sort::String
 end
 MetadataTable(; items=AllItems(), selection=SelectionOutput{AbstractDataItem}(), scrollTop::Real=0.0,
     widths::AbstractDict=Dict{String,Float64}(), order::Vector{String}=String[], hidden::Vector{String}=["id", "readiness"],
-    sort::AbstractVector=Pair{Symbol,Bool}[]) =
-    MetadataTable(items, selection, scrollTop, widths, order, hidden, Pair{Symbol,Bool}[Symbol(key) => descending for (key, descending) in sort])
+    sort::AbstractString="") =
+    MetadataTable(items, selection, scrollTop, widths, order, hidden, sort)
 DataBrowserAPI.kind(::Type{MetadataTable}) = :metadata
 
 """
@@ -209,28 +210,15 @@ end
 StructureView(; items=FixedItems(String[]), expanded::Vector{String}=String[]) = StructureView(items, expanded)
 DataBrowserAPI.kind(::Type{StructureView}) = :structure
 
-# The ids in the rows `rows` of `input`, which is at `address`, and the number of all its rows, in the
-# order of the keys `by`, each `(key, descending)`, or of the input without keys. The workspace keeps
-# the order with the orders of the tree views, under the id of the view (see `ordered!`).
-# TODO(scale): after an item joins or leaves, a sorted read goes through every id of the input, and
-# the first one sorts them all, while the bookkeeper waits for the lock of the trees to change them.
-# TODO(scale): a `Link` gives a new vector at each read, so its rows are sorted at each read.
-function item_rows(workspace::Workspace, version::Version, input::ViewInput, address::AbstractString, rows, by)
+# The ids in the rows `rows` of `input`, and the number of all its rows, in the order of `sort`, the
+# text of a SQL `ORDER BY`, or of the input when `sort` is empty. A read of `AllItems`, and a sorted
+# read, query `catalog.duckdb`, once it holds what the workspace published last.
+# TODO(scale): a sorted read of an input other than `AllItems` copies its ids to DuckDB.
+function item_rows(workspace::Workspace, input::ViewInput, rows, sort::AbstractString)
     given = input isa AllItems ? nothing : items(workspace, input)
-    keys = Pair{Symbol,Bool}[Symbol(key) => descending for (key, descending) in by
-        if Symbol(key) in (:label, :id) || haskey(version.metadata, Symbol(key))]
-    ## The list of every item changes in place, so its rows are taken under the lock.
-    return @lock workspace.trees begin
-        trees = workspace.trees[]
-        source = something(given, get(trees.lists, :all, NO_LIST))
-        ids = source isa Tuple ? first(source) : source
-        if !isempty(keys)
-            tree = get!(ViewTree, trees.views, String(split(address, '/')[2]))
-            isequal(tree.sort, keys) || (tree.sort = keys; empty!(tree.orders))
-            ids = ordered!(tree, version, address, ids, source)
-        end
-        length(ids), ids[within(rows, length(ids))]
-    end
+    given === nothing || !isempty(strip(sort)) ||
+        return length(given), given[within(rows, length(given))]
+    return sorted_items(written_table(workspace), sort, rows === nothing ? nothing : max(first(rows), 1):last(rows); ids=given)
 end
 
 # The cells of the items `ids` in `version`, in the columns `names` of the input of a view: `id`,
@@ -242,7 +230,7 @@ function TablePart(workspace::Workspace, version::Version, ids::Vector{String}, 
     ## The metadata keys that the columns of the items take for their own names are left out, as `ItemTable` does.
     names = names === nothing ? [:id, :label, :groups, :tags, sort!([key for key in keys(version.metadata) if !(key in own) && key !== :data])..., :readiness] :
         Symbol.(names)
-    idkeys = Int32[idkey(version, x) for x in ids]
+    idkeys = IdKey[idkey(version, x) for x in ids]
     tagged = (@atomic workspace.shared).tags
     function cells(name)
         name === :id && return ids
@@ -449,7 +437,7 @@ function unvisualize!(workspace::Workspace, id::AbstractString)::Dict{String,Any
         views.unsaved = true
         removed
     end
-    @lock workspace.trees (delete!(workspace.trees[].views, id); delete!(workspace.trees[].placements, id))
+    @lock workspace.trees delete!(workspace.trees[].views, id)
     post!(() -> release_selections!(workspace), workspace)
     notify(views.event)
     notify(views.changed)
@@ -594,7 +582,7 @@ function tell!(views::Views, workspace::Workspace)::Nothing
         ## changes.
         table = workspace.items
         version, idkeys = @lock table.lock begin
-            idkeys, table.untold = table.untold, Set{Int32}()
+            idkeys, table.untold = table.untold, Set{IdKey}()
             (@atomic table.version), idkeys
         end
         shared = @atomic workspace.shared
@@ -643,14 +631,14 @@ function tell!(views::Views, workspace::Workspace)::Nothing
         union!(intersect!(waiting, keys(taken)), filter(in(moved), keys(taken)))
         asked = filter(subscribed) do input
             found = key(workspace, input.computation, nothing)
-            found == NOWHERE || readiness(catalog, found) in (UNPROCESSED, OUTDATED)
+            found == NO_COMPUTATION || readiness(catalog, found) in (UNPROCESSED, OUTDATED)
         end
         isempty(waiting) && isempty(asked) || onbookkeeper(workspace) do
             workspace.closed && return nothing
             for input in collect(waiting)
                 ## The computations that take the input, and the computations that read these.
-                reading = Int32[key(workspace, taking.computation, nothing) for taking in subscribed if input in view_inputs(taking)]
-                filter!(!=(0), reading)
+                reading = ComputationKey[key(workspace, taking.computation, nothing) for taking in subscribed if input in view_inputs(taking)]
+                filter!(!=(NO_COMPUTATION), reading)
                 for reader in reading
                     append!(reading, (catalog.edge_reader[e] for e in reader_edges(catalog, reader)))
                 end
@@ -674,7 +662,7 @@ function tell!(views::Views, workspace::Workspace)::Nothing
         ## started in the meantime.
         ## The keys come from the bookkeeper, which takes the lock of the views for its own work, so
         ## this task asks for them before it takes the lock.
-        again, found_keys = false, Int32[key(workspace, input.computation, nothing) for input in subscribed]
+        again, found_keys = false, ComputationKey[key(workspace, input.computation, nothing) for input in subscribed]
         @lock views.lock begin
             filter!(found -> haskey(every, found.first), views.computed)
             for (input, found) in zip(subscribed, found_keys)
@@ -717,8 +705,10 @@ function tell!(views::Views, workspace::Workspace)::Nothing
             end
             ## A view type that a package or a script defines is a new method of `kind`.
             views.revisions["viewtypes"] = Int(Base.get_world_counter())
+            ## A tree also shows the members of its groups, so any change of the items moves it.
             for (address, input, _) in declared
-                input in moved && (views.revisions[address] = get(views.revisions, address, 0) + 1)
+                (input in moved || !isempty(changed) && get(views.views, split(address, '/')[2], nothing) isa TreeView) &&
+                    (views.revisions[address] = get(views.revisions, address, 0) + 1)
             end
             for (address, subscriptions) in views.subscriptions
                 filter!(subscription -> !(@atomic subscription.closed), subscriptions)
@@ -788,8 +778,8 @@ function fetch_argument(workspace::Workspace, input::Link)
     return @lock views.lock output(workspace, address)
 end
 function fetch_argument(workspace::Workspace, input::ViewInput)
-    version = @atomic workspace.items.version
-    idkeys = filter!(!iszero, Int32[idkey(version, x) for x in items(workspace, input)])
+    version = published(workspace)
+    idkeys = filter!(!isnone, IdKey[idkey(version, x) for x in items(workspace, input)])
     return ItemTable(workspace, version, (@atomic workspace.shared), idkeys)
 end
 
@@ -804,7 +794,7 @@ function argument_revision(workspace::Workspace, input::ViewInput)::UInt64
     seed = hash(:items)
     for x in items(workspace, input)
         n = workspace.catalog.ids[x]
-        seed = hash(n == NOWHERE ? UInt64(0) : workspace.catalog.result[workspace.catalog.versions.latest[n]], hash(x, seed))
+        seed = hash(isnone(n) ? UInt64(0) : workspace.catalog.result[workspace.catalog.versions.latest[n]], hash(x, seed))
     end
     return seed
 end
@@ -866,7 +856,7 @@ function loaded(workspace::Workspace, address::AbstractString, id::AbstractStrin
     views = workspace.views
     haskey(workspace, id) || error("The workspace has no item with the id '$id'")
     processed(workspace, [id]) || return nothing
-    c = cell(workspace, id, :version, Int32(0))
+    c = cell(workspace, id, :version, NO_COMPUTATION)
     readiness(workspace.catalog, c) == FAILED && return Some(Failure(last(get(workspace.catalog.errors, c, "" => ""))))
     at = revision(workspace, [id])
     @lock views.lock begin
@@ -877,7 +867,8 @@ function loaded(workspace::Workspace, address::AbstractString, id::AbstractStrin
             length(views.loaded) >= 16 && pop!(views.loaded)
             kept = (; id=String(id), at, result=Ref{Any}(nothing), waiting=Set([String(address)]))
             pushfirst!(views.loaded, kept)
-            Threads.@spawn begin
+            ## Closing waits for the task, which reads the stores.
+            track_task!(workspace, Threads.@spawn begin
                 result = try
                     Some(only(materialize_items(workspace, [kept.id])))
                 catch error
@@ -888,7 +879,7 @@ function loaded(workspace::Workspace, address::AbstractString, id::AbstractStrin
                     foreach(x -> views.revisions[x] = get(views.revisions, x, 0) + 1, kept.waiting)
                 end
                 notify(views.event)
-            end
+            end)
             return nothing
         end
         kept = views.loaded[found]
@@ -932,14 +923,14 @@ of their last value.
 function subitems(workspace::Workspace, x::AbstractString)
     catalog = workspace.catalog
     n = catalog.ids[x]
-    n == NOWHERE && error("The workspace has no item with the id '$x'")
+    isnone(n) && error("The workspace has no item with the id '$x'")
     found = @NamedTuple{id::String, indices::Vector{Vector{StepRange{Int,Int}}}}[]
-    stale = Int32[]
+    stale = ComputationKey[]
     ## The bookkeeper replaces the cell at each change, so the vector stays as it is read; an item
     ## freed in the meantime has no id key.
     for v in catalog.subitems[n]
         m = catalog.idkey[v]
-        m == NOWHERE && continue
+        isnone(m) && continue
         push!(found, (; id=catalog.ids[m], indices=catalog.value_parentindices[v]))
         catalog.state[catalog.maker[v]] in (MISSING, STALE) && push!(stale, catalog.maker[v])
     end
@@ -1018,14 +1009,14 @@ the number of items of the input. The columns are those of an [`ItemTable`](@ref
 `groups`, `tags` and one for each metadata key of the workspace, and the column `readiness`, which
 holds `"CURRENT"`, `"WORKING"`, `"UNPROCESSED"`, `"OUTDATED"` or `"FAILED"` (see [`readiness`](@ref)).
 A read gives only the cells of the rows and the columns asked for. The option `sort` gives the rows
-in the order of a list of keys, each `key => descending`, where a key is `:label`, `:id` or a
-metadata key, and any other key is ignored. The rows sort as the items of a [`TreeView`](@ref) sort:
-numbers come before text, text sorts with the numbers in it by their value, rows with a missing
-cell come last, and rows with equal cells sort by their ids. A row keeps its place while the label
-and the metadata of its item change, until the items of the input or `sort` change:
+in the order of a SQL `ORDER BY` over the table `items` of `catalog.duckdb`, which has the
+columns `id`, `label` and one for each metadata key (see [`query_items`](@ref)); rows that tie keep
+the order of the input. A sorted read waits until `catalog.duckdb` holds the items as the
+workspace published them last, and a `sort` that DuckDB cannot run, such as one that names a
+column that the table does not have, throws an `ArgumentError`:
 
 ```julia
-read(workspace, "view/metadata/input/items"; rows=1:30, columns=["label", "pulse"], sort=[:pulse => true])
+read(workspace, "view/metadata/input/items"; rows=1:30, columns=["label", "pulse"], sort="pulse DESC, label")
 ```
 
 This table is one way to show the items; the items
@@ -1130,6 +1121,9 @@ the value, with these exceptions:
 """
 function read(workspace::Workspace, address::AbstractString; path=(), rows=nothing, columns=nothing, asked...)
     views = workspace.views
+    ## Until the bookkeeper has finished opening, the outputs of the views are not restored yet. The
+    ## status never waits.
+    address == "status" || published(workspace)
     ## The revision is read before the value: when the value changes in between, its subscribers get
     ## a later revision and read again.
     at, working = revision(workspace, address), false
@@ -1185,7 +1179,7 @@ function read(workspace::Workspace, address::AbstractString; path=(), rows=nothi
     elseif address == "types"
         ## The types of one name, as the stages of a registration of DataBrowserRecipes, share a row.
         types = Pair{String,TypeCounts}[]
-        for (T, x) in (@atomic workspace.items.version).types
+        for (T, x) in published(workspace).types
             name = type_name(workspace, T)
             at = findfirst(row -> first(row) == name, types)
             at === nothing && (push!(types, name => TypeCounts()); at = length(types))
@@ -1202,7 +1196,7 @@ function read(workspace::Workspace, address::AbstractString; path=(), rows=nothi
             failed=Int[x.reads[Int(ERRORED) + 1] + x.processes[Int(ERRORED) + 1] for (_, x) in types],
             seconds=Float64[x.seconds for (_, x) in types], jobs=Int[x.jobs for (_, x) in types]); rows, columns)
     elseif address == "errors"
-        errors = (@atomic workspace.items.version).errors
+        errors = published(workspace).errors
         ## The list is ordered again only after the errors changed.
         order = @lock views.lock begin
             views.failures.first === errors ||
@@ -1230,21 +1224,18 @@ function read(workspace::Workspace, address::AbstractString; path=(), rows=nothi
         found = part((; name=String[tag.name for tag in sorted], color=String["#" * bytes2hex(collect(tag.color)) for tag in sorted],
             priority=Int[tag.priority for tag in sorted]); rows, columns)
     elseif address == "grouptypes"
-        ## The kinds of the groups that the tree views met, each with a type of its groups and
-        ## whether the project groups by it.
-        ## TODO: a kind stays after its last group leaves the workspace, and a kind that the first
-        ## tree view meets after the last change of the workspace waits for the next change to show.
-        types = Dict{String,Pair{Type,Bool}}()
-        @lock workspace.trees for placement in values(workspace.trees[].placements), (T, hooked) in placement.hooked
-            types[String(DataBrowserAPI.label(T))] = T => hooked
+        ## The kinds of the groups of the workspace, each with whether the project groups by it.
+        types = read_tables(written_table(workspace)) do run, _
+            run("SELECT kind, bool_or(groupby) AS groupby FROM states WHERE kind IS NOT NULL AND id IN (SELECT group_id FROM members) GROUP BY kind")
         end
-        named = Dict(kind => DataBrowserAPI.kind_label(workspace.project, Symbol(kind)) for kind in keys(types))
-        kinds = sort!(collect(keys(types)); by=kind -> named[kind])
-        found = part((; kind=kinds, label=String[named[kind] for kind in kinds], groupby=Bool[last(types[kind]) for kind in kinds]); rows, columns)
+        named = Dict(String(kind) => DataBrowserAPI.kind_label(workspace.project, Symbol(kind)) for kind in types.kind)
+        kinds = sort!(collect(keys(named)); by=kind -> named[kind])
+        on = Dict(zip(String.(types.kind), types.groupby))
+        found = part((; kind=kinds, label=String[named[kind] for kind in kinds], groupby=Bool[on[kind] for kind in kinds]); rows, columns)
     elseif address == "metadata"
         ## The metadata keys in alphabetical order, each with whether its values have a range: whether
         ## Julia reads them from text and compares them, as numbers and dates.
-        cells = (@atomic workspace.items.version).metadata
+        cells = published(workspace).metadata
         names = sort!(collect(keys(cells)))
         ranged(T) = T <: Real || !(T <: AbstractString) && isconcretetype(T) && hasmethod(tryparse, Tuple{Type{T},String}) && hasmethod(isless, Tuple{T,T})
         found = part((; key=String.(names), range=Bool[ranged(nonmissingtype(eltype(cells[name]))) for name in names]); rows, columns)
@@ -1269,8 +1260,8 @@ function read(workspace::Workspace, address::AbstractString; path=(), rows=nothi
             total, table = lines(workspace, view, split(address, '/')[2], rows; group=get(asked, :group, nothing))
             found = (; kind=:items, table, total)
         else
-            version = @atomic workspace.items.version
-            total, ids = item_rows(workspace, version, input, address, rows, get(asked, :sort, ()))
+            version = published(workspace)
+            total, ids = item_rows(workspace, input, rows, get(asked, :sort, ""))
             found = (; kind=:items, table=TablePart(workspace, version, ids, columns), total)
         end
     end
@@ -1679,9 +1670,9 @@ const SETTINGS_FILENAME = "databrowser.toml"
 const SETTINGS_LOCK = ReentrantLock()
 
 # The style in which a view takes the values that `databrowser.toml` and the clients give, as
-# StructUtils makes them, except for a list of pairs, such as the state `sort` of a tree view. JSON
-# and TOML hold it as a list of lists of two values, `[["label", false]]`, which StructUtils would
-# otherwise read as a dictionary, without its order.
+# StructUtils makes them, except for a list of pairs. JSON and TOML hold it as a list of lists of two
+# values, `[["label", false]]`, which StructUtils would otherwise read as a dictionary, without its
+# order.
 struct ViewStyle <: StructUtils.StructStyle end
 StructUtils.dictlike(::ViewStyle, ::Type{<:AbstractVector{<:Pair}}) = false
 
@@ -1793,7 +1784,7 @@ end
 # the file keeps it as it is until a view with its id replaces it.
 function Views(project::AbstractProject, folder::String)
     views = Views(ReentrantLock(), Dict{String,AbstractView}(), String[], Dict{String,Any}(), Dict{String,Int}(),
-        Dict{String,Vector{Subscription}}(), Dict{Computed,Any}(), Any[], Pair{String,Any}[], false, nothing => Int32[], Base.Event(true), Base.Event(true), false)
+        Dict{String,Vector{Subscription}}(), Dict{Computed,Any}(), Any[], Pair{String,Any}[], false, nothing => ComputationKey[], Base.Event(true), Base.Event(true), false)
     path = joinpath(folder, SETTINGS_FILENAME)
     table = isfile(path) ? get(TOML.parsefile(path), project_name(project), nothing) : nothing
     table === nothing && return views
