@@ -60,17 +60,17 @@ mutable struct Project{Name} <: AbstractProject
 end
 
 DataBrowserAPI.storage(project::Project, ::Type) = DuckDBStore(project.values)
-# An item that `read` gives is not kept: a `:made` item of a registration without `process` and
-# `analyze`, and a `:read` item, unless an `eager` registration processes it during the scan.
-# TODO: not even that one, once the engine runs the `process` that takes it while it is in memory;
-# today a scan reads every source item first, so the `process` would read it again.
+# An item that `read` gives stays in memory, where its `process` reads it: a `:read` item, and a
+# `:made` item of a registration without `process` and `analyze`.
 function DataBrowserAPI.storage(project::Project, ::Type{<:RegisteredDataItem{K,S}}) where {K,S}
     at = findfirst(r -> r.kind === K, project.recipes)
     at === nothing && return DuckDBStore(project.values)
     recipe = project.recipes[at]
-    from_read = S === :read ? !recipe.eager : S === :made && recipe.process === recipe.analyze === nothing
-    return from_read ? nothing : DuckDBStore(project.values)
+    from_read = S === :read || S === :made && recipe.process === recipe.analyze === nothing
+    return from_read ? MemoryStore() : DuckDBStore(project.values)
 end
+# Source items stay in memory, the default store of every type: the source can report them again.
+DataBrowserAPI.storage(::Project, ::Type{<:AbstractDataSourceItem}) = MemoryStore()
 # The groups of the source and of its source items take nothing to make again.
 DataBrowserAPI.storage(::Project, ::Type{<:Union{SourceGroup,SourceItemGroup}}) = nothing
 # A tree groups the items by their collections at first, and a person can also group them by the

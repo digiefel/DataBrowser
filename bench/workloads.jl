@@ -114,6 +114,8 @@ API.eager(project::BenchProject, ::BenchItem) = project.eager
 # The 64 MiB of tables of the cache workload fit in memory with their metadata.
 API.storage(project::BenchProject, ::Type{<:BenchItem}) = project.values === nothing ?
     MemoryStore() : DuckDBStore(project.values)
+# The items that `read` gives stay in memory, where their `process` reads them.
+API.storage(::BenchProject, ::Type{BenchItem{:read}}) = MemoryStore()
 
 function API.read(project::BenchProject, ::PreparedSource, item::BenchSourceItem)
     Threads.atomic_add!(project.reads, 1)
