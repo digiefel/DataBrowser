@@ -173,15 +173,14 @@ function open_source(source::DirectorySource)::DirectorySource
     return source
 end
 
-# Report every source item of the folder, in batches of 256, the last batch complete; then walk the
-# folder again and report everything at each change of a file.
+# Report every source item of the folder in one complete batch, so that the read of the whole source
+# runs once for the walk; then walk the folder again and report everything at each change of a file.
 # TODO(scale): each change walks the whole folder; report from the paths that the events name.
 function watch_source(source::DirectorySource, on_change::Function; cancel_token::CancellationToken)::Nothing
     function report()
         found = AbstractDataSourceItem[]
         walk!(found, source, source.root_path, cancel_token)
-        foreach(batch -> on_change(SourceChanges(collect(batch))), Iterators.partition(found, 256))
-        on_change(SourceChanges(AbstractDataSourceItem[]; complete=true))
+        on_change(SourceChanges(found; complete=true))
     end
     report()
     ## Ignore what the walk does not read: hidden files and folders, and the folders below a source

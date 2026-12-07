@@ -41,6 +41,10 @@ With `complete=true`, the source items reported since `watch_source` started, or
 batch with `complete=true`, are every source item that the source has. The workspace then removes
 each other source item that it has from this source, such as a file deleted while the project was
 closed.
+
+The workspace calls `read(project, source, source_items)` again after each batch, with every
+source item reported so far. A source that knows all its source items at once, such as a folder
+that it has walked, reports them in one batch.
 """
 struct SourceChanges{S<:AbstractDataSourceItem}
     upserts::Vector{S}
