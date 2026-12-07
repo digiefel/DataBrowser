@@ -906,8 +906,8 @@ source_item_type(item) = item isa Type ? item : typeof(item)
 # The source item of `x` that its source reported in this session, or its type until then. The
 # catalog holds the source items that the bookkeeper applied, and its source those that its first
 # complete batch reported unchanged (see `watch!`).
-# TODO: a source that cannot report its source items again, as a stream, needs them saved in the
-# catalog, so that their reads can run again in a later session.
+# TODO: a source that cannot report its source items again, as a stream, needs them saved in a
+# store, as any value, so that their reads can run again in a later session.
 function reported_item(workspace::Workspace, x::IdKey)
     item = workspace.catalog.source_item[x]
     item isa Type || return item
