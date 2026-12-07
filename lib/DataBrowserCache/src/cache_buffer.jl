@@ -361,7 +361,7 @@ end
 """
 The DuckDB column type that holds the saved form `saved`, or `nothing` when a part of it has no
 type: an empty vector or dictionary, a vector or dictionary that holds values of different column
-types, or a field that is `nothing`.
+types, a struct without fields, or a field that is `nothing`.
 """
 function _saved_sql(saved)::Union{Nothing,String}
     saved isa Bool && return "BOOLEAN"
@@ -383,7 +383,7 @@ function _saved_sql(saved)::Union{Nothing,String}
     end
     if saved isa NamedTuple
         fields = map(_saved_sql, values(saved))
-        any(isnothing, fields) && return nothing
+        (isempty(fields) || any(isnothing, fields)) && return nothing
         return "STRUCT(" * join(["$(_quote_identifier(String(name))) $field" for (name, field) in zip(keys(saved), fields)], ", ") * ")"
     end
     return nothing
