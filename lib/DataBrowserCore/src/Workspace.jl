@@ -242,7 +242,6 @@ function Catalog()
         changes=column(UInt32, UInt32(0), ComputationKey, computations),
         execution=column(Union{Nothing,ComputationExecution}, nothing, ComputationKey),
         pending=column(Bool, false, EdgeKey),
-        held=column(Any, nothing, ItemKey),
         process_methods=ProcessMethods[],
         code=IdDict{Type,Code}(),
         signatures=Dict{Tuple{UInt8,Int32,Int32},Type}(),
@@ -497,13 +496,10 @@ mutable struct Workspace
     running::Int
     completed::Int
     @atomic work::NTuple{3,Int}
-    ## The results that wait to go to their stores, as (store, type, revision, value) or a
-    ## `delete!` as (store, type, revision, nothing), which the bookkeeper hands to `write!` tasks;
-    ## and how many of these tasks run.
-    writes::Vector{Write}
-    @atomic writing::Int
-    ## The values whose results wait to go to their stores: the catalog holds them until then.
-    unwritten::Set{ItemKey}
+    ## The values to delete from their stores, as (store, type, revision), which the bookkeeper
+    ## hands to a task that deletes them; and whether such a task runs.
+    forgotten::Vector{Tuple{AbstractStore,Type,UInt64}}
+    @atomic deleting::Int
     ## The store that the project chooses for each result type, or a `MemoryStore` when `storage`
     ## throws.
     stores::Stores
@@ -561,7 +557,7 @@ function Workspace(
     workspace = Workspace(
         project, OpenSource[], folder, locked, catalog,
         Worker[], nothing, false, Base.Event(true), Any[], Threads.SpinLock(), false, nothing, Job[], IdKey[], 0, 0, (0, 0, 0),
-        Write[], 0, Set{ItemKey}(),
+        Tuple{AbstractStore,Type,UInt64}[], 0,
         Stores(project, cache_state),
         ## Opening `catalog.duckdb` takes milliseconds, which opening does not wait for.
         Items(catalog, Threads.@spawn item_table(folder, project, catalog_file)),

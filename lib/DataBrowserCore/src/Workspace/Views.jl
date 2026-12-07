@@ -680,7 +680,7 @@ function tell!(views::Views, workspace::Workspace)::Nothing
                     later = any(in(waiting), view_inputs(input)) || revision(catalog, found) != at
                     Threads.@spawn begin
                         result = try
-                            value = fetch_argument(workspace, onbookkeeper(() -> Stored(workspace, found), workspace); copy=true)
+                            value = fetch_argument(workspace, onbookkeeper(() -> Stored(workspace, found), workspace))
                             ids = value isa ItemTable ? collect(String, value.id) :
                                 value isa AbstractVector && all(x -> x isa AbstractString, value) ? collect(String, value) : nothing
                             (; value, ids, failure="", working=later, asked=at)

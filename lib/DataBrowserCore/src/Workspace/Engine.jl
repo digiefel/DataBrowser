@@ -13,10 +13,11 @@
 #                       │ bookkeeper: applies the functions and the results │
 #                       │ of the jobs to the tables, gives the next jobs     │
 #                       └──┬──────────────▲─────────────────────────┬──────┘
-#               jobs (ring)│              │ results (ring)          │ results to keep
+#               jobs (ring)│              │ results (ring)          │ values forgotten
 #                          ▼              │                         ▼
-#                       worker 1 … worker n: run read,         write! tasks: write them
-#                       process, evaluate                      to their stores
+#                       worker 1 … worker n: run read,         a task deletes them
+#                       process, evaluate, write the values    from their stores
+#                       to their stores
 # ```
 #
 # Each worker has three queues of fixed size, each with one task that pushes and one task that pops,
@@ -48,10 +49,13 @@
 # stale again, and one more job follows. So a group process whose members keep changing runs once
 # more after each run, never once for each change, and takes the latest members when it starts.
 #
-# The results go to their stores in the background, and a store can save more slowly than the
-# workers compute, as a `DuckDBStore` does with large tables. While more than `UNWRITTEN` results
-# wait to go to their stores, the bookkeeper gives the workers only the jobs of what a window shows
-# or a script asks for, so that the values that wait take bounded memory.
+# The worker that runs a job writes its values to their stores before giving the job back, and
+# every job that takes a value reads it from its store. The engine keeps no value of its own: a
+# value that its store no longer has, or whose type has no store, is computed again when needed.
+# Each store copies a value when it takes it and when it gives it out, so no computation can change
+# a value that another one receives.
+# TODO: a store that saves more slowly than the workers compute, as a `DuckDBStore` with large
+# tables, holds up the workers, also those that could run the jobs of what a window shows.
 #
 # When a job of a worker runs for more than `REVOKE_SECONDS`, the bookkeeper takes back the jobs
 # that wait behind it and gives them to another worker, so that a long computation holds up no
@@ -60,8 +64,6 @@
 
 # The jobs in the queue of a worker, at most.
 const DEPTH = 32
-# The results that wait to go to their stores, above which only the jobs of `VIEWED_ITEM` run.
-const UNWRITTEN = 256
 # How long a job runs before the bookkeeper gives the jobs that wait behind it to another worker.
 const REVOKE_SECONDS = 0.05
 # How long a task that finds no work looks again before it sleeps.
@@ -298,8 +300,18 @@ function run_job!(workspace::Workspace, worker::Worker, job::Job)::Done
     execution = job.kind == DESCRIBE ? nothing : ComputationExecution((time_ns() - started) / 1.0e9, now(), true)
     ## A `Bool`, so that the `Done` below is built without a dynamic call.
     same = previous !== nothing && try Base.invokelatest(isequal, something(previous), output) === true catch; false end
-    job.kind == EVALUATE && return Done(job, false, 0, nothing, output, nothing, same, execution)
+    if job.kind == EVALUATE
+        ## `view` and `pick` give values that are made again when needed.
+        refused = same || job.f in (view, pick) ? nothing : store_value!(workspace, output, job.revision)
+        refused === nothing || return Done(job, true, 0, nothing, StoreRefused, refused, false, execution)
+        return Done(job, false, 0, nothing, output, nothing, same, execution)
+    end
     given = output isa AbstractVector ? output : (output,)
+    ## The values keep the revision of the last result when the job gives one `isequal` to it (see
+    ## `set_outputs!`). A job that describes the values of `previous` writes nothing, and a result
+    ## `isequal` to the last one writes only its groups again, since `isequal` leaves members out.
+    at = job.kind == DESCRIBE || same ? job.result : job.revision
+    writes = !(job.kind == DESCRIBE && previous !== nothing)
     ## The value whose version a `process` takes, for the end of the chain of its id.
     taken = job.kind in (PROCESS, GROUP, MEMBER) ? arguments[2] : nothing
     count, seen, more = 0, length(given) > 1 ? Set{String}() : nothing, nothing
@@ -329,6 +341,12 @@ function run_job!(workspace::Workspace, worker::Worker, job::Job)::Done
             end : ("", NO_PARENTINDICES)
             out = Out(x, value_id, String(label(workspace.project, x)), listed, distinct_ids(groups(x)), shared,
                 metadata_dict(metadata(x))::Dict{Symbol,Any}, eager(workspace.project, x)::Bool, within, indices)
+            ## The value goes to its store before the bookkeeper learns of it, so every job that
+            ## takes it reads it there.
+            if writes && (!same || x isa AbstractGroup)
+                refused = store_value!(workspace, x, value_revision(value_id, at))
+                refused === nothing || return Done(job, true, count, more, StoreRefused, refused, false, execution)
+            end
             ## Once the queue is full, the values go with the end of the job: the bookkeeper takes
             ## them out of the queue only then.
             if more !== nothing || trypush!(worker.outs, out) == 0
@@ -342,6 +360,28 @@ function run_job!(workspace::Workspace, worker::Worker, job::Job)::Done
         return Done(job, true, count, more, nothing, current_exceptions(), false, execution)
     end
     return Done(job, false, count, more, typeof(output), nothing, same, execution)
+end
+
+# The `result` of a `Done` whose job failed because a store refused one of its values: the
+# computation fails until the workspace opens again.
+struct StoreRefused end
+
+# Write `value` to the store of its type under `revision`. Return the errors when the store refuses
+# it, as a `DuckDBStore` refuses metadata that it cannot save.
+function store_value!(workspace::Workspace, @nospecialize(value), revision::UInt64)::Union{Nothing,Base.ExceptionStack}
+    place = workspace.stores[typeof(value)]
+    place === nothing && return nothing
+    started = time_ns()
+    try
+        write(place, revision, value)
+    catch
+        return current_exceptions()
+    finally
+        counters = workspace.timeline.counters
+        @atomic :monotonic counters.store += time_ns() - started
+        @atomic :monotonic counters.written += 1
+    end
+    return nothing
 end
 
 # The ids of a collection that `members` or `groups` gave, each once.
@@ -373,7 +413,6 @@ function bookkeep!(workspace::Workspace)::Nothing
                 @atomic :monotonic counters.pass max took
                 @atomic :monotonic counters.queued max length(workspace.catalog.queue)
                 @atomic :monotonic counters.given max sum(worker -> worker.out, workspace.workers)
-                @atomic :monotonic counters.unwritten max length(workspace.unwritten)
                 idle = UInt64(0)
                 ## The other tasks of the interactive thread, such as a script that waits for the
                 ## workspace to open, run between two passes, once every `YIELD_NS` at most: a
@@ -408,11 +447,11 @@ function bookkeep!(workspace::Workspace)::Nothing
             @atomic worker.stop = true
             notify(worker.wake)
         end
-        ## Until the workers stop and the results reach their stores, the bookkeeper applies the jobs
-        ## that end and runs the functions given meanwhile, also by the jobs and the `write!` tasks.
+        ## Until the workers stop and the stores have deleted the values forgotten, the bookkeeper
+        ## applies the jobs that end and runs the functions given meanwhile, also by the jobs.
         try
             while !all(worker -> worker.task === nothing || istaskdone(worker.task), workspace.workers) ||
-                    (@atomic workspace.writing) > 0 || !isempty(workspace.writes) || !isempty(workspace.inbox)
+                    (@atomic workspace.deleting) > 0 || !isempty(workspace.forgotten) || !isempty(workspace.inbox)
                 pass!(workspace; dispatch=false) || sleep(0.001)
             end
         catch error
@@ -440,8 +479,8 @@ end
 One pass of the bookkeeper: run the functions of the inbox, apply the results that the workers
 gave back, follow the changes through the computations that read them (see [`propagate!`](@ref)),
 give the jobs that wait behind a long job to another worker, and fill the queue of each
-worker with the jobs of highest priority that can run. Then hand the results to keep to a `write!`
-task, and publish a version when something changed. Return whether anything happened.
+worker with the jobs of highest priority that can run. Then hand the values forgotten to a task
+that deletes them from their stores, and publish a version when something changed. Return whether anything happened.
 """
 function pass!(workspace::Workspace; dispatch::Bool=true)::Bool
     catalog, reports = workspace.catalog, Any[]
@@ -471,8 +510,6 @@ function pass!(workspace::Workspace; dispatch::Bool=true)::Bool
     propagate!(workspace)
     if dispatch
         busy |= revoke!(workspace)
-        ## While many results wait for their stores, only the jobs of what is viewed or asked for run.
-        floor = length(workspace.unwritten) > UNWRITTEN ? VIEWED_ITEM : 0x00
         for worker in workspace.workers
             given = false
             started = @atomic worker.started
@@ -489,11 +526,6 @@ function pass!(workspace::Workspace; dispatch::Bool=true)::Bool
                     c = pop!(workspace.revoked)
                 end
                 c isa Job || c == NO_COMPUTATION && break
-                if c isa ComputationKey && catalog.priority[c] < floor
-                    enqueue!(catalog, c)
-                    @atomic :monotonic workspace.timeline.counters.held += 1
-                    break
-                end
                 job = c isa Job ? c : prepare_job!(workspace, c, reports)
                 job === NO_JOB && continue
                 ## The slot that the job takes waits before the worker can see the job.
@@ -550,73 +582,43 @@ end
 """
     flush!(workspace)
 
-Hand the results that wait to go to their stores to a new `write_to_stores!` task, unless one runs:
-it takes them all, and the next pass hands what came meanwhile.
+Hand the values forgotten to a new `delete_from_stores!` task, unless one runs: it takes them all,
+and the next pass hands what came meanwhile.
 """
 function flush!(workspace::Workspace)::Nothing
-    isempty(workspace.writes) && return nothing
-    (@atomic workspace.writing) == 0 || return nothing
-    ## A copy, so that the vector of the bookkeeper keeps its room for the next results.
-    writes = copy(workspace.writes)
-    empty!(workspace.writes)
-    @atomic workspace.writing = 1
+    isempty(workspace.forgotten) && return nothing
+    (@atomic workspace.deleting) == 0 || return nothing
+    ## A copy, so that the vector of the bookkeeper keeps its room for the next values.
+    forgotten = copy(workspace.forgotten)
+    empty!(workspace.forgotten)
+    @atomic workspace.deleting = 1
     Threads.@spawn try
-        write_to_stores!(workspace, writes)
+        delete_from_stores!(forgotten)
     finally
-        @atomic workspace.writing = 0
+        @atomic workspace.deleting = 0
         wake_bookkeeper!(workspace)
     end
     return nothing
 end
 
-"""
-    write_to_stores!(workspace, writes)
-
-Write each result of `writes` to its store, or delete it from its store, in their order. When a
-store refuses a result, as a `DuckDBStore` refuses metadata that it cannot save, the computation of
-the result fails, until the workspace opens again. Once written, the bookkeeper lets go of the
-results that no job waits for.
-"""
-function write_to_stores!(workspace::Workspace, writes::Vector{Write})::Nothing
-    started, refused = time_ns(), Tuple{ComputationKey,Base.ExceptionStack}[]
-    for (; place, type, at, value, computation) in writes
+# Delete each value of `forgotten`, given by its store, its type and its revision, in their order.
+# A store that fails to delete a value keeps it, which costs only its room.
+function delete_from_stores!(forgotten::Vector{Tuple{AbstractStore,Type,UInt64}})::Nothing
+    for (place, type, at) in forgotten
         try
-            value === nothing ? delete!(place, type, at) : write(place, at, value)
-        catch
-            value === nothing || push!(refused, (computation, current_exceptions()))
+            delete!(place, type, at)
+        catch error
+            @warn("A store could not delete a value", type, exception=(error, catch_backtrace()), maxlog=1)
         end
     end
-    counters = workspace.timeline.counters
-    @atomic :monotonic counters.store += time_ns() - started
-    @atomic :monotonic counters.written += length(writes)
-    post!(() -> finish_store_writes!(workspace, writes, refused), workspace)
-    return nothing
-end
-
-# After the results `writes` went to their stores: the engine lets go of the values that no job
-# waits for, and the computations whose result a store refused fail.
-function finish_store_writes!(workspace::Workspace, writes::Vector{Write}, refused)::Nothing
-    catalog, reports = workspace.catalog, Any[]
-    ## The key may hold another value by now.
-    for (; at, value, key) in writes
-        value === nothing && continue
-        catalog.value_revision[key] == at && catalog.held[key] === value && (delete!(workspace.unwritten, key); release_held!(workspace, key))
-    end
-    for (c, errors) in refused
-        catalog.state[c] == REMOVED && continue
-        fail_computation!(workspace, c, errors, reports; saved=false)
-        ## A computation whose job runs follows when its job ends.
-        catalog.running[c] || settle!(workspace, c, true)
-    end
-    foreach(report -> DataBrowserAPI.report_error(report...), reports)
     return nothing
 end
 
 # Count one more pass of the bookkeeper, idle or not, for `wait_workspace_idle!`.
 function record_pass!(workspace::Workspace, busy::Bool)::Nothing
     items = workspace.items
-    quiet = !busy && workspace.running == 0 && isempty(workspace.catalog.queue) && isempty(workspace.writes) &&
-        (@atomic workspace.writing) == 0 && sources_listed(workspace)
+    quiet = !busy && workspace.running == 0 && isempty(workspace.catalog.queue) && isempty(workspace.forgotten) &&
+        (@atomic workspace.deleting) == 0 && sources_listed(workspace)
     ## Without a reader that waits, a pass takes no lock.
     (quiet || busy) || return nothing
     @lock items.lock begin
@@ -1044,7 +1046,7 @@ function apply_done!(workspace::Workspace, worker::Worker, done::Done, reports::
     ## workspace closed keeps the revision of its last result.
     catalog.revision[c] = job.revision
     if done.failed
-        fail_computation!(workspace, c, done.errors, reports)
+        fail_computation!(workspace, c, done.errors, reports; saved=done.result !== StoreRefused)
     elseif catalog.kind[c] == ASSIGNED && !(length(outs) == 1 && only(outs).id == catalog.ids[catalog.target[c]])
         ## A computation assigned to an item gives that item alone.
         fail_computation!(workspace, c, try
@@ -1058,8 +1060,6 @@ function apply_done!(workspace::Workspace, worker::Worker, done::Done, reports::
         job.kind == DESCRIBE || (catalog.result_type[c] = done.result)
         set_outputs!(workspace, c, outs; same=job.kind == DESCRIBE || done.same)
     end
-    ## The value that the job took leaves the memory of the engine once no other job waits for it.
-    job.kind in (PROCESS, GROUP, MEMBER) && release_held!(workspace, catalog.argument[c])
     if again
         set_state!(workspace, c, STALE)
         catalog.changed[c] = true
@@ -1107,8 +1107,7 @@ function fail_computation!(workspace::Workspace, c::ComputationKey, errors, repo
 end
 
 # The computation `c` given to `evaluate` is current, with `result`, `isequal` to its last result
-# when `same`. The result is its one value, which goes to its store, unless it comes from `view` or
-# `pick`, which are made again when needed.
+# when `same`. The result is its one value.
 function set_evaluate_result!(workspace::Workspace, c::ComputationKey, result, same::Bool)::Nothing
     catalog = workspace.catalog
     haskey(catalog.errors, c) && (catalog.errors = Base.delete(catalog.errors, c); mark!(catalog.written.computations, c))
@@ -1117,20 +1116,9 @@ function set_evaluate_result!(workspace::Workspace, c::ComputationKey, result, s
     catalog.result[c], catalog.result_type[c] = catalog.revision[c], typeof(result)
     v = catalog.first_value[c]
     v == NO_ITEM && (v = catalog.first_value[c] = alloc_value!(workspace, c, NO_ID); catalog.outputs[c] = 1)
-    catalog.computation[c].f in (view, pick) ? (catalog.value_revision[v] = catalog.revision[c]) :
-        hold_value!(workspace, c, v, result, catalog.revision[c])
+    ## The worker wrote the result to its store, except for `view` and `pick`.
+    set_value_revision!(workspace, v, catalog.revision[c])
     catalog.value_type[v] = typeof(result)
-    return nothing
-end
-
-# Let go of the value `v`, which the engine holds for the jobs that take it, unless it waits to go to
-# its store, or a call of `process` that takes it waits to run.
-function release_held!(workspace::Workspace, v::ItemKey)::Nothing
-    catalog = workspace.catalog
-    (catalog.held[v] === nothing || v in workspace.unwritten) && return nothing
-    any(call -> catalog.argument[call] == v && catalog.state[call] in (MISSING, STALE) && catalog.priority[call] > 0,
-        calls_of(catalog, catalog.maker[v])) && return nothing
-    catalog.held[v] = nothing
     return nothing
 end
 

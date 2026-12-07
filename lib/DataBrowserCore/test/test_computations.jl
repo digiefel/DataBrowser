@@ -377,6 +377,40 @@ code_increment(value) = (code_calls[] += 1; value + 1)
     end
 end
 
+# A chain A → B → C: `made_b` takes A and returns B, which `used_b` takes. Each function changes
+# what it took, or what it returned, after the fact.
+const RETURNED_B = Ref{Vector{Int}}()
+made_a() = [1, 2, 3]
+made_b(a) = (b = a .* 10; a[1] = 0; RETURNED_B[] = b; b)
+used_b(b) = (push!(b, 99); length(b))
+@testset "a value that went through a store never changes" begin
+    workspace = CW.open_workspace(ComputationProject(); cache=false)
+    try
+        CW.wait_workspace_idle!(workspace)
+        a = Computation(made_a)
+        b = Computation(made_b, a)
+        c = Computation(used_b, b)
+        @test evaluate(workspace, c) == 4
+        # `made_b` changed A, `used_b` changed B, and `made_b` changes B after returning it.
+        push!(RETURNED_B[], 7)
+        @test evaluate(workspace, Computation(copy, a)) == [1, 2, 3]
+        @test evaluate(workspace, Computation(copy, b)) == [10, 20, 30]
+        # A script that changes a result it got changes nothing else.
+        push!(evaluate(workspace, b), 8)
+        @test evaluate(workspace, b) == [10, 20, 30]
+        # When the code of `used_b` changes, it runs again on B as `made_b` returned it.
+        @eval used_b(b) = length(b)
+        @test evaluate(workspace, c) == 3
+        # When the code of `made_b` changes, `used_b` runs again on the new B.
+        @eval made_b(a) = a .* 10 .+ 1
+        @test evaluate(workspace, Computation(copy, b)) == [11, 21, 31]
+        @test evaluate(workspace, c) == 3
+        @test evaluate(workspace, Computation(copy, a)) == [1, 2, 3]
+    finally
+        CW.close_workspace!(workspace)
+    end
+end
+
 struct KeptProject <: AbstractProject
     values::String
 end
@@ -490,7 +524,8 @@ DataBrowserAPI.sources(::RefusingProject) = [ComputationSource()]
 DataBrowserAPI.read(::RefusingProject, source::ComputationSource, file::ComputationFile) =
     read(ComputationProject(), source, file)
 DataBrowserAPI.process(::RefusingProject, value::ComputationItem{:read}) = process(ComputationProject(), value)
-DataBrowserAPI.storage(project::RefusingProject, ::Type) = project.store
+# The store refuses the results of `process`: the item of the read stays, and its processed value fails.
+DataBrowserAPI.storage(project::RefusingProject, ::Type{ComputationItem{:processed}}) = project.store
 
 @testset "a result that its store refuses fails its item until the next opening" begin
     mktempdir() do depot

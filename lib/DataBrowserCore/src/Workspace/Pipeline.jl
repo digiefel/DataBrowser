@@ -407,8 +407,6 @@ function set_outputs!(workspace::Workspace, c::ComputationKey, outs::Vector{Out}
     same || (catalog.result[c] = catalog.revision[c])
     replace_outputs!(workspace, c, outs; follow=true)
     catalog.described[c] = description_revision(workspace, c)
-    ## A value that no store keeps and no call waits for leaves the memory at once.
-    foreach(v -> release_held!(workspace, v), values_of(catalog, c))
     return nothing
 end
 
@@ -455,18 +453,8 @@ function replace_outputs!(workspace::Workspace, c::ComputationKey, outs::Union{N
         push!(ids, x)
         at = findfirst(v -> catalog.idkey[v] == x, before)
         v = at === nothing ? alloc_value!(workspace, c, x) : before[at]
-        revision = hash(hash(out.id), catalog.result[c])
-        ## A value equal to a shared value that another computation stands for goes to no store:
-        ## the store keeps the value of that computation, and a call computes this one again if `c`
-        ## comes to stand for it. A hash of 0 is not known yet, and one of an earlier session
-        ## compares only with the hashes of that session.
-        r = out.hash == 0 || catalog.target[c] == x ? nothing : catalog.shared[x]
-        w = r === nothing || r.rep == NO_COMPUTATION || r.rep == c ? NO_ITEM : find_raw(catalog, r.rep, x)
-        duplicate = w != NO_ITEM && !earlier_hash(catalog, w) && catalog.value_hash[w] == out.hash
-        ## A value whose members changed keeps its revision, since `isequal` leaves members out,
-        ## but the store gets the new value.
-        (revision == catalog.value_revision[v] && isequal(catalog.value_members[v], out.members) && catalog.value_groups[v] == out.groups) ||
-            hold_value!(workspace, c, v, out.value, revision; store=!duplicate)
+        ## The worker wrote the value to its store under this revision (see `value_revision`).
+        set_value_revision!(workspace, v, value_revision(out.id, catalog.result[c]))
         catalog.value_type[v] = typeof(out.value)
         catalog.type_number[v] = type_number!(workspace, typeof(out.value))
         catalog.value_label[v] = out.label
@@ -804,13 +792,12 @@ function free_value!(workspace::Workspace, v::ItemKey)::Nothing
         end
     end
     set_parent!(workspace, v, NO_ID, NO_PARENTINDICES)
-    forget!(workspace, catalog.value_type[v], catalog.value_revision[v], catalog.maker[v])
-    delete!(workspace.unwritten, v)
+    forget!(workspace, catalog.value_type[v], catalog.value_revision[v])
     delete!(catalog.metadata, v)
     catalog.value_hash[v] = 0
     push!(catalog.hashed, v.index)
     for column in (catalog.maker, catalog.value_type, catalog.type_number, catalog.value_label, catalog.value_members, catalog.value_groups,
-            catalog.value_eager, catalog.value_revision, catalog.held, catalog.next_value, catalog.next_claim)
+            catalog.value_eager, catalog.value_revision, catalog.next_value, catalog.next_claim)
         column[v] = column.default
     end
     ## TODO: a key that a computation given to `evaluate` takes stays taken until the workspace closes.
@@ -843,17 +830,24 @@ function set_parent!(workspace::Workspace, v::ItemKey, parent::IdKey, indices::V
     return nothing
 end
 
-# The value `value` of `c` under the key `v` gets the revision `revision`, and with `store`, goes to
-# the store of its type; the store forgets the last value under that key.
-function hold_value!(workspace::Workspace, c::ComputationKey, v::ItemKey, @nospecialize(value), revision::UInt64; store::Bool=true)::Nothing
+# The value under the key `v` gets the revision `revision`; its store forgets the value of the
+# revision before.
+function set_value_revision!(workspace::Workspace, v::ItemKey, revision::UInt64)::Nothing
     catalog = workspace.catalog
-    catalog.value_revision[v] == 0 || forget!(workspace, catalog.value_type[v], catalog.value_revision[v], c)
+    catalog.value_revision[v] == revision && return nothing
+    catalog.value_revision[v] == 0 || forget!(workspace, catalog.value_type[v], catalog.value_revision[v])
     catalog.value_revision[v] = revision
-    catalog.held[v] = value
-    place = store ? workspace.stores[typeof(value)] : nothing
-    place === nothing || (push!(workspace.writes, Write(place, typeof(value), revision, value, c, v)); push!(workspace.unwritten, v))
     return nothing
 end
+
+"""
+    value_revision(id, result)
+
+The revision under which a store keeps the value with the id `id` of a result with the revision
+`result`. The worker that runs the job writes the value under it, and the bookkeeper gives it to the
+value (see [`run_job!`](@ref)).
+"""
+value_revision(id::AbstractString, result::UInt64)::UInt64 = hash(hash(id), result)
 
 """
     update_conflicts!(workspace, c) -> Bool
@@ -1449,7 +1443,7 @@ function sync_group_call_member!(workspace::Workspace, group::ComputationKey, x:
             after == NO_COMPUTATION && read != NO_COMPUTATION && runs(read) && (after = read)
         end
         ## The id, which stays the same in the next session, makes the revision.
-        term = after == NO_COMPUTATION ? UInt64(0) : hash(hash(catalog.ids[x]), catalog.result[after])
+        term = after == NO_COMPUTATION ? UInt64(0) : value_revision(catalog.ids[x], catalog.result[after])
         taken.revision += term - before.term
         ## The edge of the group process follows the version that it takes.
         edge = before.edge
