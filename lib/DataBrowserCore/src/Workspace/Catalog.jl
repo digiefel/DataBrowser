@@ -1157,11 +1157,12 @@ end
 
 # While work runs, each writer of the catalog waits this many seconds after each write: the LMDB
 # writer of `save_changes!`, whose commits wait for the disk, and the writer of `catalog.duckdb`,
-# which so writes once an item that changes several times in that time, such as after its `read`
-# and after its `process`.
+# which so writes once an item that changes several times in that time. A longer wait makes each
+# batch larger: at 10 seconds, the first opening of 1M items gave a batch of 512 MiB, and a peak
+# 2.3 GB higher than at 1 second, for the same time.
 # TODO(catalog): measure the time of a query that waits for the writes of this long a time on a
 # large workspace.
-const WRITE_INTERVAL = 10.0
+const WRITE_INTERVAL = 1.0
 
 # The task that writes to the tables of `items` the items that each publish changed, and the tags
 # each time they change, until `items` closes; the workspace writes the last changes after its

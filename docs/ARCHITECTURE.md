@@ -758,7 +758,7 @@ The workspace does not wait for closing to save. Each column that `catalog.lmdb`
 written to it (`catalog.written`), and so does each change of an entry of a dictionary of the catalog.
 After a pass, `save_changes!` encodes the changed entries (`take_batch!`) and hands them to a
 writer task, which commits them in one LMDB transaction (`write_batch!`); while work remains, it
-hands a batch at most every `WRITE_INTERVAL` (10 s). So a session that ends in any way, even when
+hands a batch at most every `WRITE_INTERVAL` (1 s). So a session that ends in any way, even when
 Julia is killed, loses only its last batch, whose computations run again. If a batch cannot be
 encoded or written, the workspace warns and stops saving, and the next session reads the last batch
 that was written. The session state of the catalog (`held`, `process_methods`, `code`, `signatures`, `codes`,
