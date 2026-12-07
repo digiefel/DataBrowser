@@ -115,6 +115,7 @@ DataBrowserAPI.watch_source
 DataBrowserAPI.SourceChanges
 DataBrowserAPI.SourceError
 DataBrowserAPI.fingerprint
+DataBrowserAPI.read(::DataBrowserAPI.AbstractDataSource, ::Vector{String})
 ```
 
 #### Included sources

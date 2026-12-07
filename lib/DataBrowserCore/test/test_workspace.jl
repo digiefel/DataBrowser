@@ -34,6 +34,7 @@ DataBrowserAPI.id(s::EngineSource) = s.name
 DataBrowserAPI.label(s::EngineSource) = s.name
 DataBrowserAPI.watch_source(s::EngineSource, on_change; cancel_token) = on_change(DataBrowserAPI.SourceChanges(s.version == 0 ? EngineSourceItem[] : [EngineSourceItem(s.version, s.fail)]; complete=true))
 DataBrowserAPI.id(::EngineSourceItem) = "source"
+Base.read(s::EngineSource, ids::Vector{String}) = [x == "source" && s.version != 0 ? EngineSourceItem(s.version, s.fail) : nothing for x in ids]
 DataBrowserAPI.label(::EngineSourceItem) = "source"
 DataBrowserAPI.fingerprint(s::EngineSourceItem) = (s.version, s.fail)
 DataBrowserAPI.id(i::EngineItem) = i.key
@@ -101,6 +102,7 @@ DataBrowserAPI.id(::GatedSource) = "gated"
 DataBrowserAPI.label(::GatedSource) = "gated"
 DataBrowserAPI.watch_source(::GatedSource, on_change; cancel_token) = on_change(DataBrowserAPI.SourceChanges(GatedSourceItem.(["folder/a", "folder/b"]); complete=true))
 DataBrowserAPI.id(s::GatedSourceItem) = s.name
+Base.read(::GatedSource, ids::Vector{String}) = GatedSourceItem.(ids)
 DataBrowserAPI.label(s::GatedSourceItem) = s.name
 DataBrowserAPI.fingerprint(::GatedSourceItem) = 1
 function DataBrowserAPI.read(p::GatedProject, ::GatedSource, s::GatedSourceItem)
@@ -610,6 +612,7 @@ struct ManyGatedSource <: AbstractDataSource end
 DataBrowserAPI.id(::ManyGatedSource) = "many gated"
 DataBrowserAPI.label(::ManyGatedSource) = "many gated"
 DataBrowserAPI.watch_source(::ManyGatedSource, on_change; cancel_token) = on_change(DataBrowserAPI.SourceChanges(GatedSourceItem.(string.("item", 1:40)); complete=true))
+Base.read(::ManyGatedSource, ids::Vector{String}) = GatedSourceItem.(ids)
 DataBrowserAPI.read(p::GatedProject, ::ManyGatedSource, s::GatedSourceItem) = DataBrowserAPI.read(p, GatedSource(), s)
 
 @testset "the reads that had not run when the workspace closed run after it opens again" begin

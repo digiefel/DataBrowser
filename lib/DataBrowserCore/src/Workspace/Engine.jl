@@ -277,7 +277,14 @@ revision of its last result.
 """
 function run_job!(workspace::Workspace, worker::Worker, job::Job)::Done
     started = time_ns()
-    arguments = map(x -> fetch_argument(workspace, x), job.arguments)
+    ## A source that fails to give a source item again fails the read, as `read` would.
+    arguments = try
+        map(x -> fetch_argument(workspace, x), job.arguments)
+    catch error
+        error isa LostSourceItem && return Done(job, false, 0, nothing, LostSourceItem, nothing, false, nothing)
+        return Done(job, true, 0, nothing, nothing, current_exceptions(), false,
+            ComputationExecution((time_ns() - started) / 1.0e9, now(), false))
+    end
     previous = job.previous === nothing ? nothing : only(read_stored(workspace, [job.previous]))
     output = try
         ## A job that only describes the values again calls the function when they left their stores.
@@ -979,8 +986,6 @@ longer needs one, as when an input became stale since.
 function prepare_job!(workspace::Workspace, c::ComputationKey, reports::Vector{Any})::Job
     catalog = workspace.catalog
     (catalog.state[c] in (MISSING, STALE) && !catalog.running[c] && catalog.waiting[c] == 0) || return NO_JOB
-    ## A read waits for its source item, which `upsert_source_item!` asks for again.
-    catalog.kind[c] == READ && !given(workspace, catalog.target[c]) && return NO_JOB
     job = try
         build_job(workspace, c)
     catch
@@ -1022,6 +1027,12 @@ function apply_done!(workspace::Workspace, worker::Worker, done::Done, reports::
     catalog.again[c] = false
     if catalog.state[c] == REMOVED
         recycle_computation!(workspace, c)
+        return nothing
+    end
+    ## Neither its store nor its source gave the source item of a read: the read stays stale until
+    ## the source reports the source item again.
+    if done.result === LostSourceItem
+        settle!(workspace, c, false)
         return nothing
     end
     if done.execution !== nothing

@@ -41,6 +41,7 @@ DataBrowserAPI.project_name(::ComputationProject) = "computation-graph"
 DataBrowserAPI.id(::ComputationSource) = "computation-source"
 DataBrowserAPI.label(::ComputationSource) = "computation-source"
 DataBrowserAPI.watch_source(::ComputationSource, on_change; cancel_token) = on_change(DataBrowserAPI.SourceChanges([ComputationFile()]; complete=true))
+Base.read(::ComputationSource, ids::Vector{String}) = [x == "input" ? ComputationFile() : nothing for x in ids]
 DataBrowserAPI.id(::ComputationFile) = "input"
 DataBrowserAPI.label(::ComputationFile) = "input"
 DataBrowserAPI.fingerprint(::ComputationFile) = 1
@@ -136,6 +137,7 @@ DataBrowserAPI.project_name(::PolicyProject) = "type-policy-reopen"
 DataBrowserAPI.id(::PolicySource) = "policy-source"
 DataBrowserAPI.label(::PolicySource) = "policy-source"
 DataBrowserAPI.watch_source(source::PolicySource, on_change; cancel_token) = on_change(DataBrowserAPI.SourceChanges((source.scans[] += 1; [ComputationFile()]); complete=true))
+Base.read(::PolicySource, ids::Vector{String}) = read(ComputationSource(), ids)
 DataBrowserAPI.storage(project::PolicyProject, ::Type{<:ComputationItem}) = project.retain[] ? MemoryStore() : nothing
 DataBrowserAPI.read(project::PolicyProject, ::PolicySource, file::ComputationFile) =
     read(project.project, ComputationSource(), file)

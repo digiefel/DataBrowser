@@ -330,6 +330,71 @@ prepare_argument(::Workspace, x) = x
 prepare_argument(::Workspace, x::ItemTable) = x
 
 """
+    Reported(workspace, x)
+
+The source item with the id key `x`, as the read of a worker takes it: its source, type, id and
+revision, from which [`fetch_argument`](@ref) gets it from the store of its type, where `watch!`
+writes it, or else from its source, with `read(source, ids)`. The *revision* of a source item is the
+hash of its id and of its fingerprint, so the same revision is the same source item in any session.
+"""
+struct Reported
+    source::AbstractDataSource
+    type::Type
+    id::String
+    at::UInt64
+end
+function Reported(workspace::Workspace, x::IdKey)
+    catalog = workspace.catalog
+    item = catalog.source_item[x]
+    return Reported(source_of(workspace, x), item, catalog.ids[x], source_item_revision(catalog.ids[x], catalog.fingerprint[x]))
+end
+
+"""
+    LostSourceItem(id)
+
+The failure of a read whose source item neither the store of its type nor its source can give
+again, such as one of a stream: the read stays stale until the source reports the source item again.
+"""
+struct LostSourceItem <: Exception
+    id::String
+end
+
+# The revision of the source item with the id `x` and the hash of its fingerprint `at`.
+source_item_revision(x::AbstractString, at::UInt64)::UInt64 = hash(at, hash(x))
+
+# The source items that `reported` stand for: from the stores of their types, which the project
+# chooses with `storage`, then from their sources, many at a time. A source gives a source item as
+# it is now, so it does not go to the store under the revision that the catalog has.
+function fetch_reported(workspace::Workspace, reported::AbstractVector{Reported})::Vector{AbstractDataSourceItem}
+    found = Vector{Union{Nothing,AbstractDataSourceItem}}(nothing, length(reported))
+    missed = Dict{Type,Vector{Int}}()
+    foreach(((i, x),) -> push!(get!(Vector{Int}, missed, x.type), i), enumerate(reported))
+    asked = Dict{AbstractDataSource,Vector{Int}}()
+    for (type, places) in missed
+        place = workspace.stores[type]
+        values = place === nothing ? nothing : try
+            read(place, type, [reported[i].at for i in places])
+        catch error
+            @warn("A store could not read source items: they come from their sources again", type, exception=(error, catch_backtrace()), maxlog=1)
+            nothing
+        end
+        for (k, i) in enumerate(places)
+            value = values === nothing ? nothing : values[k]
+            value === nothing ? push!(get!(Vector{Int}, asked, reported[i].source), i) : (found[i] = value)
+        end
+    end
+    for (source, places) in asked
+        given = Base.invokelatest(read, source, String[reported[i].id for i in places])
+        for (k, i) in enumerate(places)
+            value = given === nothing ? nothing : given[k]
+            value === nothing && throw(LostSourceItem(reported[i].id))
+            found[i] = value
+        end
+    end
+    return AbstractDataSourceItem[something(x) for x in found]
+end
+
+"""
     read_stored(workspace, stored::Vector{Stored}; copy=false) -> Vector{Union{Nothing,Some}}
 
 The result that each of `stored` stands for, from the values that the catalog holds and from the
@@ -380,6 +445,8 @@ fetch_argument(workspace::Workspace, xs::Vector{Stored}; copy::Bool=false) =
     Any[found !== nothing ? something(found) : let result = recompute_unstored!(workspace, x.computation)
         x.id == "" ? result : pick(result, x.id)
     end for (found, x) in zip(read_stored(workspace, xs; copy), xs)]
+fetch_argument(workspace::Workspace, x::Reported) = only(fetch_reported(workspace, [x]))
+fetch_argument(workspace::Workspace, xs::Vector{Reported}) = fetch_reported(workspace, xs)
 fetch_argument(workspace::Workspace, x::Tuple) = map(v -> fetch_argument(workspace, v), x)
 fetch_argument(workspace::Workspace, x::AbstractVector) =
     any(v -> v isa Union{Stored,Tuple,AbstractVector}, x) ? map(v -> fetch_argument(workspace, v), x) : x
@@ -748,9 +815,9 @@ function key(workspace::Workspace, value::Computation)::ComputationKey
     catalog, args = workspace.catalog, value.args
     found = get(catalog.evaluated, value, NO_COMPUTATION)
     found == NO_COMPUTATION || return found
-    if value.f === read && length(args) == 3 && args[3] isa AbstractDataSourceItem
-        return catalog.read[catalog.ids[id(args[3])]]
-    elseif value.f === read && length(args) == 3 && args[3] isa AbstractVector{<:AbstractDataSourceItem}
+    if value.f === read && length(args) == 3 && args[3] isa Union{AbstractDataSourceItem,AbstractString}
+        return catalog.read[catalog.ids[args[3] isa AbstractString ? args[3] : id(args[3])]]
+    elseif value.f === read && length(args) == 3 && args[3] isa AbstractVector{<:Union{AbstractDataSourceItem,AbstractString}}
         return catalog.read[catalog.ids[id(args[2])]]
     elseif value.f === process && length(args) >= 2 && args[2] isa ItemKey
         v = args[2]
@@ -821,7 +888,9 @@ function public(workspace::Workspace, c::ComputationKey)::Computation
     catalog, project = workspace.catalog, workspace.project
     kind, x = catalog.kind[c], catalog.target[c]
     kind in (EVALUATE, ASSIGNED) && return public(workspace, catalog.computation[c])
-    kind == READ && return Computation(read, project, source_of(workspace, x), read_item(workspace, x))
+    ## A read takes its source item by its id, or for the source, the ids of its source items: the
+    ## workspace gets them from their stores or their sources when the read runs.
+    kind == READ && return Computation(read, project, source_of(workspace, x), catalog.source_item[x] isa Vector{String} ? catalog.source_item[x] : catalog.ids[x])
     value = public(workspace, catalog.argument[c])
     kind == PROCESS && return Computation(process, project, value)
     kind == GROUP && return Computation(process, project, value, MemberValues{catalog.group_members[c].T}(catalog.ids[x]))

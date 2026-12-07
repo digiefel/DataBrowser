@@ -220,7 +220,7 @@ keys, converting back to string ids only at public boundaries:
 | Table | Columns and auxiliary maps | What they hold |
 | --- | --- | --- |
 | `items` | `ids`, `versions`, `value`, `label`, `type`, `source` | `IdTable` mapping string ids and id keys; `VersionTable` holding `latest` (`ComputationKey` of the deepest version, `0` when absent), `older` (shallower versions ordered deepest-first), and `items_count`; `ItemKey` of the deepest version that already has a result (`0` before any version finishes); label, Julia type, and id key of the origin source item. |
-| | `read`, `source_item`, `fingerprint`, `owner` | For a source item (or a source), its `READ` computation key, the `AbstractDataSourceItem` (or, for the source, the vector of the ids of its source items), the `UInt64` hash of its fingerprint, and the id key of its source (for a source, its own key). |
+| | `read`, `source_item`, `fingerprint`, `owner` | For a source item (or a source), its `READ` computation key, the type of its `AbstractDataSourceItem` (or, for the source, the vector of the ids of its source items), the `UInt64` hash of its fingerprint, and the id key of its source (for a source, its own key). |
 | | `claims`, `groups`, `parents`, `group_calls`, `members`, `subitems` | Head `ItemKey` of values claiming this id; groups containing this item, groups naming this id in `members(g)`, group computations reading this id, and the id keys of the members of a group; the `ItemKey`s of the values that are parts of its data (`SubItem`s), a new vector at each change so that views read it without the bookkeeper. |
 | `computations` | `kind`, `target`, `input`, `argument`, `group`, `group_value`, `depth`, `origin`, `height` | Call kind (`READ`, `PROCESS`, `GROUP`, `MEMBER`, `EVALUATE`, `ASSIGNED` for an item that `workspace[id] = …` gives); target id key; upstream computation and input `ItemKey`; group id key and group `ItemKey` (for `MEMBER`); chain depth (`0` for `READ`, `-1` for `EVALUATE`); id key of the origin source item; topological `height` strictly above every input computation's height. |
 | | `state`, `running`, `again`, `waiting`, `changed`, `priority`, `want`, `request`, `changes` | Current `State`; whether a worker runs it; whether it turned stale mid-run; count of pending input edges (`waiting`); whether what it reads may have changed since its last run (`changed`); effective, wanted, and requested priority (`0..3`); count of staleness transitions. |
@@ -435,13 +435,20 @@ When a workspace reopens, the source reports every source item again, and nearly
 unchanged. Until its first complete batch, `watch!` compares each source item on its own thread
 with the table `listed` of `catalog.lmdb`, which holds the owner and the fingerprint of each item by
 its key. The bookkeeper gets only the source items that are new or changed, and at the end those
-that left. The unchanged ones go to `opened.unchanged` batch by batch, where a read that has to run
-again finds its source item, as after an edit to `read` during the session. An id that this listing
-removed or gave to the bookkeeper is not compared again, since the file may not have its change
-yet. When the first complete batch ends, or the source stops before it, the bookkeeper wants the
-reads of the unchanged source items, so that they run again in the background once they turn
-stale, and runs those that are stale already, as after code that changed while the workspace was
-closed.
+that left. An unchanged source item counts as reported, and its read keeps the result that it has.
+An id that this listing removed or gave to the bookkeeper is not compared again, since the file may
+not have its change yet. When the first complete batch ends, or the source stops before it, the
+bookkeeper wants the reads of the unchanged source items, so that they run again once they turn
+stale, as after an edit to `read`, and runs those that are stale already, as after code that changed
+while the workspace was closed.
+
+The catalog keeps no source item, only its type, which picks the method of `read`. Before the
+bookkeeper gets a new or changed source item, `watch!` writes it to the store of its type, which the
+project chooses with `storage`, under its *revision*: the hash of its id and of its fingerprint. A
+read takes a `Reported`, which the worker turns into the source item: from that store, or else from
+the source, with `read(source, ids)`, for many ids at once. When neither gives it, as for a stream
+whose project keeps no store of its source items, the read stays stale until the source reports the
+source item again.
 
 The bookkeeper shares the interactive thread with the tasks that answer windows, so `watch!` gives
 it a large batch in slices of at most `SLICE_NS` (1 ms), and windows get answers between them. Also,

@@ -126,7 +126,8 @@ function upsert_source_item!(workspace::Workspace, opened::OpenSource, source_it
     x = get!(catalog.ids, id(source_item))
     at = stable_hash(repr(fingerprint(source_item)))
     push!(opened.reported, x.index)
-    catalog.source_item[x] = source_item
+    ## The catalog keeps the type of the source item; `watch!` wrote the source item to its store.
+    catalog.source_item[x] = typeof(source_item)
     catalog.owner[x] == opened.idkey || (catalog.owner[x] = opened.idkey)
     c = catalog.read[x]
     if c == NO_COMPUTATION
@@ -215,7 +216,8 @@ function upsert_batch!(workspace::Workspace, opened::OpenSource, upserts::Abstra
         catalog.owner[x] == opened.idkey && return true
         opened.added = true
         catalog.owner[x] == NO_ID && return true
-        reported_item(workspace, x) isa Type && (push!(moved, x); return true)
+        ## The source that has the id did not report it in this session.
+        any(other -> other.idkey == catalog.owner[x] && x.index in other.reported, workspace.sources) || (push!(moved, x); return true)
         ## TODO: once the other source removes its source item, this one stays unread until its
         ## source reports it again.
         push!(opened.conflicts, x.index)
@@ -899,38 +901,17 @@ function unreplaced(catalog::Catalog, c::ComputationKey, x::IdKey)::Bool
     return true
 end
 
-# The type of the source item `item`. In a workspace that opened from its catalog, the source item
-# is only its type until the source gives it again.
+# The type of what the read of an id key takes, from its cell of `catalog.source_item`: the type of
+# its source item, or for a source, the vector of the ids of its source items.
 source_item_type(item) = item isa Type ? item : typeof(item)
 
-# The source item of `x` that its source reported in this session, or its type until then. The
-# catalog holds the source items that the bookkeeper applied, and its source those that its first
-# complete batch reported unchanged (see `watch!`).
-# TODO: a source that cannot report its source items again, as a stream, needs them saved in a
-# store, as any value, so that their reads can run again in a later session.
-function reported_item(workspace::Workspace, x::IdKey)
-    item = workspace.catalog.source_item[x]
-    item isa Type || return item
-    for opened in workspace.sources
-        found = get(opened.unchanged, x.index, nothing)
-        found === nothing || return found
-    end
-    return item
-end
-
-# Whether the read of `x` can run: its source item, or each of the source, came from the source in
-# this session.
-function given(workspace::Workspace, x::IdKey)::Bool
-    item = reported_item(workspace, x)
-    item isa Vector{String} || return !(item isa Type)
-    return !any(y -> reported_item(workspace, workspace.catalog.ids[y]) isa Type, item)
-end
-
-# What the read of `x` takes: its source item, or for the source, the vector of its source items.
+# What the read of `x` takes, as a worker gets it (see `Reported`): its source item, or for the
+# source, the vector of its source items.
 function read_item(workspace::Workspace, x::IdKey)
-    item = reported_item(workspace, x)
-    item isa Vector{String} || return item
-    return AbstractDataSourceItem[reported_item(workspace, workspace.catalog.ids[y]) for y in item]
+    catalog = workspace.catalog
+    item = catalog.source_item[x]
+    item isa Vector{String} || return Reported(workspace, x)
+    return Reported[Reported(workspace, catalog.ids[y]) for y in item]
 end
 
 # the keys of the ids of which `c` gives a version: those of its values that are in no conflict
@@ -965,8 +946,8 @@ function sync_item_row!(workspace::Workspace, x::IdKey)::Nothing
     ## Before its read has a result, a source item, or the source, has the label that the source
     ## gives it.
     item = catalog.source_item[x]
-    catalog.label[x] = v != NO_ITEM ? catalog.value_label[v] : item isa AbstractDataSourceItem ? label(item) :
-        item isa AbstractDataSource ? label(item) : item isa Type ? catalog.label[x] : catalog.ids[x]
+    catalog.label[x] = v != NO_ITEM ? catalog.value_label[v] : item isa AbstractDataSource ? label(item) :
+        item isa Type ? catalog.label[x] : catalog.ids[x]
     catalog.type[x] = v == NO_ITEM ? Any : catalog.value_type[v]
     source = version == NO_COMPUTATION ? NO_ID : catalog.origin[last(catalog.versions[x])]
     source == catalog.source[x] || (catalog.source[x] = source; push!(catalog.joins, x))

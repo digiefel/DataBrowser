@@ -889,8 +889,8 @@ mutable struct Catalog
     ## The key of each id, and the id of each key. An id keeps its key until the workspace
     ## closes. Only the id of each key is a fact: the key of each id is an index.
     const ids::IdTable
-    ## For each id key: for a source item, its type (in a new session, until the source gives it
-    ## again), and for a source, the ids of its source items; the `stable_hash` of the fingerprint
+    ## For each id key: for a source item, its type, as the store of that type keeps the source
+    ## item (see `Reported`), and for a source, the ids of its source items; the `stable_hash` of the fingerprint
     ## of a source item; and the id key of the source that gives a source item, which is its own
     ## key for a source, and 0 for any other id.
     const source_item::Column{Any,IdKey}

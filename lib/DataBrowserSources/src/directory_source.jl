@@ -1,5 +1,5 @@
 using BetterFileWatching
-using CancellationTokens: CancellationToken, OperationCanceledException, is_cancellation_requested
+using CancellationTokens: CancellationToken, CancellationTokenSource, OperationCanceledException, get_token, is_cancellation_requested
 
 using DataBrowserAPI:
     AbstractDataSource,
@@ -149,6 +149,21 @@ function walk!(found::Vector{AbstractDataSourceItem}, source::DirectorySource, f
         end
     end
     return folder_members
+end
+
+# The source items with the ids `ids`, as the walk of the folder makes them now: a file, or a folder
+# with its members; `nothing` for an id whose file or folder is gone, hidden, or empty.
+function Base.read(source::DirectorySource, ids::Vector{String})::Vector{Union{Nothing,AbstractDataSourceItem}}
+    return map(ids) do x
+        startswith(x, source.name * "/") || return nothing
+        relative_path = x[ncodeunits(source.name)+2:end]
+        path = joinpath(source.root_path, relative_path)
+        any(startswith('.'), splitpath(relative_path)) && return nothing
+        isfile(path) && return index_source_file(source, path)
+        (isdir(path) && source.recursive && !islink(path)) || return nothing
+        inside = walk!(AbstractDataSourceItem[], source, path, get_token(CancellationTokenSource()))
+        return isempty(inside) ? nothing : SourceDirectory(x, path, relative_path, inside)
+    end
 end
 
 function open_source(source::DirectorySource)::DirectorySource
