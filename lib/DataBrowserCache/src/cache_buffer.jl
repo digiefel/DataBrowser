@@ -860,13 +860,48 @@ end
 
 A copy of `value` that no later change of `value` reaches, and whose changes don't reach `value`.
 Every store passes each value through `safe_copy` when it takes it and when it gives it out, so a
-value that went into a store never changes. A value that holds nothing that can change is its own
-safe copy: Julia treats changing it, through `unsafe_*` functions, pointers or `ccall`, as undefined
-behavior.
+value that went into a store never changes.
+
+`safe_copy` follows the types of the fields, and the code for each type is compiled once. A value
+that holds nothing that can change, such as a number, a string or an immutable struct of them, is
+its own safe copy: Julia treats changing it, through `unsafe_*` functions, pointers or `ccall`, as
+undefined behavior. An array copies its elements, a `Dict` its values, and a struct each of its
+fields. Two fields that hold the same array get one copy each. So a type whose values refer to
+themselves, or that holds handles to memory outside Julia, defines its own method of `safe_copy`.
 """
-## `deepcopy` of a value of any type is a dynamic call: a `deepcopy` method of a package loaded later then
-## does not invalidate the compiled code here.
-safe_copy(value) = unchangeable(typeof(value)) ? value : Base.invokelatest(deepcopy, value)
+safe_copy(value::T) where {T} = unchangeable(T) ? value : copy_fields(value)
+safe_copy(value::Union{Tuple,NamedTuple}) = unchangeable(typeof(value)) ? value : map(safe_copy, value)
+safe_copy(value::Union{Array{T},Memory{T}}) where {T} = unchangeable(T) ? copy(value) : copy_elements(value)
+function safe_copy(value::Dict{K,V}) where {K,V}
+    ## A key that can change has a hash that the copy may not keep: the copy hashes its keys again.
+    unchangeable(K) || return Dict{K,V}(safe_copy(k) => safe_copy(v) for (k, v) in value)
+    copied = copy(value)
+    unchangeable(V) || map!(safe_copy, values(copied))
+    return copied
+end
+## Other dictionaries, such as `IdDict`, hash their keys by identity: `deepcopy` builds them again.
+safe_copy(value::AbstractDict) = deepcopy(value)
+
+# A copy of an array whose elements can change, with an unassigned element left unassigned.
+function copy_elements(value::Union{Array,Memory})
+    copied = similar(value)
+    for i in eachindex(value)
+        isassigned(value, i) && (copied[i] = safe_copy(value[i]))
+    end
+    return copied
+end
+
+# A struct with a safe copy of each of its fields, built without its constructors, as `deepcopy`
+# builds it. A struct with a field that has no value yet goes to `deepcopy`.
+@generated function copy_fields(value::T) where {T}
+    count = fieldcount(T)
+    count == 0 && return :(deepcopy(value))
+    defined = foldl((a, b) -> :($a && $b), [:(isdefined(value, $i)) for i in 1:count])
+    return quote
+        $defined || return deepcopy(value)
+        $(Expr(:new, T, [:(safe_copy(getfield(value, $i))) for i in 1:count]...))
+    end
+end
 
 # Whether a value of type `T` holds nothing that can change: numbers, strings, symbols, and immutable
 # structs of them.
@@ -1438,10 +1473,10 @@ function _pending_tabular_body(
 )::Tuple{Bool,Any}
     queued = _read_mutation(store.queued, location)
     ## A payload that waits to be written is handed out as a copy, as one read from the database is new.
-    queued[1] && return (true, queued[2] === nothing ? nothing : Base.invokelatest(deepcopy, queued[2].body))
+    queued[1] && return (true, queued[2] === nothing ? nothing : safe_copy(queued[2].body))
     writing = _read_mutation(store.writing, location)
     return writing[1] ?
-        (true, writing[2] === nothing ? nothing : Base.invokelatest(deepcopy, writing[2].body)) :
+        (true, writing[2] === nothing ? nothing : safe_copy(writing[2].body)) :
         (false, nothing)
 end
 
