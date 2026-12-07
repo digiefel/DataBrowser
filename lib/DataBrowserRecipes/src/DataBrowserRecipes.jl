@@ -40,7 +40,7 @@ import DataBrowserAPI:
     sources
 using DataBrowserAPI: metadata_dict
 using DataBrowserSources: DirectorySource, SourceFile
-using DataBrowserCache: DuckDBStore, MemoryStore
+using DataBrowserCache: DuckDBStore
 
 include("carriers.jl")
 include("recipes.jl")
