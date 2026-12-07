@@ -362,8 +362,9 @@ function watch!(workspace::Workspace, opened::OpenSource)::Nothing
         ## TODO: after the first complete batch, a source item that did not change goes to its store
         ## again each time the source reports it.
         ## A store that refuses a source item leaves its read to ask the source for it.
+        places = IdDict{Type,Union{Nothing,AbstractStore}}()
         for source_item in upserts
-            place = workspace.stores[typeof(source_item)]
+            place = get!(() -> workspace.stores[typeof(source_item)], places, typeof(source_item))
             place === nothing && continue
             x = String(id(source_item))
             try
