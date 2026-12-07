@@ -723,15 +723,16 @@ value to its store, and zero queued or wanted pipeline `process` calls are still
 as their argument. Downstream `process` jobs therefore receive freshly computed upstream items
 directly from `catalog.held[v]`.
 
-`DataBrowserCache` provides two `AbstractStore` implementations, both returning deep copies on
-`read` so caller mutations leave stored values intact:
+`DataBrowserCache` provides two `AbstractStore` implementations. Once a value goes into a store, it
+never changes: both stores pass each value through `safe_copy` when `write` takes it and when `read`
+gives it out. `safe_copy` is a `deepcopy`, or the value itself when its type holds nothing that can
+change (numbers, strings, symbols and immutable structs of them), since Julia treats changing such a
+value as undefined behavior. `test_native_storage.jl` checks this for both stores.
 
 - **`MemoryStore` (`MemoryStore.jl`).** Wraps `RecentValues{Tuple{Type,UInt64},Any}`: 64
   dictionaries, chosen by the hash of the key, each with its own lock, so that workers that read and
   write at once seldom wait for each other. Each entry keeps the number of its last use. `write`
-  inserts the live object in constant time regardless of value size; `read` gives a `deepcopy`, or
-  the object itself when its type holds nothing mutable (numbers, strings, symbols and immutable
-  structs of them). Whenever a garbage collection has occurred since the last `append!` and
+  keeps a safe copy without measuring it. Whenever a garbage collection has occurred since the last `append!` and
   `Base.gc_live_bytes()` exceeds `memory_limit()` (Julia's `--heap-size-hint`, or half of physical
   RAM without one), `append!` evicts the least recently used quarter of entries
   (`min(length ÷ 4 + 1, length - 1)`).

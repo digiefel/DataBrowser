@@ -138,3 +138,37 @@ end
         DuckDB.DBInterface.close!(database)
     end
 end
+
+mutable struct Counter <: API.AbstractDataItem
+    id::String
+    n::Int
+end
+API.id(item::Counter) = item.id
+API.data(item::Counter) = item.n
+API.metadata(::Counter) = Dict{Symbol,Any}()
+API.reconstruct(::Type{Counter}, id::AbstractString, n, ::Dict) = Counter(id, n)
+
+@testset "a value never changes once it is in a store" begin
+    mktempdir() do dir
+        for store in (MemoryStore(), DuckDBStore(joinpath(dir, "values.duckdb")))
+            # Changing a value after `write` leaves the stored value as it was written.
+            written = table("one", [1.0, 2.0])
+            write(store, 1, written)
+            written.data.x[1] = 99.0
+            push!(written.metadata, :changed => true)
+            @test read(store, TableItem, 1).data.x == [1.0, 2.0]
+            @test isempty(read(store, TableItem, 1).metadata)
+            # Changing a value after `read` leaves the stored value as it was written.
+            given = read(store, TableItem, 1)
+            given.data.x[2] = 99.0
+            @test read(store, TableItem, 1).data.x == [1.0, 2.0]
+            # The same holds for a mutable value.
+            counter = Counter("two", 1)
+            write(store, 2, counter)
+            counter.n = 2
+            read(store, Counter, 2).n = 3
+            @test read(store, Counter, 2).n == 1
+            store isa DuckDBStore && close(store)
+        end
+    end
+end

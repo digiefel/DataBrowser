@@ -841,11 +841,10 @@ function Base.delete!(store::RecentValues{K}, key::K)::Nothing where {K}
 end
 
 """
-`Some` copy of the value under `key`, which the caller may change, or `nothing` when the store has
-no value under `key`. The value becomes the most recently used. With `copy=false`, as for a value
-that holds nothing that its caller could change (see `unchangeable`), the value itself.
+`Some` copy of the value under `key` (see `safe_copy`), or `nothing` when the store has no value
+under `key`. The value becomes the most recently used.
 """
-function read_hit(store::RecentValues{K,R}, key::K; copy::Bool=true)::Union{Nothing,Some} where {K,R}
+function read_hit(store::RecentValues{K,R}, key::K)::Union{Nothing,Some} where {K,R}
     use = Threads.atomic_add!(store.uses, 1) + 1
     lock, entries = shard(store, key)
     found = @lock lock begin
@@ -853,12 +852,21 @@ function read_hit(store::RecentValues{K,R}, key::K; copy::Bool=true)::Union{Noth
         entry === nothing ? nothing : (entries[key] = (first(entry), use); Some(first(entry)))
     end
     found === nothing && return nothing
-    value = something(found)
-    copy || return Some(value)
-    ## `deepcopy` of a value of any type is a dynamic call: a `deepcopy` method of a package loaded later then
-    ## does not invalidate the compiled code here.
-    return Some(Base.invokelatest(deepcopy, value))
+    return Some(safe_copy(something(found)))
 end
+
+"""
+    safe_copy(value)
+
+A copy of `value` that no later change of `value` reaches, and whose changes don't reach `value`.
+Every store passes each value through `safe_copy` when it takes it and when it gives it out, so a
+value that went into a store never changes. A value that holds nothing that can change is its own
+safe copy: Julia treats changing it, through `unsafe_*` functions, pointers or `ccall`, as undefined
+behavior.
+"""
+## `deepcopy` of a value of any type is a dynamic call: a `deepcopy` method of a package loaded later then
+## does not invalidate the compiled code here.
+safe_copy(value) = unchangeable(typeof(value)) ? value : Base.invokelatest(deepcopy, value)
 
 # Whether a value of type `T` holds nothing that can change: numbers, strings, symbols, and immutable
 # structs of them.
@@ -917,6 +925,7 @@ function start!(queue::WriteQueue, store)::Nothing
 end
 
 function Base.put!(queue::WriteQueue, key::UInt64, value)::Nothing
+    value = safe_copy(value)
     @lock queue.lock queue.pending[(typeof(value), key)] = value
     put!(queue.inbox, (key, value))
     return nothing
@@ -929,7 +938,7 @@ waiting(queue::WriteQueue, key::UInt64, value)::Bool =
 """`Some` copy of the value of type `T` that waits under `key`, or `nothing` when none waits."""
 function read_hit(queue::WriteQueue, ::Type{T}, key::UInt64)::Union{Nothing,Some} where {T}
     found = @lock queue.lock get(queue.pending, (T, key), nothing)
-    return found === nothing ? nothing : Some(Base.invokelatest(deepcopy, found))
+    return found === nothing ? nothing : Some(safe_copy(found))
 end
 
 Base.haskey(queue::WriteQueue, ::Type{T}, key::UInt64) where {T} =
