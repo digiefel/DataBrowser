@@ -435,11 +435,13 @@ When a workspace reopens, the source reports every source item again, and nearly
 unchanged. Until its first complete batch, `watch!` compares each source item on its own thread
 with the table `listed` of `catalog.lmdb`, which holds the owner and the fingerprint of each item by
 its key. The bookkeeper gets only the source items that are new or changed, and at the end those
-that left. The unchanged ones stay in `opened.unchanged`, where a read that has to run again finds
-its source item, as after an edit to `read` during the session. At the end of that first batch, the
-bookkeeper wants the reads of the unchanged source items, so that they run again in the background
-once they turn stale, and runs those that are stale already, as after code that changed while the
-workspace was closed.
+that left. The unchanged ones go to `opened.unchanged` batch by batch, where a read that has to run
+again finds its source item, as after an edit to `read` during the session. An id that this listing
+removed or gave to the bookkeeper is not compared again, since the file may not have its change
+yet. When the first complete batch ends, or the source stops before it, the bookkeeper wants the
+reads of the unchanged source items, so that they run again in the background once they turn
+stale, and runs those that are stale already, as after code that changed while the workspace was
+closed.
 
 The bookkeeper shares the interactive thread with the tasks that answer windows, so `watch!` gives
 it a large batch in slices of at most `SLICE_NS` (1 ms), and windows get answers between them. Also,

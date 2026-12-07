@@ -215,7 +215,7 @@ function upsert_batch!(workspace::Workspace, opened::OpenSource, upserts::Abstra
         catalog.owner[x] == opened.idkey && return true
         opened.added = true
         catalog.owner[x] == NO_ID && return true
-        catalog.source_item[x] isa Type && (push!(moved, x); return true)
+        reported_item(workspace, x) isa Type && (push!(moved, x); return true)
         ## TODO: once the other source removes its source item, this one stays unread until its
         ## source reports it again.
         push!(opened.conflicts, x.index)
