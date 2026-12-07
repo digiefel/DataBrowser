@@ -172,3 +172,38 @@ API.reconstruct(::Type{Counter}, id::AbstractString, n, ::Dict) = Counter(id, n)
         end
     end
 end
+
+mutable struct Box
+    values::Vector{Vector{Float64}}
+    note::Any
+end
+struct Holder
+    box::Box
+    table::NamedTuple
+    lookup::Dict{Symbol,Any}
+end
+@testset "safe_copy copies everything that can change, and nothing else" begin
+    import DataBrowserCache: safe_copy
+    original = Holder(Box([[1.0], [2.0]], Dict(:a => [3])), (x=[4.0], name="t"), Dict{Symbol,Any}(:v => [5]))
+    copied = safe_copy(original)
+    @test isequal(copied.box.values, original.box.values) && copied.box.note == original.box.note
+    @test copied.table == original.table && copied.lookup == original.lookup
+    # Changing any part of the copy leaves the original as it was.
+    copied.box.values[1][1] = 0.0
+    push!(copied.box.values, [9.0])
+    push!(copied.box.note[:a], 9)
+    copied.table.x[1] = 0.0
+    push!(copied.lookup[:v], 9)
+    copied.box.note = nothing
+    @test original.box.values == [[1.0], [2.0]] && original.box.note == Dict(:a => [3])
+    @test original.table.x == [4.0] && original.lookup[:v] == [5]
+    # A value that holds nothing that can change is its own copy.
+    immutable = (1, "two", :three, 4.0)
+    @test safe_copy(immutable) === immutable
+    # An unassigned element stays unassigned, and a mutable key gets hashed again.
+    sparse = Vector{Vector{Int}}(undef, 2)
+    sparse[2] = [1]
+    @test !isassigned(safe_copy(sparse), 1) && safe_copy(sparse)[2] == [1]
+    keyed = Dict([1] => "one")
+    @test safe_copy(keyed)[[1]] == "one"
+end

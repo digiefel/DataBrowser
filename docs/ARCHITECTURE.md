@@ -719,9 +719,11 @@ The engine keeps no value of its own: every job that takes a value reads it from
 
 `DataBrowserCache` provides two `AbstractStore` implementations. Once a value goes into a store, it
 never changes: both stores pass each value through `safe_copy` when `write` takes it and when `read`
-gives it out. `safe_copy` is a `deepcopy`, or the value itself when its type holds nothing that can
-change (numbers, strings, symbols and immutable structs of them), since Julia treats changing such a
-value as undefined behavior. So no computation, and no script, can change a value that another one
+gives it out. `safe_copy` gives the value itself when its type holds nothing that can change
+(numbers, strings, symbols and immutable structs of them), since Julia treats changing such a value
+as undefined behavior. Otherwise it copies the value by following the types of its fields, with code
+compiled once for each type: arrays element by element, a `Dict` value by value, and a struct field
+by field. A type whose values refer to themselves defines its own method of `safe_copy`. So no computation, and no script, can change a value that another one
 receives. `test_native_storage.jl` checks this for both stores, and `test_computations.jl` for a
 chain of computations whose functions change what they take and what they return.
 
