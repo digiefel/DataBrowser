@@ -689,7 +689,7 @@ A workspace separates the catalog, computed values, tags, and view settings acro
 | The catalog (`Catalog`) | Saved after each pass to `<folder>/catalog.lmdb`, in LMDB databases of their own for each `project_name`; skipped with `open_workspace(...; cache=false)` | Restored for the same project when `cache=true` (and `rebuild=false`) |
 | Selections (`workspace[id] = …` and view outputs) | The `selections` database of `catalog.lmdb`; in `databrowser.toml` with `cache=false` | Kept, also by `rebuild=true` and a new catalog version |
 | `MemoryStore` (default `storage(project, T)`) | `RecentValues` dictionary in Julia RAM | Lost; computations re-execute on demand when results are read |
-| `DuckDBStore` (`DataBrowserRecipes` default) | `<folder>/<project name>.values.duckdb` (or project-chosen path) | Kept on disk (even when `open_workspace` receives `cache=false`, since `workspace.stores[T]` calls `storage(project, T)` unconditionally) |
+| `DuckDBStore` (`DataBrowserRecipes`, for what `process` gives) | `<folder>/<project name>.values.duckdb` (or project-chosen path) | Kept on disk (even when `open_workspace` receives `cache=false`, since `workspace.stores[T]` calls `storage(project, T)` unconditionally) |
 | Tags (`tags.txt`) | `<folder>/tags.txt`, one section per `project_name` | Written immediately by `tag!` and `untag!` |
 | Views and window layout (`databrowser.toml`) | `<folder>/databrowser.toml`, one section per `project_name` | Written ~1 s after `visualize!` or `write!`, and on close |
 
@@ -1062,20 +1062,22 @@ size, and nanosecond modification time). Extending `DataBrowserAPI` generics (`i
 type API: `define_project(name; sources)`, `register_item!`, `register_collection!`, and `register_csv!`
 generate standard `read`, `process`, and `label` methods on `Project{Name}` (`methods.jl`). `read` runs
 the `detect`, `read` and `expand` callbacks. When an item registration includes `process` or
-`analyze` callbacks, `read` gives `RegisteredDataItem{kind,:read}` items, and these callbacks run
-inside `process` (scheduled at `VIEWED_ITEM` priority, or `BACKGROUND_ITEM` for an `eager` item)
-to produce `RegisteredDataItem{kind,:made}` items. A registered project has two hierarchies of
+`analyze` callbacks, these callbacks run inside `process` (scheduled at `VIEWED_ITEM` priority, or
+`BACKGROUND_ITEM` for an `eager` item) on the `RegisteredDataItem{kind,:read,0}` items that `read`
+gives, and produce `RegisteredDataItem{kind,:processed,1}` items. The stage, the last of these
+parameters, counts the `process` calls that led to a value. What `process` gives goes to the
+`DuckDBStore` of the project, and what `read` gives to the default `MemoryStore`. A registered project has two hierarchies of
 groups side by side: the source items and the collections. The read of a source item with members, such as a folder, gives a `SourceItemGroup` that lists the
 source items in it; the read of a source item that `expand` turns into several items also gives a
 `SourceItemGroup`, with the id of the source item, that lists these items; and the read of the whole
 source gives the `SourceGroup` of the source items at the top, which no other source item holds. A
-`collection` callback makes each read also give the item's chain of `NamedCollection{level,state}`
+`collection` callback makes each read also give the item's chain of `NamedCollection{level,:read,0}`
 groups, each naming the one above it with `groups`, the top one naming the group of the source. The
 ids of these groups start with the id of the source, as `measurements/wafer:W1/device:A`, so each
 source has its own.
 Collection callbacks also define a group `process` per collection level that computes updated
-member data and metadata, and member `process` methods that pass those results down into
-`RegisteredDataItem{kind,:collected}` items. `DataBrowserAPI.groupby` makes a tree view group by the
+member data and metadata, and member `process` methods that pass those results down, one stage
+later, into the items and the collections below. `DataBrowserAPI.groupby` makes a tree view group by the
 collections at first. `DataBrowserAPI.project_name(project)` defaults to a
 project type's name and returns `project.name` for `DataBrowserRecipes.Project`, naming its
 databases in `catalog.lmdb` and its sections in `tags.txt` and `databrowser.toml`.
