@@ -770,33 +770,7 @@ function _flush_to_db!(
     return nothing
 end
 
-# Values in memory, the least recently used removed first
-
-"""
-Values in memory under keys of type `K`, which keep the machine's memory safe: after each garbage
-collection that leaves more than [`memory_limit`](@ref) bytes alive in the process, `append!` removes
-the least recently used quarter of the values, keeping the newest. Nothing measures the values, so
-writing, reading and removing a value take the same time for any number and size of values. A value
-removed stays alive for the code that still holds it.
-
-The values are spread over `SHARDS` dictionaries by the hash of their keys, each with its own lock,
-so that the workers that read and write at once seldom wait for each other.
-"""
-struct RecentValues{K,R}
-    ## Each value with the number of its last use: a write or a read counts one use.
-    shards::Vector{Tuple{ReentrantLock,Dict{K,Tuple{R,Int}}}}
-    uses::Threads.Atomic{Int}
-    ## The number of garbage collections when `append!` last looked at the memory of the process.
-    collections::Threads.Atomic{Int}
-end
-
-const SHARDS = 64
-
-RecentValues{K,R}() where {K,R} =
-    RecentValues{K,R}([(ReentrantLock(), Dict{K,Tuple{R,Int}}()) for _ in 1:SHARDS], Threads.Atomic{Int}(0), Threads.Atomic{Int}(0))
-
-# The lock and the dictionary of the values under `key`.
-shard(store::RecentValues{K}, key::K) where {K} = store.shards[hash(key) % SHARDS + 1]
+# The memory that stores may use
 
 """
     memory_limit() -> Int
@@ -807,47 +781,6 @@ hint of Julia (`--heap-size-hint`) when it has one, else half the memory of the 
 function memory_limit()::Int
     hint = Int(Base.JLOptions().heap_size_hint)
     return hint > 0 ? hint : Int(Sys.total_memory() ÷ 2)
-end
-
-function Base.append!(store::RecentValues{K,R}, key::K, value::R)::Nothing where {K,R}
-    use = Threads.atomic_add!(store.uses, 1) + 1
-    lock, entries = shard(store, key)
-    @lock lock entries[key] = (value, use)
-    ## The live bytes of the process change only at a garbage collection, so the values that this
-    ## removes count once, by the task that first sees the collection.
-    collections = Int(Base.gc_num().pause)
-    seen = store.collections[]
-    (collections == seen || Threads.atomic_cas!(store.collections, seen, collections) != seen) && return nothing
-    Base.gc_live_bytes() > memory_limit() || return nothing
-    ## The quarter of the values used least recently, but never the one just written.
-    uses = Int[]
-    foreach(((lock, entries),) -> @lock(lock, append!(uses, (use for (_, use) in values(entries)))), store.shards)
-    removed = min(length(uses) ÷ 4 + 1, length(uses) - 1)
-    removed > 0 || return nothing
-    last_use = partialsort!(uses, removed)
-    foreach(((lock, entries),) -> @lock(lock, filter!(((_, (_, use)),) -> use > last_use, entries)), store.shards)
-    return nothing
-end
-
-function Base.delete!(store::RecentValues{K}, key::K)::Nothing where {K}
-    lock, entries = shard(store, key)
-    @lock lock delete!(entries, key)
-    return nothing
-end
-
-"""
-`Some` copy of the value under `key` (see `safe_copy`), or `nothing` when the store has no value
-under `key`. The value becomes the most recently used.
-"""
-function read_hit(store::RecentValues{K,R}, key::K)::Union{Nothing,Some} where {K,R}
-    use = Threads.atomic_add!(store.uses, 1) + 1
-    lock, entries = shard(store, key)
-    found = @lock lock begin
-        entry = get(entries, key, nothing)
-        entry === nothing ? nothing : (entries[key] = (first(entry), use); Some(first(entry)))
-    end
-    found === nothing && return nothing
-    return Some(safe_copy(something(found)))
 end
 
 """
@@ -903,18 +836,6 @@ end
 unchangeable(::Type{<:Union{Number,AbstractChar,String,Symbol,Nothing,Missing}}) = true
 ## The answer depends only on `T`, so the compiler computes it once for each `T` it knows.
 Base.@assume_effects :foldable unchangeable(T::Type) = isconcretetype(T) && !ismutabletype(T) && all(unchangeable, fieldtypes(T))
-
-function Base.haskey(store::RecentValues{K}, key::K)::Bool where {K}
-    lock, entries = shard(store, key)
-    return @lock lock haskey(entries, key)
-end
-
-"""The size in bytes of the value under `key`, measured now, or 0 when there is none."""
-function DataBrowserAPI.stored_size(store::RecentValues{K}, key::K)::Int where {K}
-    lock, entries = shard(store, key)
-    found = @lock lock get(entries, key, nothing)
-    return found === nothing ? 0 : Base.summarysize(first(found))
-end
 
 # The queue of the values given to `write`
 

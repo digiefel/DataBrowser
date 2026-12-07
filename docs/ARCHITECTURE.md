@@ -727,9 +727,10 @@ by field. A type whose values refer to themselves defines its own method of `saf
 receives. `test_native_storage.jl` checks this for both stores, and `test_computations.jl` for a
 chain of computations whose functions change what they take and what they return.
 
-- **`MemoryStore` (`MemoryStore.jl`).** Wraps `RecentValues{Tuple{Type,UInt64},Any}`: 64
-  dictionaries, chosen by the hash of the key, each with its own lock, so that workers that read and
-  write at once seldom wait for each other. Each entry keeps the number of its last use. `write`
+- **`MemoryStore` (`MemoryStore.jl`).** Wraps `RecentValues{Tuple{Type,UInt64},Any}`, which no task ever waits
+  for: 4,096 tries, chosen by the hash of the key, that never change once built. A write builds a new
+  path to its value and swaps the root of its trie with one compare-and-swap, and a read follows the
+  root it loads. Each entry keeps the time of its last use. `write`
   keeps a safe copy without measuring it. Whenever a garbage collection has occurred since the last `append!` and
   `Base.gc_live_bytes()` exceeds `memory_limit()` (Julia's `--heap-size-hint`, or half of physical
   RAM without one), `append!` evicts the least recently used quarter of entries
