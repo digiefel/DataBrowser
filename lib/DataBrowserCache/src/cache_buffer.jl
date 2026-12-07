@@ -281,12 +281,15 @@ mutable struct Writer
     const connection::DuckDB.Connection
     const condition::Base.Threads.Condition
     const stores::Vector{AbstractDatabaseStore}
+    ## The number of times that a flush took the queues or ended, so that a read can tell whether
+    ## a flush moved rows between the queues and the file while it read the file.
+    flushes::Int
     last_flush::Float64
     closing::Bool
     task::Task
     function Writer(database::DuckDB.DB)
         writer = new(database, DBInterface.connect(database), Base.Threads.Condition(),
-            AbstractDatabaseStore[], time(), false)
+            AbstractDatabaseStore[], 0, time(), false)
         writer.task = Base.Threads.@spawn _write_loop!(writer)
         return writer
     end
@@ -646,12 +649,11 @@ end
 # A column whose type is not loaded is left out of the rows read.
 function Base.read(store::WideRowStore{K}, condition::String="", parameters=(); wanted=Returns(true))::Dict{K,Dict{Symbol,Any}} where {K}
     while true
-        writing, queued, columns, stored_columns = lock(store.writer.condition) do
+        flushes, columns, stored_columns = lock(store.writer.condition) do
             _require_open(store)
             ## Columns not written yet are only in `queued` and `writing`.
             (
-                store.writing,
-                store.queued,
+                store.writer.flushes,
                 copy(store.columns),
                 setdiff(store.column_order, store.pending_columns),
             )
@@ -672,7 +674,7 @@ function Base.read(store::WideRowStore{K}, condition::String="", parameters=(); 
         end
         stable = lock(store.writer.condition) do
             _require_open(store)
-            store.writing === writing && store.queued === queued || return false
+            store.writer.flushes == flushes || return false
             _overlay!(rows, store.writing, wanted)
             _overlay!(rows, store.queued, wanted)
             true
@@ -697,16 +699,9 @@ function _flush_to_db!(
     store::WideRowStore{K},
     batch::Dict{K,BufferMutation{Dict{Symbol,Any}}},
 )::Nothing where {K}
-    deleted_keys = K[]
-    rows = sizehint!(Pair{K,Dict{Symbol,Any}}[], length(batch))
-    for (key, mutation) in batch
-        if mutation.kind === BUFFER_DELETE
-            push!(deleted_keys, key)
-        else
-            mutation.kind === BUFFER_EDIT && push!(deleted_keys, key)
-            push!(rows, key => something(mutation.row))
-        end
-    end
+    deleted_keys = K[key for (key, mutation) in batch if mutation.kind !== BUFFER_APPEND]
+    ## The rows to append, read from the batch in place.
+    rows = ((key, something(mutation.row)) for (key, mutation) in batch if mutation.kind !== BUFFER_DELETE)
     new_columns, column_order, columns = lock(store.writer.condition) do
         (copy(store.pending_columns), copy(store.column_order), copy(store.columns))
     end
@@ -1378,6 +1373,7 @@ function _write_loop!(writer::Writer)::Nothing
                 store.writing, store.writing_weight = store.queued, store.queued_weight
                 store.queued, store.queued_weight = empty(store.queued), 0
             end
+            writer.flushes += 1
             writer.last_flush = time()
             notify(writer.condition)
             batches
@@ -1397,6 +1393,7 @@ function _write_loop!(writer::Writer)::Nothing
             for (store, _) in batches
                 store.writing, store.writing_weight = empty(store.writing), 0
             end
+            writer.flushes += 1
             notify(writer.condition)
         end
     end
@@ -1444,9 +1441,9 @@ end
 # only the rows that it selects; `wanted` then selects the same keys among the rows not written yet.
 function Base.read(store::RowStore{K,R}, condition::String="", parameters=(); wanted=Returns(true))::Dict{K,R} where {K,R}
     while true
-        writing, queued = lock(store.writer.condition) do
+        flushes = lock(store.writer.condition) do
             _require_open(store)
-            (store.writing, store.queued)
+            store.writer.flushes
         end
         rows = Dict{K,R}()
         lock(store.read_lock) do
@@ -1458,7 +1455,7 @@ function Base.read(store::RowStore{K,R}, condition::String="", parameters=(); wa
         end
         stable = lock(store.writer.condition) do
             _require_open(store)
-            store.writing === writing && store.queued === queued || return false
+            store.writer.flushes == flushes || return false
             _overlay!(rows, store.writing, wanted)
             _overlay!(rows, store.queued, wanted)
             true
@@ -1780,16 +1777,7 @@ function _flush_to_db!(
     store::RowStore{K,R},
     batch::Dict{K,BufferMutation{R}},
 )::Nothing where {K,R}
-    deleted_keys = K[]
-    rows = sizehint!(R[], length(batch))
-    for (key, mutation) in batch
-        if mutation.kind === BUFFER_DELETE
-            push!(deleted_keys, key)
-        else
-            mutation.kind === BUFFER_EDIT && push!(deleted_keys, key)
-            push!(rows, something(mutation.row))
-        end
-    end
+    deleted_keys = K[key for (key, mutation) in batch if mutation.kind !== BUFFER_APPEND]
     _transaction(store.writer.connection) do
         _delete_keys!(
             store.writer.connection,
@@ -1797,8 +1785,10 @@ function _flush_to_db!(
             store.quoted_key_columns,
             deleted_keys,
         )
-        isempty(rows) || _append_table!(store.writer.connection, store.table_name) do appender
-            for row in rows
+        all(mutation -> mutation.kind === BUFFER_DELETE, values(batch)) || _append_table!(store.writer.connection, store.table_name) do appender
+            for mutation in values(batch)
+                mutation.kind === BUFFER_DELETE && continue
+                row = something(mutation.row)
                 ## The fields as a tuple, so that each call is compiled for the type of its field.
                 foreach(value -> DuckDB.append(appender, value), ntuple(i -> getfield(row, i), Val(fieldcount(R))))
                 DuckDB.end_row(appender)
@@ -1844,20 +1834,21 @@ function _flush_to_db!(
         BufferMutation{TabularBodyBatch},
     },
 )::Nothing
+    ## The appends of each payload table. A batch has room for all its entries in its first table,
+    ## so that the list does not grow step by step.
     deleted = Tuple{UInt16,UInt32}[]
-    appends = sizehint!(Pair{Tuple{UInt16,UInt32},TabularBodyBatch}[], length(batch))
+    groups = Dict{UInt16,Vector{Pair{Tuple{UInt16,UInt32},TabularBodyBatch}}}()
     for (location, mutation) in batch
         if mutation.kind === BUFFER_DELETE
             push!(deleted, location)
         elseif mutation.kind === BUFFER_APPEND
+            appends = get!(groups, location[1]) do
+                sizehint!(Pair{Tuple{UInt16,UInt32},TabularBodyBatch}[], isempty(groups) ? length(batch) : 0)
+            end
             push!(appends, location => something(mutation.row))
         else
             error("TabularFamilyStore replaces physical data with delete plus append, never edit")
         end
-    end
-    groups = Dict{UInt16,Vector{Pair{Tuple{UInt16,UInt32},TabularBodyBatch}}}()
-    for append in appends
-        push!(get!(() -> Pair{Tuple{UInt16,UInt32},TabularBodyBatch}[], groups, append.first[1]), append)
     end
     ## The flush has three transactions, so that several tasks can append the payload rows. A
     ## reader finds a payload through `item_data`, which is written last.
@@ -1875,13 +1866,13 @@ function _flush_to_db!(
                 (storage_id, collect(columns), collect(types)))
         end
     end
-    isempty(appends) && return nothing
+    isempty(groups) && return nothing
 
     ## Each task takes parts of the payloads of one table until none is left.
-    parts = Channel{Tuple{UInt16,Vector{Pair{Tuple{UInt16,UInt32},TabularBodyBatch}}}}(Inf)
+    parts = Channel{Tuple{UInt16,UnitRange{Int}}}(Inf)
     for (storage_id, storage_appends) in groups,
-            part in Iterators.partition(storage_appends, cld(length(storage_appends), PAYLOAD_APPEND_TASKS))
-        put!(parts, (storage_id, collect(part)))
+            part in Iterators.partition(eachindex(storage_appends), cld(length(storage_appends), PAYLOAD_APPEND_TASKS))
+        put!(parts, (storage_id, part))
     end
     close(parts)
     tasks = map(store.append_connections) do connection
@@ -1891,7 +1882,7 @@ function _flush_to_db!(
                 _append_table!(connection, _payload_table_name(storage_id)) do appender
                     ## The payloads of one storage id have the same shape: `append!` gives it from
                     ## the shape.
-                    for (location, entry) in part
+                    for (location, entry) in view(groups[storage_id], part)
                         body_columns = Tables.columns(entry.body)
                         _append_rows!(appender, location[2], _payload_rows(entry.body),
                             ntuple(i -> Tables.getcolumn(body_columns, i), length(columns)))
@@ -1905,7 +1896,7 @@ function _flush_to_db!(
 
     _transaction(store.writer.connection) do
         _append_table!(store.writer.connection, "item_data") do appender
-            for (location, entry) in appends
+            for storage_appends in values(groups), (location, entry) in storage_appends
                 foreach(value -> DuckDB.append(appender, value), entry.id)
                 DuckDB.append(appender, location[1])
                 DuckDB.append(appender, location[2])
