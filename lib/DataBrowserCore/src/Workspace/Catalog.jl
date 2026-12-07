@@ -47,7 +47,7 @@
 const CATALOG_FILENAME = "catalog.lmdb"
 
 # The version of the layout of the entries; a file of another version is emptied.
-const CATALOG_VERSION = UInt32(11)
+const CATALOG_VERSION = UInt32(12)
 
 # The version of the layout of an entry of the selections, the first bytes of the entry; an entry
 # of another version is dropped.
@@ -619,6 +619,9 @@ function take_batch!(catalog_file::CatalogFile, catalog::Catalog)::Batch
     ## `map` over the tuples, so that the loop over the keys knows the function that encodes them.
     tables = ((written.items, encode_item), (written.computations, encode_computation),
         (written.edges, encode_edge), (written.values, encode_value))
+    ## The owner and the fingerprint of each item go to `listed` too.
+    empty!(batch.listed)
+    foreach(x -> push!(batch.listed, (Int32(x), catalog.owner[IdKey(x)].index, catalog.fingerprint[IdKey(x)])), written.items.keys)
     map(tables, batch.entries) do (changes, encode_entry), entries
         empty!(entries)
         for key in changes.keys
@@ -663,6 +666,10 @@ function take_batch!(catalog_file::CatalogFile, catalog::Catalog)::Batch
     return batch
 end
 
+# The entry of `listed` in `catalog.lmdb`: the key of the owner of an item in the high 64 bits, and
+# the fingerprint of its source item in the low 64 bits.
+listed_entry(owner::Int32, fingerprint::UInt64)::UInt128 = UInt128(reinterpret(UInt32, owner)) << 64 | fingerprint
+
 # Whether the bookkeeper wrote an entry since the last batch.
 has_changes(catalog::Catalog) = !all(isempty, catalog.written) || !isempty(catalog.ids.added)
 
@@ -697,6 +704,7 @@ function write_batch!(catalog_file::CatalogFile, batch::Batch)::Nothing
                 start = stop
             end
             foreach(((x, n),) -> LMDB.put!(txn, catalog_file.ids, x, Ref(n)), batch.ids)
+            foreach(((x, owner, fingerprint),) -> LMDB.put!(txn, catalog_file.listed, Ref(UInt32(x)), Ref(listed_entry(owner, fingerprint))), batch.listed)
             bytes = Vector{UInt8}(undef, 13)
             for (key, c, joins) in batch.coded
                 code_list_key!(bytes, key, c)
@@ -851,6 +859,9 @@ function open_catalog_file(path::AbstractString, project::AbstractProject; rebui
         coded = LMDB.Database(txn, "$prefix coded"; flags=LMDB.MDB_CREATE)
         (rebuild || version != CATALOG_VERSION) && LMDB.drop(txn, coded)
         push!(dbs, coded)
+        listed = LMDB.Database(txn, "$prefix listed"; flags=integer)
+        (rebuild || version != CATALOG_VERSION) && LMDB.drop(txn, listed)
+        push!(dbs, listed)
     end
     return CatalogFile(env, dbs..., IdDict{Type,UInt32}(), Type[], ReentrantLock(), Batch(), false, 0.0)
 end
@@ -1072,7 +1083,7 @@ end
 # Remove every entry of `catalog` but its selections, which keeps its version.
 function empty_catalog_file!(catalog_file::CatalogFile)::Nothing
     @lock WRITE_LOCK transaction(catalog_file.env) do txn
-        foreach(db -> LMDB.drop(txn, db), (catalog_file.items, catalog_file.computations, catalog_file.edges, catalog_file.values, catalog_file.members, catalog_file.taken, catalog_file.types, catalog_file.ids, catalog_file.coded))
+        foreach(db -> LMDB.drop(txn, db), (catalog_file.items, catalog_file.computations, catalog_file.edges, catalog_file.values, catalog_file.members, catalog_file.taken, catalog_file.types, catalog_file.ids, catalog_file.coded, catalog_file.listed))
         LMDB.delete!(txn, catalog_file.info, "counts")
         LMDB.delete!(txn, catalog_file.info, "closed")
         LMDB.delete!(txn, catalog_file.info, "sources")
