@@ -20,6 +20,13 @@ computation into memory, with its edges and the members of every group. The ids,
 metadata of the items also stay in memory once read. Both should load from `catalog.lmdb` a page at
 a time, on first use, as items and values do, so that opening reads none of them.
 
+A page that loads also stays in memory until the workspace closes, so work that goes over every
+item, such as the scan for the source items that left, still holds the whole catalog in memory.
+The catalog should keep a fixed number of pages: a page leaves memory once `catalog.lmdb` has every
+change of its entries, and a page with changes still to write stays until the next batch. Then the
+memory of a *paged* column depends only on the pages in use, and only the columns kept *in memory*
+grow with the workspace.
+
 ## Opening a view
 
 Opening, or reopening, a view does not load the whole workspace. Opening initializes the view
@@ -47,9 +54,10 @@ through every value to find them.
 | Step | What it does |
 | --- | --- |
 | 1 | Read ids, labels and metadata from disk, only for the items that a view shows. |
-| 2 | Load the entries of computations from `catalog.lmdb` a page at a time, on first use. |
-| 3 | Read the workspace through every view with `read(workspace, view)` ([views.md](views.md#steps)). |
-| 4 | Note replaced values for their stores when they are replaced, so that closing takes constant time. |
+| 2 | Keep a fixed number of pages in memory: a page whose changes are written leaves it. |
+| 3 | Load the entries of computations from `catalog.lmdb` a page at a time, on first use. |
+| 4 | Read the workspace through every view with `read(workspace, view)` ([views.md](views.md#steps)). |
+| 5 | Note replaced values for their stores when they are replaced, so that closing takes constant time. |
 
 Each step ends with `bench/status.txt` measured and committed.
 
