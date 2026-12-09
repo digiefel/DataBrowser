@@ -751,7 +751,8 @@ chain of computations whose functions change what they take and what they return
   `missing`) go whole into `stored_values`. One `Writer` task per DuckDB file flushes queued table
   mutations every `2.0` s or when a buffer reaches its weight limit (`2_000_000` table rows, or
   `1/16` of DuckDB's `1024 MiB` page limit for serialized blobs), executing queries and commits on
-  DuckDB's own threads (`gc_safe=true`) so Julia threads stay free. If a disk flush throws, the
+  DuckDB's own threads (`gc_safe=true`) so Julia threads stay free. Each read takes a connection of its own from a pool
+  of the file, which it gives back after, so reads on several threads run at once. If a disk flush throws, the
   file stops accepting writes for the rest of the session. Opening the file reads none of its
   values: `learn!` looks up which tables hold a key, and the place of its data, the first time that
   `read` or `haskey` needs it, and the store keeps them, with those of each key that it writes or

@@ -347,10 +347,6 @@ mutable struct DuckDBStore <: DataBrowserAPI.AbstractStore
     ## The revisions of the values that the workspace has, by the name of their type, once `prune!`
     ## gave them: closing deletes the earlier versions of their items.
     live::Union{Nothing,Dict{String,Set{UInt64}}}
-    ## The connection of `learn!`, which looks up keys in the file without holding `lock`, and the
-    ## lock that it holds instead.
-    lookup::DuckDB.Connection
-    lookup_lock::ReentrantLock
 end
 
 # Whether the fields of `store` hold all there is to know about the key `stored`.
@@ -424,8 +420,7 @@ function open_duckdb_store(path::String)
         for table in ("stored_values", "stored_value_parts", "stored_item_types", "item_data")), " AND ") * " AS all_known")).all_known
     store = DuckDBStore(path, lock, database, serialized, WriteQueue(lock), writer, Set{StoredKey}(),
         serialized_rows, tables, shell_rows, part_rows, Dict{StoredKey,Int}(), Set{StoredKey}(), metadata_rows,
-        Set{StoredKey}(), all_known, forgotten, nothing,
-        DBInterface.connect(database), ReentrantLock())
+        Set{StoredKey}(), all_known, forgotten, nothing)
     start!(store.queue, store)
     return store
 end
@@ -457,19 +452,19 @@ function learn!(store::DuckDBStore, keys::AbstractVector{StoredKey})::Nothing
     unknown = @lock store.lock unique!([key for key in keys if !known(store, key)])
     isempty(unknown) && return nothing
     items, serialized, parts = StoredKey[], StoredKey[], Dict{StoredKey,Int}()
-    @lock store.lookup_lock begin
+    _with_reader(store.writer) do lookup
         _require_open(store.tables)
         for type in unique(first.(unknown))
             revisions = [revision for (other, revision) in unknown if other == type]
             condition = "WHERE type = ? AND revision IN (" * join(fill("?", length(revisions)), ", ") * ")"
             parameters = Any[type; revisions]
-            for row in _execute_on_duckdb_threads(store.lookup, "SELECT revision FROM stored_item_types $condition", parameters)
+            for row in _execute_on_duckdb_threads(lookup, "SELECT revision FROM stored_item_types $condition", parameters)
                 push!(items, (type, UInt64(row.revision)))
             end
-            for row in _execute_on_duckdb_threads(store.lookup, "SELECT revision FROM stored_values $condition", parameters)
+            for row in _execute_on_duckdb_threads(lookup, "SELECT revision FROM stored_values $condition", parameters)
                 push!(serialized, (type, UInt64(row.revision)))
             end
-            for row in _execute_on_duckdb_threads(store.lookup,
+            for row in _execute_on_duckdb_threads(lookup,
                     "SELECT revision, count(*) AS parts FROM stored_value_parts $condition GROUP BY revision", parameters)
                 parts[(type, UInt64(row.revision))] = Int(row.parts)
             end
@@ -799,7 +794,6 @@ function Base.close(store::DuckDBStore)
         ## the opening into the file, so closing after a scan grows with its items (0.5 s at 40,000).
         istaskfailed(store.writer.task) || _run(store.serialized, "CHECKPOINT")
         DBInterface.close!(store.serialized)
-        @lock store.lookup_lock DBInterface.close!(store.lookup)
         DBInterface.close!(store.database)
     end
     return nothing

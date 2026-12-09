@@ -270,15 +270,89 @@ function _weight end
 # them, and the writer writes one batch after the other: a delete and a later append of one key
 # reach the file in that order.
 
+# A free connection of a pool, and the one below it on the stack.
+struct FreeConnection
+    connection::DuckDB.Connection
+    below::Union{Nothing,FreeConnection}
+end
+
+"""
+The connections on which the stores of one database file read. A read takes a free connection from
+the pool, or opens a new one when none is free, and gives it back when it ends, so each read that
+runs at the moment has a connection of its own: DuckDB runs their queries at once, and no read
+waits for another. The free connections form a stack whose top an atomic swap changes, so taking and
+giving back take no lock. The pool keeps at most as many connections as reads ran at once.
+"""
+mutable struct ConnectionPool
+    const database::DuckDB.DB
+    @atomic free::Union{Nothing,FreeConnection}
+    ## The reads that hold a connection now, which closing waits for.
+    @atomic reading::Int
+    @atomic closed::Bool
+end
+
+ConnectionPool(database::DuckDB.DB) = ConnectionPool(database, nothing, 0, false)
+
+# Call `f` with a connection of the pool of `writer` that no other read uses meanwhile.
+function _with_reader(f, writer)
+    pool = writer.readers
+    @atomic pool.reading += 1
+    try
+        (@atomic pool.closed) && error("cache store is closed")
+        connection = _take!(pool)
+        try
+            return f(connection)
+        finally
+            _give_back!(pool, connection)
+        end
+    finally
+        @atomic pool.reading -= 1
+    end
+end
+
+function _take!(pool::ConnectionPool)::DuckDB.Connection
+    top = @atomic pool.free
+    while top !== nothing
+        top, taken = @atomicreplace pool.free top => top.below
+        taken && return top.connection
+    end
+    return DBInterface.connect(pool.database)
+end
+
+function _give_back!(pool::ConnectionPool, connection::DuckDB.Connection)::Nothing
+    top = @atomic pool.free
+    while true
+        top, given = @atomicreplace pool.free top => FreeConnection(connection, top)
+        given && return nothing
+    end
+end
+
+# Close every connection of the pool, once the reads that hold one end. A read that starts later
+# finds the pool closed.
+function Base.close(pool::ConnectionPool)::Nothing
+    @atomic pool.closed = true
+    while (@atomic pool.reading) > 0
+        yield()
+    end
+    top = @atomicswap pool.free = nothing
+    while top !== nothing
+        DBInterface.close!(top.connection)
+        top = top.below
+    end
+    return nothing
+end
+
 """
     Writer(database)
 
 The writer of a database file: one task that writes the queued changes of every store of the file,
-on one connection. The stores of the file share its lock for their queues.
+on one connection. The stores of the file share its lock for their queues, and read on the
+connections of its pool.
 """
 mutable struct Writer
     const database::DuckDB.DB
     const connection::DuckDB.Connection
+    const readers::ConnectionPool
     const condition::Base.Threads.Condition
     const stores::Vector{AbstractDatabaseStore}
     ## The number of times that a flush took the queues or ended, so that a read can tell whether
@@ -288,7 +362,7 @@ mutable struct Writer
     closing::Bool
     task::Task
     function Writer(database::DuckDB.DB)
-        writer = new(database, DBInterface.connect(database), Base.Threads.Condition(),
+        writer = new(database, DBInterface.connect(database), ConnectionPool(database), Base.Threads.Condition(),
             AbstractDatabaseStore[], 0, time(), false)
         writer.task = Base.Threads.@spawn _write_loop!(writer)
         return writer
@@ -296,9 +370,6 @@ mutable struct Writer
 end
 
 mutable struct RowStore{K,R} <: AbstractDatabaseStore{K,R}
-    read_connection::DuckDB.Connection
-    ## DuckDB connections are not thread-safe; every read_connection use holds this lock.
-    read_lock::ReentrantLock
     writer::Writer
     table_name::String
     quoted_table::String
@@ -325,8 +396,6 @@ function RowStore{K,R}(
     quoted_table = _quote_identifier(table)
     quoted_key_columns = String[_quote_identifier(String(column)) for column in key_symbols]
     store = RowStore{K,R}(
-        DBInterface.connect(writer.database),
-        ReentrantLock(),
         writer,
         String(table),
         quoted_table,
@@ -488,8 +557,6 @@ and built again. New columns are added with `ALTER TABLE ADD COLUMN` when the bu
 written.
 """
 mutable struct WideRowStore{K} <: AbstractDatabaseStore{K,Dict{Symbol,Any}}
-    read_connection::DuckDB.Connection
-    read_lock::ReentrantLock
     writer::Writer
     table_name::String
     quoted_table::String
@@ -521,7 +588,7 @@ function WideRowStore{K}(
 ) where {K<:Tuple}
     key_symbols = Tuple(Symbol(String(column)) for column in key_columns)
     quoted_table = _quote_identifier(table)
-    read_connection = DBInterface.connect(writer.database)
+    read_connection = _take!(writer.readers)
     columns = Dict{Symbol,MetadataColumn}()
     for row in _execute_on_duckdb_threads(read_connection,
             "SELECT column_name, metadata_name, julia_type, sql_type FROM wide_columns WHERE table_name = ?",
@@ -541,9 +608,8 @@ function WideRowStore{K}(
         name = Symbol(String(row.column_name))
         name in key_symbols || push!(column_order, name)
     end
+    _give_back!(writer.readers, read_connection)
     store = WideRowStore{K}(
-        read_connection,
-        ReentrantLock(),
         writer,
         String(table),
         quoted_table,
@@ -660,12 +726,12 @@ function Base.read(store::WideRowStore{K}, condition::String="", parameters=(); 
         end
         filter!(name -> columns[name].type !== nothing, stored_columns)
         rows = Dict{K,Dict{Symbol,Any}}()
-        lock(store.read_lock) do
+        _with_reader(store.writer) do connection
             ## The file may have closed since the read started.
             _require_open(store)
             ## Column by column: a vector of each column holds its values with their own type.
             table = Tables.columntable(_execute_on_duckdb_threads(
-                store.read_connection, "SELECT * FROM $(store.quoted_table) $condition", parameters))
+                connection, "SELECT * FROM $(store.quoted_table) $condition", parameters))
             keys = [convert(K, key) for key in zip((getproperty(table, column) for column in store.key_columns)...)]
             dicts = [rows[key] = Dict{Symbol,Any}() for key in keys]
             for name in stored_columns
@@ -943,9 +1009,6 @@ const PAYLOAD_APPEND_TASKS = 4
 
 mutable struct TabularFamilyStore <:
                AbstractDatabaseStore{Tuple{UInt16,UInt32},TabularBodyBatch}
-    read_connection::DuckDB.Connection
-    ## DuckDB connections are not thread-safe; every read_connection use holds this lock.
-    read_lock::ReentrantLock
     writer::Writer
     ## One connection for each task that appends payload rows during a flush.
     append_connections::Vector{DuckDB.Connection}
@@ -967,7 +1030,7 @@ function TabularFamilyStore(
 )::TabularFamilyStore
     weight_limit === nothing || weight_limit > 0 ||
         throw(ArgumentError("cache buffer row limit must be positive"))
-    read_connection = DBInterface.connect(writer.database)
+    read_connection = _take!(writer.readers)
     _run(writer.connection, """
         CREATE TABLE IF NOT EXISTS item_data(
             type VARCHAR,
@@ -1006,9 +1069,8 @@ function TabularFamilyStore(
     end
     max_seq < typemax(UInt32) ||
         error("Processed-data cache exhausted its UInt32 sequence space")
+    _give_back!(writer.readers, read_connection)
     store = TabularFamilyStore(
-        read_connection,
-        ReentrantLock(),
         writer,
         [DBInterface.connect(writer.database) for _ in 1:PAYLOAD_APPEND_TASKS],
         Dict{Tuple{UInt16,UInt32},BufferMutation{TabularBodyBatch}}(),
@@ -1220,14 +1282,14 @@ end
 # session, with their containers and numbers of rows, for `learn_locations!`.
 function read_locations(store::TabularFamilyStore, keys::AbstractVector{StoredKey})::Vector{Tuple{StoredKey,Tuple{UInt16,UInt32},String,Int}}
     found = Tuple{StoredKey,Tuple{UInt16,UInt32},String,Int}[]
-    lock(store.read_lock) do
+    _with_reader(store.writer) do connection
         ## The file may have closed since the read started.
         _require_open(store)
         for type in unique(first.(keys))
             revisions = [revision for (other, revision) in keys if other == type]
             sql = "SELECT revision, storage_id, seq, container, rows FROM item_data WHERE type = ? AND revision IN (" *
                 join(fill("?", length(revisions)), ", ") * ")"
-            for row in _execute_on_duckdb_threads(store.read_connection, sql, Any[type; revisions])
+            for row in _execute_on_duckdb_threads(connection, sql, Any[type; revisions])
                 push!(found, ((type, UInt64(row.revision)), (UInt16(row.storage_id), UInt32(row.seq)), String(row.container), Int(row.rows)))
             end
         end
@@ -1367,11 +1429,11 @@ function Base.read(store::RowStore{K,R}, condition::String="", parameters=(); wa
             store.writer.flushes
         end
         rows = Dict{K,R}()
-        lock(store.read_lock) do
+        _with_reader(store.writer) do connection
             ## The file may have closed since the read started.
             _require_open(store)
             table = Tables.columntable(_execute_on_duckdb_threads(
-                store.read_connection, "SELECT * FROM $(store.quoted_table) $condition", parameters))
+                connection, "SELECT * FROM $(store.quoted_table) $condition", parameters))
             _rows!(rows, table, store.key_columns)
         end
         stable = lock(store.writer.condition) do
@@ -1469,10 +1531,10 @@ function _read_direct(store::TabularFamilyStore, table::String, rows::Dict{UInt3
     selected = join([MB_SEQ_COLUMN; MB_ROW_COLUMN; _quote_identifier.(collect(names))], ", ")
     placeholders = join(fill("?", length(seqs)), ", ")
     runs = Run[]
-    complete = lock(store.read_lock) do
+    complete = _with_reader(store.writer) do connection
         ## The file may have closed since the read started.
         _require_open(store)
-        result = _execute_on_duckdb_threads(store.read_connection,
+        result = _execute_on_duckdb_threads(connection,
             "SELECT $selected FROM $table WHERE $MB_SEQ_COLUMN IN ($placeholders)", seqs)
         try
             while (chunk = DuckDB.nextDataChunk(result)) !== missing
@@ -1508,10 +1570,10 @@ function _read_converted(store::TabularFamilyStore, table::String, rows::Dict{UI
     placeholders = join(fill("?", length(seqs)), ", ")
     ## One materialized query, which DuckDB runs on all threads. Its rows come in no order; each
     ## value goes to its place from the seq and row columns.
-    result = lock(store.read_lock) do
+    result = _with_reader(store.writer) do connection
         ## The file may have closed since the read started.
         _require_open(store)
-        Tables.columntable(_execute_on_duckdb_threads(store.read_connection,
+        Tables.columntable(_execute_on_duckdb_threads(connection,
             "SELECT * FROM $table WHERE $MB_SEQ_COLUMN IN ($placeholders)", seqs))
     end
     data_names = Tuple(name for name in keys(result) if name ∉ (seq_name, row_name))
@@ -1851,11 +1913,11 @@ function close!(writer::Writer)::Nothing
     end
     try
         for store in writer.stores
-            ## A read that holds the connection ends first; the next one finds the store closed.
-            hasfield(typeof(store), :read_connection) && lock(() -> DBInterface.close!(store.read_connection), store.read_lock)
             store isa TabularFamilyStore && foreach(DBInterface.close!, store.append_connections)
         end
     finally
+        ## A read that holds a connection ends first; the next one finds the store closed.
+        close(writer.readers)
         DBInterface.close!(writer.connection)
     end
     return nothing

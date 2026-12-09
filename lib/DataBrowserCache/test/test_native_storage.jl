@@ -207,3 +207,17 @@ end
     keyed = Dict([1] => "one")
     @test safe_copy(keyed)[[1]] == "one"
 end
+
+@testset "a DuckDB store reads on several tasks at once" begin
+    mktempdir() do dir
+        path = joinpath(dir, "values.duckdb")
+        store = DuckDBStore(path)
+        foreach(k -> write(store, k, table("v$k", [Float64(k)])), 1:200)
+        close(store)
+        # Reopened, the store reads every value from the file, four tasks at once.
+        store = DuckDBStore(path)
+        found = fetch.([Threads.@spawn([read(store, TableItem, k).data.x for k in task:4:200]) for task in 1:4])
+        @test all(task -> found[task] == [[Float64(k)] for k in task:4:200], 1:4)
+        close(store)
+    end
+end
