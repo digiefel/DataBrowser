@@ -739,9 +739,11 @@ chain of computations whose functions change what they take and what they return
   keyed by two plain columns, `type` (`VARCHAR`, holding `string(T)`) and `revision` (`UBIGINT`,
   holding the `UInt64` revision). Beyond its queues and DuckDB's page buffer, it keeps in memory
   only the key of each value that it knows, and the place of the data of each item in its tables:
-  `read` takes the id, the type and the metadata of an item from the file. `write` pushes `(key, value)` onto a bounded `WriteQueue` (`Channel` of 256
-  entries, keeping `pending` readable by `read_hit` meanwhile). A `prepare!` task drains that
-  channel: for an `AbstractDataItem` that `reconstruct(T, id, data, metadata)` can rebuild, it puts
+  `read` takes the id, the type and the metadata of an item from the file. `write` and `delete!` push `(key, value)` onto a bounded `WriteQueue`, a ring of 256
+  places that tasks fill and empty without locks, and a deletion travels as a `Deleted` value, so
+  that one task applies writes and deletions in their order. Meanwhile `pending`, a map without
+  locks, gives `read` the value or the deletion that waits. A `prepare!` task drains that
+  ring: for an `AbstractDataItem` that `reconstruct(T, id, data, metadata)` can rebuild, it puts
   metadata into `WideRowStore` (`stored_item_metadata`, with one typed DuckDB column
   `name::JuliaType` per metadata name and Julia type via `StructUtils.lower` / `make`), puts
   `StoredShell` (`id` and serialized type) into `stored_item_types`, and puts `data(item)` either

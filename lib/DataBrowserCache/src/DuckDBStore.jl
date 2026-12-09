@@ -317,8 +317,7 @@ const SerializedRow = @NamedTuple{type::String, revision::UInt64, id::Union{Miss
 
 mutable struct DuckDBStore <: DataBrowserAPI.AbstractStore
     path::String
-    ## Held for `queue.pending`, `serialized` and the fields that follow it; the table
-    ## store has its own lock.
+    ## Held for `serialized` and the fields that follow it; the table store has its own lock.
     lock::ReentrantLock
     database::DuckDB.DB
     serialized::DuckDB.Connection
@@ -418,7 +417,7 @@ function open_duckdb_store(path::String)
     ## In a file without values, every key is new and needs no lookup.
     all_known = only(_execute_on_duckdb_threads(serialized, "SELECT " * join(("NOT EXISTS (SELECT 1 FROM $table)"
         for table in ("stored_values", "stored_value_parts", "stored_item_types", "item_data")), " AND ") * " AS all_known")).all_known
-    store = DuckDBStore(path, lock, database, serialized, WriteQueue(lock), writer, Set{StoredKey}(),
+    store = DuckDBStore(path, lock, database, serialized, WriteQueue(), writer, Set{StoredKey}(),
         serialized_rows, tables, shell_rows, part_rows, Dict{StoredKey,Int}(), Set{StoredKey}(), metadata_rows,
         Set{StoredKey}(), all_known, forgotten, nothing)
     start!(store.queue, store)
@@ -503,7 +502,6 @@ function prepare!(store::DuckDBStore, key::UInt64, value)::Nothing
             bytes = take!(buffer)
         end
         @lock store.lock begin
-            waiting(store.queue, key, value) || return nothing
             ## The value replaces what was written before under its key, also in an earlier session.
             ## After this deletion, `append!` writes a new key to the file without first deleting
             ## it there.
@@ -530,18 +528,16 @@ function prepare!(store::DuckDBStore, key::UInt64, value)::Nothing
                     value isa DataBrowserAPI.AbstractDataItem ? String(id(value)) : missing, bytes)))
                 push!(store.serialized_ids, stored)
             end
-            delete!(store.queue, typeof(value), key)
         end
+        done!(store.queue, key, value)
         ## `maxlog` limits the messages of each `_id`, so each type gives one warning.
         table || parts !== nothing || @warn("DuckDBStore keeps the data of the $(_described(typeof(value))) with " *
             "Julia's Serialization: another Julia version may fail to read it back, and DuckDB queries " *
             "cannot read it", maxlog=1, _id=(DuckDBStore, typeof(value)))
     catch error
         ## The value counts as missing, so the workspace computes it again when it needs it.
-        @lock store.lock begin
-            waiting(store.queue, key, value) && delete!(store.queue, typeof(value), key)
-            delete!(store, stored)
-        end
+        @lock store.lock delete!(store, stored)
+        done!(store.queue, key, value)
         @error("DuckDBStore failed to save one of the $(_described(typeof(value))): it counts as missing",
             exception=(error, catch_backtrace()), maxlog=1, _id=(prepare!, typeof(value)))
     end
@@ -560,8 +556,12 @@ function Base.read(store::DuckDBStore, ::Type{T}, keys::AbstractVector)::Vector{
     lowered = Pair{Int,Union{Nothing,StoredShell}}[]
     remaining = Int[]
     for position in eachindex(stored)
-        found = read_hit(store.queue, T, UInt64(keys[position]))
-        found === nothing ? push!(remaining, position) : (items[position] = something(found))
+        found = pending(store.queue, T, UInt64(keys[position]))
+        if found === nothing
+            push!(remaining, position)
+        elseif !(something(found) isa Deleted)
+            items[position] = safe_copy(something(found))
+        end
     end
     ## The id, the type and the metadata of the items among the rest, from the file or from the
     ## queues of its writer: one query for each table, type and `READ_BATCH_IDS` keys.
@@ -693,19 +693,25 @@ end
 
 function Base.haskey(store::DuckDBStore, ::Type{T}, key::Integer)::Bool where {T}
     stored = stored_key(T, key)
-    haskey(store.queue, T, UInt64(key)) && return true
+    found = pending(store.queue, T, UInt64(key))
+    found === nothing || return !(something(found) isa Deleted)
     learn!(store, [stored])
     return @lock store.lock begin
         stored in store.items || stored in store.serialized_ids || haskey(store.parts, stored)
     end
 end
 
+# The deletion goes through the queue of `write`, so that one task applies writes and deletions in
+# their order.
 function Base.delete!(store::DuckDBStore, ::Type{T}, key::Integer) where {T}
-    @lock store.lock begin
-        delete!(store.queue, T, UInt64(key))
-        delete!(store, stored_key(T, key))
-    end
+    put!(store.queue, UInt64(key), Deleted(T))
     return store
+end
+
+function prepare!(store::DuckDBStore, key::UInt64, deleted::Deleted)::Nothing
+    @lock store.lock delete!(store, stored_key(deleted.type, key))
+    done!(store.queue, key, deleted)
+    return nothing
 end
 
 # Delete the value under `stored`, its key in the file, from the file and from its queues. A key

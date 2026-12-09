@@ -906,67 +906,180 @@ Base.@assume_effects :foldable unchangeable(T::Type) = isconcretetype(T) && !ism
 # The queue of the values given to `write`
 
 """
-The values given to `write` of a store that the store has not prepared yet. `put!` only adds the
-value to a channel, so a worker never does work that grows with the size of the value, such as
-measuring or serializing it. The channel holds at most `WRITE_QUEUE_LENGTH` values, and `put!` waits
-while it is full: a store that saves more slowly than the workers compute holds back the workspace,
-which then runs only the jobs of what is viewed (see `UNWRITTEN` in DataBrowserCore), so that the
-values that wait take bounded memory. A task of the queue, started by `start!`, calls `prepare!(store, key, value)`
-for each value, in the order of `put!`. Until the store has prepared a value, `pending` keeps it under its type and key: a
-`read_hit` of the key gives a copy of it, and a later `put!` or `delete!` of the key replaces or
-removes it, so that `prepare!` skips the value it then takes from the channel.
+A queue of at most `capacity` values, a power of two, which any number of tasks add to with
+`put!` and one task takes from with `take!`, and no lock guards: each place of the ring holds a
+*turn*, the count of `put!` that may fill it next, and a `put!` claims a place with one
+compare-and-swap on `head`. A `put!` waits while the queue is full, and `take!` while it is empty,
+on an event that wakes them; the event guards no value.
+
+```text
+  put!:   claim head → place head % capacity, whose turn is head → fill it, turn = head + 1
+  take!:  place tail % capacity, whose turn is tail + 1 → empty it, turn = tail + capacity
+```
 """
-# The values that the channel of a `WriteQueue` holds, at most.
+mutable struct Ring{T}
+    places::Memory{Any}
+    turns::Memory{Threads.Atomic{Int}}
+    @atomic head::Int
+    ## Changed only by the task that takes.
+    @atomic tail::Int
+    @atomic closed::Bool
+    ## Whether the task that takes waits, and the number of tasks that wait to put.
+    @atomic taker_waits::Bool
+    @atomic putters_wait::Int
+    filled::Threads.Event
+    emptied::Threads.Event
+    function Ring{T}(capacity::Int) where {T}
+        ispow2(capacity) || throw(ArgumentError("the capacity of a ring is a power of two"))
+        new{T}(Memory{Any}(undef, capacity), Memory{Threads.Atomic{Int}}([Threads.Atomic{Int}(n) for n in 0:capacity-1]),
+            0, 0, false, false, 0, Threads.Event(true), Threads.Event(true))
+    end
+end
+
+# Add `value` to `ring` if it has room, and say whether it had.
+function try_put!(ring::Ring{T}, value::T)::Bool where {T}
+    capacity = length(ring.places)
+    head = @atomic ring.head
+    while true
+        turn = ring.turns[(head & (capacity - 1)) + 1]
+        ahead = turn[] - head
+        if ahead == 0
+            head, claimed = @atomicreplace ring.head head => head + 1
+            claimed || continue
+            @inbounds ring.places[(head & (capacity - 1)) + 1] = value
+            turn[] = head + 1
+            (@atomic ring.taker_waits) && notify(ring.filled)
+            return true
+        elseif ahead < 0
+            return false
+        else
+            head = @atomic ring.head
+        end
+    end
+end
+
+function Base.put!(ring::Ring{T}, value::T)::Nothing where {T}
+    while true
+        (@atomic ring.closed) && throw(InvalidStateException("the queue is closed", :closed))
+        try_put!(ring, value) && return nothing
+        @atomic ring.putters_wait += 1
+        ## A `take!` that made room before the count rose woke nobody, so the room is looked at again.
+        try_put!(ring, value) && (@atomic ring.putters_wait -= 1; return nothing)
+        wait(ring.emptied)
+        @atomic ring.putters_wait -= 1
+        ## `close` wakes one task that waits to put; that task wakes the next.
+        (@atomic ring.closed) && notify(ring.emptied)
+    end
+end
+
+# The next value of `ring`, or `nothing` when it is empty.
+function try_take!(ring::Ring{T})::Union{Nothing,Some{T}} where {T}
+    capacity = length(ring.places)
+    tail = @atomic ring.tail
+    place = (tail & (capacity - 1)) + 1
+    turn = ring.turns[place]
+    turn[] == tail + 1 || return nothing
+    value = ring.places[place]::T
+    ## The place holds no value until a `put!` fills it again, so the garbage collector can free it.
+    ring.places[place] = nothing
+    turn[] = tail + capacity
+    @atomic ring.tail = tail + 1
+    (@atomic ring.putters_wait) > 0 && notify(ring.emptied)
+    return Some(value)
+end
+
+# The next value of `ring`, waiting while it is empty, or `nothing` once it is empty and closed.
+function Base.take!(ring::Ring{T})::Union{Nothing,Some{T}} where {T}
+    while true
+        found = try_take!(ring)
+        found === nothing || return found
+        @atomic ring.taker_waits = true
+        found = try_take!(ring)
+        found === nothing && !(@atomic ring.closed) && wait(ring.filled)
+        @atomic ring.taker_waits = false
+        found === nothing || return found
+        (@atomic ring.closed) && return try_take!(ring)
+    end
+end
+
+function Base.close(ring::Ring)::Nothing
+    @atomic ring.closed = true
+    notify(ring.filled)
+    notify(ring.emptied)
+    return nothing
+end
+
+"""
+The values given to `write` of a store, and its deletions, that the store has not applied yet.
+`put!` only adds the value to a [`Ring`](@ref), so a worker never does work that grows with the size
+of the value, such as measuring or serializing it. The ring holds at most `WRITE_QUEUE_LENGTH`
+values, and `put!` waits while it is full: a store that saves more slowly than the workers compute
+holds back the workspace, which then runs only the jobs of what is viewed (see `UNWRITTEN` in
+DataBrowserCore), so that the values that wait take bounded memory. A deletion goes through the
+ring as a `Deleted` value, so one task, started by `start!`, applies writes and deletions in the
+order of `put!`: it calls `prepare!(store, key, value)` for each.
+
+Until then, `pending` keeps each value under its type and key, without a lock (see
+[`KeyedValues`](@ref)): a read of the key gives a copy of it, or nothing after a deletion, and a
+later `put!` of the key replaces it, so that `prepare!` skips the value it then takes from the ring.
+When `prepare!` has applied a value, it calls `done!`, which removes it from `pending` unless a later
+`put!` replaced it.
+"""
+# The values that the ring of a `WriteQueue` holds, at most.
 const WRITE_QUEUE_LENGTH = 256
 
 mutable struct WriteQueue
-    ## The lock of the store, held for `pending`, so that `prepare!` adds a value to the store and
-    ## removes it from `pending` at once.
-    lock::ReentrantLock
-    pending::Dict{Tuple{Type,UInt64},Any}
+    pending::KeyedValues{Tuple{Type,UInt64},Any}
     ## The values in the order of `put!`.
-    inbox::Channel{Tuple{UInt64,Any}}
+    inbox::Ring{Tuple{UInt64,Any}}
     task::Task
-    WriteQueue(lock::ReentrantLock) =
-        new(lock, Dict{Tuple{Type,UInt64},Any}(), Channel{Tuple{UInt64,Any}}(WRITE_QUEUE_LENGTH))
+    WriteQueue() = new(KeyedValues{Tuple{Type,UInt64},Any}(), Ring{Tuple{UInt64,Any}}(WRITE_QUEUE_LENGTH))
 end
+
+# The deletion of the value of type `type` under a key. Each is its own object, so that `done!` of
+# one deletion keeps a later one.
+mutable struct Deleted
+    const type::Type
+end
+
+pending_type(value) = typeof(value)
+pending_type(deleted::Deleted) = deleted.type
 
 function prepare! end
 
 # Start the task that calls `prepare!(store, key, value)` for each value of `queue`, until `close`.
 function start!(queue::WriteQueue, store)::Nothing
-    queue.task = Threads.@spawn for (key, value) in queue.inbox
-        prepare!(store, key, value)
+    queue.task = Threads.@spawn while true
+        found = take!(queue.inbox)
+        found === nothing && break
+        prepare!(store, something(found)...)
     end
     return nothing
 end
 
 function Base.put!(queue::WriteQueue, key::UInt64, value)::Nothing
-    value = safe_copy(value)
-    @lock queue.lock queue.pending[(typeof(value), key)] = value
+    value isa Deleted || (value = safe_copy(value))
+    queue.pending[(pending_type(value), key)] = value
     put!(queue.inbox, (key, value))
     return nothing
 end
 
-"""Whether `value` waits in `queue` under `key`: no later `put!` or `delete!` of its key came."""
-waiting(queue::WriteQueue, key::UInt64, value)::Bool =
-    @lock queue.lock get(queue.pending, (typeof(value), key), nothing) === value
+"""Whether `value` waits in `queue` under `key`: no later `put!` of its key came."""
+waiting(queue::WriteQueue, key::UInt64, value)::Bool = get(queue.pending, (pending_type(value), key), nothing) === value
 
-"""`Some` copy of the value of type `T` that waits under `key`, or `nothing` when none waits."""
-function read_hit(queue::WriteQueue, ::Type{T}, key::UInt64)::Union{Nothing,Some} where {T}
-    found = @lock queue.lock get(queue.pending, (T, key), nothing)
-    return found === nothing ? nothing : Some(safe_copy(found))
+"""Remove `value`, which `prepare!` applied, from `pending`, unless a later `put!` replaced it."""
+done!(queue::WriteQueue, key::UInt64, value)::Nothing = delete_if!(queue.pending, (pending_type(value), key), value)
+
+"""
+`Some` value of type `T` that waits under `key`, or `Some(Deleted)` value for a deletion that
+waits, or `nothing` when nothing waits. The value is the one in `pending`: the caller copies it.
+"""
+function pending(queue::WriteQueue, ::Type{T}, key::UInt64)::Union{Nothing,Some} where {T}
+    found = get(queue.pending, (T, key), queue)
+    return found === queue ? nothing : Some(found)
 end
 
-Base.haskey(queue::WriteQueue, ::Type{T}, key::UInt64) where {T} =
-    @lock queue.lock haskey(queue.pending, (T, key))
-
-function Base.delete!(queue::WriteQueue, ::Type{T}, key::UInt64)::Nothing where {T}
-    @lock queue.lock delete!(queue.pending, (T, key))
-    return nothing
-end
-
-# The task prepares the values that wait, then ends.
+# The task applies the values that wait, then ends.
 function Base.close(queue::WriteQueue)::Nothing
     close(queue.inbox)
     wait(queue.task)
