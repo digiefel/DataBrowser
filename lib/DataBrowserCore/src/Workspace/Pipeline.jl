@@ -129,6 +129,8 @@ function upsert_source_item!(workspace::Workspace, opened::OpenSource, source_it
     ## The catalog keeps the type of the source item; `watch!` wrote the source item to its store.
     catalog.source_item[x] = typeof(source_item)
     catalog.owner[x] == opened.idkey || (catalog.owner[x] = opened.idkey)
+    ## The computations that lost this source item can run again: its store has it now.
+    isempty(catalog.lost) || filter!(((_, lost),) -> lost != id(source_item), catalog.lost)
     c = catalog.read[x]
     if c == NO_COMPUTATION
         c = add_read!(workspace, x)

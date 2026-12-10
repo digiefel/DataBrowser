@@ -1075,6 +1075,9 @@ mutable struct Catalog
     ## and the group processes that a request reached, whose members it asks for next (see `ask_members!`).
     const marks::Vector{ComputationKey}
     const settles::Vector{Tuple{ComputationKey,Bool}}
+    ## The computations whose last job lost a source item that neither its store nor its source can
+    ## give again, with the id of that source item: a request for one fails until it runs again.
+    const lost::Dict{ComputationKey,String}
     const ready::Vector{ComputationKey}
     const demanded::Vector{ComputationKey}
     const asks::Vector{ComputationKey}

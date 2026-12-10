@@ -353,6 +353,8 @@ again, such as one of a stream: the read stays stale until the source reports th
 struct LostSourceItem <: Exception
     id::String
 end
+Base.showerror(io::IO, lost::LostSourceItem) = print(io, "neither its store nor its source can give the source item ",
+    repr(lost.id), " again: the values made from it wait until the source reports it again")
 
 # The revision of the source item with the id `x` and the hash of its fingerprint `at`.
 source_item_revision(x::AbstractString, at::UInt64)::UInt64 = hash(at, hash(x))
@@ -1166,6 +1168,7 @@ function request_items!(workspace::Workspace, ids)::Bool
         catalog.versions.latest[n] == NO_COMPUTATION && error("The workspace has no value with the id \"$x\"")
         c = catalog.versions.latest[n]
         catalog.state[c] == ERRORED && error(last(catalog.errors[c]))
+        haskey(catalog.lost, c) && throw(LostSourceItem(catalog.lost[c]))
         done(catalog, c) && continue
         request!(catalog, c, VIEWED_ITEM)
         waiting = true
