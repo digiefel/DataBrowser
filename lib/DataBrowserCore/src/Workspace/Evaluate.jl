@@ -430,12 +430,40 @@ The value that a function receives for an argument that [`prepare_argument`](@re
 computed again with [`recompute_unstored!`](@ref) when a store lost it. For a vector of `Stored`,
 the values of one type are read together.
 """
-fetch_argument(workspace::Workspace, x::Stored) = only(fetch_argument(workspace, [x]))
+function fetch_argument(workspace::Workspace, x::Stored)
+    ## Most arguments are one value: it is read without grouping by type.
+    (x.vector || length(x.parts) != 1 || x.parts[1][1] === Nothing) && return only(fetch_argument(workspace, [x]))
+    type, at = x.parts[1]
+    place = workspace.stores[type]
+    value = place === nothing ? nothing : try
+        only(read(place, type, [at]))
+    catch error
+        @warn("A store could not read results: they are computed again", type, exception=(error, catch_backtrace()), maxlog=1)
+        nothing
+    end
+    value === nothing || return value
+    result = recompute_unstored!(workspace, x.computation)
+    return x.id == "" ? result : pick(result, x.id)
+end
 fetch_argument(workspace::Workspace, xs::Vector{Stored}) =
     Any[found !== nothing ? something(found) : let result = recompute_unstored!(workspace, x.computation)
         x.id == "" ? result : pick(result, x.id)
     end for (found, x) in zip(read_stored(workspace, xs), xs)]
-fetch_argument(workspace::Workspace, x::Reported) = only(fetch_reported(workspace, [x]))
+function fetch_argument(workspace::Workspace, x::Reported)
+    ## Most arguments are one source item: it is read without grouping by type and source.
+    place = workspace.stores[x.type]
+    value = place === nothing ? nothing : try
+        only(read(place, x.type, [x.at]))
+    catch error
+        @warn("A store could not read source items: they come from their sources again", type=x.type, exception=(error, catch_backtrace()), maxlog=1)
+        nothing
+    end
+    value === nothing || return value
+    given = Base.invokelatest(read, x.source, [x.id])
+    value = given === nothing ? nothing : only(given)
+    value === nothing && throw(LostSourceItem(x.id))
+    return value
+end
 fetch_argument(workspace::Workspace, xs::Vector{Reported}) = fetch_reported(workspace, xs)
 fetch_argument(workspace::Workspace, x::Tuple) = map(v -> fetch_argument(workspace, v), x)
 fetch_argument(workspace::Workspace, x::AbstractVector) =
