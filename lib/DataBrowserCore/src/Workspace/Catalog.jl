@@ -436,15 +436,18 @@ function encode_computation(io::IO, catalog_file::CatalogFile, catalog::Catalog,
     write(io, failure !== nothing)
     failure === nothing || (encode(io, catalog_file, String, first(failure)); encode(io, catalog_file, String, last(failure)))
     value = catalog.kind[c] == EVALUATE ? get(catalog.computation, c, nothing) : nothing
-    saved = value === nothing ? nothing : try
-        buffer = Bytes()
-        encode_call(buffer, catalog_file, value)
-        take!(buffer)
+    ## The call goes after room for its length, which is written once the call is: a call that
+    ## cannot be encoded takes no bytes.
+    length_at = room!(io, sizeof(UInt32))
+    saved = value === nothing ? 0 : try
+        start = position(io)
+        encode_call(io, catalog_file, value)
+        position(io) - start
     catch
-        nothing
+        io.size = length_at + sizeof(UInt32)
+        0
     end
-    write(io, UInt32(saved === nothing ? 0 : length(saved)))
-    saved === nothing || write(io, saved)
+    GC.@preserve io unsafe_store!(Ptr{UInt32}(pointer(io.data, length_at + 1)), UInt32(saved))
     ## Whether the value that it takes is `eager`, so that opening wants the computation without
     ## reading the values. A value that changes whether it is eager makes its calls stale, which
     ## writes them again.
