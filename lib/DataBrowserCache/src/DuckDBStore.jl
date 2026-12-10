@@ -228,7 +228,7 @@ replaces a value that it never read.
 """
 mutable struct ForgottenKeys <: AbstractDatabaseStore{StoredKey,Nothing}
     const writer::Writer
-    @atomic buffers::Buffers{StoredKey,Nothing,Nothing}
+    @atomic buffers::Buffers{StoredKey,Nothing}
     const weight_limit::Nothing
     function ForgottenKeys(writer::Writer)
         store = new(writer, Buffers{StoredKey,Nothing}(), nothing)
@@ -347,9 +347,9 @@ mutable struct DuckDBStore <: DataBrowserAPI.AbstractStore
     const metadata_rows::WideRowStore{StoredKey}
     ## What the store knows about each key that this session wrote, deleted or looked up in the file,
     ## so that writes and reads need no query to find a value. The task of the queue changes it, and
-    ## `learn!` adds the keys it looked up: each swaps the whole map. The file holds the rest of
-    ## the keys, unless it held no values when it opened, and so every key is known.
-    @atomic keys::PersistentMap{StoredKey,Held}
+    ## `learn!` adds the keys it looked up that no write changed meanwhile. The file holds the rest
+    ## of the keys, unless it held no values when it opened, and so every key is known.
+    const keys::KeyedValues{StoredKey,Held}
     const all_known::Bool
     const forgotten::ForgottenKeys
     ## The revisions of the values that the workspace has, by the name of their type, once `prune!`
@@ -357,20 +357,11 @@ mutable struct DuckDBStore <: DataBrowserAPI.AbstractStore
     @atomic live::Union{Nothing,Dict{String,Set{UInt64}}}
 end
 
-# Whether `keys`, what a store knows, holds all there is to know about the key `stored`.
-known(store::DuckDBStore, keys::PersistentMap, stored::StoredKey)::Bool = store.all_known || haskey(keys, stored)
+# Whether `store` knows all there is to know about the key `stored`.
+known(store::DuckDBStore, stored::StoredKey)::Bool = store.all_known || haskey(store.keys, stored)
 
-# What `keys` says about the value under `stored`.
-held(keys::PersistentMap, stored::StoredKey)::Held = get(keys, stored, NOT_HELD)
-
-# Swap what `store` knows for `change(keys)`, built again on the newer map while `learn!` swaps it first.
-function _swap_keys!(change, store::DuckDBStore)::Nothing
-    keys = @atomic store.keys
-    while true
-        keys, done = @atomicreplace store.keys keys => change(keys)
-        done && return nothing
-    end
-end
+# What `store` knows about the value under `stored`.
+held(store::DuckDBStore, stored::StoredKey)::Held = get(store.keys, stored, NOT_HELD)
 
 
 const OPEN_STORES = (lock=ReentrantLock(), paths=Dict{String,DuckDBStore}())
@@ -438,7 +429,7 @@ function open_duckdb_store(path::String)
     all_known = only(_execute_on_duckdb_threads(serialized, "SELECT " * join(("NOT EXISTS (SELECT 1 FROM $table)"
         for table in ("stored_values", "stored_value_parts", "stored_item_types", "item_data")), " AND ") * " AS all_known")).all_known
     store = DuckDBStore(path, database, serialized, WriteQueue(), writer, serialized_rows, tables, shell_rows,
-        part_rows, metadata_rows, PersistentMap{StoredKey,Held}(), all_known, forgotten, nothing)
+        part_rows, metadata_rows, KeyedValues{StoredKey,Held}(), all_known, forgotten, nothing)
     start!(store.queue, store)
     return store
 end
@@ -465,7 +456,7 @@ Base.write(store::DuckDBStore, key::Integer, value) = put!(store.queue, UInt64(k
 # query for each table and type. A key that a write or a deletion made known meanwhile keeps what
 # the store knows, since the file holds an older version of it.
 function learn!(store::DuckDBStore, keys::AbstractVector{StoredKey})::Nothing
-    unknown = (found = @atomic store.keys; unique!([key for key in keys if !known(store, found, key)]))
+    unknown = unique!([key for key in keys if !known(store, key)])
     isempty(unknown) && return nothing
     items, serialized, parts = StoredKey[], StoredKey[], Dict{StoredKey,Int}()
     _with_reader(store.writer) do lookup
@@ -488,16 +479,8 @@ function learn!(store::DuckDBStore, keys::AbstractVector{StoredKey})::Nothing
     end
     locations = read_locations(store.tables, unknown)
     items, serialized = Set(items), Set(serialized)
-    learned = Set{StoredKey}()
-    _swap_keys!(store) do keys
-        empty!(learned)
-        for key in unknown
-            known(store, keys, key) && continue
-            keys = set(keys, key, Held(key in items, key in serialized, get(parts, key, 0)))
-            push!(learned, key)
-        end
-        return keys
-    end
+    learned = Set{StoredKey}(key for key in unknown
+        if insert_new!(store.keys, key, Held(key in items, key in serialized, get(parts, key, 0))))
     ## The task of the queue may write or delete a learned key from now on: the place of its data
     ## then stays as that task left it.
     learn_locations!(store.tables, filter(found -> first(found) in learned, locations))
@@ -528,7 +511,7 @@ function prepare!(store::DuckDBStore, key::UInt64, value)::Nothing
             ## The value replaces what was written before under its key, also in an earlier session.
             ## After this deletion, `append!` writes a new key to the file without first deleting
             ## it there.
-            fresh = held(@atomic(store.keys), stored).item ? () : (stored,)
+            fresh = held(store, stored).item ? () : (stored,)
             delete!(store, stored)
             if item
                 ## TODO: when a code change gives a metadata name values of another type, each
@@ -548,7 +531,7 @@ function prepare!(store::DuckDBStore, key::UInt64, value)::Nothing
                 append!(store.serialized_rows, stored, SerializedRow((stored...,
                     value isa DataBrowserAPI.AbstractDataItem ? String(id(value)) : missing, bytes)))
             end
-            _swap_keys!(keys -> set(keys, stored, Held(item, !table && parts === nothing, parts === nothing ? 0 : length(parts))), store)
+            store.keys[stored] = Held(item, !table && parts === nothing, parts === nothing ? 0 : length(parts))
         end
         done!(store.queue, key, value)
         ## `maxlog` limits the messages of each `_id`, so each type gives one warning.
@@ -587,8 +570,9 @@ function Base.read(store::DuckDBStore, ::Type{T}, keys::AbstractVector)::Vector{
     ## The id, the type and the metadata of the items among the rest, from the file or from the
     ## queues of its writer: one query for each table, type and `READ_BATCH_IDS` keys.
     shells, metadata = Dict{StoredKey,StoredShell}(), Dict{StoredKey,Dict{Symbol,Any}}()
-    known_keys = @atomic store.keys
-    wanted = [stored[position] for position in remaining if held(known_keys, stored[position]).item]
+    ## What the store knew of each key when the read started.
+    known_keys = Dict(stored[position] => held(store, stored[position]) for position in remaining)
+    wanted = [stored[position] for position in remaining if known_keys[stored[position]].item]
     for type in unique(first.(wanted)), batch in Iterators.partition([key for key in wanted if key[1] == type], READ_BATCH_IDS)
         revisions = Set(last.(batch))
         condition = "WHERE type = ? AND revision IN (" * join(fill("?", length(revisions)), ", ") * ")"
@@ -598,7 +582,7 @@ function Base.read(store::DuckDBStore, ::Type{T}, keys::AbstractVector)::Vector{
     end
     for position in remaining
         key = stored[position]
-        shell, found = get(shells, key, nothing), held(known_keys, key)
+        shell, found = get(shells, key, nothing), known_keys[key]
         if found.serialized
             push!(serialized, position => shell)
         elseif found.parts > 0
@@ -625,7 +609,7 @@ function Base.read(store::DuckDBStore, ::Type{T}, keys::AbstractVector)::Vector{
             haskey(found, stored[position]) || continue
             if found[stored[position]] isa Unreadable
                 ## Unless a write replaced the value since this read looked at what the store knows.
-                held(@atomic(store.keys), stored[position]) == held(known_keys, stored[position]) &&
+                held(store, stored[position]) == known_keys[stored[position]] &&
                     delete!(store, T, keys[position])
                 continue
             end
@@ -659,7 +643,7 @@ end
 # The values in `stored_values` under `keys`, by key: the data of items, and values serialized
 # whole, or `Unreadable()` for one written by another Julia or package version. A value that waits
 # to be written comes from the queue of `serialized_rows`.
-function _read_serialized(store::DuckDBStore, keys::Vector{StoredKey}, ::PersistentMap)::Dict{StoredKey,Any}
+function _read_serialized(store::DuckDBStore, keys::Vector{StoredKey}, ::Dict{StoredKey,Held})::Dict{StoredKey,Any}
     found = Dict{StoredKey,Any}()
     buffers, bytes, written = (@atomic store.serialized_rows.buffers), Dict{StoredKey,Vector{UInt8}}(), StoredKey[]
     for key in keys
@@ -690,7 +674,7 @@ end
 struct Unreadable end
 
 # The values kept in parts under `keys`, by key, as `_read_serialized` gives them.
-function _read_parts(store::DuckDBStore, keys::Vector{StoredKey}, known_keys::PersistentMap)::Dict{StoredKey,Any}
+function _read_parts(store::DuckDBStore, keys::Vector{StoredKey}, known_keys::Dict{StoredKey,Held})::Dict{StoredKey,Any}
     found = Dict{StoredKey,Any}()
     rows = Dict{PartKey,Dict{Symbol,Any}}()
     ## One query for each type.
@@ -700,7 +684,7 @@ function _read_parts(store::DuckDBStore, keys::Vector{StoredKey}, known_keys::Pe
             Any[type; collect(revisions)]; wanted=key -> key[1] == type && key[2] in revisions))
     end
     for key in keys
-        parts = [get(rows, (key..., UInt32(part)), nothing) for part in 1:held(known_keys, key).parts]
+        parts = [get(rows, (key..., UInt32(part)), nothing) for part in 1:known_keys[key].parts]
         ## Written by another package version, or a part of a type that is not loaded: compute it again.
         found[key] = try _built(something.(parts)) catch; Unreadable() end
     end
@@ -712,7 +696,7 @@ function Base.haskey(store::DuckDBStore, ::Type{T}, key::Integer)::Bool where {T
     found = pending(store.queue, T, UInt64(key))
     found === nothing || return !(something(found) isa Deleted)
     learn!(store, [stored])
-    found = held(@atomic(store.keys), stored)
+    found = held(store, stored)
     return found.item || found.serialized || found.parts > 0
 end
 
@@ -733,13 +717,12 @@ end
 # that the store does not know leaves every table of the file by its key (see `ForgottenKeys`). Only
 # the task of the queue calls this.
 function Base.delete!(store::DuckDBStore, stored::StoredKey)
-    keys = @atomic store.keys
-    if !known(store, keys, stored)
-        _swap_keys!(keys -> set(keys, stored, NOT_HELD), store)
+    if !known(store, stored)
+        store.keys[stored] = NOT_HELD
         delete!(store.forgotten, stored)
         return store
     end
-    found = held(keys, stored)
+    found = held(store, stored)
     if found.item
         delete!(store.metadata_rows, stored)
         delete!(store.shell_rows, stored)
@@ -749,7 +732,7 @@ function Base.delete!(store::DuckDBStore, stored::StoredKey)
     for part in 1:found.parts
         delete!(store.part_rows, (stored..., UInt32(part)))
     end
-    found == NOT_HELD || _swap_keys!(keys -> set(keys, stored, NOT_HELD), store)
+    found == NOT_HELD || (store.keys[stored] = NOT_HELD)
     return store
 end
 

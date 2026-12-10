@@ -211,7 +211,44 @@ function delete_if!(values::KeyedValues{K}, key::K, value)::Nothing where {K}
     return nothing
 end
 
+"""
+Put under `key` in `values` the value that `change(previous)` gives, where `previous` is the value
+there or `nothing`, or delete `key` when it gives `nothing`; the previous value and the new one.
+While another task changes the same trie first, `change` runs again on the newer value.
+"""
+function update!(change, values::KeyedValues{K,R}, key::K)::Tuple{Union{Nothing,R},Union{Nothing,R}} where {K,R}
+    ## The loop of `swap_root!`, written out so that no closure holds the key and the result.
+    h = hash(key)
+    trie = root(values, h)
+    node = (@atomic trie.node)::Node
+    while true
+        found = find(node, h, key)
+        previous = found === nothing ? nothing : found.value::R
+        new = change(previous)::Union{Nothing,R}
+        changed = new === nothing ? (found === nothing ? node : removed(node, h, key)) :
+            inserted(node, Entry{K,R}(key, new, h, 0))
+        changed === node && return (previous, new)
+        node, done = @atomicreplace trie.node node => changed
+        done && return (previous, new)
+        node = node::Node
+    end
+end
+
+"""Put `value` under `key` in `values` unless it has a value there; whether it put it."""
+function insert_new!(values::KeyedValues{K,R}, key::K, value::R)::Bool where {K,R}
+    h, put = hash(key), Ref(false)
+    entry = Entry{K,R}(key, value, h, 0)
+    swap_root!(root(values, h)) do node
+        put[] = find(node, h, key) === nothing
+        put[] ? inserted(node, entry) : node
+    end
+    return put[]
+end
+
 Base.length(values::KeyedValues) = (n = Ref(0); each_entry(_ -> n[] += 1, values); n[])
+
+Base.Dict(values::KeyedValues{K,R}) where {K,R} =
+    (dict = Dict{K,R}(); each_entry(entry -> dict[entry.key] = entry.value, values); dict)
 
 function Base.append!(store::RecentValues{K,R}, key::K, value::R)::Nothing where {K,R}
     store.values[key] = value
@@ -257,48 +294,3 @@ function DataBrowserAPI.stored_size(store::RecentValues{K}, key::K)::Int where {
 end
 
 Base.length(store::RecentValues) = length(store.values)
-
-# A map that never changes
-
-"""
-A map from keys of type `K` to values of type `V` that never changes: `set` and `without` give a new
-map, which shares with the old one every node of its trie (see [`KeyedValues`](@ref)) but those on
-the path to the key. A store keeps such a map in an atomic field and swaps it whole, so that a reader
-sees every change of one swap, or none.
-"""
-struct PersistentMap{K,V}
-    root::Node
-    length::Int
-end
-
-PersistentMap{K,V}() where {K,V} = PersistentMap{K,V}(EMPTY, 0)
-
-Base.length(map::PersistentMap) = map.length
-Base.isempty(map::PersistentMap) = map.length == 0
-Base.empty(::PersistentMap{K,V}) where {K,V} = PersistentMap{K,V}()
-
-function Base.get(map::PersistentMap, key, default)
-    found = find(map.root, hash(key), key, 0)
-    return found === nothing ? default : found.value
-end
-
-Base.haskey(map::PersistentMap, key) = find(map.root, hash(key), key, 0) !== nothing
-
-"""A copy of `map` with `value` under `key`."""
-function set(map::PersistentMap{K,V}, key::K, value::V)::PersistentMap{K,V} where {K,V}
-    h = hash(key)
-    added = find(map.root, h, key, 0) === nothing
-    return PersistentMap{K,V}(inserted(map.root, Entry{K,V}(key, value, h, 0), 0), map.length + added)
-end
-
-"""A copy of `map` without `key`, or `map` itself when it has no value under `key`."""
-function without(map::PersistentMap{K,V}, key)::PersistentMap{K,V} where {K,V}
-    root = removed(map.root, hash(key), key, 0)
-    return root === map.root ? map : PersistentMap{K,V}(root, map.length - 1)
-end
-
-"""Call `f(key, value)` for each entry of `map`."""
-each_pair(f, map::PersistentMap)::Nothing = each_entry(entry -> f(entry.key, entry.value), map.root)
-
-Base.Dict(map::PersistentMap{K,V}) where {K,V} =
-    (dict = sizehint!(Dict{K,V}(), length(map)); each_pair((key, value) -> dict[key] = value, map); dict)

@@ -758,7 +758,8 @@ chain of computations whose functions change what they take and what they return
   file stops accepting writes for the rest of the session. Opening the file reads none of its
   values: `learn!` looks up which tables hold a key, and the place of its data, the first time that
   `read` or `haskey` needs it, and the store keeps them, with those of each key that it writes or
-  deletes in the session, in one map that a write swaps whole (`keys`). A file without values at open makes every key known.
+  deletes in the session, in a map without locks (`keys`). Each store of a table keeps its changes in
+  such a map too, which the writer takes whole once no task is adding to it. A file without values at open makes every key known.
   A key that the store never read and now deletes or replaces goes to `ForgottenKeys`, the first
   store of the `Writer`, whose flush deletes its rows from every table of values by their key before
   the rest of the batch. On `close`, `DuckDBStore` drains `WriteQueue`, flushes `Writer`, deletes the
