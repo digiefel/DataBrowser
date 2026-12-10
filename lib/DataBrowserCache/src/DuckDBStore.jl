@@ -221,15 +221,12 @@ the store is the first one of its writer. A store forgets a key in this way when
 replaces a value that it never read.
 """
 mutable struct ForgottenKeys <: AbstractDatabaseStore{StoredKey,Nothing}
-    writer::Writer
-    queued::Dict{StoredKey,BufferMutation{Nothing}}
-    writing::Dict{StoredKey,BufferMutation{Nothing}}
-    queued_weight::Int
-    writing_weight::Int
-    weight_limit::Nothing
+    const writer::Writer
+    @atomic buffers::Buffers{StoredKey,Nothing,Nothing}
+    const weight_limit::Nothing
     function ForgottenKeys(writer::Writer)
-        store = new(writer, Dict{StoredKey,BufferMutation{Nothing}}(), Dict{StoredKey,BufferMutation{Nothing}}(), 0, 0, nothing)
-        @lock writer.condition push!(writer.stores, store)
+        store = new(writer, Buffers{StoredKey,Nothing}(), nothing)
+        _register!(writer, store)
         return store
     end
 end
@@ -636,13 +633,11 @@ function _read_serialized(store::DuckDBStore, keys::Vector{StoredKey})::Dict{Sto
     @lock store.lock begin
         ## The file may have closed since the read started.
         _require_open(store.serialized_rows)
-        rows, bytes, written = store.serialized_rows, Dict{StoredKey,Vector{UInt8}}(), StoredKey[]
-        lock(rows.writer.condition) do
-            for key in keys
-                waiting, row = _read_mutation(rows.queued, key)
-                waiting || ((waiting, row) = _read_mutation(rows.writing, key))
-                waiting ? (row === nothing || (bytes[key] = row.value)) : push!(written, key)
-            end
+        buffers, bytes, written = (@atomic store.serialized_rows.buffers), Dict{StoredKey,Vector{UInt8}}(), StoredKey[]
+        for key in keys
+            waiting, row = _read_mutation(buffers.queued, key)
+            waiting || ((waiting, row) = _read_mutation(buffers.writing, key))
+            waiting ? (row === nothing || (bytes[key] = row.value)) : push!(written, key)
         end
         ## One query for each type.
         for type in unique(first.(written))

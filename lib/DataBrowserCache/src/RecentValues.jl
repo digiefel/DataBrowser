@@ -257,3 +257,48 @@ function DataBrowserAPI.stored_size(store::RecentValues{K}, key::K)::Int where {
 end
 
 Base.length(store::RecentValues) = length(store.values)
+
+# A map that never changes
+
+"""
+A map from keys of type `K` to values of type `V` that never changes: `set` and `without` give a new
+map, which shares with the old one every node of its trie (see [`KeyedValues`](@ref)) but those on
+the path to the key. A store keeps such a map in an atomic field and swaps it whole, so that a reader
+sees every change of one swap, or none.
+"""
+struct PersistentMap{K,V}
+    root::Node
+    length::Int
+end
+
+PersistentMap{K,V}() where {K,V} = PersistentMap{K,V}(EMPTY, 0)
+
+Base.length(map::PersistentMap) = map.length
+Base.isempty(map::PersistentMap) = map.length == 0
+Base.empty(::PersistentMap{K,V}) where {K,V} = PersistentMap{K,V}()
+
+function Base.get(map::PersistentMap, key, default)
+    found = find(map.root, hash(key), key, 0)
+    return found === nothing ? default : found.value
+end
+
+Base.haskey(map::PersistentMap, key) = find(map.root, hash(key), key, 0) !== nothing
+
+"""A copy of `map` with `value` under `key`."""
+function set(map::PersistentMap{K,V}, key::K, value::V)::PersistentMap{K,V} where {K,V}
+    h = hash(key)
+    added = find(map.root, h, key, 0) === nothing
+    return PersistentMap{K,V}(inserted(map.root, Entry{K,V}(key, value, h, 0), 0), map.length + added)
+end
+
+"""A copy of `map` without `key`, or `map` itself when it has no value under `key`."""
+function without(map::PersistentMap{K,V}, key)::PersistentMap{K,V} where {K,V}
+    root = removed(map.root, hash(key), key, 0)
+    return root === map.root ? map : PersistentMap{K,V}(root, map.length - 1)
+end
+
+"""Call `f(key, value)` for each entry of `map`."""
+each_pair(f, map::PersistentMap)::Nothing = each_entry(entry -> f(entry.key, entry.value), map.root)
+
+Base.Dict(map::PersistentMap{K,V}) where {K,V} =
+    (dict = sizehint!(Dict{K,V}(), length(map)); each_pair((key, value) -> dict[key] = value, map); dict)
