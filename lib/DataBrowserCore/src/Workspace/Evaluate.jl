@@ -273,18 +273,26 @@ function Job(workspace::Workspace, c::ComputationKey, kind::UInt8, previous, at:
     catalog, project = workspace.catalog, workspace.project
     if catalog.kind[c] in (EVALUATE, ASSIGNED)
         value = catalog.computation[c]
-        arguments = map(value.args) do x
-            found = taken(workspace, c, x)
+        arguments = Any[let found = taken(workspace, c, x)
             x isa Latest && found === NO_ITEM && error("The workspace has no value of the item \"$(x.id)\"")
             prepare_argument(workspace, found)
-        end
+        end for x in value.args]
         return Job(c, kind, value.f, arguments, value.settings, previous, at, catalog.result[c])
     elseif catalog.kind[c] == READ
-        return Job(c, kind, read, (project, source_of(workspace, catalog.target[c]), read_item(workspace, catalog.target[c])), (;), previous, at, catalog.result[c])
+        ## Each argument is set on its own, so that it keeps the box it came in: a vector built
+        ## from a list of them would put them in a tuple first, then box them again.
+        arguments = Vector{Any}(undef, 3)
+        arguments[1] = project
+        arguments[2] = source_of(workspace, catalog.target[c])
+        arguments[3] = read_item(workspace, catalog.target[c])
+        return Job(c, kind, read, arguments, (;), previous, at, catalog.result[c])
     end
     value = prepare_argument(workspace, catalog.argument[c])
-    arguments = catalog.kind[c] == PROCESS ? (project, value) : catalog.kind[c] == MEMBER ?
-        (project, value, prepare_argument(workspace, catalog.group_value[c])) : (project, value, Members(workspace, c))
+    arguments = Vector{Any}(undef, catalog.kind[c] == PROCESS ? 2 : 3)
+    arguments[1] = project
+    arguments[2] = value
+    catalog.kind[c] == PROCESS || (arguments[3] = catalog.kind[c] == MEMBER ?
+        prepare_argument(workspace, catalog.group_value[c]) : Members(workspace, c))
     return Job(c, kind, process, arguments, (;), previous, at, catalog.result[c])
 end
 
@@ -538,7 +546,7 @@ function recompute_unstored!(workspace::Workspace, c::ComputationKey)
         Job(workspace, c, catalog.kind[c], nothing), catalog.result[c],
             Dict(catalog.ids[catalog.idkey[v]] => (catalog.value_type[v], catalog.value_revision[v]) for v in values_of(catalog, c))
     end
-    arguments = map(x -> fetch_argument(workspace, x), job.arguments)
+    arguments = Any[fetch_argument(workspace, x) for x in job.arguments]
     started = time_ns()
     output = Base.invokelatest(job.f, arguments...; job.settings...)
     execution = ComputationExecution((time_ns() - started) / 1.0e9, now(), true)

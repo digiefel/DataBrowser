@@ -281,7 +281,7 @@ function run_job!(workspace::Workspace, worker::Worker, job::Job)::Done
     started = time_ns()
     ## A source that fails to give a source item again fails the read, as `read` would.
     arguments = try
-        map(x -> fetch_argument(workspace, x), job.arguments)
+        Any[fetch_argument(workspace, x) for x in job.arguments]
     catch error
         error isa LostSourceItem && return Done(job, false, 0, nothing, error, nothing, false, nothing)
         return Done(job, true, 0, nothing, nothing, current_exceptions(), false,
