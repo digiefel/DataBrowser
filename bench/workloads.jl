@@ -90,10 +90,14 @@ API.fingerprint(::BenchSourceItem) = 1
 
 struct PreparedSource <: API.AbstractDataSource
     items::Vector{BenchSourceItem}
+    ## The source items by their ids, so that the source gives them again, as a folder does.
+    by_id::Dict{String,BenchSourceItem}
 end
+PreparedSource(items::Vector{BenchSourceItem}) = PreparedSource(items, Dict(API.id(x) => x for x in items))
 API.id(::PreparedSource) = "prepared-benchmark"
 API.label(::PreparedSource) = "Prepared benchmark data"
 API.watch_source(source::PreparedSource, on_change; cancel_token) = on_change(API.SourceChanges(source.items; complete=true))
+Base.read(source::PreparedSource, ids::Vector{String}) = [get(source.by_id, x, nothing) for x in ids]
 
 """
 Callback counts are correctness checks, not performance measurements. With `values`, the items are

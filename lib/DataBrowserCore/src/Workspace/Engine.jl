@@ -281,9 +281,9 @@ function run_job!(workspace::Workspace, worker::Worker, job::Job)::Done
     started = time_ns()
     ## A source that fails to give a source item again fails the read, as `read` would.
     arguments = try
-        map(x -> fetch_argument(workspace, x), job.arguments)
+        Any[fetch_argument(workspace, x) for x in job.arguments]
     catch error
-        error isa LostSourceItem && return Done(job, false, 0, nothing, LostSourceItem, nothing, false, nothing)
+        error isa LostSourceItem && return Done(job, false, 0, nothing, error, nothing, false, nothing)
         return Done(job, true, 0, nothing, nothing, current_exceptions(), false,
             ComputationExecution((time_ns() - started) / 1.0e9, now(), false))
     end
@@ -1034,11 +1034,13 @@ function apply_done!(workspace::Workspace, worker::Worker, done::Done, reports::
         return nothing
     end
     ## Neither its store nor its source gave the source item of a read: the read stays stale until
-    ## the source reports the source item again.
-    if done.result === LostSourceItem
+    ## the source reports the source item again, and a request for it fails meanwhile.
+    if done.result isa LostSourceItem
+        catalog.lost[c] = done.result.id
         settle!(workspace, c, false)
         return nothing
     end
+    delete!(catalog.lost, c)
     if done.execution !== nothing
         catalog.execution[c] = done.execution
         t = catalog.tally[c]

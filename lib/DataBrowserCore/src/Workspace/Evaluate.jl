@@ -273,18 +273,26 @@ function Job(workspace::Workspace, c::ComputationKey, kind::UInt8, previous, at:
     catalog, project = workspace.catalog, workspace.project
     if catalog.kind[c] in (EVALUATE, ASSIGNED)
         value = catalog.computation[c]
-        arguments = map(value.args) do x
-            found = taken(workspace, c, x)
+        arguments = Any[let found = taken(workspace, c, x)
             x isa Latest && found === NO_ITEM && error("The workspace has no value of the item \"$(x.id)\"")
             prepare_argument(workspace, found)
-        end
+        end for x in value.args]
         return Job(c, kind, value.f, arguments, value.settings, previous, at, catalog.result[c])
     elseif catalog.kind[c] == READ
-        return Job(c, kind, read, (project, source_of(workspace, catalog.target[c]), read_item(workspace, catalog.target[c])), (;), previous, at, catalog.result[c])
+        ## Each argument is set on its own, so that it keeps the box it came in: a vector built
+        ## from a list of them would put them in a tuple first, then box them again.
+        arguments = Vector{Any}(undef, 3)
+        arguments[1] = project
+        arguments[2] = source_of(workspace, catalog.target[c])
+        arguments[3] = read_item(workspace, catalog.target[c])
+        return Job(c, kind, read, arguments, (;), previous, at, catalog.result[c])
     end
     value = prepare_argument(workspace, catalog.argument[c])
-    arguments = catalog.kind[c] == PROCESS ? (project, value) : catalog.kind[c] == MEMBER ?
-        (project, value, prepare_argument(workspace, catalog.group_value[c])) : (project, value, Members(workspace, c))
+    arguments = Vector{Any}(undef, catalog.kind[c] == PROCESS ? 2 : 3)
+    arguments[1] = project
+    arguments[2] = value
+    catalog.kind[c] == PROCESS || (arguments[3] = catalog.kind[c] == MEMBER ?
+        prepare_argument(workspace, catalog.group_value[c]) : Members(workspace, c))
     return Job(c, kind, process, arguments, (;), previous, at, catalog.result[c])
 end
 
@@ -353,6 +361,8 @@ again, such as one of a stream: the read stays stale until the source reports th
 struct LostSourceItem <: Exception
     id::String
 end
+Base.showerror(io::IO, lost::LostSourceItem) = print(io, "neither its store nor its source can give the source item ",
+    repr(lost.id), " again: the values made from it wait until the source reports it again")
 
 # The revision of the source item with the id `x` and the hash of its fingerprint `at`.
 source_item_revision(x::AbstractString, at::UInt64)::UInt64 = hash(at, hash(x))
@@ -428,12 +438,40 @@ The value that a function receives for an argument that [`prepare_argument`](@re
 computed again with [`recompute_unstored!`](@ref) when a store lost it. For a vector of `Stored`,
 the values of one type are read together.
 """
-fetch_argument(workspace::Workspace, x::Stored) = only(fetch_argument(workspace, [x]))
+function fetch_argument(workspace::Workspace, x::Stored)
+    ## Most arguments are one value: it is read without grouping by type.
+    (x.vector || length(x.parts) != 1 || x.parts[1][1] === Nothing) && return only(fetch_argument(workspace, [x]))
+    type, at = x.parts[1]
+    place = workspace.stores[type]
+    value = place === nothing ? nothing : try
+        only(read(place, type, [at]))
+    catch error
+        @warn("A store could not read results: they are computed again", type, exception=(error, catch_backtrace()), maxlog=1)
+        nothing
+    end
+    value === nothing || return value
+    result = recompute_unstored!(workspace, x.computation)
+    return x.id == "" ? result : pick(result, x.id)
+end
 fetch_argument(workspace::Workspace, xs::Vector{Stored}) =
     Any[found !== nothing ? something(found) : let result = recompute_unstored!(workspace, x.computation)
         x.id == "" ? result : pick(result, x.id)
     end for (found, x) in zip(read_stored(workspace, xs), xs)]
-fetch_argument(workspace::Workspace, x::Reported) = only(fetch_reported(workspace, [x]))
+function fetch_argument(workspace::Workspace, x::Reported)
+    ## Most arguments are one source item: it is read without grouping by type and source.
+    place = workspace.stores[x.type]
+    value = place === nothing ? nothing : try
+        only(read(place, x.type, [x.at]))
+    catch error
+        @warn("A store could not read source items: they come from their sources again", type=x.type, exception=(error, catch_backtrace()), maxlog=1)
+        nothing
+    end
+    value === nothing || return value
+    given = Base.invokelatest(read, x.source, [x.id])
+    value = given === nothing ? nothing : only(given)
+    value === nothing && throw(LostSourceItem(x.id))
+    return value
+end
 fetch_argument(workspace::Workspace, xs::Vector{Reported}) = fetch_reported(workspace, xs)
 fetch_argument(workspace::Workspace, x::Tuple) = map(v -> fetch_argument(workspace, v), x)
 fetch_argument(workspace::Workspace, x::AbstractVector) =
@@ -508,7 +546,7 @@ function recompute_unstored!(workspace::Workspace, c::ComputationKey)
         Job(workspace, c, catalog.kind[c], nothing), catalog.result[c],
             Dict(catalog.ids[catalog.idkey[v]] => (catalog.value_type[v], catalog.value_revision[v]) for v in values_of(catalog, c))
     end
-    arguments = map(x -> fetch_argument(workspace, x), job.arguments)
+    arguments = Any[fetch_argument(workspace, x) for x in job.arguments]
     started = time_ns()
     output = Base.invokelatest(job.f, arguments...; job.settings...)
     execution = ComputationExecution((time_ns() - started) / 1.0e9, now(), true)
@@ -1166,6 +1204,7 @@ function request_items!(workspace::Workspace, ids)::Bool
         catalog.versions.latest[n] == NO_COMPUTATION && error("The workspace has no value with the id \"$x\"")
         c = catalog.versions.latest[n]
         catalog.state[c] == ERRORED && error(last(catalog.errors[c]))
+        haskey(catalog.lost, c) && throw(LostSourceItem(catalog.lost[c]))
         done(catalog, c) && continue
         request!(catalog, c, VIEWED_ITEM)
         waiting = true
