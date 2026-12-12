@@ -672,6 +672,7 @@ A workspace separates the catalog, computed values, tags, and view settings acro
 | State | Where it lives | Across Julia restarts |
 | --- | --- | --- |
 | The catalog (`Catalog`) | Saved after each pass to `<folder>/catalog.lmdb`, in LMDB databases of their own for each `project_name`; skipped with `open_workspace(...; cache=false)` | Restored for the same project when `cache=true` (and `rebuild=false`) |
+| The tables for queries | `<folder>/catalog.duckdb`, under the schema `project <name>` | Kept when the workspace closed normally; written again after any other end |
 | Selections (`workspace[id] = …` and view outputs) | The `selections` database of `catalog.lmdb`; in `databrowser.toml` with `cache=false` | Kept, also by `rebuild=true` and a new catalog version |
 | `MemoryStore` (default `storage(project, T)`) | `RecentValues` dictionary in Julia RAM | Lost; computations re-execute on demand when results are read |
 | `DuckDBStore` (`DataBrowserRecipes` default) | `<folder>/<project name>.values.duckdb` (or project-chosen path) | Kept on disk (even when `open_workspace` receives `cache=false`, since `workspace.stores[T]` calls `storage(project, T)` unconditionally) |
@@ -791,13 +792,14 @@ to its item again, and `confirm_code!` compares the code of the new session with
 saved results came from: the catalog saves the code revision of each read and process by its key
 (kind, type number of the value it takes, and source), the code revision of the description of each
 type of value, and what the methods of `process` say about each type. `confirm_code!` computes each
-of these once, and calls `mark_stale!` only on the computations whose code changed, on those whose
+of these once, reads from `catalog.lmdb` only the computations of the keys whose code changed, and
+calls `mark_stale!` only on them, on those whose
 values are described otherwise (`downstream=false`), and on the computations given to `evaluate` or
 assigned to an item, which compute their revision again; when the methods of `process` apply
 otherwise, the calls of every version follow them. Every other result stays `COMPUTED`, so opening
-runs nothing and the writer writes nothing again. `Workspace` then populates `Items(catalog)` and
-`workspace.trees` (`shown!` and `listed!`) so restored items and tree views display keys, labels,
-groups, and metadata at once. Next, the `watch!` task of each source passes on its batches, and
+runs nothing and the writer writes nothing again. The items and values stay in
+`catalog.lmdb`, which a window or a script reads a page at a time, and `TreeView`, a workspace
+view, reads its items from `catalog.duckdb`. Next, the `watch!` task of each source passes on its batches, and
 `apply!` runs `upsert_source_item!` on their source items:
 
 - For each unchanged source item, `fingerprint[x]` matches the saved hash, and its `READ`
@@ -814,6 +816,25 @@ but `selections`, so the workspace starts from an empty `Catalog` and executes e
 again, while the databases of other projects stay intact. Existing `DuckDBStore` files stay in place and overwrite entries as computations run, unless
 opening a store throws `ProjectCacheSchemaError`, in which case `workspace.stores[T]` removes the
 outdated DuckDB file and its `.wal` log first.
+
+### `catalog.duckdb`: queries over every item
+
+The catalog has two kinds of readers. The bookkeeper reads one computation or one item at a time, by
+key, thousands of times per second, and LMDB answers such a read in about 1.5 µs. Views and queries
+read over every item: counts, filters, sorts and pages of a million items, which DuckDB answers in
+milliseconds, while it reads one entry by its key about a thousand times slower than LMDB. So the
+catalog keeps a second file, `catalog.duckdb`, next to `catalog.lmdb`, with a table `items` with
+the id, the label and one column for each metadata key, and the tables `states`, `members`,
+`inputs` and `tags` (see `query_items` in `Catalog.jl`).
+
+The task `write_items!` writes the items that each publish changed, as the version published last
+gives them, in one transaction, and the tags each time they change; `tags.txt` keeps the tags, and
+the table is a copy. While work runs, it writes at most every `WRITE_INTERVAL` (10 s), so an item
+that changes after its `read` and again after its `process` is written once. A query that waits,
+such as a sorted read of a view, makes it write at once, and the end of the work makes DuckDB move
+its log into the file. Both files save the same random stamp when the workspace closes; opening
+keeps the tables only when it finds the stamp of `catalog.lmdb` in `catalog.duckdb`, and otherwise,
+as after a killed Julia, writes every item again.
 
 ## How scripts and clients read the workspace
 
@@ -922,7 +943,12 @@ sequenceDiagram
   `SelectionOutput` has a `Selection` under the address of the output, such as
   `"view/tree/output/selection"`, or under the id of the selection that it shares. `select!`, which
   waits for the bookkeeper, and `write!`, which does not, assign this `Selection` and one `SubItem`
-  `"<selection id>/<item id>"` for each item with a selected part. The `Selection` is the only copy
+  `"<selection id>/<item id>"` for each item with a selected part. A client writes, for each item, one
+  index for each dimension: a list of positions, `":"`, or a value with the name of its type under
+  `type`, which `rebuilt` makes, so a package's kind of index, with its `view` method, needs no
+  code to arrive from a client. A client writes once, when the mouse is released. A subitem
+  follows new versions of its parent with the same indices, and fails as any computation fails
+  when the data has no `view` method for them or they no longer fit. The `Selection` is the only copy
   of what is selected: outputs and inputs hold its id and read its members from
   `catalog.assigned`. `reselected!` gives a new revision to every output and input that uses it, and
   `release_selections!` removes one made for an output once no view uses it. `catalog.lmdb` keeps each assigned computation in its `selections`
@@ -931,7 +957,7 @@ sequenceDiagram
   `VIEWED_ITEM`; the worker that makes it describes its `parent` and `parentindices`, which
   `set_parent!` keeps in the `subitems` of the parent, and the parent goes to `workspace.changed`,
   so the inputs that hold it get a new revision. A read of `[id, "subitems"]` gives them to a
-  client, and requests the subitems that are stale ([selections](plans/selections.md#Highlighting-the-subitems-of-an-item)).
+  client, and requests the subitems that are stale.
 - **Waiting for idle (`wait_workspace_idle!`).** Blocks until a bookkeeper pass completes with zero
   running jobs, zero queued computations, zero pending or active store `write_to_stores!` tasks,
   and no running source scan, throwing on timeout.
