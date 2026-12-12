@@ -111,8 +111,9 @@ Base.@kwdef struct BenchProject <: API.AbstractProject
 end
 API.sources(project::BenchProject) = [project.source]
 API.eager(project::BenchProject, ::BenchItem) = project.eager
-# The 64 MiB of tables of the cache workload fit in memory with their metadata.
-API.storage(project::BenchProject, ::Type{<:BenchItem}) = project.values === nothing ?
+# What `process` gives goes to the `DuckDBStore` of the workload that has one; what `read` gives goes
+# to the default store. The 64 MiB of tables of the cache workload fit in memory with their metadata.
+API.storage(project::BenchProject, ::Type{BenchItem{:processed}}) = project.values === nothing ?
     MemoryStore() : DuckDBStore(project.values)
 
 function API.read(project::BenchProject, ::PreparedSource, item::BenchSourceItem)

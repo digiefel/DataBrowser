@@ -1,7 +1,7 @@
 # Sum a compile trace by the module of each compiled function, and tell apart the methods compiled
 # for types that a project shapes: the types of its script (`Main`), and the types of
 # DataBrowserRecipes that carry its names, such as `Project{:var"RuO2 v4"}` or
-# `NamedCollection{:site, :processed}`. Then list the largest compiles.
+# `NamedCollection{:site, :processed, 1}`. Then list the largest compiles.
 #
 #     julia compiles.jl <trace> [count]
 #

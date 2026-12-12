@@ -41,6 +41,10 @@ With `complete=true`, the source items reported since `watch_source` started, or
 batch with `complete=true`, are every source item that the source has. The workspace then removes
 each other source item that it has from this source, such as a file deleted while the project was
 closed.
+
+The workspace calls `read(project, source, source_items)` again after each batch, with every
+source item reported so far. A source that knows all its source items at once, such as a folder
+that it has walked, reports them in one batch.
 """
 struct SourceChanges{S<:AbstractDataSourceItem}
     upserts::Vector{S}
@@ -144,3 +148,17 @@ when its fingerprint differs from the one of its last read. Each source item typ
 there is no default.
 """
 function fingerprint end
+
+"""
+    read(source, ids::Vector{String}) -> Union{Nothing,Vector}
+
+Return the source items of `source` with the ids `ids`, as [`watch_source`](@ref) would report them
+now, in the same order, with `nothing` for an id that the source no longer has. The workspace calls
+it when a read has to run again, such as after an edit of `read`, and the store of the source item
+type no longer has the source item (see [`storage`](@ref)).
+
+The default returns `nothing`: the source cannot give its source items again, as a stream. The
+source items of such a source need a store that keeps them, such as a `DuckDBStore`; else their
+reads stay stale until the source reports them again.
+"""
+read(::AbstractDataSource, ::Vector{String}) = nothing

@@ -281,12 +281,15 @@ mutable struct Writer
     const connection::DuckDB.Connection
     const condition::Base.Threads.Condition
     const stores::Vector{AbstractDatabaseStore}
+    ## The number of times that a flush took the queues or ended, so that a read can tell whether
+    ## a flush moved rows between the queues and the file while it read the file.
+    flushes::Int
     last_flush::Float64
     closing::Bool
     task::Task
     function Writer(database::DuckDB.DB)
         writer = new(database, DBInterface.connect(database), Base.Threads.Condition(),
-            AbstractDatabaseStore[], time(), false)
+            AbstractDatabaseStore[], 0, time(), false)
         writer.task = Base.Threads.@spawn _write_loop!(writer)
         return writer
     end
@@ -361,7 +364,7 @@ end
 """
 The DuckDB column type that holds the saved form `saved`, or `nothing` when a part of it has no
 type: an empty vector or dictionary, a vector or dictionary that holds values of different column
-types, or a field that is `nothing`.
+types, a struct without fields, or a field that is `nothing`.
 """
 function _saved_sql(saved)::Union{Nothing,String}
     saved isa Bool && return "BOOLEAN"
@@ -383,7 +386,7 @@ function _saved_sql(saved)::Union{Nothing,String}
     end
     if saved isa NamedTuple
         fields = map(_saved_sql, values(saved))
-        any(isnothing, fields) && return nothing
+        (isempty(fields) || any(isnothing, fields)) && return nothing
         return "STRUCT(" * join(["$(_quote_identifier(String(name))) $field" for (name, field) in zip(keys(saved), fields)], ", ") * ")"
     end
     return nothing
@@ -646,12 +649,11 @@ end
 # A column whose type is not loaded is left out of the rows read.
 function Base.read(store::WideRowStore{K}, condition::String="", parameters=(); wanted=Returns(true))::Dict{K,Dict{Symbol,Any}} where {K}
     while true
-        writing, queued, columns, stored_columns = lock(store.writer.condition) do
+        flushes, columns, stored_columns = lock(store.writer.condition) do
             _require_open(store)
             ## Columns not written yet are only in `queued` and `writing`.
             (
-                store.writing,
-                store.queued,
+                store.writer.flushes,
                 copy(store.columns),
                 setdiff(store.column_order, store.pending_columns),
             )
@@ -672,7 +674,7 @@ function Base.read(store::WideRowStore{K}, condition::String="", parameters=(); 
         end
         stable = lock(store.writer.condition) do
             _require_open(store)
-            store.writing === writing && store.queued === queued || return false
+            store.writer.flushes == flushes || return false
             _overlay!(rows, store.writing, wanted)
             _overlay!(rows, store.queued, wanted)
             true
@@ -697,16 +699,9 @@ function _flush_to_db!(
     store::WideRowStore{K},
     batch::Dict{K,BufferMutation{Dict{Symbol,Any}}},
 )::Nothing where {K}
-    deleted_keys = K[]
-    rows = sizehint!(Pair{K,Dict{Symbol,Any}}[], length(batch))
-    for (key, mutation) in batch
-        if mutation.kind === BUFFER_DELETE
-            push!(deleted_keys, key)
-        else
-            mutation.kind === BUFFER_EDIT && push!(deleted_keys, key)
-            push!(rows, key => something(mutation.row))
-        end
-    end
+    deleted_keys = K[key for (key, mutation) in batch if mutation.kind !== BUFFER_APPEND]
+    ## The rows to append, read from the batch in place.
+    rows = ((key, something(mutation.row)) for (key, mutation) in batch if mutation.kind !== BUFFER_DELETE)
     new_columns, column_order, columns = lock(store.writer.condition) do
         (copy(store.pending_columns), copy(store.column_order), copy(store.columns))
     end
@@ -775,24 +770,7 @@ function _flush_to_db!(
     return nothing
 end
 
-# Values in memory, the least recently used removed first
-
-"""
-Values in memory under keys of type `K`, which keep the machine's memory safe: after each garbage
-collection that leaves more than [`memory_limit`](@ref) bytes alive in the process, `append!` removes
-the least recently used quarter of the values, keeping the newest. Nothing measures the values, so
-writing, reading and removing a value take the same time for any number and size of values. A value
-removed stays alive for the code that still holds it.
-"""
-mutable struct RecentValues{K,R}
-    lock::ReentrantLock
-    ## The least recently used first.
-    entries::OrderedDict{K,R}
-    ## The number of garbage collections when `append!` last looked at the memory of the process.
-    collections::Int
-end
-
-RecentValues{K,R}() where {K,R} = RecentValues{K,R}(ReentrantLock(), OrderedDict{K,R}(), 0)
+# The memory that stores may use
 
 """
     memory_limit() -> Int
@@ -805,52 +783,59 @@ function memory_limit()::Int
     return hint > 0 ? hint : Int(Sys.total_memory() ÷ 2)
 end
 
-function Base.append!(store::RecentValues{K,R}, key::K, value::R)::Nothing where {K,R}
-    @lock store.lock begin
-        delete!(store.entries, key)
-        store.entries[key] = value
-        ## The live bytes of the process change only at a garbage collection, so the values that this
-        ## removes count once.
-        collections = Int(Base.gc_num().pause)
-        collections == store.collections && return nothing
-        store.collections = collections
-        Base.gc_live_bytes() > memory_limit() || return nothing
-        for _ in 1:min(length(store.entries) ÷ 4 + 1, length(store.entries) - 1)
-            popfirst!(store.entries)
-        end
-    end
-    return nothing
-end
-
-function Base.delete!(store::RecentValues{K}, key::K)::Nothing where {K}
-    @lock store.lock delete!(store.entries, key)
-    return nothing
-end
-
 """
-`Some` copy of the value under `key`, which the caller may change, or `nothing` when the store has
-no value under `key`. The value becomes the most recently used.
+    safe_copy(value)
+
+A copy of `value` that no later change of `value` reaches, and whose changes don't reach `value`.
+Every store passes each value through `safe_copy` when it takes it and when it gives it out, so a
+value that went into a store never changes.
+
+`safe_copy` follows the types of the fields, and the code for each type is compiled once. A value
+that holds nothing that can change, such as a number, a string or an immutable struct of them, is
+its own safe copy: Julia treats changing it, through `unsafe_*` functions, pointers or `ccall`, as
+undefined behavior. An array copies its elements, a `Dict` its values, and a struct each of its
+fields. Two fields that hold the same array get one copy each. So a type whose values refer to
+themselves, or that holds handles to memory outside Julia, defines its own method of `safe_copy`.
 """
-function read_hit(store::RecentValues{K,R}, key::K)::Union{Nothing,Some} where {K,R}
-    found = lock(store.lock) do
-        found = pop!(store.entries, key, nothing)
-        found === nothing && return nothing
-        ## The value read becomes the most recently used.
-        store.entries[key] = found
-        return Some(found)
+safe_copy(value::T) where {T} = unchangeable(T) ? value : copy_fields(value)
+safe_copy(value::Union{Tuple,NamedTuple}) = unchangeable(typeof(value)) ? value : map(safe_copy, value)
+safe_copy(value::Union{Array{T},Memory{T}}) where {T} = unchangeable(T) ? copy(value) : copy_elements(value)
+function safe_copy(value::Dict{K,V}) where {K,V}
+    ## A key that can change has a hash that the copy may not keep: the copy hashes its keys again.
+    unchangeable(K) || return Dict{K,V}(safe_copy(k) => safe_copy(v) for (k, v) in value)
+    copied = copy(value)
+    unchangeable(V) || map!(safe_copy, values(copied))
+    return copied
+end
+## Other dictionaries, such as `IdDict`, hash their keys by identity: `deepcopy` builds them again.
+safe_copy(value::AbstractDict) = deepcopy(value)
+
+# A copy of an array whose elements can change, with an unassigned element left unassigned.
+function copy_elements(value::Union{Array,Memory})
+    copied = similar(value)
+    for i in eachindex(value)
+        isassigned(value, i) && (copied[i] = safe_copy(value[i]))
     end
-    ## `deepcopy` of a value of any type is a dynamic call: a `deepcopy` method of a package loaded later then
-    ## does not invalidate the compiled code here.
-    return found === nothing ? nothing : Some(Base.invokelatest(deepcopy, something(found)))
+    return copied
 end
 
-Base.haskey(store::RecentValues{K}, key::K) where {K} = @lock store.lock haskey(store.entries, key)
-
-"""The size in bytes of the value under `key`, measured now, or 0 when there is none."""
-function DataBrowserAPI.stored_size(store::RecentValues{K}, key::K)::Int where {K}
-    found = @lock store.lock get(store.entries, key, nothing)
-    return found === nothing ? 0 : Base.summarysize(found)
+# A struct with a safe copy of each of its fields, built without its constructors, as `deepcopy`
+# builds it. A struct with a field that has no value yet goes to `deepcopy`.
+@generated function copy_fields(value::T) where {T}
+    count = fieldcount(T)
+    count == 0 && return :(deepcopy(value))
+    defined = foldl((a, b) -> :($a && $b), [:(isdefined(value, $i)) for i in 1:count])
+    return quote
+        $defined || return deepcopy(value)
+        $(Expr(:new, T, [:(safe_copy(getfield(value, $i))) for i in 1:count]...))
+    end
 end
+
+# Whether a value of type `T` holds nothing that can change: numbers, strings, symbols, and immutable
+# structs of them.
+unchangeable(::Type{<:Union{Number,AbstractChar,String,Symbol,Nothing,Missing}}) = true
+## The answer depends only on `T`, so the compiler computes it once for each `T` it knows.
+Base.@assume_effects :foldable unchangeable(T::Type) = isconcretetype(T) && !ismutabletype(T) && all(unchangeable, fieldtypes(T))
 
 # The queue of the values given to `write`
 
@@ -891,6 +876,7 @@ function start!(queue::WriteQueue, store)::Nothing
 end
 
 function Base.put!(queue::WriteQueue, key::UInt64, value)::Nothing
+    value = safe_copy(value)
     @lock queue.lock queue.pending[(typeof(value), key)] = value
     put!(queue.inbox, (key, value))
     return nothing
@@ -903,7 +889,7 @@ waiting(queue::WriteQueue, key::UInt64, value)::Bool =
 """`Some` copy of the value of type `T` that waits under `key`, or `nothing` when none waits."""
 function read_hit(queue::WriteQueue, ::Type{T}, key::UInt64)::Union{Nothing,Some} where {T}
     found = @lock queue.lock get(queue.pending, (T, key), nothing)
-    return found === nothing ? nothing : Some(Base.invokelatest(deepcopy, found))
+    return found === nothing ? nothing : Some(safe_copy(found))
 end
 
 Base.haskey(queue::WriteQueue, ::Type{T}, key::UInt64) where {T} =
@@ -1308,6 +1294,7 @@ function _write_loop!(writer::Writer)::Nothing
                 store.writing, store.writing_weight = store.queued, store.queued_weight
                 store.queued, store.queued_weight = empty(store.queued), 0
             end
+            writer.flushes += 1
             writer.last_flush = time()
             notify(writer.condition)
             batches
@@ -1327,6 +1314,7 @@ function _write_loop!(writer::Writer)::Nothing
             for (store, _) in batches
                 store.writing, store.writing_weight = empty(store.writing), 0
             end
+            writer.flushes += 1
             notify(writer.condition)
         end
     end
@@ -1374,9 +1362,9 @@ end
 # only the rows that it selects; `wanted` then selects the same keys among the rows not written yet.
 function Base.read(store::RowStore{K,R}, condition::String="", parameters=(); wanted=Returns(true))::Dict{K,R} where {K,R}
     while true
-        writing, queued = lock(store.writer.condition) do
+        flushes = lock(store.writer.condition) do
             _require_open(store)
-            (store.writing, store.queued)
+            store.writer.flushes
         end
         rows = Dict{K,R}()
         lock(store.read_lock) do
@@ -1388,7 +1376,7 @@ function Base.read(store::RowStore{K,R}, condition::String="", parameters=(); wa
         end
         stable = lock(store.writer.condition) do
             _require_open(store)
-            store.writing === writing && store.queued === queued || return false
+            store.writer.flushes == flushes || return false
             _overlay!(rows, store.writing, wanted)
             _overlay!(rows, store.queued, wanted)
             true
@@ -1403,10 +1391,10 @@ function _pending_tabular_body(
 )::Tuple{Bool,Any}
     queued = _read_mutation(store.queued, location)
     ## A payload that waits to be written is handed out as a copy, as one read from the database is new.
-    queued[1] && return (true, queued[2] === nothing ? nothing : Base.invokelatest(deepcopy, queued[2].body))
+    queued[1] && return (true, queued[2] === nothing ? nothing : safe_copy(queued[2].body))
     writing = _read_mutation(store.writing, location)
     return writing[1] ?
-        (true, writing[2] === nothing ? nothing : Base.invokelatest(deepcopy, writing[2].body)) :
+        (true, writing[2] === nothing ? nothing : safe_copy(writing[2].body)) :
         (false, nothing)
 end
 
@@ -1710,16 +1698,7 @@ function _flush_to_db!(
     store::RowStore{K,R},
     batch::Dict{K,BufferMutation{R}},
 )::Nothing where {K,R}
-    deleted_keys = K[]
-    rows = sizehint!(R[], length(batch))
-    for (key, mutation) in batch
-        if mutation.kind === BUFFER_DELETE
-            push!(deleted_keys, key)
-        else
-            mutation.kind === BUFFER_EDIT && push!(deleted_keys, key)
-            push!(rows, something(mutation.row))
-        end
-    end
+    deleted_keys = K[key for (key, mutation) in batch if mutation.kind !== BUFFER_APPEND]
     _transaction(store.writer.connection) do
         _delete_keys!(
             store.writer.connection,
@@ -1727,8 +1706,10 @@ function _flush_to_db!(
             store.quoted_key_columns,
             deleted_keys,
         )
-        isempty(rows) || _append_table!(store.writer.connection, store.table_name) do appender
-            for row in rows
+        all(mutation -> mutation.kind === BUFFER_DELETE, values(batch)) || _append_table!(store.writer.connection, store.table_name) do appender
+            for mutation in values(batch)
+                mutation.kind === BUFFER_DELETE && continue
+                row = something(mutation.row)
                 ## The fields as a tuple, so that each call is compiled for the type of its field.
                 foreach(value -> DuckDB.append(appender, value), ntuple(i -> getfield(row, i), Val(fieldcount(R))))
                 DuckDB.end_row(appender)
@@ -1774,20 +1755,21 @@ function _flush_to_db!(
         BufferMutation{TabularBodyBatch},
     },
 )::Nothing
+    ## The appends of each payload table. A batch has room for all its entries in its first table,
+    ## so that the list does not grow step by step.
     deleted = Tuple{UInt16,UInt32}[]
-    appends = sizehint!(Pair{Tuple{UInt16,UInt32},TabularBodyBatch}[], length(batch))
+    groups = Dict{UInt16,Vector{Pair{Tuple{UInt16,UInt32},TabularBodyBatch}}}()
     for (location, mutation) in batch
         if mutation.kind === BUFFER_DELETE
             push!(deleted, location)
         elseif mutation.kind === BUFFER_APPEND
+            appends = get!(groups, location[1]) do
+                sizehint!(Pair{Tuple{UInt16,UInt32},TabularBodyBatch}[], isempty(groups) ? length(batch) : 0)
+            end
             push!(appends, location => something(mutation.row))
         else
             error("TabularFamilyStore replaces physical data with delete plus append, never edit")
         end
-    end
-    groups = Dict{UInt16,Vector{Pair{Tuple{UInt16,UInt32},TabularBodyBatch}}}()
-    for append in appends
-        push!(get!(() -> Pair{Tuple{UInt16,UInt32},TabularBodyBatch}[], groups, append.first[1]), append)
     end
     ## The flush has three transactions, so that several tasks can append the payload rows. A
     ## reader finds a payload through `item_data`, which is written last.
@@ -1805,13 +1787,13 @@ function _flush_to_db!(
                 (storage_id, collect(columns), collect(types)))
         end
     end
-    isempty(appends) && return nothing
+    isempty(groups) && return nothing
 
     ## Each task takes parts of the payloads of one table until none is left.
-    parts = Channel{Tuple{UInt16,Vector{Pair{Tuple{UInt16,UInt32},TabularBodyBatch}}}}(Inf)
+    parts = Channel{Tuple{UInt16,UnitRange{Int}}}(Inf)
     for (storage_id, storage_appends) in groups,
-            part in Iterators.partition(storage_appends, cld(length(storage_appends), PAYLOAD_APPEND_TASKS))
-        put!(parts, (storage_id, collect(part)))
+            part in Iterators.partition(eachindex(storage_appends), cld(length(storage_appends), PAYLOAD_APPEND_TASKS))
+        put!(parts, (storage_id, part))
     end
     close(parts)
     tasks = map(store.append_connections) do connection
@@ -1821,7 +1803,7 @@ function _flush_to_db!(
                 _append_table!(connection, _payload_table_name(storage_id)) do appender
                     ## The payloads of one storage id have the same shape: `append!` gives it from
                     ## the shape.
-                    for (location, entry) in part
+                    for (location, entry) in view(groups[storage_id], part)
                         body_columns = Tables.columns(entry.body)
                         _append_rows!(appender, location[2], _payload_rows(entry.body),
                             ntuple(i -> Tables.getcolumn(body_columns, i), length(columns)))
@@ -1835,7 +1817,7 @@ function _flush_to_db!(
 
     _transaction(store.writer.connection) do
         _append_table!(store.writer.connection, "item_data") do appender
-            for (location, entry) in appends
+            for storage_appends in values(groups), (location, entry) in storage_appends
                 foreach(value -> DuckDB.append(appender, value), entry.id)
                 DuckDB.append(appender, location[1])
                 DuckDB.append(appender, location[2])

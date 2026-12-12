@@ -40,10 +40,8 @@ that accepts a source item wins.
 
 `folder` holds the saved data of the project, and `sources` the origins of its source items.
 
-`values` is the file of the `DuckDBStore` that keeps the values of the project, so they stay
-available when the workspace opens again. An item that `read` gives is not kept, unless the
-`process` or `analyze` of an `eager` registration takes it: a view that needs it reads its source
-item again.
+`values` is the file of the `DuckDBStore` that keeps what `process` gives, so it stays available
+when the workspace opens again. What `read` gives is kept in the default store.
 
 `Name` is the name of the project as a `Symbol`. The registrations define methods for
 `Project{Name}`, so projects with different names have methods of their own, while projects with
@@ -59,20 +57,10 @@ mutable struct Project{Name} <: AbstractProject
     values::String
 end
 
-DataBrowserAPI.storage(project::Project, ::Type) = DuckDBStore(project.values)
-# An item that `read` gives is not kept: a `:made` item of a registration without `process` and
-# `analyze`, and a `:read` item, unless an `eager` registration processes it during the scan.
-# TODO: not even that one, once the engine runs the `process` that takes it while it is in memory;
-# today a scan reads every source item first, so the `process` would read it again.
-function DataBrowserAPI.storage(project::Project, ::Type{<:RegisteredDataItem{K,S}}) where {K,S}
-    at = findfirst(r -> r.kind === K, project.recipes)
-    at === nothing && return DuckDBStore(project.values)
-    recipe = project.recipes[at]
-    from_read = S === :read ? !recipe.eager : S === :made && recipe.process === recipe.analyze === nothing
-    return from_read ? nothing : DuckDBStore(project.values)
-end
-# The groups of the source and of its source items take nothing to make again.
-DataBrowserAPI.storage(::Project, ::Type{<:Union{SourceGroup,SourceItemGroup}}) = nothing
+# What `process` gives is kept in the `DuckDBStore` of the project. What `read` gives, and every
+# other value, is kept in the default store.
+DataBrowserAPI.storage(project::Project, ::Type{<:RegisteredDataItem{<:Any,:processed}}) = DuckDBStore(project.values)
+DataBrowserAPI.storage(project::Project, ::Type{<:NamedCollection{<:Any,:processed}}) = DuckDBStore(project.values)
 # A tree groups the items by their collections at first, and a person can also group them by the
 # folders and the files that hold them.
 DataBrowserAPI.groupby(::Project, ::Type{<:NamedCollection}) = true

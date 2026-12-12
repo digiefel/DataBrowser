@@ -303,7 +303,7 @@ those that come later alike. A failure of the source shows in the status of the 
 
 Until its first complete batch, a source reports again the source items that `catalog.lmdb` saved.
 This task compares them with the file, on its own thread, and the bookkeeper gets only those that
-are new or changed; the others go to `opened.unchanged`, batch by batch. The bookkeeper applies the
+are new or changed; it only counts the others as reported. The bookkeeper applies the
 rest of a large batch in slices of at most `SLICE_NS`, so that between two slices it serves windows
 and scripts, as when a source with a million files opens.
 """
@@ -341,23 +341,36 @@ function watch!(workspace::Workspace, opened::OpenSource)::Nothing
         comparing && union!(handed, changes.removals)
         isempty(changes.removals) || report(() -> apply!(workspace, opened, SourceChanges(empty(upserts), changes.removals, false)))
         ## A source item is unchanged when the file gives it to this source, with the same
-        ## fingerprint; the bookkeeper can then read it from the source, as if it had applied it.
+        ## fingerprint. Its read keeps the result that it has, and the bookkeeper never sees it.
         if comparing
-            found = Dict{Int32,AbstractDataSourceItem}()
+            found = BitSet()
             upserts = transaction(catalog_file.env; flags=LMDB.MDB_RDONLY) do txn
                 filter(upserts) do source_item
                     x = String(id(source_item))
                     k = x in handed ? Int32(0) : LMDB.get(txn, catalog_file.ids, x, Int32, Int32(0))
                     saved = k == 0 ? UInt128(0) : LMDB.get(txn, catalog_file.listed, Ref(UInt32(k)), UInt128, UInt128(0))
                     saved == listed_entry(opened.idkey.index, stable_hash(repr(fingerprint(source_item)))) || return (push!(handed, x); true)
-                    found[k] = source_item
+                    push!(found, k)
                     return false
                 end
             end
-            union!(kept, keys(found))
-            report() do
-                isempty(opened.unchanged) ? (opened.unchanged = found) : merge!(opened.unchanged, found)
-                union!(opened.reported, keys(found))
+            union!(kept, found)
+            report(() -> union!(opened.reported, found))
+        end
+        ## Each source item that the bookkeeper gets goes to the store of its type, where its read
+        ## finds it (see `Reported`); the catalog keeps only its type.
+        ## TODO: after the first complete batch, a source item that did not change goes to its store
+        ## again each time the source reports it.
+        ## A store that refuses a source item leaves its read to ask the source for it.
+        places = IdDict{Type,Union{Nothing,AbstractStore}}()
+        for source_item in upserts
+            place = get!(() -> workspace.stores[typeof(source_item)], places, typeof(source_item))
+            place === nothing && continue
+            x = String(id(source_item))
+            try
+                write(place, source_item_revision(x, stable_hash(repr(fingerprint(source_item)))), source_item)
+            catch error
+                @warn("A store refused a source item: its read asks the source for it", type=typeof(source_item), exception=(error, catch_backtrace()), maxlog=1)
             end
         end
         ## The source items of the batch, 64 at a time until the slice ends.

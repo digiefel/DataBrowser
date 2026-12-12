@@ -29,6 +29,7 @@ DataBrowserAPI.id(::PrecompileSource) = "precompile"
 DataBrowserAPI.label(::PrecompileSource) = "Precompile"
 DataBrowserAPI.watch_source(source::PrecompileSource, on_change; cancel_token) =
     on_change(DataBrowserAPI.SourceChanges([PrecompileSourceItem("item_$i.csv") for i in 1:20]; complete=true))
+Base.read(::PrecompileSource, ids::Vector{String}) = PrecompileSourceItem.(ids)
 
 # With `file`, the items are kept in a DuckDB file at that path.
 struct PrecompileProject <: AbstractProject

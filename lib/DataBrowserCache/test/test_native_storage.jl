@@ -138,3 +138,72 @@ end
         DuckDB.DBInterface.close!(database)
     end
 end
+
+mutable struct Counter <: API.AbstractDataItem
+    id::String
+    n::Int
+end
+API.id(item::Counter) = item.id
+API.data(item::Counter) = item.n
+API.metadata(::Counter) = Dict{Symbol,Any}()
+API.reconstruct(::Type{Counter}, id::AbstractString, n, ::Dict) = Counter(id, n)
+
+@testset "a value never changes once it is in a store" begin
+    mktempdir() do dir
+        for store in (MemoryStore(), DuckDBStore(joinpath(dir, "values.duckdb")))
+            # Changing a value after `write` leaves the stored value as it was written.
+            written = table("one", [1.0, 2.0])
+            write(store, 1, written)
+            written.data.x[1] = 99.0
+            push!(written.metadata, :changed => true)
+            @test read(store, TableItem, 1).data.x == [1.0, 2.0]
+            @test isempty(read(store, TableItem, 1).metadata)
+            # Changing a value after `read` leaves the stored value as it was written.
+            given = read(store, TableItem, 1)
+            given.data.x[2] = 99.0
+            @test read(store, TableItem, 1).data.x == [1.0, 2.0]
+            # The same holds for a mutable value.
+            counter = Counter("two", 1)
+            write(store, 2, counter)
+            counter.n = 2
+            read(store, Counter, 2).n = 3
+            @test read(store, Counter, 2).n == 1
+            store isa DuckDBStore && close(store)
+        end
+    end
+end
+
+mutable struct Box
+    values::Vector{Vector{Float64}}
+    note::Any
+end
+struct Holder
+    box::Box
+    table::NamedTuple
+    lookup::Dict{Symbol,Any}
+end
+@testset "safe_copy copies everything that can change, and nothing else" begin
+    import DataBrowserCache: safe_copy
+    original = Holder(Box([[1.0], [2.0]], Dict(:a => [3])), (x=[4.0], name="t"), Dict{Symbol,Any}(:v => [5]))
+    copied = safe_copy(original)
+    @test isequal(copied.box.values, original.box.values) && copied.box.note == original.box.note
+    @test copied.table == original.table && copied.lookup == original.lookup
+    # Changing any part of the copy leaves the original as it was.
+    copied.box.values[1][1] = 0.0
+    push!(copied.box.values, [9.0])
+    push!(copied.box.note[:a], 9)
+    copied.table.x[1] = 0.0
+    push!(copied.lookup[:v], 9)
+    copied.box.note = nothing
+    @test original.box.values == [[1.0], [2.0]] && original.box.note == Dict(:a => [3])
+    @test original.table.x == [4.0] && original.lookup[:v] == [5]
+    # A value that holds nothing that can change is its own copy.
+    immutable = (1, "two", :three, 4.0)
+    @test safe_copy(immutable) === immutable
+    # An unassigned element stays unassigned, and a mutable key gets hashed again.
+    sparse = Vector{Vector{Int}}(undef, 2)
+    sparse[2] = [1]
+    @test !isassigned(safe_copy(sparse), 1) && safe_copy(sparse)[2] == [1]
+    keyed = Dict([1] => "one")
+    @test safe_copy(keyed)[[1]] == "one"
+end
