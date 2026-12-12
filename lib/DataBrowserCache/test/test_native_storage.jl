@@ -25,24 +25,18 @@ API.reconstruct(::Type{TextItem}, id::AbstractString, text, metadata::Dict) =
 table(id, values) = TableItem(id, (x=values,), Dict{Symbol,Any}())
 
 @testset "native memory storage" begin
-    store = MemoryStore(; max_bytes=20_000)
+    store = MemoryStore()
     write(store, 1, table("one", zeros(1000)))
-    write(store, 2, table("two", ones(1000)))
-    # Reading the item of key 1 makes the item of key 2 the least recently used, so it goes first.
     @test read(store, TableItem, 1).data.x == zeros(1000)
-    write(store, 3, table("three", fill(3.0, 1000)))
-    @test haskey(store, TableItem, 1)
-    @test !haskey(store, TableItem, 2)
-    @test haskey(store, TableItem, 3)
+    @test API.stored_size(store, TableItem, 1) >= 8000
     @test_throws KeyError read(store, TableItem, 2)
-    @test isnothing.(read(store, TableItem, [3, 2])) == [false, true]
+    @test isnothing.(read(store, TableItem, [1, 2])) == [false, true]
     # An item is saved under its type and its key.
     write(store, 1, TextItem("one", "text", Dict()))
     @test read(store, TextItem, 1).text == "text"
     @test haskey(store, TableItem, 1)
     delete!(store, TextItem, 1)
     @test !haskey(store, TextItem, 1)
-    @test_throws ArgumentError MemoryStore(; max_bytes=-1)
 end
 
 @testset "DuckDB storage keeps values after closing" begin
@@ -50,13 +44,10 @@ end
         path = joinpath(dir, "values.duckdb")
         store = DuckDBStore(path)
         write(store, 4, TableItem("table", (x=[1.0, 2.0], y=[3, 4]), Dict{Symbol,Any}(:n => 2)))
-        # Data that is not a table is serialized, with one warning for its type. A group that
-        # `reconstruct` cannot rebuild is serialized whole.
-        @test_logs (:warn, r"TextItem") (:warn, r"SourceGroup") begin
-            write(store, 1, TextItem("one", "kept", Dict(:words => 1)))
-            write(store, 2, TextItem("two", "removed", Dict()))
-            write(store, 3, API.SourceGroup("group", "group", ["one"]))
-        end
+        # A group that `reconstruct` cannot rebuild is kept whole.
+        write(store, 1, TextItem("one", "kept", Dict(:words => 1)))
+        write(store, 2, TextItem("two", "removed", Dict()))
+        write(store, 3, API.SourceGroup("group", "group", ["one"]))
         delete!(store, TextItem, 2)
         close(store)
         store = DuckDBStore(path)
@@ -67,6 +58,49 @@ end
         @test (table.data.x, table.data.y, table.metadata[:n]) == ([1.0, 2.0], [3, 4], 2)
         @test !haskey(store, TextItem, 2)
         @test_throws KeyError read(store, TextItem, 2)
+        close(store)
+    end
+end
+
+@testset "a DuckDB store writes the changes of one key in their order" begin
+    mktempdir() do dir
+        path = joinpath(dir, "values.duckdb")
+        # With a small memory limit, a value of 1 MiB fills the queue of the store, so its write
+        # starts at once, and the delete and the next write of its key come in later writes.
+        limit = DataBrowserCache.CACHE_MEMORY_LIMIT_MIB[]
+        set_cache_memory_limit!(8)
+        store = try DuckDBStore(path) finally set_cache_memory_limit!(limit) end
+        text(c) = string(c)^(2^20)
+        for key in 1:3
+            write(store, key, TextItem("first", text('a'), Dict()))
+            delete!(store, TextItem, key)
+            key == 3 || write(store, key, TextItem("second", text('b'), Dict()))
+        end
+        close(store)
+        store = DuckDBStore(path)
+        @test [read(store, TextItem, key).text for key in 1:2] == [text('b'), text('b')]
+        @test !haskey(store, TextItem, 3)
+        close(store)
+    end
+end
+
+@testset "a DuckDB store keeps what it wrote before a large value" begin
+    mktempdir() do dir
+        path = joinpath(dir, "values.duckdb")
+        store = DuckDBStore(path)
+        write(store, 1, TextItem("small", "kept", Dict()))
+        close(store)
+        # A value four times DuckDB's memory limit: its write may fail, and then the value counts
+        # as missing.
+        limit = DataBrowserCache.CACHE_MEMORY_LIMIT_MIB[]
+        set_cache_memory_limit!(8)
+        store = try DuckDBStore(path) finally set_cache_memory_limit!(limit) end
+        large = "x"^(32 * 2^20)
+        write(store, 2, TextItem("large", large, Dict()))
+        close(store)
+        store = DuckDBStore(path)
+        @test read(store, TextItem, 1).text == "kept"
+        @test something(only(read(store, TextItem, [2])), (; text=large)).text == large
         close(store)
     end
 end

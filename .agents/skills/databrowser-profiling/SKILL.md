@@ -1,6 +1,6 @@
 ---
 name: databrowser-profiling
-description: Interactively profile DataBrowser to find where time goes (startup, a scan, read/process/cache work, a GUI action, a plot). Use whenever investigating DataBrowser performance in this repo — a slow operation, a hotspot, throughput or latency, or the timing impact of a change. Runs a live Revise session against the RuO2 project and reads TimerOutputs timing trees. Instrumentation, not a sampling profiler.
+description: Interactively profile DataBrowser to find where time goes (startup, a scan, read/process/cache work, a GUI action, a plot), and to find what compiles after precompilation. Use whenever investigating DataBrowser performance in this repo — a slow operation, a hotspot, throughput or latency, or the timing impact of a change. Runs a live Revise session against the RuO2 project and reads TimerOutputs timing trees. Instrumentation, not a sampling profiler.
 ---
 
 # Profiling DataBrowser
@@ -12,6 +12,36 @@ and every result is a plain `TimerOutput` you inspect with TimerOutputs.
 
 You measure by driving a real workload and reading the tree — not by guessing from
 the code. This is not a sampling profiler.
+
+## 0. Read the timeline first
+
+Every workspace records its *timeline*: what the engine did in each second, such as the reads and
+calls of `process` that ended, the busy workers, the time of the bookkeeper and of the garbage
+collector, and the queues. The workspace keeps the last 10 minutes of it in memory, at the address
+`timeline`, and saves no file. It is always on: its counters add no time or bytes per item that the
+engine benchmark can tell from its noise. `timeline.jl` prints it, with each pause and drop and
+what happened in it, in the session of the workspace, while the workspace runs or before it closes:
+
+```julia
+include(".agents/skills/databrowser-profiling/timeline.jl")
+windows = timeline_windows(workspace)    # the seconds that the workspace keeps now
+print_timeline(windows)                  # or print_timeline(windows, 60), in 60 rows
+write_timeline("scan.tsv", windows)      # a file, to print later with `julia timeline.jl scan.tsv`
+```
+
+For a scan longer than 10 minutes, call `timeline_windows(workspace, windows)` every few minutes:
+it adds the seconds that `windows` lacks.
+
+The columns are described on the struct `Window` in `lib/DataBrowserCore/src/Workspace/Timeline.jl`.
+The status window of DataBrowserLive draws the last two minutes of it.
+
+To tell the cost of the engine from the cost of the project's own code, run the project's code
+without a workspace, in a plain loop over the same files. `plain_loop.jl` does it for a project of
+DataBrowserRecipes; it loads the project's script without the workspace and the browser:
+
+```sh
+julia --project=<project> --threads=4 --heap-size-hint=4G .agents/skills/databrowser-profiling/plain_loop.jl <project>/browser.jl 4
+```
 
 ## 1. Start a live session
 
@@ -41,14 +71,15 @@ track the module by its own name, not as `DataBrowser.DataBrowserCache`.
 using Revise                          # FIRST — see above
 using DataBrowserProfiling            # loading this enables @timed_dbg
 include(".../databrowser-profiling/project/definitions.jl")   # defines PROJECT
-ws = open_workspace(PROJECT, DirectorySource(root))   # root: the folder of the RuO2 data
+push!(PROJECT.sources, DirectorySource(root))         # root: the folder of the RuO2 data
+ws = open_workspace(PROJECT)
 browser = open_browser(ws)
 ```
 
-The cache is DuckDB, single-writer: a workspace left open in the persistent
-session locks the project cache, and any other process opening the same project
-dies with an IO error. Call `close_workspace!(ws)` before running a second
-process against the same project.
+A project opens once at a time: while a workspace stays open in the persistent
+session, `open_workspace` of the same project throws an "already open" error in
+this and any other process. Call `close_workspace!(ws)` before you open the
+project again.
 
 ## 2. Isolate one action and measure it
 
@@ -116,3 +147,44 @@ reload — no restart. `@timed_dbg` lives in `DataBrowserAPI`:
 
 Sections record when their `level` (default 1) is <= the active level. Markers are
 inert in production, so leaving them in the code costs nothing.
+
+## 6. Find the compile pauses
+
+Once precompilation is over, DataBrowser should run compiled code only: every pause to compile after
+the `using` lines is a fault, whatever its size. Julia compiles a method for the concrete types of
+each call; a call from compiled code into a method not compiled for its types makes Julia infer
+that method and all it calls, for those types, then generate their code. One such call can bring
+thousands of methods: `open_browser` once brought 2,000.
+
+The bench records two numbers of it, `open_compile_s` and `reopen_compile_s` (see `test/README.md`).
+To see what compiles in a real session, trace it from the end of its `using` lines, at one thread:
+with several threads, a thread that waits for the compiler counts the wait as its own compile time.
+
+```julia
+# in the script, right after its `using` lines; run it with --threads=1,0 2> trace.txt
+ccall(:jl_force_trace_compile_timing_enable, Cvoid, ())
+```
+
+```sh
+julia .agents/skills/databrowser-profiling/compiles.jl trace.txt 30
+```
+
+The methods fall in three groups, each with its own fix:
+
+- **Package code for package types**, such as the server's replies: the precompile workload in
+  `src/Precompile.jl` does not run that code yet. Extend the workload with the operation.
+- **Package code for types that the project shapes**, the share that `compiles.jl` reports, such as
+  `prepare!(::DuckDBStore, ::UInt64, ::NamedCollection{:site,:processed})`: it compiles again for
+  each project and kind, and no workload can cover it.
+- **The project's own code** and the packages it calls, which compile once per session.
+
+To tell whether a package invalidates compiled code, run the workload again after the `using`
+lines of the project, as `DataBrowser._precompile_engine()`: it should compile almost nothing.
+For the calls that bring the most inference, SnoopCompile is in the `bench` environment:
+
+```julia
+using SnoopCompileCore
+tinf = @snoop_inference begin ... end
+using SnoopCompile
+sort(tinf.children; by=inclusive, rev=true)   # each call into code that was not compiled
+```

@@ -22,8 +22,8 @@ A method with a default needs no definition.
 | `stored_size(store, T, key)` |                                | Return the size in bytes of the saved item. |
 | `close(store)`               | does nothing                   | Release open files and connections. The workspace calls it when it closes. |
 
-The workspace passes `write` a copy of the item, so a store may keep `item` itself. `read` returns
-copies, which the caller may modify.
+The workspace passes `write` the item that the project's code returned, and a store may keep `item`
+itself. `read` returns copies, which the caller may modify without changing the saved item.
 """
 abstract type AbstractStore end
 
@@ -41,7 +41,7 @@ Base.close(::AbstractStore) = nothing
 
 The store for computation results of type `T`: items, and any other value a computation returns.
 The project form defaults to `storage(T)`. Return `nothing` to keep no results of type `T`. The
-default is a bounded `DataBrowserCache.MemoryStore`. The workspace calls it once for each result type
+default is a `DataBrowserCache.MemoryStore`. The workspace calls it once for each result type
 each time it opens; when it throws, the workspace warns and keeps the results of type `T` in a
 `MemoryStore`.
 """

@@ -108,7 +108,7 @@ function codemap(modules, root)
     return Dict("types" => collect(values(types)), "edges" => unique(edges))
 end
 
-# A type as text, with each name of a type alone, such as `Vector{Row}` for a vector of `Catalogs.Row`.
+# A type as text, with each name of a type alone, such as `Vector{Job}` for a vector of `Workspace.Job`.
 short(t) = replace(string(t), r"\b(?:[A-Za-z]\w*\.)+(?=[A-Za-z@])" => "")
 
 # JSON text of plain dictionaries, vectors, strings, numbers and booleans.

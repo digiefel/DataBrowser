@@ -1,4 +1,4 @@
-using Test, DataBrowserAPI, DataBrowserCore, DataBrowserPlots, GLMakie, AlgebraOfGraphics
+using Test, DataBrowserAPI, DataBrowserCore, DataBrowserPlots, Grafico, Makie
 using Measurements: value
 
 resistance(gap; Rc, Rsh) = 2Rc + Rsh * gap
@@ -18,7 +18,11 @@ DataBrowserAPI.reconstruct(::Type{FitTestDevice}, name::AbstractString, data, me
     FitTestDevice(name, metadata[:Chip], metadata[:gap], only(data.R))
 
 # A workspace of the devices.
-struct FitTestProject <: DataBrowserAPI.AbstractProject end
+struct FitTestProject <: DataBrowserAPI.AbstractProject
+    source::DataBrowserAPI.AbstractDataSource
+end
+DataBrowserAPI.sources(project::FitTestProject) = [project.source]
+DataBrowserAPI.eager(::FitTestProject, ::DataBrowserAPI.AbstractDataItem) = true
 struct FitTestSource <: DataBrowserAPI.AbstractDataSource
     devices::Vector{FitTestDevice}
 end
@@ -29,7 +33,7 @@ end
 DataBrowserAPI.project_name(::FitTestProject) = "fits"
 DataBrowserAPI.id(::FitTestSource) = "devices"
 DataBrowserAPI.label(::FitTestSource) = "devices"
-DataBrowserAPI.items(source::FitTestSource; kwargs...) = FitTestFile.(source.devices)
+DataBrowserAPI.watch_source(source::FitTestSource, on_change; cancel_token) = on_change(DataBrowserAPI.SourceChanges(FitTestFile.(source.devices); complete=true))
 DataBrowserAPI.id(file::FitTestFile) = file.device.name
 DataBrowserAPI.label(file::FitTestFile) = file.device.name
 DataBrowserAPI.fingerprint(::FitTestFile) = 1
@@ -39,10 +43,10 @@ const W = DataBrowserCore.Workspace
 
 # `f(workspace, selection)` for a workspace of `devices`, with all of them selected.
 function in_workspace(f, devices)
-    workspace = W.open_workspace(FitTestProject(), FitTestSource(devices); cache=false, background_processing=true)
+    workspace = W.open_workspace(FitTestProject(FitTestSource(devices)); cache=false)
     try
         W.wait_workspace_idle!(workspace)
-        return f(workspace, W.select(workspace, [device.name for device in devices]))
+        return f(workspace, workspace[[device.name for device in devices]])
     finally
         W.close_workspace!(workspace)
     end

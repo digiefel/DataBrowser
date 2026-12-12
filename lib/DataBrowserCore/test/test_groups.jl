@@ -6,7 +6,10 @@ import DataBrowserCore.Workspace as W
 struct GroupProject <: API.AbstractProject
     # The file that keeps the readings across openings.
     values::String
+    root::String
 end
+API.sources(project::GroupProject) = [DirectorySource(project.root)]
+API.eager(::GroupProject, ::API.AbstractDataItem) = true
 API.project_name(::GroupProject) = "groups"
 
 # A file holds a name and one number on each line.
@@ -21,14 +24,27 @@ API.metadata(reading::Reading) = reading.metadata
 API.reconstruct(::Type{Reading}, name::AbstractString, data, metadata::Dict) = Reading(String(name), data, metadata)
 API.storage(project::GroupProject, ::Type{Reading}) = DuckDBStore(project.values)
 
+# A file of several readings is a group that lists them.
+struct ReadingFile <: API.AbstractGroup
+    name::String
+    members::Vector{String}
+end
+API.id(file::ReadingFile) = file.name
+API.members(file::ReadingFile) = file.members
+API.data(::ReadingFile) = nothing
+
 const READS = Threads.Atomic{Int}(0)
 function API.read(::GroupProject, ::DirectorySource, file::SourceFile)
     Threads.atomic_add!(READS, 1)
-    ## A file of another kind, such as a note, gives no readings, and a file of several lines gives
-    ## a vector of readings, one for each line.
+    ## A file of another kind, such as a note, gives no readings. A file of one line gives a reading
+    ## with the id of the file, and a file of several lines a reading for each line, named in the
+    ## line, and the group of the file that lists them.
     endswith(file.filename, ".dat") || return Reading[]
-    readings = [Reading(name, (value=[parse(Float64, value)],), Dict{Symbol,Any}()) for (name, value) in split.(eachline(file.filepath))]
-    return length(readings) == 1 ? only(readings) : readings
+    lines = split.(eachline(file.filepath))
+    reading(name, value) = Reading(name, (value=[parse(Float64, value)],), Dict{Symbol,Any}())
+    length(lines) == 1 && return reading(API.id(file), last(only(lines)))
+    readings = [reading(name, value) for (name, value) in lines]
+    return API.AbstractDataItem[readings; ReadingFile(API.id(file), API.id.(readings))]
 end
 
 # A folder is a group of the files and folders in it, and its `process` gives it the total of the
@@ -58,9 +74,17 @@ API.metadata(total::Total) = Dict{Symbol,Any}(:total => total.total)
 
 total_scale() = 1
 const GROUP_PROCESSES = Threads.Atomic{Int}(0)
+# The process of a folder as read starts, and waits until `FOLDER_GATE` opens.
+const FOLDER_RUNS = Threads.Atomic{Int}(0)
+const FOLDER_GATE = Ref(Base.Event())
+notify(FOLDER_GATE[])
 sum_of(readings) = total_scale() * sum(only(API.data(r).value) for r in readings; init=0.0)
 function API.process(::GroupProject, folder::Folder, readings::AbstractVector{Reading})
     Threads.atomic_add!(GROUP_PROCESSES, 1)
+    if folder.total === nothing
+        Threads.atomic_add!(FOLDER_RUNS, 1)
+        wait(FOLDER_GATE[])
+    end
     return Folder(folder.name, folder.members, sum_of(readings))
 end
 function API.process(::GroupProject, source::API.SourceGroup, readings::AbstractVector{Reading})
@@ -87,20 +111,20 @@ end
 
 # `f(workspace)` for a workspace of the files in `root`, with its cache and readings in `depot`.
 function in_workspace(f, root, depot)
-    pushfirst!(DEPOT_PATH, depot)
-    ws = open_workspace(GroupProject(joinpath(depot, "values.duckdb")), DirectorySource(root); background_processing=true)
+    Base.set_active_project(joinpath(depot, "Project.toml"))
+    ws = open_workspace(GroupProject(joinpath(depot, "values.duckdb"), root))
     try
         wait_workspace_idle!(ws; timeout=20)
         f(ws)
     finally
         close_workspace!(ws)
-        popfirst!(DEPOT_PATH)
+        Base.set_active_project(ENVIRONMENT)
     end
 end
 
 total(ws, x) = get(W.metadata(ws, x), :total, nothing)
 # The id of the source group of the workspace.
-whole(ws) = API.id(ws.source)
+whole(ws) = API.id(only(ws.sources).source)
 share(ws, x) = get(W.metadata(ws, x), :share, nothing)
 
 @testset "folders and the source are groups whose group and member processes follow their files" begin
@@ -108,27 +132,54 @@ share(ws, x) = get(W.metadata(ws, x), :share, nothing)
         root, depot = mkpath(joinpath(dir, "files")), mkpath(joinpath(dir, "depot"))
         write_files(root)
         in_workspace(root, depot) do ws
-            @test Set(query_items(ws)) == Set([whole(ws), "a", "b", "c", "run"])
-            @test W.select(ws, row -> isempty(row.groups)).id == [whole(ws)]
-            # The folder names the files in it, and holds the readings read from them.
-            @test W.select(ws, row -> "run" in row.groups).id == ["a", "b"]
-            @test total(ws, whole(ws)) == 8 && total(ws, "run") == 4
-            @test share(ws, "a") == 0.125 && share(ws, "c") == 0.5
+            @test Set(query_items(ws)) == Set([whole(ws), "files/run/a.dat", "files/run/b.dat", "files/c.dat", "files/run"])
+            @test filter(row -> isempty(row.groups), ws).id == [whole(ws)]
+            # The folder holds the readings of the files in it.
+            @test filter(row -> "files/run" in row.groups, ws).id == ["files/run/a.dat", "files/run/b.dat"]
+            @test total(ws, whole(ws)) == 8 && total(ws, "files/run") == 4
+            @test share(ws, "files/run/a.dat") == 0.125 && share(ws, "files/c.dat") == 0.5
 
             write(joinpath(root, "run", "a.dat"), "a 9")
-            @test timedwait(() -> share(ws, "b") == 0.1875 && share(ws, "c") == 0.25, 20) === :ok
-            @test total(ws, whole(ws)) == 16 && total(ws, "run") == 12
+            # The shares and the totals come from different rows, which may finish in any order.
+            @test timedwait(() -> share(ws, "files/run/b.dat") == 0.1875 && share(ws, "files/c.dat") == 0.25 &&
+                total(ws, whole(ws)) == 16 && total(ws, "files/run") == 12, 20) === :ok
 
             # A file that comes and a file that goes change the totals of the groups that hold them.
             write(joinpath(root, "run", "d.dat"), "d 2")
             rm(joinpath(root, "run", "a.dat"))
-            @test timedwait(() -> total(ws, "run") == 5, 20) === :ok
+            @test timedwait(() -> total(ws, "files/run") == 5, 20) === :ok
             @test total(ws, whole(ws)) == 9
         end
     end
 end
 
-@testset "a failing member is left out of its groups until it is repaired" begin
+@testset "a group process whose members change while it runs runs once more after it" begin
+    mktempdir() do dir
+        root, depot = mkpath(joinpath(dir, "files")), mkpath(joinpath(dir, "depot"))
+        write_files(root)
+        in_workspace(root, depot) do ws
+            FOLDER_GATE[] = Base.Event()
+            runs = FOLDER_RUNS[]
+            try
+                write(joinpath(root, "run", "a.dat"), "a 2")
+                @test timedwait(() -> FOLDER_RUNS[] == runs + 1, 20) === :ok
+                # Three changes of its members while it runs.
+                for (file, line) in (("b.dat", "b 6"), ("a.dat", "a 7"), ("b.dat", "b 8"))
+                    write(joinpath(root, "run", file), line)
+                    sleep(0.3)
+                end
+                @test timedwait(() -> share(ws, "files/run/a.dat") == 7 / 19 && share(ws, "files/run/b.dat") == 8 / 19, 20) === :ok
+            finally
+                notify(FOLDER_GATE[])
+            end
+            wait_workspace_idle!(ws; timeout=20)
+            @test FOLDER_RUNS[] == runs + 2
+            @test total(ws, "files/run") == 15 * total_scale()
+        end
+    end
+end
+
+@testset "a failing member fails its groups until it is repaired" begin
     # The failing read is expected: its error log is hidden.
     Base.CoreLogging.with_logger(Base.CoreLogging.NullLogger()) do; mktempdir() do dir
         root, depot = mkpath(joinpath(dir, "files")), mkpath(joinpath(dir, "depot"))
@@ -136,10 +187,10 @@ end
         write(joinpath(root, "c.dat"), "c x")
         in_workspace(root, depot) do ws
             @test timedwait(() -> !isempty(workspace_status(ws).errors), 20) === :ok
-            @test total(ws, whole(ws)) == 4
+            @test W.readiness(ws, whole(ws)) == W.FAILED
 
             write(joinpath(root, "c.dat"), "c 4")
-            @test timedwait(() -> share(ws, "c") == 0.5, 20) === :ok
+            @test timedwait(() -> share(ws, "files/c.dat") == 0.5, 20) === :ok
             @test total(ws, whole(ws)) == 8
             @test timedwait(() -> isempty(workspace_status(ws).errors), 20) === :ok
         end
@@ -151,10 +202,10 @@ end
     Base.CoreLogging.with_logger(Base.CoreLogging.NullLogger()) do; mktempdir() do dir
         root, depot = mkpath(joinpath(dir, "files")), mkpath(joinpath(dir, "depot"))
         write(joinpath(root, "a.dat"), "a 1\na 2")
-        in_workspace(ws -> (@test Set(query_items(ws)) == Set([whole(ws), "a.dat"]) && !isempty(workspace_status(ws).errors)), root, depot)
+        in_workspace(ws -> (@test Set(query_items(ws)) == Set([whole(ws), "files/a.dat"]) && !isempty(workspace_status(ws).errors)), root, depot)
         reads = READS[]
         in_workspace(root, depot) do ws
-            @test Set(query_items(ws)) == Set([whole(ws), "a.dat"]) && !isempty(workspace_status(ws).errors)
+            @test Set(query_items(ws)) == Set([whole(ws), "files/a.dat"]) && !isempty(workspace_status(ws).errors)
             @test READS[] == reads
         end
     end; end
@@ -167,11 +218,11 @@ end
         in_workspace(_ -> nothing, root, depot)
         reads, processes = READS[], (GROUP_PROCESSES[], MEMBER_PROCESSES[])
         in_workspace(root, depot) do ws
-            @test total(ws, whole(ws)) == 8 && share(ws, "a") == 0.125
+            @test total(ws, whole(ws)) == 8 && share(ws, "files/run/a.dat") == 0.125
             @test (READS[], (GROUP_PROCESSES[], MEMBER_PROCESSES[])) == (reads, processes)
 
             @eval total_scale() = 2
-            @test timedwait(() -> total(ws, whole(ws)) == 16 && share(ws, "a") == 0.0625, 20) === :ok
+            @test timedwait(() -> total(ws, whole(ws)) == 16 && share(ws, "files/run/a.dat") == 0.0625, 20) === :ok
             @test READS[] == reads
         end
     end
@@ -180,11 +231,14 @@ end
 # A project whose calls of `process` conflict: `ROUND` chooses the conflict.
 struct ConflictProject <: API.AbstractProject
     values::String
+    root::String
 end
+API.sources(project::ConflictProject) = [DirectorySource(project.root)]
+API.eager(::ConflictProject, ::API.AbstractDataItem) = true
 API.project_name(::ConflictProject) = "conflicts"
 API.storage(project::ConflictProject, ::Type{Reading}) = DuckDBStore(project.values)
 API.read(::ConflictProject, ::DirectorySource, file::SourceFile) =
-    Reading(first(split(file.filename, '.')), (value=[parse(Float64, read(file.filepath, String))],), Dict{Symbol,Any}())
+    Reading(API.id(file), (value=[parse(Float64, read(file.filepath, String))],), Dict{Symbol,Any}())
 API.read(::ConflictProject, source::DirectorySource, folder::SourceDirectory) =
     Folder(API.id(folder), API.id.(API.members(source, folder)), nothing)
 
@@ -216,14 +270,14 @@ function conflict_workspace(f, round)
     Base.CoreLogging.with_logger(Base.CoreLogging.NullLogger()) do; mktempdir() do dir
         root, depot = mkpath(joinpath(dir, "files", "run")), mkpath(joinpath(dir, "depot"))
         write(joinpath(root, "a.dat"), "1")
-        pushfirst!(DEPOT_PATH, depot)
-        ws = open_workspace(ConflictProject(joinpath(depot, "values.duckdb")), DirectorySource(dirname(root)); background_processing=true)
+        Base.set_active_project(joinpath(depot, "Project.toml"))
+        ws = open_workspace(ConflictProject(joinpath(depot, "values.duckdb"), dirname(root)))
         try
             wait_workspace_idle!(ws; timeout=20)
             f(ws)
         finally
             close_workspace!(ws)
-            popfirst!(DEPOT_PATH)
+            Base.set_active_project(ENVIRONMENT)
         end
     end; end
 end
@@ -231,7 +285,7 @@ end
 @testset "two calls that give a version of one item at one depth both show the conflict" begin
     conflict_workspace(false) do ws
         @test length(workspace_status(ws).errors) == 2
-        @test API.data(only(materialize_items(ws, ["a"]))).value == [1.0]
+        @test API.data(ws["files/run/a.dat"]).value == [1.0]
     end
 end
 

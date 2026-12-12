@@ -1,0 +1,779 @@
+// The shell: a tiling window system. Windows divide the screen and each shows one view of the
+// workspace, a terminal or a REPL. A view lives as long as a window shows it: a split makes a copy
+// of the view, and closing its last window removes it, which undo brings back. The layout, a tree
+// of splits, is stored in the workspace at the address `layout`.
+// TODO: detach a window into an OS window, and show a layout inside a window.
+// TODO: the zoomed window and the focused window are kept by each client and lost at a restart.
+
+import './style.css'
+import './metadata'
+import './tree'
+import './plot'
+// SmartView chooses the display added last among those that fit a value, so the order counts here.
+import './structure'
+import './text'
+import './page'
+import './image'
+import './grid'
+import './smart'
+import './terminal'
+import { connect, whole, type Runtime } from './runtime'
+import { renderers, type View } from './renderer'
+import { commands, keyOf, run } from './commands'
+import { pick } from './picker'
+import { toggleStatus } from './status'
+import { ancestors, insert, isSplit, leaves, neighbor, place, remove, type Direction, type Layout, type Leaf, type Rect, type Split } from './layout'
+
+// Whether two JSON values are equal, whatever the order of their keys.
+const same = (a: any, b: any): boolean =>
+  a === b ||
+  (!!a && !!b && typeof a === 'object' && typeof b === 'object' &&
+    Object.keys(a).length === Object.keys(b).length && Object.keys(a).every(key => same(a[key], b[key])))
+
+// Whether a window shows a terminal or a REPL, such as `terminal/3f2a`, rather than a view of the workspace.
+const terminal = (view: string) => /^(terminal|repl)\//.test(view)
+// A new id of a window, a terminal or a REPL.
+const fresh = () => crypto.randomUUID().slice(0, 8)
+
+/** A change of the windows, as undo and redo take it: the layout before and after it, and the focused window in each. */
+type Step = { before: Layout | undefined; after: Layout | undefined; focused: [string, string] }
+
+// The desktop client gives its page the address of its router. A page in a browser reaches the
+// program `databrowser-web`, at its usual port.
+declare global {
+  interface Window {
+    databrowser?: string
+  }
+}
+const rt = connect(window.databrowser ?? `ws://${location.hostname}:1421`)
+
+// The drawing of each button: 12 by 12, in the color of the text.
+const icon = (path: string) => `<svg viewBox="0 0 12 12" width="12" height="12" fill="none" stroke="currentColor">${path}</svg>`
+const buttons = Object.entries({
+  'window.split-right': icon('<rect x="1.5" y="2.5" width="9" height="7" rx="1"/><path d="M6 2.5v7"/>'),
+  'window.split-down': icon('<rect x="1.5" y="2.5" width="9" height="7" rx="1"/><path d="M1.5 6h9"/>'),
+  'window.zoom': icon('<path d="M7 1.5h3.5V5M5 10.5H1.5V7M10.5 1.5 7 5M1.5 10.5 5 7"/>'),
+  'window.close': icon('<path d="M3 3l6 6M9 3l-6 6"/>'),
+})
+
+/** A window: one view on screen, under a thin title bar with the view's label and kind. */
+class DBWindow extends HTMLElement {
+  stops: (() => void)[] = []
+  declared = ''
+  // The title that the program of a terminal sets.
+  programTitle = ''
+
+  // Show `label` in the title bar. The view stays as it is drawn.
+  name(label: string) {
+    const name = this.querySelector('header .view')
+    if (name && name.textContent !== label) name.textContent = label
+  }
+
+  // Edit the label in the title bar. Enter or leaving the field gives a changed label to `done`; Escape keeps the old one.
+  rename(done: (label: string) => void) {
+    const name = this.querySelector<HTMLElement>('header .view')
+    if (!name) return
+    const input = document.createElement('input')
+    input.className = 'rename'
+    input.value = name.textContent ?? ''
+    input.spellcheck = false
+    let finished = false
+    const finish = (keep: boolean) => {
+      if (finished) return
+      finished = true
+      input.replaceWith(name)
+      if (keep && input.value.trim() !== name.textContent) done(input.value.trim())
+      this.focus()
+    }
+    // The keys go to the field, and run no command.
+    input.onkeydown = event => {
+      event.stopPropagation()
+      if (event.key === 'Enter') finish(true)
+      if (event.key === 'Escape') finish(false)
+    }
+    input.onblur = () => finish(true)
+    name.replaceWith(input)
+    input.focus()
+    input.select()
+  }
+
+  // Draw the view `id`. A window keeps what it shows until the declaration of its view changes.
+  show(id: string, view: View | undefined) {
+    const declared = JSON.stringify(view ?? id)
+    if (declared === this.declared) return
+    this.declared = declared
+    for (const stop of this.stops.splice(0)) stop()
+
+    const title = document.createElement('header')
+    const body = document.createElement('div')
+    title.innerHTML =
+      `<button class="view" data-command="window.open-view"></button><span class="kind"></span>` +
+      buttons.map(([name, drawing]) => `<button data-command="${name}">${drawing}</button>`).join('')
+    title.querySelector('.kind')!.textContent = view?.kind ?? 'Missing'
+    this.tabIndex = 0
+    this.replaceChildren(title, body)
+    // A kind without a renderer shows its name.
+    const draw = view && renderers.get(view.kind)
+    if (!draw) {
+      body.className = 'empty'
+      body.textContent = view?.kind ?? ''
+      return
+    }
+    // The renderer's subscriptions end when the window closes.
+    const subscribe: Runtime['subscribe'] = (address, f) => {
+      const stop = rt.subscribe(address, f)
+      this.stops.push(stop)
+      return stop
+    }
+    draw(body, { subscribe, read: rt.read, write: rt.write, request: rt.request }, view)
+  }
+
+  // Stop drawing, and leave the screen.
+  close() {
+    for (const stop of this.stops) stop()
+    this.remove()
+  }
+}
+
+/** The tiling layout: it divides the screen among windows, as the tree of splits at the address `layout` says. */
+class DBTiling extends HTMLElement {
+  views = new Map<string, View>()
+  // The label of each view, by its id.
+  labels = new Map<string, string>()
+  // The ids of the views that had the keyboard focus, the latest first.
+  recent: string[] = []
+  // The layout on screen, which the workspace keeps; `undefined` when the screen has no window.
+  layout: Layout | undefined
+  // The place of each window and split of the layout.
+  rects = new Map<string, Rect>()
+  borders: { split: Split; rect: Rect }[] = []
+  windows = new Map<string, DBWindow>()
+  // The ids of the window with the keyboard focus and of the window zoomed to the whole screen.
+  focused = ''
+  zoomed = ''
+  loaded = { views: false, layout: false }
+  // The number of layouts written by this client, and the text of the last one.
+  written = 0
+  echo: unknown = undefined
+  // The changes of the windows that undo and redo take back, the latest last.
+  undone: Step[] = []
+  redone: Step[] = []
+  // The views that this client removed, as the workspace kept them, by id: undo and redo add them again.
+  removed = new Map<string, unknown>()
+  // The changes of the windows run one after the other, as each may wait for the host; `busy` counts those that wait or run.
+  chain = Promise.resolve()
+  busy = 0
+  screen = document.createElement('div')
+  status = document.createElement('footer')
+  // Where a window dragged by its title bar would land.
+  preview = document.createElement('div')
+  // How far the workspace has got: a word, counts and a bar while it works. A click opens the status window.
+  work = document.createElement('button')
+  // What an empty screen shows: the button that opens a first window.
+  blank = document.createElement('button')
+
+  connectedCallback() {
+    this.screen.className = 'screen'
+    this.preview.className = 'drop'
+    this.preview.hidden = true
+    this.blank.className = 'blank'
+    this.blank.dataset.command = 'window.open-view'
+    this.blank.append('Open view', Object.assign(document.createElement('kbd'), { textContent: keyOf('window.open-view') ?? '' }))
+    this.screen.append(this.preview, this.blank)
+    this.append(this.screen, this.status)
+    new ResizeObserver(() => this.render()).observe(this.screen)
+
+    // Follow the views of the workspace.
+    rt.subscribe('views', () => this.list())
+
+    // Read the layout at start, and follow it: another client of the workspace may change it.
+    // A workspace without a layout fails the read.
+    const read = async () => {
+      const written = this.written
+      const text = await rt.read('layout').then(whole, () => null)
+      // A layout written here during the read is newer than the answer; its own revision follows.
+      if (written !== this.written) return
+      // The answer to this client's own write changes nothing; applying it would replace the tree under a drag.
+      // TODO: a layout from another client that arrives during a drag still replaces the tree.
+      if (text && same(JSON.parse(text), this.echo)) return
+      this.layout = text ? (JSON.parse(text) ?? undefined) : undefined
+      this.loaded.layout = true
+      this.render()
+    }
+    read()
+    rt.subscribe('layout', read)
+
+    // Follow the status of the workspace. The text and the bar change in place: an element replaced
+    // between the press and the release of the mouse would lose the click.
+    const words = document.createElement('span')
+    const bar = document.createElement('progress')
+    this.work.replaceChildren(words, bar)
+    this.work.className = 'work'
+    this.work.title = 'Status'
+    // The status window selects an item in the window used last among those that select items.
+    const selectItem = (id: string) => {
+      for (const view of this.used()) {
+        const found = Object.entries(view.selects).find(([, { of }]) => of === 'items')
+        if (found) return rt.write(view.outputs[found[0]], [id])
+      }
+    }
+    this.work.onclick = () => toggleStatus(rt, selectItem, this.work.classList.contains('failed'))
+    commands.set('status.open', { title: 'Status', run: () => toggleStatus(rt, selectItem) })
+    rt.subscribe('status', async () => {
+      const text = await rt.read('status').then(whole, () => null)
+      if (typeof text !== 'string') return
+      const s = JSON.parse(text)
+      const [word, done, all] =
+        s.finding ? ['Finding', s.sources, 0] :
+        s.busy && s.read < s.sources ? ['Reading', s.read, s.sources] :
+        s.busy ? ['Processing', s.completed, s.total] :
+        s.errors ? ['Errors', s.errors, 0] : ['Ready', s.items, 0]
+      words.textContent = all ? `${word} ${done}/${all}` : `${word} ${done}`
+      bar.hidden = !all
+      if (all) Object.assign(bar, { max: all, value: done })
+      this.work.classList.toggle('failed', !s.busy && s.errors > 0)
+    })
+
+    // Change the layout around the focused window, as `f` gives it from a copy of the layout and of
+    // the focused window. `f` may wait for the host, as when it adds a view, and may move the focus.
+    // Undo takes the change back, unless `record` is false or nothing changed.
+    const change = (f: (root: Layout, leaf: Leaf) => Layout | undefined | Promise<Layout | undefined>, record = true) =>
+      this.queue(async () => {
+        const before = this.layout
+        const root = before && structuredClone(before)
+        const leaf = root && leaves(root).find(leaf => leaf.id === this.focused)
+        if (!root || !leaf) return
+        const focused = this.focused
+        const after = await f(root, leaf)
+        if (record && !same(before, after)) this.remember(before, after, [focused, this.focused])
+        await this.go(after, before)
+      })
+    // On an empty screen, a first window shows what `make` gives.
+    const first = (make: () => string | Promise<string>) =>
+      this.queue(async () => {
+        const after = { id: fresh(), view: await make() }
+        this.remember(undefined, after, ['', after.id])
+        this.focused = after.id
+        await this.go(after, undefined)
+      })
+    const focus = (id: string | undefined) => {
+      if (!id || id === this.focused) return
+      this.focused = id
+      this.zoomed = ''
+      this.render()
+    }
+
+    // The new window shows a copy of the view of the focused window, with its settings, which goes its
+    // own way from then on. The copy of a view that selects items shares the selection, so that the
+    // windows that show the selected items follow both. A copy that selects parts of data starts
+    // with nothing selected. A terminal or a REPL splits into a new one.
+    const split = (direction: Split['split']) => () =>
+      change(async (root, leaf) => {
+        let view = `${leaf.view.split('/')[0]}/${fresh()}`
+        if (!terminal(leaf.view)) {
+          const reply = await rt.read(`view/${leaf.view}`)
+          if (reply.kind !== 'view') return root
+          delete reply.view.output
+          const declared = reply.view.view as Record<string, unknown>
+          for (const [name, { id, of }] of Object.entries(this.views.get(leaf.view)!.selects)) declared[name] = { id: of === 'items' ? id : '', start: '' }
+          view = (await rt.request('views', 'view.add', { view: reply.view })).id
+          await this.list()
+        }
+        const second = { id: fresh(), view }
+        this.focused = second.id
+        this.zoomed = ''
+        return insert(root, leaf, second, direction)
+      })
+    commands.set('window.split-right', { title: 'Split right', run: split('right') })
+    commands.set('window.split-down', { title: 'Split down', run: split('down') })
+
+    // A second window on the same view, or terminal, on the right of the focused one.
+    commands.set('window.mirror', {
+      title: 'Mirror window',
+      run: () =>
+        change((root, leaf) => {
+          const second = { id: fresh(), view: leaf.view, label: leaf.label }
+          this.focused = second.id
+          this.zoomed = ''
+          return insert(root, leaf, second, 'right')
+        }),
+    })
+
+    // The other side of the split takes the place of the closed window, and the view of the window goes
+    // with it, unless another window shows it.
+    commands.set('window.close', {
+      title: 'Close window',
+      run: () =>
+        change((root, leaf) => {
+          const parent = ancestors(root, leaf.id)![0]
+          if (parent) this.focused = leaves(parent.first === leaf ? parent.second : parent.first)[0].id
+          this.zoomed = ''
+          return remove(root, leaf)
+        }),
+    })
+
+    // Undo and redo the changes of the windows. A view that a change removed comes back as it was.
+    commands.set('window.undo', {
+      title: 'Undo',
+      run: () =>
+        this.queue(async () => {
+          const step = this.undone.pop()
+          if (!step) return
+          this.redone.push(step)
+          this.focused = step.focused[0]
+          await this.go(step.before, step.after)
+        }),
+    })
+    commands.set('window.redo', {
+      title: 'Redo',
+      run: () =>
+        this.queue(async () => {
+          const step = this.redone.pop()
+          if (!step) return
+          this.undone.push(step)
+          this.focused = step.focused[1]
+          await this.go(step.after, step.before)
+        }),
+    })
+
+    commands.set('window.zoom', {
+      title: 'Zoom window',
+      run: () => {
+        this.zoomed = this.zoomed ? '' : this.focused
+        this.render()
+      },
+    })
+
+    // Show what `make` gives in the focused window, in place of what it showed, or in a first window on an empty screen.
+    const show = (make: () => string | Promise<string>) => {
+      if (!this.layout) return first(make)
+      change(async (root, leaf) => {
+        leaf.view = await make()
+        // A terminal or a REPL keeps its label in each window that shows it.
+        leaf.label = leaves(root).find(other => other.view === leaf.view && other !== leaf)?.label
+        return root
+      })
+    }
+
+    // Choose what the focused window shows: a new view of a kind, a running terminal or REPL, or a
+    // new one. Each kind is listed by its name alone; a running terminal or REPL by its own label.
+    // A new view can be of each kind that a view type of the host declares and that a renderer of this client draws.
+    commands.set('window.open-view', {
+      title: 'Open view',
+      run: async () => {
+        const types = await rt.read('viewtypes').then(reply => (reply.kind === 'table' ? reply.table.toArray() : []), () => [])
+        // The host gives the id of the new view. Two view types of one kind are told apart by the name of the type.
+        const drawn = types.filter(({ kind }) => renderers.has(kind))
+        const kinds = drawn.map(({ type, kind }) => ({
+          label: kind,
+          detail: drawn.filter(other => other.kind === kind).length > 1 ? type : '',
+          value: async () => {
+            const { id } = await rt.request('views', 'view.add', { type, selection: this.selection() })
+            await this.list()
+            return id as string
+          },
+        }))
+        // A terminal or a REPL runs while a window shows it.
+        const shown = this.layout ? leaves(this.layout) : []
+        const running = [...new Set(shown.map(leaf => leaf.view).filter(terminal))].map(view => ({
+          label: this.label(shown.find(leaf => leaf.view === view)!),
+          detail: view.startsWith('repl/') ? 'REPL' : 'terminal',
+          value: () => view,
+        }))
+        const choices = [
+          ...kinds,
+          ...running,
+          { label: 'terminal', detail: '', value: () => `terminal/${fresh()}` },
+          { label: 'REPL', detail: '', value: () => `repl/${fresh()}` },
+        ]
+        pick('View', choices, show)
+      },
+    })
+
+    // Rename what the focused window shows. A view gets the label in the workspace, for every client; a
+    // terminal or a REPL keeps it in the layout. An empty label gives back the automatic one.
+    commands.set('window.rename', {
+      title: 'Rename window',
+      run: () => {
+        const view = this.layout && leaves(this.layout).find(leaf => leaf.id === this.focused)?.view
+        if (!view) return
+        this.windows.get(this.focused)?.rename(label => {
+          // The window shows the label of a view at once; the table `views` brings it back shortly after.
+          if (!terminal(view)) {
+            this.labels.set(view, label || view)
+            this.render()
+            return rt.write(`view/${view}/label`, label)
+          }
+          change(root => {
+            for (const leaf of leaves(root)) if (leaf.view === view) leaf.label = label || undefined
+            return root
+          })
+        })
+      },
+    })
+
+    // A terminal or a REPL whose process exited closes its windows.
+    this.addEventListener('db-exited', event => {
+      const view = this.layout && leaves(this.layout).find(leaf => leaf.id === (event.target as HTMLElement).closest<DBWindow>('db-window')?.dataset.id)?.view
+      if (!view) return
+      change(root => leaves(root).filter(leaf => leaf.view === view).reduce<Layout | undefined>((rest, leaf) => rest && remove(rest, leaf), root), false)
+    })
+
+    // The terminal renderer tells its window the title that the program sets.
+    this.addEventListener('db-title', event => {
+      const window = (event.target as HTMLElement).closest<DBWindow>('db-window')
+      if (!window) return
+      window.programTitle = (event as CustomEvent<string>).detail
+      this.render()
+    })
+
+    // A double click on a title bar, away from its buttons, renames the window. The title bar may have
+    // the pointer captured for a drag, so the window is found under the pointer.
+    this.addEventListener('dblclick', event => {
+      const under = document.elementFromPoint(event.clientX, event.clientY)
+      const id = under?.closest('header')?.closest<HTMLElement>('db-window')?.dataset.id
+      if (!id || under?.closest('button')) return
+      focus(id)
+      run('window.rename')
+    })
+
+    // Show a new terminal or REPL in a new window below the focused one. Its window starts the shell of the user, or the REPL.
+    const open = (kind: 'terminal' | 'repl') => () => {
+      const view = `${kind}/${fresh()}`
+      if (!this.layout) return first(() => view)
+      change((root, leaf) => {
+        const second = { id: fresh(), view }
+        this.focused = second.id
+        this.zoomed = ''
+        return insert(root, leaf, second, 'down')
+      })
+    }
+    commands.set('terminal.new', { title: 'New terminal', run: open('terminal') })
+    commands.set('repl.new', { title: 'New REPL', run: open('repl') })
+
+    // The focused window and the window `id` exchange their places; the focus stays with the window that moved.
+    const swap = (id: string | undefined) =>
+      change((root, leaf) => {
+        const other = leaves(root).find(other => other.id === id)
+        if (other) [leaf.id, leaf.view, other.id, other.view] = [other.id, other.view, leaf.id, leaf.view]
+        return root
+      })
+
+    for (const direction of ['left', 'down', 'up', 'right'] as Direction[]) {
+      commands.set(`window.focus-${direction}`, { title: `Focus ${direction}`, run: () => focus(neighbor(this.rects, this.focused, direction)) })
+
+      commands.set(`window.swap-${direction}`, { title: `Swap ${direction}`, run: () => swap(neighbor(this.rects, this.focused, direction)) })
+
+      // Move the nearest border that separates the focused window from a window beside it, or below it.
+      commands.set(`window.resize-${direction}`, {
+        title: `Move border ${direction}`,
+        run: () =>
+          change((root, leaf) => {
+            const sideways = direction === 'left' || direction === 'right'
+            const border = ancestors(root, leaf.id)!.find(split => (split.split === 'right') === sideways)
+            const step = direction === 'right' || direction === 'down' ? 0.05 : -0.05
+            if (border) border.ratio = Math.min(0.9, Math.max(0.1, border.ratio + step))
+            return root
+          }),
+      })
+    }
+
+    // A window takes the focus when the keyboard focus enters it, also when it enters a page shown by its view.
+    const entered = () => focus(document.activeElement?.closest<HTMLElement>('db-window')?.dataset.id)
+    this.addEventListener('focusin', entered)
+    window.addEventListener('blur', entered)
+
+    // A button runs its command on the window it belongs to.
+    this.addEventListener('click', event => {
+      const button = (event.target as HTMLElement).closest<HTMLElement>('[data-command]')
+      if (!button) return
+      const window = button.closest<HTMLElement>('db-window') ?? this.windows.get(this.focused)
+      window?.focus()
+      run(button.dataset.command!)
+    })
+
+    // Dragging a border resizes its split. Dragging a title bar moves its window: a preview shows where
+    // the window lands, and the drop puts it beside a window, beside the whole screen, or in the place of a window.
+    let border: { split: Split; rect: Rect } | undefined
+    // The layout before a border moved, for undo.
+    let resized: Layout | undefined
+    let carried: { id: string; x: number; y: number } | undefined
+    // Where the carried window lands: the side of the window `id`, or of the screen when `id` is empty, or the place of the window `id`.
+    let drop: { id: string; side: Direction } | { id: string; side: 'centre' } | undefined
+    const end = () => {
+      carried = drop = undefined
+      this.preview.hidden = true
+      this.classList.remove('dragging')
+      for (const window of this.windows.values()) window.classList.remove('carried')
+    }
+    this.addEventListener('pointerdown', event => {
+      const target = event.target as HTMLElement
+      if (target.closest('button')) return
+      border = this.borders[Number(target.closest<HTMLElement>('.border')?.dataset.index)]
+      if (border) resized = structuredClone(this.layout)
+      // A window moves only when another window is on screen beside it.
+      const id = target.closest('header')?.closest<HTMLElement>('db-window')?.dataset.id
+      if (id && this.layout && isSplit(this.layout) && !this.zoomed) carried = { id, x: event.clientX, y: event.clientY }
+      if (border || carried) this.setPointerCapture(event.pointerId)
+    })
+    this.addEventListener('pointermove', event => {
+      const box = this.screen.getBoundingClientRect()
+      const x = (event.clientX - box.left) / box.width
+      const y = (event.clientY - box.top) / box.height
+      if (border) {
+        const { split, rect } = border
+        const [at, start, size] = split.split === 'right' ? [x, rect.x, rect.w] : [y, rect.y, rect.h]
+        split.ratio = Math.min(0.9, Math.max(0.1, (at - start) / size))
+        this.render()
+      }
+
+      // A drag starts once the pointer has moved 4 pixels, so that a click on a title bar stays a click.
+      if (!carried || (!this.classList.contains('dragging') && Math.hypot(event.clientX - carried.x, event.clientY - carried.y) < 4)) return
+      this.classList.add('dragging')
+      this.windows.get(carried.id)?.classList.add('carried')
+
+      // Within 24 pixels of an edge of the screen, the window goes to that side of the whole screen.
+      // Over another window, it goes to the side of that window nearest the pointer, or, in its middle half, takes its place.
+      const nearest = (edges: Record<Direction, number>) => (Object.keys(edges) as Direction[]).reduce((a, b) => (edges[a] <= edges[b] ? a : b))
+      const edges = { left: x * box.width, right: (1 - x) * box.width, up: y * box.height, down: (1 - y) * box.height }
+      const [id, rect] = [...this.rects].find(([, r]) => x >= r.x && x < r.x + r.w && y >= r.y && y < r.y + r.h) ?? []
+      const sides = rect && { left: (x - rect.x) / rect.w, right: (rect.x + rect.w - x) / rect.w, up: (y - rect.y) / rect.h, down: (rect.y + rect.h - y) / rect.h }
+      if (edges[nearest(edges)] < 24) drop = { id: '', side: nearest(edges) }
+      else if (id && sides && id !== carried.id) drop = { id, side: sides[nearest(sides)] < 0.25 ? nearest(sides) : 'centre' }
+      else drop = undefined
+
+      // The preview covers the place the window would take: half of the window or of the screen, or the whole window.
+      const area = (drop?.id && this.rects.get(drop.id)) || { x: 0, y: 0, w: 1, h: 1 }
+      const halves = {
+        left: { ...area, w: area.w / 2 },
+        right: { ...area, x: area.x + area.w / 2, w: area.w / 2 },
+        up: { ...area, h: area.h / 2 },
+        down: { ...area, y: area.y + area.h / 2, h: area.h / 2 },
+        centre: area,
+      }
+      const place = halves[drop?.side ?? 'centre']
+      this.preview.hidden = !drop
+      Object.assign(this.preview.style, { left: `${place.x * 100}%`, top: `${place.y * 100}%`, width: `${place.w * 100}%`, height: `${place.h * 100}%` })
+    })
+    this.addEventListener('pointerup', () => {
+      // The moved window keeps the focus. It leaves its place to the other side of its split, then splits the window or the screen under it.
+      if (carried && drop) this.focused = carried.id
+      if (drop?.side === 'centre') swap(drop.id)
+      else if (drop) {
+        const { id, side } = drop
+        change((root, leaf) => {
+          const rest = remove(root, leaf)!
+          const target = id ? leaves(rest).find(other => other.id === id) : rest
+          return target ? insert(rest, target, leaf, side) : root
+        })
+      }
+      // The border moved on screen during the drag; the workspace gets the layout once, at the end.
+      if (border && !same(resized, this.layout)) {
+        this.remember(resized, this.layout, [this.focused, this.focused])
+        this.store()
+      }
+      border = undefined
+      end()
+    })
+    this.addEventListener('pointercancel', end)
+    // Escape ends a drag and leaves the window where it was.
+    document.addEventListener(
+      'keydown',
+      event => {
+        if (!carried || event.key !== 'Escape') return
+        event.stopPropagation()
+        end()
+      },
+      true,
+    )
+  }
+
+  // Run `f` after the changes of the windows before it.
+  queue(f: () => Promise<void>) {
+    this.busy++
+    this.chain = this.chain
+      .then(f)
+      .catch(error => console.error(error))
+      .finally(() => {
+        this.busy--
+        this.render()
+      })
+  }
+
+  // Keep a change of the windows for undo. A new change empties the list of redo.
+  remember(before: Layout | undefined, after: Layout | undefined, focused: [string, string]) {
+    this.undone.push({ before: before && structuredClone(before), after: after && structuredClone(after), focused })
+    this.redone = []
+  }
+
+  // Show the layout `after` in place of `before`, and store it in the workspace. A view lives while a
+  // window shows it: the workspace gets back each view that `after` shows and `before` did not, as
+  // this client removed it, and loses each view that only `before` showed. A terminal or a REPL that
+  // no window shows any more stops, as a terminal stops when its last tab closes.
+  async go(after: Layout | undefined, before: Layout | undefined) {
+    const views = (layout: Layout | undefined) => new Set(layout ? leaves(layout).map(leaf => leaf.view).filter(view => !terminal(view)) : [])
+    const [had, has] = [views(before), views(after)]
+    // The windows of a view show it once the list of views has it.
+    const back = [...has].filter(id => !had.has(id) && !this.views.has(id) && this.removed.has(id))
+    for (const id of back) await rt.request('views', 'view.add', { view: this.removed.get(id), id }).then(() => this.removed.delete(id), error => console.error(error))
+    if (back.length) await this.list()
+
+    const running = new Set(this.layout ? leaves(this.layout).map(leaf => leaf.view).filter(terminal) : [])
+    this.layout = after && structuredClone(after)
+    for (const leaf of after ? leaves(after) : []) running.delete(leaf.view)
+    for (const view of running) rt.request(view, `${view.split('/')[0]}.stop`, {}).catch(() => {})
+    this.store()
+    this.render()
+
+    // A view that the host could not remove gets a window again.
+    const gone = [...had].filter(id => !has.has(id) && this.views.has(id))
+    for (const id of gone) await rt.request(`view/${id}`, 'view.remove').then(view => this.removed.set(id, view), error => console.error(error))
+    if (gone.length) await this.list()
+  }
+
+  // The views of the workspace, those that had the keyboard focus first, the latest first.
+  used(): View[] {
+    return [...new Set([...this.recent, ...this.views.keys()])].flatMap(id => this.views.get(id) ?? [])
+  }
+
+  // The id of the selection that a new view in the focused window uses: the one that the view it
+  // replaces follows, or else the one that the window used last before it follows or selects items
+  // in. The selection of a view that leaves with its last window does not count.
+  selection(): string | undefined {
+    const all = this.layout ? leaves(this.layout) : []
+    const replaced = all.find(leaf => leaf.id === this.focused)?.view
+    const closing = all.filter(leaf => leaf.view === replaced).length === 1
+    for (const view of this.used()) {
+      const followed = Object.values(view.follows)[0]
+      if (followed) return followed
+      const items = Object.values(view.selects).find(({ of }) => of === 'items')
+      if (items && !(view.id === replaced && closing)) return items.id
+    }
+  }
+
+  // The label of what the window `leaf` shows. A terminal or a REPL without one shows the title
+  // that its program sets, as shells do, or else what it is.
+  label(leaf: Leaf): string {
+    if (!terminal(leaf.view)) return this.labels.get(leaf.view) ?? leaf.view
+    return leaf.label || this.windows.get(leaf.id)?.programTitle || (leaf.view.startsWith('repl/') ? 'julia' : 'terminal')
+  }
+
+  // Read the views of the workspace, and show them.
+  async list() {
+    const reply = await rt.read('views')
+    this.views.clear()
+    this.labels.clear()
+    for (const row of reply.kind === 'views' ? reply.table.toArray() : []) {
+      this.views.set(row.id, { id: row.id, kind: row.kind, inputs: JSON.parse(row.inputs), outputs: JSON.parse(row.outputs), state: JSON.parse(row.state), follows: JSON.parse(row.follows), selects: JSON.parse(row.selects) })
+      this.labels.set(row.id, row.label)
+    }
+    this.loaded.views = true
+    this.render()
+  }
+
+  store() {
+    this.written++
+    this.echo = this.layout ? structuredClone(this.layout) : null
+    rt.write('layout', this.layout ?? null)
+  }
+
+  // Put every window and border of the layout in its place, and close the windows that left the layout.
+  render() {
+    if (!this.loaded.views || !this.loaded.layout) return
+
+    // Every view of the workspace has a window, and every window shows a view of the workspace, a
+    // terminal or a REPL. A view that a script adds gets a window, which takes half of the largest
+    // window, and the windows of a view that a script removes close. The first window of a view is
+    // `w-<view>`. While a change of the windows runs, its views and its windows wait for each other.
+    // TODO: two clients that show one layout both give a window to a view that a script adds.
+    if (!this.busy) {
+      let layout = this.layout
+      for (const leaf of layout ? leaves(layout) : []) if (!terminal(leaf.view) && !this.views.has(leaf.view)) layout = layout && remove(layout, leaf)
+      const shown = new Set(layout ? leaves(layout).map(leaf => leaf.view) : [])
+      for (const view of this.views.keys()) {
+        if (shown.has(view)) continue
+        const taken = layout ? leaves(layout).some(leaf => leaf.id === `w-${view}`) : false
+        const leaf = { id: taken ? fresh() : `w-${view}`, view }
+        if (!layout) {
+          layout = leaf
+          continue
+        }
+        const rects = new Map<string, Rect>()
+        place(layout, { x: 0, y: 0, w: 1, h: 1 }, rects, [])
+        const [id, { w, h }] = [...rects].reduce((a, b) => (b[1].w * b[1].h > a[1].w * a[1].h ? b : a))
+        layout = insert(layout, leaves(layout).find(leaf => leaf.id === id)!, leaf, w * this.screen.clientWidth >= h * this.screen.clientHeight ? 'right' : 'down')
+      }
+      if (layout !== this.layout) {
+        this.layout = layout
+        this.store()
+      }
+    }
+
+    this.rects.clear()
+    this.borders = []
+    const all = this.layout ? leaves(this.layout) : []
+    if (this.layout) place(this.layout, { x: 0, y: 0, w: 1, h: 1 }, this.rects, this.borders)
+    if (!this.rects.has(this.focused)) this.focused = all[0]?.id ?? ''
+    const used = all.find(leaf => leaf.id === this.focused)?.view
+    if (used && this.recent[0] !== used) this.recent = [used, ...this.recent.filter(id => id !== used)]
+    if (!this.rects.has(this.zoomed)) this.zoomed = ''
+    this.blank.hidden = all.length > 0
+
+    // Each edge is rounded to a whole pixel, and windows leave one pixel between them for the line.
+    const width = this.screen.clientWidth
+    const height = this.screen.clientHeight
+    const box = (el: HTMLElement, left: number, top: number, right: number, bottom: number) =>
+      Object.assign(el.style, { left: `${left}px`, top: `${top}px`, width: `${right - left}px`, height: `${bottom - top}px` })
+    for (const leaf of all) {
+      let window = this.windows.get(leaf.id)
+      if (!window) {
+        window = document.createElement('db-window') as DBWindow
+        window.dataset.id = leaf.id
+        this.windows.set(leaf.id, window)
+        this.screen.append(window)
+      }
+      // A window shows a view of the workspace, or a terminal or a REPL, which the terminal renderer draws.
+      window.show(leaf.view, terminal(leaf.view) ? { id: leaf.view, kind: 'terminal', inputs: {}, outputs: {}, state: {}, follows: {}, selects: {} } : this.views.get(leaf.view))
+      window.name(this.label(leaf))
+      const { x, y, w, h } = this.zoomed === leaf.id ? { x: 0, y: 0, w: 1, h: 1 } : this.rects.get(leaf.id)!
+      box(window, Math.round(x * width), Math.round(y * height), Math.round((x + w) * width) - (x + w < 1 ? 1 : 0), Math.round((y + h) * height) - (y + h < 1 ? 1 : 0))
+      window.hidden = this.zoomed !== '' && this.zoomed !== leaf.id
+      window.classList.toggle('focused', leaf.id === this.focused)
+      window.querySelector('[data-command="window.zoom"]')!.ariaPressed = String(this.zoomed === leaf.id)
+    }
+    for (const [id, window] of this.windows) {
+      if (this.rects.has(id)) continue
+      window.close()
+      this.windows.delete(id)
+    }
+
+    // A border is a strip over the line between the two sides of a split, wide enough to grab.
+    for (const old of this.screen.querySelectorAll('.border')) old.remove()
+    this.borders.forEach(({ split, rect: { x, y, w, h } }, index) => {
+      const border = document.createElement('div')
+      border.className = `border ${split.split}`
+      border.dataset.index = String(index)
+      border.hidden = this.zoomed !== ''
+      if (split.split === 'right') box(border, Math.round((x + w * split.ratio) * width) - 4, Math.round(y * height), Math.round((x + w * split.ratio) * width) + 3, Math.round((y + h) * height))
+      else box(border, Math.round(x * width), Math.round((y + h * split.ratio) * height) - 4, Math.round((x + w) * width), Math.round((y + h * split.ratio) * height) + 3)
+      this.screen.append(border)
+    })
+
+    // The status bar shows the work of the workspace and opens the command palette.
+    this.status.innerHTML = `<button data-command="palette.open">Commands</button>`
+    // Each button names its command and its key.
+    for (const button of this.querySelectorAll<HTMLElement>('[data-command]')) {
+      const name = button.dataset.command!
+      button.title = [commands.get(name)?.title, keyOf(name)].filter(Boolean).join(' · ')
+    }
+    this.status.lastElementChild!.append(Object.assign(document.createElement('kbd'), { textContent: keyOf('palette.open') ?? '' }))
+    this.status.prepend(this.work)
+
+    // The focused window holds the keyboard focus, unless the picker has it.
+    const window = this.windows.get(this.focused)
+    if (window && !window.contains(document.activeElement) && !document.querySelector('db-picker')) window.focus()
+  }
+}
+
+customElements.define('db-window', DBWindow)
+customElements.define('db-tiling', DBTiling)

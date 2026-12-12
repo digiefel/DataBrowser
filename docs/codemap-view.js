@@ -11,7 +11,7 @@ function draw() {
     try { if (extension) cytoscape.use(extension); } catch (_) {}
   const colors = {
     DataBrowserAPI: "#cfd8e3", DataBrowserCore: "#bcd4f0", DataBrowserCache: "#f5d6a8",
-    DataBrowserRecipes: "#f5ecc0", DataBrowserGUI: "#d9c6ec", DataBrowserPlots: "#f2c6d4",
+    DataBrowserRecipes: "#f5ecc0", DataBrowserPlots: "#f2c6d4",
     DataBrowserSources: "#c9e4c5", DataBrowserAnnotations: "#b8e0d2", DataBrowserProfiling: "#ded7ef",
   };
   const pageOf = file => "code/" + file.replace(/\.jl$/, ".html");

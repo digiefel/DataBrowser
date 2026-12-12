@@ -1,0 +1,257 @@
+<!doctype html>
+<!-- The page that `bench/timeline.jl` fills with the runs of the engine benchmark. -->
+<meta charset="utf-8">
+<title>Benchmark runs</title>
+<script src="https://unpkg.com/vis-timeline@7.7.3/standalone/umd/vis-timeline-graph2d.min.js"></script>
+<link rel="stylesheet" href="https://unpkg.com/vis-timeline@7.7.3/styles/vis-timeline-graph2d.min.css">
+<style>
+  body { font: 13px system-ui, sans-serif; margin: 16px; max-width: 1200px; }
+  h2 { font-size: 15px; margin: 20px 0 6px; }
+  .hint { font-weight: normal; color: #888; font-size: 12px; margin-left: 8px; }
+  #log { position: relative; max-height: 40vh; overflow-y: auto; border: 1px solid #ddd; }
+  #graph { position: absolute; left: 0; top: 0; }
+  .row { height: 18px; line-height: 18px; white-space: nowrap; display: flex; gap: 10px; user-select: none; }
+  .row.run { cursor: pointer; font-weight: 600; }
+  .row.run:hover, .row.fold:hover { background: #f3f3f3; }
+  .row.fold { cursor: pointer; color: #999; }
+  .row.current { background: #fff1b8; cursor: default; }
+  .row.compared { background: #dde9fc; }
+  .hash { font-family: ui-monospace, monospace; color: #666; flex: none; width: 56px; font-weight: normal; }
+  .date { color: #888; flex: none; width: 110px; font-weight: normal; }
+  .ref { background: #eee; border-radius: 3px; padding: 0 4px; font-weight: normal; }
+  .subject { overflow: hidden; text-overflow: ellipsis; }
+  #compare { border-collapse: collapse; font-variant-numeric: tabular-nums; }
+  #compare th { text-align: left; padding: 14px 12px 2px 0; font-size: 13px; }
+  #compare td { padding: 2px 12px 2px 0; vertical-align: middle; }
+  #compare tr.metric td { border-bottom: 1px solid #f0f0f0; }
+  #compare td.number { text-align: right; }
+  #compare tr.metric:hover { background: #f7f7f7; }
+  .over { color: #b42318; font-weight: 600; }
+  .worse { color: #b42318; }
+  .better { color: #1a7f37; }
+  .same { color: #999; }
+  #tip { position: fixed; display: none; pointer-events: none; background: #222; color: #fff; padding: 3px 6px;
+    border-radius: 3px; font: 12px ui-monospace, monospace; white-space: pre; }
+  .vis-item { font-size: 12px; }
+</style>
+
+<h2>Runs <span class="hint">click a run to make it the base (blue); click it again to make it the head (yellow)</span></h2>
+<div id="log"><svg id="graph"></svg><div id="rows"></div></div>
+
+<h2 id="heading"></h2>
+<table id="compare"></table>
+
+<h2 id="title">Timeline of the head run</h2>
+<div id="timeline"></div>
+<div id="tip"></div>
+
+<script>
+/*DATA*/
+const SVG = "http://www.w3.org/2000/svg";
+function element(name, attributes, parent) {
+  const node = document.createElementNS(SVG, name);
+  for (const [key, value] of Object.entries(attributes)) node.setAttribute(key, value);
+  return parent.appendChild(node);
+}
+const runAt = new Map(RUNS.map((run, i) => [run.commit, i]));
+const label = commit => commit.short ? `${commit.short} ${commit.subject}` : commit.subject;
+// The names of local branches and tags at a commit, as "main" or "v0.1.0".
+const refs = commit => commit.refs.split(", ").filter(ref => ref && !ref.startsWith("origin/"))
+  .map(ref => ref.replace(/^HEAD -> /, "").replace(/^tag: /, "")).filter(ref => ref !== "HEAD");
+
+// The table shows the head run, at first the newest, compared with the base run, at first the run
+// before the head. A click on a run makes it the base; a second click makes it the head.
+let current = RUNS.length - 1, chosen = null;
+const compared = () => chosen ?? Math.max(0, current - 1);
+function compareWith(run) {
+  if (run === current) return;
+  if (run === compared()) { current = run; chosen = null; drawTimeline(); }
+  else chosen = run;
+  drawLog(); drawTable();
+}
+
+// The log, newest commit first. Commits without a run, branch or tag fold into one row, which a click
+// opens.
+const opened = new Set();
+function drawLog() {
+  const rows = [];
+  for (let i = COMMITS.length - 1; i >= 0; i--) {
+    const plain = !runAt.has(i) && !refs(COMMITS[i]).length && !opened.has(i);
+    const last = rows[rows.length - 1];
+    if (plain && last?.fold) last.commits.push(i);
+    else rows.push({fold: plain, commits: [i]});
+  }
+  // A fold of one commit shows that commit.
+  for (const row of rows) if (row.fold && row.commits.length === 1) row.fold = false;
+  const rowOf = new Map(rows.flatMap((row, r) => row.commits.map(i => [i, r])));
+
+  // The graph: each edge leaves the commit downward, turns to the lane of its parent, then runs down.
+  const ROW = 18, LANE = 12, lanes = Math.max(...COMMITS.map(c => c.lane)) + 1;
+  const colors = ["#1f77b4", "#ff7f0e", "#2ca02c", "#9467bd", "#8c564b", "#e377c2", "#7f7f7f"];
+  const xLane = lane => 8 + lane * LANE, yRow = r => r * ROW + ROW / 2;
+  const graph = document.getElementById("graph");
+  graph.replaceChildren();
+  graph.setAttribute("width", lanes * LANE + 8);
+  graph.setAttribute("height", rows.length * ROW);
+  COMMITS.forEach((commit, i) => {
+    for (const p of commit.parents) {
+      const r = rowOf.get(i), rp = rowOf.get(p);
+      if (r === rp) continue;
+      const x = xLane(commit.lane), y = yRow(r), xp = xLane(COMMITS[p].lane), yp = yRow(rp);
+      element("path", {d: `M${x},${y} C${x},${y + ROW / 2} ${xp},${y + ROW / 2} ${xp},${y + ROW} L${xp},${yp}`, fill: "none",
+        stroke: colors[(p === commit.parents[0] ? commit : COMMITS[p]).lane % colors.length], "stroke-width": 1.5}, graph);
+    }
+  });
+  rows.forEach((row, r) => {
+    const commit = COMMITS[row.commits[0]], run = runAt.get(row.commits[0]);
+    element("circle", {cx: xLane(commit.lane), cy: yRow(r), r: run === undefined ? (row.fold ? 2 : 3) : 5,
+      fill: row.fold ? "#fff" : run === undefined ? colors[commit.lane % colors.length] : "#111",
+      stroke: row.fold ? "#999" : "#fff"}, graph);
+  });
+
+  const list = document.getElementById("rows");
+  list.style.marginLeft = (lanes * LANE + 14) + "px";
+  list.replaceChildren(...rows.map(row => {
+    const div = document.createElement("div");
+    if (row.fold) {
+      div.className = "row fold";
+      div.textContent = `${row.commits.length} commits without a run`;
+      div.onclick = () => { row.commits.forEach(i => opened.add(i)); drawLog(); };
+      return div;
+    }
+    const i = row.commits[0], commit = COMMITS[i], run = runAt.get(i);
+    div.className = "row" + (run === undefined ? "" : " run") +
+      (run === current ? " current" : run === compared() ? " compared" : "");
+    const spans = [["hash", commit.short], ["date", commit.date], ...refs(commit).map(ref => ["ref", ref]), ["subject", commit.subject]];
+    for (const [className, text] of spans) div.append(Object.assign(document.createElement("span"), {className, textContent: text}));
+    if (run !== undefined) { div.title = "run of " + RUNS[run].time; div.onclick = () => compareWith(run); }
+    return div;
+  }));
+}
+
+// The table: each measurement of the head run, in groups by workload, with the change from the
+// base run, the limit, and a chart of the last runs. A change counts only when it is larger than
+// the noise of the runs before the head.
+const GROUPS = [
+  ["Scaling sweep", /^(process0_|reopen_(us|bytes|exponent)|close_s)/],
+  ["Work scans", /^process100/],
+  ["Cache", /(_mib_s|_materialize_ms|^reopen_ms)$/],
+  ["Compile", /compile_s$/],
+  ["Whole run", /./],
+];
+const LIMITS = Object.assign({}, ...RUNS.map(run => run.limits));
+const HISTORY = 20;
+const median = values => { const s = [...values].sort((a, b) => a - b), m = s.length >> 1; return s.length % 2 ? s[m] : (s[m - 1] + s[m]) / 2; };
+// Higher is better only for throughput.
+const higherIsBetter = name => name.endsWith("_mib_s");
+const format = value => Math.abs(value) >= 1000 ? value.toFixed(0) : value.toPrecision(3);
+
+function drawTable() {
+  const run = RUNS[current], other = RUNS[compared()];
+  document.getElementById("heading").textContent =
+    `head: ${label(COMMITS[run.commit])}  ·  base: ${label(COMMITS[other.commit])}`;
+  const table = document.getElementById("compare");
+  table.replaceChildren();
+  const header = table.insertRow();
+  for (const text of ["", "head", "change", "base", "limit", "last runs"]) header.append(Object.assign(document.createElement("th"), {textContent: text}));
+  const left = new Set(Object.keys(run.values));
+  // The runs that every chart shows, each at the same place in all of them: the last runs up to the
+  // head, back to the base when it is older, and on to it when it is newer.
+  const first = Math.min(compared(), Math.max(0, current - HISTORY + 1));
+  const slots = RUNS.map((r, i) => [i, r]).slice(first, Math.max(current, compared()) + 1);
+  for (const [group, pattern] of GROUPS) {
+    const names = [...left].filter(name => pattern.test(name)).sort();
+    if (!names.length) continue;
+    names.forEach(name => left.delete(name));
+    table.insertRow().append(Object.assign(document.createElement("th"), {textContent: group, colSpan: 6}));
+    for (const name of names) {
+      const value = run.values[name], before = other.values[name], limit = LIMITS[name];
+      const history = slots.filter(([, r]) => name in r.values);
+      // The noise: the usual distance of a run from the median of the runs before the head. With
+      // fewer than 5 of them, the noise is unknown, and no change counts.
+      const earlier = history.filter(([i]) => i < current).map(([, r]) => r.values[name]);
+      const middle = earlier.length ? median(earlier) : value;
+      const noise = earlier.length >= 5 ? 1.4826 * median(earlier.map(v => Math.abs(v - middle))) / Math.abs(middle) : Infinity;
+      const row = table.insertRow();
+      row.className = "metric";
+      const cells = [name, format(value), "", before === undefined ? "" : format(before), limit === undefined ? "" : format(limit)];
+      cells.forEach((text, k) => Object.assign(row.insertCell(), {textContent: text, className: k ? "number" : ""}));
+      if (run.failed.includes(name)) row.cells[1].className += " over";
+      if (before !== undefined && before !== 0) {
+        const change = value / before - 1, counts = Math.abs(change) > Math.max(3 * noise, 0.03);
+        const worse = (change > 0) !== higherIsBetter(name);
+        Object.assign(row.cells[2], {textContent: `${change >= 0 ? "+" : ""}${(change * 100).toFixed(1)} %`,
+          className: "number " + (counts ? (worse ? "worse" : "better") : "same"),
+          title: isFinite(noise) ? `noise ±${(noise * 100).toFixed(1)} %` : "too few runs to know the noise"});
+      }
+      drawHistory(row.insertCell(), name, history, limit, first, slots.length);
+    }
+  }
+}
+
+// A chart of one measurement over the runs of the table, from 0 up, with the limit dashed: run `i`
+// sits at place `i - first` of `places`, in every chart. The head run is black and the base run blue.
+// Hover to see the commit and value of the nearest run; a click on it works as in the log.
+const tip = document.getElementById("tip");
+function drawHistory(cell, name, history, limit, first, places) {
+  const W = 240, H = 28, values = history.map(([, r]) => r.values[name]);
+  // The y axis starts at 0, or below it for negative values. It reaches up to the limit only when
+  // the limit is near the values, so that a distant limit does not flatten them.
+  const bottom = Math.min(0, ...values) * 1.15;
+  let top = Math.max(0, ...values) * 1.15 || 1;
+  const showLimit = limit !== undefined && limit <= top * 1.5;
+  if (showLimit) top = Math.max(top, limit * 1.1);
+  const xs = history.map(([i]) => 6 + (places > 1 ? (i - first) / (places - 1) : 0.5) * (W - 12));
+  const x = k => xs[k];
+  const y = v => H - 3 - (v - bottom) / (top - bottom) * (H - 6);
+  const svg = element("svg", {width: W, height: H}, cell);
+  svg.style.display = "block";
+  element("line", {x1: 0, x2: W, y1: y(0), y2: y(0), stroke: "#e5e5e5"}, svg);
+  if (showLimit) element("line", {x1: 0, x2: W, y1: y(limit), y2: y(limit), stroke: "#b42318", "stroke-dasharray": "3 3"}, svg);
+  element("polyline", {points: history.map(([, r], k) => `${x(k)},${y(r.values[name])}`).join(" "), fill: "none", stroke: "#bbb"}, svg);
+  history.forEach(([i, r], k) => {
+    const mark = i === current ? "#000" : i === compared() ? "#1f6feb" : null;
+    element("circle", {cx: x(k), cy: y(r.values[name]), r: mark ? 3 : 2, fill: mark ?? "#888"}, svg);
+  });
+  const ring = element("circle", {r: 5, fill: "none", stroke: "#f5b400", "stroke-width": 2, visibility: "hidden"}, svg);
+  const nearest = event => {
+    const at = event.clientX - svg.getBoundingClientRect().left;
+    return history.reduce((best, _, k) => Math.abs(x(k) - at) < Math.abs(x(best) - at) ? k : best, 0);
+  };
+  svg.style.cursor = "pointer";
+  svg.addEventListener("mousemove", event => {
+    const k = nearest(event), [, r] = history[k];
+    ring.setAttribute("cx", x(k)); ring.setAttribute("cy", y(r.values[name])); ring.setAttribute("visibility", "visible");
+    tip.textContent = `${COMMITS[r.commit].short || "working tree"}\n${format(r.values[name])}`;
+    Object.assign(tip.style, {display: "block", left: event.clientX + 12 + "px", top: event.clientY + 12 + "px"});
+  });
+  svg.addEventListener("mouseleave", () => { ring.setAttribute("visibility", "hidden"); tip.style.display = "none"; });
+  svg.addEventListener("click", event => compareWith(history[nearest(event)][0]));
+}
+
+// The timeline of the head run: its spans, if it saved them. The axis shows seconds since the start
+// of the run.
+const ORDER = ["benchmark", "run", "cache", "scaling memory", "scaling duckdb", "work 10t", "work 4t", "work 1t", "processes"];
+const spanItems = new vis.DataSet(), groups = new vis.DataSet();
+let started = 0;
+const seconds = (date, scale, step) => ((date - started) / 1000)
+  .toFixed(scale === "millisecond" ? Math.max(0, 3 - Math.floor(Math.log10(step))) : 0) + " s";
+const timeline = new vis.Timeline(document.getElementById("timeline"), spanItems, groups,
+  {zoomMin: 1, stack: false, showMajorLabels: false, format: {minorLabels: seconds}});
+function drawTimeline() {
+  const run = RUNS[current], title = document.getElementById("title");
+  title.textContent = `Timeline of the head run (${label(COMMITS[run.commit])})`;
+  const ended = new Date(run.time).getTime() / 1000;
+  const spans = TIMELINES.find(list => list.some(s => s.row === "benchmark" && s.stop <= ended + 5 && ended - s.stop < 600));
+  spanItems.clear(); groups.clear();
+  if (!spans) { title.textContent += ": this run saved none"; return; }
+  started = Math.min(...spans.map(s => s.start)) * 1000;
+  const names = [...new Set(spans.map(s => s.row))].sort((a, b) => ORDER.indexOf(a) - ORDER.indexOf(b));
+  groups.add(names.map(name => ({id: name, content: name})));
+  spanItems.add(spans.map((s, i) => ({id: i, group: s.row, content: s.name, start: s.start * 1000, end: s.stop * 1000,
+    title: `${s.name}: ${(s.stop - s.start).toFixed(3)} s, from ${(s.start - started / 1000).toFixed(3)} s`})));
+  timeline.fit();
+}
+
+drawLog(); drawTable(); drawTimeline();
+</script>

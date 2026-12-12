@@ -1,74 +1,305 @@
-"""An item that a `DuckDBStore` keeps: its key in the file, its id, and its serialized type."""
-struct StoredShell
-    id::String
-    item_id::String
-    type_hex::String
-end
-StoredShell(row)::StoredShell = StoredShell(String(row.id), String(row.item_id), String(row.type_hex))
+"""
+The limit, in MiB, of the memory in which DuckDB keeps the pages it read from the file of a
+`DuckDBStore`. Without it, DuckDB keeps them up to most of the memory of the computer, for as long
+as the workspace is open. The store writes in batches of limited size, so a smaller limit keeps a
+large file out of swap and does not slow down a scan. Set it with [`set_cache_memory_limit!`](@ref);
+a new limit applies to the files opened afterwards.
+"""
+const CACHE_MEMORY_LIMIT_MIB = Ref(1024)
+
+_memory_limit_sql(mib::Integer)::String = "SET memory_limit = '$(Int(mib)) MiB'"
 
 """
-    DuckDBStore(path; max_bytes=64 * 1024^2)
+    set_cache_memory_limit!(mib) -> Int
+
+Set to `mib` the limit, in MiB, of the memory in which DuckDB keeps the pages it read from each
+`DuckDBStore` file opened afterwards. The default is 1024 MiB.
+"""
+function set_cache_memory_limit!(mib::Integer)::Int
+    mib >= 1 || throw(ArgumentError("cache memory limit must be at least 1 MiB"))
+    return CACHE_MEMORY_LIMIT_MIB[] = Int(mib)
+end
+
+"""
+Error thrown when the file of a `DuckDBStore` was written by an older version of DataBrowser whose
+tables have another layout. Opening the workspace with `rebuild=true` deletes the file and starts
+it over.
+"""
+struct ProjectCacheSchemaError <: Exception
+    path::String
+    message::String
+end
+
+Base.showerror(io::IO, err::ProjectCacheSchemaError)::Nothing =
+    print(io, "Invalid store file $(err.path): $(err.message)")
+
+"""Delete the DuckDB file at `path` and its write-ahead log, when the workspace rebuilds it."""
+function _remove_cache_files!(path::AbstractString)::Nothing
+    for candidate in (path, path * ".wal")
+        ispath(candidate) && rm(candidate; force=true)
+    end
+    return nothing
+end
+
+_weight(data)::Int = Tables.istable(data) ? _payload_rows(data) : 1
+# Encoding helpers
+
+"""The bytes of `value`, as Julia's `Serialization` writes it."""
+function _serialize_bytes(value)::Vector{UInt8}
+    io = IOBuffer()
+    serialize(io, value)
+    return take!(io)
+end
+
+"""Hex-encode any value for a TEXT column, or `nothing` (SQL NULL) when absent."""
+_serialize_hex(value) = value === nothing ? nothing : bytes2hex(_serialize_bytes(value))
+
+"""Deserialize a hex-text cell back to its value (or `nothing` for SQL NULL)."""
+function _deserialize_hex(value)
+    (value === nothing || ismissing(value)) && return nothing
+    ## A dynamic call: a package loaded later that invalidates `deserialize` then does not invalidate the
+    ## compiled code that reads the cache.
+    return Base.invokelatest(deserialize, IOBuffer(hex2bytes(String(value))))
+end
+
+# A store keeps the type of a value as text. Julia's `Serialization` writes a
+# type by its module path and the UUID of its package, and finds it again through the package
+# system, which works for any type of the project: with parameters, nested, or from any module.
+# Each type is serialized once per session: a type that Revise defines again is another object.
+const SERIALIZED_TYPES = Base.Lockable(IdDict{Type,String}())
+_serialize_type(T::Type)::String =
+    @lock SERIALIZED_TYPES get!(() -> something(_serialize_hex(T)), SERIALIZED_TYPES[], T)
+_deserialize_type(value)::Type = _deserialize_hex(value)
+
+# Values as parts
+#
+# A store keeps a value that is not a table as rows of the table `stored_value_parts`, one for each
+# *part* of the value, numbered from 1 for the whole value. A part whose type gives its saved form a
+# single DuckDB type, such as a number, a vector of numbers or a struct of such fields, is a cell:
+# its row holds the value under `value`, in a column of its type, as metadata is saved (see
+# `_saved`). Any other part holds the name of its type under `type`, and its own parts are below it:
+# the columns of a table, the elements of a vector, the entries of a dictionary or the fields of a
+# struct, as `StructUtils.lower` gives them. Each row below a part holds the number of that part under
+# `parent`, and its column name, index, key or field name under `key`. So a named tuple of a table
+# and numbers is one part for the named tuple, one for the table with one cell for each column, and
+# one cell for each number; a dictionary of values of any type by id is one part, with one row for
+# each id below it. A value is read back with `StructUtils.make` from its parts, and a table with
+# `materialized`.
+
+const PartKey = Tuple{String,UInt64,UInt32}
+
+# For each type, whether the saved form of each of its values has the same DuckDB type: a concrete
+# type, with no array of more than one dimension and no part of an abstract type, such as the values
+# of a `Dict{String,Any}`, whose values each have their own type.
+const FIXED_SHAPES = OncePerThread{IdDict{Type,Bool}}(() -> IdDict{Type,Bool}())
+function _fixed_shape(T::Type)::Bool
+    S = nonmissingtype(T)
+    known = get(FIXED_SHAPES(), S, nothing)
+    known === nothing || return known
+    ## A type that holds itself, as a tree of nodes, is not fixed.
+    FIXED_SHAPES()[S] = false
+    fixed = isconcretetype(S) && (
+        S <: AbstractVector ? _fixed_shape(eltype(S)) :
+        S <: AbstractDict ? _fixed_shape(keytype(S)) && _fixed_shape(valtype(S)) :
+        !(S <: AbstractArray) && all(_fixed_shape, fieldtypes(S)))
+    return FIXED_SHAPES()[S] = fixed
+end
+
+# Whether `value`, under the name `name` of a part row, is a cell: its saved form has a DuckDB type,
+# the same as the column of its type, or for a new type, the saved form builds the value again.
+function _cell(rows::WideRowStore, name::Symbol, value)::Bool
+    _fixed_shape(typeof(value)) || return false
+    ## `_saved` fails only for a type that `StructUtils` cannot lower.
+    sql = try _saved_sql(_saved(value)) catch; return false end
+    sql === nothing && return false
+    known = column_sql(rows, name, typeof(value))
+    known === nothing || return known == sql
+    return _new_column(name, value) isa MetadataColumn
+end
+
+# Add the parts of `value` to `rows`: the part `parent` holds it under `key`.
+function _parts!(rows::Vector{Dict{Symbol,Any}}, store::WideRowStore, value, parent::Int=0, key=nothing)::Nothing
+    row = parent == 0 ? Dict{Symbol,Any}() : Dict{Symbol,Any}(:parent => parent, :key => key)
+    push!(rows, row)
+    parent == 0 || _cell(store, :key, key) || error("a key of type $(typeof(key)) cannot be saved")
+    if _cell(store, :value, value)
+        row[:value] = value
+        return nothing
+    end
+    T = typeof(value)
+    row[:type] = _type_name(T)
+    part = length(rows)
+    if value isa Union{AbstractVector,AbstractDict}
+        for (k, element) in pairs(value)
+            _parts!(rows, store, element, part, k)
+        end
+    elseif value isa AbstractArray
+        error("an array of $(ndims(value)) dimensions cannot be saved in parts")
+    elseif Tables.istable(T)
+        columns = Tables.columns(value)
+        for name in Tables.columnnames(columns)
+            _parts!(rows, store, Tables.getcolumn(columns, name), part, Symbol(name))
+        end
+    elseif !Base.issingletontype(T)
+        for (name, field) in StructUtils.make(OrderedDict{Symbol,Any}, StructUtils.lower(value))
+            _parts!(rows, store, field, part, name)
+        end
+    end
+    return nothing
+end
+
+# `StructUtils.make` with this style keeps as it is a value that already has the type to make: the
+# parts below a part are built first.
+struct BuiltParts <: StructUtils.StructStyle end
+StructUtils.make(::BuiltParts, ::Type{T}, source::T, tags) where {T} = (source, nothing)
+StructUtils.make(::BuiltParts, ::Type{T}, source::T) where {T} = (source, nothing)
+
+# The value of the part `part` of `rows`; `below` gives the parts below each part, by their keys.
+function _built(rows::AbstractVector{Dict{Symbol,Any}}, below::Vector{Vector{Pair{Any,Int}}}, part::Int=1)
+    row = rows[part]
+    haskey(row, :value) && return row[:value]
+    T = _named_type(row[:type])
+    T === nothing && error("the type $(row[:type]) is not loaded")
+    Base.issingletontype(T) && return T.instance
+    parts = [key => _built(rows, below, at) for (key, at) in below[part]]
+    T <: AbstractVector && return StructUtils.make(T, Any[last.(parts)...], BuiltParts())
+    !(T <: AbstractDict) && Tables.istable(T) &&
+        return materialized(T, NamedTuple{Tuple(Symbol.(first.(parts)))}(Tuple(last.(parts))))
+    return StructUtils.make(T, OrderedDict{Any,Any}(parts), BuiltParts())
+end
+
+function _built(rows::AbstractVector{Dict{Symbol,Any}})
+    below = [Pair{Any,Int}[] for _ in rows]
+    for (part, row) in pairs(rows)
+        part == 1 || push!(below[row[:parent]], row[:key] => part)
+    end
+    return _built(rows, below)
+end
+
+# The node types whose values were built again from their parts, as they were.
+const CHECKED_TYPES = Base.Lockable(Set{String}())
+
+# The parts of `value`, or `nothing` when it cannot be kept in parts. The first value that has a
+# part of a type not met before is built again from its parts, and must give the same parts.
+function _lowered(store::WideRowStore, value)::Union{Nothing,Vector{Dict{Symbol,Any}}}
+    try
+        rows = Dict{Symbol,Any}[]
+        _parts!(rows, store, value)
+        types = Set{String}(row[:type] for row in rows if haskey(row, :type))
+        @lock(CHECKED_TYPES, issubset(types, CHECKED_TYPES[])) && return rows
+        again = Dict{Symbol,Any}[]
+        _parts!(again, store, _built(rows))
+        ## Cells compare by their types and saved forms, as a struct with a vector compares by identity.
+        comparable(rows) = [Dict(name => name === :value ? (typeof(cell), _saved(cell)) : cell for (name, cell) in row) for row in rows]
+        isequal(comparable(again), comparable(rows)) || return nothing
+        @lock CHECKED_TYPES union!(CHECKED_TYPES[], types)
+        return rows
+    catch
+        return nothing
+    end
+end
+
+# How messages name the values of type `T`: an item type by its label, which DataBrowserRecipes
+# makes the name of a registration, as in "trace items", and any other type by its name.
+_described(T::Type)::String = T <: DataBrowserAPI.AbstractDataItem ?
+    "$(DataBrowserAPI.label(T)) $(T <: DataBrowserAPI.AbstractGroup ? "groups" : "items")" : "values of type $T"
+
+"""An item that a `DuckDBStore` keeps: its key in the file, the name of its type and its revision;
+its id; and its serialized type."""
+struct StoredShell
+    type::String
+    revision::UInt64
+    id::String
+    type_hex::String
+end
+StoredShell(row)::StoredShell = StoredShell(String(row.type), UInt64(row.revision), String(row.id), String(row.type_hex))
+
+"""
+    DuckDBStore(path)
 
 Store values in the DuckDB file at `path`, so they remain available when the workspace opens
 again. The store keeps the metadata of each item in columns that DuckDB queries can read, one for
 each metadata name, of the type of its values. It keeps the data of an item as DuckDB columns when
-the data is a table (a Tables.jl table whose columns DuckDB can hold), and any other data with
-Julia's `Serialization`. Reading an item rebuilds it with `reconstruct` from its id, data and
-metadata. The store serializes the whole value when it is not an item, such as a number, or when
-`reconstruct` gives `nothing` for it, as for a `SourceGroup`. A background task writes the values
-to the file in batches.
+the data is a table (a Tables.jl table whose columns DuckDB can hold). It keeps any other data in
+DuckDB columns too, as metadata is saved, with `StructUtils.lower`: a named tuple of a table and
+numbers, for example, as the columns of the table and one cell for each number, and a dictionary
+of values of any type as one row for each entry. Reading an item rebuilds its data with
+`StructUtils.make`, then the item with `reconstruct` from its id, data and metadata. The store keeps
+the whole value in the same way when it is not an item, such as a number, or when `reconstruct`
+gives `nothing` for it, as for a `SourceGroup`. A type whose values `StructUtils` does not save as they are defines
+`StructUtils.lower` and `StructUtils.lift` for them.
 
-For each type of value whose data it serializes, the store warns once: another Julia version may
-fail to read that data back, and DuckDB queries cannot read it. A value that the running Julia
-version cannot read back counts as missing, so Core computes it again.
+`write` only adds the value to a queue of at most `WRITE_QUEUE_LENGTH` values, and waits only while
+the queue is full: when the store saves more slowly than the workspace computes, the workspace then
+computes more slowly too, and the values that wait take bounded memory. A task of the store takes
+the values from the queue: it splits each item into its metadata and its data, and adds them to the
+queues of the file. Until then, `read` gives a copy of the value from the queue. Another task, the
+writer of the file, writes the queues to the file in batches of limited size. When a write fails, as when DuckDB
+runs out of memory, the store logs the error once and writes nothing more to the file until the
+workspace opens again: the values it lacks are then computed again.
 
-Writing an item is an error when a metadata value cannot be saved in a column, or has another type
-than the values written before under its name. Recently written or read values also stay in
-memory, as in [`MemoryStore`](@ref), up to `max_bytes` in all, where a table counts the bytes of its
-columns and other data the bytes of its serialized form.
+When `StructUtils` cannot save data so that `StructUtils.make` builds it again, as an array of
+three dimensions, the store saves it with Julia's `Serialization`. It then warns once for each item
+type, which it names by its `label`: another Julia version may fail to read that data back, and
+DuckDB queries cannot read it. A value that the running Julia version cannot read back counts as
+missing, so Core computes it again.
+
+When a metadata value cannot be saved in a column, or has another type than the values written
+before under its name, the store logs the error and drops the item, which then counts as missing.
+Once a value is in the queues of the file, `read` reads it back from there or from the file: the
+store keeps no other copy in memory, so its memory stays within the limits of the queues and of
+DuckDB, whatever the number and size of the values.
 
 While a store is open on `path`, `DuckDBStore(path)` returns that store, so several item types can
 share one file. `close` closes it for all of them; closing it again does nothing.
 
 A file written by an older version of DataBrowser, whose tables have another layout, is refused
-with a `ProjectCacheSchemaError`, as an old cache file is. A workspace opened with `rebuild=true`
+with a `ProjectCacheSchemaError`. A workspace opened with `rebuild=true`
 deletes such a file and starts it over.
 """
+# A value serialized whole, or the data of an item: the id is `missing` for a value that is not an item.
+const SerializedRow = @NamedTuple{type::String, revision::UInt64, id::Union{Missing,String}, value::Vector{UInt8}}
+
 mutable struct DuckDBStore <: DataBrowserAPI.AbstractStore
     path::String
-    ## Held for `serialized`, `serialized_ids`, `shells` and `metadata`; the table store has its own
-    ## lock.
+    ## Held for `queue.pending`, `serialized`, `serialized_ids`, `shells` and `metadata`; the table
+    ## store has its own lock.
     lock::ReentrantLock
     database::DuckDB.DB
     serialized::DuckDB.Connection
+    ## The values given to `write` that `prepare!` has not added to the stores below yet.
+    queue::WriteQueue
+    ## The task that writes the changes of the four stores below to the file.
+    writer::Writer
     ## The ids in `stored_values`, so that writes and lookups need no query.
-    serialized_ids::Set{String}
-    serialized_rows::RowStore{String,@NamedTuple{id::String, value::Vector{UInt8}}}
+    serialized_ids::Set{StoredKey}
+    serialized_rows::RowStore{StoredKey,SerializedRow}
     tables::TabularFamilyStore
-    shell_rows::RowStore{String,StoredShell}
+    shell_rows::RowStore{StoredKey,StoredShell}
+    ## The parts of the values kept in parts, and the number of parts of each.
+    part_rows::WideRowStore{PartKey}
+    parts::Dict{StoredKey,Int}
     ## The id and the type of each item.
-    shells::Dict{String,StoredShell}
-    metadata_rows::WideRowStore{String}
+    shells::Dict{StoredKey,StoredShell}
+    metadata_rows::WideRowStore{StoredKey}
     ## The metadata of each item.
-    metadata::Dict{String,Dict{Symbol,Any}}
-    ## Recently written items, by their key in the file.
-    recent::MemoryStore{String,Any}
+    metadata::Dict{StoredKey,Dict{Symbol,Any}}
 end
 
 const OPEN_STORES = (lock=ReentrantLock(), paths=Dict{String,DuckDBStore}())
 
 # The layout of the tables of a store file. Raise it with each change of the layout that the code of
 # the previous one cannot read: files written before are then refused.
-const DUCKDB_STORE_VERSION = 2
+const DUCKDB_STORE_VERSION = 3
 
-function DuckDBStore(path::AbstractString; max_bytes::Integer=64 * 1024^2)
+function DuckDBStore(path::AbstractString)
     path = abspath(path)
     @lock OPEN_STORES.lock get!(OPEN_STORES.paths, path) do
-        open_duckdb_store(path, max_bytes)
+        open_duckdb_store(path)
     end
 end
 
-function open_duckdb_store(path::String, max_bytes::Integer)
+function open_duckdb_store(path::String)
     mkpath(dirname(path))
     database = DuckDB.DB(path)
     serialized = DBInterface.connect(database)
@@ -94,83 +325,119 @@ function open_duckdb_store(path::String, max_bytes::Integer)
     else
         _run(serialized, "CREATE OR REPLACE TABLE store_version AS SELECT $DUCKDB_STORE_VERSION AS version")
     end
-    _run(serialized, "CREATE TABLE IF NOT EXISTS stored_values (id VARCHAR PRIMARY KEY, value BLOB NOT NULL)")
-    _run(serialized, create_table_sql(StoredShell, "stored_item_types", (:id,)))
-    _run(serialized, "CREATE TABLE IF NOT EXISTS stored_item_metadata (id VARCHAR PRIMARY KEY)")
+    _run(serialized, "CREATE TABLE IF NOT EXISTS stored_values (type VARCHAR, revision UBIGINT, id VARCHAR, " *
+        "value BLOB NOT NULL, PRIMARY KEY (type, revision))")
+    _run(serialized, "CREATE TABLE IF NOT EXISTS stored_value_parts (type VARCHAR, revision UBIGINT, part UINTEGER, " *
+        "PRIMARY KEY (type, revision, part))")
+    _run(serialized, create_table_sql(StoredShell, "stored_item_types", (:type, :revision)))
+    _run(serialized, "CREATE TABLE IF NOT EXISTS stored_item_metadata (type VARCHAR, revision UBIGINT, PRIMARY KEY (type, revision))")
     _run(serialized, "CREATE TABLE IF NOT EXISTS wide_columns(table_name TEXT, column_name TEXT, " *
         "metadata_name TEXT, julia_type TEXT, sql_type TEXT, PRIMARY KEY (table_name, column_name))")
-    shell_rows = RowStore{String,StoredShell}(database, "stored_item_types", ("id",))
-    metadata_rows = WideRowStore{String}(database, "stored_item_metadata", "id")
-    serialized_ids = Set{String}(String(row.id)
-        for row in _execute_on_duckdb_threads(serialized, "SELECT id FROM stored_values"))
-    return DuckDBStore(path, ReentrantLock(), database, serialized, serialized_ids,
-        RowStore{String,@NamedTuple{id::String, value::Vector{UInt8}}}(database, "stored_values", ("id",)),
-        TabularFamilyStore(database; row_limit=CACHE_BUFFER_ROW_LIMIT),
-        shell_rows, read(shell_rows), metadata_rows, read(metadata_rows),
-        MemoryStore{String,Any}(; capacity=Int(max_bytes)))
+    writer = Writer(database)
+    shell_rows = RowStore{StoredKey,StoredShell}(writer, "stored_item_types", ("type", "revision"))
+    metadata_rows = WideRowStore{StoredKey}(writer, "stored_item_metadata", ("type", "revision"))
+    ## As for serialized values below, one write of parts takes at most a sixteenth of the memory
+    ## limit of DuckDB.
+    part_rows = WideRowStore{PartKey}(writer, "stored_value_parts", ("type", "revision", "part");
+        weight_limit=CACHE_MEMORY_LIMIT_MIB[] * 2^20 ÷ 16)
+    parts = Dict{StoredKey,Int}((String(row.type), UInt64(row.revision)) => Int(row.parts) for row in
+        _execute_on_duckdb_threads(serialized, "SELECT type, revision, count(*) AS parts FROM stored_value_parts GROUP BY type, revision"))
+    serialized_ids = Set{StoredKey}((String(row.type), UInt64(row.revision))
+        for row in _execute_on_duckdb_threads(serialized, "SELECT type, revision FROM stored_values"))
+    ## DuckDB holds the serialized values of a write in memory until the write ends: one write takes
+    ## at most a sixteenth of the memory limit of DuckDB.
+    lock = ReentrantLock()
+    store = DuckDBStore(path, lock, database, serialized, WriteQueue(lock), writer, serialized_ids,
+        RowStore{StoredKey,SerializedRow}(writer, "stored_values", ("type", "revision");
+            weight_limit=CACHE_MEMORY_LIMIT_MIB[] * 2^20 ÷ 16),
+        TabularFamilyStore(writer; weight_limit=CACHE_BUFFER_ROW_LIMIT),
+        shell_rows, part_rows, parts, read(shell_rows), metadata_rows, read(metadata_rows))
+    start!(store.queue, store)
+    return store
 end
 
-# The text under which the file and `recent` keep the item of type `T` and key `key`. Each thread
-# keeps the text of each type in `TYPE_TEXTS`: printing a type can take hundreds of microseconds,
-# and one lock for all threads would make them wait for each other.
-# TODO(perf): integer keys, so that the file needs no VARCHAR primary key.
+# The key under which the file keeps the item of type `T` and revision `key`. Each
+# thread keeps the name of each type in `TYPE_TEXTS`: printing a type can take hundreds of
+# microseconds, and one lock for all threads would make them wait for each other.
 # FIXME: `string(T)` depends on the modules that Main uses ("DataFrame" after `using DataFrames`,
 # else "DataFrames.DataFrame"), so a value written in another session may count as missing.
-const TYPE_TEXTS = OncePerThread{Dict{Type,String}}(() -> Dict{Type,String}())
-function stored_key(::Type{T}, key::Integer) where {T}
+const TYPE_TEXTS = OncePerThread{IdDict{Type,String}}(() -> IdDict{Type,String}())
+function stored_key(::Type{T}, key::Integer)::StoredKey where {T}
     text = get(TYPE_TEXTS(), T, nothing)
     if text === nothing
         text = string(T)
         ## Printing may move the task to another thread, so the texts are taken again.
         TYPE_TEXTS()[T] = text
     end
-    return string(text, '\x1f', key)
+    return (text, UInt64(key))
 end
 
-function Base.write(store::DuckDBStore, key::Integer, value)
+Base.write(store::DuckDBStore, key::Integer, value) = put!(store.queue, UInt64(key), value)
+
+# Add `value`, given to `write` under `key`, to the stores of the file, unless a later
+# `write` or a `delete!` of its key replaced it in the queue.
+function prepare!(store::DuckDBStore, key::UInt64, value)::Nothing
+    waiting(store.queue, key, value) || return nothing
     stored = stored_key(typeof(value), key)
     item = value isa DataBrowserAPI.AbstractDataItem
-    data = item ? DataBrowserAPI.data(value) : value
-    given = item ? metadata_dict(metadata(value)) : nothing
-    ## An item that `reconstruct` cannot rebuild from its id, data and metadata, as a `SourceGroup`,
-    ## is kept whole, as a value that is not an item: all of it is data, with no metadata.
-    item = item && DataBrowserAPI.reconstruct(typeof(value), id(value), data, given) !== nothing
-    table = item && can_store_payload(data)
-    @lock store.lock begin
-        ## The value replaces what was written before under its key.
-        delete!(store, stored)
-        if item
-            ## TODO: when a code change gives a metadata name values of another type, each write
-            ## of the new values fails until the file is deleted. The column should take the new
-            ## type; the workspace cache and the metadata of the workspace in memory keep the
-            ## first type of a name too.
-            edit!(store.metadata_rows, [stored => given])
-            store.metadata[stored] = given
-            shell = StoredShell(stored, id(value), _serialize_type(typeof(value)))
-            edit!(store.shell_rows, stored, shell)
-            store.shells[stored] = shell
-        end
-        if table
-            append!(store.tables, stored, data)
-            columns = Tables.columns(data)
-            weight = sum(Tables.columnnames(columns); init=0) do name
-                Base.summarysize(Tables.getcolumn(columns, name))
-            end
-        else
+    try
+        data = item ? DataBrowserAPI.data(value) : value
+        given = item ? metadata_dict(metadata(value)) : nothing
+        ## An item that `reconstruct` cannot rebuild from its id, data and metadata, as a
+        ## `SourceGroup`, is kept whole, as a value that is not an item: all of it is data, with no
+        ## metadata.
+        item = item && DataBrowserAPI.reconstruct(typeof(value), id(value), data, given) !== nothing
+        table = item && can_store_payload(data)
+        parts = table ? nothing : _lowered(store.part_rows, item ? data : value)
+        if !table && parts === nothing
             buffer = IOBuffer()
             serialize(buffer, item ? data : value)
             bytes = take!(buffer)
-            edit!(store.serialized_rows, stored, (id=stored, value=bytes))
-            push!(store.serialized_ids, stored)
-            weight = length(bytes)
         end
-        ## `recent` weighs a table by its columns, and other data by its serialized form.
-        append!(store.recent, stored, value, weight)
+        @lock store.lock begin
+            waiting(store.queue, key, value) || return nothing
+            ## The value replaces what was written before under its key. After this deletion,
+            ## `append!` writes a new key to the file without first deleting it there.
+            fresh = haskey(store.metadata, stored) ? () : (stored,)
+            delete!(store, stored)
+            if item
+                ## TODO: when a code change gives a metadata name values of another type, each
+                ## write of the new values fails until the file is deleted. The column should take
+                ## the new type; the workspace cache and the metadata of the workspace in memory
+                ## keep the first type of a name too.
+                edit!(store.metadata_rows, [stored => given]; fresh)
+                store.metadata[stored] = given
+                shell = StoredShell(stored..., String(id(value)), _serialize_type(typeof(value)))
+                append!(store.shell_rows, stored, shell)
+                store.shells[stored] = shell
+            end
+            if table
+                append!(store.tables, stored, data)
+            elseif parts !== nothing
+                ## The deletion above queued the deletion of each earlier part, so each key is new to the file.
+                part_keys = [(stored..., UInt32(part)) for part in eachindex(parts)]
+                edit!(store.part_rows, [key => row for (key, row) in zip(part_keys, parts)]; fresh=Set(part_keys))
+                store.parts[stored] = length(parts)
+            else
+                append!(store.serialized_rows, stored, SerializedRow((stored...,
+                    value isa DataBrowserAPI.AbstractDataItem ? String(id(value)) : missing, bytes)))
+                push!(store.serialized_ids, stored)
+            end
+            delete!(store.queue, typeof(value), key)
+        end
+        ## `maxlog` limits the messages of each `_id`, so each type gives one warning.
+        table || parts !== nothing || @warn("DuckDBStore keeps the data of the $(_described(typeof(value))) with " *
+            "Julia's Serialization: another Julia version may fail to read it back, and DuckDB queries " *
+            "cannot read it", maxlog=1, _id=(DuckDBStore, typeof(value)))
+    catch error
+        ## The value counts as missing, so the workspace computes it again when it needs it.
+        @lock store.lock begin
+            waiting(store.queue, key, value) && delete!(store.queue, typeof(value), key)
+            delete!(store, stored)
+        end
+        @error("DuckDBStore failed to save one of the $(_described(typeof(value))): it counts as missing",
+            exception=(error, catch_backtrace()), maxlog=1, _id=(prepare!, typeof(value)))
     end
-    ## `maxlog` limits the messages of each `_id`, so each type gives one warning.
-    table || @warn("DuckDBStore keeps the data of $(typeof(value)) values with Julia's " *
-        "Serialization: another Julia version may fail to read it back, and DuckDB queries " *
-        "cannot read it", maxlog=1, _id=(DuckDBStore, typeof(value)))
     return nothing
 end
 
@@ -180,18 +447,21 @@ function Base.read(store::DuckDBStore, ::Type{T}, keys::AbstractVector)::Vector{
     stored = [stored_key(T, key) for key in keys]
     items = Vector{Union{Nothing,T}}(nothing, length(stored))
     tables = Pair{Int,StoredShell}[]
-    ## The shell of an item whose data was serialized, or `nothing` for a value serialized whole.
+    ## The shell of an item whose data was serialized or kept in parts, or `nothing` for a value kept whole.
     serialized = Pair{Int,Union{Nothing,StoredShell}}[]
+    lowered = Pair{Int,Union{Nothing,StoredShell}}[]
     for (position, key) in pairs(stored)
-        recent = read_hit(store.recent, key)
-        if recent !== nothing
-            something(recent) isa T && (items[position] = something(recent))
+        found = read_hit(store.queue, T, UInt64(keys[position]))
+        if found !== nothing
+            items[position] = something(found)
             continue
         end
         @lock store.lock begin
             shell = get(store.shells, key, nothing)
             if key in store.serialized_ids
                 push!(serialized, position => shell)
+            elseif haskey(store.parts, key)
+                push!(lowered, position => shell)
             elseif shell !== nothing
                 push!(tables, position => shell)
             end
@@ -207,8 +477,8 @@ function Base.read(store::DuckDBStore, ::Type{T}, keys::AbstractVector)::Vector{
             item isa T && (items[position] = item)
         end
     end
-    for batch in Iterators.partition(serialized, READ_BATCH_IDS)
-        found = _read_serialized(store, [stored[position] for (position, _) in batch])
+    for (list, reader) in ((serialized, _read_serialized), (lowered, _read_parts)), batch in Iterators.partition(list, READ_BATCH_IDS)
+        found = reader(store, [stored[position] for (position, _) in batch])
         for (position, shell) in batch
             ## The data of an item can be `nothing`.
             haskey(found, stored[position]) || continue
@@ -222,13 +492,18 @@ end
 
 const READ_BATCH_IDS = 1_000
 
+# A serialized value weighs its bytes in the queue of `stored_values`.
+_weight(row::SerializedRow)::Int = length(row.value)
+
 # The item of `shell`, rebuilt from `data` and its metadata, or `nothing` when it was deleted
 # meanwhile.
 function _rebuilt(store::DuckDBStore, shell::StoredShell, data)
-    given = @lock store.lock get(store.metadata, shell.id, nothing)
+    given = @lock store.lock get(store.metadata, (shell.type, shell.revision), nothing)
     given === nothing && return nothing
     try
-        return DataBrowserAPI.reconstruct(_deserialize_type(shell.type_hex), shell.item_id, data, given)
+        ## A copy of the metadata, so that a reader that changes the item never changes the store.
+        return DataBrowserAPI.reconstruct(_deserialize_type(shell.type_hex), shell.id, data,
+            Base.invokelatest(deepcopy, given))
     catch
         ## Written by another Julia or package version: compute it again.
         return nothing
@@ -237,21 +512,24 @@ end
 
 # The values in `stored_values` under `keys`, by key: the data of items, and values serialized
 # whole. A value that waits to be written comes from the queue of `serialized_rows`.
-function _read_serialized(store::DuckDBStore, keys::Vector{String})::Dict{String,Any}
-    found = Dict{String,Any}()
+function _read_serialized(store::DuckDBStore, keys::Vector{StoredKey})::Dict{StoredKey,Any}
+    found = Dict{StoredKey,Any}()
     @lock store.lock begin
-        rows, bytes, written = store.serialized_rows, Dict{String,Vector{UInt8}}(), String[]
-        lock(rows.flush_condition) do
+        rows, bytes, written = store.serialized_rows, Dict{StoredKey,Vector{UInt8}}(), StoredKey[]
+        lock(rows.writer.condition) do
             for key in keys
                 waiting, row = _read_mutation(rows.queued, key)
                 waiting || ((waiting, row) = _read_mutation(rows.writing, key))
                 waiting ? (row === nothing || (bytes[key] = row.value)) : push!(written, key)
             end
         end
-        if !isempty(written)
-            sql = "SELECT id, value FROM stored_values WHERE id IN (" * join(fill("?", length(written)), ", ") * ")"
-            for row in _execute_on_duckdb_threads(store.serialized, sql, written)
-                bytes[String(row.id)] = row.value
+        ## One query for each type.
+        for type in unique(first.(written))
+            revisions = [revision for (other, revision) in written if other == type]
+            sql = "SELECT revision, value FROM stored_values WHERE type = ? AND revision IN (" *
+                join(fill("?", length(revisions)), ", ") * ")"
+            for row in _execute_on_duckdb_threads(store.serialized, sql, Any[type; revisions])
+                bytes[(type, UInt64(row.revision))] = row.value
             end
         end
         for (key, value) in bytes
@@ -266,18 +544,48 @@ function _read_serialized(store::DuckDBStore, keys::Vector{String})::Dict{String
     return found
 end
 
-function Base.haskey(store::DuckDBStore, ::Type{T}, key::Integer)::Bool where {T}
-    stored = stored_key(T, key)
-    haskey(store.recent, stored) && return true
-    return @lock store.lock haskey(store.shells, stored) || stored in store.serialized_ids
+# The values kept in parts under `keys`, by key.
+function _read_parts(store::DuckDBStore, keys::Vector{StoredKey})::Dict{StoredKey,Any}
+    found = Dict{StoredKey,Any}()
+    @lock store.lock begin
+        rows = Dict{PartKey,Dict{Symbol,Any}}()
+        ## One query for each type.
+        for type in unique(first.(keys))
+            revisions = Set(revision for (other, revision) in keys if other == type)
+            merge!(rows, read(store.part_rows, "WHERE type = ? AND revision IN (" * join(fill("?", length(revisions)), ", ") * ")",
+                Any[type; collect(revisions)]; wanted=key -> key[1] == type && key[2] in revisions))
+        end
+        for key in keys
+            count = get(store.parts, key, 0)
+            parts = [get(rows, (key..., UInt32(part)), nothing) for part in 1:count]
+            try
+                found[key] = _built(something.(parts))
+            catch
+                ## Written by another package version, or a part of a type that is not loaded:
+                ## compute it again.
+                delete!(store, key)
+            end
+        end
+    end
+    return found
 end
 
-Base.delete!(store::DuckDBStore, ::Type{T}, key::Integer) where {T} =
-    delete!(store, stored_key(T, key))
+function Base.haskey(store::DuckDBStore, ::Type{T}, key::Integer)::Bool where {T}
+    stored = stored_key(T, key)
+    haskey(store.queue, T, UInt64(key)) && return true
+    return @lock store.lock haskey(store.shells, stored) || stored in store.serialized_ids || haskey(store.parts, stored)
+end
 
-# Delete the value under `stored`, its key in the file, from memory and from the file.
-function Base.delete!(store::DuckDBStore, stored::String)
-    delete!(store.recent, stored)
+function Base.delete!(store::DuckDBStore, ::Type{T}, key::Integer) where {T}
+    @lock store.lock begin
+        delete!(store.queue, T, UInt64(key))
+        delete!(store, stored_key(T, key))
+    end
+    return store
+end
+
+# Delete the value under `stored`, its key in the file, from the file and from its queues.
+function Base.delete!(store::DuckDBStore, stored::StoredKey)
     @lock store.lock begin
         pop!(store.metadata, stored, nothing) === nothing || delete!(store.metadata_rows, stored)
         if pop!(store.shells, stored, nothing) !== nothing
@@ -286,28 +594,58 @@ function Base.delete!(store::DuckDBStore, stored::String)
         end
         pop!(store.serialized_ids, stored, nothing) === nothing ||
             delete!(store.serialized_rows, stored)
+        for part in 1:something(pop!(store.parts, stored, nothing), 0)
+            delete!(store.part_rows, (stored..., UInt32(part)))
+        end
     end
     return store
 end
 
-# TODO(perf): the size in the file, also once the value has left `recent`.
-DataBrowserAPI.stored_size(store::DuckDBStore, ::Type{T}, key::Integer) where {T} =
-    something(stored_weight(store.recent, stored_key(T, key)), 0)
+"""
+    prune!(store, live)
 
-# Queued tables are written, then the write-ahead log is moved into the file, so the next opening
-# does not replay it.
+Delete from `store` the earlier versions of the items of a workspace. `live` holds, for each type,
+the revisions of the values that the workspace has now. An item in the store with the type and the
+id of such a value, but another revision, is an earlier version that no catalog refers to any more,
+as after a session that saved no catalog. The workspace calls `prune!` as it closes. A store other
+than a `DuckDBStore` keeps everything.
+"""
+prune!(::DataBrowserAPI.AbstractStore, live) = nothing
+
+# FIXME: a value that is not an item has no id in the store, so its earlier versions stay.
+function prune!(store::DuckDBStore, live::AbstractDict{Type,<:AbstractSet{UInt64}})::Nothing
+    @lock store.lock begin
+        ## The ids of the items of each type that the workspace has now, then the other versions.
+        revisions = Dict(stored_key(T, 0)[1] => keys for (T, keys) in live)
+        ids = Set((key[1], shell.id) for (key, shell) in store.shells if key[2] in get(revisions, key[1], ()))
+        earlier = [key for (key, shell) in store.shells if (key[1], shell.id) in ids && !(key[2] in revisions[key[1]])]
+        foreach(key -> delete!(store, key), earlier)
+    end
+    return nothing
+end
+
+# The size of the value in memory, as `read` gives it.
+# TODO(perf): the size in the file, which needs no read.
+function DataBrowserAPI.stored_size(store::DuckDBStore, ::Type{T}, key::Integer)::Int where {T}
+    found = only(read(store, T, [key]))
+    return found === nothing ? 0 : Base.summarysize(found)
+end
+
+# The values given to `write` are added to the stores, queued tables are written, then the
+# write-ahead log is moved into the file, so the next opening does not replay it.
 function Base.close(store::DuckDBStore)
     ## Every item type that shares the store closes it; only the first close does the work.
     @lock OPEN_STORES.lock begin
         get(OPEN_STORES.paths, store.path, nothing) === store || return nothing
         delete!(OPEN_STORES.paths, store.path)
     end
+    close(store.queue)
     @lock store.lock begin
-        close!(store.tables)
-        close!(store.shell_rows)
-        close!(store.metadata_rows)
-        close!(store.serialized_rows)
-        _run(store.serialized, "CHECKPOINT")
+        close!(store.writer)
+        ## After a failed write, DuckDB may refuse every statement.
+        ## TODO(perf): checkpoint while the workspace runs. This one moves everything written since
+        ## the opening into the file, so closing after a scan grows with its items (0.5 s at 40,000).
+        istaskfailed(store.writer.task) || _run(store.serialized, "CHECKPOINT")
         DBInterface.close!(store.serialized)
         DBInterface.close!(store.database)
     end

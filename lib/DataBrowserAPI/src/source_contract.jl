@@ -1,9 +1,9 @@
 using CancellationTokens: CancellationToken
 
 """
-Supertype for sources: the origins of the source items of a workspace, such as a database, an
-instrument or a set of measurement files. A source lists its source items with [`items`](@ref), and can report changes
-with [`watch_source`](@ref).
+Supertype for sources: the origins of the source items of a project, such as a database, an
+instrument or a set of measurement files. A project gives its sources with `sources(project)`. A
+source reports its source items, and each change of them, with [`watch_source`](@ref).
 """
 abstract type AbstractDataSource end
 
@@ -29,27 +29,27 @@ function metadata end
 """Return metadata supplied directly by a source item. The default is an empty `Dict`."""
 metadata(::AbstractDataSourceItem)::Dict = Dict()
 
-# TODO: the workspace ignores `metadata_changed`, meant to say that the metadata of source items
-# changed without the source items themselves. Implement it, or delete the field.
 """
-    SourceChanges(upserts, removals; metadata_changed=false)
+    SourceChanges(upserts, removals=String[]; complete=false)
 
 One batch of changes that a source reports to `on_change` of [`watch_source`](@ref): `upserts`
-holds the source items that are new or changed, and `removals` the ids of the source items that are
-gone. The workspace reads each source item of `upserts` again and removes the values of each source
-item of `removals`.
+holds source items that are new or may have changed, and `removals` the ids of source items that
+are gone. The workspace reads a source item of `upserts` again only when its
+[`fingerprint`](@ref) changed, and removes the values of each source item of `removals`.
+
+With `complete=true`, the source items reported since `watch_source` started, or since the last
+batch with `complete=true`, are every source item that the source has. The workspace then removes
+each other source item that it has from this source, such as a file deleted while the project was
+closed.
 """
 struct SourceChanges{S<:AbstractDataSourceItem}
     upserts::Vector{S}
     removals::Vector{String}
-    metadata_changed::Bool
+    complete::Bool
 end
 
-SourceChanges(
-    upserts::Vector{S},
-    removals::Vector{String};
-    metadata_changed::Bool=false,
-) where {S<:AbstractDataSourceItem} = SourceChanges(upserts, removals, metadata_changed)
+SourceChanges(upserts::Vector{S}, removals::Vector{String}=String[]; complete::Bool=false) where {S<:AbstractDataSourceItem} =
+    SourceChanges(upserts, removals, complete)
 
 """
     SourceError(message)
@@ -74,16 +74,9 @@ nothing.
 close_source!(::AbstractDataSource)::Nothing = nothing
 
 """
-    items(source; cancel_token, on_progress, on_item) -> Vector{<:AbstractDataSourceItem}
+    items(x)
 
-Return the source items of `source` now, including the source items with [`members`](@ref).
-
-The workspace always passes the three keywords, so every method accepts them; a source that lists
-everything at once can take them with `; kwargs...` and ignore them. A slow source can instead call
-`on_item` with each source item as it finds it, so that the workspace starts on it at once. Such a
-source also reports counts through `on_progress`, and stops when `cancel_token` is cancelled. The
-workspace uses the returned vector only when `on_item` was never called, so a source that calls
-`on_item` may also return its source items.
+The items that `x` holds, such as the ids of the items of a workspace, or the items of a selection.
 """
 function items end
 
@@ -101,17 +94,35 @@ members(::AbstractDataSource, ::AbstractDataSourceItem)::Vector{AbstractDataSour
 """
     watch_source(source, on_change; cancel_token)
 
-Watch `source` and call `on_change` with each [`SourceChanges`](@ref) or [`SourceError`](@ref),
-until `cancel_token` is cancelled. The default returns `nothing`, for a source that never changes.
+Report the source items of `source` to `on_change`, one [`SourceChanges`](@ref) at a time: first
+every source item that `source` has, the last batch with `complete=true`, then each change, until
+`cancel_token` is cancelled. A source that never changes returns after its first batch:
+
+```julia
+watch_source(s::MySource, on_change; cancel_token) = on_change(SourceChanges(s.items; complete=true))
+```
+
+The workspace calls `watch_source` once for each source when it opens, in a task of its own, and applies every batch
+in the same way, whether it holds the source items found at the start or one that arrives a day
+later. `on_change` returns when the workspace has applied the batch, so a source is never more than
+one batch ahead of the workspace. A source may report a source item that did not change: the
+workspace compares its [`fingerprint`](@ref) with the one it has, and reads it again only when they
+differ.
+
+A failure that the source recovers from is a [`SourceError`](@ref), given to `on_change`. An
+exception ends the watch, and the workspace shows it as an error of the source.
+
+There is no default.
 """
-watch_source(::AbstractDataSource, ::Function; cancel_token::CancellationToken) = nothing
+function watch_source end
 
 """
     id(value)::String
 
 The id of `value`, used exactly as returned. Sources, source items and data items each define `id`:
 there is no default. An id stays the same when the workspace lists the source again or opens again.
-The cache of a workspace saves the id of its source, and opens only for a source with that id.
+The sources of a project have different ids, and so do the source items of all its sources. A source
+can make the ids of its source items start with its own id, as `measurements/run1/a.csv`.
 """
 function id end
 
@@ -126,11 +137,10 @@ function label end
 """
     fingerprint(item)
 
-A value that changes when the content of the source item `item` changes, such as the size and the
-modification time of a file. When the fingerprint changes, the workspace reads the source item
-again. The default, `nothing`, makes the workspace read the source item each time it lists the
-source, and never reuse a saved result of that `read`.
+A value that changes whenever the source item `item` changes, such as the size and the
+modification time of a file, or the version number of a database row. A source item with
+[`members`](@ref) changes when its members change. The workspace reads a source item again only
+when its fingerprint differs from the one of its last read. Each source item type defines it:
+there is no default.
 """
 function fingerprint end
-
-fingerprint(::AbstractDataSourceItem) = nothing

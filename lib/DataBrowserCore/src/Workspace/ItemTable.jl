@@ -1,0 +1,411 @@
+# `workspace[ids]` gives items of a workspace as an `ItemTable`: a table with one row for each item,
+# as in a spreadsheet, with the columns `id`, `label`, `groups` and `tags`, and one column for each
+# metadata key. The data of the items, which can be large, stays outside the columns: `data` of an
+# `ItemTable` reads the data of an item only when code uses it, and `unnest` puts the data of
+# several items together in one table. For two measurements, `IV_A` of the device `D2` and `IV_B` of
+# the device `D3`, each with a table of voltages `V`:
+#
+# ```julia
+# measurements = workspace[["IV_A", "IV_B"]]
+# measurements.label     # ["IV_A", "IV_B"]
+# measurements.device    # ["D2", "D3"], the metadata key `device` of each item
+# data(measurements)[1]  # reads the data of IV_A: (V = [0.0, 1.0],)
+# data(measurements).V   # the column V of each item, read when shown: [[0.0, 1.0], [0.0, 2.0]]
+# ```
+#
+# ```text
+#                  id      label   groups  tags  device │ data(measurements)
+#                  "IV_A"  "IV_A"  []      []    "D2"   │ read when used ──▶ (V = [0.0, 1.0],)
+#                  "IV_B"  "IV_B"  []      []    "D3"   │ read when used ──▶ (V = [0.0, 2.0],)
+#                  └────── the columns of measurements ┘
+#                    copied when the table is made        from the latest version of each item
+#
+#     unnest(device = measurements.device, V = data(measurements).V)
+#
+#                  device  V
+#                  "D2"    0.0    ◀── IV_A: one row for each entry of its V
+#                  "D2"    1.0
+#                  "D3"    0.0    ◀── IV_B
+#                  "D3"    2.0
+# ```
+#
+# An `ItemTable` comes from one of two calls: `workspace[ids]` gives the items with the ids `ids`,
+# and `filter(f, workspace)` the items for which `f` returns `true`. Also, `filter` and an index, such as
+# `measurements[2:5]`, give a smaller `ItemTable`. To read one item by its id instead,
+# `workspace[id]` gives the item itself, and the functions of [`Items.jl`](Items.md), such as `label`,
+# `metadata` and `readiness`, which tells how far the work on the item is, give one of its cells.
+#
+# Some of these calls wait for the items. An item is *computed* when its *latest version*, the
+# result of the last function call that gives the item, such as its `process` after its `read`, is
+# ready ([`Items.jl`](Items.md) shows how the workspace tracks it). `workspace[id]`, `workspace[ids]`
+# and `data(measurements)` *ask for* the items that are not computed yet: they
+# move these items to the front of the background work, wait for them, and throw the error of an
+# item that failed. `filter(f, workspace)` gives each item as the workspace shows it, computed or
+# not.
+#
+# ## A part of the data of one item
+#
+# Besides the items of an `ItemTable`, a window can show a part of the data of one item, such as the
+# rows of a table that a person selects in a table window. `view(item, indices...)` gives that part
+# as a `SubItem` of DataBrowserAPI, and `workspace[id] = view(item, indices...)` makes it an item of
+# the workspace with the id `id` (see [`Evaluate.jl`](Evaluate.md)).
+
+# ## The data of the items
+
+"""
+    ItemData <: AbstractVector{Any}
+
+A vector with one entry for each item of an [`ItemTable`](@ref): the data of the item, as its
+project gave it, or a field or a column inside it. `data(table)` is an `ItemData`, and each
+property follows a path into the data: `data(table).V` is the column `V` of the table of each
+item, or the field `V` of other data, and `data(table).fit.slope` goes one level further.
+Reading the entry of an item whose data has no such column or field throws an error.
+
+The vector reads the data of an item only when code reads its entry, from its *store*, which keeps
+the results of one type, in memory or in a file. A property, such as
+`data(table).V`, and a range, such as `data(table)[2:3]`, give another `ItemData`, which
+reads nothing yet. Reading an entry asks for the item, as `workspace[ids]` does: it moves the item
+to the front of the background work when it is not computed yet, waits for it, and throws the error
+of an item that failed. How many items a read asks for at a time depends on the code:
+
+| Code                                              | Asks for                         |
+|:--------------------------------------------------|:---------------------------------|
+| `data(table)[3]`                              | the third item alone             |
+| a broadcast, such as `maximum.(data(table).V)` | each item after the one before  |
+| `map`, `collect`, `for x in data(table)`      | all the items, before it waits   |
+
+To put the entries of several items together in one table, use [`unnest`](@ref).
+"""
+struct ItemData <: AbstractVector{Any}
+    workspace::Workspace
+    ## The id of each item.
+    items::Vector{String}
+    ## The names of the path inside the data of each item, outermost first; empty for the data
+    ## itself.
+    path::Vector{Symbol}
+end
+ItemData(workspace, items::Vector{String}) = ItemData(workspace, items, Symbol[])
+
+# A property of an `ItemData` follows a path into the data, so the methods below read its own
+# fields with `getfield`.
+Base.getproperty(data::ItemData, name::Symbol) =
+    ItemData(getfield(data, :workspace), getfield(data, :items), [getfield(data, :path); name])
+Base.size(data::ItemData) = size(getfield(data, :items))
+function Base.getindex(data::ItemData, index::Int)
+    items = getfield(data, :items)[index:index]
+    return follow(only(materialize_items(getfield(data, :workspace), items)), getfield(data, :path))
+end
+# Going through every entry, as `map` and `collect` do, asks for all the items together.
+function Base.iterate(data::ItemData, (items, index)=(nothing, 1))
+    items === nothing && (items = materialize_items(getfield(data, :workspace), getfield(data, :items)))
+    index > length(items) && return nothing
+    return follow(items[index], getfield(data, :path)), (items, index + 1)
+end
+
+# The part at `path` inside the data of `item`.
+function follow(item, path::Vector{Symbol})
+    value = data(item)
+    for (depth, name) in enumerate(path)
+        ## A column of a table, or a field of other data.
+        if Tables.istable(value) && name in Tables.columnnames(Tables.columns(value))
+            value = Tables.getcolumn(Tables.columns(value), name)
+        elseif !Tables.istable(value) && hasproperty(value, name)
+            value = getproperty(value, name)
+        else
+            error("The data of item '$(id(item))' has no `$(join(path[1:depth], '.'))`")
+        end
+    end
+    return value
+end
+# `data(table)[2:3]` gives an `ItemData` of the items 2 and 3, which reads nothing until code
+# reads an entry.
+Base.getindex(data::ItemData, index::AbstractVector) =
+    ItemData(getfield(data, :workspace), getfield(data, :items)[index], getfield(data, :path))
+
+# `DataFrame(data(table))` would make, as for any vector, one row for each item, with the data of
+# each item, such as a whole table, in one cell. These methods throw instead: index the `ItemData`
+# for the data of one item, or call `unnest` to put the data of several items together.
+Tables.columns(::ItemData) =
+    error("The data of several items is not one table. Index it for the data of one item.")
+Tables.rows(::ItemData) =
+    error("The data of several items is not one table. Index it for the data of one item.")
+
+# ## The table of the items
+
+"""
+    ItemTable
+
+A table of items, as `workspace[ids]`, `filter(f, workspace)` and [`table`](@ref) give it, with
+one row for each item.
+Its columns are `id`; `label`; `groups`, the ids of the groups that hold the item; `tags`, the names
+of its tags; then one column for each metadata key that one of the items has, in alphabetical order,
+with `missing` where an item does not have the key. The metadata keys `id`, `label`, `groups`,
+`tags` and `data` are left out, since the `ItemTable` takes these names for its own columns and for
+its data. Each column is a vector with one entry for each item, such as `table.label`,
+or `table.device` for a metadata key `device`. The columns are copies, which keep the items as
+they were when the `ItemTable` was made.
+
+`data(table)`, an [`ItemData`](@ref), gives the data of each item: it reads the data of the
+latest version of an item only when code uses it. So the columns and the data can
+show two results of an item: when its latest version has no result yet as the `ItemTable` is made,
+as `filter(f, workspace)` allows, or when it gets a new result afterwards. Then `data(table)`
+gives the data of the new result, while the columns keep the label and metadata of the older one;
+index the workspace again for those of the new result. The columns leave the data out: printing an
+`ItemTable` and `DataFrame(table)` read no data.
+
+An `ItemTable` is a vector with one element for each item: `for x in table` goes through the
+items, with `x.label`, and `x.data`, which reads the data of that item. Also, `filter` and
+`table[2:5]` give a smaller `ItemTable`. Finally, an `ItemTable` is a Tables.jl table, so
+`DataFrame(table)` copies its columns into a data frame.
+"""
+struct ItemTable{T<:LazyRow,S<:StructArray} <: AbstractVector{T}
+    ## A `StructArray` of StructArrays.jl, with one vector for each column, and of a type that keeps
+    ## the type of each column, so that the compiler knows the type of a column and of a row. Each
+    ## row is a `LazyRow`, a view into the table, so `x.data` reads the data of the item only when
+    ## code uses it.
+    table::S
+end
+ItemTable(table::StructArray) = ItemTable{eltype(LazyRows(table)),typeof(table)}(table)
+
+Base.size(table::ItemTable) = size(getfield(table, :table))
+Base.getindex(table::ItemTable, index::Int) = LazyRows(getfield(table, :table))[index]
+Base.getindex(table::ItemTable, index::AbstractVector) = ItemTable(getfield(table, :table)[index])
+Base.getproperty(table::ItemTable, name::Symbol) = getproperty(getfield(table, :table), name)
+Base.propertynames(table::ItemTable) = propertynames(StructArrays.components(getfield(table, :table)))
+
+Tables.istable(::Type{<:ItemTable}) = true
+Tables.columnaccess(::Type{<:ItemTable}) = true
+# `data(table)` gives the data, and the columns of the table leave it out.
+Tables.columns(table::ItemTable) =
+    Base.structdiff(StructArrays.components(getfield(table, :table)), NamedTuple{(:data,)})
+
+Base.show(io::IO, table::ItemTable) =
+    print(io, "ItemTable of ", length(table), length(table) == 1 ? " item" : " items")
+
+# An `ItemTable` prints like a data frame, with the type of each column under its name, such as
+# `Float64?` for a column of numbers with `missing` where an item does not have the key.
+const TABLE_FORMAT = TextTableFormat(; @text__no_horizontal_lines, @text__no_vertical_lines,
+    horizontal_line_after_column_labels = true)
+
+function Base.show(io::IO, ::MIME"text/plain", table::ItemTable)
+    columns = Tables.columns(table)
+    names = collect(keys(columns))
+    types = map(names) do name
+        T = eltype(columns[name])
+        nonmissingtype(T) === T ? string(T) : string(nonmissingtype(T), "?")
+    end
+    numbers = [nonmissingtype(eltype(columns[name])) <: Real for name in names]
+    pretty_table(io, columns;
+        alignment = [number ? :r : :l for number in numbers],
+        alignment_anchor_regex = [index => [r"\."] for index in findall(numbers)],
+        alignment_anchor_fallback = :r,
+        column_label_alignment = :l,
+        column_labels = [string.(names), types],
+        fit_table_in_display_horizontally = true,
+        fit_table_in_display_vertically = true,
+        new_line_at_end = false,
+        reserved_display_lines = 2,
+        table_format = TABLE_FORMAT,
+        vertical_crop_mode = :middle)
+    return nothing
+end
+
+# ## Reading items: `workspace[id]`, `workspace[ids]`, `filter` and `selection`
+
+"""
+    workspace[id] -> AbstractDataItem
+    workspace[ids] -> ItemTable
+
+The latest version of the item `id`, as its project gave it; or the items with the ids `ids`, in
+the same order, as an [`ItemTable`](@ref):
+
+```julia
+measurement = workspace["IV_A"]
+measurements = workspace[["IV_A", "IV_B"]]
+```
+
+The workspace moves the items that are not computed yet to the front of the background work, and
+waits for them. When an item failed, it throws an error with the message of its failure, without
+waiting for the other items, and for an id that it does not have, a `KeyError`.
+
+For the items selected in a view, give it the members of [`selection`](@ref):
+`workspace[members(selection(tree))]`.
+"""
+Base.getindex(workspace::Workspace, x::AbstractString)::AbstractDataItem = only(materialize_items(workspace, [x]))
+
+function Base.getindex(workspace::Workspace, ids::AbstractVector{<:AbstractString})::ItemTable
+    version = wait_processed(workspace, ids)
+    return ItemTable(workspace, version, (@atomic workspace.shared), Int32[number(version, x) for x in ids])
+end
+
+"""
+    filter(f, workspace) -> ItemTable
+
+The items for which `f` returns `true`, as an [`ItemTable`](@ref), in the order of their rows in
+the table of the items, which is the order in which they came to the workspace. `filter` calls `f`
+once for each item, with its id, label, groups, tags and metadata, but without its data, so that
+`f` never waits for processing. A metadata key that the item does not have gives `missing`, and
+any value other than `true`, such as the `missing` that `x.gap > 1` gives for an item without
+`gap`, leaves the item out without a message. When `f` throws on an item, `filter` also leaves the
+item out, and the workspace writes only the first error of `f` to the log. The `ItemTable` has a
+column only for the metadata keys that its items have.
+
+```julia
+filter(x -> "run1" in x.groups && !("bad" in x.tags), workspace)
+```
+
+`f` sees each item as the workspace shows it, computed or not, with the label and metadata of its
+latest version that has a result. The `ItemTable` shows every change that the workspace published
+before the call, that is, made visible to its windows and scripts. These changes include the
+script's own `tag!` and `untag!`, which the workspace publishes before they return, and the
+results of its work, which it publishes shortly after they come, and before a call of
+`workspace[ids]` that waits for them returns.
+
+The workspace keeps the `ItemTable` that it gives for `f`, its *answer*, until 10 seconds after the
+last call with `f`, so that repeated calls with the same `f`, such as those of the tree of the
+browser, are quick. In that time, a task of the workspace runs `f` again on each item
+that changes: an item that is added or removed, that gets a new result, or whose label, groups,
+metadata or tags change. So `f` should be quick and change nothing. Also, `f` should read only what
+`filter` gives it: an `f` that reads anything else, such as a global variable, can give an answer
+that is out of date. The workspace never changes an `ItemTable` that it gave: when the answer
+changes, the next call gives a new `ItemTable`.
+
+The first call with a new `f` waits until `f` has run on every item, and the next calls are quick. A
+later call finds the answer of an earlier `f` when the two are `===`. Two closures made by the same
+line of code, such as a line in a loop or in a function that a script calls again, are `===` when
+their captured values are `===`, such as strings, numbers and tuples of them. However, a closure
+that captures a new vector or dictionary is a new function at each call, which `filter` runs on
+every item, and so is a closure typed again in the REPL:
+
+```julia
+filter(x -> group in x.groups, workspace)              # finds its answer: `group` is a string
+filter(x -> !isdisjoint(groups, x.groups), workspace)  # runs again: `groups` is a new vector
+```
+"""
+function Base.filter(f::Function, workspace::Workspace)::ItemTable
+    items = workspace.items
+    latest = max((@atomic items.version).generation, (@atomic workspace.shared).generation)
+    @lock items.lock while true
+        items.closed && error("The workspace was closed")
+        found = answer(workspace, f)
+        found.generation >= latest && return found.selection
+        ## `answer!` notifies `published` each time it updates the answers.
+        wait(items.published)
+    end
+end
+
+# The answer that the workspace keeps for the function `f`, without waiting for `answer!`: a named
+# tuple of the `selection`, the `generation` that it shows, and the time when a call last `asked`
+# for it. Before `answer!` first runs `f`, `selection` is `nothing` and `generation` is -1. Each
+# call of `answer` sets `asked` to now, so that `answer!` keeps the answer for 10 more seconds. When
+# the answer is older than the latest generation, the number that [`Items.jl`](Items.md) gives each
+# published version of the table `items` and of the shared state, the call also wakes `answer!`.
+# After `close(items)`, the answer no longer changes.
+function answer(workspace::Workspace, f::Function)
+    items = workspace.items
+    @lock items.lock begin
+        found = get(items.answers, f, (selection=nothing, generation=-1, asked=0.0))
+        items.answers[f] = (; found.selection, found.generation, asked=time())
+        found.generation < max((@atomic items.version).generation, (@atomic workspace.shared).generation) &&
+            notify(items.asking)
+        return found
+    end
+end
+
+# An `ItemTable` from its columns: `id`, `label`, `groups` and `tags`, then the `metadata` columns,
+# as `key => values` pairs with `missing` where an item does not have the key, and `data`, the
+# `ItemData` of the items. A metadata key with the name of one of the other columns is left out.
+# TODO: show such a key under another name, once the user has a case for it.
+function ItemTable(data::ItemData, ids, labels, groups, tags, metadata)
+    metadata = filter(column -> !(column.first in (:id, :label, :groups, :tags, :data)), metadata)
+    ## Typed columns, so that `workspace[table.id]` also takes the ids of an empty
+    ## `ItemTable`.
+    columns = (convert(Vector{String}, ids), convert(Vector{String}, labels), convert(Vector{Vector{String}}, groups),
+        convert(Vector{Vector{String}}, tags), last.(metadata)...)
+    return ItemTable(StructArray(NamedTuple{(:id, :label, :groups, :tags, first.(metadata)..., :data)}((columns..., data))))
+end
+
+# An `ItemTable` of the items at the positions `numbers` in the table `items` of `version`, with
+# their tags from the shared state `shared`. Its metadata columns are the keys that one of the
+# items has, in alphabetical order; with `every=true`, the metadata columns are all the metadata
+# keys of `version`, as `filter(f, workspace)` gives them to `f`. The columns are copies
+# of the cells, and of each vector in them, so that a change to the `ItemTable` leaves the version
+# as it is. The metadata of an item sits in each metadata column at the `ItemKey` of its latest
+# value that has a result, the column `value` of the table `items`. An item without such a value has
+# the key `NO_RESULT`, where every metadata column holds `missing`.
+function ItemTable(workspace::Workspace, version::Version, shared::Shared, numbers::Vector{Int32}; every::Bool=false)
+    copied(cells, at=numbers) = eltype(cells)[(cell = cells[n]; cell isa Vector ? copy(cell) : cell) for n in at]
+    columns, ids = version.columns, copied(version.columns.id)
+    at = copied(columns.value)
+    names = sort!([name for (name, cells) in version.metadata if every || any(key -> cells[key] !== missing, at)])
+    return ItemTable(ItemData(workspace, copy(ids)), ids, copied(columns.label), copied(columns.groups),
+        [[tag.name for tag in tags(shared.tags, x)] for x in ids], [name => copied(version.metadata[name], at) for name in names])
+end
+
+# ## The items and the data of an `ItemTable`
+
+"""
+    data(table) -> ItemData
+
+The data of each item of `table`, as an [`ItemData`](@ref), which reads the data of an item only
+when code uses it: `data(table)[1]` is the data of the first item, and `data(table).V` the
+column `V` of the table of each item.
+"""
+DataBrowserAPI.data(table::ItemTable) = table.data
+
+"""
+    items(table) -> Vector
+
+The items of `table`, in the same order, each read from its store as `data(table)` does. As
+`collect(data(table))` does, `items` waits for the items that are not computed yet, and throws
+the error of an item that failed. Each item is the object that the `read` or `process` of the
+project made, and its `data` is its entry of `data(table)`.
+"""
+function items(table::ItemTable)::Vector
+    data = table.data::ItemData
+    ## Narrow the element type, so that methods can dispatch on the type of the items.
+    return identity.(materialize_items(getfield(data, :workspace), getfield(data, :items)))
+end
+
+"""
+    unnest(; name = values, ...) -> NamedTuple of vectors
+
+Put the data of several items together in one table, with one column for each keyword. Each value
+has one entry for each item, such as `table.device` or `data(table).V`. The entries of one
+item broadcast together, as in a Julia expression: a column of the data of the item gives one row
+for each of its entries, and a single value, such as the device of the item, repeats on each of
+those rows. For two items, `IV_A` of the device `D2` with `V = [0.0, 1.0]`, and `IV_B` of the
+device `D3` with `V = [0.0, 2.0]`, the call
+
+    unnest(device = table.device, V = data(table).V)
+
+gives `(device = ["D2", "D2", "D3", "D3"], V = [0.0, 1.0, 0.0, 2.0])`.
+
+To add a column computed from the data, broadcast a function over the items: the call
+
+    unnest(device = table.device, top = maximum.(data(table).V))
+
+gives `(device = ["D2", "D3"], top = [1.0, 2.0])`, one row for each item. An argument that is an
+`ItemData`, such as `data(table).V`, reads the items one at a time, so `unnest` reads each item
+once for each such argument. The result is a Tables.jl table, so `DataFrame(unnest(...))` copies it
+into a data frame.
+"""
+function unnest(; columns...)
+    names = keys(columns)
+    values = Tuple(Base.values(columns))
+    isempty(values) && return NamedTuple()
+    count = length(first(values))
+    all(value -> length(value) == count, values) ||
+        error("unnest: each value needs one entry per item; the lengths are $(map(length, values))")
+    collected = [Any[] for _ in names]
+    for index in 1:count
+        ## TODO: each path into the data reads the item again; read it once for each item.
+        rows = broadcast(tuple, (value[index] for value in values)...)
+        ## Single values give one tuple, which counts as one row.
+        for row in (rows isa Tuple ? (rows,) : rows), (column, entry) in zip(collected, row)
+            push!(column, entry)
+        end
+    end
+    ## Narrow each column to the types of its entries.
+    return NamedTuple{Tuple(names)}(Tuple(identity.(column) for column in collected))
+end

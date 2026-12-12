@@ -1,10 +1,38 @@
 """
 The functions that the methods of a registration call, with the callbacks of the registration as
-arguments. The `process` of what `read` gave runs the `expand`, `process` and `analyze` callbacks
-of the registration. The `process` of the group of the source makes the collections, the group
-`process` of each collection runs the callbacks of its level, and the member `process` of each
+arguments. `read` runs the `detect`, `read` and `expand` callbacks of a registration, and the
+`process` of its items runs its `process` and `analyze` callbacks. The group `process` of each
+collection runs the callbacks of its level, and the member `process` of each
 collection gives the items and the collections directly below it their new data and metadata.
 """
+
+"""
+The error of a callback that threw: `callback` names the callback, such as `:expand`, and
+`registration` the item registration that holds it, such as `:pund`, or with `level`, the level of
+the collection registration. It is thrown while the error of the callback is handled, so the error
+says where it occurred, as in ``In the `expand` callback of `pund`: ArgumentError: …``.
+"""
+struct CallbackError <: Exception
+    callback::Symbol
+    registration::Symbol
+    level::Bool
+end
+CallbackError(callback::Symbol, registration::Symbol) = CallbackError(callback, registration, false)
+
+function Base.showerror(io::IO, e::CallbackError)
+    print(io, "In the `", e.callback, "` callback")
+    e.level ? print(io, " of the level `", e.registration, "`") :
+        e.registration === UNNAMED_ITEM_REGISTRATION || print(io, " of `", e.registration, "`")
+end
+
+"""Call the callback `f` with `arguments`, and throw `failure` when it throws."""
+function _call(f, failure::CallbackError, arguments...)
+    try
+        return f(arguments...)
+    catch
+        throw(failure)
+    end
+end
 
 """
 Split a callback result of the form `(data=..., metadata=...)` into its data and its metadata. Any
@@ -26,6 +54,7 @@ there is no `id` callback or it returns `nothing` or `""`.
 """
 function _registered_item(
     kind::Symbol,
+    state::Symbol,
     id,
     value,
     inherited_metadata::Dict{Symbol,Any},
@@ -34,83 +63,80 @@ function _registered_item(
 )::RegisteredDataItem
     data, entry_metadata = _data_and_metadata(value)
     local_metadata = merge(copy(inherited_metadata), entry_metadata)
-    supplied_key = id === nothing ? nothing : id(data, local_metadata)
+    supplied_key = id === nothing ? nothing : _call(id, CallbackError(:id, kind), data, local_metadata)
     key = supplied_key === nothing || supplied_key == "" ?
         string(position) : string(supplied_key)
     item_id = "$(source_item_id)#$(kind):$(key)"
-    return RegisteredDataItem{kind,:made}(item_id, data, local_metadata)
+    return RegisteredDataItem{kind,state}(item_id, data, local_metadata)
 end
 
 
 project_name(project::Project)::String = project.name
 project_description(project::Project)::String = project.description
+project_folder(project::Project)::String = project.folder
+sources(project::Project)::Vector{AbstractDataSource} = project.sources
 
 """
 Process one item of a registration with its `process` callback, then its `analyze` callback, whose
 metadata the processed item gets. A callback that is `nothing` is left out.
 """
-function _processed_item(item::RegisteredDataItem{K,:made}, process, analyze) where {K}
-    data = process === nothing ? item.data : process(item.data, item.metadata)
+function _processed_item(item::RegisteredDataItem{K,:read}, process, analyze) where {K}
+    data = process === nothing ? item.data : _call(process, CallbackError(:process, K), item.data, item.metadata)
     analyze === nothing && return RegisteredDataItem{K,:made}(item.id, data, item.metadata)
-    analysis = @timed_dbg "recipe.analyze" metadata_dict(analyze(data, item.metadata))
+    analysis = @timed_dbg "recipe.analyze" metadata_dict(_call(analyze, CallbackError(:analyze, K), data, item.metadata))
     return RegisteredDataItem{K,:made}(item.id, data, merge(item.metadata, analysis))
 end
 
 """
-Make the items of a registration from what its `read` callback gave, and process each of them as
-`_processed_item` does. Without an `expand` callback, the one item has the data, the metadata and
-the id of what `read` gave; with one, `expand` and `id` make the items.
+Run the `read` callback of the registration of kind `K` on a source item, and make its items in the
+state `S`. Without an `expand` callback, the one item has the id of the source item, and the data
+and the metadata of what `read` gave; with one, `expand` and `id` make the items, and the source item
+is a [`SourceItemGroup`](@ref) of them. The metadata of each item also holds the metadata of the
+source item. With a `collection` callback, each item also names its collection, and the collections
+above it come with the items (see [`_collections!`](@ref)), under the group of `source`.
 """
-function _items(value::ReadData{K}, expand, id, process, analyze) where {K}
-    expand === nothing && return _processed_item(
-        RegisteredDataItem{K,:made}(value.id, value.data, value.metadata), process, analyze)
-    entries = @timed_dbg "expand" expand(value.data, value.metadata)
-    entries isa AbstractVector || error(
-        "expand callback for registration $K must return a vector; got $(typeof(entries))")
-    return RegisteredDataItem{K,:made}[_processed_item(
-        _registered_item(K, id, entry, value.metadata, value.id, position), process, analyze)
-        for (position, entry) in pairs(entries)]
+function _read(::Val{K}, ::Val{S}, read, expand, id_callback, collection, levels::Tuple, source::AbstractDataSource,
+        source_item::AbstractDataSourceItem) where {K,S}
+    data, read_metadata = _data_and_metadata(@timed_dbg "read" _call(read, CallbackError(:read, K), source_item))
+    item_metadata = merge(metadata_dict(metadata(source_item)), read_metadata)
+    if expand === nothing
+        items = [RegisteredDataItem{K,S}(id(source_item), data, item_metadata)]
+        found = AbstractDataItem[]
+    else
+        entries = @timed_dbg "expand" _call(expand, CallbackError(:expand, K), data, item_metadata)
+        entries isa AbstractVector || error(
+            "expand callback for registration $K must return a vector; got $(typeof(entries))")
+        items = RegisteredDataItem{K,S}[_registered_item(K, S, id_callback, entry, item_metadata, id(source_item), position)
+            for (position, entry) in pairs(entries)]
+        found = AbstractDataItem[SourceItemGroup(source_item, map(id, items))]
+    end
+    collection === nothing || append!(found, _collections!(items, collection, levels, id(source)))
+    return isempty(found) ? only(items) : AbstractDataItem[items; found]
 end
 
 """
-Run the `read` callback of a registration on a source item, and make a value of type `carrier` from
-what it gave: the item of the registration, or the `ReadData` from which `process` makes the
-items. The value has the id of the source item, and its metadata also holds the metadata of the
-source item.
+Put each of `items` in the collection that the `collection` callback names for it, through its
+metadata `collection`, and return the collections that they name, each once, with those above them.
+A collection of one of the `levels` waits for the callbacks of its level. The id of a collection
+starts with the id `source` of the source and names its levels from the top down, as
+`measurements/wafer:W1/device:A`, so each source has collections of its own. The collections at the
+top level are in the group of the source.
 """
-function _read(carrier::Type, read, source_item::AbstractDataSourceItem)
-    data, read_metadata = _data_and_metadata(@timed_dbg "read" read(source_item))
-    return carrier(id(source_item), data,
-        merge(metadata_dict(metadata(source_item)), read_metadata))
-end
-
-"""
-Make the collections that the `collection` callbacks name for the items of the source. `paths`
-pairs the kind of each item registration with its `collection` callback, and a collection of one of
-the `levels` waits for the callbacks of its level. The id of a collection names its levels from the
-top down, as `wafer:W1/device:A`.
-"""
-function _collections(items::AbstractVector, paths::Tuple, levels::Tuple)::Vector{NamedCollection}
-    found, order = Dict{String,NamedCollection}(), String[]
+function _collections!(items::AbstractVector, collection, levels::Tuple, source::String)::Vector{NamedCollection}
+    found = Dict{String,NamedCollection}()
     for item in items
-        index = findfirst(path -> first(path) === label(typeof(item)), paths)
-        index === nothing && continue
-        path = last(paths[index])(item.data, item.metadata)
+        path = _call(collection, CallbackError(:collection, label(typeof(item))), item.data, item.metadata)
         path isa NamedTuple || throw(ArgumentError(
             "a register_item! collection callback must return a named tuple that names each level, " *
             "such as (wafer = \"W1\", device = \"A\"); got $(repr(path))"))
-        x = ""
+        x = source
         for (level, name) in pairs(path)
-            above, x = x, (isempty(x) ? "" : x * "/") * "$level:$name"
-            if !haskey(found, x)
-                found[x] = NamedCollection{level,level in levels ? :made : :processed}(x, string(name), String[])
-                push!(order, x)
-                isempty(above) || push!(found[above].members, x)
-            end
+            above, x = x, "$x/$level:$name"
+            haskey(found, x) || (found[x] = NamedCollection{level,level in levels ? :made : :processed}(x, string(name), above))
         end
-        isempty(x) || push!(found[x].members, item.id)
+        isempty(path) || (item.metadata[:collection] = x)
     end
-    return NamedCollection[found[x] for x in order]
+    return collect(values(found))
 end
 
 """
@@ -119,14 +145,14 @@ the `:processed` version of the collection, which holds their results. `levels` 
 the members, and the `process` and `analyze` callbacks of each collection registration.
 """
 function _processed(collection::NamedCollection{L}, items::AbstractVector, levels::Tuple) where {L}
-    processed = NamedCollection{L,:processed}(collection.id, collection.name, collection.members)
+    processed = NamedCollection{L,:processed}(collection.id, collection.name, collection.group)
     for (level, members, process, analyze) in levels
         level === L || continue
         group = members === nothing ? collect(items) : filter(item -> label(typeof(item)) === members, items)
         isempty(group) && continue
         outputs = data.(group)
         if process !== nothing
-            outputs = process(outputs, metadata.(group))
+            outputs = _call(process, CallbackError(:process, level, true), outputs, metadata.(group))
             outputs isa AbstractVector && length(outputs) == length(group) || error(
                 "collection process for level $level must return a vector with one value per " *
                 "member; got $(typeof(outputs)) for $(length(group)) members")
@@ -135,7 +161,7 @@ function _processed(collection::NamedCollection{L}, items::AbstractVector, level
             end
         end
         if analyze !== nothing
-            analysis = analyze(outputs, metadata.(group))
+            analysis = _call(analyze, CallbackError(:analyze, level, true), outputs, metadata.(group))
             analysis isa AbstractVector && length(analysis) == length(group) || error(
                 "collection analyze for level $level must return a vector with one metadata set " *
                 "per member; got $(typeof(analysis)) for $(length(group)) members")
@@ -160,5 +186,5 @@ A collection gets the new data and the metadata that the collection above it has
 below it. Where both have a value, the one above wins.
 """
 process(::Project, member::NamedCollection{L,:processed}, collection::Processed) where {L} =
-    NamedCollection{L,:collected}(member.id, member.name, member.members,
+    NamedCollection{L,:collected}(member.id, member.name, member.group,
         merge(member.data, collection.data), mergewith(merge, member.member_metadata, collection.member_metadata))

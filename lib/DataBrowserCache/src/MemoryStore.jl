@@ -1,36 +1,35 @@
 """
-    MemoryStore(; max_bytes=64 * 1024^2)
+    MemoryStore()
 
-Store complete native computation results in memory. When their estimated total size exceeds
-`max_bytes`, the least recently written or read values are removed first. One value larger
-than the limit remains available until another value arrives. Reads return a copy of the stored
-value.
+Store complete native computation results in memory, for one workspace opening. `write` keeps the
+value that the project's code returned, without copying or measuring it, and reads return a copy of
+it. To keep the machine's memory safe, the least recently written or read values leave the store
+when the process holds more than [`memory_limit`](@ref) bytes after a garbage collection. A value
+that left is computed again when needed.
 
-Each default store keeps the results of one type for one workspace opening. To configure the store
-of a type, define `DataBrowserAPI.storage(project, ::Type{MyItem}) = MemoryStore(; max_bytes=...)`.
+`MemoryStore` is the default store of every type. To keep the values of a type across sessions,
+define `DataBrowserAPI.storage(project, ::Type{MyItem}) = DuckDBStore(path)`.
 """
-function MemoryStore(; max_bytes::Integer=64 * 1024^2)
-    return MemoryStore{Tuple{Type,UInt64},Any}(; capacity=Int(max_bytes), weight=Base.summarysize)
+struct MemoryStore <: DataBrowserAPI.AbstractStore
+    values::RecentValues{Tuple{Type,UInt64},Any}
 end
+
+MemoryStore() = MemoryStore(RecentValues{Tuple{Type,UInt64},Any}())
 
 DataBrowserAPI.storage(::Type) = MemoryStore()
 
-function Base.write(store::MemoryStore{Tuple{Type,UInt64},Any}, key::Integer, item)
-    append!(store, (typeof(item), UInt64(key)), item)
-    return nothing
+Base.write(store::MemoryStore, key::Integer, item) = append!(store.values, (typeof(item), UInt64(key)), item)
+
+function Base.read(store::MemoryStore, ::Type{T}, keys::AbstractVector)::Vector{Union{Nothing,T}} where {T}
+    return map(key -> something(read_hit(store.values, (T, UInt64(key))), Some(nothing)), keys)
 end
 
-function Base.read(store::MemoryStore{Tuple{Type,UInt64},Any}, ::Type{T}, keys::AbstractVector)::Vector{Union{Nothing,T}} where {T}
-    return Union{Nothing,T}[something(read_hit(store, (T, UInt64(key))), Some(nothing)) for key in keys]
-end
+Base.haskey(store::MemoryStore, ::Type{T}, key::Integer) where {T} = haskey(store.values, (T, UInt64(key)))
 
-Base.haskey(store::MemoryStore{Tuple{Type,UInt64},Any}, ::Type{T}, key::Integer) where {T} =
-    haskey(store, (T, UInt64(key)))
-
-function Base.delete!(store::MemoryStore{Tuple{Type,UInt64},Any}, ::Type{T}, key::Integer) where {T}
-    delete!(store, (T, UInt64(key)))
+function Base.delete!(store::MemoryStore, ::Type{T}, key::Integer) where {T}
+    delete!(store.values, (T, UInt64(key)))
     return store
 end
 
-DataBrowserAPI.stored_size(store::MemoryStore{Tuple{Type,UInt64},Any}, ::Type{T}, key::Integer) where {T} =
-    something(stored_weight(store, (T, UInt64(key))), 0)
+DataBrowserAPI.stored_size(store::MemoryStore, ::Type{T}, key::Integer) where {T} =
+    DataBrowserAPI.stored_size(store.values, (T, UInt64(key)))

@@ -1,0 +1,165 @@
+// Checks the client against the Julia host: starts `host.jl`, shows its table view and
+// its plot view in headless Chromium, zooms the plot along x, and changes the selection and the code of the plot in Julia. Run with `npm test`.
+//
+// The page reaches the host through `databrowser-web`, which `router.mjs` starts.
+
+import { chromium } from 'playwright'
+import { createServer } from 'vite'
+import { spawn } from 'node:child_process'
+import { mkdtempSync, rmSync } from 'node:fs'
+import { tmpdir } from 'node:os'
+import { join } from 'node:path'
+import { createInterface } from 'node:readline'
+import { strict as assert } from 'node:assert'
+import { fileURLToPath } from 'node:url'
+import { startRouter } from './router.mjs'
+
+const root = fileURLToPath(new URL('../..', import.meta.url))
+// The folder of the project.
+const folder = mkdtempSync(join(tmpdir(), 'databrowser-'))
+const julia = spawn('julia', ['--project=examples', '--threads=auto', '-i', 'DataBrowserLive/test/host.jl', folder], {
+  cwd: root,
+  stdio: ['pipe', 'pipe', 'inherit'],
+})
+const vite = await createServer({ root: fileURLToPath(new URL('..', import.meta.url)), logLevel: 'error', server: { port: 0, strictPort: false } })
+// The full Chromium without a window: its headless shell has no WebGPU, which draws the plots.
+const browser = await chromium.launch({ channel: 'chromium', headless: true, args: ['--enable-unsafe-webgpu'] })
+let router
+try {
+  // The host prints the start of the path of its socket once it serves.
+  const output = createInterface(julia.stdout)
+  const sockets = await new Promise(resolve => output.on('line', line => {
+    const found = line.match(/Runtime interface at (.*)/)
+    if (found) resolve(found[1])
+  }))
+  await vite.listen()
+  const page = await browser.newPage({ viewport: { width: 1000, height: 600 }, colorScheme: 'light' })
+  const errors = []
+  page.on('pageerror', error => errors.push(String(error)))
+
+  router = await startRouter(page, { DATABROWSER_WORKSPACE: folder, DATABROWSER_SOCKETS: sockets }, vite)
+  await page.goto(vite.resolvedUrls.local[0])
+
+  // What a screenshot of a plot shows: the number of its colours, the colour of its background,
+  // and the colours of its two series, which are the two most frequent colours that are not grey.
+  const colours = png =>
+    page.evaluate(async url => {
+      const image = new Image()
+      image.src = url
+      await image.decode()
+      const context = new OffscreenCanvas(image.width, image.height).getContext('2d')
+      context.drawImage(image, 0, 0)
+      const counts = new Map()
+      for (const pixel of new Uint32Array(context.getImageData(0, 0, image.width, image.height).data.buffer)) counts.set(pixel, (counts.get(pixel) ?? 0) + 1)
+      // A pixel holds its red, green and blue from the lowest byte up.
+      const hex = pixel => [0, 8, 16].map(shift => ((pixel >> shift) & 255).toString(16).padStart(2, '0')).join('')
+      const grey = pixel => Math.max(pixel & 255, (pixel >> 8) & 255, (pixel >> 16) & 255) - Math.min(pixel & 255, (pixel >> 8) & 255, (pixel >> 16) & 255) < 80
+      const byCount = [...counts].sort((a, b) => b[1] - a[1]).map(([pixel]) => pixel)
+      // The second series is the most frequent colour far from the first: a line also has pixels a step or two from its colour.
+      const far = (a, b) => [0, 8, 16].some(shift => Math.abs(((a >> shift) & 255) - ((b >> shift) & 255)) > 40)
+      const coloured = byCount.filter(pixel => !grey(pixel))
+      const series = [coloured[0], coloured.find(pixel => far(pixel, coloured[0]))].filter(pixel => pixel !== undefined)
+      return { size: counts.size, background: hex(byCount[0]), series: series.map(hex).sort() }
+    }, `data:image/png;base64,${png}`)
+  // The picture of a plot: a screenshot of its canvas, taken once the canvas has more than one
+  // colour and two screenshots in a row are the same.
+  const canvas = window => page.locator('.plot').nth(window).locator('canvas')
+  const picture = async (window = 0) => {
+    for (let before = '', tries = 0; tries < 200; tries++) {
+      // A screenshot fails while the page replaces the canvas.
+      const png = await canvas(window).screenshot({ timeout: 1000 }).then(image => image.toString('base64'), () => '')
+      if (png && png === before && (await colours(png)).size > 1) return png
+      before = png
+      await page.waitForTimeout(100)
+    }
+    throw new Error('the plot paints no steady picture')
+  }
+  // The picture of the plot once it is another one than `before`.
+  const changed = async before => {
+    for (let tries = 0; tries < 50; tries++) {
+      const png = await picture()
+      if (png !== before) return png
+    }
+    throw new Error('the plot did not change')
+  }
+
+  // The table shows the two selected items, and the plot draws them.
+  const rows = page.locator('[data-id="w-table"] .rows .row')
+  await rows.nth(1).waitFor()
+  await picture()
+
+  // The zoom of the plot, as the state `limits` of its view keeps it: [xmin, ymin, xmax, ymax], or
+  // [] before the first zoom.
+  const limits = () =>
+    new Promise(resolve => {
+      const read = line => line.startsWith('limits ') && (output.off('line', read), resolve(JSON.parse(line.slice(7))))
+      output.on('line', read)
+      julia.stdin.write('println("limits [", join(try read(workspace, "view/plot/state/limits"; path=["1,1"]).values catch; Float64[] end, ","), "]")\n')
+    })
+  // Each scroll over the plot while x is held zooms along x only, and the view keeps the zoom.
+  const box = await canvas(0).boundingBox()
+  await page.mouse.move(box.x + box.width / 2, box.y + box.height / 2)
+  const zoom = async before => {
+    await page.keyboard.down('x')
+    await page.mouse.wheel(0, -200)
+    await page.keyboard.up('x')
+    for (let tries = 0; tries < 50; tries++) {
+      const after = await limits()
+      if (JSON.stringify(after) !== JSON.stringify(before)) return after
+      await page.waitForTimeout(100)
+    }
+    throw new Error('the view kept no zoom')
+  }
+  const once = await zoom([])
+  const twice = await zoom(once)
+  assert(twice[2] - twice[0] < once[2] - once[0], 'the scroll did not zoom along x')
+  assert.deepEqual([twice[1], twice[3]], [once[1], once[3]], 'the scroll zoomed along y')
+  const first = await picture()
+
+  // A change of the selection in Julia reaches the table and the plot without a request from the client.
+  julia.stdin.write('select!(tree, files[1:1])\n')
+  await page.waitForFunction(() => document.querySelectorAll('[data-id="w-table"] .rows .row').length === 1)
+  await changed(first)
+
+  // New code of the plot, defined in Julia, reaches the plot without a request from the client.
+  const lines = await picture()
+  julia.stdin.write(`register_plot!(project, :iv; label="I–V", setup=(data, metadata) -> Figure(), draw=(data, metadata, figure) -> scatter!(Axis(figure[1, 1]), only(data).Current_A, only(data).VoltageHigh_V))\n`)
+  const points = await changed(lines)
+
+  // The window names the plot that it draws. A second plot registered for the items joins the
+  // picker of plots, and the plot picked there is the one drawn.
+  const named = label => page.waitForFunction(label => document.querySelector('.plot > button')?.textContent === label, label)
+  await named('I–V')
+  julia.stdin.write(`register_plot!(project, :iv; label="Swapped", setup=(data, metadata) -> Figure(), draw=(data, metadata, figure) -> lines!(Axis(figure[1, 1]), only(data).VoltageHigh_V, only(data).Current_A))\n`)
+  for (let tries = 0; ; tries++) {
+    assert(tries < 100, 'the picker does not list the second plot')
+    await page.locator('.plot > button').click()
+    if ((await page.locator('db-picker li').count()) === 2) break
+    await page.keyboard.press('Escape')
+    await page.waitForTimeout(100)
+  }
+  await page.keyboard.type('swa')
+  await page.keyboard.press('Enter')
+  await named('Swapped')
+  await changed(points)
+
+  // Alt+V splits the window of the plot, and the new window shows a copy of the plot view.
+  await canvas(0).click()
+  const windows = await page.locator('db-window').count()
+  await page.keyboard.press('Alt+V')
+  await page.locator('db-window').nth(windows).waitFor()
+  await picture(1)
+  await picture(0)
+
+  if (errors.length) throw new Error(errors.join('\n'))
+  console.log('ok')
+} finally {
+  router?.close()
+  await browser.close()
+  await vite.close()
+  // SIGTERM lets Julia remove its socket and its temporary folders.
+  if (julia.kill()) await new Promise(resolve => julia.on('exit', resolve))
+  rmSync(folder, { recursive: true, force: true })
+}
+// The runtime client of the check would otherwise connect again without end.
+process.exit()

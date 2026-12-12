@@ -2,13 +2,15 @@ module Workspace
 
 using Printf
 using Dates: now
+import Dates
+using SHA: sha1
 import Revise
 import InteractiveUtils
 import StructArrays, Tables
+import JSON, LMDB, StructUtils, TOML
 using PrettyTables: @text__no_horizontal_lines, @text__no_vertical_lines, TextTableFormat, pretty_table
 using StructArrays: LazyRow, LazyRows, StructArray
 using DataBrowserAPI: @timed_dbg
-using DataBrowserSources
 using CancellationTokens:
     CancellationToken,
     CancellationTokenSource,
@@ -17,34 +19,19 @@ using CancellationTokens:
     get_token,
     is_cancellation_requested
 
-using ..Catalogs
-using ..Catalogs: Catalog, Row, Part, Job, add!, hold!, release!, want!, request!, finish!, keepable, lost!, queued
 using ..CodeRevisions: CodeRevision, code_revision
 using DataBrowserAPI: metadata_dict
 
-using DataBrowserCache:
-    CacheDB,
-    BuildMetrics,
-    ProjectCacheSchemaError,
-    ProjectCacheIdentity,
-    SavedOutput,
-    cache_pending_counts,
-    close_cache_db!,
-    key!,
-    open_cache_db,
-    output_key!,
-    project_cache_identity,
-    reset_build_metrics!
+using DataBrowserCache: ProjectCacheSchemaError
 import DataBrowserCache
-import DataBrowserCache: query_items
+import DataBrowserCache: query_items, edit!, ItemDatabase, ItemRow
 import DataBrowserAnnotations: Tags
 import DataBrowserAnnotations.Tags: Tag, TagState, Untagged
 import ..DataBrowserCore
-using ..Catalogs: Input
 using ..DataBrowserCore: Computation, MemberValues, pick
 using DataBrowserAPI: ComputationExecution
 import DataBrowserAPI: last_execution, cache_info
-using DataBrowserAPI: AbstractStore, AbstractVisualizer
+using DataBrowserAPI: AbstractStore
 import DataBrowserAPI: computation, inputs, evaluate
 import DataBrowserAPI
 import DataBrowserAPI:
@@ -56,57 +43,50 @@ import DataBrowserAPI:
     SourceChanges,
     SourceError,
     SourceGroup,
+    SubItem,
+    Selection,
     close_source!,
     fingerprint,
     id,
     data,
     label,
     members,
+    groups,
     metadata,
     process,
+    eager,
     read,
     reconstruct,
     open_source,
+    project_folder,
     project_name,
+    sources,
     items,
     select!,
     selection,
     watch_source
+import DataBrowserAPI: AbstractView, ViewInput, ViewOutput, SelectionOutput, SelectedItems, FixedItems, Link, Computed, kind
 
 
 """
-State of the workspace's source scan: running or idle, cancel token, and how many sources were found.
-"""
-mutable struct WorkspaceScan
-    state::Symbol
-    error::String
-    cancel_token::Union{Nothing,CancellationTokenSource}
-    discovered::Base.Threads.Atomic{Int}
-end
-
-WorkspaceScan()::WorkspaceScan = WorkspaceScan(:idle, "", nothing, Base.Threads.Atomic{Int}(0))
-
-"""
-The *shared state* of a workspace: the ids of its selection, in the order given, with ids of items
-that the workspace does not have yet or no longer has; its tags, as `tags.txt` keeps them, and why
-that file could not be read, if it could not; the order of its items, set by `sort!`; its
-visualizers, in the order they were added; and the generation of the write that made it. Clients
-set it, and every client sees it: a script that selects items selects them in the browser too.
+The *shared state* of a workspace: its tags, as `tags.txt` keeps them, and why that file could not
+be read, if it could not; and the generation of the write that made it. Clients set it, and every
+client sees it: a script that tags items tags them in the browser too.
 
 A write replaces the shared state whole with [`share!`](@ref), so a reader loads
 `@atomic workspace.shared` and reads it without a lock. A published value never changes.
 """
-const Shared = @NamedTuple{selection::Vector{String}, tags::TagState, tags_error::String,
-    order::@NamedTuple{by::Any, order::Base.Order.Ordering}, visualizers::Vector{Any}, generation::Int}
+const Shared = @NamedTuple{tags::TagState, tags_error::String, generation::Int}
 
 """
-Loaded cache state for one workspace.
+The cache of a workspace: whether it saves the tables of the engine in its catalog while it runs
+(`persistent`; see [`Catalog.jl`](Workspace/Catalog.md)), the error that keeps a store file from use, such
+as an old layout, for which the browser offers a rebuild, and whether the last opening loaded the
+saved tables (`:update`) or started empty (`:rebuild`). A store sets `disk_error` when it first
+opens, from any thread.
 """
 mutable struct WorkspaceCache
-    identity::ProjectCacheIdentity
-    db::CacheDB
-    ## The error that keeps the cache file, or a store file, from use, such as an old layout: the
-    ## browser then offers a rebuild. A store sets it when it first opens, from any thread.
+    persistent::Bool
     @atomic disk_error::Union{Nothing,Exception}
     operation::Symbol
 end
@@ -132,11 +112,10 @@ later): watchers read `WorkspaceStatus` and nothing else about jobs, progress, o
 recomputed only after engine publications and discovery progress, so an idle render loop reads a
 cached value instead of rebuilding strings every frame.
 
-- `level` drives the watcher's color/emphasis: `:none`, `:busy`, `:fresh`, `:stale`, `:missing`,
-  `:error`.
-- `label` is a short word for a button or chip ("Building", "Fresh", "Errors").
+- `level` drives the watcher's color/emphasis: `:busy`, `:fresh` or `:error`.
+- `label` is a short word for a button or chip ("Working", "Ready", "Errors").
 - `detail` is the one merged human line: the live activity while `busy`, otherwise a short state.
-- `busy` is true while any scan, processing, or cache work runs.
+- `busy` is true until each source reported every source item, and while any work runs.
 - `progress` is a determinate fraction when counts are known, or `nothing` for an indeterminate or
   absent bar.
 - `counts` carries the numbers shown by status watchers.
@@ -155,415 +134,419 @@ end
 
 WorkspaceStatus() =
     WorkspaceStatus(
-        :none, "Opening", "Opening the source…", true, nothing,
+        :none, "Opening", "Opening the project…", true, nothing,
         WorkspaceCounts(), Pair{String,String}[])
 
-"""
-The code that the rows of one signature run: the function, the roots that [`code_roots`](@ref)
-gives, the world they were read in, and their code revision.
-"""
-struct Code
-    f::Any
-    roots::Vector
-    world::UInt
-    revision::CodeRevision
-end
+include("Workspace/Tables.jl")
+include("Workspace/Timeline.jl")
 
-# Metadata
-
-"""
-One value that a row of the pipeline gave: its id, its type and label, the ids of its members when
-it is a group, the key under which the cache and the table `items` keep its metadata, and its
-revision, under which the store of its type keeps it (see `value_revision`).
-"""
-struct Output
-    id::String
-    type::Type
-    label::String
-    members::Union{Nothing,Vector{String}}
-    key::Int64
-    revision::UInt64
-end
-
-"""
-The member values that the row of a group process takes: the values of type `T`
-of the ids `root`, and for a group without one, those of its members, and so on below them. For
-each id that it reaches, `rows` holds the row of the version that it takes, or `NOWHERE` when it
-takes none or takes the members of the group in its place; the revision of the value that it takes
-(see `value_revision`); and the number of ids above that lead to it. `revision` is the sum of these
-revisions, so that it follows the change of one member value at once, whatever the number of members.
-"""
-mutable struct Taken
-    T::Type
-    root::Vector{String}
-    rows::Dict{String,@NamedTuple{row::Row, term::UInt64, paths::Int32}}
-    revision::UInt64
+function Engine()
+    ## The columns that the catalog saves mark the keys written in the changes of their table.
+    items, computations, edges, values = Changes(), Changes(), Changes(), Changes()
+    column(T, default, changes=nothing) = Column{T}(default, changes)
+    ints(changes=nothing) = Column{Int32}(Int32(0), changes)
+    links(changes) = Links(ints(changes), ints(changes), Dict{Int32,Vector{Int32}}())
+    return Engine(IdTable(Dict{String,Int32}(), column(String, "", items), ReentrantLock()), VersionTable(links(items)),
+        ints(items), column(String, "", items), column(Type, Any, items), ints(items), ints(items), column(Any, nothing, items),
+        column(UInt64, UInt64(0), items), ints(items), ints(items),
+        Dict{Tuple{Int32,Int32},Int32}(), Dict{Int32,Vector{Tuple{Int32,Int32}}}(), links(items), Dict{Int32,Set{Int32}}(), links(items), links(nothing), column(Vector{Int32}, NO_SUBITEMS), Dict{Int32,SharedRoots}(), Dict{Int32,Int32}(), Dict{Int32,UInt64}(), Set{Int32}(),
+        column(UInt8, 0x00, computations), ints(computations), ints(computations), ints(computations), ints(computations), ints(computations),
+        column(Int32, Int32(-1), computations), ints(computations), ints(computations),
+        column(State, REMOVED), column(Bool, false), column(Bool, false), ints(), column(Bool, false), column(UInt8, 0x00), column(UInt8, 0x00),
+        column(UInt8, 0x00), column(UInt32, UInt32(0), computations),
+        column(UInt64, UInt64(0), computations), column(UInt64, UInt64(0), computations), column(Type, Nothing, computations), column(UInt64, UInt64(0), computations),
+        ints(computations), column(Int32, Int32(-1), computations), ints(computations), ints(computations), column(Union{Nothing,ComputationExecution}, nothing), ints(computations),
+        Int32[], Int32(0), Dict{Int32,Vector{Int32}}(), Dict{Int32,GroupCallMembers}(),
+        Dict{Computation,Int32}(), Dict{Int32,Computation}(), Base.PersistentDict{String,Computation}(), Dict{Int32,Vector{Int32}}(),
+        ints(computations), ints(computations), ints(edges), ints(edges), ints(edges), ints(edges), ints(edges), ints(edges), column(Bool, false, edges), column(Bool, false), Int32[], Int32(0),
+        ints(values), ints(values), column(Type, NoResult, values), column(Int32, Int32(1), values), column(String, "", values),
+        column(Union{Nothing,Vector{String}}, nothing, values), column(Vector{String}, NO_IDS, values), column(Bool, false, values),
+        ints(values), column(Vector{Vector{StepRange{Int,Int}}}, NO_PARENTINDICES, values), column(UInt64, UInt64(0), values),
+        column(Any, nothing), ints(values), ints(values), ints(values),
+        Int32[], Int32(0), MetadataColumns(values),
+        IdDict{Type,Int32}(NoResult => Int32(1)), ProcessMethods[], IdDict{Type,Code}(), Dict{Tuple{UInt8,Int32,Int32},Type}(), Dict{Tuple{UInt8,Int32,Int32},Code}(),
+        Base.PersistentDict{Int32,Pair{String,String}}(),
+        PriorityQueue(VIEWED_ITEM), Int32[], Tuple{Int32,Bool}[], Int32[], Int32[], Int32[],
+        Tuple{Int32,Int32}[], Int32[], Int32[], Tuple{Int32,Int32}[], Tuple{Int32,Int32}[], Int32[], Int32[], Int32[], zeros(Int, 6, 5), TypeCounts[],
+        (; items, computations, edges, values, members=Set{Tuple{Int32,Int32}}(), taken=Set{Tuple{Int32,Int32}}(),
+            selections=Set{Int32}()))
 end
 
 """
-How far the work for a row of the catalog is, and so for each item whose latest version is that
-row. See [`readiness`](@ref).
-
-- `CURRENT`: its latest version is current.
-- `WORKING`: a result that is not current is wanted or requested, or its job runs.
-- `UNPROCESSED`: its latest version is not current and nothing wants or requests it.
-- `FAILED`: a computation failed, or waits for one that failed.
+The ids of the groups of each item, as a column of `Vector{String}`: each cell is a new vector.
 """
-@enum Readiness::UInt8 CURRENT WORKING UNPROCESSED FAILED
-
-# ## The table `items`
-
-# The cells in each block of a column of the table `items`. A writer copies a block at its first
-# change after a publish, and with it the list of the blocks of its column: larger blocks make that
-# list shorter, and the copy of each changed block larger.
-const BLOCK = 1024
-
-# The shortest time between two versions of the table `items`, in seconds, while a scan or a job
-# runs or waits and no reader waits.
-const PUBLISH_INTERVAL = 0.05
-
-"""`BLOCK` cells of a column of the table `items`, with the number of the draft that copied them."""
-struct Block{T}
-    draft::Int
-    cells::Vector{T}
+struct GroupIds <: AbstractVector{Vector{String}}
+    engine::Engine
+end
+Base.size(groups::GroupIds) = size(groups.engine.ids.to_id)
+Base.getindex(groups::GroupIds, n::Integer) = let engine = groups.engine
+    found = engine.groups.first[n]
+    found == 0 ? String[] : String[engine.ids[g] for g in engine.groups[n]]
 end
 
 """
-A column of the draft of the table `items`. Published versions share its blocks: a writer copies the
-list of blocks, and each block, before it first changes them in a draft, so a published version
-never changes.
+The id of the source item of each item, as a column of `String`, or `""`.
 """
-mutable struct Column{T}
-    blocks::Vector{Block{T}}
-    ## The draft that copied `blocks`.
-    draft::Int
-    ## The cells of a block that no writer changed, and of each cell past the blocks.
-    const empty::Block{T}
+struct SourceIds <: AbstractVector{String}
+    engine::Engine
 end
-Column{T}(default) where {T} = Column{T}(Block{T}[], 0, Block{T}(0, fill!(Vector{T}(undef, BLOCK), default)))
-
-"""A column of a published version of the table `items`, with one cell for each item number."""
-struct Cells{T} <: AbstractVector{T}
-    blocks::Vector{Block{T}}
-    empty::Block{T}
-    count::Int
+Base.size(sources::SourceIds) = size(sources.engine.ids.to_id)
+Base.getindex(sources::SourceIds, n::Integer) = let engine = sources.engine
+    engine.versions.latest[n] == 0 ? "" : engine.ids[engine.source[n]]
 end
-Cells(column::Column, count::Integer) = Cells(column.blocks, column.empty, Int(count))
-Base.size(cells::Cells) = (cells.count,)
-
-# The cell of the item `number`, or of a row, in the draft or in a version. A `view` of the cells
-# checks the bounds. The cell of `NOWHERE` is the default.
-function Base.getindex(column::Union{Column,Cells}, number::Integer)
-    block, cell = fldmod1(number, BLOCK)
-    return get(column.blocks, block, column.empty).cells[cell]
-end
-Base.getindex(column::Union{Column,Cells}, row::Row) = column[row.index]
-
-# The type and the default cell of each column of the table `items`.
-const COLUMNS = (id = (String, ""), version = (Row, Catalogs.NOWHERE), label = (String, ""),
-    type = (Type, Any), value_revision = (UInt64, UInt64(0)), key = (Int64, Int64(0)),
-    groups = (Vector{String}, String[]), source = (String, ""))
-
-# The type and the default cell of each column of the rows of the catalog.
-const ROWS = (readiness = (Readiness, UNPROCESSED), failure = (String, ""), changes = (UInt32, UInt32(0)),
-    depth = (Union{Nothing,Int}, nothing), outputs = (Union{Nothing,Vector{Output}}, nothing),
-    stored = (Union{Nothing,Tuple{Type,UInt64}}, nothing), execution = (Union{Nothing,ComputationExecution}, nothing),
-    computation = (Union{Nothing,Computation}, nothing), signature = (Union{Nothing,Type}, nothing),
-    members = (Vector{Row}, Row[]))
 
 """
-A published version of the table `items`, which never changes: the number of each item by its id,
-the cells of each column, the cells of each row of the catalog, the metadata, the `errors` and the
-counts of the workspace, and the generation of its publish. It also holds the catalog whose rows its
-cells follow: a reader finds the row of a computation in the catalog of the version that it reads,
-also while a rebuild replaces both.
+A *version* of the items of a workspace, as windows and scripts read it: the columns of the items
+by their numbers (`id`; `version`, the computation of the latest version, 0 when the workspace does
+not have the item; `label`, `type`, `value`, the key of the latest value that has a result,
+`groups` and `source`), the metadata columns by the keys of the values, the `errors` and the counts
+of the workspace, the counts of each type of value that a computation takes (see `TypeCounts`), and
+the generation of its publish. The columns are those of the engine, which the bookkeeper writes in
+place, so a reader sees changes at once; `metadata`, `errors`, `counts`, `types` and `generation`
+stay as they were published.
 """
 struct Version
-    index::Base.PersistentDict{String,Int32}
-    columns::NamedTuple{keys(COLUMNS),Tuple{(Cells{T} for (T, _) in COLUMNS)...}}
-    rows::NamedTuple{keys(ROWS),Tuple{(Cells{T} for (T, _) in ROWS)...}}
-    metadata::Dict{Symbol,Cells}
-    errors::Base.PersistentDict{Row,Pair{String,String}}
+    engine::Engine
+    columns::@NamedTuple{id::Column{String}, version::Column{Int32}, label::Column{String}, type::Column{Type},
+        value::Column{Int32}, groups::GroupIds, source::SourceIds}
+    metadata::Dict{Symbol,Column}
+    errors::Base.PersistentDict{Int32,Pair{String,String}}
     counts::WorkspaceCounts
+    types::Vector{Pair{Type,TypeCounts}}
     generation::Int
-    catalog::Catalog
 end
+Version(engine::Engine, errors, counts::WorkspaceCounts, generation::Int, types=Pair{Type,TypeCounts}[]) = Version(engine,
+    (; id=engine.ids.to_id, version=engine.versions.latest, engine.label, engine.type, engine.value, groups=GroupIds(engine), source=SourceIds(engine)),
+    copy(engine.metadata), errors, counts, types, generation)
 
 """
-The table `items` of a workspace: one row for each item, groups included, numbered 1, 2, 3… in the
-order in which the workspace first sees them. The columns hold, for each item, its id; its latest
-version, a row of the catalog; its label and type; `value_revision`, the key of its value in the
-store of its type; `key`, the key of its value in the cache; the ids of its groups; and `source`,
-the id of the source item that it comes from. When an item leaves the
-workspace, its version in the draft is `Catalogs.NOWHERE`, and the next new item takes its number.
-
-Each row of the catalog keeps cells in `rows`, at its position: its [`Readiness`](@ref), the message
-of its failure, its number of changes (see `Catalogs.changes`), for a row of the pipeline its depth
-(see [`Pipeline.jl`](Workspace/Pipeline.md)) and the values that it gave when it last ran, for a current row the type and the revision of its
-result, under which the store of that type keeps the result of a row outside the pipeline, the last
-execution of its function, its computation as the catalog keeps it, the signature of its call, and
-for the row of a group the rows of the member values that it took when it last ran. An item reads
-its readiness, its failure and its revision from the row of its latest version, and `computation`
-and `calls` read the computation, the signature and the members.
-
-Each value that a row of the pipeline gives keeps its metadata in `metadata`, in the cells at its
-key: one column for each metadata key, with `missing` where a value has none. An item shows the
-metadata of its value, which is the value of an earlier row when its latest row has no result, as
-when its `process` fails.
-
-Workers write the cells of a draft with [`write!`](@ref) and [`store!`](@ref), under the catalog
-lock. The task [`keep!`](@ref) makes the draft a new `Version` and stores it in `version`, and the
-task [`answer!`](@ref) keeps the answers of `select(workspace, f)` current. A reader loads
-`version` and reads it without a lock; it takes `lock` only to ask for items or for answers, so it
-never waits for a worker.
+What windows and scripts read of a workspace, and wait for: the latest published [`Version`](@ref),
+the answers of `filter(f, workspace)`, and the passes of the bookkeeper. See [`Items.jl`](Workspace/Items.md).
 """
 mutable struct Items
-    ## Under the catalog lock: the number of the draft, which each publish increases; the highest
-    ## number; the numbers that no item has; the index, the columns, the rows and the metadata of
-    ## the draft; the items whose cells shown by `select` changed; and whether a cell changed since
-    ## the last publish.
-    draft::Int
-    count::Int32
-    const free::Vector{Int32}
-    index::Base.PersistentDict{String,Int32}
-    const columns::NamedTuple{keys(COLUMNS),Tuple{(Column{T} for (T, _) in COLUMNS)...}}
-    const rows::NamedTuple{keys(ROWS),Tuple{(Column{T} for (T, _) in ROWS)...}}
-    const metadata::Dict{Symbol,Column}
-    shown::Set{Int32}
-    changed::Bool
-    ## Notified at each change of the catalog, at each request, and when the table closes.
-    const event::Base.Event
     @atomic version::Version
-    ## Under `lock`: for each reader that waits in `wait_processed`, the ids that it waits for, and
-    ## for each call of `evaluate`, a box that holds its computation until `keep!` adds it to the
-    ## catalog, then its row, or the error of adding it. While a reader waits, `keep!` publishes
-    ## without waiting for `PUBLISH_INTERVAL`.
-    const readers::Vector{Union{AbstractVector{<:AbstractString},Base.RefValue{Any}}}
     const lock::ReentrantLock
     ## Notified at each publish, at each pass of `answer!`, and when the table closes.
     const published::Threads.Condition
-    ## Under `lock`: the ids asked for by readers, until a version follows their request; the
-    ## answer for each function given to `select`, with the generation that it shows and the time
-    ## when it was last asked for; and the items whose cells shown by `select` changed in the
-    ## versions that `answer!` did not answer from yet.
-    const requested::Set{String}
+    ## Under `lock`: the answer for each function given to `filter`, with the generation that it
+    ## shows and the time when it was last asked for; the items whose cells shown by `filter` changed
+    ## in the versions that `answer!` did not answer from yet; and the same items for `tell!`.
     const answers::Dict{Any,@NamedTuple{selection::Any, generation::Int, asked::Float64}}
     pending::Set{Int32}
+    untold::Set{Int32}
     ## Notified when answers are asked for, after a publish that changes them, and at each write of
     ## the shared state: it wakes `answer!`.
     const asking::Base.Event
-    ## Under `lock`: the passes of `keep!` that reached their last part, and the number of the last
-    ## of them that found no scan, no cache loading and no job; see `wait_workspace_idle!`.
+    ## Under `lock`: the passes of the bookkeeper that found no work, and the number of the last
+    ## pass; see `wait_workspace_idle!`.
     passes::Int
     idle::Int
     closed::Bool
+    ## Owned by the bookkeeper: the `time()` of the last publish, and whether work ran then.
+    published_at::Float64
+    working::Bool
+    ## The task that opens the tables of the items for queries, in `catalog.duckdb`, which `fetch`
+    ## gives; under `lock`, the items that changed since `write_items!` last wrote them there, the
+    ## generation that the tables show, and the calls of `query_items` that wait for them.
+    const table::Task
+    unwritten::Set{Int32}
+    written::Int
+    queries::Int
 end
-function Items(catalog::Catalog)
-    lock, index, columns = ReentrantLock(), Base.PersistentDict{String,Int32}(), map(((T, default),) -> Column{T}(default), COLUMNS)
-    rows = map(((T, default),) -> Column{T}(default), ROWS)
-    return Items(1, 0, Int32[], index, columns, rows, Dict{Symbol,Column}(), Set{Int32}(), false, Base.Event(true),
-        Version(index, map(column -> Cells(column, 0), columns), map(column -> Cells(column, 0), rows), Dict{Symbol,Cells}(),
-            Base.PersistentDict{Row,Pair{String,String}}(), WorkspaceCounts(), 0, catalog),
-        Union{AbstractVector{<:AbstractString},Base.RefValue{Any}}[], lock, Threads.Condition(lock), Set{String}(),
-        Dict{Any,@NamedTuple{selection::Any, generation::Int, asked::Float64}}(), Set{Int32}(), Base.Event(true), 0, 0, false)
-end
+Items(engine::Engine, table::Task) = (lock = ReentrantLock(); Items(Version(engine, engine.errors, WorkspaceCounts(), 0), lock, Threads.Condition(lock),
+    Dict{Any,@NamedTuple{selection::Any, generation::Int, asked::Float64}}(), Set{Int32}(), Set{Int32}(), Base.Event(true), 0, 0, false, 0.0, false,
+    table, Set{Int32}(), -1, 0))
 
 """
-    write!(items, column, number, value) -> Bool
-
-Write `value` in the cell of the item `number` in a `column` of the draft of `items`, or a copy of
-it when it is a vector, and return whether the cell changed. The caller holds the catalog lock.
+A function that [`subscribe`](@ref) registered for the value at an address. `close(subscription)`
+ends it.
 """
-function write!(items::Items, column::Column{T}, number::Integer, value)::Bool where {T}
-    block, cell = fldmod1(number, BLOCK)
-    found = get(column.blocks, block, column.empty)
-    isequal(found.cells[cell], value) && return false
-    ## The first change in a draft copies the list of blocks, and the block of the cell.
-    column.draft == items.draft || (column.blocks = copy(column.blocks); column.draft = items.draft)
-    append!(column.blocks, Iterators.repeated(column.empty, max(0, block - length(column.blocks))))
-    found.draft == items.draft || (found = column.blocks[block] = Block{T}(items.draft, copy(found.cells)))
-    found.cells[cell] = value isa Vector ? copy(value) : value
-    items.changed = true
-    return true
+mutable struct Subscription
+    const f::Any
+    const address::String
+    ## Under the lock of the views: the last revision given to `f`, and whether a call of `f` runs.
+    sent::Int
+    running::Bool
+    @atomic closed::Bool
 end
 
 """
-One open project/source pair and all package-managed state belonging to it.
+The views of a workspace, by their ids and in the order in which `visualize!` added them, with the
+values written to their outputs and states. The file `databrowser.toml` keeps them between sessions. See
+[`Views.jl`](Workspace/Views.md).
+"""
+mutable struct Views
+    const lock::ReentrantLock
+    ## Under `lock`: the views; the value last written at each address of an output or a state; the
+    ## revision of each address, which counts the writes of an output or a state, the changes of an
+    ## input and, under "views", the views added and removed; the
+    ## subscriptions of each address; the views of `databrowser.toml` whose type is not defined, as the
+    ## file keeps them; and whether a view or a value changed since the file was last written.
+    const views::Dict{String,AbstractView}
+    const order::Vector{String}
+    const values::Dict{String,Any}
+    const revisions::Dict{String,Int}
+    const subscriptions::Dict{String,Vector{Subscription}}
+    ## For each `Computed` input, its last result that is ready; see `tell!`.
+    const computed::Dict{Computed,Any}
+    ## The items that the reads of their data loaded last, the latest first; see `loaded`.
+    const loaded::Vector{Any}
+    const lost::Vector{Pair{String,Any}}
+    unsaved::Bool
+    ## The errors that a read of `errors` last listed, with their computations in the order of the
+    ## list; see `read`.
+    failures::Pair{Any,Vector{Int32}}
+    ## Notified when the revision of an address may have changed, and when the workspace stops: it
+    ## wakes `tell!`.
+    const event::Base.Event
+    ## Notified when a view or a value changed, and when the workspace stops: it wakes `save!`.
+    const changed::Base.Event
+    @atomic closed::Bool
+end
 
-The computations are the rows of `catalog`. Every field from `catalog` to `completed` is read and
-written under `catalog.lock`.
+# What the tree views of one workspace keep, as values join and leave groups, and the order of its
+# items:
+#
+# - `lists`, under `:all`, the items that `AllItems` gives: their ids and their numbers in the table
+#   `items`, in the order of these numbers, and the number of changes of the list. The bookkeeper
+#   changes it as an item joins or leaves (see `shown!`), so a read takes only the rows it returns.
+# - `members`, the lists `:inbox`, the source items whose read has given no result yet, and
+#   `:failed`, those whose read failed, in the order in which they first came to the workspace,
+#   which is the order of the source. `numbers` holds the number of each id in the table `items`,
+#   which gives that order. `moved` holds, for each list, the values that joined or left it since
+#   the last read, with their numbers; a read applies them, so that a value takes no time to join
+#   or leave.
+# - `filed`, the list of each source item, by its number, that shows in the inbox (`:inbox`) or with
+#   the failed reads (`:failed`); every other value shows in the tree. Only the bookkeeper uses it.
+# - `changes`, the number of changes of `members`.
+# - `views`, what each tree view kept from its last read, and the order of the rows of each other
+#   view whose reads give a `sort` (see `ViewTree`).
+# - `placements`, where each tree view places the items, by the id of the view (see `Placement`).
+
+# One list of ids as a tree view shows it, at one place of the tree: the first level, or the
+# members of an expanded group. `positions` holds the positions in `list` of the expanded groups
+# that open there, `inner` the lists shown under each of them, and `after` the number of lines of
+# this list up to the last line under each of them. `height` is the number of lines of the list,
+# and `passed` whether a group above it passes the filters of the view, or the view has none.
+struct Shown
+    list::Vector{String}
+    depth::Int
+    positions::Vector{Int}
+    inner::Vector{Shown}
+    after::Vector{Int}
+    height::Int
+    passed::Bool
+end
+
+# What one tree view keeps from its last read: the lists that it showed, as `shape`, with `key`,
+# what they were made from (see `lines`); the order `sort` of its lists, with the lists that it
+# sorted in `orders`; and the filters `filters` of the view, with what they found for each item in
+# `verdicts`: whether they hide the item, and whether it passes them. Under the key of a list in
+# `members`, `orders` holds what the list was sorted from, the ids in the order of the view and the
+# sort key of each. A view that is no tree keeps the `sort` of its last read and, under the address
+# of each input, the order of its rows.
+mutable struct ViewTree
+    key::Any
+    shape::Shown
+    sort::Vector{Pair{Symbol,Bool}}
+    orders::Dict{Any,Tuple{Any,Vector{String},Vector{Any}}}
+    filters::Any
+    verdicts::Dict{String,Tuple{Bool,Bool}}
+end
+ViewTree() = ViewTree(nothing, Shown(String[], 0, Int[], Shown[], Int[], 0, true), Pair{Symbol,Bool}[],
+    Dict{Any,Tuple{Any,Vector{String},Vector{Any}}}(), nothing, Dict{String,Tuple{Bool,Bool}}())
+
+# The table of the tree view with the id `view`: where it places each item, as its state `groupby`
+# says (see `place!`). The bookkeeper changes it, under the lock of the trees, except for `wanted`,
+# the state `groupby` that the view last had:
+#
+# - `groupby`, the state `groupby` that the items are placed by, and `hooked`, what
+#   `DataBrowserAPI.groupby` answered for each type that a group of the workspace has.
+# - `places`, the groups that each item shows under, by the id of the item: the id of each group,
+#   or `(:failed, id)` for a failed read. An item that shows under no group has no entry.
+# - `lists`, the other direction: under the id of a group, the items that show under it, under
+#   `(:failed, id)` the failed reads among them, and under `:roots` and `(:failed, :roots)` the
+#   items at the first level. Each list holds the ids and their numbers in the table `items`, in
+#   the order of these numbers, and the number of its changes. `changes` counts every change.
+# - `sweep`, the number of the last time that the bookkeeper started to place every item again.
+mutable struct Placement
+    const view::String
+    wanted::Union{Nothing,Dict{String,Bool}}
+    groupby::Dict{String,Bool}
+    hooked::Dict{Type,Bool}
+    places::Dict{String,Vector{Any}}
+    lists::Dict{Any,Tuple{Vector{String},Vector{Int32},Int}}
+    changes::Int
+    sweep::Int
+end
+Placement(view::String) = Placement(view, nothing, Dict{String,Bool}(), Dict{Type,Bool}(), Dict{String,Vector{Any}}(),
+    Dict{Any,Tuple{Vector{String},Vector{Int32},Int}}(), 0, 0)
+
+struct Trees
+    lists::Dict{Any,Tuple{Vector{String},Vector{Int32},Int}}
+    members::Dict{Any,Vector{String}}
+    numbers::Dict{Any,Vector{Int32}}
+    moved::Dict{Any,Vector{Tuple{String,Int32,Bool}}}
+    filed::Dict{Int32,Symbol}
+    changes::Base.RefValue{Int}
+    views::Dict{String,ViewTree}
+    placements::Dict{String,Placement}
+end
+Trees() = Trees(Dict{Any,Tuple{Vector{String},Vector{Int32},Int}}(), Dict{Any,Vector{String}}(), Dict{Any,Vector{Int32}}(), Dict{Any,Vector{Tuple{String,Int32,Bool}}}(), Dict{Int32,Symbol}(),
+    Ref(0), Dict{String,ViewTree}(), Dict{String,Placement}())
+
+"""
+    OpenSource(source, number)
+
+A source of the project while the project is open: the source as `open_source` gave it, and the
+number of its id; the numbers of the source items that it reported since its last complete batch
+(see `SourceChanges`), and those that are not read, because another source has their ids; whether
+it sent a complete batch yet, or stopped; and its error, the last failure that it reported until
+its next batch, which says whether it has source items that are not read.
+"""
+mutable struct OpenSource
+    const source::AbstractDataSource
+    const number::Int32
+    const reported::BitSet
+    const conflicts::BitSet
+    listed::Bool
+    error::String
+end
+OpenSource(source::AbstractDataSource, number::Integer) = OpenSource(source, number, BitSet(), BitSet(), false, "")
+
+"""
+One open project and all package-managed state belonging to it.
+
+The bookkeeper alone writes `engine`; other tasks change it by giving the bookkeeper a function to
+run, with `post!` or `onbookkeeper` (see [`Engine.jl`](Workspace/Engine.md)).
 """
 mutable struct Workspace
     project::AbstractProject
-    source::AbstractDataSource
-    ## The folder of the Julia environment that was active when the workspace opened; it holds
-    ## `tags.txt` and the browser's `databrowser.toml`.
+    sources::Vector{OpenSource}
+    ## The folder of the project, which holds its saved data, such as `tags.txt` and
+    ## `databrowser.toml`; and the file whose lock says that the project is open (see
+    ## `lock_project`).
     folder::String
-    catalog::Catalog
-    ## The row that reads each source item, by its id, and the rows of the calls of `process`, by
-    ## their keys, such as "process:x@3" for the `process` of the version of x that row 3 gives (see
-    ## `calls!`), with the row of the source group under "source group".
-    sources::Dict{String,Row}
-    rows::Dict{String,Row}
-    ## The rows that give a version of each value, by its id, in the order of their depth: the last
-    ## one gives its latest version. A row that did not run yet counts for the value it is expected
-    ## to give.
-    versions::Dict{String,Vector{Row}}
-    ## The rows whose results give each id, also those whose results conflict, and the ids of each
-    ## row whose results conflict with those of another row (see `given!`).
-    claims::Dict{String,Vector{Row}}
-    conflicts::Dict{Row,Vector{String}}
-    ## The ids of the members of each group, of the groups of each value, and of the groups whose
-    ## members name each id, which can be a source item.
-    members::Dict{String,Vector{String}}
-    groups::Dict{String,Vector{String}}
-    parents::Dict{String,Vector{String}}
-    ## The member values that each row of a group process takes, and the rows that
-    ## take each value, by its id (see `input!`).
-    taken::Dict{Row,Taken}
-    takers::Dict{String,Vector{Row}}
-    ## What the methods of the project answered about the types of the values, until the next code
-    ## change (see `asked`).
-    methods::Dict{Tuple,Any}
-    ## The code each row ran with, as signatures: the signature of its call first, then those of the
-    ## code that describes its items (see `revision`). Also, the code of each signature. When the
-    ## revision of a signature's code changes, the rows of that signature are stale.
-    signatures::Dict{Row,Vector{Type}}
-    code::Dict{Type,Code}
-    ## The subject and the message of each failed row; see `subject`. Each version of the table
-    ## `items` keeps the errors of its time.
-    errors::Base.PersistentDict{Row,Pair{String,String}}
-    ## One lock per row whose result is computed again outside its job.
-    row_locks::Dict{Row,ReentrantLock}
-    ## TODO: rows that `evaluate` added stay until the workspace closes; release those nothing uses.
-    evaluated::Set{Row}
-    workers::Vector{Task}
+    locked::IOStream
+    engine::Engine
+    ## The workers and the bookkeeper task; whether it sleeps, and the event that wakes it; the
+    ## functions that other tasks give it to run, under `inbox_lock`; whether it stops; and, once it
+    ## stopped, the error that a function given to it then throws.
+    workers::Vector{Worker}
+    bookkeeper::Union{Nothing,Task}
+    @atomic sleeping::Bool
+    wake::Base.Event
+    inbox::Vector{Any}
+    inbox_lock::Threads.SpinLock
+    @atomic stopping::Bool
+    failure::Union{Nothing,Exception}
+    ## The jobs that the bookkeeper took back from a worker, to give to another.
+    revoked::Vector{Job}
+    ## The numbers of the items whose cells changed since the last publish.
+    changed::Vector{Int32}
     ## Jobs that run now, and jobs that ended since the workspace opened; and as `work_counts` gives
-    ## them, written at the start and the end of each job.
+    ## them, written by the bookkeeper.
     running::Int
     completed::Int
     @atomic work::NTuple{3,Int}
+    ## The results that wait to go to their stores, as (store, type, revision, value) or a
+    ## `delete!` as (store, type, revision, nothing), which the bookkeeper hands to `write!` tasks;
+    ## and how many of these tasks run.
+    writes::Vector{Write}
+    @atomic writing::Int
+    ## The values whose results wait to go to their stores: the engine holds them until then.
+    unwritten::Set{Int32}
     ## The store that the project chooses for each result type, or a `MemoryStore` when `storage`
     ## throws.
-    stores::Dict{Type,Union{Nothing,AbstractStore}}
-    stores_lock::ReentrantLock
+    stores::Stores
     items::Items
-    ## The shared state, and the lock that its writers take, and the writers of the definitions of
-    ## its visualizers; see `share!` and `define!`.
+    ## The shared state, and the lock that its writers take; see `share!`.
     @atomic shared::Shared
     shared_lock::ReentrantLock
+    views::Views
+    ## What the tree views keep, under its lock; `filed!`, `place!` and `regroup!` change it.
+    trees::Base.Lockable{Trees,ReentrantLock}
     cache::WorkspaceCache
-    scan::WorkspaceScan
-    ## The cache is the persistence side of the scan, not a separately cancellable job, so it needs
-    ## only a visible state and last error.
-    cache_state::Symbol
-    cache_error::String
-    ## Last recoverable failure reported by the source watcher; cleared by the next good update.
-    source_error::String
-    background_processing::Bool
+    ## The catalog that saves the tables of `engine`, while the workspace runs with a cache.
+    catalog::Union{Nothing,Catalog}
     ## Requested disk cache. Kept even when a schema error falls back to a memory cache, so a
     ## rebuild can open a real disk cache again.
     disk_cache::Bool
     ## The tasks that `stop!` waits for; see `track_task!`.
     background_tasks::Base.Lockable{Vector{Task},ReentrantLock}
-    metrics::BuildMetrics
     ## Held for the whole of `modify_workspace!` and `close_workspace!`, so that one waits for the
     ## other.
     lifecycle_lock::ReentrantLock
-    ## Increased on every change: each publish of the table `items` or of the shared state takes
-    ## the next number as its generation.
+    ## Increased on every change: each publish of the items or of the shared state takes the next
+    ## number as its generation.
     generation::Base.Threads.Atomic{Int}
     ## The last computed status with the generation it reflects, replaced as one value so that
     ## concurrent callers of `workspace_status` never pair a status with the wrong generation.
     @atomic status::Pair{Int,WorkspaceStatus}
     cancel_source::CancellationTokenSource
     closed::Bool
-end
-
-# The priorities of rows. Source rows come before the background work on values.
-const SOURCES_FIRST = 4
-const BACKGROUND_ITEM = 3
-# What a view asks for: above all background work.
-const VIEWED_ITEM = 6
-
-"""
-Open the cache for one project/source pair, falling back to memory on a schema error.
-"""
-function _open_workspace_cache(
-    project::AbstractProject,
-    source::AbstractDataSource,
-    metrics::BuildMetrics;
-    rebuild::Bool,
-    cache::Bool,
-)::Tuple{CacheDB,Union{Nothing,Exception},ProjectCacheIdentity}
-    identity = project_cache_identity(project_name(project), source)
-    disk_error::Union{Nothing,Exception} = nothing
-    cache_db::CacheDB = try
-        @timed_dbg open_cache_db(identity, metrics; rebuild, persistent=cache)
-    catch error
-        if cache && !rebuild && error isa ProjectCacheSchemaError
-            disk_error = error
-            @warn(
-                "Generated project cache is unavailable; continuing without disk cache",
-                cache=identity.cache_path,
-                error,
-            )
-            open_cache_db(identity, metrics; persistent=false)
-        else
-            rethrow()
-        end
-    end
-    return cache_db, disk_error, identity
+    ## What the engine did in each second; see `Timeline.jl`.
+    timeline::Timeline
 end
 
 """
-Create the empty state for one project-owned source. Nothing runs until [`start!`](@ref).
+Create the state of `project` with its sources `opened`, with the tables that the cache saved in
+`folder`. The lock of the project, `locked`, is held already.
+Nothing runs until [`start!`](@ref).
 """
 function Workspace(
     project::AbstractProject,
-    source::AbstractDataSource;
+    opened::Vector{AbstractDataSource},
+    folder::String,
+    locked::IOStream;
     rebuild::Bool=false,
     cache::Bool=true,
-    background_processing::Bool=false,
 )::Workspace
-    metrics = BuildMetrics()
-    cache_db, disk_error, identity =
-        _open_workspace_cache(project, source, metrics; rebuild, cache)
-    folder = dirname(Base.active_project())
-    ## The cache keeps the key of each computation, by its id, for the next session.
-    catalog = Catalog(value -> key!(cache_db, id(value)))
-    ## The table `items` takes the metadata of every value that the cache saved, under the key of the
-    ## value, so that a row that the cache restores shows its metadata at once.
-    items = Items(catalog)
-    for (key, values) in read(cache_db.output_metadata)
-        store!(items, key, values)
-    end
-    return Workspace(
-        project, source, folder, catalog,
-        Dict{String,Row}(), Dict{String,Row}(), Dict{String,Vector{Row}}(),
-        Dict{String,Vector{Row}}(), Dict{Row,Vector{String}}(),
-        Dict{String,Vector{String}}(), Dict{String,Vector{String}}(), Dict{String,Vector{String}}(),
-        Dict{Row,Taken}(), Dict{String,Vector{Row}}(),
-        Dict{Tuple,Any}(),
-        Dict{Row,Vector{Type}}(), Dict{Type,Code}(),
-        Base.PersistentDict{Row,Pair{String,String}}(),
-        Dict{Row,ReentrantLock}(), Set{Row}(),
-        Task[], 0, 0, (0, 0, 0),
-        Dict{Type,Union{Nothing,AbstractStore}}(), ReentrantLock(),
-        items,
-        ## The items sort by their labels until a call to `sort!`.
-        (; selection=String[], tags(project, folder)..., order=let labels = SortKeys([:label => false])
-            (by=labels, order=Base.Order.ord(labels, Base.identity, false))
-        end, visualizers=Any[], generation=0),
+    ## A rebuild empties the tables that the catalog saved for this project.
+    catalog = cache ? open_catalog(joinpath(folder, CATALOG_FILENAME), project; rebuild) : nothing
+    engine = catalog === nothing ? Engine() : load_catalog(catalog, project)
+    catalog === nothing && push!(engine.process_methods, ProcessMethods(project, NoResult))
+    cache_state = WorkspaceCache(cache, nothing, rebuild ? :rebuild : :update)
+    workspace = Workspace(
+        project, OpenSource[OpenSource(source, get!(engine.ids, id(source))) for source in opened], folder, locked, engine,
+        Worker[], nothing, false, Base.Event(true), Any[], Threads.SpinLock(), false, nothing, Job[], Int32[], 0, 0, (0, 0, 0),
+        Write[], 0, Set{Int32}(),
+        Stores(project, cache_state),
+        ## Opening `catalog.duckdb` takes milliseconds, which opening does not wait for.
+        Items(engine, Threads.@spawn item_table(folder, project, catalog)),
+        (; tags(project, folder)..., generation=0),
         ReentrantLock(),
-        WorkspaceCache(identity, cache_db, disk_error, :load),
-        WorkspaceScan(),
-        :idle, "", "",
-        background_processing, cache,
-        Base.Lockable(Task[]), metrics, ReentrantLock(),
+        Views(project, folder),
+        Base.Lockable(Trees()),
+        cache_state, catalog,
+        cache,
+        Base.Lockable(Task[]), ReentrantLock(),
         Base.Threads.Atomic{Int}(0), -1 => WorkspaceStatus(),
         CancellationTokenSource(), false,
+        Timeline(),
     )
+    ## The views show the items of the catalog at once.
+    foreach(x -> (filed!(workspace, x); shown!(workspace, x)), Int32(1):Int32(length(engine.ids)))
+    ## The sources that the project no longer has leave, with their source items.
+    for x in 1:length(engine.ids)
+        engine.owner[x] == 0 || any(opened -> opened.number == engine.owner[x], workspace.sources) ||
+            remove_source_item!(workspace, engine.ids[x])
+    end
+    foreach(opened -> engine.owner[opened.number] = opened.number, workspace.sources)
+    ## Each view that `databrowser.toml` kept follows its states.
+    foreach(id -> stated!(workspace, id, workspace.views.views[id]), workspace.views.order)
+    catalog === nothing || restore_selections!(workspace)
+    restore_outputs!(workspace)
+    return workspace
+end
+
+# Whether the workspace has every source item that its sources had when it opened.
+sources_listed(workspace::Workspace)::Bool = all(opened -> opened.listed, workspace.sources)
+
+# The source that gives the source item with the number `x`, or the source with that number.
+function source_of(workspace::Workspace, x::Integer)::AbstractDataSource
+    owner = workspace.engine.owner[x]
+    return workspace.sources[findfirst(opened -> opened.number == owner, workspace.sources)].source
 end
 
 # ---------------------------------------------------------------------------
@@ -572,16 +555,14 @@ end
 
 Base.show(io::IO, workspace::Workspace) = print(
     io,
-    "Workspace(", project_name(workspace.project), ", ", label(workspace.source),
-    ", ", length(items(workspace)), " items)",
+    "Workspace(", project_name(workspace.project), ", ", length(items(workspace)), " items)",
 )
 
 function Base.show(io::IO, ::MIME"text/plain", workspace::Workspace)
     println(io, "Workspace · ", project_name(workspace.project))
-    println(io, "  source label: ", label(workspace.source))
-    println(io, "  source:       ", id(workspace.source))
-    println(io, "  scan:         ", workspace.scan.state)
-    println(io, "  cache:        ", workspace.cache_state)
+    println(io, "  folder:       ", workspace.folder)
+    println(io, "  sources:      ", join((id(opened.source) for opened in workspace.sources), ", "))
+    println(io, "  listed:       ", sources_listed(workspace))
     println(io, "  items:        ", length(items(workspace)))
     print(io,   "  failures:     ", length((@atomic workspace.items.version).errors))
     workspace.closed && print(io, "\n  (closed)")
@@ -589,30 +570,17 @@ end
 
 include("Workspace/Items.jl")
 include("Workspace/Tags.jl")
-include("Workspace/Selection.jl")
+include("Workspace/ItemTable.jl")
+include("Workspace/Engine.jl")
 include("Workspace/Pipeline.jl")
 include("Workspace/Evaluate.jl")
+include("Workspace/Catalog.jl")
 include("Workspace/Operations.jl")
 include("Workspace/Status.jl")
 include("Workspace/Calls.jl")
+include("Workspace/Values.jl")
+include("Workspace/Views.jl")
+include("Workspace/Tree.jl")
 include("Workspace/MemoryDiagnostics.jl")
-include("Workspace/Visualizers.jl")
-
-function open_workspace(
-    project::AbstractProject,
-    root_path::AbstractString;
-    recursive::Bool=true,
-    rebuild::Bool=false,
-    cache::Bool=true,
-    background_processing::Bool=false,
-)::Workspace
-    return open_workspace(
-        project,
-        DataBrowserSources.DirectorySource(root_path; recursive);
-        rebuild,
-        cache,
-        background_processing,
-    )
-end
 
 end

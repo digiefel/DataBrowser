@@ -1,15 +1,13 @@
 """
-Headless workspace engine: the catalog of rows and jobs, and the workspace lifecycle over it and
-the `DataBrowserCache` store.
+Headless workspace engine: the tables of the computations and their jobs, and the workspace
+lifecycle over them and the `DataBrowserCache` stores.
 """
 module DataBrowserCore
 
 using DataBrowserAPI
-using DataBrowserSources
 using DataBrowserAPI: @timed_dbg
 import DataBrowserAPI: Computation, computation, inputs, evaluate, last_execution
 
-include("Catalogs.jl")
 include("Computation.jl")
 include("CodeRevisions.jl")
 include("Workspace.jl")
@@ -21,18 +19,31 @@ using .Workspace:
     workspace_status,
     query_items,
     select!,
-    select,
     selection,
-    Selection,
+    ItemTable,
+    TablePart,
     unnest,
-    materialize_items,
     Tag,
     tags,
     tag!,
     untag!,
+    MetadataTable,
+    TreeView,
+    MetadataCondition,
+    SmartView,
+    TableView,
+    ImageView,
+    TextView,
+    PageView,
+    StructureView,
+    AllItems,
+    ViewHandle,
+    views,
     visualize!,
-    LiveSelection,
-    FixedItems
+    unvisualize!,
+    subscribe,
+    request,
+    write!
 
 export Computation,
     ComputationExecution,
@@ -47,17 +58,31 @@ export Computation,
     workspace_status,
     query_items,
     select!,
-    select,
     selection,
-    Selection,
+    ItemTable,
+    TablePart,
     unnest,
-    materialize_items,
     Tag,
     tags,
     tag!,
     untag!,
+    MetadataTable,
+    TreeView,
+    MetadataCondition,
+    SmartView,
+    TableView,
+    ImageView,
+    TextView,
+    PageView,
+    StructureView,
+    AllItems,
+    ViewHandle,
+    views,
     visualize!,
-    LiveSelection,
-    FixedItems
+    unvisualize!,
+    subscribe,
+    write!
+
+include("Precompile.jl")
 
 end

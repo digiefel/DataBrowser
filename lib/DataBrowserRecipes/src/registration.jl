@@ -31,30 +31,51 @@ function Base.show(io::IO, ::MIME"text/plain", project::Project)
 end
 
 """
-Create an empty project. Register item and collection recipes into it afterwards.
+    define_project(name; sources, description="") -> project
 
-Results are kept in the file `values.duckdb`, in the folder of the Julia environment that is active
-when the project is defined, so they stay available when the workspace opens again.
+Create the project `name`, which reads its source items from `sources`. Each of them is the path of
+a folder, or any other source, such as a [`DirectorySource`](@ref DataBrowserSources.DirectorySource)
+with a name of its own. Register the items and the collections of the project afterwards, then open
+it with `open_workspace`.
+
+```julia
+project = define_project("traces"; sources=["~/campaign/measurements", "~/campaign/simulations"])
+register_item!(project, :trace; read=read_trace)
+workspace = open_workspace(project)
+```
+
+The saved data of the project stays in the folder of the Julia environment that is active when the
+project is defined, whichever environment is active later. Each project of that folder has a name of
+its own.
+
+The values of the project are kept there in the file `<name>.values.duckdb`, so they stay available
+when the workspace opens again. An item that `read` gives is not kept, unless the `process` or `analyze` of an `eager`
+registration takes it: a view that needs it reads its source item again.
 
 Each registration defines methods of `read`, `process` and `label` for the type of the project,
 which holds the name of the project. So projects with the same name share these methods. Also, a
 function that registers and then calls these methods itself needs `@invokelatest`, as for any
 method defined while the function runs.
 """
-function define_project(name::AbstractString; description::AbstractString="")::Project
+function define_project(name::AbstractString; sources::AbstractVector, description::AbstractString="")::Project
+    (isempty(name) || occursin(r"[/\\\0]", name)) &&
+        throw(ArgumentError("The name of a project is part of the name of its file of values, so it cannot be $(repr(name))"))
+    folder = dirname(Base.active_project())
     return Project{Symbol(name)}(
         String(name),
         String(description),
+        folder,
+        AbstractDataSource[source isa AbstractString ? DirectorySource(source) : source for source in sources],
         ItemRecipe[],
         CollectionRecipe[],
-        joinpath(dirname(Base.active_project()), "values.duckdb"),
+        joinpath(folder, "$name.values.duckdb"),
     )
 end
 
 const UNNAMED_ITEM_REGISTRATION = Symbol("#unnamed")
 
 """
-    register_item!(project, [kind]; read, detect, expand, process, analyze, label, id, collection) -> project
+    register_item!(project, [kind]; read, detect, expand, process, analyze, label, id, collection, eager=false) -> project
 
 Register or replace one item pipeline: the callbacks that make the items of `kind` from source
 items, such as files. `read` is the only required callback. The callbacks after `read` receive the
@@ -65,15 +86,15 @@ data and the metadata of an item.
   item reads it. A source item that no pipeline accepts gives no item.
 - `read(source_item)` returns the data of the source item, or `(data=..., metadata=...)`. The
   metadata of the item also holds the metadata of the source item, such as `:filename` for a file.
-  The item has the id of the source item, such as `a.csv`.
+  The item has the id of the source item, such as `measurements/a.csv`.
 - `expand(data, metadata)` returns a vector of entries, each data or `(data=..., metadata=...)`, for
   a source item that holds several items, such as a file with a table for each channel. Each entry
-  is an item, with the metadata of `read` and its own, and the source item is not an item of `kind`.
-  The entries are items once `process` runs for their source item: when the browser shows the source
-  item or a script asks for it, or in the background with `background_processing=true`.
+  is an item, with the metadata of `read` and its own, and the source item is a group that lists
+  these items. `expand` runs right after `read`.
 - `id(data, metadata)` returns the key of an entry, such as its channel number, so that the entry
   keeps its id when the order of the entries changes. The default is the position of the entry.
-  The id of an entry is the id of its source item, the kind and the key, such as `a.csv#trace:2`.
+  The id of an entry is the id of its source item, the kind and the key, such as
+  `measurements/a.csv#trace:2`.
 - `process(data, metadata)` returns new data for the item.
 - `analyze(data, metadata)` runs right after `process` on the processed data, and returns metadata
   that the processed item gets.
@@ -83,7 +104,14 @@ data and the metadata of an item.
 - `collection(data, metadata)` returns a named tuple that names the collections of the item from the
   top level down, such as `(wafer = metadata[:wafer], device = metadata[:device])`.
   [`register_collection!`](@ref) registers the callbacks that run in the collections of a level.
-  Without `collection`, the item is in no collection.
+  Without `collection`, the item is in no collection. The collections of the top level are in the
+  group of the source. A tree view groups the items by their collections at first, and its state
+  `groupby` can also group them by the folders and the files that hold them, the groups of kind
+  `SourceItemGroup`.
+
+With `eager=true`, the `process` and `analyze` callbacks run as soon as the item is read, and the
+items take the results of their collections at once. Otherwise they run when the browser shows an
+item or a script asks for it.
 
 Returned metadata may be a dictionary, named tuple, single pair, or any iterable accepted
 by `Dict`. Keys are converted to symbols and values must be supported metadata values.
@@ -102,10 +130,11 @@ function register_item!(
     label=nothing,
     id=nothing,
     collection=nothing,
+    eager::Bool=false,
 )::Project
     mod, line = caller()
     recipe = ItemRecipe(
-        kind, detect, read, expand, process, analyze, label, collection, id, mod, line)
+        kind, detect, read, expand, process, analyze, label, collection, id, eager, mod, line)
     index = findfirst(r -> r.kind === kind, project.recipes)
     index === nothing ? push!(project.recipes, recipe) : (project.recipes[index] = recipe)
     define!(project, recipe)
@@ -118,7 +147,7 @@ function register_item!(project::Project; kwargs...)::Project
 end
 
 """
-    register_collection!(project, level; members=nothing, process=nothing, analyze=nothing) -> project
+    register_collection!(project, level; members=nothing, process=nothing, analyze=nothing, eager=false) -> project
 
 Register the callbacks that run in every collection of one level, such as `:device`: a level that
 the `collection` callback of [`register_item!`](@ref) names.
@@ -134,6 +163,10 @@ metadata under the same name, the higher level wins.
 receive every item below the collection. Registering the same level and `members` again replaces
 the callbacks.
 
+With `eager=true`, the callbacks run as soon as the items below the collection are ready, and in
+the collections of the level as soon as the collection above has its results. Otherwise they run
+when the browser shows the collection or an item below it, or a script asks for it.
+
 Each collection is a group whose members are the collections and the items directly below it. Its id
 names its levels from the top down: `wafer:W1/device:A` for `(wafer = "W1", device = "A")`.
 """
@@ -143,9 +176,10 @@ function register_collection!(
     members::Union{Nothing,Symbol}=nothing,
     process=nothing,
     analyze=nothing,
+    eager::Bool=false,
 )::Project
     mod, line = caller()
-    recipe = CollectionRecipe(level, members, process, analyze)
+    recipe = CollectionRecipe(level, members, process, analyze, eager)
     index = findfirst(r -> r.level === level && r.members === members, project.collections)
     index === nothing ? push!(project.collections, recipe) : (project.collections[index] = recipe)
     define!(project, mod, line)

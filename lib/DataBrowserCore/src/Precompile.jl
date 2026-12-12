@@ -1,0 +1,82 @@
+using PrecompileTools: @compile_workload
+using DataBrowserCache: MemoryStore, DuckDBStore
+
+# A project for the precompile workload: items of tables, from a source in memory. The code of a
+# project compiles when the project first runs. This project runs the code of the engine around it,
+# so that a process that loads only this package opens a workspace with compiled code.
+# TODO: groups, and the `process` of a group, once a project of this package can give them simply.
+struct PrecompileItem{S} <: AbstractDataItem
+    id::String
+    data::@NamedTuple{time::Vector{Float64}, value::Vector{Float64}}
+    metadata::Dict{Symbol,Any}
+end
+DataBrowserAPI.id(item::PrecompileItem) = item.id
+DataBrowserAPI.label(item::PrecompileItem) = item.id
+DataBrowserAPI.data(item::PrecompileItem) = item.data
+DataBrowserAPI.metadata(item::PrecompileItem) = item.metadata
+DataBrowserAPI.reconstruct(::Type{T}, id::AbstractString, data, metadata::Dict) where {T<:PrecompileItem} =
+    T(id, data, metadata)
+
+struct PrecompileSourceItem <: AbstractDataSourceItem
+    id::String
+end
+DataBrowserAPI.id(item::PrecompileSourceItem) = item.id
+DataBrowserAPI.label(item::PrecompileSourceItem) = item.id
+DataBrowserAPI.fingerprint(::PrecompileSourceItem) = 1
+
+struct PrecompileSource <: AbstractDataSource end
+DataBrowserAPI.id(::PrecompileSource) = "precompile"
+DataBrowserAPI.label(::PrecompileSource) = "Precompile"
+DataBrowserAPI.watch_source(source::PrecompileSource, on_change; cancel_token) =
+    on_change(DataBrowserAPI.SourceChanges([PrecompileSourceItem("item_$i.csv") for i in 1:20]; complete=true))
+
+# With `file`, the items are kept in a DuckDB file at that path.
+struct PrecompileProject <: AbstractProject
+    file::Union{Nothing,String}
+end
+DataBrowserAPI.sources(::PrecompileProject) = [PrecompileSource()]
+DataBrowserAPI.eager(::PrecompileProject, ::PrecompileItem) = true
+DataBrowserAPI.storage(project::PrecompileProject, ::Type{<:PrecompileItem}) =
+    project.file === nothing ? MemoryStore() : DuckDBStore(project.file)
+DataBrowserAPI.read(::PrecompileProject, ::PrecompileSource, item::PrecompileSourceItem) =
+    PrecompileItem{:read}(first(splitext(item.id)), (time=collect(1.0:100.0), value=rand(100)),
+        Dict{Symbol,Any}(:filename => item.id))
+DataBrowserAPI.process(::PrecompileProject, item::PrecompileItem{:read}) =
+    PrecompileItem{:processed}(item.id, (time=item.data.time, value=2 .* item.data.value),
+        merge(item.metadata, Dict{Symbol,Any}(:total => sum(item.data.value))))
+
+# Open a workspace of the precompile project with each store, read its items, select some of them in
+# a tree and show their metadata, then open it again from the cache.
+function precompile_engine()::Nothing
+    ## A project keeps its saved data beside the active environment, which is the user's: a temporary
+    ## environment keeps it away from the user's files.
+    environment = Base.active_project()
+    mktempdir() do folder
+        Base.set_active_project(joinpath(folder, "Project.toml"))
+        try
+            for project in (PrecompileProject(nothing), PrecompileProject(joinpath(folder, "values.duckdb")))
+                workspace = open_workspace(project)
+                wait_workspace_idle!(workspace)
+                workspace_status(workspace)
+                ids = sort!(query_items(workspace))
+                Workspace.materialize_items(workspace, ids)
+                tree = visualize!(workspace, TreeView(); id="tree")
+                visualize!(workspace, MetadataTable(; selection=selection(tree)); id="metadata")
+                select!(tree, ids[1:2])
+                wait_workspace_idle!(workspace)
+                close_workspace!(workspace)
+                ## Open it again: now the items come from the cache.
+                workspace = open_workspace(project)
+                wait_workspace_idle!(workspace)
+                Workspace.materialize_items(workspace, sort!(query_items(workspace)))
+                close_workspace!(workspace)
+            end
+        finally
+            Base.set_active_project(environment)
+        end
+    end
+    return nothing
+end
+
+# The workload logs nothing, so that its lines do not show among the output of precompilation.
+@compile_workload Base.CoreLogging.with_logger(precompile_engine, Base.CoreLogging.NullLogger())

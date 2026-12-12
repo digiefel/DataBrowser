@@ -1,0 +1,44 @@
+[workspace]
+resolver = "2"
+members = [
+    "wgpu-makie-proto",
+    "wgpu-makie-scene",
+    "wgpu-makie-render",
+    "wgpu-makie-svg",
+    "wgpu-makie-editor",
+    "wgpu-makie-embed",
+    "wgpu-makie-native",
+    "wgpu-makie-web",
+]
+
+[workspace.package]
+version = "0.1.0"
+edition = "2021"
+license = "MIT"
+
+[workspace.dependencies]
+wgpu = "30"
+egui = { version = "0.37", features = ["default_fonts"] }
+egui-wgpu = "0.37"
+egui-winit = "0.37"
+winit = "0.30"
+serde = { version = "1", features = ["derive"] }
+serde_bytes = "0.11"
+rmp-serde = "1"
+rmpv = { version = "1", features = ["with-serde"] }
+glam = { version = "0.30", features = ["bytemuck", "serde"] }
+bytemuck = { version = "1", features = ["derive"] }
+pollster = "0.4"
+png = "0.17"
+thiserror = "2"
+wasm-bindgen = "0.2"
+wasm-bindgen-futures = "0.4"
+js-sys = "0.3"
+web-sys = "0.3"
+
+# The WebAssembly viewer, built by web/build.sh: link-time optimization removes the code that
+# nothing calls, which makes the download smaller. Native builds keep the faster release profile.
+[profile.web]
+inherits = "release"
+lto = true
+codegen-units = 1

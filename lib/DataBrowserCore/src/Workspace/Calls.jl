@@ -36,72 +36,59 @@ calls(workspace::Workspace, ids::AbstractVector{<:AbstractString})::Vector{Call}
     calls(workspace, Computation[computation(workspace, x) for x in ids if haskey(workspace, x)])
 
 """The calls that made the values of `selection`, and the results of its computations."""
-calls(workspace::Workspace, selection::Selection) =
+calls(workspace::Workspace, selection::ItemTable) =
     calls(workspace, Computation[computation(selection, i) for i in eachindex(selection)])
 
 """How computations were made, without computing them or adding them to the workspace."""
 function calls(workspace::Workspace, definitions::AbstractVector{<:Computation})::Vector{Call}
-    ## The rows of the computations, their depths, errors and members, as the latest version of the
-    ## table `items` shows them.
-    version = @atomic workspace.items.version
-    ## The calls made so far, by their code and inputs; the same code on the same inputs is one call.
-    known = Dict{Tuple{String,Any,Vector{UInt}},Call}()
-    visited = IdDict{Computation,Vector{Call}}()
-    function calls_of(value::Computation)::Vector{Call}
-        haskey(visited, value) && return visited[value]
-        ## A value picked from the result of a call that gives several: that call, for that value.
-        given = value
-        value.f === pick && (value = value.args[1])
-        row = something(findfirst(isequal(value), version.catalog), Catalogs.NOWHERE)
-        depth = version.rows.depth[row]
-        ## The source item that a read reads, or the value that a `process` takes, or the
-        ## computation.
-        ran_for = depth == 0 ? read_of(value) :
-            depth !== nothing ? (value.args[2].id, label(workspace, value.args[2].id)) : (id(value), id(value))
-        given === value || (ran_for = (given.args[2], label(workspace, given.args[2])))
-        failure = last(get(version.errors, row, nothing => nothing))
-        stored = version.rows.readiness[row] == CURRENT ? version.rows.stored[row] : nothing
-        ## A group also reads the values of its members that it took, those that the workspace
-        ## still has.
-        members = Computation[version.rows.computation[member] for member in version.rows.members[row]
-            if version.rows.computation[member] !== nothing]
-        preceding = unique!(reduce(vcat, map(calls_of, [inputs(value); members]); init=Call[]))
-        signature = version.rows.signature[row]
-        ## The call of `value`, with the calls it reads, kept with each call of the same code on the same inputs.
-        function call!(title, code, result)::Call
-            entry = get!(() -> Call(title, code, Dict(), Dict(), nothing, Dict(), preceding), known, (title, code, map(objectid, preceding)))
-            entry.items[first(ran_for)] = last(ran_for)
-            entry.computations[first(ran_for)] = given
-            result === nothing || result === Any || (entry.result = entry.result === nothing ? result : typejoin(entry.result, result))
-            return entry
+    ## The computations as the bookkeeper sees them between two passes.
+    return onbookkeeper(workspace) do
+        engine = workspace.engine
+        ## The calls made so far, by their code and inputs; the same code on the same inputs is one call.
+        known = Dict{Tuple{String,Any,Vector{UInt}},Call}()
+        visited = IdDict{Computation,Vector{Call}}()
+        function calls_of(value::Computation)::Vector{Call}
+            haskey(visited, value) && return visited[value]
+            ## A value picked from the result of a call that gives several: that call, for that value.
+            given = value
+            value.f === pick && (value = value.args[1])
+            at = key(workspace, value, nothing)
+            kind = at == 0 ? EVALUATE : engine.kind[at]
+            ## The source item that a read reads, or the value that a `process` takes, or the
+            ## computation.
+            ran_for = kind == READ ? (engine.ids[engine.target[at]], label(workspace, engine.ids[engine.target[at]])) :
+                kind != EVALUATE ? (value.args[2].args[2], label(workspace, value.args[2].args[2])) : (id(value), id(value))
+            given === value || (ran_for = (given.args[2], label(workspace, given.args[2])))
+            failure = at == 0 ? nothing : last(get(engine.errors, at, nothing => nothing))
+            stored = at != 0 && engine.state[at] == COMPUTED ? engine.result_type[at] : nothing
+            ## A group also reads the values of its members that it took.
+            members = kind == GROUP ? Computation[public(workspace, version) for (_, version) in member_values(workspace, at)] : Computation[]
+            preceding = unique!(reduce(vcat, map(calls_of, [inputs(value); members]); init=Call[]))
+            ## The call of `value`, with the calls it reads, kept with each call of the same code on the same inputs.
+            function call!(title, code, result)::Call
+                entry = get!(() -> Call(title, code, Dict(), Dict(), nothing, Dict(), preceding), known, (title, code, map(objectid, preceding)))
+                entry.items[first(ran_for)] = last(ran_for)
+                entry.computations[first(ran_for)] = given
+                result === nothing || result === Any || (entry.result = entry.result === nothing ? result : typejoin(entry.result, result))
+                return entry
+            end
+            entry = if at != 0 && kind != EVALUATE && (value.f === read || value.f === process)
+                ## A read is named after the type of its source item, and a `process` after the type of
+                ## the value that it takes.
+                types = fieldtypes(signature(workspace, at))[2:end]
+                call!(value.f === read ? "read(::$(nameof(types[3])))" : "process(::$(label(types[2])))", which(value.f, Tuple{types...}), nothing)
+            else
+                call!(function_name(value.f), which(value), stored === nothing ? Base.infer_return_type(value.f, argument_types(value)) : stored)
+            end
+            failure === nothing || (entry.failed[first(ran_for)] = first(split(failure, '\n')))
+            return (visited[given] = Call[entry])
         end
-        entry = if (value.f === read || value.f === process) && signature !== nothing
-            ## A read is named after the type of its source item, and a `process` after the type of
-            ## the value that it takes.
-            types = fieldtypes(signature)[2:end]
-            call!(value.f === read ? "read(::$(nameof(types[3])))" : "process(::$(label(types[2])))", which(value.f, Tuple{types...}), nothing)
-        else
-            call!(function_name(value.f), which(value), stored === nothing ? Base.infer_return_type(value.f, argument_types(value)) : first(stored))
-        end
-        failure === nothing || (entry.failed[first(ran_for)] = first(split(failure, '\n')))
-        return (visited[given] = Call[entry])
+        found = unique!(reduce(vcat, map(calls_of, definitions); init=Call[]))
+        preceding = Set{Call}()
+        visit(call) = call in preceding || (push!(preceding, call); foreach(visit, call.inputs))
+        foreach(call -> foreach(visit, call.inputs), found)
+        filter(call -> !(call in preceding), found)
     end
-    found = reduce(vcat, map(calls_of, definitions); init=Call[])
-    unique!(found)
-    preceding = Set{Call}()
-    visit(call) = call in preceding || (push!(preceding, call); foreach(visit, call.inputs))
-    for call in found
-        foreach(visit, call.inputs)
-    end
-    return filter(call -> !(call in preceding), found)
-end
-
-# The signature of a row that did not run yet. The caller holds the catalog lock.
-function call_signature(workspace::Workspace, row::Row)::Type
-    value = workspace.catalog[row]
-    type(x::Input) = Catalogs.result_type(workspace.catalog, x.row) !== Nothing ? Catalogs.result_type(workspace.catalog, x.row) : Any
-    type(x) = argument_type(workspace, x)
-    return Tuple{typeof(value.f),map(type, value.args)...}
 end
 
 """
@@ -117,7 +104,7 @@ end
 
 # A computed argument is passed as its result, whose type is known only once it is computed.
 argument_types(value::Computation)::Type{<:Tuple} =
-    Tuple{map(x -> x isa Union{Computation,Input,Part} ? Any : typeof(x), value.args)...}
+    Tuple{map(x -> x isa Union{Computation,ComputationKey,ItemKey} ? Any : typeof(x), value.args)...}
 
 """
     which(value::Computation) -> Union{Method,LineNumberNode,Nothing}

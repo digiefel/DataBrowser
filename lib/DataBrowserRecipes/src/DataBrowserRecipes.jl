@@ -26,16 +26,20 @@ using DataBrowserAPI:
 import DataBrowserAPI:
     id,
     data,
+    eager,
+    groups,
     label,
     members,
     metadata,
     process,
     project_description,
+    project_folder,
     project_name,
     read,
-    reconstruct
+    reconstruct,
+    sources
 using DataBrowserAPI: metadata_dict
-using DataBrowserSources: SourceFile
+using DataBrowserSources: DirectorySource, SourceFile
 using DataBrowserCache: DuckDBStore
 
 include("carriers.jl")

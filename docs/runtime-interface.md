@@ -1,0 +1,621 @@
+# The runtime interface
+
+The *runtime interface* is the protocol between a client, a program that shows the
+[views](views.md) of a workspace, and the *host*, the Julia process that holds the workspace. A
+client uses it to list the views, to follow their values and to write to them. The protocol has
+the three operations that Julia code has: `subscribe`, `read` and `write`. A fourth operation,
+`request`, asks a host to do something, such as starting the process of a terminal.
+
+The first part of this page describes the messages. The second part shows how to write a
+*renderer*, the part of the client DataBrowserLive that draws one kind of view; a renderer uses
+the protocol through four functions and never builds a message itself.
+
+## Connecting
+
+`serve(workspace)` offers the runtime interface on a Unix domain socket, a file through which two
+programs on one computer exchange messages. The messages stay in memory. Each project has two
+sockets, with the same paths each time it opens:
+
+```text
+    /tmp/databrowser-501/0f3a9c…-host.sock        the Julia host
+    /tmp/databrowser-501/0f3a9c…-terminal.sock    the terminal server, which runs the terminals
+                     │   └─ a hash of the folder and the name of the project
+                     └─ the number of the user, which `id -u` prints
+```
+
+The operating system limits the path of a socket to about 100 bytes. The hash has 16 characters
+however long the path of the project's folder is, so every path fits.
+
+`open_browser` gives DataBrowserLive the part of the paths before `-host.sock` in the environment
+variable `DATABROWSER_SOCKETS`. For a client that you start by hand, it is
+`DataBrowser.sockets(workspace)`. Any program of the same user can connect. `close` on the server removes the socket of the host, and
+so does the end of the Julia process. If Julia crashes, the next `serve` of the project replaces
+the socket. A project that is already served cannot be served again.
+
+Every value has an *address*, a string such as `views` or `view/metadata/input/items`, and a
+*revision*, a number that increases each time the value changes;
+[Addresses and revisions](views.md#Addresses-and-revisions) lists them.
+
+A web page cannot connect to this socket. The web page of DataBrowserLive, which draws the views,
+therefore connects over a WebSocket to the *router*, a part of the client written in Rust that
+connects to the socket. The router holds a list of *hosts*, each with the prefix of the addresses
+that it owns, and sends each message to the host with the longest prefix that the address starts
+with. The list has two hosts. The Julia host has the prefix `""`, so it owns every address that no
+other host owns. The *terminal server*, a program that runs the processes of the terminals and
+keeps their output, has the prefix `terminal/`; [Terminals](#Terminals) describes its addresses.
+
+```text
+    web page ── subscribe, read, write, ──▶ router ──┬── socket ──▶ the Julia host, prefix ""
+    (renderers)   request                            └── socket ──▶ the terminal server, prefix "terminal/"
+                  WebSocket
+```
+
+The router runs inside the desktop application. For the same page in a browser, it runs in the
+program `databrowser-web`. Both use the crate `DataBrowserLive/src-tauri/router`, where `Router`
+has the same four operations for Rust code, and `src/websocket.rs` describes the messages of the
+WebSocket. The router sends a large reply in parts of 1 MB, and the replies that wait take turns,
+so a small reply does not wait for the end of a large one.
+
+The router starts the terminal server itself, at the first message for an address that starts
+with `terminal/`, and again whenever the server does not answer. Each project has its own terminal
+server, which keeps the output of the terminals in `databrowser.terminals/<hash>` in the folder of
+the project, where the hash is the one in the paths of the sockets.
+
+A value travels as bytes in the reply to a read, also a large array.
+TODO: the router reads a stored array in place, from a file that the host and the client both
+map. No store has such a file today: a `DuckDBStore` keeps values inside `values.duckdb`, as
+compressed columns, and a `MemoryStore` has no file.
+
+## Messages
+
+A message is one *frame*: a length of 4 bytes, little-endian, followed by one MessagePack map of
+that many bytes. The field `op` of the map names the operation. The diagram writes each map as
+JSON.
+
+```text
+    client                                               host
+    {"op":"hello"}                                    ─▶
+                                                      ◀─ {"op":"hello","capabilities":["subscribe","read","write"]}
+    {"op":"subscribe","address":A}                    ─▶
+                                                      ◀─ {"op":"revision","address":A,"revision":N}
+                                                         now, and again at each new revision
+    {"op":"unsubscribe","address":A}                  ─▶
+    {"op":"read","request":R,"address":A,
+     "path":[...],"rows":[first,last],...}            ─▶
+                                                      ◀─ {"op":"read","request":R,"address":A,"kind":K,
+                                                          "revision":N,"working":B,...}
+    {"op":"write","address":A,"value":V}              ─▶
+    {"op":"request","request":R,"address":A,
+     "name":NAME,"arguments":{...}}                   ─▶
+                                                      ◀─ {"op":"reply","request":R,"result":...}
+                                                      ◀─ {"op":"error","request":R,"message":"..."}
+                                                         in place of a reply, when a message fails
+```
+
+| Message from the client | What the host does | Reply |
+| --- | --- | --- |
+| `hello` | nothing | `hello`, with the operations that the host has |
+| `subscribe` | follows the value at `address` for this client | `revision`, at once and at each new revision |
+| `unsubscribe` | stops following the value at `address` | none |
+| `read` | reads a part of the value at `address` | `read`, with the kind of the value and the part |
+| `write` | gives the output, the state, the layout or the selection at `address` the value `value` | none |
+| `request` | does what `name` names to what `address` names, with `arguments` | `reply`, with the result |
+
+The reply to `hello` lists the operations of the host. The Julia host and the terminal server
+have all four.
+
+### Subscribing
+
+After a `subscribe`, the host sends a `revision` message with the current revision of the value,
+and another one each time the value has a new revision. A `revision` message holds the latest
+revision: when the value changes several times before the host sends the message, the client gets
+one message. The client then asks for the value with a read.
+
+A client has one subscription for each address. A second `subscribe` to the same address replaces
+the first, and the host sends the current revision again. When a client disconnects, the host
+ends its subscriptions.
+
+### Reading
+
+A read asks for a part of the value at an address. The value is any Julia value: the items of an
+input, the [`data`](api.md) of one of these items, the result of a computation, or what a view
+wrote. The reply names the *kind* of the value in `kind`, and the kind says what a part is:
+
+| `kind` | The value is | The request names | The reply holds |
+| --- | --- | --- | --- |
+| `table` | a Tables.jl table, such as a `DataFrame` | `rows`, a range, and `columns`, a list of names | `table`; `total`, the number of rows of the table; `columns`, the names of all its columns |
+| `array` | any other array | `ranges`, a range for each dimension, where null is the whole dimension | `values` and `shape`; `ranges`, the ranges read; `size`, the size of the array |
+| `text` | a string | `range`, a range of bytes | `text`, the characters that start in the range; `range`, the bytes that they take; `total`, the number of bytes |
+| `bytes` | a vector of bytes | `range` | `bytes`; `range`; `total` |
+| `scalar` | a number, a symbol, a character, `nothing` or `missing` | nothing | `value` |
+| `structure` | anything else, such as a struct or a dictionary | `fields`, a range | `fields`, a list with the `name`, the `kind`, the `summary` (the name of the type, after the size for an array) and, for a scalar or a short text, the `value` of each field; `total`, the number of fields |
+| `items` | the items of an input | `rows`, `columns` and `sort`, a list of keys | `table`, with one row for each item; `total` |
+| `views` | the views of the workspace | `rows` and `columns` | `table`, with one row for each view; `total` |
+| `representation` | any value, in a request with `mime` | `mime`, a MIME type | `mime`; `bytes`, what `show` writes for that MIME type |
+
+The request is an open map. Beside `op` and `address`, it holds:
+
+- `request`, a number chosen by the client. The reply holds the same number, so a client matches
+  each reply to its read.
+- The fields that name the part, from the table above. A range is `[first, last]`: the entries
+  from `first`, counted from 0, up to the entry before `last`. A range `[first, last, step]` takes
+  one entry in every `step`, which reads an array at a reduced resolution. Without a range, the
+  reply holds the whole value.
+- `path`, a list of names that leads from the value at the address to the value to read. A name
+  is a field of a structure, a key of a dictionary, a column of a table, or the number of an
+  element of an array, counted from 1.
+
+The reply holds `revision`, the revision that the part shows, and `working`, which is true when a
+later value is on its way. The reply of a value also holds `type`, the name of its Julia type,
+and `representations`, the MIME types that the value can be shown as, among `text/plain`,
+`text/html`, `image/svg+xml` and `image/png`. Every value has `text/plain`, so a client can show
+a value of any type, such as a function, as the text that the REPL prints.
+
+Three fields are MessagePack binary fields:
+
+- `table` holds the rows as one Arrow IPC stream. The host writes each column with the Arrow type
+  of its cells. Numbers, strings, and lists of them keep their type. A column of another type,
+  such as dictionaries, structs or pairs, and a column whose cells have several types, such as
+  numbers and strings, hold the JSON text of each cell, and the host marks their Arrow field with
+  the metadata key `json`. A pair is the list of its two values.
+- `values` holds the elements of the part of an array as an Arrow IPC stream with one column,
+  `values`, in which the first dimension runs fastest, written as a column of `table` is.
+  `shape` is the size of that part.
+- `bytes` holds the bytes as they are.
+
+A read takes the time of the part that it returns, whatever the size of the value. The docstring
+of `read` in [the API reference](api.md) lists the exceptions.
+
+#### The data of an item
+
+The data of an item is reached through an input that holds the item, with a `path` that starts
+with the id of the item and the name `data`. The names that follow lead into the data:
+
+```text
+    {"op":"read","request":7,"address":"view/data/input/items",
+     "path":["map 3","data"],"ranges":[[0,30],[0,8]]}                ─▶
+                                                      ◀─ {"op":"read","request":7,"kind":"array","type":"Matrix{Float64}",
+                                                          "size":[4000,3000],"ranges":[[0,30],[0,8]],"shape":[30,8],
+                                                          "values":<binary>,"revision":12,"working":false,...}
+```
+
+The data is that of the latest version of the item, which is the result of `read` or of the last
+`process` method. The name `metadata` in place of `data` reads the metadata of the item. The host
+never waits for the data: while the item is computed, or read from its store, the reply holds
+`missing` as a scalar with `working` true, and the input gets a new revision when the data is
+there.
+
+With the field `as`, such as `"as":"table"`, the host first casts the value to that kind, and then
+gives the part asked for (see [Showing data as another kind](views.md#Showing-data-as-another-kind)).
+`type` and `representations` still describe the value itself. The host replies with an error when it
+cannot cast the value.
+
+The name `subitems` in place of `data` reads the subitems of the item, whose parts of the data a
+window highlights. The reply has the kind `subitems`, and holds `subitems`, one entry for each
+subitem: its `id`, and its `indices`, which hold for each dimension of the data the positions of
+the subitem, as a list of ranges `[first, last, step]` that are sorted and do not overlap. A
+subitem is made by the output of a view when a person selects a part of the data (see
+[Writing](#Writing)), or by a script, as `workspace["peak"] = view(item, 3:5, :)` in Julia. The
+read takes the time of the number of subitems and of their ranges, whatever the size of the data.
+When the subitems of an item change, every input that holds the item gets a new revision, so a
+client reads again:
+
+```text
+    {"op":"read","request":8,"address":"view/other/input/items","path":["a.csv","subitems"]}   ─▶
+                                ◀─ {"op":"read","request":8,"kind":"subitems","revision":14,"working":false,
+                                    "subitems":[{"id":"view/data/output/selection/a.csv","indices":[[[2,5,1]],[[0,2,1]]]}]}
+```
+
+Here the subitem holds the rows 3 to 5 and both columns, after a write of
+`{"a.csv":[[3,4,5],":"]}`.
+
+#### The values at each address
+
+| Address | `kind` | The value |
+| --- | --- | --- |
+| `views` | `views` | one row for each view, with the columns `id`; `label`, the name that a client shows for the view; `kind`; `inputs`, `outputs` and `state`, each the JSON text of an object from the name of a field to its address; `follows`, the same from the name of each input that follows a selection to the id of that selection; and `selects`, the same from the name of each output that holds a selection to an object with its `id` and with `of`, what it holds: `items`, or `parts` of their data |
+| `viewtypes` | `table` | one row for each view type that `view.add` can add, sorted by kind, with the columns `type`, the name of the type with its modules, such as `DataBrowserPlots.PlotView`, and `kind`. It lists the view types of the code loaded in the host, so a type that a script defines joins it; it gets a new revision when a method is defined |
+| `layout` | `text` | the layout as JSON text; a scalar null before the first write |
+| `status` | `text` | how far the workspace has got, as the JSON text of an object: `label`, the word of `workspace_status`; `busy`; `finding`, true while the source lists its source items; `sources` and `read`, the source items found and read; `items`; `completed` and `total`, the calls done and asked for; `errors`, the number of failures; `workers` and `working`, the workers and those with a job now; `heap`, the bytes in use in the Julia heap of the host |
+| `types` | `table` | one row for each type of value that a computation takes: a read takes a source item, a call of `process` takes an item. The columns are `type`, the name of the type: for an item type, its `label`, and types of one name share a row; `read` and `reads`, the reads done (current or failed) and all of them; `processed` and `processes`, the same for the calls of `process`; `failed`; and `seconds` and `jobs`, the time of the jobs of this session and their number |
+| `errors` | `table` | one row for each computation that failed, ordered by `id`, the item that it gives or the source item that it reads; the other columns are `call`, `read`, `process` or `evaluate`; `summary`, the error: the second line of the message, after the line that names the call, as in `Failed to read a.csv from DirectorySource("data")`; and `message`, with the stack trace |
+| `timeline` | `table` | one row for each second of the last 10 minutes, oldest first: what the engine did in it. `time` is the end of the second, counted from the opening of the workspace; `reads` and `processes` count the reads and the calls of `process` that ended; `workers` is the number of workers that ran a job, on average; `bookkeeper` the seconds of work of the bookkeeper, and `pass` its longest pass; `gc` the seconds of the garbage collector; `queued`, `given` and `unwritten` the longest queues: computations ready to run, jobs at the workers, and results that wait for their stores; `gap` the longest time in which work remained and the items were not published. The other columns are described in `Timeline.jl` |
+| `inbox` | `items` | one row for each source item whose read has given no result yet, in the order of the source, with the columns of the lines of a tree view |
+| `failed` | `items` | one row for each source item whose read failed, in the same form |
+| `tags` | `table` | one row for each tag, the highest priority first, with the columns `name`, `color`, as `"#rrggbb"`, and `priority` |
+| `metadata` | `table` | one row for each metadata key, in alphabetical order, with the columns `key` and `range`, whether Julia reads its values from text and compares them, as numbers and dates |
+| a view, such as `view/metadata` | `view` | `view`, the view as `databrowser.toml` keeps it: an object with the view as it was declared under `view`, with the name of its type under `type`; its `label`; and the value written to each output and state, under `output` and `state`. It gets a new revision when a value of the view is written |
+| an input, such as `view/metadata/input/items` | `items` | one row for each item, with the columns `id`, `label`, `groups`, `tags`, one for each metadata key of the workspace, and `readiness`. With `sort`, a list of `[key, descending]` such as `[["pulse", true], ["label", false]]`, the rows come in that order; a key is `label`, `id` or a metadata key |
+| the input of a tree view | `items` | one row for each line of the tree, with the columns `id`, `label`, `depth`, `group`, `expanded`, `count`, `readiness`, `passes` and `color`; a read with `group`, the id of a group, gives one line for each of its members; the source items of `inbox` show in no tree, and those of `failed` only as the state `failed` of the view says |
+| an input with a `path` | the kind of the value that the path reaches | an item, its data, its metadata, or its subitems, as the kind `subitems` |
+| an input with a `path` that starts with the id of an item that failed | `failure` | `message`, the text of the error |
+| an output that holds a selection | `array` or `structure` | the ids of the selected items, as an array, or for parts, one field for each item with the indices of its part; empty when nothing is selected |
+| any other output, or a state | the kind of what was written | a scalar null for an output that was never written |
+| the label of a view, such as `view/tree/label` | `text` | the label |
+
+For example, the row of a tree view with the id `tree` in a read of `views` holds:
+
+```text
+    id        tree
+    label     tree
+    kind      tree
+    inputs    {"items":"view/tree/input/items"}
+    outputs   {"selection":"view/tree/output/selection"}
+    state     {"expanded":"view/tree/state/expanded","failed":"view/tree/state/failed","scrollTop":"view/tree/state/scrollTop","sort":"view/tree/state/sort","filter":"view/tree/state/filter","tags":"view/tree/state/tags","conditions":"view/tree/state/conditions","collapsed":"view/tree/state/collapsed"}
+    follows   {}
+    selects   {"selection":{"id":"view/tree/output/selection","of":"items"}}
+```
+
+### Writing
+
+A `write` gives a new value, with a new revision, to an output, to a state, to the label of a view or to `layout`. An empty label gives the view its id again. The
+host sends no reply, and the subscribers of the address get the new revision. `value` is any JSON
+value. A state takes it made into the type of its field in Julia, such as a number for
+`scrollTop`. A list of pairs in Julia is a list of lists of two values in JSON: the state `sort`
+of a tree view, `[:label => false, :pulse => true]` in Julia, is `[["label", false], ["pulse", true]]`, and a struct is an object with a member for each
+field, as `{"key":"pulse","text":"","from":"2","to":"5","show":"only"}` for a `MetadataCondition`.
+A write to an input fails, because an input takes its value from its declaration.
+
+A write to an output that holds a selection changes the selection, and with it every view that
+shares or follows it (see [Selecting items](views.md#Selecting-items)). The column `selects` of
+`views` says which of two forms the output takes:
+
+- `items`: a list of ids, as a tree or a table writes: `["a.csv","b.csv"]`;
+- `parts`: for the id of each item, a list with one index for each dimension of its data, as a value
+  view writes: `{"a.csv":[[3,4,5],":"]}` for rows 3 to 5 with all the columns. An index is a list of
+  positions, `":"` for all of them, or an object with the name of its type under `type`.
+
+Every output that shares the selection gets a new revision, and a read of it gives the selection in
+the same form. When a script selects something with `select!`, the outputs change in the same way.
+
+The address `layout` holds one value for the client, in which it keeps which windows it shows,
+and where. The host keeps this value as the client wrote it and returns it in a read as JSON
+text. DataBrowserLive writes a tree of splits there, which `DataBrowserLive/README.md` describes.
+
+`status`, `types`, `errors`, `inbox`, `failed`, `tags` and `metadata` get a new revision at each
+change of the workspace, and `timeline` each second.
+
+### Requesting
+
+A `request` asks a host to do something that is no write of a value. `address` names what the
+request is about, and so which host receives it; `name` names what to do, such as
+`terminal.start`; and `arguments` is a map. The host answers with a `reply` that holds the same
+`request` number and the `result`, or with an error.
+
+```text
+    {"op":"request","request":4,"address":"terminal/shell",
+     "name":"terminal.start","arguments":{"command":"sh"}}    ─▶
+                                                      ◀─ {"op":"reply","request":4,"result":{...}}
+```
+
+The terminal server has the requests that [Terminals](#Terminals) lists, and the Julia host those
+that [Adding and removing views](#Adding-and-removing-views), [REPLs](#REPLs) and
+[Plot windows](#Plot-windows) list.
+
+### Errors
+
+When a message fails, the host sends `{"op":"error","request":R,"message":"..."}` in place of a
+reply. `request` is the request number of a read or of a request, and `null` for every other message. A
+message fails when its address names no value, when the host does not have its `op`, or when the
+operation itself throws. The connection stays open after an error.
+
+### Terminals
+
+The terminal server owns the addresses that start with `terminal/`. A terminal with the id `x`
+has four of them:
+
+| Address | A read gives | A write | Gets a new revision when |
+| --- | --- | --- | --- |
+| `terminal/x/output` | the bytes that the process printed, as the kind `bytes` | | the process prints; the revision is the number of bytes printed so far |
+| `terminal/x/input` | | sends bytes to the process, as if typed | |
+| `terminal/x/size` | a structure with the fields `rows` and `columns` | `{"rows":R,"columns":C}` gives the terminal that size | the size changes |
+| `terminal/x/status` | a structure with the field `state`, and `code` or `signal` after an exit | | the process starts or exits |
+
+Every byte of an output has a *position*, the number of bytes printed before it, and positions
+only increase. A read of an output names the positions to read in `range`, and one reply holds at
+most 4 MiB. In the reply, `range` holds the positions of the bytes that it carries, `total` is
+the position after the last byte printed, and `start` is the first position that the server
+still keeps: beyond the limit of the terminal, the server drops the oldest bytes. A client
+therefore follows a terminal by reading, at each new revision, the bytes from the last position
+that it read.
+
+The `state` of a status is `running`, `exited`, or `absent` when the server does not hold the
+terminal. An exit holds the exit code of the process in `code`, or the name of the signal that
+ended it in `signal`.
+
+The requests of the terminal server:
+
+| Request | At the address | What the server does |
+| --- | --- | --- |
+| `terminal.start` | `terminal/x` | starts the process of the terminal `x`, from the arguments `command`, `args`, `folder`, `env`, `rows`, `columns` and `limit`; a terminal that runs stays as it is |
+| `terminal.stop` | `terminal/x` | stops the process, and deletes the output |
+| `terminal.list` | `terminal/` | gives the terminals that it holds |
+| `server.stop` | `terminal/` | stops every process and ends; the output stays |
+
+The server keeps the output of each terminal in files, and keeps nothing else: after it starts
+again, every terminal is `absent` until a client sends `terminal.start` for it, and the new
+process prints after the last position of the old output.
+`DataBrowserLive/terminal-server/README.md` describes the server and its files.
+
+### Adding and removing views
+
+A client adds a view to the workspace, as `visualize!` does in Julia, and removes one, as
+`unvisualize!` does:
+
+| `name` | `address` | What the host does | `result` |
+| --- | --- | --- | --- |
+| `view.add` | `views` | adds a view of the type `type`, one of those that `viewtypes` lists, made by its keyword constructor with no arguments. With `selection`, the id of a selection, each input that has no items by default follows it, and a view that selects items shares it, unless it is a selection of parts | `{"id": ID}`, the id of the new view: its kind and a number, such as `plot6` |
+| `view.add` | `views` | adds the view `view`, in the form that a read of `view/<id>` gives, with its label and values, under the id `id`, or under a new id without it | `{"id": ID}` |
+| `view.remove` | `view/<id>` | removes the view `id`, with its values | the view as a read of `view/<id>` gave it |
+
+```text
+    {"op":"request","request":5,"address":"views",
+     "name":"view.add","arguments":{"type":"DataBrowserPlots.PlotView",
+                                   "selection":"view/tree/output/selection"}}  ─▶
+                                                      ◀─ {"op":"reply","request":5,"result":{"id":"plot6"}}
+```
+
+The table `views` then gets a new revision. The new view is saved in `databrowser.toml` as any
+other view, so it stays after a restart.
+
+A client copies a view by reading it at `view/<id>` and adding what it read. It brings back a view
+that it removed by adding the result of `view.remove` under the old id:
+
+```text
+    {"op":"request","request":6,"address":"view/plot6","name":"view.remove","arguments":{}}  ─▶
+                ◀─ {"op":"reply","request":6,"result":{"view":{"type":"DataBrowserPlots.PlotView",...},
+                                                        "state":{"plot":"I–V",...},...}}
+    {"op":"request","request":7,"address":"views",
+     "name":"view.add","arguments":{"view":{"view":{...},"state":{...}},"id":"plot6"}}       ─▶
+                                                      ◀─ {"op":"reply","request":7,"result":{"id":"plot6"}}
+```
+
+### REPLs
+
+The Julia host owns the addresses that start with `repl/`. A *REPL* with the id `x` is a Julia
+REPL that runs in the process of the workspace, and it has the four addresses of a terminal, with
+the same values: `repl/x/output`, `repl/x/input`, `repl/x/size` and `repl/x/status`. A client
+therefore shows a REPL as it shows a terminal. The requests for a REPL:
+
+| `name` | `address` | What the host does |
+| --- | --- | --- |
+| `repl.start` | `repl/x` | starts the REPL `x`, with the size `rows` and `columns`; a REPL that runs stays as it is |
+| `repl.stop` | `repl/x` | stops the REPL, and deletes the output |
+
+The host keeps the output in memory, up to 64 MiB, and the REPLs end with the process. After Ctrl+D,
+the status of a REPL is `exited`, and `repl.start` starts it again, printing after its old output.
+
+### Plot windows
+
+The Julia host also owns the addresses that start with `plot/`. A *plot window* is a window of a
+client that shows a `PlotView`, and the host keeps a figure for each one, so each window has its
+own size and zoom. WgpuMakie turns the figure into messages, and the client draws it by giving
+these messages to the viewer of WgpuMakie. A plot window with the id `x` has five addresses:
+
+| Address | A read gives | A write | Gets a new revision when |
+| --- | --- | --- | --- |
+| `plot/x/output` | the messages for the viewer, as the kind `messages` | | the host adds a message; the revision is the number of messages so far |
+| `plot/x/confirmed` | | the number of messages that the viewer has applied | |
+| `plot/x/input` | | sends the bytes of a message from the viewer, such as the axis limits after a zoom | |
+| `plot/x/size` | a structure with the fields `width` and `height` | a map with the same fields gives the figure that size | a client writes the size |
+| `plot/x/status` | a structure with the fields `state`, `message`, `failed` and `failures` | | the status changes |
+
+`width` and `height` are in logical pixels. The viewer chooses how many pixels of its screen it
+draws for each one, so the figure stays the same when the window moves to another screen.
+
+The requests for a plot window:
+
+| `name` | `address` | What the host does |
+| --- | --- | --- |
+| `plot.open` | `plot/x` | opens the window `x` for the plot view `view`, with the size `width` and `height`; a window that is open starts again with a new figure |
+| `plot.close` | `plot/x` | closes the window, and deletes its figure and messages |
+
+Each message builds on those before it, so the viewer needs all of them, in order. The host keeps
+a message until the client confirms it, so a client that lost its connection can read the message
+again:
+
+```text
+    client                                                  Julia host
+      plot.open                                    ─▶
+                                                   ◀─  plot/x/output has the revision 4
+      read plot/x/output, "range":[0,4]            ─▶
+                                                   ◀─  "messages":[...], "range":[0,4], "start":0
+      gives the 4 messages to the viewer
+      write 4 to plot/x/confirmed                  ─▶  deletes the 4 messages
+```
+
+While the client has messages to confirm, the host holds back the changes of the figure, such as
+new points or axis limits, and combines them. After the client has confirmed every message, the
+host sends them as one message, with the latest values. A client that draws slowly therefore gets
+fewer messages, and always the last change. It confirms a message as soon as the viewer has
+applied it, before the viewer draws, so that the next change does not wait for the drawing.
+TODO: a plot added to the figure or removed from it, and the states of the editor panel and the
+timeline, do not wait for the client.
+
+A read of the output names the messages to read in `range`, counted from 0. In the reply, `range`
+tells which messages it carries, `total` is the number of messages so far, and `start` is the
+number of messages that came before the current figure. The host draws a new figure when the
+items, the plot or its code change, and deletes the messages of the figure before it. Each figure
+therefore has its own `start`: when a reply has another `start` than the figure on screen, the
+client creates a new viewer, and gives it the messages from `start`. A client whose page loaded
+again has lost its viewer, so it sends `plot.open` again. A host that starts again has no plot
+windows, so their state is `absent`. The client then also sends `plot.open`, and counts the
+messages from 0.
+
+The `state` of a status is one of these:
+
+| `state` | Meaning |
+| --- | --- |
+| `loading` | the host waits for the items, or draws the figure |
+| `no plot` | no plot takes the items, or there are no items to draw |
+| `failed` | the plot threw an error, and `message` is its first line |
+| `drawn` | the window has a figure |
+| `absent` | the window is not open |
+
+`failed` lists the items that failed, each as its label and the first line of its error. The list
+holds 100 items at most, and `failures` is the number of all the items that failed.
+
+`openViewer` in `lib/WgpuMakie/web/viewer.js` is the viewer for a web page: it draws the messages
+on a canvas, and turns the mouse into messages for the input. At each frame, it draws with the size
+of its element and the pixels of the screen. A drag with the left button zooms to
+a rectangle, a drag with the right button pans, and the wheel zooms.
+TODO: tooltips, and the editor panel.
+
+## Writing a renderer
+
+DataBrowserLive draws each view with the renderer of its kind. A renderer is a function that
+draws one view into an element of the page:
+
+```ts
+type Renderer = (el: HTMLElement, rt: Runtime, view: View) => void
+```
+
+- `el` is the element of the window that shows the view.
+- `view` holds the `id` and the `kind` of the view, and `inputs`, `outputs` and `state`, which map
+  the name of each field of the view to its address. For a `MetadataTable`, `view.inputs.items` is
+  the address of its input `items`.
+- `rt` is the *runtime client*, the object through which the renderer reaches the workspace. It
+  has the four operations of the protocol:
+
+| Function | What it does |
+| --- | --- |
+| `rt.subscribe(address, f)` | calls `f(revision)` with the current revision of `address`, and again at each new revision. `f` gets the latest revision only, and the runtime client waits for a call of `f` to end before the next call. `rt.subscribe` returns a function that ends the calls. |
+| `rt.read(address, part)` | sends a read and returns a promise of the reply. `part` holds the fields of the request that name the part, such as `{ rows, columns }` or `{ path, ranges }`. In the reply, `kind` says which fields it has; `table` is an Arrow table, `values` an array and `bytes` a `Uint8Array`. A read that fails rejects the promise. |
+| `rt.write(address, value)` | sends a write, and returns at once. |
+| `rt.request(address, name, arguments)` | sends a request and returns a promise of its result. A request that fails rejects the promise. |
+
+`renderer(kind, draw)` adds a renderer to the client. The renderer below draws a view of the
+kind `note` that has a state `text`:
+
+```ts
+import { renderer } from './renderer'
+import { whole } from './runtime'
+
+export default renderer('note', (el, rt, view) => {
+  rt.subscribe(view.state.text, async () => {
+    el.textContent = String(whole(await rt.read(view.state.text)))
+  })
+})
+```
+
+`whole(reply)`, from `./runtime`, gives the value of a reply that holds a small value, such as a
+state: a number, a text, a list, or an object with the fields of a structure.
+
+The file of a renderer goes in `DataBrowserLive/src`, and `src/main.ts` imports it, as it
+imports `./metadata`. From then on, the client draws every view of that kind with it, and the command
+`window.open-view` offers `New note` once the host also has a view type of the kind `note`. A view
+whose kind has no renderer shows the name of its kind in its window.
+
+### The metadata table renderer
+
+`DataBrowserLive/src/metadata.ts` draws the kind `metadata`, which is declared in Julia with the
+input `items`, the output `selection`, and states such as `scrollTop`, `order` and `sort`. The
+renderer holds only the rows and the columns on screen, so a table of any size costs the same.
+It uses each part of the view in one place:
+
+```text
+    view.inputs.items ─────── rt.subscribe ────────▶ draw, at each new revision
+                              rt.read, the rows on screen
+    view.state.scrollTop ──── rt.read, once ───────▶ where to start
+    each other state ──────── rt.subscribe, ───────▶ which columns to show, where, how wide,
+                              rt.read                and sorted by which ones
+    view.outputs.selection ── rt.subscribe, ───────▶ which rows to mark as selected
+                              rt.read
+    a scroll, a sorted, ───── rt.write ────────────▶ the states
+      resized, moved or
+      hidden column
+    a click on a row ──────── rt.write ────────────▶ view.outputs.selection
+```
+
+Its function `draw` reads the rows that fit in the element, starting from the scroll position,
+and only the columns on screen:
+
+```ts
+const first = Math.floor(top / ROW_HEIGHT)
+const batch = await rt.read(view.inputs.items, {
+  rows: [first, first + Math.ceil(el.clientHeight / ROW_HEIGHT) + 1],
+  sort,
+  columns: [...new Set(['id', ...placed.map(column => column.name)])],
+})
+```
+
+The renderer learns the names of all the columns from a read of no rows, `{ rows: [0, 0] }`,
+at each new revision of the input. A field of `batch.table` with the metadata key `json` tells
+the renderer to read its cells as JSON. `batch.total` gives the height of the whole table,
+which the scroll bar needs, although the element holds only the read rows. The renderer calls
+`draw` after each new revision of `view.inputs.items`, after a scroll, and after a change of the
+size of the element.
+
+A click on a row writes the ids of the selected items to the output, with
+`rt.write(view.outputs.selection, selected)`. The selection holds ids, which keep their meaning
+when the rows change. The renderer also subscribes to the output, because the host or another
+view can write it too:
+
+```ts
+rt.subscribe(view.outputs.selection, async () => {
+  selected = (whole(await rt.read(view.outputs.selection)) ?? []).map(String)
+  draw()
+})
+```
+
+The renderer follows each state in the same way. For
+example, when a person moves a column, the renderer writes the new order with
+`rt.write(view.state.order, order)`: the workspace keeps it, and every window of the view shows
+it. The host sorts the rows, so after a click on the name of a column, the renderer writes the state
+`sort` and reads the rows on screen again, with the new `sort`.
+
+When a window closes, the client ends the subscriptions that its renderer made through `rt`.
+
+### Showing the data of items
+
+`DataBrowserLive/src/data.ts` draws the views that show the data of each item of the input `items`,
+whatever its type. It draws one section for each item, with its label and the type of its data. A
+*display*, a way to show one value, draws the data below them:
+
+| Display | View type | What it shows | What it reads |
+| --- | --- | --- | --- |
+| `table` | `TableView` | a table, or a grid of the first two dimensions of an array | the rows and columns, or the elements, on screen |
+| `image` | `ImageView` | the PNG or SVG image of the value, or an array with one pixel for each element | the image, or the elements of the array, with a step when it has more than 1024 in a dimension |
+| `text` | `TextView` | a text, bytes in hexadecimal, a single value, or what the REPL prints | the text in pieces as it scrolls, the first bytes, or the text of the REPL |
+| `page` | `PageView` | the HTML page of the value, in a sandboxed frame | the page |
+| `structure` | `StructureView` | one line for each field, which opens to show the value of the field | the first 200 fields, and the value under each open field with a longer `path` |
+
+`data.ts` first reads `{ path: [id, 'data'], rows: [0, 0], ranges: [[0, 0]], range: [0, 0], fields: [0, 0] }`,
+a part with no entries, to learn the kind of the data. The function `as` of a display gives the kind
+to cast the value to, if any. Every read of the display then asks for that kind.
+
+A new display needs one call of the function `display`. This one shows any value as JSON:
+
+```ts
+import { display, element } from './data'
+import { whole } from './runtime'
+
+display('json', {
+  fits: () => false,
+  draw: (body, { read }) => async () => body.replaceChildren(element('pre', '', JSON.stringify(whole(await read({}))))),
+})
+```
+
+`draw` returns the function that draws the value again after a new revision. The call also adds a
+renderer for the views of the kind `json`, and adds `json` to the displays offered by a `SmartView`.
+For each value, a `SmartView` (`smart.ts`) uses the display that the person chose for its type, from
+the state `views`. Otherwise, it uses a display whose `fits` returns true for the value. When
+several do, it uses the one added last, so `main.ts` imports `structure`, which fits every value,
+before the other displays.
+
+The state `expanded` holds the paths of the open fields.
+
+`rows.ts` selects rows. A person selects the rows of a table with the mouse, and the view writes
+them to its output `selection` once, at the release of the mouse: `{"a.csv":[[3,4,5],":"]}` for rows
+3 to 5 with every column, counted from 1, `{"a.csv":[":",":"]}` for every row, and `{}` for none. A
+view without this output selects no rows, and neither does a table that is a cast of the data or a
+field of it. In each table and grid that shows the data of an item, the view also tints the cells of
+the subitems of the item: those that a view selected, in this window or another one, and those that
+a script made. It reads `[id, "subitems"]` once for each revision of the input, and looks up the
+cells on screen in the ranges of each subitem.
+
+### Connections that close
+
+The router tries to connect to a host again every 200 ms after a connection closes. On the
+new connection it subscribes again to every address, so every subscriber is called again, and it
+sends again each read and each request that has no reply yet. A write made while the connection is closed is lost.

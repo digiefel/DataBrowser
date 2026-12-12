@@ -1,0 +1,562 @@
+/* Colors follow the system's light or dark appearance. */
+:root {
+  color-scheme: light dark;
+  --background: light-dark(#ffffff, #15161a);
+  --bar: light-dark(#f3f4f6, #1c1e23);
+  --line: light-dark(#d9dce2, #2b2e36);
+  --text: light-dark(#1b1e24, #dcdfe5);
+  --dim: light-dark(#6a7180, #868c99);
+  --hover: light-dark(#e6e8ed, #282b33);
+  --accent: light-dark(#2563eb, #6aa5ff);
+  --selected: light-dark(#dce8ff, #1d3252);
+  --mono: ui-monospace, 'SF Mono', Menlo, Consolas, monospace;
+  font: 12px/1.4 system-ui, sans-serif;
+}
+
+body {
+  margin: 0;
+  color: var(--text);
+  background: var(--background);
+  overflow: hidden;
+}
+
+[hidden] {
+  display: none !important;
+}
+
+button {
+  all: unset;
+  cursor: default;
+}
+
+kbd {
+  font: 11px var(--mono);
+  color: var(--dim);
+}
+
+/* The tiling layout: the screen of windows above the status bar. The lines between windows are the screen's background. */
+db-tiling {
+  display: flex;
+  flex-direction: column;
+  height: 100vh;
+}
+
+db-tiling > .screen {
+  position: relative;
+  flex: 1;
+  min-height: 0;
+  background: var(--line);
+}
+
+db-window {
+  position: absolute;
+  display: flex;
+  flex-direction: column;
+  background: var(--background);
+  outline: none;
+}
+
+/* The window with the keyboard focus has an accent frame. */
+db-window.focused::after {
+  content: '';
+  position: absolute;
+  inset: 0;
+  border: 1px solid var(--accent);
+  pointer-events: none;
+}
+
+/* While a window is dragged by its title bar, it fades, and a tinted preview shows where it would land.
+   The preview glides from one place to the next. The pages of HTML values let the pointer pass. */
+db-tiling.dragging,
+db-tiling.dragging * {
+  cursor: grabbing !important;
+}
+
+db-tiling.dragging iframe {
+  pointer-events: none;
+}
+
+db-window.carried {
+  opacity: 0.5;
+}
+
+.drop {
+  position: absolute;
+  z-index: 3;
+  box-sizing: border-box;
+  border: 2px solid var(--accent);
+  border-radius: 4px;
+  background: color-mix(in srgb, var(--accent) 18%, transparent);
+  pointer-events: none;
+  transition: left 80ms ease-out, top 80ms ease-out, width 80ms ease-out, height 80ms ease-out;
+}
+
+/* The title bar: the view's id and kind, then the buttons of the window. */
+db-window > header {
+  display: flex;
+  align-items: center;
+  flex: none;
+  height: 24px;
+  padding: 0 4px 0 8px;
+  gap: 6px;
+  background: var(--bar);
+  border-bottom: 1px solid var(--line);
+  color: var(--dim);
+  user-select: none;
+  white-space: nowrap;
+  overflow: hidden;
+}
+
+db-window > header .view {
+  font-weight: 600;
+}
+
+db-window.focused > header .view {
+  color: var(--text);
+}
+
+db-window > header .rename {
+  font: inherit;
+  font-weight: 600;
+  color: var(--text);
+  background: var(--background);
+  border: 1px solid var(--accent);
+  padding: 0 4px;
+  width: 16em;
+}
+
+db-window > header .kind {
+  flex: 1;
+}
+
+db-window > header button:not(.view) {
+  display: grid;
+  place-items: center;
+  width: 20px;
+  height: 20px;
+  margin-left: -4px;
+  border-radius: 4px;
+  opacity: 0;
+}
+
+db-window.focused > header button,
+db-window > header:hover button {
+  opacity: 1;
+}
+
+db-window > header button:hover,
+footer button:hover {
+  color: var(--text);
+  background: var(--hover);
+}
+
+db-window > header button[aria-pressed='true'] {
+  color: var(--accent);
+}
+
+db-window > div {
+  flex: 1;
+  min-height: 0;
+  overflow: auto;
+}
+
+/* A view that this client cannot draw shows the name of its kind. */
+db-window > .empty {
+  display: grid;
+  place-items: center;
+  color: var(--dim);
+}
+
+/* An empty screen shows one button, which opens a first window. */
+db-tiling > .screen > .blank {
+  position: absolute;
+  inset: 0;
+  margin: auto;
+  width: fit-content;
+  height: fit-content;
+  display: flex;
+  gap: 8px;
+  padding: 6px 10px;
+  color: var(--dim);
+}
+
+db-tiling > .screen > .blank:hover {
+  color: var(--text);
+  background: var(--hover);
+}
+
+db-tiling > .screen > .blank[hidden] {
+  display: none;
+}
+
+/* A border is grabbed over the line between two windows. */
+.border {
+  position: absolute;
+  z-index: 2;
+  cursor: row-resize;
+  user-select: none;
+}
+
+.border.right {
+  cursor: col-resize;
+}
+
+.border:hover {
+  background: color-mix(in srgb, var(--accent) 35%, transparent);
+}
+
+/* The status bar. */
+footer {
+  display: flex;
+  justify-content: space-between;
+  flex: none;
+  height: 22px;
+  padding: 0 4px;
+  background: var(--bar);
+  border-top: 1px solid var(--line);
+  color: var(--dim);
+  font-size: 11px;
+  user-select: none;
+}
+
+footer button {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  padding: 0 6px;
+}
+
+/* How far the workspace has got, between the two buttons. */
+footer .work {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  font-variant-numeric: tabular-nums;
+}
+
+footer .work.failed {
+  color: light-dark(#d1343f, #f0616d);
+}
+
+footer .work progress {
+  width: 80px;
+  height: 6px;
+}
+
+/* The picker: a text field over a list, above the windows. */
+db-picker {
+  position: fixed;
+  inset: 0;
+  z-index: 10;
+  display: flex;
+  justify-content: center;
+  align-items: flex-start;
+  padding-top: 14vh;
+  background: light-dark(rgb(0 0 0 / 0.12), rgb(0 0 0 / 0.4));
+}
+
+db-picker > div {
+  width: min(560px, 90vw);
+  background: var(--bar);
+  border: 1px solid var(--line);
+  border-radius: 8px;
+  box-shadow: 0 16px 48px rgb(0 0 0 / 0.35);
+  overflow: hidden;
+}
+
+db-picker input {
+  box-sizing: border-box;
+  width: 100%;
+  padding: 10px 12px;
+  border: 0;
+  border-bottom: 1px solid var(--line);
+  outline: none;
+  background: none;
+  color: var(--text);
+  font: 13px system-ui, sans-serif;
+}
+
+db-picker ul {
+  max-height: 50vh;
+  margin: 0;
+  padding: 4px;
+  overflow: auto;
+  list-style: none;
+}
+
+db-picker li {
+  display: flex;
+  align-items: baseline;
+  gap: 10px;
+  padding: 0 8px;
+  line-height: 26px;
+  border-radius: 4px;
+}
+
+db-picker li.current,
+db-picker li:hover {
+  background: var(--hover);
+}
+
+db-picker li.current {
+  background: var(--selected);
+}
+
+db-picker .detail {
+  flex: 1;
+  color: var(--dim);
+  font: 11px var(--mono);
+}
+
+db-picker b {
+  color: var(--accent);
+  font-weight: 600;
+}
+
+/* The plot: the label of the plot, which opens the picker of plots, and the status, above the figure. */
+.plot {
+  display: grid;
+  grid-template: auto minmax(0, 1fr) / auto minmax(0, 1fr);
+}
+
+.plot > span {
+  align-self: center;
+  overflow: hidden;
+  color: var(--dim);
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.plot > div {
+  grid-column: 1 / -1;
+  overflow: hidden;
+}
+
+.plot > button {
+  justify-self: start;
+  margin: 2px 4px 0;
+  padding: 1px 6px;
+  border-radius: 4px;
+  color: var(--dim);
+}
+
+.plot > button::after {
+  content: ' ▾';
+}
+
+.plot > button:hover {
+  color: var(--text);
+  background: var(--hover);
+}
+
+/* The status window: above the status bar, at its left, while the windows stay usable. */
+db-status {
+  position: fixed;
+  left: 8px;
+  bottom: 30px;
+  z-index: 9;
+  display: flex;
+  flex-direction: column;
+  width: min(620px, calc(100vw - 16px));
+  max-height: calc(100vh - 60px);
+  background: var(--bar);
+  border: 1px solid var(--line);
+  border-radius: 8px;
+  box-shadow: 0 16px 48px rgb(0 0 0 / 0.35);
+  outline: none;
+  font-variant-numeric: tabular-nums;
+}
+
+db-status header {
+  display: flex;
+  justify-content: space-between;
+  padding: 8px 12px;
+  border-bottom: 1px solid var(--line);
+  font-weight: 600;
+}
+
+db-status .close {
+  color: var(--dim);
+  padding: 0 4px;
+}
+
+db-status .status-body {
+  overflow: auto;
+  padding: 4px 12px 12px;
+}
+
+db-status h3 {
+  margin: 12px 0 4px;
+  color: var(--dim);
+  font-size: 11px;
+  font-weight: 600;
+}
+
+db-status .status-activity {
+  display: grid;
+  grid-template-columns: 80px 140px 1fr 70px;
+  align-items: center;
+  gap: 4px 10px;
+  margin-top: 8px;
+}
+
+/* The timeline: a line of 120 seconds for each measure, its scale from 0 to its top. */
+db-status .status-timeline {
+  display: grid;
+  grid-template-columns: 80px 1fr 70px;
+  align-items: center;
+  gap: 2px 10px;
+}
+
+db-status .status-timeline svg {
+  width: 100%;
+  height: 16px;
+  overflow: visible;
+}
+
+db-status .status-timeline polyline {
+  fill: none;
+  stroke: var(--accent);
+  stroke-width: 1.25;
+  vector-effect: non-scaling-stroke;
+}
+
+db-status .status-timeline .pause {
+  stroke: light-dark(#d1343f, #f0616d);
+  stroke-width: 2;
+  vector-effect: non-scaling-stroke;
+}
+
+db-status .status-activity progress {
+  width: 100%;
+  height: 6px;
+}
+
+db-status .numbers,
+db-status .rate,
+db-status td:not(:first-child),
+db-status th:not(:first-child) {
+  text-align: right;
+}
+
+db-status .rate {
+  color: var(--dim);
+}
+
+db-status table {
+  width: 100%;
+  border-collapse: collapse;
+  table-layout: fixed;
+}
+
+db-status th {
+  color: var(--dim);
+  font-weight: normal;
+}
+
+db-status th:first-child {
+  width: 40%;
+  text-align: left;
+}
+
+db-status td {
+  padding: 2px 0;
+  border-top: 1px solid var(--line);
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+db-status .failed,
+db-status .count {
+  color: light-dark(#d1343f, #f0616d);
+}
+
+db-status input {
+  box-sizing: border-box;
+  width: 100%;
+  padding: 4px 8px;
+  border: 1px solid var(--line);
+  border-radius: 4px;
+  outline: none;
+  background: var(--background);
+  color: var(--text);
+  font: inherit;
+}
+
+/* The error lines: every line is 22px high, as LINE_HEIGHT in status.ts. */
+db-status .status-list {
+  position: relative;
+  height: 154px;
+  margin-top: 4px;
+  overflow: auto;
+}
+
+db-status .status-spacer {
+  position: relative;
+}
+
+db-status .status-lines {
+  position: absolute;
+  left: 0;
+  right: 0;
+}
+
+db-status .status-line {
+  display: flex;
+  gap: 8px;
+  height: 22px;
+  line-height: 22px;
+  padding: 0 4px;
+  white-space: nowrap;
+}
+
+db-status .status-line:hover {
+  background: var(--hover);
+}
+
+db-status .status-line.cursor {
+  background: var(--selected);
+}
+
+db-status .twisty {
+  color: var(--dim);
+}
+
+db-status .status-line.expanded .twisty {
+  transform: rotate(90deg);
+}
+
+/* A long id, such as the path of a folder, leaves room for the summary. */
+db-status .id {
+  flex: none;
+  max-width: 45%;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  font-family: var(--mono);
+}
+
+db-status .id b {
+  color: var(--accent);
+}
+
+db-status .call {
+  color: var(--dim);
+}
+
+db-status .summary {
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+
+db-status .status-message {
+  max-height: 200px;
+  margin: 4px 0 0;
+  padding: 8px;
+  overflow: auto;
+  background: var(--background);
+  border: 1px solid var(--line);
+  border-radius: 4px;
+  font: 11px var(--mono);
+  white-space: pre-wrap;
+}
