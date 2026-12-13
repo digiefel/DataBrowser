@@ -206,7 +206,9 @@ same:
 The goal: a workspace of 1 million items reopens in under 1 s (`reopen_open_s` in
 `bench/status.txt`), and its windows can be used in under 2 s (`reopen_usable_s`). On 6 December
 2026 they took 1.39 s and 4.36 s. On 13 December 2026, `open_workspace` took 2 ms with 50,000 items and
-with 400,000, and the windows could be used after 0.12 s and 0.5 s.
+with 400,000, and the windows could be used after 0.11 s and 0.32 s. Most of what still grows is the first page of
+a tree, which sorts every item that it shows (0.15 s at 400,000 items), and the first read of a value,
+whose queries take longer the more values the store holds (0.1 s).
 
 | Step | What it does | State |
 | --- | --- | --- |
