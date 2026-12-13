@@ -11,14 +11,12 @@ say("started")
 Base.cumulative_compile_timing(true)
 using Revise
 using DataBrowser
-import DataBrowserCore.Workspace as Workspace
-using DataBrowserCore: visualize!, selection, views, TreeView, MetadataTable, SmartView
-using DataBrowserPlots: PlotView
-using DataBrowser: JSON
+# The environment of a person's project has DataBrowser only, so its packages are reached through it.
+using DataBrowser: JSON, visualize!, selection, TreeView, MetadataTable, SmartView, PlotView
 import Profile
+const Workspace = DataBrowser.DataBrowserCore.Workspace
 say("loaded")
 
-Base.set_active_project(joinpath(FOLDER, "Project.toml"))
 include(SCRIPT)
 say("project")
 compiled() = first(Base.cumulative_compile_time_ns()) / 1e9
@@ -41,11 +39,18 @@ Profile.init(; n=40_000_000, delay=0.002)
 const REPOSITORY = pkgdir(DataBrowser)
 function profiled()
     data, names = Profile.fetch(; include_meta=true), Dict{UInt64,Vector{String}}()
-    frames(ip) = get!(names, ip) do
-        ## Outermost first. A frame of DataBrowser, or of the project, has a name.
-        [string(f.func, " ", basename(String(f.file))) for f in reverse(Base.StackTraces.lookup(ip - 1))
-            if startswith(String(f.file), REPOSITORY) && !startswith(basename(String(f.file)), "host.jl")]
+    ## The name of a frame that counts: one of DataBrowser or of the project, or `[...]` for what a
+    ## library or Julia itself does below it.
+    function name(f)
+        file, func = String(f.file), String(f.func)
+        startswith(file, REPOSITORY) && return endswith(file, "host.jl") ? "" : string(func, " ", basename(file))
+        occursin("Compiler/", file) || occursin(r"jl_compile|LLVM|jl_type_infer|codegen", func) ? "[compile]" :
+            occursin(r"jl_gc|gc_mark|gc_sweep", func) ? "[GC]" : occursin("/DuckDB", file) || occursin("duckdb", func) ? "[DuckDB]" :
+            occursin("/LMDB", file) || startswith(func, "mdb_") ? "[LMDB]" : occursin("/Makie", file) ? "[Makie]" :
+            occursin("/Revise", file) || occursin("CodeTracking", file) ? "[Revise]" :
+            func in ("poptask", "jl_task_get_next", "task_done_hook") ? "[scheduler]" : ""
     end
+    frames(ip) = get!(() -> filter(!isempty, map(name, reverse(Base.StackTraces.lookup(ip - 1)))), names, ip)
     stacks, block = Dict{String,Int}(), UInt64[]
     i = 1
     while i <= length(data)
@@ -83,15 +88,19 @@ for line in eachline(stdin)
         open(joinpath(FOLDER, "report-$(rest[1]).json"), "w") do io
             JSON.print(io, (; name=rest[1], rss=rss(), live=Base.gc_live_bytes() ÷ 2^20, compile=compiled(),
                 gc=Base.gc_num().total_time / 1e9, stacks=profiled(),
-                timeline=Dict(String(k) => collect(timeline[k]) for k in keys(timeline))))
+                timeline=Dict(String(k) => collect(getproperty(timeline, k)) for k in propertynames(timeline))))
         end
         say("reported")
     elseif command == "memory"
         GC.gc(true)
         catalog = workspace.catalog
-        fields = sort!([String(f) => Base.summarysize(getfield(catalog, f)) ÷ 2^20 for f in fieldnames(typeof(catalog))
-            if !(getfield(catalog, f) isa Union{Function,Module})]; by=last, rev=true)
-        say("memory", JSON.json((; rss=rss(), live=Base.gc_live_bytes() ÷ 2^20, fields=first(fields, 12))))
+        ## The pages of each column that are in memory, without the text that they point to.
+        columns_of(x) = x isa Workspace.Column ? (x,) : x isa Workspace.Links ? (getfield(x, n) for n in fieldnames(typeof(x)) if getfield(x, n) isa Workspace.Column) : ()
+        bytes(column) = sum(n -> isassigned(column.pages, n) ? sizeof(column.pages[n]) : 0, eachindex(column.pages); init=0)
+        fields = sort!([String(f) => sum(bytes, columns_of(getfield(catalog, f)); init=0) / 2^20 for f in fieldnames(typeof(catalog))
+            if !isempty(columns_of(getfield(catalog, f)))]; by=last, rev=true)
+        columns = sum(last, fields; init=0.0)
+        say("memory", JSON.json((; rss=rss(), live=Base.gc_live_bytes() ÷ 2^20, columns, fields=first(fields, 12))))
     elseif command == "change"
         change!(source, parse(Int, rest[1]):parse(Int, rest[2]))
     elseif command == "close"

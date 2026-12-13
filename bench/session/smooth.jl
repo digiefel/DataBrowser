@@ -1,3 +1,12 @@
-# The function of the generated project that the benchmark edits while the workspace is open.
-smooth(x) = [sum(@view x[max(1, i - WIDTH):min(end, i + WIDTH)]) / (min(length(x), i + WIDTH) - max(1, i - WIDTH) + 1) for i in eachindex(x)]
+# The function of the generated project that the benchmark edits while the workspace is open: it
+# changes `weight`.
 const WIDTH = 5
+weight(n) = n
+function smooth(x)
+    result = similar(x)
+    for i in eachindex(x)
+        window = max(1, i - WIDTH):min(length(x), i + WIDTH)
+        result[i] = sum(@view x[window]) / weight(length(window))
+    end
+    return result
+end

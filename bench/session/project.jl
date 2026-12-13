@@ -11,6 +11,9 @@ using DataFrames: DataFrame
 using Dates, Random
 import WgpuMakie.Makie
 
+# The catalog, the values and the views of the workspace go to the folder of the benchmark.
+Base.set_active_project(joinpath(ENV["SESSION_FOLDER"], "Project.toml"))
+
 const DEVICES_PER_SITE, SITES_PER_CHIP, RUNS_PER_DEVICE = 10, 10, 20
 const ROWS = 200
 
@@ -35,9 +38,9 @@ DataBrowserAPI.id(::Lab) = "lab"
 DataBrowserAPI.label(::Lab) = "lab"
 function DataBrowserAPI.watch_source(lab::Lab, on_change; cancel_token)
     on_change(SourceChanges([Measurement(n, get(lab.versions, n, 1)) for n in 1:lab.count]; complete=true))
-    while !is_cancellation_requested(cancel_token)
-        isready(lab.changes) ? on_change(SourceChanges(take!(lab.changes))) : sleep(0.002)
-    end
+    ## A change is reported at once; the channel closes soon after the workspace does.
+    @async (while !is_cancellation_requested(cancel_token); sleep(0.2); end; close(lab.changes))
+    foreach(batch -> on_change(SourceChanges(batch)), lab.changes)
 end
 Base.read(lab::Lab, ids::Vector{String}) =
     Union{Nothing,Measurement}[(n = parse(Int, x[8:end]); Measurement(n, get(lab.versions, n, 1))) for x in ids if startswith(x, "lab/run")]

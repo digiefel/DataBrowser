@@ -79,17 +79,22 @@ function show_data(client, x)
     started = time()
     while true
         before = revision(client, DATA)
-        reply = read(client, DATA; path=[x], rows=[0, 40])
-        reply["working"] || return time() - started, reply
+        reply = read(client, DATA; path=[x, "data"], rows=[0, 40])
+        if !reply["working"]
+            haskey(reply, "table") || error("The data of $x is no table: $reply")
+            return time() - started, reply
+        end
         newer(client, DATA, before; timeout=60) || error("The data of $x did not come")
     end
 end
 
-"""Write `value` to a state of the tree; the seconds until the first page of the changed tree."""
+"""
+Write `value` to a state of the tree; the seconds until the first page of the changed tree. The
+host answers the messages of a client in their order, so the page is of the new state.
+"""
 function change_tree(client, state, value)
-    before, started = revision(client, TREE), time()
+    started = time()
     write!(client, "view/tree/state/$state", value)
-    newer(client, TREE, before)
     reply = read(client, TREE; rows=[0, PAGE])
     return time() - started, reply
 end
@@ -163,21 +168,34 @@ function report(host, name)
 end
 function memory(host, session)
     (_, value) = tell(host, "memory", "memory")
-    record(session, "memory RSS MiB", value["rss"]; live=value["live"], fields=JSON.json(value["fields"]))
+    record(session, "memory RSS MiB", value["rss"]; live=value["live"], columns=value["columns"], fields=JSON.json(value["fields"]))
 end
 
-"""Open the plot window of the selection `ids`; the seconds until its figure is drawn."""
+"""
+Select `ids`; the seconds until the plot window `window` has the messages that draw their figure.
+Each figure has a `start` of its own, the number of messages before it.
+"""
 function plot!(client, ids, window)
+    address = "plot/$window"
+    opened = revision(client, "$address/output") >= 0
+    start = opened ? read(client, "$address/output"; range=[0, 2^30])["start"] : -1
     started = time()
     select!(client, ids)
-    newer(client, "view/plot/input/items", -1)
-    state() = first(read(client, "plot/$window/status")["fields"])["value"]
-    if state() == "absent"
-        subscribe(client, "plot/$window/status")
-        subscribe(client, "plot/$window/output")
-        request(client, "plot/$window", "plot.open", Dict("view" => "plot", "width" => 800, "height" => 600))
+    if !opened
+        subscribe(client, "$address/status")
+        subscribe(client, "$address/output")
+        request(client, address, "plot.open", Dict("view" => "plot", "width" => 800, "height" => 600))
     end
-    return started
+    while true
+        before = revision(client, "$address/output")
+        reply = read(client, "$address/output"; range=[0, 2^30])
+        if reply["start"] > start && !isempty(reply["messages"])
+            write!(client, "$address/confirmed", reply["range"][2])
+            return time() - started
+        end
+        newer(client, "$address/output", before; timeout=1)
+        time() - started > 120 && error("No plot of $ids: ", read(client, "$address/status"))
+    end
 end
 
 function browse(client, host, session, rng)
@@ -217,33 +235,27 @@ function look(client, host, session, rng)
     for (name, ids) in ("open the first item" => runs[1:1], "open an item" => runs[2:25], "open an item again" => runs[2:25])
         spread(session, name, [(select!(client, [x]); first(show_data(client, x))) for x in ids])
     end
-    drawn(window, ids) = begin
-        before = revision(client, "plot/$window/output")
-        started = plot!(client, ids, window)
-        newer(client, "plot/$window/output", before; timeout=120) || error("No plot of $ids")
-        count = read(client, "plot/$window/output"; range=[0, revision(client, "plot/$window/output")])["range"][2]
-        write!(client, "plot/$window/confirmed", count)
-        time() - started
-    end
-    subscribe(client, "view/plot/input/items")
-    record(session, "first plot", drawn("a", runs[26:26]))
+    record(session, "first plot", plot!(client, runs[26:26], "a"))
     sleep(1)
-    spread(session, "plot another item", [(s = drawn("a", [x]); sleep(0.3); s) for x in runs[27:40]])
-    record(session, "plot 20 items", drawn("a", runs[41:60]))
+    seconds = [(s = plot!(client, [x], "a"); sleep(0.3); s) for x in runs[27:40]]
+    spread(session, "plot another item", seconds; each=join(round.(seconds; digits=2), ' '))
+    record(session, "plot 20 items", plot!(client, runs[41:60], "a"))
     sleep(1)
     report(host, "$session-look")
 end
 
 # The peak of `x` in the metadata, which `analyze` gives: it tells a new result from an old one.
-function follow_result(client, x, old; timeout=600)
-    started = time()
+function follow_result(client, x, old; timeout=60)
+    started, odd = time(), Ref("")
     while time() - started < timeout
         before = revision(client, DATA)
-        reply = read(client, DATA; path=[x], rows=[0, 40])
-        reply["working"] || reply["table"] == old || return time() - started, reply["table"]
+        reply = read(client, DATA; path=[x, "data"], rows=[0, 40])
+        ## While the new version is computed, the item can have no data.
+        !reply["working"] && haskey(reply, "table") && reply["table"] != old && return time() - started, reply["table"]
+        reply["working"] || haskey(reply, "table") || (odd[] = string(reply))
         newer(client, DATA, before; timeout=5)
     end
-    error("$x did not change")
+    error("$x did not change: ", odd[])
 end
 function idle(client)
     while true
@@ -267,9 +279,13 @@ function edit(client, host, session)
     started, before = time(), table(read(client, TREE; rows=[0, 0]))
     tell(host, "change $(ITEMS + 1) $(ITEMS + 1)")
     while true
-        rows = read(client, DATA; path=["lab/run$(lpad(ITEMS + 1, 8, '0'))"], rows=[0, 0])
-        rows["kind"] == "scalar" || break
-        sleep(0.01)
+        ## A read of an item that the workspace does not have yet gives an error.
+        try
+            read(client, DATA; path=["lab/run$(lpad(ITEMS + 1, 8, '0'))", "data"], rows=[0, 40])["working"] || break
+        catch error
+            error isa ErrorException && occursin("no item", error.msg) || rethrow()
+        end
+        sleep(0.005)
     end
     record(session, "new measurement: can be opened", time() - started)
     many = min(1000, ITEMS ÷ 2)
@@ -283,7 +299,7 @@ function edit(client, host, session)
     old = reply["table"]
     started = time()
     path = joinpath(FOLDER, "smooth.jl")
-    write(path, replace(read(path, String), "WIDTH) + 1)" => "WIDTH) + 1.5)"))
+    write(path, replace(read(path, String), "weight(n) = n" => "weight(n) = n + 0.5"))
     (seconds, _) = follow_result(client, x, old; timeout=120)
     record(session, "code edit: shown item updates", seconds)
     record(session, "code edit: idle", idle(client) - started)

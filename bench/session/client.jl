@@ -15,14 +15,19 @@ struct Client
 end
 function Client(path::String)
     client = Client(Sockets.connect(path), Dict{String,Int}(), Dict{Int,Dict}(), Threads.Condition(), Ref(0))
-    errormonitor(@async while !eof(client.socket)
-        message = MsgPack.unpack(read(client.socket, ltoh(read(client.socket, UInt32))))
-        @lock client.changed begin
-            message["op"] == "revision" && (client.revisions[message["address"]] = message["revision"])
-            number = get(message, "request", nothing)
-            number === nothing || (client.replies[number] = message)
-            notify(client.changed)
+    errormonitor(@async begin
+        while !eof(client.socket)
+            message = MsgPack.unpack(read(client.socket, ltoh(read(client.socket, UInt32))))
+            @lock client.changed begin
+                message["op"] == "revision" && (client.revisions[message["address"]] = message["revision"])
+                number = get(message, "request", nothing)
+                number === nothing || (client.replies[number] = message)
+                notify(client.changed)
+            end
         end
+        ## The host ended: whoever waits for a reply stops.
+        close(client.socket)
+        @lock client.changed notify(client.changed)
     end)
     return client
 end
@@ -44,6 +49,7 @@ function ask(client::Client, message)
     send(client, merge(Dict{String,Any}("request" => number), message))
     reply = @lock client.changed begin
         while !haskey(client.replies, number)
+            isopen(client.socket) || error("The host ended")
             wait(client.changed)
         end
         pop!(client.replies, number)
