@@ -8,7 +8,7 @@ current.
 
 Today the workspace saves its catalog to `catalog.lmdb` while it runs, and opening reads a part of it
 only when something needs that part. It also writes the items that each publish changes to `catalog.duckdb`, which
-`query_items` reads. Next, each view keeps its own order. The roadmap
+`query_items` reads, and each view keeps its own order. The roadmap
 item "Open a workspace with no work per item" in [0.2.3](../roadmap.md) tracks the work.
 
 ## What the user gets
@@ -85,15 +85,16 @@ Step 2 adds two keys: an id gives its id key, and a kind of computation and a ty
 code revision and the keys of their computations. The writer changes each entry in place, so the
 file always holds the current state.
 
-Neither file keeps an order. An order belongs to the view that shows the items, as each window of a
-file manager sorts its own folder, and the cost of an order follows the group that the view shows,
-whatever the size of the workspace.
-
 ### The order of a view
 
 Each view orders what it shows with its state `sort`, the text of a SQL `ORDER BY` over the columns
-of the table `items` of `catalog.duckdb`. A page of a view, or of a group in a view, is one query
-with a limit, which Core runs for the view: [views.md, section 4.4](views.md#44-how-core-answers-a-page).
+of the table `items` of `catalog.duckdb`. `catalog.lmdb` keeps this order under the id of the view, so
+that neither a page nor a reopen sorts the items again:
+[views.md, section 4.4](views.md#44-how-core-answers-a-page).
+
+TODO(scale): a view with a filter sorts every item again after a change of one item.
+
+TODO(catalog): a session that did not close loses the orders, and each view then sorts its items once.
 
 ### What the catalog keeps in memory
 
@@ -206,9 +207,9 @@ same:
 The goal: a workspace of 1 million items reopens in under 1 s (`reopen_open_s` in
 `bench/status.txt`), and its windows can be used in under 2 s (`reopen_usable_s`). On 6 December
 2026 they took 1.39 s and 4.36 s. On 13 December 2026, `open_workspace` took 2 ms with 50,000 items and
-with 400,000, and the windows could be used after 0.11 s and 0.32 s. Most of what still grows is the first page of
-a tree, which sorts every item that it shows (0.15 s at 400,000 items), and the first read of a value,
-whose queries take longer the more values the store holds (0.1 s).
+with 400,000, and the windows could be used after 0.08 s and 0.14 s. The first page of a tree took 13 ms and 15 ms, since
+it comes from the order that the session before saved. Most of what still grows is the first read of a value, whose
+queries take longer the more values the store holds (0.1 s).
 
 | Step | What it does | State |
 | --- | --- | --- |
@@ -218,9 +219,10 @@ whose queries take longer the more values the store holds (0.1 s).
 | 4 | Opening checks the code of the computations by reading, from `catalog.lmdb`, only the computations whose code changed | done |
 | 5 | Opening reads the computations, their edges and the members of the groups a page at a time too, and closing goes over no value | done |
 | 6 | `catalog.duckdb` is written through the bounded write queue of DataBrowserCache, all its tables in one transaction | next |
-| 7 | `read(workspace, view)` of each view takes its items from the order that the view keeps; no view writes SQL | after 6 |
-| 8 | The labels, ids and metadata of the items stay in the files, and windows read those that they show (300 MB at 1 million items) | after 7 |
-| 9 | No pass of the bookkeeper holds the interactive thread long enough to delay a window | after 8 |
+| 7 | Each view that lists items of the workspace keeps its order in `catalog.lmdb`, and reads its pages from it | done |
+| 8 | `read(workspace, view)` reads what a view shows; no view writes SQL | after 6 |
+| 9 | The labels, ids and metadata of the items stay in the files, and windows read those that they show (300 MB at 1 million items) | after 8 |
+| 10 | No pass of the bookkeeper holds the interactive thread long enough to delay a window | after 9 |
 
 Each step ends with `bench/status.txt` measured and committed.
 
@@ -229,16 +231,12 @@ Each step ends with `bench/status.txt` measured and committed.
 1. **How a view says which part of its items it shows.** [views.md](views.md#22-the-fields-of-a-view)
    gives a view the state fields `first` and `count`: a tree with `first=101, count=50` shows 50
    lines from line 101. Today a client asks for `rows` instead. What should a view hold?
-2. **Where the order of a view lives, and until when.** Each view keeps its own order. In step 7,
-   Core keeps it as a table of DuckDB that holds the ids of the view in their order, made again
-   after the items or the view change. When should Core drop it: when the view is removed, or
-   also while no window shows it?
-3. **The stamp that keeps the two files in step.** Rule 1 above saves a stamp in both files when
+2. **The stamp that keeps the two files in step.** Rule 1 above saves a stamp in both files when
    the workspace closes, so that the next opening knows `catalog.duckdb` holds what `catalog.lmdb`
    holds. Nothing should be saved at close. How should opening know that the two files agree?
-4. **What a filter is.** A tree filters today by words, by tags and by conditions on metadata
+3. **What a filter is.** A tree filters today by words, by tags and by conditions on metadata
    (`MetadataCondition`). [views.md](views.md#41-one-form-for-code-and-the-window) plans
    conditions written as `:pulse => >=(2)`. Which of these stays?
-5. **The input of a tree.** [views.md](views.md#23-workspace-views) says a tree shows every item,
+4. **The input of a tree.** [views.md](views.md#23-workspace-views) says a tree shows every item,
    needs no input, and `AllItems` goes away. Today a tree can also show the items of another
    view, such as its selection. Should a tree keep its input?

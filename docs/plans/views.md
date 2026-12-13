@@ -565,8 +565,16 @@ The `read` of a view writes no SQL other than its `sort`, opens no table and hol
 
 #### The order that each view keeps
 
-Each view keeps the order of its items: Core sorts and filters them once, in DuckDB, and each later
-`read` of the view takes from that order. Core sorts them again after the items or the view change.
+Each view instance keeps the order of its items: Core sorts and filters them once, in DuckDB, and
+each later `read` of the view takes its page from that order without sorting again. Core sorts them
+again after the sort, the filter or the items of the view change, and when one item changes, Core
+moves it to its new place without sorting the rest.
+
+The state of a view, such as its `sort`, `filter`, `groupby` and `expanded`, is what the person
+chose: it is small, and `databrowser.toml` keeps it. The order follows from that state and the
+workspace, and its size follows the number of items, so `catalog.lmdb` keeps it under the id of the
+view instance, written periodically with the rest of the file. A reopen therefore does not sort
+again, and a lost order costs one sort.
 
 ```text
   read(workspace, view)        Core                                 catalog.duckdb

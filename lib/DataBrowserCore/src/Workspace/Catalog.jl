@@ -49,7 +49,7 @@
 const CATALOG_FILENAME = "catalog.lmdb"
 
 # The version of the layout of the entries; a file of another version is emptied.
-const CATALOG_VERSION = UInt32(13)
+const CATALOG_VERSION = UInt32(14)
 
 # The version of the layout of an entry of the selections, the first bytes of the entry; an entry
 # of another version is dropped.
@@ -778,7 +778,8 @@ function save_changes!(workspace::Workspace)::Nothing
     ## While work remains, a batch at most every `WRITE_INTERVAL` seconds: each commit waits for the
     ## disk, about 10 to 30 ms on macOS, and holds a thread that a worker could use meanwhile.
     working = workspace.running + length(workspace.catalog.queue) > 0
-    (catalog_file === nothing || (@atomic catalog_file.writing) || !has_changes(workspace.catalog) ||
+    orders = !working && catalog_file !== nothing && @atomic catalog_file.orders_changed
+    (catalog_file === nothing || (@atomic catalog_file.writing) || !(orders || has_changes(workspace.catalog)) ||
         working && time() - catalog_file.taken_at < WRITE_INTERVAL) && return nothing
     catalog_file.taken_at = time()
     ## TODO(catalog): a metadata value that the catalog cannot save stops the saving of the whole
@@ -795,6 +796,7 @@ function save_changes!(workspace::Workspace)::Nothing
     @atomic catalog_file.writing = true
     Threads.@spawn try
         write_batch!(catalog_file, batch)
+        orders && save_orders!(workspace, catalog_file)
         @atomic catalog_file.writing = false
         wake_bookkeeper!(workspace)
     catch error
@@ -814,6 +816,7 @@ function close_catalog!(workspace::Workspace, stamp::UInt64)::Nothing
     end
     try
         has_changes(workspace.catalog) && write_batch!(catalog_file, take_batch!(catalog_file, workspace.catalog))
+        stamp == 0 || save_orders!(workspace, catalog_file; closing=true)
         stamp == 0 || @lock WRITE_LOCK transaction(txn -> LMDB.put!(txn, catalog_file.info, "closed", Ref(stamp)), catalog_file.env)
     catch error
         @error "The catalog of the workspace could not be saved: the next session reads what it saved before" exception=(error, catch_backtrace())
@@ -892,8 +895,14 @@ function open_catalog_file(path::AbstractString, project::AbstractProject; rebui
         notes = LMDB.Database(txn, "$prefix notes"; flags=integer)
         (rebuild || version != CATALOG_VERSION) && LMDB.drop(txn, notes)
         push!(dbs, notes)
+        for (name, flags) in (("orders", LMDB.MDB_CREATE), ("order_blocks", integer))
+            db = LMDB.Database(txn, "$prefix $name"; flags)
+            (rebuild || version != CATALOG_VERSION) && LMDB.drop(txn, db)
+            push!(dbs, db)
+        end
+        dbs
     end
-    return CatalogFile(env, dbs..., IdDict{Type,UInt32}(), Type[], ReentrantLock(), Batch(), false, 0.0)
+    return CatalogFile(env, dbs..., IdDict{Type,UInt32}(), Type[], ReentrantLock(), Batch(), false, 0.0, false)
 end
 
 # Call `f(key, io)` for each entry of `db`, with its key of type `K`, a number or a `String`, where
@@ -1119,7 +1128,7 @@ end
 # Remove every entry of `catalog` but its selections, which keeps its version.
 function empty_catalog_file!(catalog_file::CatalogFile)::Nothing
     @lock WRITE_LOCK transaction(catalog_file.env) do txn
-        foreach(db -> LMDB.drop(txn, db), (catalog_file.items, catalog_file.computations, catalog_file.edges, catalog_file.values, catalog_file.members, catalog_file.taken, catalog_file.types, catalog_file.ids, catalog_file.coded, catalog_file.listed, catalog_file.notes))
+        foreach(db -> LMDB.drop(txn, db), (catalog_file.items, catalog_file.computations, catalog_file.edges, catalog_file.values, catalog_file.members, catalog_file.taken, catalog_file.types, catalog_file.ids, catalog_file.coded, catalog_file.listed, catalog_file.notes, catalog_file.orders, catalog_file.order_blocks))
         LMDB.delete!(txn, catalog_file.info, "counts")
         LMDB.delete!(txn, catalog_file.info, "closed")
         LMDB.delete!(txn, catalog_file.info, "sources")
@@ -1188,7 +1197,13 @@ function write_items!(workspace::Workspace, version::Version, unwritten::Set{IdK
     for (name, cells) in version.metadata
         add_cells!(rows, keys, name, cells)
     end
-    isempty(rows) || edit!(fetch(workspace.items.table), rows)
+    isempty(rows) && return nothing
+    table = fetch(workspace.items.table)
+    note_changes!(workspace, unwritten)
+    before = copy(table.columns)
+    edit!(table, rows)
+    ## A metadata column of another type sorts every item in another way.
+    note_changes!(workspace, unwritten; all=any(((name, sql),) -> table.columns[name] != sql, before))
     return nothing
 end
 
@@ -1219,6 +1234,7 @@ function write_items!(items::Items, workspace::Workspace)::Nothing
     tags, unwritten, wrote = nothing, Set{IdKey}(), time()
     try
         table = fetch(items.table)
+        open_orders!(workspace)
         ## Tables that do not hold the last session get every item.
         table.kept || @lock items.lock union!(items.unwritten, eachkey(IdKey, length((@atomic items.version).catalog.ids)))
         while true

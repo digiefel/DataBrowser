@@ -403,10 +403,10 @@ selection model.
   ([#4](https://github.com/digiefel/MeasurementBrowser/pull/4))
 - [x] Sort the members of each group of a tree view by a list of keys, each ascending or
   descending: the state `sort` of `TreeView`.
-- [ ] Sort a view by any SQL `ORDER BY` over the table `items` of `catalog.duckdb`, so that a page
-  of a million items is one query
-  ([views](plans/views.md#44-how-core-answers-a-page)). A `MetadataTable` of every
-  item reads its pages so; a tree view still sends the ids of each list that it shows to DuckDB.
+- [x] Sort a view by any SQL `ORDER BY` over the table `items` of `catalog.duckdb`. The workspace
+  keeps the order of each view in `catalog.lmdb`, so that a page, a change of one item and a reopen do
+  not sort the items again ([architecture](ARCHITECTURE.md#saving-and-reopening)).
+- [ ] Move only the items that changed in a view with a filter too. Today it sorts every item again.
 - [x] Show the metadata of every item in one table, `MetadataTable`, with one column for each metadata
   key.
   A person sorts the table, and resizes, moves and hides its columns, and the workspace keeps

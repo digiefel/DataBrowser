@@ -210,15 +210,24 @@ end
 StructureView(; items=FixedItems(String[]), expanded::Vector{String}=String[]) = StructureView(items, expanded)
 DataBrowserAPI.kind(::Type{StructureView}) = :structure
 
-# The ids in the rows `rows` of `input`, and the number of all its rows, in the order of `sort`, the
-# text of a SQL `ORDER BY`, or of the input when `sort` is empty. A read of `AllItems`, and a sorted
-# read, query `catalog.duckdb`, once it holds what the workspace published last.
-# TODO(scale): a sorted read of an input other than `AllItems` copies its ids to DuckDB.
-function item_rows(workspace::Workspace, input::ViewInput, rows, sort::AbstractString)
+# The ids in the rows `rows` of `input`, the input of the view `id`, and the number of all its rows, in
+# the order of `sort`, the text of a SQL `ORDER BY`, or of the input when `sort` is empty. A read of
+# `AllItems`, and a sorted read, take them from the order that the view keeps (see Orders.jl), once
+# `catalog.duckdb` holds what the workspace published last.
+function item_rows(workspace::Workspace, id::AbstractString, input::ViewInput, rows, sort::AbstractString)
     given = input isa AllItems ? nothing : items(workspace, input)
     given === nothing || !isempty(strip(sort)) ||
         return length(given), given[within(rows, length(given))]
-    return sorted_items(written_table(workspace), sort, rows === nothing ? nothing : max(first(rows), 1):last(rows); ids=given)
+    states = (; expanded=String[], collapsed=String[], failed="show", sort=String(sort), filter="", tagged=Dict{String,String}(),
+        conditions=MetadataCondition[], groupby=nothing)
+    return read_tables(written_table(workspace)) do run, stage
+        order = view_order(workspace, id)
+        @lock order.lock begin
+            ordered!(run, stage, workspace, String(id), order, states, given, (; words=Pair{Bool,String}[], seeks=false, narrowed=false))
+            total, at = list_length(get(order.lists, (missing, "all"), OrderBlock[])), (missing, "all")
+            total, list_ids(workspace, order, at, list_keys(orders_file(workspace), order, at, within(rows, total)))
+        end
+    end
 end
 
 # The cells of the items `ids` in `version`, in the columns `names` of the input of a view: `id`,
@@ -1114,9 +1123,8 @@ the value, with these exceptions:
 - `text/plain` shows an array or a dictionary cut to one screen, as the REPL does, and any other
   representation takes the time of the whole value;
 - the first read of items with a `sort`, and the first after another `sort`, sorts every item of
-  the input. When items joined or left the input since the last read, a read with the same `sort`
-  goes once through the ids of the input and sorts the items that joined. The workspace keeps the
-  last order of each view;
+  the input. The workspace keeps the last order of each view, also when it closes, and moves only
+  the items that change. A view with items of its own sorts them again after a change;
 - the first read of the data of an item reads the whole item from its store.
 """
 function read(workspace::Workspace, address::AbstractString; path=(), rows=nothing, columns=nothing, asked...)
@@ -1261,7 +1269,7 @@ function read(workspace::Workspace, address::AbstractString; path=(), rows=nothi
             found = (; kind=:items, table, total)
         else
             version = published(workspace)
-            total, ids = item_rows(workspace, input, rows, get(asked, :sort, ""))
+            total, ids = item_rows(workspace, split(address, '/')[2], input, rows, get(asked, :sort, ""))
             found = (; kind=:items, table=TablePart(workspace, version, ids, columns), total)
         end
     end

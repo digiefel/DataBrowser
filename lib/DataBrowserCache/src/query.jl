@@ -222,62 +222,13 @@ query_items(table::ItemDatabase, predicate::AbstractString)::Vector{String} = @l
     String[String(x.id) for x in _execute_on_duckdb_threads(table.reader, "SELECT id FROM items WHERE $(predicate)")]
 end
 
-# The condition on `states` of the items that `AllItems` gives.
-const LISTED = "shelf IN ('tree', 'failed')"
-
-"""
-    sorted_items(table::ItemDatabase, sort, rows; ids=nothing) -> (total, ids)
-
-The ids of the items of `table` in the order of `sort`, the text of a SQL `ORDER BY` over the
-columns of the table `items`, such as `"pulse DESC, label"`, and their number, `total`. Without
-`ids`, the items are those that the tree views show, with the failed reads (the column `shelf`
-of `states`), and items that tie keep the order in which they came to the workspace. With `ids`, they are these ids, which
-keep their order when they tie, and an id that the table does not have sorts as a row of missing
-values. `rows`, a range of positions in the order or `nothing` for all, chooses the ids returned.
-
-A `sort` that is not a valid `ORDER BY`, such as one that names a column that the table does not
-have, throws an `ArgumentError` with the message of DuckDB.
-"""
-function sorted_items(table::ItemDatabase, sort::AbstractString, rows::Union{Nothing,AbstractUnitRange}; ids=nothing)
-    page = rows === nothing ? "" : " LIMIT $(length(rows)) OFFSET $(first(rows) - 1)"
-    sort = isempty(strip(sort)) ? "" : "$sort, "
-    ## The columns of the other tables have names that start with `_`, so that the names in `sort`
-    ## are those of `items`.
-    @lock table.reading begin
-        connection = table.reader
-        if ids === nothing
-            total = only(_execute_on_duckdb_threads(connection, "SELECT count(*) AS n FROM states WHERE $LISTED")).n
-            sql = "SELECT id AS _found FROM items JOIN (SELECT id AS _id, position AS _position FROM states WHERE $LISTED) ON _id = items.id " *
-                "ORDER BY $(sort)_position$page"
-        else
-            _run(connection, "CREATE OR REPLACE TEMP TABLE _given (_id VARCHAR, _position BIGINT)")
-            _append_table!(connection, "_given") do appender
-                for (n, x) in enumerate(ids)
-                    DuckDB.append(appender, x)
-                    DuckDB.append(appender, n)
-                    DuckDB.end_row(appender)
-                end
-            end
-            total = length(ids)
-            sql = "SELECT _id AS _found FROM _given LEFT JOIN items ON items.id = _id ORDER BY $(sort)_position$page"
-        end
-        found = try
-            String[String(row._found) for row in _execute_on_duckdb_threads(connection, sql)]
-        catch error
-            error isa ErrorException || rethrow()
-            throw(ArgumentError("The sort \"$sort\" cannot order the items: $(sprint(showerror, error))"))
-        end
-        return Int(total), found
-    end
-end
-
 """
     read_tables(f, table::ItemDatabase)
 
 Call `f(run, stage)` with the reader of `table`, in one transaction, so that every query of `f`
 sees the same commit; when `f` throws, nothing that it made stays. `run(sql, parameters=())` runs a
-statement and gives its rows as a named tuple of columns, and `stage(name, ids)` fills a temporary table `name` with the columns `_id`
-and `_position`, the ids `ids` and their positions in it. Temporary tables stay with the reader
+statement and gives its rows as a named tuple of columns, and `stage(name, columns)` fills a temporary table `name` with `columns`, a
+named tuple of vectors of text or of integers. Temporary tables stay with the reader
 until a later call replaces them, so a later call of `f` can read what an earlier one made.
 """
 function read_tables(f, table::ItemDatabase)
@@ -293,12 +244,12 @@ function read_tables(f, table::ItemDatabase)
                 DBInterface.close!(result)
             end
         end
-        function stage(name, ids)
-            _run(connection, "CREATE OR REPLACE TEMP TABLE $name (_id VARCHAR, _position BIGINT)")
+        function stage(name, columns)
+            sql = (string(column, eltype(cells) <: Integer ? " BIGINT" : " VARCHAR") for (column, cells) in pairs(columns))
+            _run(connection, "CREATE OR REPLACE TEMP TABLE $name ($(join(sql, ", ")))")
             _append_table!(connection, name) do appender
-                for (n, x) in enumerate(ids)
-                    DuckDB.append(appender, x)
-                    DuckDB.append(appender, n)
+                for row in zip(columns...)
+                    foreach(x -> DuckDB.append(appender, x), row)
                     DuckDB.end_row(appender)
                 end
             end

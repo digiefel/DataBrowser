@@ -24,7 +24,7 @@ using DataBrowserAPI: metadata_dict
 
 using DataBrowserCache: ProjectCacheSchemaError, MemoryCache, memory_limit, drop!
 import DataBrowserCache
-import DataBrowserCache: query_items, sorted_items, read_tables, checkpoint!, edit!, ItemDatabase, ItemRow
+import DataBrowserCache: query_items, read_tables, checkpoint!, edit!, ItemDatabase, ItemRow
 import DataBrowserAnnotations: Tags
 import DataBrowserAnnotations.Tags: Tag, TagState, Untagged
 import ..DataBrowserCore
@@ -402,17 +402,13 @@ mutable struct Views
     @atomic closed::Bool
 end
 
-# What the tree views of one workspace keep: for each tree view, by its id, what it kept from its
-# last read (see `ViewTree`); and `hooked`, what `DataBrowserAPI.groupby` answered for each type of
-# the values (see `groups_by`).
-
 # One list of ids as a tree view shows it, at one place of the tree: the first level
 # (`group = missing`), or the members of an expanded group, in the variant `variant` of the list
 # (see "Reading the lines of a tree" in Tree.jl). `length` is the number of its ids, `positions`
 # holds the positions of the expanded groups that open there, `inner` the lists shown under each
 # of them, and `after` the number of lines of this list up to the last line under each of them.
 # `height` is the number of lines of the list, and `passed` whether a group above it passes the
-# filters of the view, or the view has none. DuckDB holds the ids themselves.
+# filters of the view, or the view has none. The order of the view holds the ids themselves.
 struct Shown
     group::Union{Missing,String}
     variant::String
@@ -425,21 +421,66 @@ struct Shown
     passed::Bool
 end
 
-# What one tree view keeps from its last read: the shape of its lines, `shape`; `key`, what DuckDB
-# made its tables and the shape from (see `lines`); and `counts`, the number of the ids that show
-# under each item that a read returned since then.
-mutable struct ViewTree
-    key::Any
-    shape::Shown
-    const counts::Dict{String,Int}
+# A block of a list of an order: its number and the number of its keys, then the keys of its items,
+# or `nothing` once only `catalog.lmdb` holds them; and whether `catalog.lmdb` has a block with this
+# number. The vector of keys never changes: a block that changes gets another one.
+mutable struct OrderBlock
+    const number::Int32
+    const count::Int
+    keys::Union{Nothing,Vector{Int32}}
+    saved::Bool
 end
-ViewTree() = ViewTree(nothing, Shown(missing, "all", 0, 0, Int[], Shown[], Int[], 0, true), Dict{String,Int}())
+OrderBlock(number, keys::Vector{Int32}; saved::Bool=false) = OrderBlock(number, length(keys), keys, saved)
 
-struct Trees
-    views::Dict{String,ViewTree}
-    hooked::Dict{Type,Bool}
+# A list of an order: the id of its group, or `missing` for the first level, and its variant (see
+# "Reading the lines of a tree" in Tree.jl).
+const ListKey = Tuple{Union{Missing,String},String}
+
+# The order of the items of one view, which each read of the view takes its page from (see Orders.jl).
+mutable struct ViewOrder
+    ## Held by each read of the view, and to save the order.
+    const lock::ReentrantLock
+    ## The number of the order in `catalog.lmdb`, and the highest number of its blocks.
+    const number::Int32
+    next::Int32
+    ## What the lists follow: the sort and the filters (see `order_key`), the ids of the input of the
+    ## view, or `nothing` for every item of the workspace, and the expanded groups.
+    key::Union{Nothing,String}
+    given::Union{Nothing,Vector{String}}
+    expanded::Vector{String}
+    const lists::Dict{ListKey,Vector{OrderBlock}}
+    ## In each list, the items that can open: their positions, their ids and whether they pass.
+    const opening::Dict{ListKey,Vector{Tuple{Int,String,Bool}}}
+    ## The shape of the lines of a tree, or `nothing` after a change, and the number of the ids that
+    ## show under each item that a read returned since then.
+    shape::Union{Nothing,Shown}
+    const counts::Dict{String,Int}
+    ## Whether only `catalog.lmdb` holds the order, as the last session saved it; whether it changed
+    ## since it was saved; and the numbers of the saved blocks that it no longer has.
+    saved::Bool
+    unsaved::Bool
+    const freed::Vector{Int32}
+    ## Under the lock of the trees: the number of the keys of the lists, the items that changed
+    ## since the last read, and whether the next read has to sort every item.
+    total::Int
+    changed::Set{Int32}
+    stale::Bool
 end
-Trees() = Trees(Dict{String,ViewTree}(), Dict{Type,Bool}())
+ViewOrder(number::Integer) = ViewOrder(ReentrantLock(), number, 0, nothing, nothing, String[], Dict(), Dict(), nothing, Dict(), false, false, Int32[], 0, Set{Int32}(), false)
+
+# What the workspace keeps to list its items in views: the order of each view, by its id; what
+# `DataBrowserAPI.groupby` answered for each type of the values (see `groups_by`); whether
+# `open_orders!` ran, the file that holds the saved orders, and the highest number of an order; and
+# the digest of the tags (see `tags_digest`).
+mutable struct Trees
+    const views::Dict{String,ViewOrder}
+    const hooked::Dict{Type,Bool}
+    opened::Bool
+    file::Union{Nothing,CatalogFile}
+    number::Int32
+    digest::Pair{Any,String}
+end
+Trees() = Trees(Dict{String,ViewOrder}(), Dict{Type,Bool}(), false, nothing, 0, nothing => "")
 
 """
     OpenSource(source, idkey)
@@ -697,6 +738,7 @@ include("Workspace/Status.jl")
 include("Workspace/Calls.jl")
 include("Workspace/Values.jl")
 include("Workspace/Views.jl")
+include("Workspace/Orders.jl")
 include("Workspace/Tree.jl")
 
 end

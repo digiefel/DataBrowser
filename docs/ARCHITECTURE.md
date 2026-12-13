@@ -681,6 +681,7 @@ and clears its outputs; `settle!` then wakes downstream readers in `propagate!`:
 | [`Pipeline.jl`](code/lib/DataBrowserCore/src/Workspace/Pipeline.md) | Source items, `SourceGroup`, versions, group member resolution, conflict detection, and metadata columns |
 | [`Evaluate.jl`](code/lib/DataBrowserCore/src/Workspace/Evaluate.md) | Revisions, `reuse_if_unchanged!`, `DESCRIBE` jobs, `Stored`, `Members`, `recompute_unstored!`, stores, `check_code!`, and `evaluate` |
 | [`Catalog.jl`](code/lib/DataBrowserCore/src/Workspace/Catalog.md) | Saving the catalog to `catalog.lmdb` after each pass, loading them on opening, the selections, and `query_items` |
+| [`Orders.jl`](code/lib/DataBrowserCore/src/Workspace/Orders.md) | The order of each view that lists items: sorting it, moving the items that changed, and saving it to `catalog.lmdb` |
 | [`CodeRevisions.jl`](code/lib/DataBrowserCore/src/CodeRevisions.md) | Reachable-code hashing and untracked-code warnings |
 
 ## Stores, saving, and reopening
@@ -805,8 +806,8 @@ that was written. The session state of the catalog (`process_methods`, `code`, `
 `execution`, running, wait, priority, queue, and propagation worklists) are never saved.
 
 Each project keeps its own databases in `catalog.lmdb` (`items`, `computations`,
-`edges`, `values`, `members`, `taken`, `types`, `info`, `selections`, `ids`, `coded`, `listed` and
-`notes`),
+`edges`, `values`, `members`, `taken`, `types`, `info`, `selections`, `ids`, `coded`, `listed`,
+`notes`, `orders` and `order_blocks`),
 named by a hash of `project_name(project)`. `listed` repeats the owner and the fingerprint of each
 item, so that a listing of a source can be compared with them without reading the entries of the
 items (see [Source updates](#source-updates)). An entry holds the cells of one item, computation, edge
@@ -818,6 +819,16 @@ be read back is marked `REMOVED`, and its edges are unlinked. When the
 `CATALOG_VERSION` of the file differs from the code's — as after upgrading DataBrowser — or `load_catalog`
 cannot read it, the databases of the project are emptied, all but `selections`, and the workspace
 warns and starts with an empty `Catalog`.
+
+`orders` and `order_blocks` hold the *order* of each view that lists items of the workspace, such as a
+`TreeView` or a `MetadataTable`: the keys of its items, sorted as the view shows them (`Orders.jl`).
+DuckDB sorts them once, by the SQL `ORDER BY` of the view, and each page that the view reads comes
+from this order. When items change, the next read moves only these items to their new places. It
+sorts every item again when the view has filters or shows the items of another view, or when so many
+items changed that sorting them all is as fast. The order is cut in blocks of about 1024 keys, so that a page
+reads only its own blocks, and a change writes only the blocks that it touches. `save_orders!` writes
+them after the last batch of work and at close. A session that did not close, as when Julia was killed,
+loses the orders, and the next read of each view sorts its items once.
 
 When the next session opens the project, `load_catalog` leaves the tables in the file. A `Column` or a
 `PagedDict` reads a page of 4096 keys the first time that a task asks for one of them (`Saved`).
@@ -1056,7 +1067,7 @@ viewer of WgpuMakie, compiled to WebAssembly.
 | [The runtime interface](runtime-interface.md) | Socket framing, MessagePack messages, Arrow tables, terminals, and writing renderers |
 | [`view_contract.jl`](code/lib/DataBrowserAPI/src/view_contract.md) | `AbstractView`, `ViewInput`, `SelectedItems`, `FixedItems`, `Link`, `Computed`, `SelectionOutput`, and `ViewOutput` |
 | [`Views.jl`](code/lib/DataBrowserCore/src/Workspace/Views.md) | `MetadataTable`, `SmartView` and the other view types that show data, `visualize!`, `tell!`, `loaded`, `read`, `write!`, and `databrowser.toml` |
-| [`Tree.jl`](code/lib/DataBrowserCore/src/Workspace/Tree.md) | `TreeView`, `AllItems`, the inbox and the failed reads, and the reads of the lines of a tree from `catalog.duckdb`: the first level and the members of each expanded group, as DuckDB finds them in the tables `members` and `states`, where each item has its nearest groups and their kinds |
+| [`Tree.jl`](code/lib/DataBrowserCore/src/Workspace/Tree.md) | `TreeView`, `AllItems`, the inbox and the failed reads, and the reads of the lines of a tree from the order of its view: the first level and the members of each expanded group, as DuckDB finds them in the tables `members` and `states` of `catalog.duckdb`, where each item has its nearest groups and their kinds |
 | [`RuntimeInterface.jl`](code/src/RuntimeInterface.md) | `serve` and Unix-socket client handling |
 
 ## Subpackages

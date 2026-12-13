@@ -1206,6 +1206,9 @@ mutable struct CatalogFile
     const listed::LMDB.Database
     ## The conflicts, the error and the call of the few computations that have any (see `encode_note`).
     const notes::LMDB.Database
+    ## The order of each view, by the id of the view, and the blocks of its lists (see Orders.jl).
+    const orders::LMDB.Database
+    const order_blocks::LMDB.Database
     const type_numbers::IdDict{Type,UInt32}
     const numbered_types::Vector{Type}
     ## Held to add a type to `numbered_types`, and to read it from another task than the
@@ -1215,6 +1218,8 @@ mutable struct CatalogFile
     @atomic writing::Bool
     ## When the bookkeeper last took a batch (see `save_changes!`).
     taken_at::Float64
+    ## Whether the order of a view changed since the orders were saved.
+    @atomic orders_changed::Bool
 end
 
 # The counts of the type with the number `t`, new for a type counted first.
