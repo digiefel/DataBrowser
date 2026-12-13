@@ -315,22 +315,17 @@ function watch!(workspace::Workspace, opened::OpenSource)::Nothing
     ## The keys of the source items found unchanged, and the ids that this listing removed or gave
     ## to the bookkeeper: the file may not have their changes yet, so they are not compared again.
     comparing, kept, handed, incomplete = catalog_file !== nothing, BitSet(), Set{String}(), false
-    ## Once the comparing ends, the reads of the unchanged source items run again in the background
-    ## when they turn stale, as those that `upsert_source_item!` takes; those stale already run now.
-    ## TODO(catalog): this goes over every computation, once the catalog loads them a page at a time.
+    ## Once the comparing ends, the missing and stale reads of the unchanged source items run too:
+    ## opening left them without a want (see `finish_opening!`). The bookkeeper takes the
+    ## computations of one page at a time.
     function want_kept()
-        c, wanted = 1, false
-        while !wanted && !is_cancellation_requested(token)
+        pages = Int[]
+        report(() -> append!(pages, findall(>(0), catalog.unfinished)))
+        for page in pages
             report() do
-                stop = time_ns() + SLICE_NS
-                while c <= catalog.computations && time_ns() < stop
-                    k = ComputationKey(c)
-                    if catalog.kind[k] == READ && catalog.target[k].index in kept
-                        catalog.state[k] in (MISSING, STALE) ? want!(catalog, k, SOURCES_FIRST) : (catalog.want[k] = SOURCES_FIRST)
-                    end
-                    c += 1
+                for k in unfinished_keys(catalog, page)
+                    catalog.kind[k] == READ && catalog.state[k] in (MISSING, STALE) && catalog.target[k].index in kept && want!(catalog, k, SOURCES_FIRST)
                 end
-                wanted = c > catalog.computations
             end
         end
         comparing = false

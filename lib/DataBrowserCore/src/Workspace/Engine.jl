@@ -651,7 +651,7 @@ end
 # dropped, and are then computed again.
 function needed_values(workspace::Workspace)::Set{UInt64}
     catalog, needed = workspace.catalog, Set{UInt64}()
-    for c in unfinished_pages(catalog)
+    for c in unfinished_keys(catalog)
         catalog.running[c] || catalog.priority[c] > 0 && catalog.state[c] in (MISSING, STALE) || continue
         kind, argument = catalog.kind[c], catalog.argument[c]
         if kind == READ
@@ -915,9 +915,9 @@ function count_state!(catalog::Catalog, c::ComputationKey, state::State, n::Int)
     return nothing
 end
 
-# The keys of the computations in the pages where one is missing or stale.
-unfinished_pages(catalog::Catalog) = Iterators.flatten(Iterators.map(ComputationKey, PAGE * (page - 1) + 1:min(PAGE * page, Int(catalog.computations)))
-    for page in eachindex(catalog.unfinished) if catalog.unfinished[page] > 0)
+# The keys of the computations in the page `page`, or in every page where one is missing or stale.
+unfinished_keys(catalog::Catalog, page::Int) = Iterators.map(ComputationKey, PAGE * (page - 1) + 1:min(PAGE * page, Int(catalog.computations)))
+unfinished_keys(catalog::Catalog) = Iterators.flatten(unfinished_keys(catalog, page) for page in eachindex(catalog.unfinished) if catalog.unfinished[page] > 0)
 
 """
     mark_stale!(workspace, c; downstream=true)

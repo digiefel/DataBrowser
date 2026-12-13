@@ -431,14 +431,14 @@ end
 # TODO(typed keys): the changes of the table, and the keys of `catalog.lmdb`, are untyped.
 encode_computation(io::IO, catalog_file::CatalogFile, catalog::Catalog, c::Int32) = encode_computation(io, catalog_file, catalog, ComputationKey(c))
 
-# Any task can read a computation, when it reads a page of the computations (see `Saved`). A call of
-# `process` that takes an `eager` value has its background want from the start (see `want!`).
+# Any task can read a computation, when it reads a page of the computations (see `Saved`). A read,
+# and a call of `process` that takes an `eager` value, have their want from the start (see `want!`).
 function decode_computation!(io::IO, catalog_file::CatalogFile, catalog::Catalog, c::ComputationKey)::Nothing
     decode_cells!(io, catalog_file, computation_columns(catalog), c)
-    if read(io, Bool) && catalog.kind[c] in (PROCESS, GROUP, MEMBER) && catalog.state[c] != REMOVED
-        store!(catalog.want, BACKGROUND_ITEM, c.index)
-        store!(catalog.priority, BACKGROUND_ITEM, c.index)
-    end
+    eager, kind = read(io, Bool), catalog.kind[c]
+    p = catalog.state[c] == REMOVED ? 0x00 : kind == READ ? SOURCES_FIRST : eager && kind in (PROCESS, GROUP, MEMBER) ? BACKGROUND_ITEM : 0x00
+    store!(catalog.want, p, c.index)
+    store!(catalog.priority, p, c.index)
     return nothing
 end
 
@@ -1004,10 +1004,10 @@ function load_catalog(catalog_file::CatalogFile, project::AbstractProject)::Cata
     end
     ## Each computation waits for its inputs that are missing or stale; one that waits for none is
     ## decided at the first pass. A group process waits for no member version: none has a priority yet.
-    unfinished = filter!(c -> catalog.state[c] in (MISSING, STALE), collect(ComputationKey, unfinished_pages(catalog)))
+    unfinished = filter!(c -> catalog.state[c] in (MISSING, STALE), collect(ComputationKey, unfinished_keys(catalog)))
     for c in unfinished
         catalog.changed[c] = true
-        catalog.want[c] > 0 && push!(catalog.eager, c)
+        catalog.kind[c] != READ && catalog.want[c] > 0 && push!(catalog.eager, c)
         for e in reader_edges(catalog, c)
             catalog.weak[e] && continue
             catalog.pending[e] = true

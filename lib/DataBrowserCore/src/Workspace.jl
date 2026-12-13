@@ -635,6 +635,11 @@ function finish_opening!(workspace::Workspace)::Nothing
     ## the opening, so it lets them run first.
     yield()
     confirm_code!(workspace)
+    ## A read that has to run waits until its source reports the source item, which may have left
+    ## while the project was closed (see `watch!`).
+    for c in unfinished_keys(catalog)
+        catalog.kind[c] == READ && catalog.state[c] in (MISSING, STALE) && (catalog.want[c] = catalog.priority[c] = 0x00)
+    end
     start_tasks!(workspace)
     return nothing
 end
