@@ -698,7 +698,7 @@ function check_code!(workspace::Workspace)::Nothing
         if !isempty(moved)
             @lock workspace.trees foreach(T -> delete!(workspace.trees[].hooked, T), moved)
             for x in eachkey(IdKey, length(catalog.ids))
-                catalog.type[x] in moved && push!(workspace.changed, x)
+                catalog.type[x] in moved && append!(push!(workspace.changed, x), get(catalog.members, x, ()))
             end
         end
         isempty(changed) && return nothing

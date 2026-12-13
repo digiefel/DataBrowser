@@ -489,8 +489,10 @@ that holds a file `a.dat`, a group of kind `File` that lists the two items read 
                                                       a.dat#2
 ```
 
-The tree reads its lines from `catalog.duckdb`, where the table `members` holds the groups of each
-item. So after a change of `groupby`, the next read shows every item in its new place.
+The tree reads its lines from `catalog.duckdb`. The table `members` holds the groups of each item
+and says which of these are the nearest, and the table `states` holds the kinds of the nearest
+groups. The workspace writes both when the groups of an item change, for any choice of kinds. So
+after a change of `groupby`, the next read shows every item in its new place.
 
 ```julia
 write!(workspace, "view/tree/state/groupby", Dict("Folder" => true, "File" => true))

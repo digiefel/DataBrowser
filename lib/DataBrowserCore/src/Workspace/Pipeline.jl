@@ -944,7 +944,11 @@ function sync_item_row!(workspace::Workspace, x::IdKey)::Nothing
     item = catalog.source_item[x]
     catalog.label[x] = v != NO_ITEM ? catalog.value_label[v] : item isa AbstractDataSource ? label(item) :
         item isa Type ? catalog.label[x] : catalog.ids[x]
-    catalog.type[x] = v == NO_ITEM ? Any : catalog.value_type[v]
+    type = v == NO_ITEM ? Any : catalog.value_type[v]
+    ## The rows of the members of a group hold its kind (see `placement`).
+    haskey(catalog.members, x) && group_kind(workspace, type) != group_kind(workspace, catalog.type[x]) &&
+        append!(workspace.changed, catalog.members[x])
+    catalog.type[x] = type
     source = version == NO_COMPUTATION ? NO_ID : catalog.origin[last(catalog.versions[x])]
     source == catalog.source[x] || (catalog.source[x] = source; push!(catalog.joins, x))
     push!(workspace.changed, x)
@@ -1158,6 +1162,8 @@ function set_group_membership!(workspace::Workspace, x::IdKey, group::IdKey, hol
     if holds != (group in catalog.groups[x])
         holds ? push!(catalog.groups, x, group) : delete!(catalog.groups, x, group)
         push!(workspace.changed, x)
+        ## The nearest groups of the members of `x` can change too (see `placement`).
+        append!(workspace.changed, get(catalog.members, x, ()))
     end
     for version in collect(catalog.versions[x])
         holds ? sync_member_call!(workspace, x, version, group) : delete_pipeline_tree!(workspace, find_call(catalog, MEMBER, x, version, group))

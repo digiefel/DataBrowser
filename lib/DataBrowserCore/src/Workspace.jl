@@ -424,13 +424,15 @@ struct Shown
     passed::Bool
 end
 
-# What one tree view keeps from its last read: the shape of its lines, `shape`, and `key`, what
-# DuckDB made its tables and the shape from (see `lines`).
+# What one tree view keeps from its last read: the shape of its lines, `shape`; `key`, what DuckDB
+# made its tables and the shape from (see `lines`); and `counts`, the number of the ids that show
+# under each item that a read returned since then.
 mutable struct ViewTree
     key::Any
     shape::Shown
+    const counts::Dict{String,Int}
 end
-ViewTree() = ViewTree(nothing, Shown(missing, "all", 0, 0, Int[], Shown[], Int[], 0, true))
+ViewTree() = ViewTree(nothing, Shown(missing, "all", 0, 0, Int[], Shown[], Int[], 0, true), Dict{String,Int}())
 
 struct Trees
     views::Dict{String,ViewTree}

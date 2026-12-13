@@ -126,8 +126,9 @@ with the number of items runs afterwards, in the background, and only turns resu
 DuckDB keeps the facts that queries ask about, under a schema for each project: a
 table of items with their id, label and metadata in columns, as `StructUtils.lower` gives them; a
 table of their states, with the type of the value, the state of the latest version (`computed`,
-`errored`, `stale` or `missing`) and the error text; and tables of members, inputs and tags. The table of tags is a copy of
-`tags.txt`: the writer copies the tags each time they change, and an opening with a lost catalog
+`errored`, `stale` or `missing`), the error text and the kinds of the nearest groups; a table of the
+members of each group, which says whether the group is one of the nearest of the member; and tables
+of inputs and tags. The table of tags is a copy of `tags.txt`: the writer copies the tags each time they change, and an opening with a lost catalog
 fills it again from `tags.txt`.
 
 Each row is written once for each change that the writer sees. When an item changes, the writer appends its rows and

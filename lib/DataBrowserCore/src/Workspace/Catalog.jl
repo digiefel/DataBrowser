@@ -1149,7 +1149,7 @@ function write_items!(workspace::Workspace, version::Version, unwritten::Set{IdK
         kind = T <: AbstractDataItem ? String(DataBrowserAPI.label(T)) : missing
         push!(rows, x => ItemRow((x, columns.label[n], get!(() -> string(T), type_names, T), state_names[state],
             error, shelf_name(catalog, n), Int(n.index), kind, T <: AbstractGroup, kind !== missing && groups_by(workspace, T),
-            columns.groups[n], inputs, Pair{Symbol,Any}[])))
+            placement(workspace, catalog, n)..., inputs, Pair{Symbol,Any}[])))
     end
     ## The metadata, column by column, each read with the type of its cells.
     for (name, cells) in version.metadata
@@ -1237,7 +1237,8 @@ A predicate can also read the other tables of the items:
 - `states`: the `type` of the value of each item `id`, the `state` of its latest version,
   `computed`, `errored`, `stale` or `missing` for a version never computed, and the `error` of an
   errored item;
-- `members`: the `member_id` of each member of each group `group_id`;
+- `members`: the `member_id` of each member of each group `group_id`, and whether the group is one of
+  the `nearest` of the member;
 - `inputs`: the `input_id` of each item that the computation of an item `id` read;
 - `tags`: the `tag` of each tagged item `id`.
 

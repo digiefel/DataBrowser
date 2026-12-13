@@ -2,13 +2,14 @@
 One row of the table `items` of an [`ItemDatabase`](@ref), with its rows in the other tables: the
 id, label, type, state and error of an item, where the tree views show it, its position in the
 order in which the items came to the workspace, the kind of its value, whether that value is a
-group and whether the project groups by its kind, the ids of its groups and of the items that its
-computation read, and its metadata. `error` is `missing` unless the item failed, and `kind` unless
-the value is an item.
+group and whether the project groups by its kind, the ids of its groups, each with whether it is one
+of the nearest, the kinds of the nearest groups, the ids of the items that its computation read, and
+its metadata. `error` is `missing` unless the item failed, `kind` unless the value is an item, and
+`group_kinds` unless the item is in a group whose value has a kind.
 """
 const ItemRow = @NamedTuple{id::String, label::String, type::String, state::String, error::Union{Missing,String},
     shelf::String, position::Int, kind::Union{Missing,String}, group::Bool, groupby::Bool,
-    groups::Vector{String}, inputs::Vector{String}, metadata::Vector{Pair{Symbol,Any}}}
+    groups::Vector{Pair{String,Bool}}, group_kinds::Union{Missing,String}, inputs::Vector{String}, metadata::Vector{Pair{Symbol,Any}}}
 
 """
     ItemDatabase(path, schema, stamp)
@@ -23,8 +24,12 @@ or in memory when `path` is `nothing`, for [`query_items`](@ref) and for any Duc
   result yet, `failed` for one whose read failed, and `assigned` for an item that a script or a
   view assigns; `position`, its position in the order in which the items came to the workspace;
   `kind`, the label of the type of its value, such as `Folder`; `group`, whether its value is a
-  group; and `groupby`, whether the project groups by its kind;
-- `members`: one row for each member of each group, with the columns `group_id` and `member_id`;
+  group; `groupby`, whether the project groups by its kind; and `group_kinds`, the kinds of its
+  nearest groups, one on each line of the text, after `+` when the project groups by the kind and
+  after `-` when it does not;
+- `members`: one row for each member of each group, with the columns `group_id` and `member_id`, and
+  `nearest`, which is false when another group of the member is in the group too, as the group of a
+  source that holds the folder of a file, and the file;
 - `inputs`: one row for each item that the computation of an item read, with the columns `id` and
   `input_id`;
 - `tags`: one row for each tag of each item, with the columns `id` and `tag`.
@@ -49,11 +54,12 @@ mutable struct ItemDatabase
     const kept::Bool
 end
 
-const STATES_COLUMNS = "id VARCHAR, type VARCHAR, state VARCHAR, error VARCHAR, shelf VARCHAR, position BIGINT, kind VARCHAR, \"group\" BOOLEAN, groupby BOOLEAN"
+const STATES_COLUMNS = "id VARCHAR, type VARCHAR, state VARCHAR, error VARCHAR, shelf VARCHAR, position BIGINT, kind VARCHAR, \"group\" BOOLEAN, groupby BOOLEAN, group_kinds VARCHAR"
+const MEMBERS_COLUMNS = "group_id VARCHAR, member_id VARCHAR, nearest BOOLEAN"
 
 # The format of the tables: a session saves it with its stamp, so that opening empties tables of
 # another format. Change it with the columns of the tables.
-const TABLES_FORMAT = UInt64(3)
+const TABLES_FORMAT = UInt64(4)
 
 function ItemDatabase(path::Union{Nothing,AbstractString}, schema::AbstractString, stamp::UInt64)
     stamp = stamp == 0 ? stamp : stamp ⊻ TABLES_FORMAT
@@ -81,7 +87,7 @@ function ItemDatabase(path::Union{Nothing,AbstractString}, schema::AbstractStrin
         _run(writer, "CREATE SCHEMA $quoted")
         _run(writer, "CREATE TABLE $quoted.items (id VARCHAR, label VARCHAR)")
         _run(writer, "CREATE TABLE $quoted.states ($STATES_COLUMNS)")
-        _run(writer, "CREATE TABLE $quoted.members (group_id VARCHAR, member_id VARCHAR)")
+        _run(writer, "CREATE TABLE $quoted.members ($MEMBERS_COLUMNS)")
         _run(writer, "CREATE TABLE $quoted.inputs (id VARCHAR, input_id VARCHAR)")
         _run(writer, "CREATE TABLE $quoted.tags (id VARCHAR, tag VARCHAR)")
         _run(writer, "CREATE TABLE $quoted.metadata_columns (name VARCHAR, sql VARCHAR)")
@@ -129,7 +135,7 @@ function edit!(table::ItemDatabase, rows::AbstractVector{<:Pair{String,<:Union{N
     nested(sql) = occursin(r"\[|STRUCT|MAP", sql)
     columns = [(_quote_identifier(String(name)), name, sql) for (name, sql) in table.columns]
     _run(connection, "CREATE OR REPLACE TEMP TABLE edited (id VARCHAR)")
-    _run(connection, "CREATE OR REPLACE TEMP TABLE staged_members (group_id VARCHAR, member_id VARCHAR)")
+    _run(connection, "CREATE OR REPLACE TEMP TABLE staged_members ($MEMBERS_COLUMNS)")
     _run(connection, "CREATE OR REPLACE TEMP TABLE staged_inputs (id VARCHAR, input_id VARCHAR)")
     _run(connection, "CREATE OR REPLACE TEMP TABLE staged_states ($STATES_COLUMNS)")
     _run(connection, "CREATE OR REPLACE TEMP TABLE staged_items (id VARCHAR, label VARCHAR" *
@@ -140,12 +146,12 @@ function edit!(table::ItemDatabase, rows::AbstractVector{<:Pair{String,<:Union{N
             DuckDB.end_row(appender)
         end
     end
-    ## The pairs of ids of `members` and `inputs`: a group and its member, an item and its input.
-    for (staged, pairs) in (("staged_members", row -> (group => row.id for group in row.groups)), ("staged_inputs", row -> (row.id => input for input in row.inputs)))
+    ## The rows of `members` and `inputs`: a group and its member, an item and its input.
+    for (staged, found) in (("staged_members", row -> ((group, row.id, nearest) for (group, nearest) in row.groups)),
+            ("staged_inputs", row -> ((row.id, input) for input in row.inputs)))
         _append_table!(connection, staged) do appender
-            for (_, row) in rows, (a, b) in (row === nothing ? () : pairs(row))
-                DuckDB.append(appender, a)
-                DuckDB.append(appender, b)
+            for (_, row) in rows, cells in (row === nothing ? () : found(row))
+                foreach(x -> DuckDB.append(appender, x), cells)
                 DuckDB.end_row(appender)
             end
         end
@@ -153,7 +159,7 @@ function edit!(table::ItemDatabase, rows::AbstractVector{<:Pair{String,<:Union{N
     _append_table!(connection, "staged_states") do appender
         for (_, row) in rows
             row === nothing && continue
-            foreach(x -> DuckDB.append(appender, x), (row.id, row.type, row.state, row.error, row.shelf, row.position, row.kind, row.group, row.groupby))
+            foreach(x -> DuckDB.append(appender, x), (row.id, row.type, row.state, row.error, row.shelf, row.position, row.kind, row.group, row.groupby, row.group_kinds))
             DuckDB.end_row(appender)
         end
     end
@@ -269,15 +275,24 @@ end
     read_tables(f, table::ItemDatabase)
 
 Call `f(run, stage)` with the reader of `table`, in one transaction, so that every query of `f`
-sees the same commit; when `f` throws, nothing that it made stays. `run(sql, parameters=())` runs a statement and gives its rows as a named
-tuple of columns, and `stage(name, ids)` fills a temporary table `name` with the columns `_id`
+sees the same commit; when `f` throws, nothing that it made stays. `run(sql, parameters=())` runs a
+statement and gives its rows as a named tuple of columns, and `stage(name, ids)` fills a temporary table `name` with the columns `_id`
 and `_position`, the ids `ids` and their positions in it. Temporary tables stay with the reader
 until a later call replaces them, so a later call of `f` can read what an earlier one made.
 """
 function read_tables(f, table::ItemDatabase)
     @lock table.reading begin
         connection = table.reader
-        run(sql, parameters=()) = Tables.columntable(_execute_on_duckdb_threads(connection, sql, parameters))
+        ## Close each result at once: until then DuckDB keeps the memory of its statement, which counts
+        ## towards the memory limit of the next ones.
+        function run(sql, parameters=())
+            result = _execute_on_duckdb_threads(connection, sql, parameters)
+            try
+                return Tables.columntable(result)
+            finally
+                DBInterface.close!(result)
+            end
+        end
         function stage(name, ids)
             _run(connection, "CREATE OR REPLACE TEMP TABLE $name (_id VARCHAR, _position BIGINT)")
             _append_table!(connection, name) do appender
