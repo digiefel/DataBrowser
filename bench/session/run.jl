@@ -11,24 +11,34 @@
 # Two environment variables tell what causes a result, each with results in a folder of its own:
 # `SESSION_TREE_MIB` sets the memory limit of the tables behind the tree, and with
 # `SESSION_WATCH_TREE=0` the first opening runs without any read of the tree, and nothing follows it.
+# With `SESSION_TRACE=1`, each session also writes what Julia compiles to `<session>.trace`, and each
+# result has in `traced` the bytes of that file when it was measured, which tells the compiles of two
+# results apart. Printing the trace makes the session slower.
 using DataBrowser
 include("client.jl")
 using Random, Statistics
 
 const ITEMS = parse(Int, get(ARGS, 1, "20000"))
-const THREADS = parse(Int, get(ARGS, 2, "4"))
+const THREADS = get(ARGS, 2, "4")
 const PROJECT = abspath(get(ARGS, 3, joinpath(@__DIR__, "project.jl")))
+# The script of a person, in a folder with the environment of their project: the session runs there,
+# in place, with the items that the project has.
+const REAL = isfile(joinpath(dirname(PROJECT), "Project.toml"))
+const TRACE = get(ENV, "SESSION_TRACE", "0") == "1"
 const WATCH = get(ENV, "SESSION_WATCH_TREE", "1") == "1"
-const OUT = mkpath(joinpath(@__DIR__, "..", "results", "session-$(ITEMS)-$(THREADS)t" *
-    (haskey(ENV, "SESSION_TREE_MIB") ? "-tree$(ENV["SESSION_TREE_MIB"])" : "") * (WATCH ? "" : "-unwatched")))
-const FOLDER = mktempdir()
+const OUT = mkpath(joinpath(@__DIR__, "..", "results", "session-$(REAL ? "real" : ITEMS)-$(THREADS)t" *
+    (haskey(ENV, "SESSION_TREE_MIB") ? "-tree$(ENV["SESSION_TREE_MIB"])" : "") * (WATCH ? "" : "-unwatched") * (TRACE ? "-trace" : "")))
+const FOLDER = REAL ? dirname(PROJECT) : mktempdir()
 const TREE, DATA = "view/tree/input/items", "view/data/input/items"
 const PAGE = 99
-cp(joinpath(@__DIR__, "smooth.jl"), joinpath(FOLDER, "smooth.jl"))
-write(joinpath(FOLDER, "Project.toml"), "")
+if !REAL
+    cp(joinpath(@__DIR__, "smooth.jl"), joinpath(FOLDER, "smooth.jl"))
+    write(joinpath(FOLDER, "Project.toml"), "")
+end
 
 results = Dict{String,Any}[]
 function record(session, name, value; fields...)
+    TRACE && (fields = pairs((; fields..., traced=filesize(joinpath(OUT, "$session.trace")))))
     push!(results, Dict{String,Any}("session" => session, "name" => name, "value" => value, (String(k) => v for (k, v) in fields)...))
     println(rpad("$session $name", 46), value isa AbstractFloat ? round(value; digits=4) : value, "  ",
         join(("$k=$(v isa AbstractFloat ? round(v; digits=4) : v)" for (k, v) in fields), " "))
@@ -45,10 +55,10 @@ struct Host
     changed::Threads.Condition
 end
 function Host(session)
-    command = `$(Base.julia_cmd()[1]) --startup-file=no --project=$(dirname(@__DIR__)) --threads=$THREADS $(joinpath(@__DIR__, "host.jl")) $PROJECT $FOLDER`
+    command = `$(Base.julia_cmd()[1]) --startup-file=no --project=$(REAL ? FOLDER : dirname(@__DIR__)) --threads=$THREADS $(TRACE ? ["--trace-compile=$(joinpath(OUT, "$session.trace"))", "--trace-compile-timing"] : String[]) $(joinpath(@__DIR__, "host.jl")) $PROJECT $FOLDER`
     log = open(joinpath(OUT, "$session.log"), "w")
     started = time()
-    process = open(pipeline(addenv(command, "SESSION_ITEMS" => ITEMS, "SESSION_FOLDER" => FOLDER); stderr=log), "r+")
+    process = open(pipeline(setenv(addenv(command, "SESSION_ITEMS" => ITEMS, "SESSION_FOLDER" => FOLDER, "SESSION_OUT" => OUT, (REAL ? ("SESSION_REAL" => 1,) : ())...); dir=FOLDER); stderr=log), "r+")
     host = Host(process, started, Dict(), Threads.Condition())
     errormonitor(@async begin
         for line in eachline(process)
@@ -88,7 +98,7 @@ function show_data(client, x)
         before = revision(client, DATA)
         reply = read(client, DATA; path=[x, "data"], rows=[0, 40])
         if !reply["working"]
-            haskey(reply, "table") || error("The data of $x is no table: $reply")
+            haskey(reply, "table") || REAL || error("The data of $x is no table: $reply")
             return time() - started, reply
         end
         newer(client, DATA, before; timeout=60) || error("The data of $x did not come")
@@ -167,9 +177,9 @@ function follow(client, host, session)
                 shown = time() - host.started
                 record(session, "tree shows items", shown; lines=length(lines.id))
             end
-            if shown !== nothing && time() - looked > 2
+            if shown !== nothing && time() - looked > 2 && !(REAL && isempty(RUNS))
                 ## A source item may still wait for its read: `run` ids exist from the start.
-                x = "lab/run$(lpad(rand(rng, 1:ITEMS), 8, '0'))"
+                x = REAL ? RUNS[rand(rng, eachindex(RUNS))] : "lab/run$(lpad(rand(rng, 1:ITEMS), 8, '0'))"
                 select!(client, [x])
                 push!(opened, first(show_data(client, x)))
                 looked = time()
@@ -190,7 +200,6 @@ end
 
 function report(host, name)
     tell(host, "report $name", "reported")
-    cp(joinpath(FOLDER, "report-$name.json"), joinpath(OUT, "report-$name.json"); force=true)
 end
 # With `empty`, the host also empties its `MemoryStore`s: `left` is the live memory after that.
 function memory(host, session; empty=false)
@@ -238,18 +247,21 @@ function browse(client, host, session, rng)
     end
     ## Every item at the first level, as a person sees a flat list.
     kinds = table(read(client, "grouptypes"))
+    ## The metadata to sort by, the words to look for, and a condition.
+    (key, two, words, from) = REAL ? ("timestamp", "chip, timestamp DESC", ("a15", "a15 d1"), "2026-09") :
+        ("temperature", "operator, time DESC", ("c0001", "c0001 s3"), "310")
     total = something(change("show every item in one list", "groupby", Dict(k => false for k in kinds.kind)), ITEMS)
     anywhere() = rand(rng, 0:max(0, total - PAGE), 40)
     scroll("scroll to a random page", anywhere())
     scroll("scroll to the next page", 40 .* (1:40))
-    for (name, sort) in ("label" => "label DESC", "metadata, first" => "temperature DESC", "metadata, again" => "temperature ASC", "two keys" => "operator, time DESC")
+    for (name, sort) in ("label" => "label DESC", "metadata, first" => "$key DESC", "metadata, again" => "$key ASC", "two keys" => two)
         change("sort by $name", "sort", sort)
     end
     scroll("scroll a sorted tree", anywhere())
-    for word in ("c0001", "c0001 s3", "")
+    for word in (words..., "")
         change(isempty(word) ? "clear the filter" : "filter '$word'", "filter", word)
     end
-    change("condition on metadata", "conditions", [Dict("key" => "temperature", "text" => "", "from" => "310", "to" => "", "show" => "only")])
+    change("condition on metadata", "conditions", [Dict("key" => key, "text" => "", "from" => from, "to" => "", "show" => "only")])
     change("clear the condition", "conditions", [])
     change("group the tree again", "groupby", Dict{String,Bool}())
     change("sort the groups by label", "sort", "label")
@@ -258,8 +270,25 @@ function browse(client, host, session, rng)
     report(host, "$session-browse")
 end
 
+# The items of a real project that a session looks at: 60 of those that draw a plot. The same ones
+# in each session.
+const RUNS = String[]
+function choose!(client, rng)
+    kinds = table(read(client, "grouptypes"))
+    (_, reply) = change_tree(client, "groupby", Dict(k => false for k in kinds.kind))
+    lines = page(client, 0:reply["total"])
+    ## An item whose code throws has no data, and no plot.
+    for x in shuffle(rng, [x for (x, group) in zip(lines.id, lines.group) if !group && occursin("#pundfatigue:", x)])
+        length(RUNS) == 60 && break
+        select!(client, [x])
+        (_, reply) = show_data(client, x)
+        haskey(reply, "table") && push!(RUNS, x)
+    end
+    change_tree(client, "groupby", Dict{String,Bool}())
+end
+
 function look(client, host, session, rng)
-    runs = ["lab/run$(lpad(n, 8, '0'))" for n in randperm(rng, ITEMS)[1:60]]
+    runs = REAL ? RUNS : ["lab/run$(lpad(n, 8, '0'))" for n in randperm(rng, ITEMS)[1:60]]
     tell(host, "profile", "profiling")
     ## The first item of a session, then others, then the same ones again.
     for (name, ids) in ("open the first item" => runs[1:1], "open an item" => runs[2:25], "open an item again" => runs[2:25])
@@ -292,6 +321,26 @@ function idle(client)
         status(client)["busy"] || (sleep(0.05); status(client)["busy"] || return time())
         sleep(0.02)
     end
+end
+
+# An edit at the REPL of a function that computes the shown item.
+function redefine(client, host, session, name)
+    x = RUNS[1]
+    select!(client, [x])
+    show_data(client, x)
+    before = status(client)["completed"]
+    tell(host, "profile", "profiling")
+    started = time()
+    tell(host, "redefine src/PUND.jl $name", "redefined")
+    while !read(client, DATA; path=[x, "data"], rows=[0, 40])["working"]
+        time() - started > 30 && return record(session, "edit of $name: never recomputed", nothing)
+        sleep(0.005)
+    end
+    record(session, "edit of $name: noticed", time() - started)
+    show_data(client, x)
+    record(session, "edit of $name: shown item updates", time() - started)
+    record(session, "edit of $name: idle", idle(client) - started; completed=status(client)["completed"] - before)
+    report(host, "$session-$name")
 end
 
 function edit(client, host, session)
@@ -349,10 +398,10 @@ tell(host, "profile", "profiling")
 follow(client, host, "first")
 report(host, "first-scan")
 WATCH || (memory(host, "first"; empty=true); finish(client, host, "first"); exit())
-look(client, host, "first", rng)
+REAL ? choose!(client, rng) : look(client, host, "first", rng)
 memory(host, "first"; empty=true)
 finish(client, host, "first")
-for file in readdir(FOLDER)
+for file in filter(file -> !REAL || occursin(r"^catalog|\.values\.duckdb$", file), readdir(FOLDER))
     path = joinpath(FOLDER, file)
     size = isdir(path) ? sum(filesize, joinpath.(path, readdir(path)); init=0) : filesize(path)
     size > 2^20 && record("first", "file $file MiB", size / 2^20)
@@ -368,7 +417,7 @@ for session in ("reopen", "reopen2")
         look(client, host, session, rng)
         browse(client, host, session, rng)
         memory(host, session)
-        edit(client, host, session)
+        REAL ? foreach(name -> redefine(client, host, session, name), ("pund_remanence", "pund_readouts")) : edit(client, host, session)
     end
     finish(client, host, session)
 end

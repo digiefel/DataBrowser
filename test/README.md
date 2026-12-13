@@ -202,3 +202,33 @@ the code that compiles again for each project.
 `benchmark_s` is the time of the whole benchmark, from the start of its Julia process until that
 process ends, including the processes that it starts for other numbers of threads and for
 `bench/startup.jl`.
+
+## A whole session
+
+The session benchmark measures what a person waits for, from the start of Julia until the reply
+that a window shows: opening a project for the first time, opening it again in a new Julia process,
+opening items and plots, scrolling, sorting and filtering the tree, a change of the source, and an
+edit of the code. Run it to find where the time goes; the full verification does not run it.
+
+```sh
+# A generated project: 100,000 measurements, 4 worker threads.
+julia --project=bench bench/session/run.jl 100000 4
+
+# A real project, in its own folder: the script that opens it.
+julia --project=bench bench/session/run.jl 0 auto path/to/browser.jl
+```
+
+`run.jl` takes the place of DataBrowserLive: it starts the Julia process of the project
+(`bench/session/host.jl`), connects to its socket and sends the messages that the windows send. It
+prints each time as it measures it, and writes `results.json` and a profile of each part of the
+session to `bench/results/session-<items>-<threads>t/`.
+
+A real project runs in place. The session writes to its catalog, its stores and its
+`databrowser.toml`, so keep a copy of that file to put the views back. The steps for a real project
+name the items, metadata and functions of one project: change them at the top of `browse`, in
+`choose!` and in the last lines of `run.jl` for another one.
+
+Three environment variables help to find the cause of a result, each with results in a folder of its
+own: `SESSION_TREE_MIB=4096` gives the tables behind the tree another memory limit,
+`SESSION_WATCH_TREE=0` opens the project without reading the tree, and `SESSION_TRACE=1` writes what
+Julia compiles to `<session>.trace`.

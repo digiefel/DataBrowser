@@ -17,10 +17,20 @@ import Profile
 const Workspace = DataBrowser.DataBrowserCore.Workspace
 say("loaded")
 
-include(SCRIPT)
-say("project")
 compiled() = first(Base.cumulative_compile_time_ns()) / 1e9
-const workspace = open_workspace(project)
+# The script of a person opens the workspace and its window itself. It runs as it is, except that no
+# window opens: the client of the benchmark takes its place.
+const REAL = haskey(ENV, "SESSION_REAL")
+rewritten(x) = x
+rewritten(x::Expr) = x == :(open_browser(workspace)) ? nothing :
+    x == :(open_workspace(project)) ? :((say("project"); $x)) : Expr(x.head, map(rewritten, x.args)...)
+if REAL
+    include(rewritten, SCRIPT)
+else
+    include(SCRIPT)
+    say("project")
+    workspace = open_workspace(project)
+end
 # To test whether the memory limit of the tables behind the tree causes a result: another limit, in MiB.
 if haskey(ENV, "SESSION_TREE_MIB")
     table = fetch(workspace.items.table)
@@ -52,6 +62,7 @@ function profiled()
         occursin("Compiler/", file) || occursin(r"jl_compile|LLVM|jl_type_infer|codegen", func) ? "[compile]" :
             occursin(r"jl_gc|gc_mark|gc_sweep", func) ? "[GC]" : occursin("/DuckDB", file) || occursin("duckdb", func) ? "[DuckDB]" :
             occursin("/LMDB", file) || startswith(func, "mdb_") ? "[LMDB]" : occursin("/Makie", file) ? "[Makie]" :
+            occursin("/CSV/", file) || occursin("/Parsers/", file) ? "[CSV]" : REAL && startswith(file, FOLDER) ? "[project]" :
             occursin("/Revise", file) || occursin("CodeTracking", file) ? "[Revise]" :
             func in ("poptask", "jl_task_get_next", "task_done_hook") ? "[scheduler]" : ""
     end
@@ -92,7 +103,7 @@ for line in eachline(stdin)
         Profile.stop_timer()
         timeline = read(workspace, "timeline").table
         ## The processes that compile, the memory and the timeline until now.
-        open(joinpath(FOLDER, "report-$(rest[1]).json"), "w") do io
+        open(joinpath(ENV["SESSION_OUT"], "report-$(rest[1]).json"), "w") do io
             JSON.print(io, (; name=rest[1], rss=rss(), live=Base.gc_live_bytes() ÷ 2^20, compile=compiled(),
                 gc=Base.gc_num().total_time / 1e9, stacks=profiled(),
                 timeline=Dict(String(k) => collect(getproperty(timeline, k)) for k in propertynames(timeline))))
@@ -123,6 +134,14 @@ for line in eachline(stdin)
         say("memory", JSON.json((; rss=rss(), live, held, left, columns, fields=first(fields, 12))))
     elseif command == "change"
         change!(source, parse(Int, rest[1]):parse(Int, rest[2]))
+    elseif command == "redefine"
+        ## Define the function `rest[2]` of the project's file `rest[1]` again with a statement more, as
+        ## an edit at the REPL does. The file stays as it is.
+        code = Meta.parseall(read(joinpath(FOLDER, rest[1]), String); filename=joinpath(FOLDER, rest[1]))
+        found = only(x for x in code.args if x isa Expr && x.head == :function && x.args[1].args[1] == Symbol(rest[2]))
+        pushfirst!(found.args[2].args, :(Base.donotdelete(0)))
+        Core.eval(Main, found)
+        say("redefined")
     elseif command == "close"
         started = time()
         close(server)
