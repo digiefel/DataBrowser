@@ -772,7 +772,8 @@ chain of computations whose functions change what they take and what they return
   A key that the store never read and now deletes or replaces goes to `ForgottenKeys`, the first
   store of the `Writer`, whose flush deletes its rows from every table of values by their key before
   the rest of the batch. On `close`, `DuckDBStore` drains `WriteQueue`, flushes `Writer`, deletes the
-  earlier versions of the items that `prune!` named, and runs `CHECKPOINT` to fold the write-ahead
+  earlier versions of the items that `prune!` named, which happens only when the session before ended
+  without closing, and runs `CHECKPOINT` to fold the write-ahead
   log into the database file.
 
 When `fetch_argument` reads a `Stored` reference whose value is absent from its store — after the workspace dropped it from a `MemoryCache`, after restarting with a `MemoryCache`, when `storage`

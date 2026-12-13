@@ -168,7 +168,7 @@ again, which costs a full rerun. The rules:
 2. When a result replaces another, the catalog notes in the same transaction which value its store
    must forget, by type and revision, and clears the note when the store confirms. On opening, the
    workspace sends the remaining notes to the stores again. This replaces the pass over every value
-   that closing makes today.
+   that the first close after a killed session makes today.
 3. When a store and the catalog disagree about one value, the engine already handles both cases. A
    value that the store has and the catalog lacks is written again under the same key when its
    computation runs again. A value that the catalog has and the store lacks is computed again when

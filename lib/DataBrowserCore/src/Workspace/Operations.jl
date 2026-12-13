@@ -176,7 +176,7 @@ function start_tasks!(workspace::Workspace)::Nothing
 end
 
 # Stop all work, write the views to their file, save both files of the catalog, and close the stores and the
-# source. Kept results stay in their stores for the next opening, and their earlier versions go. A
+# source. Kept results stay in their stores for the next opening. A
 # task that failed shows its error, and the workspace still closes.
 # TODO: values of items removed while the workspace was closed stay in the stores.
 function stop!(workspace::Workspace)::Nothing
@@ -216,18 +216,19 @@ function stop!(workspace::Workspace)::Nothing
         ## A workspace that closes before it finished opening has not read all its values, so the
         ## stores keep every value.
         if workspace.cache.persistent && workspace.pending_sources === nothing
-            ## TODO(catalog): the catalog plan replaces this pass over every value with the notes
-            ## of the values that each store must forget (see docs/plans/catalog.md). The pass reads
-            ## every page of the values from `catalog.lmdb`, before it closes.
-            ## The stores delete the earlier versions of the values, which a session that saved no
-            ## `catalog.lmdb` leaves behind. A workspace without that file leaves the stores as they
-            ## are, for the file of the project.
+            ## A session that closes deletes each value that it replaced, so only a session that ended
+            ## in another way, such as a killed Julia, leaves earlier versions of values in the
+            ## stores. `kept` tells that the last session closed (see `item_table`). Otherwise, the
+            ## stores delete those versions now, which takes the time of every value.
+            ## TODO: a session with `cache=false` can leave earlier versions too.
             catalog, live = workspace.catalog, Dict{Type,Set{UInt64}}()
-            for v in eachkey(ItemKey, catalog.values)
-                catalog.value_revision[v] == 0 || push!(get!(Set{UInt64}, live, catalog.value_type[v]), catalog.value_revision[v])
+            if !fetch(items.table).kept
+                for v in eachkey(ItemKey, catalog.values)
+                    catalog.value_revision[v] == 0 || push!(get!(Set{UInt64}, live, catalog.value_type[v]), catalog.value_revision[v])
+                end
             end
             close_catalog!(workspace, stamp)
-            foreach(place -> place === nothing || DataBrowserCache.prune!(place, live), unique(values(workspace.stores.by_type)))
+            foreach(place -> place === nothing || DataBrowserCache.prune!(place, live), unique!(Any[workspace.stores[T] for T in keys(live)]))
         end
         close(workspace.stores)
     finally
