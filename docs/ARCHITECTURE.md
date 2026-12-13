@@ -451,7 +451,8 @@ source item again.
 
 Once a read has run, its source item leaves the `MemoryCache` if the source has a method of
 `read(source, ids)`, since only another run of the read needs it. The source items of a stream
-without that method stay, and so do those in a durable store.
+without that method stay, and so do those in a durable store. When memory is short, the source items
+that stayed are the last values that the workspace drops from the cache.
 
 The bookkeeper shares the interactive thread with the tasks that answer windows, so `watch!` gives
 it a large batch in slices of at most `SLICE_NS` (1 ms), and windows get answers between them. Also,

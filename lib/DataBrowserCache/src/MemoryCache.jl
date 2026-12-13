@@ -70,12 +70,13 @@ end
 Internal. Drop a quarter of the values of `caches` together: first those whose keys are not in
 `needed`, the keys of the values that waiting jobs take, then those of the types that take the
 fewest `seconds` to compute, then those used longest ago. Types whose times are within the same
-power of two count as equally quick.
+power of two count as equally quick, and types without a time go last.
 """
 function drop!(caches::Vector{MemoryCache}, needed::Set{UInt64}, seconds::AbstractDict{Type,Float64})::Nothing
     speeds = IdDict{Type,Int}(T => exponent(max(time, 1e-9)) for (T, time) in seconds)
-    ## A type without a time was not computed, as a source item: it counts as the quickest.
-    order(entry) = (entry.key[2] in needed, get(speeds, entry.key[1], typemin(Int))::Int, @atomic entry.use)
+    ## A type without a time was not computed, as a source item. After its read, the cache holds one
+    ## only when its source cannot give it again, so it counts as the slowest.
+    order(entry) = (entry.key[2] in needed, get(speeds, entry.key[1], typemax(Int))::Int, @atomic entry.use)
     orders = Tuple{Bool,Int,Int}[]
     foreach(cache -> each_entry(entry -> push!(orders, order(entry)), cache.values), caches)
     isempty(orders) && return nothing

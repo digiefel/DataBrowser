@@ -1128,8 +1128,8 @@ function apply_done!(workspace::Workspace, worker::Worker, done::Done, reports::
         job.kind == DESCRIBE || (catalog.result_type[c] = done.result)
         set_outputs!(workspace, c, outs; same=job.kind == DESCRIBE || done.same)
     end
-    ## A source item that was read leaves its `MemoryCache` when its source can give it again, as a
-    ## folder can give a file: only another run of the read needs it.
+    ## A source item that was read leaves its `MemoryCache` when its source has a method that gives
+    ## it again: only another run of the read needs it. Any other source item stays.
     reported = job.kind == READ ? job.arguments[3] : nothing
     if reported isa Reported && workspace.stores[reported.type] isa MemoryCache &&
             any(opened -> opened.source === reported.source && opened.gives_again, workspace.sources)

@@ -160,5 +160,9 @@ type no longer has the source item (see [`storage`](@ref)).
 The default returns `nothing`: the source cannot give its source items again, as a stream. The
 source items of such a source need a store that keeps them, such as a `DuckDBStore`; else their
 reads stay stale until the source reports them again.
+
+Define this method only for a source that can give each of its source items at any time: once a
+source item is read, the default store in memory then drops it. A source that can give only some of
+them, such as the last ones that an instrument measured, keeps the default.
 """
 read(::AbstractDataSource, ::Vector{String}) = nothing
