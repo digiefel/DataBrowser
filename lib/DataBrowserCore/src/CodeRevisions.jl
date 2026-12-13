@@ -559,8 +559,10 @@ function visit_type!(walk::Walk, @nospecialize(x::Type), value::Bool)::Nothing
     ## Constructors, also those that extend `Base` functions for this type.
     follow!(walk, MethodsOf(Type{T}))
     ## The methods of one function or closure. An abstract type, such as a field `::Function`, would
-    ## bring in every function: the value in the field is followed instead.
-    T <: Function && return isconcretetype(T) ? follow!(walk, MethodsOf(T)) : nothing
+    ## bring in every function: the value in the field is followed instead. The type of a closure
+    ## that captures variables has their types as parameters, which its code leaves free.
+    T <: Function && return isabstracttype(T) ? nothing :
+        follow!(walk, MethodsOf(Base.has_free_typevars(T) ? T.name.wrapper : T))
     changeable(parentmodule(T)) || return nothing
     push!(walk.parts, type_part(T))
     follow!(walk, Declared(supertype(T)))
