@@ -40,7 +40,7 @@ flowchart TB
     subgraph host["Julia host"]
         core["<b>DataBrowserCore</b><br/>workspace, engine: bookkeeper and workers,<br/>catalog, views"]
         src["<b>DataBrowserSources</b><br/>DirectorySource, ..."]
-        cache["<b>DataBrowserCache</b> 🦆<br/>MemoryStore, DuckDBStore, ItemDatabase"]
+        cache["<b>DataBrowserCache</b> 🦆<br/>MemoryCache, DuckDBStore, ItemDatabase"]
         ann["<b>DataBrowserAnnotations</b><br/>tags, notes"]
     end
 
@@ -126,7 +126,7 @@ each project opened in that folder.
      (ring) │    & done │           ▼                     (read with atomic loads)
             ▼   (rings) │ delete_from_stores! task            │
         worker 1 … worker n ──────▶ stores                     ▼
-        run read, process,   (MemoryStore, DuckDBStore)  scripts, filter(f, ws),
+        run read, process,   (MemoryCache, DuckDBStore)  scripts, filter(f, ws),
         and evaluate, write the values                   views, DataBrowserLive
 ```
 
@@ -688,7 +688,7 @@ A workspace separates the catalog, computed values, tags, and view settings acro
 | --- | --- | --- |
 | The catalog (`Catalog`) | Saved after each pass to `<folder>/catalog.lmdb`, in LMDB databases of their own for each `project_name`; skipped with `open_workspace(...; cache=false)` | Restored for the same project when `cache=true` (and `rebuild=false`) |
 | Selections (`workspace[id] = …` and view outputs) | The `selections` database of `catalog.lmdb`; in `databrowser.toml` with `cache=false` | Kept, also by `rebuild=true` and a new catalog version |
-| `MemoryStore` (default `storage(project, T)`) | `RecentValues` dictionary in Julia RAM | Lost; computations re-execute on demand when results are read |
+| `MemoryCache` (default `storage(project, T)`) | `KeyedValues` in Julia RAM | Lost; computations re-execute on demand when results are read |
 | `DuckDBStore` (`DataBrowserRecipes`, for what `process` gives) | `<folder>/<project name>.values.duckdb` (or project-chosen path) | Kept on disk (even when `open_workspace` receives `cache=false`, since `workspace.stores[T]` calls `storage(project, T)` unconditionally) |
 | Tags (`tags.txt`) | `<folder>/tags.txt`, one section per `project_name` | Written immediately by `tag!` and `untag!` |
 | Views and window layout (`databrowser.toml`) | `<folder>/databrowser.toml`, one section per `project_name` | Written ~1 s after `visualize!` or `write!`, and on close |
@@ -711,7 +711,7 @@ An `EVALUATE` computation stores its single result whole under `result[c]`. Five
 their `ASSIGNED` computation), and `EVALUATE` calls whose function is `Base.view` or
 `DataBrowserCore.pick` (rebuilt on demand from their input item). When `storage(project, T)`
 returns `nothing`, values of type `T` stay unstored; when `storage` throws, `workspace.stores[T]`
-warns and falls back to a `MemoryStore` (unless `rebuild=true` catches a `ProjectCacheSchemaError`,
+warns and falls back to a `MemoryCache` (unless `rebuild=true` catches a `ProjectCacheSchemaError`,
 in which case it deletes the outdated DuckDB file and retries `storage`).
 
 The engine keeps no value of its own: every job that takes a value reads it from its store, as a
@@ -727,14 +727,18 @@ by field. A type whose values refer to themselves defines its own method of `saf
 receives. `test_native_storage.jl` checks this for both stores, and `test_computations.jl` for a
 chain of computations whose functions change what they take and what they return.
 
-- **`MemoryStore` (`MemoryStore.jl`).** Wraps `RecentValues{Tuple{Type,UInt64},Any}`, which no task ever waits
-  for: 4,096 tries, chosen by the hash of the key, that never change once built. A write builds a new
-  path to its value and swaps the root of its trie with one compare-and-swap, and a read follows the
-  root it loads. Each entry keeps the time of its last use. `write`
-  keeps a safe copy without measuring it. Whenever a garbage collection has occurred since the last `append!` and
-  `Base.gc_live_bytes()` exceeds `memory_limit()` (Julia's `--heap-size-hint`, or half of physical
-  RAM without one), `append!` evicts the least recently used quarter of entries
-  (`min(length ÷ 4 + 1, length - 1)`).
+- **`MemoryCache` (`MemoryCache.jl`).** Wraps `KeyedValues{Tuple{Type,UInt64},Any}`, which no task ever
+  waits for: 4,096 tries, chosen by the hash of the key, that never change once built. A write builds
+  a new path to its value and swaps the root of its trie with one compare-and-swap, and a read
+  follows the root it loads. Each entry keeps the time of its last use. `write` keeps a safe copy
+  without measuring it. The cache never drops a value by itself: the bookkeeper calls
+  `relieve_memory!` in each pass. After each full garbage collection, it compares
+  `Base.gc_live_bytes()` with `memory_limit()` (a quarter of physical RAM, or half of Julia's
+  `--heap-size-hint` when it has one). Above that limit, a task drops a quarter of the values of all
+  the caches of the workspace together. `drop!` orders them by whether a job that runs or waits takes
+  them (`needed_values`), by the mean time of the jobs that gave values of their type (`computed`),
+  to the nearest power of two, and by their last use. The next look comes after another full
+  collection, since the memory of a dropped value is free only then.
 - **`DuckDBStore` (`DuckDBStore.jl`, `cache_buffer.jl`).** Persists values in a DuckDB database
   keyed by two plain columns, `type` (`VARCHAR`, holding `string(T)`) and `revision` (`UBIGINT`,
   holding the `UInt64` revision). Beyond its queues and DuckDB's page buffer, it keeps in memory
@@ -766,7 +770,7 @@ chain of computations whose functions change what they take and what they return
   earlier versions of the items that `prune!` named, and runs `CHECKPOINT` to fold the write-ahead
   log into the database file.
 
-When `fetch_argument` reads a `Stored` reference whose value is absent from its store — after `MemoryStore` eviction, after restarting with a `MemoryStore`, when `storage`
+When `fetch_argument` reads a `Stored` reference whose value is absent from its store — after the workspace dropped it from a `MemoryCache`, after restarting with a `MemoryCache`, when `storage`
 returns `nothing`, or when `DuckDBStore` drops or fails to deserialize an entry —
 `recompute_unstored!(workspace, c)` recomputes it in the caller's own task: it calls `onbookkeeper`
 once to build `Job(workspace, c, ...)` together with `c`'s current result revision `at` and output
@@ -1073,7 +1077,7 @@ the `detect`, `read` and `expand` callbacks. When an item registration includes 
 `BACKGROUND_ITEM` for an `eager` item) on the `RegisteredDataItem{kind,:read,0}` items that `read`
 gives, and produce `RegisteredDataItem{kind,:processed,1}` items. The stage, the last of these
 parameters, counts the `process` calls that led to a value. What `process` gives goes to the
-`DuckDBStore` of the project, and what `read` gives to the default `MemoryStore`. A registered project has two hierarchies of
+`DuckDBStore` of the project, and what `read` gives to the default `MemoryCache`. A registered project has two hierarchies of
 groups side by side: the source items and the collections. The read of a source item with members, such as a folder, gives a `SourceItemGroup` that lists the
 source items in it; the read of a source item that `expand` turns into several items also gives a
 `SourceItemGroup`, with the id of the source item, that lists these items; and the read of the whole

@@ -64,7 +64,7 @@ the project, where the hash is the one in the paths of the sockets.
 A value travels as bytes in the reply to a read, also a large array.
 TODO: the router reads a stored array in place, from a file that the host and the client both
 map. No store has such a file today: a `DuckDBStore` keeps values inside `values.duckdb`, as
-compressed columns, and a `MemoryStore` has no file.
+compressed columns, and a `MemoryCache` has no file.
 
 ## Messages
 

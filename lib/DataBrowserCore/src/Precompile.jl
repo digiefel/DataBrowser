@@ -1,5 +1,5 @@
 using PrecompileTools: @compile_workload
-using DataBrowserCache: MemoryStore, DuckDBStore
+using DataBrowserCache: MemoryCache, DuckDBStore
 
 # A project for the precompile workload: items of tables, from a source in memory. The code of a
 # project compiles when the project first runs. This project runs the code of the engine around it,
@@ -38,7 +38,7 @@ end
 DataBrowserAPI.sources(::PrecompileProject) = [PrecompileSource()]
 DataBrowserAPI.eager(::PrecompileProject, ::PrecompileItem) = true
 DataBrowserAPI.storage(project::PrecompileProject, ::Type{<:PrecompileItem}) =
-    project.file === nothing ? MemoryStore() : DuckDBStore(project.file)
+    project.file === nothing ? MemoryCache() : DuckDBStore(project.file)
 DataBrowserAPI.read(::PrecompileProject, ::PrecompileSource, item::PrecompileSourceItem) =
     PrecompileItem{:read}(first(splitext(item.id)), (time=collect(1.0:100.0), value=rand(100)),
         Dict{Symbol,Any}(:filename => item.id))

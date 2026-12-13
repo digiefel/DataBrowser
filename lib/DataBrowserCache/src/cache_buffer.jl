@@ -905,19 +905,6 @@ function _flush!(store::WideRowStore, taken::Queue)::Nothing
     end
 end
 
-# The memory that stores may use
-
-"""
-    memory_limit() -> Int
-
-The bytes alive in the Julia process above which stores remove values from memory: the heap size
-hint of Julia (`--heap-size-hint`) when it has one, else half the memory of the machine.
-"""
-function memory_limit()::Int
-    hint = Int(Base.JLOptions().heap_size_hint)
-    return hint > 0 ? hint : Int(Sys.total_memory() ÷ 2)
-end
-
 """
     safe_copy(value)
 

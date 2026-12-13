@@ -1,5 +1,5 @@
 using DataBrowserAPI
-using DataBrowserCache: MemoryStore, DuckDBStore
+using DataBrowserCache: MemoryCache, DuckDBStore
 import DataBrowserAPI as API
 import DataBrowserCore.Workspace as Workspace
 using Statistics: cov, median, var
@@ -11,7 +11,7 @@ const PAYLOAD_ITEMS = 200
 const PAYLOAD_ROWS = 10_000
 # Numbers of one-row items in the scaling sweep. Times per item are recorded at the largest.
 const SCALING_ITEMS = (2_500, 10_000, 40_000)
-# The stores of the items in the scaling sweep: the default `MemoryStore`, and a `DuckDBStore` file.
+# The stores of the items in the scaling sweep: the default `MemoryCache`, and a `DuckDBStore` file.
 const SCALING_STORES = (:memory, :duckdb)
 # An exponent of 1 is time proportional to the number of items, 2 is quadratic growth. Timing noise
 # and n log n growth (about 1.1 over these sizes) stay below this limit.
@@ -118,7 +118,7 @@ API.eager(project::BenchProject, ::BenchItem) = project.eager
 # What `process` gives goes to the `DuckDBStore` of the workload that has one; what `read` gives goes
 # to the default store. The 64 MiB of tables of the cache workload fit in memory with their metadata.
 API.storage(project::BenchProject, ::Type{BenchItem{:processed}}) = project.values === nothing ?
-    MemoryStore() : DuckDBStore(project.values)
+    MemoryCache() : DuckDBStore(project.values)
 
 function API.read(project::BenchProject, ::PreparedSource, item::BenchSourceItem)
     Threads.atomic_add!(project.reads, 1)
@@ -196,7 +196,7 @@ end
 """
 Time of the first opening until idle, which reads and processes every item, of closing that idle
 workspace, and of a reopen from its index until idle, for sources of increasing size; callbacks only
-return prepared data. `store` is `:memory` to keep the items in a `MemoryStore`, or `:duckdb` to keep
+return prepared data. `store` is `:memory` to keep the items in a `MemoryCache`, or `:duckdb` to keep
 them in a `DuckDBStore` file. Each exponent is the least-squares slope of log(time) against
 log(number of items). The time to close, and the time and the bytes allocated for each item, are
 those of the largest source. The name of each measurement ends with `store`.

@@ -22,7 +22,7 @@ using CancellationTokens:
 using ..CodeRevisions: CodeRevision, code_revision
 using DataBrowserAPI: metadata_dict
 
-using DataBrowserCache: ProjectCacheSchemaError
+using DataBrowserCache: ProjectCacheSchemaError, MemoryCache, memory_limit, drop!
 import DataBrowserCache
 import DataBrowserCache: query_items, sorted_items, read_tables, checkpoint!, edit!, ItemDatabase, ItemRow
 import DataBrowserAnnotations: Tags
@@ -503,7 +503,13 @@ mutable struct Workspace
     ## hands to a task that deletes them; and whether such a task runs.
     forgotten::Vector{Tuple{AbstractStore,Type,UInt64}}
     @atomic deleting::Int
-    ## The store that the project chooses for each result type, or a `MemoryStore` when `storage`
+    ## The seconds of the jobs that gave values of each type, and their number, which say how long a
+    ## value of the type takes to compute again (see `relieve_memory!`).
+    computed::IdDict{Type,Tuple{Float64,Int}}
+    ## The number of full garbage collections when the workspace last looked at the memory of the
+    ## process, or `typemax(Int)` while a task drops values.
+    @atomic collections::Int
+    ## The store that the project chooses for each result type, or a `MemoryCache` when `storage`
     ## throws.
     stores::Stores
     items::Items
@@ -560,7 +566,7 @@ function Workspace(
     workspace = Workspace(
         project, OpenSource[], folder, locked, catalog,
         Worker[], nothing, false, Base.Event(true), Any[], Threads.SpinLock(), false, nothing, Job[], IdKey[], 0, 0, (0, 0, 0),
-        Tuple{AbstractStore,Type,UInt64}[], 0,
+        Tuple{AbstractStore,Type,UInt64}[], 0, IdDict{Type,Tuple{Float64,Int}}(), 0,
         Stores(project, cache_state),
         ## Opening `catalog.duckdb` takes milliseconds, which opening does not wait for.
         Items(catalog, Threads.@spawn item_table(folder, project, catalog_file)),

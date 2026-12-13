@@ -143,7 +143,7 @@ A scaling sweep checks that the time to open a workspace grows in proportion to 
 items. It opens workspaces of 2,500, 10,000 and 40,000 items of one row each, each in a new cache,
 with a project whose items are `eager`, so that each item is read and processed; `read` and `process`
 only return prepared values, so the sweep measures the overhead of the workspace. The sweep runs
-twice: once with the items kept in the default `MemoryStore`, and once in a `DuckDBStore` file,
+twice: once with the items kept in the default `MemoryCache`, and once in a `DuckDBStore` file,
 with the same limits. The name of each measurement of the sweep ends with its store, as in
 `process0_us_per_item_memory` and `process0_us_per_item_duckdb`. `process0_us_per_item` is the time
 per item of the first opening at 40,000 items. `close_s` is the time in seconds to close that idle

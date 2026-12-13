@@ -25,7 +25,7 @@ API.reconstruct(::Type{TextItem}, id::AbstractString, text, metadata::Dict) =
 table(id, values) = TableItem(id, (x=values,), Dict{Symbol,Any}())
 
 @testset "native memory storage" begin
-    store = MemoryStore()
+    store = MemoryCache()
     write(store, 1, table("one", zeros(1000)))
     @test read(store, TableItem, 1).data.x == zeros(1000)
     @test API.stored_size(store, TableItem, 1) >= 8000
@@ -150,7 +150,7 @@ API.reconstruct(::Type{Counter}, id::AbstractString, n, ::Dict) = Counter(id, n)
 
 @testset "a value never changes once it is in a store" begin
     mktempdir() do dir
-        for store in (MemoryStore(), DuckDBStore(joinpath(dir, "values.duckdb")))
+        for store in (MemoryCache(), DuckDBStore(joinpath(dir, "values.duckdb")))
             # Changing a value after `write` leaves the stored value as it was written.
             written = table("one", [1.0, 2.0])
             write(store, 1, written)

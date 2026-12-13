@@ -36,11 +36,11 @@
 # A store keeps each value under its revision. The same revision means the same value, in any
 # workspace and session: workspaces can share a store, and a store can keep its values from one
 # session to the next. `storage(project, T)` chooses the store for values of type `T`: items, or any
-# other Julia value. By default, each type has its own `MemoryStore`, which removes the least
-# recently used values first when the process holds too much memory, and loses them when Julia exits.
-# A project made with DataBrowserRecipes keeps its values in one `DuckDBStore`, so they stay from one
-# session to the next, except most items that `read` gives. A project can
-# choose another store:
+# other Julia value. By default, each type has its own `MemoryCache`, from which the workspace drops
+# values when the process holds too much memory (see `relieve_memory!`), and which loses them when
+# Julia exits. A project made with DataBrowserRecipes keeps its values in one `DuckDBStore`, so they
+# stay from one session to the next, except most items that `read` gives. A project can choose
+# another store:
 #
 # ```julia
 # DataBrowserAPI.storage(::MyProject, ::Type{MyFit}) = DuckDBStore(joinpath(@__DIR__, "results.duckdb"))
@@ -48,17 +48,15 @@
 #
 # A store of `nothing` keeps no values of that type: the computation runs again when something needs
 # its value. When `storage` throws, as when another Julia process has the file of a `DuckDBStore`
-# open, the workspace warns and keeps the values of that type in a `MemoryStore`. A value that its
+# open, the workspace warns and keeps the values of that type in a `MemoryCache`. A value that its
 # store cannot read counts as lost. A store receives each value as the project's code returned it,
 # and gives copies, so that a reader that changes its copy never changes the stored value. Five
 # kinds of results never go to a store: `nothing`; an `ItemTable`, which reads the workspace each time
 # something takes an item from it; a `Selection`, which holds only ids; a `SubItem`, and the results
 # of `view` and `pick`, which are made again from their parent when needed.
 #
-# The catalog also holds each new value in memory until the jobs that take it have started, so that
-# the `process` of a value takes it as the project's code returned it, without a copy from its
-# store. A computed computation whose store lost its value runs again when something needs the value
-# (see [`recompute_unstored!`](@ref)).
+# Every job takes its values from their stores. A computed computation whose store lost its value runs
+# again when something needs the value (see [`recompute_unstored!`](@ref)).
 
 # ## Revisions and code
 
@@ -566,7 +564,7 @@ end
 
 The store that the project chooses for values of `type`, asked once for each type. It is `nothing`
 for the types of values that never go to a store, `Nothing`, `ItemTable`, `Selection` and
-`SubItem`, and when `storage` gives `nothing`. When `storage` throws, it is a `MemoryStore`, with a warning.
+`SubItem`, and when `storage` gives `nothing`. When `storage` throws, it is a `MemoryCache`, with a warning.
 
 A store file written by an older version of DataBrowser is handled as an old cache file: while the
 cache rebuilds, its file is deleted and the store starts over; otherwise, the values stay in
@@ -595,7 +593,7 @@ function Base.getindex(stores::Stores, type::Type)::Union{Nothing,AbstractStore}
                 @warn("The store of a result type cannot be used: its results are kept in memory", type,
                     exception=(error, catch_backtrace()), maxlog=1)
             end
-            DataBrowserCache.MemoryStore()
+            MemoryCache()
         end
     end
 end

@@ -1,6 +1,6 @@
 using Test, DataBrowserAPI, DataBrowserCore
 using DataBrowserAPI: data
-using DataBrowserCache: DuckDBStore, MemoryStore
+using DataBrowserCache: DuckDBStore, MemoryCache
 import DataBrowserCore.Workspace as CW
 
 struct ComputationProject <: AbstractProject
@@ -13,7 +13,7 @@ DataBrowserAPI.sources(::ComputationProject) = [ComputationSource()]
 
 # A project store can accept only the type it was configured for.
 struct NativeItemStore{T} <: AbstractStore
-    values::typeof(MemoryStore())
+    values::typeof(MemoryCache())
 end
 Base.haskey(store::NativeItemStore{T}, ::Type{T}, key::Integer) where {T} = haskey(store.values, T, key)
 Base.write(store::NativeItemStore{T}, key::Integer, item::T) where {T} = write(store.values, key, item)
@@ -23,7 +23,7 @@ DataBrowserAPI.stored_size(store::NativeItemStore{T}, ::Type{T}, key::Integer) w
     DataBrowserAPI.stored_size(store.values, T, key)
 function DataBrowserAPI.storage(project::ComputationProject, ::Type{T}) where {T}
     push!(project.store_types, T)
-    return NativeItemStore{T}(MemoryStore())
+    return NativeItemStore{T}(MemoryCache())
 end
 struct ComputationSource <: AbstractDataSource end
 struct ComputationFile <: AbstractDataSourceItem end
@@ -138,7 +138,7 @@ DataBrowserAPI.id(::PolicySource) = "policy-source"
 DataBrowserAPI.label(::PolicySource) = "policy-source"
 DataBrowserAPI.watch_source(source::PolicySource, on_change; cancel_token) = on_change(DataBrowserAPI.SourceChanges((source.scans[] += 1; [ComputationFile()]); complete=true))
 Base.read(::PolicySource, ids::Vector{String}) = read(ComputationSource(), ids)
-DataBrowserAPI.storage(project::PolicyProject, ::Type{<:ComputationItem}) = project.retain[] ? MemoryStore() : nothing
+DataBrowserAPI.storage(project::PolicyProject, ::Type{<:ComputationItem}) = project.retain[] ? MemoryCache() : nothing
 DataBrowserAPI.read(project::PolicyProject, ::PolicySource, file::ComputationFile) =
     read(project.project, ComputationSource(), file)
 DataBrowserAPI.process(project::PolicyProject, value::ComputationItem{:read}) = process(project.project, value)
@@ -509,7 +509,7 @@ end
 # A store that refuses each result while `refuse` is set.
 struct RefusingStore <: AbstractStore
     refuse::Base.RefValue{Bool}
-    values::typeof(MemoryStore())
+    values::typeof(MemoryCache())
 end
 Base.write(store::RefusingStore, key::Integer, value) =
     store.refuse[] ? error("the store refuses $key") : write(store.values, key, value)
@@ -531,7 +531,7 @@ DataBrowserAPI.storage(project::RefusingProject, ::Type{ComputationItem{:process
     mktempdir() do depot
         Base.set_active_project(joinpath(depot, "Project.toml"))
         try
-            project = RefusingProject(RefusingStore(Ref(true), MemoryStore()))
+            project = RefusingProject(RefusingStore(Ref(true), MemoryCache()))
             workspace = CW.open_workspace(project)
             try
                 CW.wait_workspace_idle!(workspace)
@@ -556,7 +556,7 @@ end
 # A store that saves each value in 1 ms, much more slowly than the source items are read.
 struct SlowStore <: AbstractStore
     written::Threads.Atomic{Int}
-    values::typeof(MemoryStore())
+    values::typeof(MemoryCache())
 end
 function Base.write(store::SlowStore, key::Integer, value)
     sleep(0.001)
@@ -597,7 +597,7 @@ DataBrowserAPI.storage(project::SlowStoreProject, ::Type) = project.store
     mktempdir() do depot
         Base.set_active_project(joinpath(depot, "Project.toml"))
         try
-            project = SlowStoreProject(SlowStore(Threads.Atomic{Int}(0), MemoryStore()), Threads.Atomic{Int}(0), Threads.Atomic{Int}(0))
+            project = SlowStoreProject(SlowStore(Threads.Atomic{Int}(0), MemoryCache()), Threads.Atomic{Int}(0), Threads.Atomic{Int}(0))
             workspace = CW.open_workspace(project)
             try
                 CW.wait_workspace_idle!(workspace; timeout=60)

@@ -153,7 +153,7 @@ description](https://viralinstruction.com/posts/cancellation/); Julia's source h
   type, DBCore adds or removes the affected calls.
 - **Non-terminating calls.** Other host threads continue while one call hangs. When the user or a
   timeout stops the host, DBCore starts a fresh one; persistent stores recover their results,
-  `MemoryStore` results rerun, and clients keep drawing uninterrupted in separate processes.
+  `MemoryCache` results rerun, and clients keep drawing uninterrupted in separate processes.
 - **Undoing an edit.** When a code revision reverts to an earlier value whose result already left its
   store, the call reruns; a store that retained earlier revisions would answer immediately.
 - **Code invisible to Revise.** Revise does not track type aliases or `const` bindings used inside

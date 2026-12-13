@@ -551,6 +551,7 @@ function pass!(workspace::Workspace; dispatch::Bool=true)::Bool
         busy |= propagate!(workspace)
     end
     flush!(workspace)
+    relieve_memory!(workspace)
     save_changes!(workspace)
     if busy || !isempty(workspace.changed)
         @atomic workspace.work = (workspace.completed, workspace.completed + workspace.running + length(catalog.queue), workspace.running)
@@ -614,6 +615,62 @@ function delete_from_stores!(forgotten::Vector{Tuple{AbstractStore,Type,UInt64}}
         end
     end
     return nothing
+end
+
+"""
+    relieve_memory!(workspace)
+
+Start a task that drops a quarter of the values in the [`MemoryCache`](@ref)s of `workspace`, when the
+process still uses more than [`memory_limit`](@ref) bytes after a full garbage collection. The
+bookkeeper looks once for each full collection, since a value that was dropped frees its memory only
+at the next one.
+"""
+function relieve_memory!(workspace::Workspace)::Nothing
+    collector = Base.gc_num()
+    collections = Int(collector.full_sweep)
+    collections > (@atomic workspace.collections) || return nothing
+    @atomic workspace.collections = collections
+    ## Without the bytes allocated since the collection, of which some are garbage already.
+    Base.gc_live_bytes() - collector.allocd > memory_limit() || return nothing
+    caches = @lock workspace.stores.lock MemoryCache[place for place in unique(values(workspace.stores.by_type)) if place isa MemoryCache]
+    isempty(caches) && return nothing
+    seconds = IdDict{Type,Float64}(T => total / jobs for (T, (total, jobs)) in workspace.computed)
+    @atomic workspace.collections = typemax(Int)
+    track_task!(workspace, Threads.@spawn try
+        drop!(caches, needed_values(workspace), seconds)
+    catch error
+        @error "The workspace could not drop values from memory" exception=(error, catch_backtrace())
+    finally
+        @atomic workspace.collections = Int(Base.gc_num().full_sweep)
+    end)
+    return nothing
+end
+
+# The keys of the values that the computations that run or wait to run take from their stores. A task
+# reads them while the bookkeeper changes the tables, so a few can be missing: their values may be
+# dropped, and are then computed again.
+function needed_values(workspace::Workspace)::Set{UInt64}
+    catalog, needed = workspace.catalog, Set{UInt64}()
+    for c in eachkey(ComputationKey, catalog.computations)
+        catalog.running[c] || catalog.priority[c] > 0 && catalog.state[c] in (MISSING, STALE) || continue
+        kind, argument = catalog.kind[c], catalog.argument[c]
+        if kind == READ
+            x = catalog.target[c]
+            push!(needed, source_item_revision(catalog.ids[x], catalog.fingerprint[x]))
+        elseif kind in (PROCESS, MEMBER)
+            push!(needed, catalog.value_revision[argument])
+            kind == MEMBER && push!(needed, catalog.value_revision[catalog.group_value[c]])
+        else
+            ## A group process, and a computation given to `evaluate`, take the results of their inputs.
+            argument == NO_ITEM || push!(needed, catalog.value_revision[argument])
+            for e in input_edges(catalog, c)
+                input = catalog.edge_input[e]
+                push!(needed, catalog.result[input])
+                foreach(v -> push!(needed, catalog.value_revision[v]), values_of(catalog, input))
+            end
+        end
+    end
+    return needed
 end
 
 # Count one more pass of the bookkeeper, idle or not, for `wait_workspace_idle!`.
@@ -1045,6 +1102,13 @@ function apply_done!(workspace::Workspace, worker::Worker, done::Done, reports::
         catalog.execution[c] = done.execution
         t = catalog.tally[c]
         t == 0 || (found = catalog.type_counts[t]; found.seconds += done.execution.duration; found.jobs += 1)
+        counted = Nothing
+        done.failed || for T in (job.kind == EVALUATE ? (typeof(done.result),) : (typeof(out.value) for out in outs))
+            T === counted && continue
+            seconds, jobs = get(workspace.computed, T, (0.0, 0))
+            workspace.computed[T] = (seconds + done.execution.duration, jobs + 1)
+            counted = T
+        end
     end
     ## The computation takes the revision of the job only now: one whose job did not end before the
     ## workspace closed keeps the revision of its last result.

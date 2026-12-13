@@ -1,6 +1,6 @@
 using DataBrowserAPI: AbstractProject, AbstractDataSource, AbstractDataSourceItem, AbstractDataItem, id, data, metadata
 using Test, DataBrowserAPI, DataBrowserCore
-using DataBrowserCache: DuckDBStore, MemoryStore
+using DataBrowserCache: DuckDBStore, MemoryCache
 import DataBrowserCore.Workspace as W
 
 mutable struct EngineProject <: AbstractProject
@@ -42,7 +42,7 @@ DataBrowserAPI.data(i::EngineItem) = i.data
 DataBrowserAPI.metadata(i::EngineItem) = i.meta
 DataBrowserAPI.reconstruct(::Type{T}, key::AbstractString, data, meta::Dict) where {T<:EngineItem} = T(key, data, meta)
 DataBrowserAPI.storage(p::EngineProject, ::Type{<:EngineItem}) =
-    p.values === nothing ? MemoryStore() : DuckDBStore(p.values)
+    p.values === nothing ? MemoryCache() : DuckDBStore(p.values)
 function DataBrowserAPI.read(p::EngineProject, ::EngineSource, s::EngineSourceItem)
     p.reads += 1
     s.fail && error("fixture read failed")
@@ -378,7 +378,7 @@ mutable struct LabeledProject <: AbstractProject
 end
 DataBrowserAPI.project_name(::LabeledProject) = "labeled"
 DataBrowserAPI.sources(::LabeledProject) = [EngineSource("engine", 1, false)]
-DataBrowserAPI.storage(p::LabeledProject, ::Type{<:EngineItem}) = p.stored ? MemoryStore() : nothing
+DataBrowserAPI.storage(p::LabeledProject, ::Type{<:EngineItem}) = p.stored ? MemoryCache() : nothing
 function DataBrowserAPI.read(p::LabeledProject, ::EngineSource, ::EngineSourceItem)
     p.reads += 1
     return EngineItem("source", (x=[1],), Dict())

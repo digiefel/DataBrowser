@@ -1,7 +1,7 @@
 # The generated project of the session benchmark: a lab that measures devices. Its source gives
 # one source item for each measurement, as a database of an instrument would, and no file of it is
 # on disk. The registrations are the ones of an ordinary project of DataBrowserRecipes, with the
-# default stores: what `read` gives goes to the `MemoryStore`, and what `process` gives to the
+# default stores: what `read` gives goes to the `MemoryCache`, and what `process` gives to the
 # `DuckDBStore`.
 #
 # `host.jl` includes this file, and reads from it `project`, `source` and `change!`.
