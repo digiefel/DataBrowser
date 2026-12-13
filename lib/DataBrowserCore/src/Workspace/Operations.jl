@@ -314,7 +314,7 @@ function watch!(workspace::Workspace, opened::OpenSource)::Nothing
     catalog, catalog_file = workspace.catalog, workspace.catalog_file
     ## The keys of the source items found unchanged, and the ids that this listing removed or gave
     ## to the bookkeeper: the file may not have their changes yet, so they are not compared again.
-    comparing, kept, handed = catalog_file !== nothing, BitSet(), Set{String}()
+    comparing, kept, handed, incomplete = catalog_file !== nothing, BitSet(), Set{String}(), false
     ## Once the comparing ends, the reads of the unchanged source items run again in the background
     ## when they turn stale, as those that `upsert_source_item!` takes; those stale already run now.
     ## TODO(catalog): this goes over every computation, once the catalog loads them a page at a time.
@@ -340,6 +340,8 @@ function watch!(workspace::Workspace, opened::OpenSource)::Nothing
         upserts, upserted, gone = changes.upserts, String[], String[]
         ## The removals come first, as when an id is both removed and upserted in one batch.
         comparing && union!(handed, changes.removals)
+        ## A session that ended before the list of the source was complete left no fingerprint.
+        comparing && report(() -> incomplete |= catalog.fingerprint[opened.idkey] == 0)
         isempty(changes.removals) || report(() -> apply!(workspace, opened, SourceChanges(empty(upserts), changes.removals, false)))
         ## A source item is unchanged when the file gives it to this source, with the same
         ## fingerprint. Its read keeps the result that it has, and the bookkeeper never sees it.
@@ -401,6 +403,11 @@ function watch!(workspace::Workspace, opened::OpenSource)::Nothing
                 for k in left
                     catalog.owner[IdKey(k)] == opened.idkey && !(k in opened.reported) && push!(gone, catalog.ids[IdKey(k)])
                 end
+            end
+            ## The unchanged source items join a list that the last session left incomplete.
+            incomplete && report() do
+                opened.added = true
+                append!(upserted, (catalog.ids[IdKey(k)] for k in kept if catalog.owner[IdKey(k)] == opened.idkey))
             end
             want_kept()
         else

@@ -165,7 +165,7 @@ function read_source!(workspace::Workspace, opened::OpenSource, ids::Vector{Stri
     ## ids are not written again, so that `catalog.lmdb` does not save them again. The list that the
     ## catalog has already keeps its fingerprint.
     at = catalog.fingerprint[x]
-    if ids !== catalog.source_item[x]
+    if ids !== catalog.source_item[x] || at == 0
         isequal(catalog.source_item[x], ids) || (catalog.source_item[x] = ids)
         catalog.fingerprint[x] = stable_hash(join(ids, '\n'))
     end
@@ -233,6 +233,10 @@ function upsert_batch!(workspace::Workspace, opened::OpenSource, upserts::Abstra
         read_source!(workspace, other, setdiff(something(catalog.source_item[other.idkey], String[]), ids))
     end
     foreach(source_item -> upsert_source_item!(workspace, opened, source_item), taken)
+    ## The list of the source misses its new source items until `apply!` ends the batch, and
+    ## `catalog.lmdb` can save them before: without a fingerprint, the next session completes the list
+    ## (see `watch!`).
+    opened.added && (catalog.fingerprint[opened.idkey] = 0)
     return String[id(x) for x in taken]
 end
 
