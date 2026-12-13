@@ -218,12 +218,11 @@ function item_rows(workspace::Workspace, id::AbstractString, input::ViewInput, r
     given = input isa AllItems ? nothing : items(workspace, input)
     given === nothing || !isempty(strip(sort)) ||
         return length(given), given[within(rows, length(given))]
-    states = (; expanded=String[], collapsed=String[], failed="show", sort=String(sort), filter="", tagged=Dict{String,String}(),
-        conditions=MetadataCondition[], groupby=nothing)
+    states = (; expanded=String[], collapsed=String[], failed="show", sort=String(sort), filter="", groupby=nothing)
     return read_tables(written_table(workspace)) do run, stage
         order = view_order(workspace, id)
         @lock order.lock begin
-            ordered!(run, stage, workspace, String(id), order, states, given, (; words=Pair{Bool,String}[], seeks=false, narrowed=false))
+            ordered!(run, stage, workspace, String(id), order, states, given)
             total, at = list_length(get(order.lists, (missing, "all"), OrderBlock[])), (missing, "all")
             total, list_ids(workspace, order, at, list_keys(orders_file(workspace), order, at, within(rows, total)))
         end
@@ -969,7 +968,7 @@ whether a later value is on its way.
 | `errors` | one row for each computation that failed | `:table` |
 | `timeline` | one row for each second of the last 10 minutes: what the engine did in it (see [`Window`](@ref)) | `:table` |
 | `tags` | one row for each tag, with its `name`, `color` as `"#rrggbb"` and `priority`, the highest priority first | `:table` |
-| `metadata` | one row for each metadata key, with whether its values have a `range`, as numbers and dates do | `:table` |
+| `metadata` | one row for each metadata key, with whether its values are numbers (`number`) and whether they have a `range`, as numbers and dates do | `:table` |
 | `grouptypes` | one row for each kind of the groups of the workspace, sorted by `label`: the `kind` that the state `groupby` of a [`TreeView`](@ref) names, its `label` in the browser, and `groupby`, whether the project groups by it | `:table` |
 
 **The kinds of value.** The kind comes from the type of the value. Every range counts from 1, and
@@ -1246,7 +1245,7 @@ function read(workspace::Workspace, address::AbstractString; path=(), rows=nothi
         cells = published(workspace).metadata
         names = sort!(collect(keys(cells)))
         ranged(T) = T <: Real || !(T <: AbstractString) && isconcretetype(T) && hasmethod(tryparse, Tuple{Type{T},String}) && hasmethod(isless, Tuple{T,T})
-        found = part((; key=String.(names), range=Bool[ranged(nonmissingtype(eltype(cells[name]))) for name in names]); rows, columns)
+        found = part((; key=String.(names), number=Bool[nonmissingtype(eltype(cells[name])) <: Real for name in names], range=Bool[ranged(nonmissingtype(eltype(cells[name]))) for name in names]); rows, columns)
     else
         view, name = @lock views.lock located(views, address)
         input = getfield(view, name)

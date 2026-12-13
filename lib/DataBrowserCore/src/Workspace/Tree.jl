@@ -55,14 +55,15 @@
 # that it shows, and for the ids of the lines that it returns (see "Reading the lines of a tree").
 # A read waits until `catalog.duckdb` holds the items as the workspace published them last.
 #
-# The filters of a tree view are its states `filter`, `tags` and `conditions`. An item *passes* them
-# when it has every tag and matches every condition that the view shows alone, and matches the
-# words of `filter`; the filters *hide* an item that has a hidden tag or matches a hidden condition.
+# The state `filter` of a tree view is a SQL condition over the same table. An item *passes* when it meets
+# the condition. A part of it that starts with `NOT`, joined to the others by `AND`, *hides* the items
+# that do not meet it: they show nowhere, not even under a group that passes (see `split_filter`).
 # A group that holds an item that passes shows above it, opened, so that the item shows in its
 # place:
 #
 # ```text
-#     filter = "a1"         line      passes
+#     filter = "contains(label, 'a1')"
+#                           line      passes
 #     ▾ data                data      no: it holds a1
 #         ▾ w1              w1        no: it holds a1
 #             a1            a1        yes
@@ -86,35 +87,8 @@ items(workspace::Workspace, ::AllItems)::Vector{String} =
     read_tables((run, _) -> String.(run("SELECT id FROM states WHERE shelf IN ('tree', 'failed') ORDER BY position").id), written_table(workspace))
 
 """
-    MetadataCondition(key; text="", from="", to="", show="only")
-
-A condition of a [`TreeView`](@ref) on the metadata key `key`. An item *matches* it when it has the
-key, and its value holds `text`, ignoring case, and lies from `from` to `to`, both included. The
-bounds are read as values of the type of the value, as `tryparse` reads them, and as numbers for a
-number; an empty text or bound sets no limit, and a bound that cannot be read or compared matches
-nothing.
-With `show="only"`, the tree shows only the items that match, with `show="hide"`, it hides them, and
-with `show="show"`, the condition changes nothing.
-
-```julia
-MetadataCondition(:pulse; from="2", to="5")                  # the items with 2 ≤ pulse ≤ 5
-MetadataCondition(:date; from="2026-11-05")                  # from 5 November 2026 on, for a `Date`
-MetadataCondition(:wafer; text="w1", show="hide")            # hide the items whose wafer holds w1
-```
-"""
-struct MetadataCondition
-    key::Symbol
-    text::String
-    from::String
-    to::String
-    show::String
-end
-MetadataCondition(key; text::AbstractString="", from::AbstractString="", to::AbstractString="", show::AbstractString="only") =
-    MetadataCondition(Symbol(key), text, from, to, show)
-
-"""
     TreeView(; items=AllItems(), expanded=String[], failed="hide", scrollTop=0.0, groupby=Dict(),
-        sort="label", filter="", tags=Dict(), conditions=MetadataCondition[], collapsed=String[])
+        sort="label", filter="", collapsed=String[])
 
 A view of kind `:tree`: a tree of the items of its input `items`, in which a group holds its members,
 for the groups that the tree groups by. An item shows under its nearest groups that the tree groups
@@ -139,16 +113,17 @@ shows collapsed inside itself.
   and one for each metadata key, such as `"pulse DESC, label"` (see [`query_items`](@ref)). Items
   that tie keep the order in which they came to the workspace, and with `sort=""`, every item
   does, which is the order of the source for the items read from it.
-- The states `filter`, `tags` and `conditions` filter the items. `filter` holds words separated by
-  commas, such as `"run, -old"`: an item passes when its label or the name of its kind holds one
-  of the words, ignoring case, and the first word that it holds decides. A word that starts with
-  `-` hides the items that hold it. `tags` maps the name of a tag to `"hide"`, which hides the items
-  with the tag, or to `"only"`, which shows only the items with the tag. `conditions` holds
-  [`MetadataCondition`](@ref)s, each of which hides the items that match it or shows only them.
-  An item shows when no filter hides it and it passes the others, and below a group that passes,
-  every member shows that no filter hides. A group that holds an item that passes shows above
-  it, opened unless the state `collapsed` holds its id, and a client empties `collapsed` when it
-  changes the filters.
+- The state `filter` is a SQL condition on the items, such as `"pulse >= 2 AND contains(wafer, 'w1')"`,
+  and with `filter=""`, every item shows. Its columns are those of `sort`, and `_kind`, the name of
+  the kind of an item. It can also ask other tables of `catalog.duckdb`:
+  `"id IN (SELECT id FROM tags WHERE tag = 'check')"` gives the items with the tag `check`. An item
+  passes when it meets the condition, and below a group that passes, every member shows. A group that
+  holds an item that passes shows above it, opened unless the state `collapsed` holds its id, and a
+  client empties `collapsed` when it changes the filter. The condition is a list of parts joined by
+  `AND`. A part that is a `NOT`, or that ends with `IS NOT TRUE`, hides the items that do not meet it,
+  also below a group that passes. `NOT contains(wafer, 'w1')` hides the items without a `wafer` too,
+  as SQL does for a missing value, and `contains(wafer, 'w1') IS NOT TRUE` keeps them. DuckDB reads
+  `NOT pulse < 3` as `pulse >= 3`, which looks for items; `(pulse < 3) IS NOT TRUE` hides them.
 - The state `failed` says what the tree does with the source items whose read failed: `"hide"`
   leaves them out, `"show"` shows them under their groups, and `"only"` shows them alone, one on
   each line. The address `failed` lists them, and the address `inbox` lists the source items whose
@@ -170,7 +145,7 @@ instead one line for each id that shows under the group, whatever the filters.
 visualize!(workspace, TreeView(; sort="pulse DESC"); id="tree")
 write!(workspace, "view/tree/state/expanded", ["run"])
 write!(workspace, "view/tree/state/sort", "label, pulse DESC")
-write!(workspace, "view/tree/state/conditions", [MetadataCondition(:pulse; from="2", to="5")])
+write!(workspace, "view/tree/state/filter", "pulse BETWEEN 2 AND 5 AND NOT contains(label, 'old')")
 write!(workspace, "view/tree/state/groupby", Dict("Folder" => true))
 read(workspace, "view/tree/input/items"; rows=1:40)
 read(workspace, "inbox"; rows=1:40)
@@ -193,15 +168,13 @@ StructUtils.@defaults struct TreeView <: AbstractView
     groupby::Dict{String,Bool} = Dict{String,Bool}()
     sort::String = "label"
     filter::String = ""
-    tags::Dict{String,String} = Dict{String,String}()
-    conditions::Vector{MetadataCondition} = MetadataCondition[]
     collapsed::Vector{String} = String[]
 end
 TreeView(; items=AllItems(), selection=SelectionOutput{AbstractDataItem}(), expanded::Vector{String}=String[], failed::AbstractString="hide", scrollTop::Real=0.0,
     groupby::AbstractDict=Dict{String,Bool}(), sort::AbstractString="label", filter::AbstractString="",
-    tags::AbstractDict=Dict{String,String}(), conditions::AbstractVector=MetadataCondition[], collapsed::Vector{String}=String[]) =
+    collapsed::Vector{String}=String[]) =
     TreeView(items, selection, expanded, failed, scrollTop, groupby,
-        sort, filter, tags, conditions, collapsed)
+        sort, filter, collapsed)
 DataBrowserAPI.kind(::Type{TreeView}) = :tree
 
 # Where the trees show the item with the id key `x`: `:inbox` for a source item whose read has
@@ -308,21 +281,41 @@ sql_list(texts)::String = isempty(texts) ? "(NULL)" : "(" * join(map(sql_text, c
 # A name of a temporary table of the tree view `view`.
 tree_table(view::AbstractString, part::AbstractString)::String = DataBrowserCache._quote_identifier("_tree $view $part")
 
-# The SQL condition on the columns of `items`, as `i`, under which an item matches `condition` (see
-# [`MetadataCondition`](@ref)), where `columns` gives the DuckDB type of each metadata column. A
-# bound is read as a value of the type of the column, as a number for a number.
-function condition_sql(condition::MetadataCondition, columns::AbstractDict{Symbol,String})::String
-    sql = get(columns, condition.key, nothing)
-    sql === nothing && return "false"
-    column = "i." * DataBrowserCache._quote_identifier(String(condition.key))
-    parts = ["$column IS NOT NULL"]
-    isempty(condition.text) || push!(parts, "contains(lower(CAST($column AS VARCHAR)), $(sql_text(lowercase(condition.text))))")
-    bound_type = sql in ("BIGINT", "DOUBLE") ? "DOUBLE" : sql
-    for (bound, operator) in ((condition.from, ">="), (condition.to, "<="))
-        text = strip(bound)
-        isempty(text) || push!(parts, "$column $operator TRY_CAST($(sql_text(text)) AS $bound_type)")
+"""
+    split_filter(run, filter) -> FilterParts
+
+Internal. The parts of `filter`, the SQL condition of a view: the `whole` condition; the parts of it
+that hide the items that do not meet them, as one condition; whether another part looks for items, so
+that a group that holds one opens; and whether the answer for an item depends on this `alone` and on the
+tags, so that a change of another item cannot change it. DuckDB parses the condition.
+
+```julia
+split_filter(run, "pulse > 2 AND NOT contains(label, 'old')")
+# FilterParts("TRY((pulse > 2) AND (NOT contains(label, 'old')))", "TRY(NOT contains(label, 'old'))", true, true)
+```
+"""
+function split_filter(run, filter::AbstractString)::FilterParts
+    isempty(strip(filter)) && return FilterParts("true", "true", false, true)
+    text = only(run("SELECT CAST(json_serialize_sql(CAST(? AS VARCHAR)) AS VARCHAR) AS j", ("SELECT 1 WHERE (\n$filter\n)",)).j)
+    parsed = JSON.parse(text)
+    parsed["error"] && throw(ArgumentError("The filter \"$filter\" is not a SQL condition: $(parsed["error_message"])"))
+    node = parsed["statements"][1]["node"]
+    condition = node["where_clause"]
+    parts = condition["type"] == "CONJUNCTION_AND" ? condition["children"] : Any[condition]
+    function sql(chosen)
+        isempty(chosen) && return "true"
+        node["where_clause"] = length(chosen) == 1 ? only(chosen) :
+            Dict("class" => "CONJUNCTION", "type" => "CONJUNCTION_AND", "alias" => "", "query_location" => 0, "children" => chosen)
+        statement = only(run("SELECT json_deserialize_sql(CAST(CAST(? AS VARCHAR) AS JSON)) AS s", (JSON.json(parsed),)).s)
+        found = "(" * chopprefix(statement, "SELECT 1 WHERE ") * ")"
+        ## An item whose value the condition cannot compare, such as "n/a" with 2, does not meet it.
+        ## DuckDB has no TRY around a subquery.
+        return occursin("\"class\":\"SUBQUERY\"", text) ? found : "TRY$found"
     end
-    return "(" * join(parts, " AND ") * ") IS TRUE"
+    istrue(x) = x["class"] == "CONSTANT" && x["value"]["value"] === true
+    hides(part) = part["type"] == "OPERATOR_NOT" || part["type"] == "COMPARE_DISTINCT_FROM" && istrue(part["right"])
+    alone = all(==("tags"), (lowercase(m[1]) for m in eachmatch(r"\"table_name\":\"([^\"]+)\"", text)))
+    return FilterParts(sql(parts), sql(Base.filter(hides, parts)), !all(hides, parts), alone)
 end
 
 # The SQL conditions on a row `s` of `states` that follow the states of a tree view: `grouped`, that
@@ -439,17 +432,17 @@ end
     tree_tables!(run, view, states, given, filters, project) -> rows
 
 Internal. Make the temporary tables of the tree view `view` (see "Reading the lines of a tree"), for its
-states and its `filters` (see `lines`), where `given` holds the ids of its input, or `nothing`
+states and its `filters` (see [`split_filter`](@ref)), where `given` holds the ids of its input, or `nothing`
 for `AllItems`, staged as `_given`. `rows` is the table, or the query, of the ids that show, with
 the columns of the table `shown`.
 """
-function tree_tables!(run, view, states, given, (; words, seeks, narrowed), project)::String
+function tree_tables!(run, view, states, given, filters::FilterParts, project)::String
     (; expanded, collapsed) = states
+    narrowed, seeks = narrows(filters), filters.seeks
     ungrouped!(run, view, states)
     if narrowed
         kinds = Dict(String(k) => DataBrowserAPI.kind_label(project, Symbol(k)) for k in run("SELECT DISTINCT kind FROM states WHERE kind IS NOT NULL").kind)
-        found = run("SELECT name, sql FROM metadata_columns")
-        filter_tables!(run, view, states, given, kinds, Dict(Symbol(name) => String(sql) for (name, sql) in zip(found.name, found.sql)), words, seeks)
+        filter_tables!(run, view, states, given, kinds, filters)
     end
     lists = tree_lists!(run, view, states, given, expanded; seeks, narrowed)
     narrowed || return "(SELECT _parent, 'all' AS _variant, _id, _position, false AS _passes, _id IN $(sql_list(expanded)) AS _candidate FROM $lists)"
@@ -465,7 +458,7 @@ function tree_tables!(run, view, states, given, (; words, seeks, narrowed), proj
             UNION ALL
             SELECT *, 'seek' AS _variant FROM keyed WHERE _passes OR _holding)
         SELECT _parent, _variant, _id, _position, _passes,
-            _id IN $(sql_list(expanded)) OR $seeks AND _holding AND _id NOT IN $(sql_list(collapsed)) AS _candidate
+            _id IN $(sql_list(expanded)) OR $seeks AND _holding AND (_id IN $(sql_list(collapsed))) IS NOT TRUE AS _candidate
         FROM variants
         """)
     return shown
@@ -473,29 +466,23 @@ end
 
 # Make the tables `passing`, `hidden`, `above` and `whole` of the tree view `view`, with the arguments
 # of `tree_tables!`.
-function filter_tables!(run, view, states, given, kinds, columns, words, seeks)::Nothing
-    (; failed, tagged, conditions, groupby) = states
+function filter_tables!(run, view, states, given, kinds, filters::FilterParts)::Nothing
+    (; failed, groupby) = states
     passing, hidden, above, whole = (tree_table(view, part) for part in ("passing", "hidden", "above", "whole"))
     grouped, showing = grouped_sql(groupby), showing_sql(failed)
-    ## Whether a filter hides the item, and whether it passes them: the first word of `filter`
-    ## that its label or the label of its kind holds decides, and a word that starts with `-`
-    ## hides it.
-    text = "lower(coalesce(i.label, s.id) || coalesce(chr(10) || k.label, ''))"
-    word = isempty(words) ? "NULL" : "CASE " * join(("WHEN contains($text, $(sql_text(w))) THEN $(negative)" for (negative, w) in words), " ") * " END"
-    tag(name) = "EXISTS (SELECT 1 FROM tags g WHERE g.id = s.id AND g.tag = $(sql_text(name)))"
-    hides = join(["false"; [tag(name) for (name, show) in tagged if show == "hide"];
-        [condition_sql(c, columns) for c in conditions if c.show == "hide"]; "($word) IS TRUE"], " OR ")
-    passes = join(["NOT ($hides)"; seeks ? String[] : ["NOT s.\"group\""]; [tag(name) for (name, show) in tagged if show == "only"];
-        [condition_sql(c, columns) for c in conditions if c.show == "only"];
-        "(($word) = false OR ($word) IS NULL AND $(all(first, words)))"], " AND ")
+    ## A group passes only when another part of the filter than those that hide items accepts it.
+    passes = filters.seeks ? filters.whole : "($(filters.whole)) AND NOT _group"
     kinds_sql = isempty(kinds) ? "SELECT NULL::VARCHAR AS kind, NULL::VARCHAR AS label WHERE false" :
-        "SELECT * FROM (VALUES " * join(("($(sql_text(k)), $(sql_text(lowercase(label))))" for (k, label) in kinds), ", ") * ") AS k(kind, label)"
-    for (table, condition) in ((passing, passes), (hidden, hides))
+        "SELECT * FROM (VALUES " * join(("($(sql_text(k)), $(sql_text(label)))" for (k, label) in kinds), ", ") * ") AS k(kind, label)"
+    inputs = given === nothing ? "" : " OR s.id IN (SELECT _id FROM _given)"
+    for (table, condition) in ((passing, passes), (hidden, "($(filters.hiding)) IS NOT TRUE"))
         run("""
             CREATE OR REPLACE TEMP TABLE $table AS
             WITH kinds AS ($kinds_sql)
-            SELECT s.id, $showing AS showing FROM states s LEFT JOIN items i ON i.id = s.id LEFT JOIN kinds k ON k.kind = s.kind
-            WHERE ($showing$(given === nothing ? "" : " OR s.id IN (SELECT _id FROM _given)")) AND ($condition)
+            SELECT id, _showing AS showing FROM (
+                SELECT i.* REPLACE (s.id AS id, coalesce(i.label, s.id) AS label), k.label AS _kind, s."group" AS _group, $showing AS _showing
+                FROM states s LEFT JOIN items i ON i.id = s.id LEFT JOIN kinds k ON k.kind = s.kind WHERE $showing$inputs) AS items
+            WHERE $condition
             """)
     end
     ## Up from the items that pass, through the groups that the filters do not hide, and through
@@ -522,29 +509,22 @@ the columns and for the time that it takes.
 """
 function lines(workspace::Workspace, view::TreeView, id::AbstractString, rows; group=nothing)
     version, views = published(workspace), workspace.views
-    fields = (:expanded, :collapsed, :failed, :sort, :filter, :tags, :conditions, :groupby)
+    fields = (:expanded, :collapsed, :failed, :sort, :filter, :groupby)
     ## Copies, as a later write can change the same vector.
     values = @lock views.lock map(name -> copy_state(views.values["view/$id/state/$name"]), fields)
     states = (; expanded=values[1]::Vector{String}, collapsed=values[2]::Vector{String}, failed=values[3]::String, sort=values[4]::String,
-        filter=values[5]::String, tagged=values[6]::Dict{String,String}, conditions=values[7]::Vector{MetadataCondition}, groupby=values[8]::Dict{String,Bool})
+        filter=values[5]::String, groupby=values[6]::Dict{String,Bool})
     shared = @atomic workspace.shared
     ## TODO(scale): a `Link` gives its ids to DuckDB after each change.
     given = view.items isa AllItems ? nothing : unique(items(workspace, view.items))
     table = (id=String[], label=String[], depth=Int[], group=Bool[], expanded=Bool[], count=Int[], readiness=String[],
         passes=Bool[], color=String[])
-    ## The words of `filter`, each with whether it starts with `-`; and whether the filters look for
-    ## items, so that a group passes them only by its own label, tags and metadata, and opens to
-    ## show the items that pass.
-    words = [startswith(word, '-') => lowercase(chop(word; head=startswith(word, '-'), tail=0))
-        for word in strip.(split(states.filter, ',')) if !(word in ("", "-"))]
-    seeks = !isempty(words) || "only" in Base.values(states.tagged) || any(condition -> condition.show == "only", states.conditions)
-    narrowed = !isempty(words) || !isempty(states.tagged) || any(condition -> condition.show != "show", states.conditions)
-    filters, view_id = (; words, seeks, narrowed), String(id)
+    view_id = String(id)
     order = view_order(workspace, view_id)
     total = read_tables((run, stage) -> @lock(order.lock, begin
-        ordered!(run, stage, workspace, view_id, order, states, given, filters)
+        ordered!(run, stage, workspace, view_id, order, states, given)
         file = orders_file(workspace)
-        order.shape === nothing && (order.shape = shaped(order, states, seeks, narrowed))
+        order.shape === nothing && (order.shape = shaped(order, states, order.filters.seeks, narrows(order.filters)))
         ## With `group`, the members of the group alone, each on one line, sorted at each read.
         if group !== nothing
             ungrouped!(run, view_id, states)

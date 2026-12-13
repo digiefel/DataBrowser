@@ -234,9 +234,6 @@ Each step ends with `bench/status.txt` measured and committed.
 2. **The stamp that keeps the two files in step.** Rule 1 above saves a stamp in both files when
    the workspace closes, so that the next opening knows `catalog.duckdb` holds what `catalog.lmdb`
    holds. Nothing should be saved at close. How should opening know that the two files agree?
-3. **What a filter is.** A tree filters today by words, by tags and by conditions on metadata
-   (`MetadataCondition`). [views.md](views.md#41-one-form-for-code-and-the-window) plans
-   conditions written as `:pulse => >=(2)`. Which of these stays?
-4. **The input of a tree.** [views.md](views.md#23-workspace-views) says a tree shows every item,
+3. **The input of a tree.** [views.md](views.md#23-workspace-views) says a tree shows every item,
    needs no input, and `AllItems` goes away. Today a tree can also show the items of another
    view, such as its selection. Should a tree keep its input?

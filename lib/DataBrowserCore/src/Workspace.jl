@@ -436,6 +436,15 @@ OrderBlock(number, keys::Vector{Int32}; saved::Bool=false) = OrderBlock(number, 
 # "Reading the lines of a tree" in Tree.jl).
 const ListKey = Tuple{Union{Missing,String},String}
 
+# The parts of the filter of a view (see `split_filter`).
+struct FilterParts
+    whole::String
+    hiding::String
+    seeks::Bool
+    alone::Bool
+end
+narrows(filters::FilterParts)::Bool = filters.whole != "true"
+
 # The order of the items of one view, which each read of the view takes its page from (see Orders.jl).
 mutable struct ViewOrder
     ## Held by each read of the view, and to save the order.
@@ -443,9 +452,12 @@ mutable struct ViewOrder
     ## The number of the order in `catalog.lmdb`, and the highest number of its blocks.
     const number::Int32
     next::Int32
-    ## What the lists follow: the sort and the filters (see `order_key`), the ids of the input of the
+    ## What the lists follow: the states of the view (see `order_key`), the
+    ## last filter that `split_filter` parsed, with its parts, the ids of the input of the
     ## view, or `nothing` for every item of the workspace, and the expanded groups.
     key::Union{Nothing,String}
+    filter::String
+    filters::FilterParts
     given::Union{Nothing,Vector{String}}
     expanded::Vector{String}
     const lists::Dict{ListKey,Vector{OrderBlock}}
@@ -466,7 +478,7 @@ mutable struct ViewOrder
     changed::Set{Int32}
     stale::Bool
 end
-ViewOrder(number::Integer) = ViewOrder(ReentrantLock(), number, 0, nothing, nothing, String[], Dict(), Dict(), nothing, Dict(), false, false, Int32[], 0, Set{Int32}(), false)
+ViewOrder(number::Integer) = ViewOrder(ReentrantLock(), number, 0, nothing, "", FilterParts("true", "true", false, true), nothing, String[], Dict(), Dict(), nothing, Dict(), false, false, Int32[], 0, Set{Int32}(), false)
 
 # What the workspace keeps to list its items in views: the order of each view, by its id; what
 # `DataBrowserAPI.groupby` answered for each type of the values (see `groups_by`); whether

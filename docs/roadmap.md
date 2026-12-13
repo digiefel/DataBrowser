@@ -417,8 +417,8 @@ selection model.
   it. `filter(f, workspace)` keeps the answer of one function current.
 - [ ] Add a visual filter builder to the client.
 - [x] Set the order of a tree view in the client, and keep it with the view.
-- [x] Filter a tree view by text, tags and metadata conditions, with the groups that hold what
-  passes opened above it: the states `filter`, `tags` and `conditions` of `TreeView`.
+- [x] Filter a tree view by any SQL condition on the items and their tags, with the groups that hold
+  what passes opened above it: the state `filter` of `TreeView`.
 - [x] Choose the kinds of groups that a tree view groups by, flat by default unless the project
   says otherwise: the state `groupby` of `TreeView`, `DataBrowserAPI.groupby`, and the Group by
   menu of the tree in DataBrowserLive.

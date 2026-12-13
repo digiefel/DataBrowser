@@ -218,7 +218,6 @@ DataBrowserCore.TablePart
 DataBrowserCore.write!
 DataBrowserCore.MetadataTable
 DataBrowserCore.TreeView
-DataBrowserCore.MetadataCondition
 DataBrowserCore.SmartView
 DataBrowserCore.TableView
 DataBrowserCore.ImageView

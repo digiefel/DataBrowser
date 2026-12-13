@@ -438,12 +438,20 @@ content in section 5 always covers the whole signal, so panning never reads it a
 
 ## 4. Filtering and sorting
 
-### 4.1 One form for code and the window
+### 4.1 One form for every client
 
-Today, a script can filter with a Julia function, as in `filter(f, workspace)`, and a tree has three
-state fields for filters: `filter`, `tags` and `conditions`. In a condition, the limits of a range
-are text. We want a person and a script to edit the same filter, so a filter becomes a list of
-*conditions*. A condition is a key and a Julia function that takes the value of that key:
+A view's `filter` and `sort` are SQL text over the columns of the items: `id`, `label` and one
+column for each metadata key, with the tables of tags, members and states beside them (see
+[4.4](#44-how-core-answers-a-page)). Text is the one form that every client can send, whatever its
+language, and agents write SQL well. Views pass the text through to Core and never build it.
+
+```julia
+write!(tree; filter="pulse >= 2 AND contains(wafer, 'w1')", sort="pulse DESC, label")
+```
+
+Not everyone knows SQL, so each client translates from what its users write. A Julia client, the
+REPL included, writes a filter as a list of *conditions*, each a key and a Julia function that
+takes the value of that key, and Core's Julia API translates the list into SQL:
 
 ```julia
 write!(tree; filter=[
@@ -453,35 +461,20 @@ write!(tree; filter=[
     :date  => >=(Date(2026, 11, 5)),    # after `using Dates`
     promising,                          # a named function of the whole item
 ])
-write!(tree; sort="pulse DESC, label")
-# largest pulse first, then by label
 ```
 
 Nothing in this syntax is new. Julia already gives `>=(2)`, the function `x -> x >= 2`, as an object
 with the fields `f` (`>=`) and `x` (`2`). In the same way, `contains("w1")` holds the function
 `contains` and the text `"w1"`, and `∋("check")` asks whether a list contains `"check"`. A `!`
-before any of them gives its opposite. Because these objects hold ordinary values, a window can show
-each condition as a key, an operation and a value, and edit every one of them. DataFrames.jl uses
-the same `key => function` pairs in `filter` and `subset`.
+before any of them gives its opposite. Because these objects hold ordinary values, the translation
+reads each condition as a key, an operation and a value. DataFrames.jl uses the same
+`key => function` pairs in `filter` and `subset`.
 
-A key is `:id`, `:label`, `:groups`, `:tags` or a metadata key. The window offers `==`, `!=`, `<`,
-`<=`, `>`, `>=`, `in`, `contains`, `startswith`, `endswith`, `∋` and `ismissing`. A condition in code
-can also use any named function. `promising` is such a function of the project or the script, and
-gets the same item as the function that `filter(f, workspace)` takes today.
-
-`sort` is the text of a SQL `ORDER BY` over the columns of the items: `id`, `label` and one column
-for each metadata key (see [4.4](#44-how-core-answers-a-page)).
-
-The field type of a filter is a new name for a list. Core uses the name to change saved values and
-messages back into conditions, and any workspace view can use it:
-
-```julia
-const Conditions = Vector{Union{Function,Pair{Symbol,<:Function}}}
-```
-
-`search` is what the person types in the search field of the tree: words as today, such as
-`"run, -old"`. It stays a text of its own, because it looks for words in the label and in the kind
-of the item, the label of its type, and a person types it quickly.
+A key is `:id`, `:label`, `:groups`, `:tags` or a metadata key. The operations are `==`, `!=`, `<`,
+`<=`, `>`, `>=`, `in`, `contains`, `startswith`, `endswith`, `∋` and `ismissing`. A named function
+such as `promising`, of the project or the script, takes the whole item; Core registers it with
+DuckDB as a scalar function, so the SQL calls it. A sort can call such a function too, as in
+`ORDER BY roman(label)`. A client's filter builder and its search field write SQL in the same way.
 
 ### 4.2 The rules
 
@@ -556,7 +549,7 @@ read(workspace, MetadataTable(; items=selection(tree), first=1, count=40, sort="
   `"pulse DESC, label"`. Any `ORDER BY` that DuckDB accepts is a valid sort. Items that tie keep the
   order in which they came to the workspace. A `sort` that DuckDB rejects throws an `ArgumentError`
   with DuckDB's message.
-- `filter` and `search` keep the items that meet them (see [4.1](#41-one-form-for-code-and-the-window)
+- `filter` and `search` keep the items that meet them (see [4.1](#41-one-form-for-every-client)
   and [4.2](#42-the-rules)). A group that holds an item that meets them stays on the page too, so
   that a tree can open it.
 - `group` gives the members of one group instead of the first level.

@@ -71,7 +71,7 @@ function precompile_engine()::Nothing
                 workspace = open_workspace(project)
                 foreach(address -> read(workspace, address), ("layout", "views", "status", "grouptypes", "tags", "metadata"))
                 read(workspace, "view/tree/input/items"; rows=1:100)
-                foreach(("scrollTop", "expanded", "failed", "collapsed", "sort", "groupby", "filter", "tags", "conditions")) do state
+                foreach(("scrollTop", "expanded", "failed", "collapsed", "sort", "groupby", "filter")) do state
                     read(workspace, "view/tree/state/$state")
                 end
                 read(workspace, "view/tree/output/selection")

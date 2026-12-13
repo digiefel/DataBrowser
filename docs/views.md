@@ -102,7 +102,7 @@ DataBrowser provides these view types:
 | View type | Kind | Input | Output | State |
 | --- | --- | --- | --- | --- |
 | `MetadataTable` | `:metadata` | `items` | `selection` | `scrollTop`, `widths`, `order`, `hidden`, `sort` |
-| `TreeView` | `:tree` | `items` | `selection` | `expanded`, `failed`, `scrollTop`, `groupby`, `sort`, `filter`, `tags`, `conditions`, `collapsed` |
+| `TreeView` | `:tree` | `items` | `selection` | `expanded`, `failed`, `scrollTop`, `groupby`, `sort`, `filter`, `collapsed` |
 | `PlotView` | `:plot` | `items` | | `plot`, `plots`, `limits` |
 | `SmartView` | `:smart` | `items` | `selection` | `views`, `expanded` |
 | `TableView` | `:table` | `items` | `selection` | |
@@ -509,13 +509,14 @@ read of items:
 write!(workspace, "view/tree/state/sort", "label, pulse DESC")
 ```
 
-The states `filter`, `tags` and `conditions` filter the tree. The tree shows the items that pass
-the filters, with the groups that hold them above them, opened:
+The state `filter` is a SQL condition on the items. The tree shows the items that meet it, with the
+groups that hold them above them, opened:
 
 ```julia
-write!(workspace, "view/tree/state/filter", "run, -old")         # labels with run, except old
-write!(workspace, "view/tree/state/tags", Dict("check" => "only"))  # only the items tagged check
-write!(workspace, "view/tree/state/conditions", [MetadataCondition(:pulse; from="2", to="5")])
+show!(text) = write!(workspace, "view/tree/state/filter", text)
+show!("contains(label, 'run') AND NOT contains(label, 'old')")
+show!("id IN (SELECT id FROM tags WHERE tag = 'check')")      # only the items tagged check
+show!("pulse BETWEEN 2 AND 5")
 ```
 
 ## What the workspace keeps between sessions

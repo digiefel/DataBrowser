@@ -3,8 +3,8 @@
 // as lines, one for each item at one place of the tree, so the renderer holds only the lines on
 // screen. The host also sorts and filters the tree, by the states that the header writes.
 //
-//     [Filter   ] [Group by: wafer] [Sort: label]      ← the states filter, groupby and sort
-//     (check ✕) (2 ≤ pulse ≤ 5 ✓) + Filter    ← the states tags and conditions: shown, hidden ✕ or alone ✓
+//     [Filter   ] [Group by: wafer] [Sort: label]      ← the words of the state filter, groupby and sort
+//     (check ✕) (2 ≤ pulse ≤ 5 ✓) + Filter    ← the other parts of the state filter: shown, hidden ✕ or alone ✓
 //     ▾ samples              4
 //         a                  ●
 //         b                  ●
@@ -15,6 +15,7 @@
 import './tree.css'
 import { around, renderer } from './renderer'
 import { pick } from './picker'
+import { read as readFilter, write as writeFilter, type Condition, type Key } from './filter'
 import { whole, type Reply } from './runtime'
 
 const LINE_HEIGHT = 22
@@ -31,8 +32,6 @@ type Line = {
   readiness: string
   color: string
 }
-// A condition of the state `conditions`, as `MetadataCondition` in Julia.
-type Condition = { key: string; text: string; from: string; to: string; show: string }
 
 // The list of ids that a state or an output holds; an output that was never written holds none.
 const ids = (reply: Reply): string[] => ((whole(reply) as unknown[] | null) ?? []).map(String)
@@ -102,6 +101,7 @@ const STEP: Record<string, string> = { show: 'hide', hide: 'only', only: 'show' 
 
 // The text of the button of a condition, as `2 ≤ pulse ≤ 5`.
 const conditionText = (c: Condition) => {
+  if (c.sql !== undefined) return c.sql
   const from = c.from.trim()
   const to = c.to.trim()
   const range = from && to ? `${from} ≤ ${c.key} ≤ ${to}` : from ? `${c.key} ≥ ${from}` : to ? `${c.key} ≤ ${to}` : c.key
@@ -191,10 +191,11 @@ export default renderer('tree', (el, rt, view) => {
   let sort = 'label' // the state sort: the text of a SQL ORDER BY, such as "pulse DESC, label"
   let groupby: Record<string, boolean> = {} // the state groupby: the kinds of groups checked or unchecked
   let kinds: { kind: string; label: string; groupby: boolean }[] = [] // the kinds of the groups of the workspace
-  let tags: Record<string, string> = {} // the state tags: the name of a tag, and "hide" or "only"
-  let conditions: Condition[] = [] // the state conditions
+  let filter = '' // the state filter: a SQL condition
+  let tags: Record<string, string> = {} // the tags in the filter, each with "hide" or "only"
+  let conditions: Condition[] = [] // the other conditions in the filter, and those turned off, which only this window keeps
   let known: { name: string; color: string }[] = [] // the tags of the workspace
-  let keys: { key: string; range: boolean }[] = [] // the metadata keys of the workspace
+  let keys: Key[] = [] // the metadata keys of the workspace
   let selected: string[] = [] // the ids of the selected items, as the view's output holds them
   let cursor = -1 // the number of the line that the keyboard moves from
   let anchor = -1 // the number of the line where a range selection starts
@@ -222,7 +223,7 @@ export default renderer('tree', (el, rt, view) => {
         total = batch.total
         first = rows[0]
         shown = batch.table.toArray().map(toLine)
-        empty.hidden = total > 0 || !(field.value.trim() || Object.keys(tags).length || conditions.some(c => c.show !== 'show'))
+        empty.hidden = total > 0 || !filter
         const chosen = new Set(selected)
         spacer.style.height = `${total * LINE_HEIGHT}px`
         lines.style.top = `${first * LINE_HEIGHT}px`
@@ -249,11 +250,11 @@ export default renderer('tree', (el, rt, view) => {
     draw()
   }
 
-  // Write the tags and the conditions to the view's state. The groups collapsed under the earlier
+  // Write the words, the tags and the conditions to the view's state. The groups collapsed under the earlier
   // filters open again under the new ones.
   const writeFilters = () => {
-    rt.write(view.state.tags, tags)
-    rt.write(view.state.conditions, conditions)
+    filter = writeFilter({ words: field.value, tags, conditions }, keys)
+    rt.write(view.state.filter, filter)
     if (collapsed.length) rt.write(view.state.collapsed, (collapsed = []))
     drawFilters()
     draw()
@@ -262,11 +263,7 @@ export default renderer('tree', (el, rt, view) => {
   let pausing = 0
   field.oninput = () => {
     clearTimeout(pausing)
-    pausing = window.setTimeout(() => {
-      rt.write(view.state.filter, field.value)
-      if (collapsed.length) rt.write(view.state.collapsed, (collapsed = []))
-      draw()
-    }, 150)
+    pausing = window.setTimeout(writeFilters, 150)
   }
 
   // The Sort button shows the state sort. Its menu holds the text of the SQL ORDER BY, which Enter
@@ -355,11 +352,11 @@ export default renderer('tree', (el, rt, view) => {
     closeEditor()
     const c = conditions[i]
     const range = keys.find(k => k.key === c.key)?.range ?? false
-    const input = (name: 'text' | 'from' | 'to', placeholder: string) => {
+    const input = (name: 'text' | 'from' | 'to' | 'sql', placeholder: string) => {
       const box = document.createElement('input')
       box.className = 'tree-filter'
       box.placeholder = placeholder
-      box.value = c[name]
+      box.value = c[name] ?? ''
       box.spellcheck = false
       box.oninput = () => {
         conditions[i] = { ...conditions[i], [name]: box.value }
@@ -367,8 +364,8 @@ export default renderer('tree', (el, rt, view) => {
       }
       return box
     }
-    const title = Object.assign(document.createElement('div'), { className: 'tree-menu-word', textContent: c.key })
-    const fields = range ? [input('from', 'From'), input('to', 'To')] : [input('text', 'Contains')]
+    const title = Object.assign(document.createElement('div'), { className: 'tree-menu-word', textContent: c.sql === undefined ? c.key : 'SQL condition' })
+    const fields = c.sql !== undefined ? [input('sql', 'pulse >= 2')] : range ? [input('from', 'From'), input('to', 'To')] : [input('text', 'Contains')]
     const remove = button('Remove', () => (conditions.splice(i, 1), writeFilters(), closeEditor()))
     const rect = filters.children[known.length + i].getBoundingClientRect()
     closeEditor = menu(rect.left, rect.bottom + 2, [title, ...fields, remove])
@@ -558,14 +555,13 @@ export default renderer('tree', (el, rt, view) => {
   })
   rt.subscribe(view.state.filter, async () => {
     const text = String(whole(await rt.read(view.state.filter)) ?? '')
-    if (document.activeElement !== field) field.value = text
-  })
-  rt.subscribe(view.state.tags, async () => {
-    tags = { ...((whole(await rt.read(view.state.tags)) as Record<string, string> | null) ?? {}) }
-    drawFilters()
-  })
-  rt.subscribe(view.state.conditions, async () => {
-    conditions = ((whole(await rt.read(view.state.conditions)) as Condition[] | null) ?? []).map(c => ({ ...c }))
+    // What this window wrote comes back, and its parts stay as the person edits them.
+    if (text === filter) return
+    filter = text
+    const found = readFilter(text)
+    if (document.activeElement !== field) field.value = found.words
+    tags = found.tags
+    conditions = [...found.conditions, ...conditions.filter(c => c.show === 'show')]
     drawFilters()
   })
   // The tags and the metadata keys of the workspace, which the filter bar and the Sort menu offer.
@@ -576,7 +572,7 @@ export default renderer('tree', (el, rt, view) => {
   })
   rt.subscribe('metadata', async () => {
     const batch = await rt.read('metadata')
-    keys = batch.kind === 'table' ? batch.table.toArray().map(row => ({ key: String(row.key), range: Boolean(row.range) })) : []
+    keys = batch.kind === 'table' ? batch.table.toArray().map(row => ({ key: String(row.key), range: Boolean(row.range), number: Boolean(row.number) })) : []
   })
   // Start from the scroll position kept in the view's state, when the host has one.
   // TODO: two windows of one view should each keep their own scroll position.

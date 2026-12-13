@@ -116,10 +116,10 @@ end
 # The text that names what the lists of a view hold, and how it sorts them. The filters also decide
 # which groups open, so with filters the lists follow the expanded and the collapsed groups too.
 function order_key(workspace::Workspace, states, narrowed::Bool)::String
-    (; failed, sort, filter, tagged, conditions, groupby, expanded, collapsed) = states
+    (; failed, sort, filter, groupby, expanded, collapsed) = states
     sorted(found) = Base.sort!(collect(found); by=first)
     return JSON.json((; failed, sort, groupby=groupby === nothing ? nothing : sorted(groupby), filters=!narrowed ? nothing :
-        (; filter, conditions, tagged=sorted(tagged), tags=isempty(tagged) ? "" : tags_digest(workspace), expanded, collapsed)))
+        (; filter, tags=occursin("tags", lowercase(filter)) ? tags_digest(workspace) : "", expanded, collapsed)))
 end
 
 # A digest of the tags of every item, which a view that filters by tag saves with its order.
@@ -134,15 +134,14 @@ function tags_digest(workspace::Workspace)::String
 end
 
 """
-    ordered!(run, stage, workspace, id, order, states, given, filters) -> order
+    ordered!(run, stage, workspace, id, order, states, given) -> order
 
 Internal. Bring `order`, the order of the view `id`, up to date with the items of `catalog.duckdb`
 and with the `states` of the view, inside a call of [`read_tables`](@ref). It is the one
 implementation of sorting, for every view that lists items of the workspace:
 
 - `states` are the states of a [`TreeView`](@ref); a view without groups has `groupby=nothing`;
-- `given` holds the ids that the view shows, or is `nothing` for every item of the workspace;
-- `filters` says how the states filter the items (see `lines`).
+- `given` holds the ids that the view shows, or is `nothing` for every item of the workspace.
 
 When nothing changed, this takes the time of comparing the states. When items changed, or a person
 expands a group, DuckDB sorts only these items, or the members of that group. A change of the sort or of a
@@ -150,27 +149,29 @@ filter sorts every item of the view again, and so does a change of the items in 
 filters or items of its own.
 TODO(scale): move the items that changed in a view with filters.
 """
-function ordered!(run, stage, workspace::Workspace, id::String, order::ViewOrder, states, given, filters)::ViewOrder
+function ordered!(run, stage, workspace::Workspace, id::String, order::ViewOrder, states, given)::ViewOrder
     file = orders_file(workspace)
-    key = order_key(workspace, states, filters.narrowed)
     ## The transaction of DuckDB begins with its first query, and the changes are taken after it.
     run("SELECT id FROM states LIMIT 1")
     order.saved && load_order!(file, id, order)
+    order.filter == states.filter || ((order.filter, order.filters) = (states.filter, split_filter(run, states.filter)))
+    narrowed = narrows(order.filters)
+    key = order_key(workspace, states, narrowed)
     changed, stale = @lock workspace.trees begin
         found = (order.changed, order.stale)
         order.changed, order.stale = Set{Int32}(), false
         found
     end
     same = !stale && order.key == key && order.given == given
-    same && isempty(changed) && (filters.narrowed || order.expanded == states.expanded) && return order
+    same && isempty(changed) && (narrowed || order.expanded == states.expanded) && return order
     try
-        same && !filters.narrowed && given === nothing && move!(run, stage, file, id, order, states, changed) ||
-            sort_all!(run, stage, workspace, file, id, order, states, given, filters)
+        same && !narrowed && given === nothing && move!(run, stage, file, id, order, states, changed) ||
+            sort_all!(run, stage, workspace, file, id, order, states, given)
     catch error
         ## The next read sorts every item.
         order.key = nothing
         error isa ErrorException || rethrow()
-        throw(ArgumentError("The sort \"$(states.sort)\" cannot order the items: $(sprint(showerror, error))"))
+        throw(ArgumentError("The sort \"$(states.sort)\"$(narrowed ? " or the filter \"$(states.filter)\"" : "") failed: $(sprint(showerror, error))"))
     end
     order.key, order.given, order.expanded = key, given, copy(states.expanded)
     order.shape = nothing
@@ -191,11 +192,11 @@ end
 sort_sql(states)::String = (isempty(strip(states.sort)) ? "" : "$(states.sort), ") * "_position"
 
 # Sort every item of the view `id`.
-function sort_all!(run, stage, workspace::Workspace, file, id::String, order::ViewOrder, states, given, filters)::Nothing
+function sort_all!(run, stage, workspace::Workspace, file, id::String, order::ViewOrder, states, given)::Nothing
     given === nothing || stage("_given", (; _id=given, _position=1:length(given)))
     foreach(blocks -> free!(order, blocks), values(order.lists))
     empty!(order.lists)
-    rows = tree_tables!(run, id, states, given, filters, workspace.project)
+    rows = tree_tables!(run, id, states, given, order.filters, workspace.project)
     sort_lists!(run, order, rows, states)
     ## The items that can open, by their keys.
     found = run("SELECT DISTINCT s.position, s.id FROM $rows r JOIN states s ON s.id = r._id WHERE r._candidate")

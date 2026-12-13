@@ -248,7 +248,7 @@ function browse(client, host, session, rng)
     ## Every item at the first level, as a person sees a flat list.
     kinds = table(read(client, "grouptypes"))
     ## The metadata to sort by, the words to look for, and a condition.
-    (key, two, words, from) = REAL ? ("timestamp", "chip, timestamp DESC", ("a15", "a15 d1"), "2026-09") :
+    (key, two, words, from) = REAL ? ("timestamp", "chip, timestamp DESC", ("a15", "a15 d1"), "2026-09-01") :
         ("temperature", "operator, time DESC", ("c0001", "c0001 s3"), "310")
     total = something(change("show every item in one list", "groupby", Dict(k => false for k in kinds.kind)), ITEMS)
     anywhere() = rand(rng, 0:max(0, total - PAGE), 40)
@@ -259,10 +259,10 @@ function browse(client, host, session, rng)
     end
     scroll("scroll a sorted tree", anywhere())
     for word in (words..., "")
-        change(isempty(word) ? "clear the filter" : "filter '$word'", "filter", word)
+        change(isempty(word) ? "clear the filter" : "filter '$word'", "filter", isempty(word) ? "" : "contains(lower(label), '$word')")
     end
-    change("condition on metadata", "conditions", [Dict("key" => key, "text" => "", "from" => from, "to" => "", "show" => "only")])
-    change("clear the condition", "conditions", [])
+    change("condition on metadata", "filter", "\"$key\" >= '$from'")
+    change("clear the condition", "filter", "")
     change("group the tree again", "groupby", Dict{String,Bool}())
     change("sort the groups by label", "sort", "label")
     lines = attempt(() -> page(client), session, "page of the grouped tree")
