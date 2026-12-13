@@ -191,6 +191,12 @@ These two scans run with the threads of the benchmark, and again in a new Julia 
 threads, and with 1 thread, where only `process100ms` runs. The name of each measurement ends with
 its number of threads, as in `process100ms_ratio_4t`.
 
+Two measurements show memory, and count also what the system compressed or moved to the disk.
+`process0_memory_bytes_per_item` is what each item adds to the memory of the process in the first
+opening of 200,000 items of one row, in a new Julia process; it includes memory that Julia freed and
+the system has not taken back yet. `peak_memory_mib` is the most memory that the process of the
+benchmark uses in the whole run, mainly during the first opening of the 1 million items.
+
 Two measurements count compiling. Once precompilation is over, opening a project should run
 compiled code only. `bench/startup.jl` opens, in a new Julia process, a project of
 `register_item!` with collections, and answers one message of each kind that DataBrowserLive
