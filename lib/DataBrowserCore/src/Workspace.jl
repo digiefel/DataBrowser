@@ -404,7 +404,7 @@ end
 
 # One list of ids as a tree view shows it, at one place of the tree: the first level
 # (`group = missing`), or the members of an expanded group, in the variant `variant` of the list
-# (see "Reading the lines of a tree" in Tree.jl). `length` is the number of its ids, `positions`
+# (see Lists.jl). `length` is the number of its ids, `positions`
 # holds the positions of the expanded groups that open there, `inner` the lists shown under each
 # of them, and `after` the number of lines of this list up to the last line under each of them.
 # `height` is the number of lines of the list, and `passed` whether a group above it passes the
@@ -433,7 +433,7 @@ end
 OrderBlock(number, keys::Vector{Int32}; saved::Bool=false) = OrderBlock(number, length(keys), keys, saved)
 
 # A list of an order: the id of its group, or `missing` for the first level, and its variant (see
-# "Reading the lines of a tree" in Tree.jl).
+# Lists.jl).
 const ListKey = Tuple{Union{Missing,String},String}
 
 # The parts of the filter of a view (see `split_filter`).
@@ -454,12 +454,15 @@ mutable struct ViewOrder
     next::Int32
     ## What the lists follow: the states of the view (see `order_key`), the
     ## last filter that `split_filter` parsed, with its parts, the ids of the input of the
-    ## view, or `nothing` for every item of the workspace, and the expanded groups.
+    ## view, or `nothing` for every item of the workspace, the expanded and the collapsed groups,
+    ## and whether the reader of `catalog.duckdb` holds the tables of the filter (see Lists.jl).
     key::Union{Nothing,String}
     filter::String
     filters::FilterParts
     given::Union{Nothing,Vector{String}}
     expanded::Vector{String}
+    collapsed::Vector{String}
+    filtered::Bool
     const lists::Dict{ListKey,Vector{OrderBlock}}
     ## In each list, the items that can open: their positions, their ids and whether they pass.
     const opening::Dict{ListKey,Vector{Tuple{Int,String,Bool}}}
@@ -478,7 +481,7 @@ mutable struct ViewOrder
     changed::Set{Int32}
     stale::Bool
 end
-ViewOrder(number::Integer) = ViewOrder(ReentrantLock(), number, 0, nothing, "", FilterParts("true", "true", false, true), nothing, String[], Dict(), Dict(), nothing, Dict(), false, false, Int32[], 0, Set{Int32}(), false)
+ViewOrder(number::Integer) = ViewOrder(ReentrantLock(), number, 0, nothing, "", FilterParts("true", "true", false, true), nothing, String[], String[], false, Dict(), Dict(), nothing, Dict(), false, false, Int32[], 0, Set{Int32}(), false)
 
 # What the workspace keeps to list its items in views: the order of each view, by its id; what
 # `DataBrowserAPI.groupby` answered for each type of the values (see `groups_by`); whether
@@ -750,6 +753,7 @@ include("Workspace/Status.jl")
 include("Workspace/Calls.jl")
 include("Workspace/Values.jl")
 include("Workspace/Views.jl")
+include("Workspace/Lists.jl")
 include("Workspace/Orders.jl")
 include("Workspace/Tree.jl")
 

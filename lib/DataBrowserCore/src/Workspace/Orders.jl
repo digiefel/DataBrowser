@@ -113,13 +113,12 @@ function note_changes!(workspace::Workspace, changed; all::Bool=false)::Nothing
     return nothing
 end
 
-# The text that names what the lists of a view hold, and how it sorts them. The filters also decide
-# which groups open, so with filters the lists follow the expanded and the collapsed groups too.
-function order_key(workspace::Workspace, states, narrowed::Bool)::String
-    (; failed, sort, filter, groupby, expanded, collapsed) = states
-    sorted(found) = Base.sort!(collect(found); by=first)
-    return JSON.json((; failed, sort, groupby=groupby === nothing ? nothing : sorted(groupby), filters=!narrowed ? nothing :
-        (; filter, tags=occursin("tags", lowercase(filter)) ? tags_digest(workspace) : "", expanded, collapsed)))
+# The text that names what the lists of a view hold, other than the groups that are open, and how it
+# sorts them.
+function order_key(workspace::Workspace, asked)::String
+    (; shelf, sort, filter, groupby) = asked
+    return JSON.json((; shelf, sort, groupby=groupby === nothing ? nothing : Base.sort!(collect(groupby); by=first), filter,
+        tags=occursin("tags", lowercase(filter)) ? tags_digest(workspace) : ""))
 end
 
 # A digest of the tags of every item, which a view that filters by tag saves with its order.
@@ -134,51 +133,189 @@ function tags_digest(workspace::Workspace)::String
 end
 
 """
-    ordered!(run, stage, workspace, id, order, states, given) -> order
+    page(workspace, id; rows=nothing, sort="", filter="", shelf="tree", groupby=nothing,
+        expanded=String[], collapsed=String[], given=nothing, group=nothing) -> (; total, id, depth, expanded, count, passes)
+
+Internal. The items `rows` of the view `id`, a range, or every item for `nothing`, and the number of
+all its items. Every view that lists items of the workspace gets them from this call:
+
+```julia
+page(workspace, "metadata"; rows=1:40, sort="pulse DESC", shelf="all")      # a `MetadataTable`
+page(workspace, "tree"; rows=1:40, sort="label", groupby=Dict("Run" => true), expanded=["w1"])
+page(workspace, "/inbox"; rows=1:40, shelf="inbox")                         # the address `inbox`
+```
+
+- `sort` is a SQL `ORDER BY` and `filter` a SQL condition on the items (see [`TreeView`](@ref)).
+- `shelf` says which items: `tree` for those that a tree shows, `failed` for the failed reads, `all`
+  for both, and `inbox` for the source items that wait for their read.
+- `groupby`, `expanded` and `collapsed` are the states of a [`TreeView`](@ref), and `nothing` for
+  `groupby` gives a flat list.
+- `given` holds the ids of the input of the view, or is `nothing` for every item of the workspace.
+- `group` gives the members of this group instead, whatever the filter, sorted at each call.
+
+The other columns have one value for each item of the page: its `depth` in the tree, whether its members
+show under it (`expanded`), the `count` of its members, and whether it passes the filter or is in a group that
+does (`passes`). The workspace keeps the order of the items of the view, so a page takes the time of its
+own items (see [`ordered!`](@ref)).
+"""
+function page(workspace::Workspace, id::AbstractString; rows=nothing, sort::AbstractString="", filter::AbstractString="", shelf::AbstractString="tree",
+    groupby::Union{Nothing,AbstractDict}=nothing, expanded::Vector{String}=String[], collapsed::Vector{String}=String[],
+    given::Union{Nothing,Vector{String}}=nothing, group=nothing)
+    id, asked = String(id), (; sort, filter, shelf, groupby, expanded, collapsed, given)
+    order, version = view_order(workspace, id), published(workspace)
+    found = (id=String[], depth=Int[], expanded=Bool[], passes=Bool[])
+    return read_tables(written_table(workspace)) do run, stage
+        @lock order.lock try
+            ordered!(run, stage, workspace, id, order, asked)
+            order.shape === nothing && (order.shape = shaped(order, asked))
+            if group === nothing
+                file, shape = orders_file(workspace), order.shape
+                ## The ids at the positions `span` of the list of `shape`, with whether each passes the filter.
+                fetch = function (shape, span)
+                    at = (shape.group, shape.variant)
+                    keys = list_keys(file, order, at, span)
+                    return list_ids(workspace, order, at, keys), keys .< 0
+                end
+            else
+                ungrouped!(run, id, asked)
+                members = run("SELECT _id FROM $(under!(run, id, asked, "_under", "SELECT $(sql_text(group))")) LEFT JOIN items ON items.id = _id ORDER BY $(sort_sql(asked))")._id
+                shape = Shown(String(group), "all", 0, length(members), Int[], Shown[], Int[], length(members), true)
+                fetch = (_, span) -> (members[span], fill(false, length(span)))
+            end
+            range = within(rows, shape.height)
+            isempty(range) || add!(found, shape, 1, range, fetch)
+            return (; total=shape.height, found..., count=counted!(run, workspace, id, order, asked, version, found.id))
+        catch
+            ## The tables that DuckDB made in this call are gone: the next one sorts every item.
+            order.key = nothing
+            rethrow()
+        end
+    end
+end
+
+# The number of the items that show under each item of `ids`.
+function counted!(run, workspace::Workspace, id, order::ViewOrder, asked, version::Version, ids::Vector{String})::Vector{Int}
+    counts = order.counts
+    for x in ids
+        ## Only an item of a kind that the view groups by has items under it.
+        row = idkey(version, x)
+        kind = isnone(row) ? nothing : group_kind(workspace, version.columns.type[row])
+        (kind === nothing || !groups_kind(asked.groupby, kind)) && (counts[x] = 0)
+    end
+    uncounted = unique!(String[x for x in ids if !haskey(counts, x)])
+    if !isempty(uncounted)
+        ungrouped!(run, id, asked)
+        under = under!(run, id, asked, "_under", "SELECT id FROM states WHERE id IN $(sql_list(uncounted))")
+        found = run("SELECT _parent, count(*) AS n FROM $under GROUP BY _parent")
+        foreach(x -> counts[x] = 0, uncounted)
+        foreach((x, n) -> counts[x] = n, found._parent, found.n)
+    end
+    return Int[counts[x] for x in ids]
+end
+
+# The shape of a view from the lists of its order, and the ids of each list that can open. A group
+# that holds itself, directly or through other groups, shows collapsed inside itself.
+function shaped(order::ViewOrder, asked)::Shown
+    narrowed = narrows(order.filters)
+    function shape(parent, variant, depth, passed, path)
+        size = list_length(get(order.lists, (parent, variant), OrderBlock[]))
+        positions, inner, after = Int[], Shown[], Int[]
+        height = size
+        for (n, x, passes) in get(order.opening, (parent, variant), ())
+            x in path && continue
+            ## A group opens when it is expanded, and when it holds an item that passes and the
+            ## person did not collapse it.
+            passes = !narrowed || passed || passes
+            (x in asked.expanded || order.filters.seeks && !passes && !(x in asked.collapsed)) || continue
+            next = narrowed ? (passes ? "passed" : "seek") : "all"
+            isempty(get(order.lists, (x, next), ())) && continue
+            push!(path, x)
+            under = shape(x, next, depth + 1, passes, path)
+            pop!(path)
+            push!(positions, n)
+            push!(inner, under)
+            push!(after, n + height - size + under.height)
+            height += under.height
+        end
+        return Shown(parent, variant, depth, size, positions, inner, after, height, passed)
+    end
+    return shape(missing, narrowed ? "seek" : "all", 0, !narrowed, String[])
+end
+
+# Add to `found` the items of `shape` that are in `range`, where `at` is the place of its first item
+# in the view. `fetch(shape, span)` gives the ids at the positions `span` of the list of `shape`, and
+# whether each passes the filter. The first open group that ends in `range` is found by a binary
+# search, so the call goes through the items of `range` alone.
+function add!(found, shape::Shown, at::Int, range::AbstractRange{Int}, fetch)::Nothing
+    (; positions, inner, after) = shape
+    k = searchsortedfirst(after, first(range) - at + 1)
+    ## `extra` counts the items under the open groups before the `k`-th, and `next` is the
+    ## position of the first id after them.
+    extra = k == 1 ? 0 : after[k-1] - positions[k-1]
+    next = k == 1 ? 1 : positions[k-1] + 1
+    while true
+        through = k <= length(positions) ? positions[k] : shape.length
+        span = max(next, first(range) - at + 1 - extra):min(through, last(range) - at + 1 - extra)
+        ids, passing = isempty(span) ? (String[], Bool[]) : fetch(shape, span)
+        for (n, x, passes) in zip(span, ids, passing)
+            push!(found.id, x)
+            push!(found.depth, shape.depth)
+            push!(found.expanded, k <= length(positions) && n == through)
+            push!(found.passes, shape.passed || passes)
+        end
+        k > length(positions) && return nothing
+        ## The items under the `k`-th open group start after the group.
+        start = at + through + extra
+        start > last(range) && return nothing
+        start + inner[k].height > first(range) && add!(found, inner[k], start, range, fetch)
+        extra += inner[k].height
+        next = through + 1
+        k += 1
+    end
+end
+
+"""
+    ordered!(run, stage, workspace, id, order, asked) -> order
 
 Internal. Bring `order`, the order of the view `id`, up to date with the items of `catalog.duckdb`
-and with the `states` of the view, inside a call of [`read_tables`](@ref). It is the one
-implementation of sorting, for every view that lists items of the workspace:
+and with `asked`, the arguments of [`page`](@ref), inside a call of [`read_tables`](@ref).
 
-- `states` are the states of a [`TreeView`](@ref); a view without groups has `groupby=nothing`;
-- `given` holds the ids that the view shows, or is `nothing` for every item of the workspace.
+When nothing changed, this takes the time of comparing the arguments. When items changed, or a person
+expands a group, DuckDB sorts only these items, or the members of that group. It sorts every item of the view
+after a change of the sort or the filter, and after a change of the items when:
 
-When nothing changed, this takes the time of comparing the states. When items changed, or a person
-expands a group, DuckDB sorts only these items, or the members of that group. A change of the sort or of a
-filter sorts every item of the view again, and so does a change of the items in a view that has
-filters or items of its own.
-TODO(scale): move the items that changed in a view with filters.
+- the view has an input with items of its own;
+- the filter compares an item with others, as `pulse > (SELECT avg(pulse) FROM items)` does;
+- the view has a filter, and the reader of `catalog.duckdb` does not have its tables yet (see Lists.jl), as
+  after a reopen.
 """
-function ordered!(run, stage, workspace::Workspace, id::String, order::ViewOrder, states, given)::ViewOrder
+function ordered!(run, stage, workspace::Workspace, id::String, order::ViewOrder, asked)::ViewOrder
     file = orders_file(workspace)
     ## The transaction of DuckDB begins with its first query, and the changes are taken after it.
     run("SELECT id FROM states LIMIT 1")
     order.saved && load_order!(file, id, order)
-    order.filter == states.filter || ((order.filter, order.filters) = (states.filter, split_filter(run, states.filter)))
-    narrowed = narrows(order.filters)
-    key = order_key(workspace, states, narrowed)
+    order.filter == asked.filter || ((order.filter, order.filters) = (asked.filter, split_filter(run, asked.filter)))
+    narrowed, key = narrows(order.filters), order_key(workspace, asked)
     changed, stale = @lock workspace.trees begin
         found = (order.changed, order.stale)
         order.changed, order.stale = Set{Int32}(), false
         found
     end
-    same = !stale && order.key == key && order.given == given
-    same && isempty(changed) && (narrowed || order.expanded == states.expanded) && return order
+    same = !stale && order.key == key && order.given == asked.given
+    same && isempty(changed) && order.expanded == asked.expanded && order.collapsed == asked.collapsed && return order
     try
-        same && !narrowed && given === nothing && move!(run, stage, file, id, order, states, changed) ||
-            sort_all!(run, stage, workspace, file, id, order, states, given)
+        same && asked.given === nothing && (!narrowed || order.filtered && (isempty(changed) || order.filters.alone)) &&
+            move!(run, stage, workspace, file, id, order, asked, changed) || sort_all!(run, stage, workspace, file, id, order, asked)
     catch error
-        ## The next read sorts every item.
-        order.key = nothing
         error isa ErrorException || rethrow()
-        throw(ArgumentError("The sort \"$(states.sort)\"$(narrowed ? " or the filter \"$(states.filter)\"" : "") failed: $(sprint(showerror, error))"))
+        throw(ArgumentError("The sort \"$(asked.sort)\"$(narrowed ? " or the filter \"$(asked.filter)\"" : "") failed: $(sprint(showerror, error))"))
     end
-    order.key, order.given, order.expanded = key, given, copy(states.expanded)
+    order.key, order.given, order.expanded, order.collapsed, order.filtered = key, asked.given, asked.expanded, asked.collapsed, narrowed
     order.shape = nothing
     empty!(order.counts)
     @lock workspace.trees order.total = sum(list_length, values(order.lists); init=0)
     ## The bookkeeper saves the order once no work remains.
-    if given === nothing && file !== nothing
+    if asked.given === nothing && file !== nothing
         order.unsaved = true
         @atomic file.orders_changed = true
         wake_bookkeeper!(workspace)
@@ -189,28 +326,36 @@ end
 # The `ORDER BY` of a view: its sort, then the order in which the items came to the workspace. The
 # columns of the other tables have names that start with `_`, so that the names in the sort are those
 # of `items`.
-sort_sql(states)::String = (isempty(strip(states.sort)) ? "" : "$(states.sort), ") * "_position"
+sort_sql(asked)::String = (isempty(strip(asked.sort)) ? "" : "$(asked.sort), ") * "_position"
 
 # Sort every item of the view `id`.
-function sort_all!(run, stage, workspace::Workspace, file, id::String, order::ViewOrder, states, given)::Nothing
-    given === nothing || stage("_given", (; _id=given, _position=1:length(given)))
+function sort_all!(run, stage, workspace::Workspace, file, id::String, order::ViewOrder, asked)::Nothing
+    asked.given === nothing || stage("_given", (; _id=asked.given, _position=1:length(asked.given)))
     foreach(blocks -> free!(order, blocks), values(order.lists))
     empty!(order.lists)
-    rows = tree_tables!(run, id, states, given, order.filters, workspace.project)
-    sort_lists!(run, order, rows, states)
-    ## The items that can open, by their keys.
-    found = run("SELECT DISTINCT s.position, s.id FROM $rows r JOIN states s ON s.id = r._id WHERE r._candidate")
-    find_opening!(file, order, Dict{Int32,String}(zip(found.position, found.id)), given)
+    asked.groupby === nothing || ungrouped!(run, id, asked)
+    narrows(order.filters) && filter_items!(run, id, asked, order.filters, workspace.project)
+    groups = open_groups(run, id, asked, order.filters)
+    sort_lists!(run, order, list_items!(run, id, asked, order.filters, groups_sql(groups.id)), asked)
+    ## A group without members has an empty list.
+    foreach(at -> get!(Vector{OrderBlock}, order.lists, at), group_lists(order, groups))
+    find_opening!(file, order, groups, asked.given)
     return nothing
 end
 
+# The lists of the groups `groups`, as `open_groups` gives them, and a query of the ids `ids`.
+group_lists(order::ViewOrder, groups)::Set{ListKey} = narrows(order.filters) ?
+    Set{ListKey}([[(x, "seek") for x in groups.id]; [(x, "passed") for (x, whole) in zip(groups.id, groups.whole) if whole]]) :
+    Set{ListKey}((x, "all") for x in groups.id)
+groups_sql(ids)::String = isempty(ids) ? "SELECT id FROM states WHERE false" : "SELECT unnest([$(join(map(sql_text, collect(ids)), ", "))])"
+
 # Add to `order` the lists of `rows`, a query or a table with the columns `_parent`, `_variant`,
 # `_id`, `_position` and `_passes`, each sorted as the view sorts.
-function sort_lists!(run, order::ViewOrder, rows::AbstractString, states)::Nothing
+function sort_lists!(run, order::ViewOrder, rows::AbstractString, asked)::Nothing
     sizes = run("SELECT _parent, _variant, count(*) AS n FROM $rows GROUP BY ALL ORDER BY _parent NULLS FIRST, _variant")
     sorted = run("""
         SELECT CAST(CASE WHEN _passes THEN -_position ELSE _position END AS INTEGER) AS _key
-        FROM $rows LEFT JOIN items ON items.id = _id ORDER BY _parent NULLS FIRST, _variant, $(sort_sql(states))
+        FROM $rows LEFT JOIN items ON items.id = _id ORDER BY _parent NULLS FIRST, _variant, $(sort_sql(asked))
         """)._key
     start = 0
     for (parent, variant, n) in zip(sizes._parent, sizes._variant, sizes.n)
@@ -221,9 +366,10 @@ function sort_lists!(run, order::ViewOrder, rows::AbstractString, states)::Nothi
     return nothing
 end
 
-# Find the positions, in each list, of the items that can open: `openers` gives their ids by their
-# keys.
-function find_opening!(file, order::ViewOrder, openers::Dict{Int32,String}, given)::Nothing
+# Find the positions, in each list, of the groups that show their members: those of `groups`, as
+# `open_groups` gives them, that open.
+function find_opening!(file, order::ViewOrder, groups, given)::Nothing
+    openers = Dict{Int32,String}(n => x for (n, x, opens) in zip(groups.position, groups.id, groups.opens) if opens)
     empty!(order.opening)
     isempty(openers) && return nothing
     ids = Set(values(openers))
@@ -242,51 +388,70 @@ function find_opening!(file, order::ViewOrder, openers::Dict{Int32,String}, give
 end
 
 """
-    move!(run, stage, file, id, order, states, changed) -> Bool
+    move!(run, stage, workspace, file, id, order, asked, changed) -> Bool
 
-Internal. Move the items with the keys `changed` to their places in `order`, the order of the view `id`
-that has no filters, and add or remove the lists of the groups that a person expanded or collapsed.
-`false` when so many items move that sorting every item is as fast; the order is then incomplete.
+Internal. Move the items with the keys `changed` to their places in `order`, the order of the view `id`,
+and add or remove the lists of the groups that opened or closed. `false` when so many items move that
+sorting every item is as fast; the order is then incomplete.
 """
-function move!(run, stage, file, id::String, order::ViewOrder, states, changed::Set{Int32})::Bool
-    ## The expanded groups that the view groups by: each has a list.
-    found = run("SELECT s.id, s.position FROM states s WHERE s.id IN $(sql_list(states.expanded)) AND $(grouped_sql(states.groupby)) AND $(states.failed != "only")")
-    expanded = Set{String}(found.id)
-    ungrouped = ungrouped!(run, id, states)
-    for at in collect(keys(order.lists))
-        at[1] === missing || at[1] in expanded || free!(order, pop!(order.lists, at))
-    end
-    added = String[x for x in expanded if !haskey(order.lists, (x, "all"))]
+function move!(run, stage, workspace::Workspace, file, id::String, order::ViewOrder, asked, changed::Set{Int32})::Bool
+    filters = order.filters
+    ## Items that change all over the view touch most of its blocks, and sorting them all is faster.
+    many = 2sum(length, values(order.lists); init=0)
+    length(changed) > many && return false
+    ungrouped = asked.groupby === nothing ? "" : ungrouped!(run, id, asked)
     if !isempty(changed)
         stage("_changed", (; _position=collect(Int, changed)))
-        moving = affected!(run, ungrouped, states)
-        length(moving) > max(order.total ÷ 4, ORDER_BLOCK) && return false
+        asked.groupby === nothing || add_members!(run, ungrouped, asked)
+        narrows(filters) && refilter!(run, id, asked, filters, workspace.project)
+    end
+    groups = open_groups(run, id, asked, filters)
+    wanted = group_lists(order, groups)
+    ## The groups that get another list: all their lists are sorted.
+    added = unique!(String[x for (x, variant) in wanted if !haskey(order.lists, (x, variant))])
+    for at in collect(keys(order.lists))
+        at[1] === missing || at in wanted && !(at[1] in added) || free!(order, pop!(order.lists, at))
+    end
+    if !isempty(changed)
+        moving = BitSet(run("SELECT _position FROM _changed")._position)
+        length(moving) > many && return false
         ## The lists that hold the items now, which all lose them first.
-        rows = tree_lists!(run, id, states, nothing, expanded; among="s.position IN (SELECT _position FROM _changed)")
-        placed = run("SELECT _parent, _position FROM $rows")
+        placed = run("SELECT * FROM $(list_items!(run, id, asked, filters, groups_sql(setdiff(groups.id, added)); changed=true))")
         for (at, blocks) in order.lists
             order.lists[at] = OrderBlock[kept for block in blocks for kept in (without(file, order, block, moving),) if kept !== nothing]
         end
-        items = Tuple{ListKey,Int32}[((parent, "all"), Int32(n)) for (parent, n) in zip(placed._parent, placed._position) if !(parent !== missing && parent in added)]
-        isempty(items) || place!(run, stage, file, order, items, states) || return false
+        items = Tuple{ListKey,Int32}[((parent, variant), passes ? -n : n) for (parent, variant, n, passes) in
+            zip(placed._parent, placed._variant, placed._position, placed._passes)]
+        isempty(items) || place!(run, stage, file, order, items, asked) || return false
     end
-    if !isempty(added)
-        under!(run, id, states, "_added", "SELECT unnest([$(join(map(sql_text, added), ", "))])")
-        sort_lists!(run, order, "(SELECT _parent, 'all' AS _variant, _id, _position, false AS _passes FROM _added)", states)
-        ## A group without members has an empty list.
-        foreach(x -> get!(Vector{OrderBlock}, order.lists, (x, "all")), added)
-    end
-    find_opening!(file, order, Dict{Int32,String}(zip(found.position, found.id)), nothing)
+    isempty(added) || sort_lists!(run, order, list_items!(run, id, asked, filters, groups_sql(added); first_level=false), asked)
+    ## A group without members has an empty list.
+    foreach(at -> get!(Vector{OrderBlock}, order.lists, at), wanted)
+    find_opening!(file, order, groups, nothing)
     return true
 end
 
-# Add to the table `_changed` the items whose place depends on an item in it: the items in a group
-# that the view does not group by show where that group shows. Gives the keys of all.
-function affected!(run, ungrouped::String, states)::BitSet
-    walk!(run, "_through", "SELECT s.id FROM states s WHERE s.position IN (SELECT _position FROM _changed) AND s.id IN (FROM $ungrouped) AND EXISTS (SELECT 1 FROM states s WHERE $(grouped_sql(states.groupby)))",
+# Add to the table `_changed` the items in a group of it that the view does not group by: they show
+# where that group shows.
+function add_members!(run, ungrouped::String, asked)::Nothing
+    walk!(run, "_through", "SELECT s.id FROM states s WHERE $CHANGED_SQL AND s.id IN (FROM $ungrouped) AND EXISTS (SELECT 1 FROM states s WHERE $(grouped_sql(asked.groupby)))",
         level -> "SELECT e.member_id AS id FROM members e WHERE e.nearest AND e.group_id IN (SELECT id FROM $level) AND e.group_id IN (FROM $ungrouped)")
-    run("INSERT INTO _changed SELECT s.position FROM states s WHERE s.id IN (SELECT id FROM _through) AND s.position NOT IN (SELECT _position FROM _changed)")
-    return BitSet(run("SELECT _position FROM _changed")._position)
+    run("INSERT INTO _changed SELECT s.position FROM states s WHERE s.id IN (SELECT id FROM _through) AND NOT $CHANGED_SQL")
+    return nothing
+end
+
+# Bring the tables of the filter of the view `id` up to date with the items of the table `_changed`,
+# and add to it the groups that now hold an item that passes, or no longer do.
+function refilter!(run, id, asked, filters::FilterParts, project)::Nothing
+    above = view_table(id, "above")
+    run("CREATE OR REPLACE TEMP TABLE _before AS SELECT id FROM $above WHERE holding")
+    filter_items!(run, id, asked, filters, project; changed=true)
+    now = "SELECT id FROM $above WHERE holding"
+    run("""
+        INSERT INTO _changed SELECT s.position FROM states s WHERE NOT $CHANGED_SQL
+            AND s.id IN ((FROM _before EXCEPT $now) UNION ALL ($now EXCEPT FROM _before))
+        """)
+    return nothing
 end
 
 # `block` without the keys in `moving`: the same block when it holds none, and `nothing` when none
@@ -302,7 +467,7 @@ end
 # Put each item of `items`, pairs of a list and a key, at its place in its list. `false` when the rows
 # of an item of the lists are gone, which a later change tells, or when the items go to so many blocks
 # that sorting every item is as fast.
-function place!(run, stage, file, order::ViewOrder, items::Vector{Tuple{ListKey,Int32}}, states)::Bool
+function place!(run, stage, file, order::ViewOrder, items::Vector{Tuple{ListKey,Int32}}, asked)::Bool
     lists = unique(first.(items))
     numbers = Dict(at => l for (l, at) in enumerate(lists))
     blocks = [get!(Vector{OrderBlock}, order.lists, at) for at in lists]
@@ -311,12 +476,12 @@ function place!(run, stage, file, order::ViewOrder, items::Vector{Tuple{ListKey,
         stage("_placed", (; _list=first.(rows), _position=last.(rows)))
         found = run("""
             SELECT _list, _position FROM _placed JOIN (SELECT id AS _id, position AS _at FROM states) ON _at = _position
-            LEFT JOIN items ON items.id = _id ORDER BY _list, $(sort_sql(states))
+            LEFT JOIN items ON items.id = _id ORDER BY _list, $(sort_sql(asked))
             """)
         return collect(zip(found._list, found._position))
     end
     ## Each new item among the first items of the blocks: its block is the one that starts before it.
-    new = Tuple{Int,Int}[(numbers[at], n) for (at, n) in items]
+    new = Tuple{Int,Int}[(numbers[at], abs(n)) for (at, n) in items]
     starts = Dict{Tuple{Int,Int},Int}((l, Int(abs(first(block_keys(file, order, block))))) => b
         for (l, found) in enumerate(blocks) for (b, block) in enumerate(found) if block.count > 0)
     ranked = sorted([collect(keys(starts)); new])
@@ -326,15 +491,17 @@ function place!(run, stage, file, order::ViewOrder, items::Vector{Tuple{ListKey,
         x[1] == list || ((list, at) = (x[1], 1))
         haskey(starts, x) ? (at = starts[x]) : (home[x] = at)
     end
-    ## The items of these blocks with the new ones, in order.
+    ## The items of these blocks with the new ones, in order, and those that pass the filter.
+    passing = BitSet(abs(n) for (_, n) in items if n < 0)
     touched = Dict{Tuple{Int,Int},Vector{Int32}}((l, b) => Int32[] for ((l, _), b) in home)
     2length(touched) > max(sum(length, blocks), 8) && return false
     for (l, b) in keys(touched), n in block_keys(file, order, blocks[l][b])
-        home[(l, Int(n))] = b
+        home[(l, Int(abs(n)))] = b
+        n < 0 && push!(passing, abs(n))
     end
     ranked = sorted(collect(keys(home)))
     length(ranked) == length(home) || return false
-    foreach(((l, n),) -> push!(touched[(l, home[(l, n)])], Int32(n)), ranked)
+    foreach(((l, n),) -> push!(touched[(l, home[(l, n)])], n in passing ? -Int32(n) : Int32(n)), ranked)
     for (l, found) in enumerate(blocks)
         order.lists[lists[l]] = reduce(vcat, (begin
             keys = get(touched, (l, b), nothing)
@@ -362,7 +529,7 @@ function encode_order(file::CatalogFile, order::ViewOrder, changed::Vector{Int32
     io = Bytes()
     write(io, order.number, order.total, order.next)
     encode(io, file, String, order.key)
-    encode(io, file, Vector{String}, order.expanded)
+    foreach(ids -> encode(io, file, Vector{String}, ids), (order.expanded, order.collapsed))
     encode(io, file, Vector{Int32}, changed)
     name((parent, variant)) = (encode(io, file, Union{Nothing,String}, parent === missing ? nothing : parent); encode(io, file, String, variant))
     write(io, Int32(length(order.lists)))
@@ -385,7 +552,7 @@ function load_order!(file::CatalogFile, id::String, order::ViewOrder)::Nothing
     io = IOBuffer(transaction(txn -> LMDB.get(txn, file.orders, id, Vector{UInt8}), file.env; flags=LMDB.MDB_RDONLY))
     read(io, Int32), read(io, Int)
     order.next, order.key = read(io, Int32), decode(io, file, String)
-    order.expanded = decode(io, file, Vector{String})
+    order.expanded, order.collapsed = decode(io, file, Vector{String}), decode(io, file, Vector{String})
     union!(order.changed, decode(io, file, Vector{Int32}))
     name() = (something(decode(io, file, Union{Nothing,String}), missing), decode(io, file, String))
     for _ in 1:read(io, Int32)

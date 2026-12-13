@@ -406,7 +406,7 @@ selection model.
 - [x] Sort a view by any SQL `ORDER BY` over the table `items` of `catalog.duckdb`. The workspace
   keeps the order of each view in `catalog.lmdb`, so that a page, a change of one item and a reopen do
   not sort the items again ([architecture](ARCHITECTURE.md#saving-and-reopening)).
-- [ ] Move only the items that changed in a view with a filter too. Today it sorts every item again.
+- [x] Move only the items that changed, in a view with a filter too.
 - [x] Show the metadata of every item in one table, `MetadataTable`, with one column for each metadata
   key.
   A person sorts the table, and resizes, moves and hides its columns, and the workspace keeps

@@ -211,22 +211,13 @@ StructureView(; items=FixedItems(String[]), expanded::Vector{String}=String[]) =
 DataBrowserAPI.kind(::Type{StructureView}) = :structure
 
 # The ids in the rows `rows` of `input`, the input of the view `id`, and the number of all its rows, in
-# the order of `sort`, the text of a SQL `ORDER BY`, or of the input when `sort` is empty. A read of
-# `AllItems`, and a sorted read, take them from the order that the view keeps (see Orders.jl), once
-# `catalog.duckdb` holds what the workspace published last.
+# the order of `sort`, the text of a SQL `ORDER BY`, or of the input when `sort` is empty.
 function item_rows(workspace::Workspace, id::AbstractString, input::ViewInput, rows, sort::AbstractString)
     given = input isa AllItems ? nothing : items(workspace, input)
     given === nothing || !isempty(strip(sort)) ||
         return length(given), given[within(rows, length(given))]
-    states = (; expanded=String[], collapsed=String[], failed="show", sort=String(sort), filter="", groupby=nothing)
-    return read_tables(written_table(workspace)) do run, stage
-        order = view_order(workspace, id)
-        @lock order.lock begin
-            ordered!(run, stage, workspace, String(id), order, states, given)
-            total, at = list_length(get(order.lists, (missing, "all"), OrderBlock[])), (missing, "all")
-            total, list_ids(workspace, order, at, list_keys(orders_file(workspace), order, at, within(rows, total)))
-        end
-    end
+    found = page(workspace, id; rows, sort, given, shelf="all")
+    return found.total, found.id
 end
 
 # The cells of the items `ids` in `version`, in the columns `names` of the input of a view: `id`,
@@ -1223,7 +1214,7 @@ function read(workspace::Workspace, address::AbstractString; path=(), rows=nothi
         cells = NamedTuple{fieldnames(Window)}(Tuple([getfield(x, name) for x in recorded] for name in fieldnames(Window)))
         found = part(cells, Val(:table); rows, columns)
     elseif address in ("inbox", "failed")
-        total, table = shelf_lines(workspace, Symbol(address), rows)
+        total, table = shelf_lines(workspace, address, rows)
         found = (; kind=:items, table, total)
     elseif address == "tags"
         ## The tags of the workspace, with the highest priority first.

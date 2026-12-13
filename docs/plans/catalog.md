@@ -92,8 +92,6 @@ of the table `items` of `catalog.duckdb`. `catalog.lmdb` keeps this order under 
 that neither a page nor a reopen sorts the items again:
 [views.md, section 4.4](views.md#44-how-core-answers-a-page).
 
-TODO(scale): a view with a filter sorts every item again after a change of one item.
-
 TODO(catalog): a session that did not close loses the orders, and each view then sorts its items once.
 
 ### What the catalog keeps in memory

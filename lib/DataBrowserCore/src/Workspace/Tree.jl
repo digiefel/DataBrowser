@@ -52,7 +52,7 @@
 # The tree reads its lines from `catalog.duckdb`: the table `members` holds the groups of each
 # item, and the table `states` where the tree shows the item, the kind of its value and whether
 # the project groups by that kind. The bookkeeper places nothing: a read asks DuckDB for the lists
-# that it shows, and for the ids of the lines that it returns (see "Reading the lines of a tree").
+# that it shows, sorts them once, and takes its lines from them (see `page` in Orders.jl).
 # A read waits until `catalog.duckdb` holds the items as the workspace published them last.
 #
 # The state `filter` of a tree view is a SQL condition over the same table. An item *passes* when it meets
@@ -155,8 +155,8 @@ An item keeps its line while its computations run, finish or fail. A read waits 
 `catalog.duckdb` holds the items as the workspace published them last. The workspace keeps the order
 of the lines, also when it closes: after a change of the items, the next read moves only the items
 that changed, and after a group is expanded, it sorts only the members of that group. After a change
-of the sort or of a filter, the next read sorts every item. With filters, so does a change of the
-items.
+of the sort or of the filter, the next read sorts every item. So does a change of the items when the
+filter compares an item with others, as `pulse > (SELECT avg(pulse) FROM items)` does.
 """
 ## The defaults let a view that `databrowser.toml` kept without a state take its default.
 StructUtils.@defaults struct TreeView <: AbstractView
@@ -238,425 +238,45 @@ function placement(workspace::Workspace, catalog::Catalog, x::IdKey)
         isempty(kinds) ? missing : join(sort!(kinds), '\n')
 end
 
-# ## Reading the lines of a tree
-#
-# The row of each item in `catalog.duckdb` says which of its groups are the nearest, and of which
-# kinds these are (see `placement`). From these rows, DuckDB finds the items of each list that a tree
-# view shows: its first level, and the members of each expanded group. The view keeps the sorted
-# lists as its order (see Orders.jl), and a read takes its lines from there. To find the items, and
-# with filters, those that show, DuckDB makes temporary tables:
-#
-# ```text
-#     table      one row for                             columns
-#     passing    with filters, each item that passes     id, showing (whether the tree shows it
-#                                                        under its groups)
-#     hidden     with filters, each item that they hide  id, showing
-#     above      with filters, each group that holds     id, holding (whether the view groups by
-#                an item that passes                     it)
-#     whole      with filters, each group that passes,   id
-#                and each group in it
-#     ungrouped  each group that has members, of a       group_id
-#                kind that the view does not group by
-#     lists      each id at the first level, and each    _parent (NULL at the first level),
-#                id under each group that can open;      _id, _position
-#                with filters, only the ids that pass or
-#                are in `above`, and all those under a
-#                group of `whole`
-#     shown      with filters, each id of `lists` that   _parent, _variant, _id, _position,
-#                can show, for each variant of its       _passes, _candidate (whether it can
-#                list                                    open)
-# ```
-#
-# `lists` follows the state `groupby` of the view: a member shows under its group when the tree
-# groups by the kind of the group, and through a group of another kind, under the groups that hold
-# that group. Without filters, each list has one *variant*, `all`. With filters, a list has the
-# variant `passed` under a group that passes them, where it holds the items that no filter hides,
-# and else the variant `seek`, where it holds only the items that pass or hold an item that passes.
-# Julia keeps the shape of the opened groups (see `Shown`), which tells the lists and the positions in
-# them that a read returns.
-
-# A SQL string literal of `text`, and a SQL list of such literals for `IN`.
-sql_text(text::AbstractString)::String = "'" * replace(text, "'" => "''") * "'"
-sql_list(texts)::String = isempty(texts) ? "(NULL)" : "(" * join(map(sql_text, collect(texts)), ", ") * ")"
-# A name of a temporary table of the tree view `view`.
-tree_table(view::AbstractString, part::AbstractString)::String = DataBrowserCache._quote_identifier("_tree $view $part")
-
-"""
-    split_filter(run, filter) -> FilterParts
-
-Internal. The parts of `filter`, the SQL condition of a view: the `whole` condition; the parts of it
-that hide the items that do not meet them, as one condition; whether another part looks for items, so
-that a group that holds one opens; and whether the answer for an item depends on this `alone` and on the
-tags, so that a change of another item cannot change it. DuckDB parses the condition.
-
-```julia
-split_filter(run, "pulse > 2 AND NOT contains(label, 'old')")
-# FilterParts("TRY((pulse > 2) AND (NOT contains(label, 'old')))", "TRY(NOT contains(label, 'old'))", true, true)
-```
-"""
-function split_filter(run, filter::AbstractString)::FilterParts
-    isempty(strip(filter)) && return FilterParts("true", "true", false, true)
-    text = only(run("SELECT CAST(json_serialize_sql(CAST(? AS VARCHAR)) AS VARCHAR) AS j", ("SELECT 1 WHERE (\n$filter\n)",)).j)
-    parsed = JSON.parse(text)
-    parsed["error"] && throw(ArgumentError("The filter \"$filter\" is not a SQL condition: $(parsed["error_message"])"))
-    node = parsed["statements"][1]["node"]
-    condition = node["where_clause"]
-    parts = condition["type"] == "CONJUNCTION_AND" ? condition["children"] : Any[condition]
-    function sql(chosen)
-        isempty(chosen) && return "true"
-        node["where_clause"] = length(chosen) == 1 ? only(chosen) :
-            Dict("class" => "CONJUNCTION", "type" => "CONJUNCTION_AND", "alias" => "", "query_location" => 0, "children" => chosen)
-        statement = only(run("SELECT json_deserialize_sql(CAST(CAST(? AS VARCHAR) AS JSON)) AS s", (JSON.json(parsed),)).s)
-        found = "(" * chopprefix(statement, "SELECT 1 WHERE ") * ")"
-        ## An item whose value the condition cannot compare, such as "n/a" with 2, does not meet it.
-        ## DuckDB has no TRY around a subquery.
-        return occursin("\"class\":\"SUBQUERY\"", text) ? found : "TRY$found"
-    end
-    istrue(x) = x["class"] == "CONSTANT" && x["value"]["value"] === true
-    hides(part) = part["type"] == "OPERATOR_NOT" || part["type"] == "COMPARE_DISTINCT_FROM" && istrue(part["right"])
-    alone = all(==("tags"), (lowercase(m[1]) for m in eachmatch(r"\"table_name\":\"([^\"]+)\"", text)))
-    return FilterParts(sql(parts), sql(Base.filter(hides, parts)), !all(hides, parts), alone)
-end
-
-# The SQL conditions on a row `s` of `states` that follow the states of a tree view: `grouped`, that
-# the view groups by its kind, as its state `groupby` says, and the project for the other kinds, or
-# that it groups by none for `nothing`, and
-# `showing`, that a tree shows the item.
-grouped_sql(::Nothing)::String = "false"
-grouped_sql(groupby)::String = "(s.kind IS NOT NULL AND CASE WHEN s.kind IN $(sql_list(k for (k, on) in groupby if on)) THEN true " *
-    "WHEN s.kind IN $(sql_list(k for (k, on) in groupby if !on)) THEN false ELSE s.groupby END)"
-# Whether a view with the state `groupby` groups by `kind`, as `group_kind` gives it.
-groups_kind(::Nothing, ::AbstractString)::Bool = false
-groups_kind(groupby, kind::AbstractString)::Bool = get(groupby, chop(kind; head=1, tail=0), startswith(kind, '+'))
-showing_sql(failed)::String = failed == "show" ? "s.shelf IN ('tree', 'failed')" : failed == "only" ? "s.shelf = 'failed'" : "s.shelf = 'tree'"
-
-"""
-    walk!(run, table, start, step) -> table
-
-Internal. Make the temporary table `table` with the rows of the query `start`, then add the new rows
-that the query `step(rows)` finds from the table `rows` of the rows added last, until it finds none.
-So the tree goes up or down the groups, one level at a time. `run` runs a statement (see
-[`read_tables`](@ref)).
-
-A recursive query of SQL would do the same in one statement. However, DuckDB does not know how few
-rows each level holds, and joins them with a hash table of every member of the workspace, which
-takes hundreds of MiB for 1M items.
-"""
-function walk!(run, table::AbstractString, start::AbstractString, step)::String
-    run("CREATE OR REPLACE TEMP TABLE $table AS SELECT DISTINCT * FROM ($start)")
-    run("CREATE OR REPLACE TEMP TABLE _level AS SELECT * FROM $table")
-    while only(run("SELECT count(*) AS n FROM _level").n) > 0
-        run("CREATE OR REPLACE TEMP TABLE _next AS SELECT * FROM ($(step("_level"))) EXCEPT SELECT * FROM $table")
-        run("INSERT INTO $table SELECT * FROM _next")
-        run("CREATE OR REPLACE TEMP TABLE _level AS SELECT * FROM _next")
-    end
-    return table
-end
-
-"""
-    under!(run, view, states, table, parents; keep=parent -> "true") -> table
-
-Internal. Make the temporary table `table`, with the columns `_parent`, `_id` and `_position`, of the
-items under each group that the query `parents` gives and that the tree view `view` groups by: the
-members whose nearest group it is, and those of a group under it that the view does not group by.
-Groups show nothing when the tree shows the failed reads alone. With `keep`, a SQL condition on a
-row `e` of `members` under the group `parent`, the table holds only these members, and with `among`, a
-condition on a row `s` of `states`, only these items.
-"""
-function under!(run, view, states, table::AbstractString, parents::AbstractString; keep=parent -> "true", among::AbstractString="true")::String
-    ungrouped = tree_table(view, "ungrouped")
-    run("""
-        CREATE OR REPLACE TEMP TABLE _direct AS
-        SELECT e.group_id, e.member_id AS id FROM members e WHERE e.nearest AND $(states.failed != "only") AND $(keep("e.group_id"))
-            AND e.group_id IN (SELECT s.id FROM states s WHERE $(grouped_sql(states.groupby)) AND s.id IN ($parents))
-        """)
-    ## Only a group that the view does not group by passes its members on: most trees have none.
-    walk!(run, "_through", "SELECT group_id, id FROM _direct WHERE id IN (FROM $ungrouped)", level -> """
-        SELECT l.group_id, e.member_id AS id FROM $level l JOIN members e ON e.group_id = l.id
-        WHERE e.nearest AND l.id IN (FROM $ungrouped) AND $(keep("l.group_id"))
-        """)
-    run("INSERT INTO _direct SELECT * FROM _through EXCEPT SELECT * FROM _direct")
-    run("""
-        CREATE OR REPLACE TEMP TABLE $table AS
-        SELECT d.group_id AS _parent, s.id AS _id, s.position AS _position
-        FROM _direct d JOIN states s ON s.id = d.id WHERE $(showing_sql(states.failed)) AND $among
-        """)
-    return table
-end
-
-# Make the temporary table `ungrouped` of the tree view `view`, and give its name.
-function ungrouped!(run, view, states)::String
-    ungrouped = tree_table(view, "ungrouped")
-    run("CREATE OR REPLACE TEMP TABLE $ungrouped AS SELECT group_id FROM members EXCEPT SELECT s.id FROM states s WHERE $(grouped_sql(states.groupby))")
-    return ungrouped
-end
-
-"""
-    tree_lists!(run, view, states, given, expanded; seeks=false, narrowed=false, among="true") -> table
-
-Internal. Make the temporary table `lists` of the tree view `view` (see "Reading the lines of a tree"), for
-its states, from the table `ungrouped`. `given` holds the ids of its input, or `nothing` for
-`AllItems`, staged as `_given`, and `expanded` the expanded groups. With `among`, a SQL condition on a row `s` of `states`, the table holds
-only these items.
-"""
-function tree_lists!(run, view, states, given, expanded; seeks::Bool=false, narrowed::Bool=false, among::AbstractString="true")::String
-    (; failed, groupby) = states
-    passing, above, whole, ungrouped, lists = (tree_table(view, part) for part in ("passing", "above", "whole", "ungrouped", "lists"))
-    showing = showing_sql(failed)
-    ## With filters, the first level shows the items that pass and the groups above them, and so
-    ## does each group that can open, unless it passes or is in a group that does.
-    leads(id) = narrowed ? "$id IN (SELECT id FROM $passing UNION ALL SELECT id FROM $above)" : "true"
-    ## The groups that can open: the expanded ones, and when the filters look for items, those that
-    ## hold one.
-    under!(run, view, states, lists, "SELECT id FROM states WHERE id IN $(sql_list(expanded))" * (seeks ? " UNION SELECT id FROM $above WHERE holding" : "");
-        keep=parent -> narrowed ? "($(leads("e.member_id")) OR $parent IN (SELECT id FROM $whole))" : "true", among)
-    ## The first level: the failed reads alone, the ids of the input, or the items that are in no
-    ## group that the view groups by, directly or through other groups.
-    if failed == "only" || given !== nothing
-        run("INSERT INTO $lists " * (failed == "only" ? "SELECT NULL, s.id, s.position FROM states s WHERE $showing AND $among AND $(leads("s.id"))" :
-            "SELECT NULL, _id, _position FROM _given WHERE $(leads("_id"))"))
-    else
-        ## The values of `group_kinds` that name a kind that the view groups by.
-        inner = String[String(kinds) for kinds in run("SELECT DISTINCT group_kinds FROM states WHERE group_kinds IS NOT NULL").group_kinds
-            if any(kind -> groups_kind(groupby, kind), split(kinds, '\n'))]
-        outside = isempty(inner) ? "true" : "(s.group_kinds IS NULL OR s.group_kinds NOT IN $(sql_list(inner)))"
-        ## The items that show under a group only through a group that the view does not group by.
-        walk!(run, "_through", "SELECT s.id FROM states s WHERE NOT $outside AND s.id IN (FROM $ungrouped)",
-            level -> "SELECT e.member_id AS id FROM members e WHERE e.nearest AND e.group_id IN (SELECT id FROM $level) AND e.group_id IN (FROM $ungrouped)")
-        run("INSERT INTO $lists SELECT NULL, s.id, s.position FROM states s WHERE $showing AND $outside AND $among AND $(leads("s.id")) AND s.id NOT IN (SELECT id FROM _through)")
-    end
-    return lists
-end
-
-"""
-    tree_tables!(run, view, states, given, filters, project) -> rows
-
-Internal. Make the temporary tables of the tree view `view` (see "Reading the lines of a tree"), for its
-states and its `filters` (see [`split_filter`](@ref)), where `given` holds the ids of its input, or `nothing`
-for `AllItems`, staged as `_given`. `rows` is the table, or the query, of the ids that show, with
-the columns of the table `shown`.
-"""
-function tree_tables!(run, view, states, given, filters::FilterParts, project)::String
-    (; expanded, collapsed) = states
-    narrowed, seeks = narrows(filters), filters.seeks
-    ungrouped!(run, view, states)
-    if narrowed
-        kinds = Dict(String(k) => DataBrowserAPI.kind_label(project, Symbol(k)) for k in run("SELECT DISTINCT kind FROM states WHERE kind IS NOT NULL").kind)
-        filter_tables!(run, view, states, given, kinds, filters)
-    end
-    lists = tree_lists!(run, view, states, given, expanded; seeks, narrowed)
-    narrowed || return "(SELECT _parent, 'all' AS _variant, _id, _position, false AS _passes, _id IN $(sql_list(expanded)) AS _candidate FROM $lists)"
-    passing, hidden, above, whole, shown = (tree_table(view, part) for part in ("passing", "hidden", "above", "whole", "shown"))
-    run("""
-        CREATE OR REPLACE TEMP TABLE $shown AS
-        WITH
-        keyed AS (
-            SELECT *, _id IN (SELECT id FROM $passing) AS _passes, _id IN (SELECT id FROM $above WHERE holding) AS _holding
-            FROM $lists WHERE _id NOT IN (SELECT id FROM $hidden)),
-        variants AS (
-            SELECT *, 'passed' AS _variant FROM keyed WHERE _parent IN (SELECT id FROM $whole)
-            UNION ALL
-            SELECT *, 'seek' AS _variant FROM keyed WHERE _passes OR _holding)
-        SELECT _parent, _variant, _id, _position, _passes,
-            _id IN $(sql_list(expanded)) OR $seeks AND _holding AND (_id IN $(sql_list(collapsed))) IS NOT TRUE AS _candidate
-        FROM variants
-        """)
-    return shown
-end
-
-# Make the tables `passing`, `hidden`, `above` and `whole` of the tree view `view`, with the arguments
-# of `tree_tables!`.
-function filter_tables!(run, view, states, given, kinds, filters::FilterParts)::Nothing
-    (; failed, groupby) = states
-    passing, hidden, above, whole = (tree_table(view, part) for part in ("passing", "hidden", "above", "whole"))
-    grouped, showing = grouped_sql(groupby), showing_sql(failed)
-    ## A group passes only when another part of the filter than those that hide items accepts it.
-    passes = filters.seeks ? filters.whole : "($(filters.whole)) AND NOT _group"
-    kinds_sql = isempty(kinds) ? "SELECT NULL::VARCHAR AS kind, NULL::VARCHAR AS label WHERE false" :
-        "SELECT * FROM (VALUES " * join(("($(sql_text(k)), $(sql_text(label)))" for (k, label) in kinds), ", ") * ") AS k(kind, label)"
-    inputs = given === nothing ? "" : " OR s.id IN (SELECT _id FROM _given)"
-    for (table, condition) in ((passing, passes), (hidden, "($(filters.hiding)) IS NOT TRUE"))
-        run("""
-            CREATE OR REPLACE TEMP TABLE $table AS
-            WITH kinds AS ($kinds_sql)
-            SELECT id, _showing AS showing FROM (
-                SELECT i.* REPLACE (s.id AS id, coalesce(i.label, s.id) AS label), k.label AS _kind, s."group" AS _group, $showing AS _showing
-                FROM states s LEFT JOIN items i ON i.id = s.id LEFT JOIN kinds k ON k.kind = s.kind WHERE $showing$inputs) AS items
-            WHERE $condition
-            """)
-    end
-    ## Up from the items that pass, through the groups that the filters do not hide, and through
-    ## those that the view does not group by.
-    holders(ids) = "SELECT e.group_id AS id FROM members e WHERE e.nearest AND $(failed != "only") AND e.member_id IN ($ids)"
-    walk!(run, above, holders("SELECT id FROM $passing WHERE showing"), level -> holders("""
-        SELECT s.id FROM states s WHERE s.id IN (SELECT id FROM $level) AND (NOT $grouped OR $showing AND s.id NOT IN (SELECT id FROM $hidden))
-        """))
-    run("CREATE OR REPLACE TEMP TABLE $above AS SELECT a.id, coalesce($grouped, false) AS holding FROM $above a LEFT JOIN states s ON s.id = a.id")
-    ## Down from the groups that pass, to the groups in them.
-    run("CREATE OR REPLACE TEMP TABLE _groups AS SELECT DISTINCT group_id AS id FROM members")
-    walk!(run, whole, "SELECT id FROM _groups WHERE id IN (SELECT id FROM $passing)", level -> """
-        SELECT e.member_id AS id FROM members e WHERE e.nearest AND e.group_id IN (SELECT id FROM $level) AND e.member_id IN (SELECT id FROM _groups)
-        """)
-    return nothing
-end
-
 """
     lines(workspace, view::TreeView, id, rows) -> (total, table)
 
 Internal. The lines `rows` of the tree view `view`, which the workspace holds under `id`, as the
 `table` that [`read`](@ref read(::Workspace, ::AbstractString)) returns, and the number of all its lines. See [`TreeView`](@ref) for
-the columns and for the time that it takes.
+the columns and for the time that it takes. With `group`, the members of this group.
 """
 function lines(workspace::Workspace, view::TreeView, id::AbstractString, rows; group=nothing)
-    version, views = published(workspace), workspace.views
-    fields = (:expanded, :collapsed, :failed, :sort, :filter, :groupby)
+    views = workspace.views
     ## Copies, as a later write can change the same vector.
-    values = @lock views.lock map(name -> copy_state(views.values["view/$id/state/$name"]), fields)
-    states = (; expanded=values[1]::Vector{String}, collapsed=values[2]::Vector{String}, failed=values[3]::String, sort=values[4]::String,
-        filter=values[5]::String, groupby=values[6]::Dict{String,Bool})
-    shared = @atomic workspace.shared
+    state(name) = copy_state(views.values["view/$id/state/$name"])
+    (expanded, collapsed, sort, filter, groupby, failed) = @lock views.lock map(state, (:expanded, :collapsed, :sort, :filter, :groupby, :failed))
     ## TODO(scale): a `Link` gives its ids to DuckDB after each change.
-    given = view.items isa AllItems ? nothing : unique(items(workspace, view.items))
-    table = (id=String[], label=String[], depth=Int[], group=Bool[], expanded=Bool[], count=Int[], readiness=String[],
-        passes=Bool[], color=String[])
-    view_id = String(id)
-    order = view_order(workspace, view_id)
-    total = read_tables((run, stage) -> @lock(order.lock, begin
-        ordered!(run, stage, workspace, view_id, order, states, given)
-        file = orders_file(workspace)
-        order.shape === nothing && (order.shape = shaped(order, states, order.filters.seeks, narrows(order.filters)))
-        ## With `group`, the members of the group alone, each on one line, sorted at each read.
-        if group !== nothing
-            ungrouped!(run, view_id, states)
-            members = under!(run, view_id, states, "_under", "SELECT $(sql_text(group))")
-            found = run("SELECT _id FROM $members LEFT JOIN items ON items.id = _id ORDER BY $(sort_sql(states))")._id
-            shape = Shown(String(group), "all", 0, length(found), Int[], Shown[], Int[], length(found), true)
-            fetch = (_, span) -> (found[span], fill(false, length(span)))
-        else
-            shape = order.shape
-            ## The ids at the positions `span` of the list of `shape`, with whether each passes the filters.
-            fetch = function (shape, span)
-                at = (shape.group, shape.variant)
-                found = list_keys(file, order, at, span)
-                return list_ids(workspace, order, at, found), found .< 0
-            end
-        end
-        range = rows === nothing ? (1:shape.height) : intersect(rows, 1:shape.height)
-        isempty(range) || add!(table, shape, 1, range, version, fetch, shared.tags)
-        ## A group counts the ids that show under it.
-        counted = order.counts
-        for x in table.id
-            ## Only an item of a kind that the view groups by has ids under it.
-            row = idkey(version, x)
-            kind = isnone(row) ? nothing : group_kind(workspace, version.columns.type[row])
-            (kind === nothing || !groups_kind(states.groupby, kind)) && (counted[x] = 0)
-        end
-        uncounted = unique!(String[x for x in table.id if !haskey(counted, x)])
-        if !isempty(uncounted)
-            ungrouped!(run, view_id, states)
-            found = run("SELECT _parent, count(*) AS n FROM $(under!(run, view_id, states, "_under", "SELECT id FROM states WHERE id IN $(sql_list(uncounted))")) GROUP BY _parent")
-            foreach(x -> counted[x] = 0, uncounted)
-            foreach((x, n) -> counted[x] = n, found._parent, found.n)
-        end
-        table.count .= [counted[x] for x in table.id]
-        table.group .= table.count .> 0
-        shape.height
-    end), written_table(workspace))
-    return total, table
+    given = view.items isa AllItems || failed == "only" ? nothing : unique(items(workspace, view.items))
+    return tree_lines(workspace, page(workspace, id; rows, sort, filter, expanded, collapsed, given, group,
+        shelf=failed == "only" ? "failed" : failed == "show" ? "all" : "tree", groupby=failed == "only" ? nothing : groupby))
 end
 copy_state(x) = x isa Union{AbstractVector,AbstractDict} ? copy(x) : x
-
-# The shape of a tree view from the lists of its order, and the ids of each list that can open. A
-# group that holds itself, directly or through other groups, shows collapsed inside itself.
-function shaped(order::ViewOrder, states, seeks::Bool, narrowed::Bool)::Shown
-    function shape(parent, variant, depth, passed, path)
-        size = list_length(get(order.lists, (parent, variant), OrderBlock[]))
-        positions, inner, after = Int[], Shown[], Int[]
-        height = size
-        for (n, x, passes) in get(order.opening, (parent, variant), ())
-            x in path && continue
-            ## A group opens when it is expanded, and when it holds an item that passes and the
-            ## person did not collapse it.
-            passes = !narrowed || passed || passes
-            (x in states.expanded || seeks && !passes && !(x in states.collapsed)) || continue
-            next = narrowed ? (passes ? "passed" : "seek") : "all"
-            isempty(get(order.lists, (x, next), ())) && continue
-            push!(path, x)
-            under = shape(x, next, depth + 1, passes, path)
-            pop!(path)
-            push!(positions, n)
-            push!(inner, under)
-            push!(after, n + height - size + under.height)
-            height += under.height
-        end
-        return Shown(parent, variant, depth, size, positions, inner, after, height, passed)
-    end
-    return shape(missing, narrowed ? "seek" : "all", 0, !narrowed, String[])
-end
 
 """
     shelf_lines(workspace, list, rows) -> (total, table)
 
-Internal. The lines `rows` of `list`, `:inbox` or `:failed`, which the addresses `inbox` and
+Internal. The lines `rows` of `list`, `inbox` or `failed`, which the addresses `inbox` and
 `failed` give: the source items whose read has given no result yet, or whose read failed, in the
-order of the source, with the columns of the lines of a tree. It takes the time of the lines that
-it returns.
+order of the source, with the columns of the lines of a tree.
 """
-function shelf_lines(workspace::Workspace, list::Symbol, rows)
-    version = published(workspace)
-    table = (id=String[], label=String[], depth=Int[], group=Bool[], expanded=Bool[], count=Int[], readiness=String[],
-        passes=Bool[], color=String[])
-    total = read_tables(written_table(workspace)) do run, _
-        n = only(run("SELECT count(*) AS n FROM states WHERE shelf = ?", (String(list),)).n)
-        range = rows === nothing ? (1:n) : intersect(rows, 1:n)
-        fetch(_, span) = (found = run("SELECT id FROM states WHERE shelf = ? ORDER BY position LIMIT ? OFFSET ?",
-            (String(list), length(span), first(span) - 1)); (found.id, fill(true, length(found.id))))
-        isempty(range) || add!(table, Shown(missing, "all", 0, n, Int[], Shown[], Int[], n, true), 1, range, version, fetch, (@atomic workspace.shared).tags)
-        n
-    end
-    return total, table
-end
+shelf_lines(workspace::Workspace, list::AbstractString, rows) = tree_lines(workspace, page(workspace, "/$list"; rows, shelf=list))
 
 # The text of each readiness, so that a line takes no new string for it.
 const READINESS_TEXT = Tuple(string(r) for r in instances(Readiness))
 
-# Add to `table` the lines of `shape` that are in `range`, where `at` is the number of the line of
-# its first id. `fetch(shape, span)` gives the ids at the positions `span` of the list of `shape`,
-# and whether each passes the filters. The ids between two expanded groups take one line each, so
-# the first group that ends in `range` is found by a binary search, and the read goes through the
-# lines of `range` alone. The lines count no ids under them: the caller counts them.
-function add!(table, shape::Shown, at::Int, range::AbstractRange{Int}, version::Version, fetch, tagged::TagState)::Nothing
-    (; positions, inner, after) = shape
-    k = searchsortedfirst(after, first(range) - at + 1)
-    ## `extra` counts the lines under the expanded groups before the `k`-th, and `next` is the
-    ## position of the first id after them.
-    extra = k == 1 ? 0 : after[k-1] - positions[k-1]
-    next = k == 1 ? 1 : positions[k-1] + 1
-    while true
-        through = k <= length(positions) ? positions[k] : shape.length
-        span = max(next, first(range) - at + 1 - extra):min(through, last(range) - at + 1 - extra)
-        ids, passing = isempty(span) ? (String[], Bool[]) : fetch(shape, span)
-        for (n, x, passes) in zip(span, ids, passing)
-            row = idkey(version, x)
-            ## The colour of the tag of the item with the highest priority.
-            found = tags(tagged, x)
-            push!(table.id, x)
-            push!(table.label, isnone(row) ? x : version.columns.label[row])
-            push!(table.depth, shape.depth)
-            push!(table.group, false)
-            push!(table.expanded, k <= length(positions) && n == through)
-            push!(table.count, 0)
-            push!(table.readiness, READINESS_TEXT[Integer(readiness(version.catalog, isnone(row) ? NO_COMPUTATION : version.columns.version[row]))+1])
-            push!(table.passes, shape.passed || passes)
-            push!(table.color, isempty(found) ? "" : "#" * bytes2hex(collect(first(found).color)))
-        end
-        k > length(positions) && return nothing
-        ## The lines under the `k`-th expanded group start after the line of the group.
-        start = at + through + extra
-        start > last(range) && return nothing
-        start + inner[k].height > first(range) && add!(table, inner[k], start, range, version, fetch, tagged)
-        extra += inner[k].height
-        next = through + 1
-        k += 1
-    end
+# The lines of the items of `found`, a page (see `page`), with what the workspace shows of each.
+function tree_lines(workspace::Workspace, found)
+    version, tagged = published(workspace), (@atomic workspace.shared).tags
+    rows = IdKey[idkey(version, x) for x in found.id]
+    ## The colour of the tag of the item with the highest priority.
+    color(shown) = isempty(shown) ? "" : "#" * bytes2hex(collect(first(shown).color))
+    return found.total, (; found.id, label=String[isnone(row) ? x : version.columns.label[row] for (x, row) in zip(found.id, rows)],
+        found.depth, group=found.count .> 0, found.expanded, found.count,
+        readiness=String[READINESS_TEXT[Integer(readiness(version.catalog, isnone(row) ? NO_COMPUTATION : version.columns.version[row]))+1] for row in rows],
+        found.passes, color=String[color(tags(tagged, x)) for x in found.id])
 end
