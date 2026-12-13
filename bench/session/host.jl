@@ -21,6 +21,11 @@ include(SCRIPT)
 say("project")
 compiled() = first(Base.cumulative_compile_time_ns()) / 1e9
 const workspace = open_workspace(project)
+# To test whether the memory limit of the tables behind the tree causes a result: another limit, in MiB.
+if haskey(ENV, "SESSION_TREE_MIB")
+    table = fetch(workspace.items.table)
+    @lock table.reading parentmodule(typeof(table))._run(table.reader, "SET memory_limit = '$(ENV["SESSION_TREE_MIB"]) MiB'")
+end
 say("opened", JSON.json((; compile=compiled())))
 if isempty(read(workspace, "views").table.id)
     tree = visualize!(workspace, TreeView(); id="tree")
@@ -51,6 +56,7 @@ function profiled()
             func in ("poptask", "jl_task_get_next", "task_done_hook") ? "[scheduler]" : ""
     end
     frames(ip) = get!(() -> filter(!isempty, map(name, reverse(Base.StackTraces.lookup(ip - 1)))), names, ip)
+    inner(ips) = join((string(last(Base.StackTraces.lookup(ip - 1)).func) for ip in first(ips, 4)), " < ")
     stacks, block = Dict{String,Int}(), UInt64[]
     i = 1
     while i <= length(data)
@@ -63,7 +69,8 @@ function profiled()
                 stack = String[]
                 foreach(ip -> append!(stack, frames(ip)), Iterators.reverse(ips))
                 unique!(stack)
-                key = isempty(stack) ? "other" : join(stack, " > ")
+                ## Without a known frame, the innermost functions tell whether the thread waited.
+                key = isempty(stack) ? "other: " * inner(ips) : join(stack, " > ")
                 stacks[key] = get(stacks, key, 0) + 1
             end
         else
@@ -100,7 +107,20 @@ for line in eachline(stdin)
         fields = sort!([String(f) => sum(bytes, columns_of(getfield(catalog, f)); init=0) / 2^20 for f in fieldnames(typeof(catalog))
             if !isempty(columns_of(getfield(catalog, f)))]; by=last, rev=true)
         columns = sum(last, fields; init=0.0)
-        say("memory", JSON.json((; rss=rss(), live=Base.gc_live_bytes() ÷ 2^20, columns, fields=first(fields, 12))))
+        live = Base.gc_live_bytes() ÷ 2^20
+        ## `memory empty` also empties each `MemoryStore`, which tells how much its values hold.
+        kept = filter(store -> nameof(typeof(store)) == :MemoryStore, unique(collect(values(workspace.stores.by_type))))
+        held, left = sum(store -> length(store.values), kept; init=0), live
+        if !isempty(rest)
+            for store in kept
+                found = Any[]
+                parentmodule(typeof(store)).each_entry(entry -> push!(found, entry.key), store.values.values)
+                foreach(key -> delete!(store.values, key), found)
+            end
+            GC.gc(true)
+            left = Base.gc_live_bytes() ÷ 2^20
+        end
+        say("memory", JSON.json((; rss=rss(), live, held, left, columns, fields=first(fields, 12))))
     elseif command == "change"
         change!(source, parse(Int, rest[1]):parse(Int, rest[2]))
     elseif command == "close"

@@ -1,4 +1,3 @@
-# WIP: not run to the end yet.
 # The session benchmark: what a person waits for while using DataBrowser, from the start of Julia.
 #
 #     julia --project=bench bench/session/run.jl [items] [threads] [project script]
@@ -8,6 +7,10 @@
 # opens it again in a new process, and scrolls, sorts, filters, opens items and plots, changes the
 # source and edits the code. Each time is that of the client, from what the person did until the
 # reply that shows it. The results go to `bench/results/session-<items>-<threads>t/`.
+#
+# Two environment variables tell what causes a result, each with results in a folder of its own:
+# `SESSION_TREE_MIB` sets the memory limit of the tables behind the tree, and with
+# `SESSION_WATCH_TREE=0` the first opening runs without any read of the tree, and nothing follows it.
 using DataBrowser
 include("client.jl")
 using Random, Statistics
@@ -15,7 +18,9 @@ using Random, Statistics
 const ITEMS = parse(Int, get(ARGS, 1, "20000"))
 const THREADS = parse(Int, get(ARGS, 2, "4"))
 const PROJECT = abspath(get(ARGS, 3, joinpath(@__DIR__, "project.jl")))
-const OUT = mkpath(joinpath(@__DIR__, "..", "results", "session-$(ITEMS)-$(THREADS)t"))
+const WATCH = get(ENV, "SESSION_WATCH_TREE", "1") == "1"
+const OUT = mkpath(joinpath(@__DIR__, "..", "results", "session-$(ITEMS)-$(THREADS)t" *
+    (haskey(ENV, "SESSION_TREE_MIB") ? "-tree$(ENV["SESSION_TREE_MIB"])" : "") * (WATCH ? "" : "-unwatched")))
 const FOLDER = mktempdir()
 const TREE, DATA = "view/tree/input/items", "view/data/input/items"
 const PAGE = 99
@@ -51,6 +56,8 @@ function Host(session)
             _, at, name, value = split(line, ' '; limit=4)
             @lock host.changed (host.events[name] = (parse(Float64, at), JSON.parse(value)); notify(host.changed))
         end
+        ## The process can still run when its output ends: `event` then finds that it ended.
+        wait(process)
         @lock host.changed notify(host.changed)
     end)
     return host
@@ -99,6 +106,17 @@ function change_tree(client, state, value)
     return time() - started, reply
 end
 
+"""Run `work`; when the host answers with an error, save the first line of it as the result `name`."""
+function attempt(work, session, name)
+    try
+        return work()
+    catch error
+        error isa ErrorException && occursin("Out of Memory", error.msg) || rethrow()
+        record(session, "$name: FAILED", nothing; error=match(r"Out of Memory[^\n]*", error.msg).match)
+        return nothing
+    end
+end
+
 function spread(session, name, seconds; fields...)
     sorted = sort(seconds)
     record(session, name, median(sorted); n=length(sorted), p95=sorted[ceil(Int, 0.95length(sorted))], max=sorted[end], fields...)
@@ -127,18 +145,25 @@ item that the tree shows, as a person does while the project loads.
 """
 function follow(client, host, session)
     shown, inbox, opened, looked, pages, quiet = nothing, nothing, Float64[], time(), Float64[], 0
-    progress, rng = Tuple{Float64,Int,Int}[], Xoshiro(1)
+    progress, rng, failed = Tuple{Float64,Int,Int}[], Xoshiro(1), 0
     seen = -1
     while true
         if inbox === nothing
             total = read(client, "inbox"; rows=[0, 24])["total"]
             total > 0 && (inbox = time() - host.started; record(session, "placeholder items listed", inbox; total))
         end
-        if revision(client, TREE) > seen
+        if WATCH && revision(client, TREE) > seen
             seen, asked = revision(client, TREE), time()
-            lines = page(client)
+            lines = try
+                page(client)
+            catch error
+                error isa ErrorException && occursin("Out of Memory", error.msg) || rethrow()
+                ## The window keeps the lines that it had, and asks again at the next revision.
+                failed += 1
+                nothing
+            end
             push!(pages, time() - asked)
-            if shown === nothing && length(lines.id) > 1
+            if shown === nothing && lines !== nothing && length(lines.id) > 1
                 shown = time() - host.started
                 record(session, "tree shows items", shown; lines=length(lines.id))
             end
@@ -153,11 +178,12 @@ function follow(client, host, session)
         now = status(client)
         push!(progress, (time() - host.started, now["read"], now["sources"]))
         quiet = now["busy"] ? 0 : quiet + 1
-        quiet >= 2 && shown !== nothing && break
+        quiet >= 2 && (shown !== nothing || failed > 0 || !WATCH) && break
         sleep(0.05)
     end
     record(session, "idle", time() - host.started)
-    isempty(pages) || spread(session, "page of the tree while loading", pages)
+    isempty(pages) || spread(session, "page of the tree while loading", pages; failed)
+    attempt(() -> record(session, "page of the tree when idle", (s = time(); page(client); time() - s)), session, "page of the tree when idle")
     isempty(opened) || spread(session, "open an item while loading", opened)
     write(joinpath(OUT, "$session-progress.json"), JSON.json(progress))
 end
@@ -166,9 +192,10 @@ function report(host, name)
     tell(host, "report $name", "reported")
     cp(joinpath(FOLDER, "report-$name.json"), joinpath(OUT, "report-$name.json"); force=true)
 end
-function memory(host, session)
-    (_, value) = tell(host, "memory", "memory")
-    record(session, "memory RSS MiB", value["rss"]; live=value["live"], columns=value["columns"], fields=JSON.json(value["fields"]))
+# With `empty`, the host also empties its `MemoryStore`s: `left` is the live memory after that.
+function memory(host, session; empty=false)
+    (_, value) = tell(host, empty ? "memory empty" : "memory", "memory")
+    record(session, "memory RSS MiB", value["rss"]; live=value["live"], held=value["held"], left=value["left"], columns=value["columns"], fields=JSON.json(value["fields"]))
 end
 
 """
@@ -199,32 +226,35 @@ function plot!(client, ids, window)
 end
 
 function browse(client, host, session, rng)
-    total = read(client, TREE; rows=[0, PAGE])["total"]
-    record(session, "lines of the collapsed tree", total)
     tell(host, "profile", "profiling")
+    ## A change of the tree that fails leaves its state changed, as in a window.
+    change(name, state, value) = attempt(session, name) do
+        (seconds, reply) = change_tree(client, state, value)
+        record(session, name, seconds; total=reply["total"])
+        reply["total"]
+    end
+    scroll(name, starts) = attempt(session, name) do
+        spread(session, name, [(s = time(); page(client, r:r+PAGE); time() - s) for r in starts])
+    end
     ## Every item at the first level, as a person sees a flat list.
     kinds = table(read(client, "grouptypes"))
-    (flat, reply) = change_tree(client, "groupby", Dict(k => false for k in kinds.kind))
-    record(session, "show every item in one list", flat; total=reply["total"])
-    total = reply["total"]
-    spread(session, "scroll to a random page", [(s = time(); page(client, (r = rand(rng, 0:max(0, total - PAGE)); r:r+PAGE)); time() - s) for _ in 1:40])
-    spread(session, "scroll to the next page", [(s = time(); page(client, 40r:40r+PAGE); time() - s) for r in 1:40])
+    total = something(change("show every item in one list", "groupby", Dict(k => false for k in kinds.kind)), ITEMS)
+    anywhere() = rand(rng, 0:max(0, total - PAGE), 40)
+    scroll("scroll to a random page", anywhere())
+    scroll("scroll to the next page", 40 .* (1:40))
     for (name, sort) in ("label" => "label DESC", "metadata, first" => "temperature DESC", "metadata, again" => "temperature ASC", "two keys" => "operator, time DESC")
-        record(session, "sort by $name", first(change_tree(client, "sort", sort)))
+        change("sort by $name", "sort", sort)
     end
-    spread(session, "scroll a sorted tree", [(s = time(); page(client, (r = rand(rng, 0:max(0, total - PAGE)); r:r+PAGE)); time() - s) for _ in 1:40])
+    scroll("scroll a sorted tree", anywhere())
     for word in ("c0001", "c0001 s3", "")
-        (seconds, reply) = change_tree(client, "filter", word)
-        record(session, isempty(word) ? "clear the filter" : "filter '$word'", seconds; total=reply["total"])
+        change(isempty(word) ? "clear the filter" : "filter '$word'", "filter", word)
     end
-    (seconds, reply) = change_tree(client, "conditions", [Dict("key" => "temperature", "text" => "", "from" => "310", "to" => "", "show" => "only")])
-    record(session, "condition on metadata", seconds; total=reply["total"])
-    change_tree(client, "conditions", [])
-    record(session, "group the tree again", first(change_tree(client, "groupby", Dict{String,Bool}())))
-    change_tree(client, "sort", "label")
-    lines = page(client)
-    group = lines.id[findfirst(lines.group)]
-    record(session, "expand a group", first(change_tree(client, "expanded", [group])); group)
+    change("condition on metadata", "conditions", [Dict("key" => "temperature", "text" => "", "from" => "310", "to" => "", "show" => "only")])
+    change("clear the condition", "conditions", [])
+    change("group the tree again", "groupby", Dict{String,Bool}())
+    change("sort the groups by label", "sort", "label")
+    lines = attempt(() -> page(client), session, "page of the grouped tree")
+    lines === nothing || change("expand a group", "expanded", [lines.id[findfirst(lines.group)]])
     report(host, "$session-browse")
 end
 
@@ -276,7 +306,7 @@ function edit(client, host, session)
         record(session, "measured again: shown item updates", seconds; repeat)
         idle(client)
     end
-    started, before = time(), table(read(client, TREE; rows=[0, 0]))
+    started = time()
     tell(host, "change $(ITEMS + 1) $(ITEMS + 1)")
     while true
         ## A read of an item that the workspace does not have yet gives an error.
@@ -318,8 +348,9 @@ client = connect(host, "first")
 tell(host, "profile", "profiling")
 follow(client, host, "first")
 report(host, "first-scan")
+WATCH || (memory(host, "first"; empty=true); finish(client, host, "first"); exit())
 look(client, host, "first", rng)
-memory(host, "first")
+memory(host, "first"; empty=true)
 finish(client, host, "first")
 for file in readdir(FOLDER)
     path = joinpath(FOLDER, file)
