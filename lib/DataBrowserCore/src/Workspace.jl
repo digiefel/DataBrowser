@@ -447,9 +447,9 @@ A source of the project while the project is open: the source as `open_source` g
 key of its id; the id keys of the source items that it reported since its last complete batch
 (see `SourceChanges`), and those that are not read, because another source has their ids; whether
 it reported a source item that its list lacks, since the last batch; whether it sent a complete
-batch yet, or stopped; and its error,
+batch yet, or stopped; its error,
 the last failure that it reported until its next batch, which says whether it has source items that
-are not read.
+are not read; and whether it can give a source item again, with a `read(source, ids)` of its own.
 """
 mutable struct OpenSource
     const source::AbstractDataSource
@@ -460,9 +460,11 @@ mutable struct OpenSource
     added::Bool
     listed::Bool
     error::String
+    const gives_again::Bool
 end
 OpenSource(source::AbstractDataSource, idkey::IdKey) =
-    OpenSource(source, idkey, BitSet(), BitSet(), false, false, "")
+    OpenSource(source, idkey, BitSet(), BitSet(), false, false, "", Base.invokelatest(which, read, Tuple{typeof(source),Vector{String}}) !==
+        which(read, Tuple{AbstractDataSource,Vector{String}}))
 
 """
 One open project and all package-managed state belonging to it.

@@ -449,6 +449,10 @@ the source, with `read(source, ids)`, for many ids at once. When neither gives i
 whose project keeps no store of its source items, the read stays stale until the source reports the
 source item again.
 
+Once a read has run, its source item leaves the `MemoryCache` if the source has a method of
+`read(source, ids)`, since only another run of the read needs it. The source items of a stream
+without that method stay, and so do those in a durable store.
+
 The bookkeeper shares the interactive thread with the tasks that answer windows, so `watch!` gives
 it a large batch in slices of at most `SLICE_NS` (1 ms), and windows get answers between them. Also,
 the list of source items of the whole source is built again only when a source item left the source
