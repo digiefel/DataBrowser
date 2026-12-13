@@ -158,13 +158,13 @@ function Catalog()
         argument=column(ItemKey, NO_ITEM, ComputationKey, computations),
         group=column(IdKey, NO_ID, ComputationKey, computations),
         group_value=column(ItemKey, NO_ITEM, ComputationKey, computations),
-        state=column(State, REMOVED, ComputationKey),
+        state=column(State, REMOVED, ComputationKey, computations),
         revision=column(UInt64, UInt64(0), ComputationKey, computations),
         result=column(UInt64, UInt64(0), ComputationKey, computations),
         result_type=column(Type, Nothing, ComputationKey, computations),
         described=column(UInt64, UInt64(0), ComputationKey, computations),
         errors=Base.PersistentDict{ComputationKey,Pair{String,String}}(),
-        group_members=Dict{ComputationKey,GroupCallMembers}(),
+        group_members=PagedDict{ComputationKey,GroupCallMembers}(),
         computation=Dict{ComputationKey,Computation}(),
         assigned=Base.PersistentDict{String,Computation}(),
         edge_input=column(ComputationKey, NO_COMPUTATION, EdgeKey, edges),
@@ -194,9 +194,9 @@ function Catalog()
         memberships=column(Vector{Tuple{IdKey,Int32}}, Tuple{IdKey,Int32}[], IdKey, items),
         stated=column(Union{Nothing,Vector{Tuple{IdKey,IdKey}}}, nothing, ItemKey, values),
         parents=links(IdKey, NO_ID, IdKey, items),
-        members=Dict{IdKey,Set{IdKey}}(),
+        members=PagedDict{IdKey,Set{IdKey}}(),
         groups=links(IdKey, NO_ID, IdKey, items),
-        group_calls=links(ComputationKey, NO_COMPUTATION, IdKey, nothing),
+        group_calls=links(ComputationKey, NO_COMPUTATION, IdKey, items),
         subitems=column(Vector{ItemKey}, NO_SUBITEMS, IdKey, items),
         shared=column(Union{Nothing,SharedRoots}, nothing, IdKey, items),
         stating=column(ItemKey, NO_ITEM, IdKey, items),
@@ -230,6 +230,7 @@ function Catalog()
         type_numbers=IdDict{Type,Int32}(NoResult => Int32(1)),
         counts=zeros(Int, 6, 5),
         type_counts=TypeCounts[],
+        unfinished=Int32[],
         hashed=BitSet(),
         eager=ComputationKey[],
         running=column(Bool, false, ComputationKey),
@@ -262,7 +263,7 @@ function Catalog()
         output_ids=IdKey[],
         given_ids=IdKey[],
         lists=Tuple{UInt8,Int32,Int32}[],
-        written=(; items, computations, edges, values, members=Set{Tuple{IdKey,IdKey}}(),
+        written=(; items, computations, edges, values, notes=Set{ComputationKey}(), members=Set{Tuple{IdKey,IdKey}}(),
             taken=Set{Tuple{ComputationKey,IdKey}}(), coded=Set{Tuple{Tuple{UInt8,Int32,Int32},ComputationKey}}(),
             selections=Set{IdKey}()),
     )
@@ -597,9 +598,7 @@ start the tasks that serve windows and scripts. Until it ends, [`published`](@re
 function finish_opening!(workspace::Workspace)::Nothing
     catalog, catalog_file = workspace.catalog, workspace.catalog_file
     ## The calls of `process` that take an `eager` value run without being asked, as when they were made.
-    for c in catalog.eager
-        catalog.state[c] != REMOVED && catalog.kind[c] in (PROCESS, GROUP, MEMBER) && want!(catalog, c, BACKGROUND_ITEM)
-    end
+    foreach(c -> want!(catalog, c, BACKGROUND_ITEM), catalog.eager)
     empty!(catalog.eager)
     append!(workspace.sources, OpenSource(source, get!(catalog.ids, id(source))) for source in workspace.pending_sources)
     foreach(opened -> catalog.owner[opened.idkey] = opened.idkey, workspace.sources)

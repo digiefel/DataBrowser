@@ -651,7 +651,7 @@ end
 # dropped, and are then computed again.
 function needed_values(workspace::Workspace)::Set{UInt64}
     catalog, needed = workspace.catalog, Set{UInt64}()
-    for c in eachkey(ComputationKey, catalog.computations)
+    for c in unfinished_pages(catalog)
         catalog.running[c] || catalog.priority[c] > 0 && catalog.state[c] in (MISSING, STALE) || continue
         kind, argument = catalog.kind[c], catalog.argument[c]
         if kind == READ
@@ -873,10 +873,7 @@ function set_state!(workspace::Workspace, c::ComputationKey, state::State)::Noth
     before == state && return nothing
     ## The readiness of the item whose latest version `c` is changes with it.
     catalog.kind[c] != EVALUATE && catalog.versions.latest[catalog.target[c]] == c && push!(workspace.changed, catalog.target[c])
-    kind = Int(catalog.kind[c]) + 1
-    kind <= size(catalog.counts, 1) || (kind = size(catalog.counts, 1))
-    before == REMOVED || (catalog.counts[kind, Int(before) + 1] -= 1)
-    state == REMOVED || (catalog.counts[kind, Int(state) + 1] += 1)
+    count_state!(catalog, c, before, -1)
     ## The lists of `catalog.lmdb` that hold `c` change when it is added or removed, when it fails or
     ## stops failing, and when the type that it takes changes (see `code_lists`).
     tally, listed = catalog.tally[c], (before == REMOVED) != (state == REMOVED) || (before == ERRORED) != (state == ERRORED)
@@ -884,14 +881,11 @@ function set_state!(workspace::Workspace, c::ComputationKey, state::State)::Noth
     if catalog.kind[c] != EVALUATE
         ## `c` leaves the counts of the type that it was counted under, and joins those of the type
         ## that it takes now: the type of its source item, or of the value that it takes.
-        read, t = catalog.kind[c] == READ, catalog.tally[c]
-        before == REMOVED || t == 0 || ((read ? catalog.type_counts[t].reads : catalog.type_counts[t].processes)[Int(before) + 1] -= 1)
         argument = catalog.argument[c]
-        t = state == REMOVED ? Int32(0) : read ? type_number!(workspace, source_item_type(catalog.source_item[catalog.target[c]])) :
+        catalog.tally[c] = state == REMOVED ? Int32(0) : catalog.kind[c] == READ ? type_number!(workspace, source_item_type(catalog.source_item[catalog.target[c]])) :
             argument == NO_ITEM ? Int32(0) : catalog.type_number[argument]
-        t == 0 || ((read ? type_counts!(catalog, t).reads : type_counts!(catalog, t).processes)[Int(state) + 1] += 1)
-        catalog.tally[c] = t
     end
+    count_state!(catalog, c, state, 1)
     catalog.state[c] = state
     if listed || catalog.tally[c] != tally
         foreach(key -> push!(catalog.written.coded, (key, c)), code_lists(catalog, c; values=false))
@@ -899,13 +893,31 @@ function set_state!(workspace::Workspace, c::ComputationKey, state::State)::Noth
         k = catalog.kind[c]
         k in (EVALUATE, ASSIGNED) || push!(catalog.written.coded, ((k, tally, k == READ ? catalog.owner[catalog.target[c]].index : Int32(0)), c))
     end
-    ## `catalog.lmdb` keeps only whether a computation is removed: opening turns the others stale.
-    (before == REMOVED) == (state == REMOVED) || mark!(catalog.written.computations, c)
     ## A source item whose read fails, or runs again after it failed, moves between the inbox and
     ## the failed reads.
     catalog.kind[c] == READ && filed!(workspace, catalog.target[c])
     return nothing
 end
+
+# Add `n` computations, 1 or -1, to the counts of the computations in `state`: those of the kind of
+# `c`, of the type that it takes, and of its page. A removed computation is in no count.
+function count_state!(catalog::Catalog, c::ComputationKey, state::State, n::Int)::Nothing
+    state == REMOVED && return nothing
+    catalog.counts[min(Int(catalog.kind[c]) + 1, size(catalog.counts, 1)), Int(state) + 1] += n
+    t = catalog.tally[c]
+    t == 0 || ((catalog.kind[c] == READ ? type_counts!(catalog, t).reads : type_counts!(catalog, t).processes)[Int(state) + 1] += n)
+    state in (MISSING, STALE) || return nothing
+    page = (Int(c.index) - 1) >> PAGE_BITS + 1
+    while length(catalog.unfinished) < page
+        push!(catalog.unfinished, Int32(0))
+    end
+    catalog.unfinished[page] += Int32(n)
+    return nothing
+end
+
+# The keys of the computations in the pages where one is missing or stale.
+unfinished_pages(catalog::Catalog) = Iterators.flatten(Iterators.map(ComputationKey, PAGE * (page - 1) + 1:min(PAGE * page, Int(catalog.computations)))
+    for page in eachindex(catalog.unfinished) if catalog.unfinished[page] > 0)
 
 """
     mark_stale!(workspace, c; downstream=true)
@@ -1167,7 +1179,7 @@ function fail_computation!(workspace::Workspace, c::ComputationKey, errors, repo
         failed_call(workspace, c) * "\n" * DataBrowserAPI.error_summary(errors)
     end
     catalog.errors = Base.PersistentDict(catalog.errors, c => subject(workspace, c) => message)
-    mark!(catalog.written.computations, c)
+    push!(catalog.written.notes, c)
     set_state!(workspace, c, ERRORED)
     catalog.result[c] = 0
     ## A failure that the next session must not take keeps no revision.
@@ -1185,7 +1197,7 @@ end
 # when `same`. The result is its one value.
 function set_evaluate_result!(workspace::Workspace, c::ComputationKey, result, same::Bool)::Nothing
     catalog = workspace.catalog
-    haskey(catalog.errors, c) && (catalog.errors = Base.delete(catalog.errors, c); mark!(catalog.written.computations, c))
+    haskey(catalog.errors, c) && (catalog.errors = Base.delete(catalog.errors, c); push!(catalog.written.notes, c))
     set_state!(workspace, c, COMPUTED)
     same && return nothing
     catalog.result[c], catalog.result_type[c] = catalog.revision[c], typeof(result)
@@ -1211,7 +1223,7 @@ function recycle_computation!(workspace::Workspace, c::ComputationKey)::Nothing
             catalog.described, catalog.first_value, catalog.outputs, catalog.first_call, catalog.next_call, catalog.execution)
         column[c] = column.default
     end
-    haskey(catalog.errors, c) && (catalog.errors = Base.delete(catalog.errors, c); mark!(catalog.written.computations, c))
+    haskey(catalog.errors, c) && (catalog.errors = Base.delete(catalog.errors, c); push!(catalog.written.notes, c))
     push!(catalog.free_computations, c)
     return nothing
 end
@@ -1254,7 +1266,6 @@ function delete_computation!(workspace::Workspace, c::ComputationKey)::Nothing
         ## A group process that still takes a version from `c` takes none from it now.
         members_state = get(catalog.group_members, catalog.edge_reader[e], nothing)
         if members_state !== nothing
-            mark!(catalog.written.computations, catalog.edge_reader[e])
             for (x, t) in members_state.versions
                 t.edge == e || continue
                 members_state.versions[x] = (edge=NO_EDGE, term=t.term, paths=t.paths)
@@ -1266,6 +1277,7 @@ function delete_computation!(workspace::Workspace, c::ComputationKey)::Nothing
     if haskey(catalog.computation, c)
         delete!(catalog.evaluated, catalog.computation[c])
         delete!(catalog.computation, c)
+        push!(catalog.written.notes, c)
         catalog.kind[c] == ASSIGNED && (@atomic catalog.assigned = Base.delete(catalog.assigned, catalog.ids[catalog.target[c]]))
     end
     set_state!(workspace, c, REMOVED)

@@ -753,9 +753,8 @@ function confirm_code!(workspace::Workspace)::Nothing
             stable_hash(describe_code!(workspace, key[2]).revision.hash) != revision && push!(described, key)
             continue
         end
-        listed = coded_computations(catalog_file, key)
-        at = findfirst(c -> key in code_lists(catalog, c; values=false), listed)
-        at === nothing || stable_hash(code!(workspace, listed[at]).revision.hash) == revision || push!(changed, key)
+        c = coded_computations(c -> key in code_lists(catalog, c; values=false), catalog_file, key; first=true)
+        isempty(c) || stable_hash(code!(workspace, only(c)).revision.hash) == revision || push!(changed, key)
     end
     isempty(described) || push!(described, FAILED_LIST)
     for key in [changed; described], c in coded_computations(catalog_file, key)
@@ -875,6 +874,7 @@ function intern_evaluated!(workspace::Workspace, value::Computation)::Computatio
     c == NO_COMPUTATION || return c
     c = alloc_computation!(workspace, EVALUATE, NO_ID)
     catalog.computation[c], catalog.evaluated[b] = b, c
+    push!(catalog.written.notes, c)
     foreach(input -> add_edge!(catalog, input, c), input_keys(workspace, b.args))
     foreach(x -> x isa ItemKey && (catalog.uses[x] += 1), b.args)
     return c

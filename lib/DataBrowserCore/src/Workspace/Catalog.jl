@@ -39,15 +39,17 @@
 # version of the layout of its entry changes, when its entry cannot be read, as when the type of an
 # argument is no longer defined, and when the folder `catalog.lmdb` is deleted.
 #
-# Opening decodes the computations, the edges and the members of the groups; the items and the
-# values stay in the file until a task reads one of them, a page at a time (see `Saved`).
+# Every table stays in the file until a task reads an entry, a page at a time (see `Saved` and
+# `PagedDict`). Opening reads the pages of the computations that are missing or stale, which have
+# work left, and the *notes*: the conflicts, the error and the call of the few computations that have
+# any. So its time follows the work that is left and the failures, whatever the number of items.
 # A workspace of up to 10 million items should open in under 1 s (see the steps of
 # docs/plans/catalog.md).
 
 const CATALOG_FILENAME = "catalog.lmdb"
 
 # The version of the layout of the entries; a file of another version is emptied.
-const CATALOG_VERSION = UInt32(12)
+const CATALOG_VERSION = UInt32(13)
 
 # The version of the layout of an entry of the selections, the first bytes of the entry; an entry
 # of another version is dropped.
@@ -289,7 +291,7 @@ function decode_cells!(io::IO, catalog_file::CatalogFile, columns::Tuple, key)::
 end
 
 # An item: the type of its source item, or the ids of the source items of the source; its versions,
-# the groups in which it has a membership and the groups that hold it; the counts of the values of its id that take no version of it; the value that states its
+# the groups in which it has a membership, the groups that hold it and the group processes that take it; the counts of the values of its id that take no version of it; the value that states its
 # memberships; and the memberships that more than one value states.
 function encode_item(io::IO, catalog_file::CatalogFile, catalog::Catalog, x::IdKey)::Nothing
     encode_cells(io, catalog_file, item_columns(catalog), x)
@@ -297,8 +299,8 @@ function encode_item(io::IO, catalog_file::CatalogFile, catalog::Catalog, x::IdK
     write(io, item === nothing ? 0x00 : item isa Vector{String} ? 0x01 : 0x02)
     item isa Vector{String} && encode(io, catalog_file, Vector{String}, item)
     item isa Type && encode(io, catalog_file, Type, item)
-    ## The three lists have different types: `map` over the tuple compiles the code for each, in order.
-    map(links -> encode(io, catalog_file, Vector{eltype(links.first)}, links[x]), (catalog.versions.links, catalog.parents, catalog.groups))
+    ## The lists have different types: `map` over the tuple compiles the code for each, in order.
+    map(links -> encode(io, catalog_file, Vector{eltype(links.first)}, links[x]), (catalog.versions.links, catalog.parents, catalog.groups, catalog.group_calls))
     r = catalog.shared[x]
     write(io, r !== nothing)
     r === nothing || write(io, r.count, r.matching, r.hash, r.rep.index, r.conflicted, r.shared_on)
@@ -320,7 +322,7 @@ function decode_item!(io::IO, catalog_file::CatalogFile, catalog::Catalog, x::Id
     decode_cells!(io, catalog_file, item_columns(catalog), x)
     kind = read(io, UInt8)
     kind == 0x00 || store!(catalog.source_item, kind == 0x01 ? decode(io, catalog_file, Vector{String}) : decode(io, catalog_file, Type), n)
-    map((catalog.versions.links, catalog.parents, catalog.groups)) do links
+    map((catalog.versions.links, catalog.parents, catalog.groups, catalog.group_calls)) do links
         found = decode(io, catalog_file, Vector{eltype(links.first)})
         length(found) >= 1 && store!(links.first, found[1], n)
         length(found) >= 2 && store!(links.second, found[2], n)
@@ -337,7 +339,7 @@ end
 
 # The columns of the items that `catalog.lmdb` saves, which read their pages from it.
 paged_item_columns(catalog::Catalog) = (item_columns(catalog)..., catalog.source_item, columns(catalog.versions.links)...,
-    columns(catalog.parents)..., columns(catalog.groups)..., catalog.shared, catalog.stating, catalog.memberships, catalog.subitems)
+    columns(catalog.parents)..., columns(catalog.groups)..., columns(catalog.group_calls)..., catalog.shared, catalog.stating, catalog.memberships, catalog.subitems)
 
 # A call (see `Computation`): its function, by the name that binds it, then its arguments and its
 # settings, as `encode_value` writes them. The names keep their meaning whatever the numbers of the
@@ -417,25 +419,43 @@ function decode_value(io::IO, catalog_file::CatalogFile)
     return Base.issingletontype(T) ? T.instance : T(fields...)
 end
 
-# A computation: the ids in conflict that it gives, the type and the revision of the member values
-# that it takes as a group process, its error, and, for a computation given to `evaluate`, its call
-# (see `encode_call`). When the call cannot be saved, as with a closure, its bytes are empty, and
-# opening removes the computation. The call of a computation assigned to an item is in the
-# selections.
+# A computation: its cells, and whether the value that it takes is `eager`, so that the computation
+# is wanted without reading the values. A value that changes whether it is eager makes its calls
+# stale, which writes them again.
 function encode_computation(io::IO, catalog_file::CatalogFile, catalog::Catalog, c::ComputationKey)::Nothing
     encode_cells(io, catalog_file, computation_columns(catalog), c)
-    conflicts = get(catalog.conflicts, c, nothing)
-    conflicts === nothing ? write(io, UInt32(0)) : encode(io, catalog_file, Vector{IdKey}, conflicts)
-    taken = get(catalog.group_members, c, nothing)
-    write(io, taken !== nothing)
-    if taken !== nothing
-        encode(io, catalog_file, Type, taken.T)
-        write(io, taken.revision)
+    write(io, catalog.value_eager[catalog.argument[c]])
+    return nothing
+end
+
+# TODO(typed keys): the changes of the table, and the keys of `catalog.lmdb`, are untyped.
+encode_computation(io::IO, catalog_file::CatalogFile, catalog::Catalog, c::Int32) = encode_computation(io, catalog_file, catalog, ComputationKey(c))
+
+# Any task can read a computation, when it reads a page of the computations (see `Saved`). A call of
+# `process` that takes an `eager` value has its background want from the start (see `want!`).
+function decode_computation!(io::IO, catalog_file::CatalogFile, catalog::Catalog, c::ComputationKey)::Nothing
+    decode_cells!(io, catalog_file, computation_columns(catalog), c)
+    if read(io, Bool) && catalog.kind[c] in (PROCESS, GROUP, MEMBER) && catalog.state[c] != REMOVED
+        store!(catalog.want, BACKGROUND_ITEM, c.index)
+        store!(catalog.priority, BACKGROUND_ITEM, c.index)
     end
-    failure = get(catalog.errors, c, nothing)
+    return nothing
+end
+
+# The columns of the computations that read their pages from `catalog.lmdb`.
+paged_computation_columns(catalog::Catalog) = (computation_columns(catalog)..., catalog.want, catalog.priority)
+
+# The note of a computation: the ids in conflict that it gives, its error, and, for a computation
+# given to `evaluate`, its call (see `encode_call`). When the call cannot be saved, as with a
+# closure, its bytes are empty, and opening removes the computation. The call of a computation
+# assigned to an item is in the selections. Gives whether the computation has any of them.
+function encode_note(io::IO, catalog_file::CatalogFile, catalog::Catalog, c::ComputationKey)::Bool
+    conflicts, failure = get(catalog.conflicts, c, nothing), get(catalog.errors, c, nothing)
+    value = catalog.kind[c] == EVALUATE ? get(catalog.computation, c, nothing) : nothing
+    conflicts === nothing && failure === nothing && value === nothing && return false
+    encode(io, catalog_file, Vector{IdKey}, something(conflicts, IdKey[]))
     write(io, failure !== nothing)
     failure === nothing || (encode(io, catalog_file, String, first(failure)); encode(io, catalog_file, String, last(failure)))
-    value = catalog.kind[c] == EVALUATE ? get(catalog.computation, c, nothing) : nothing
     ## The call goes after room for its length, which is written once the call is: a call that
     ## cannot be encoded takes no bytes.
     length_at = room!(io, sizeof(UInt32))
@@ -448,25 +468,12 @@ function encode_computation(io::IO, catalog_file::CatalogFile, catalog::Catalog,
         0
     end
     GC.@preserve io unsafe_store!(Ptr{UInt32}(pointer(io.data, length_at + 1)), UInt32(saved))
-    ## Whether the value that it takes is `eager`, so that opening wants the computation without
-    ## reading the values. A value that changes whether it is eager makes its calls stale, which
-    ## writes them again.
-    write(io, catalog.value_eager[catalog.argument[c]])
-    return nothing
+    return true
 end
 
-# TODO(typed keys): the changes of the table, and the keys of `catalog.lmdb`, are untyped.
-encode_computation(io::IO, catalog_file::CatalogFile, catalog::Catalog, c::Int32) = encode_computation(io, catalog_file, catalog, ComputationKey(c))
-
-# Gives whether the value that the computation takes is `eager` (see `encode_computation`).
-function decode_computation!(io::IO, catalog_file::CatalogFile, catalog::Catalog, c::ComputationKey)::Bool
-    decode_cells!(io, catalog_file, computation_columns(catalog), c)
+function decode_note!(io::IO, catalog_file::CatalogFile, catalog::Catalog, c::ComputationKey)::Nothing
     conflicts = decode(io, catalog_file, Vector{IdKey})
     isempty(conflicts) || (catalog.conflicts[c] = conflicts)
-    if read(io, Bool)
-        T = decode(io, catalog_file, Type)
-        catalog.group_members[c] = GroupCallMembers(T, Dict(), read(io, UInt64))
-    end
     read(io, Bool) && (catalog.errors = Base.PersistentDict(catalog.errors, c => decode(io, catalog_file, String) => decode(io, catalog_file, String)))
     saved = read(io, read(io, UInt32))
     ## A function, arguments or settings that this session cannot find leave the computation out.
@@ -475,10 +482,8 @@ function decode_computation!(io::IO, catalog_file::CatalogFile, catalog::Catalog
     catch
         nothing
     end
-    if value !== nothing
-        catalog.computation[c], catalog.evaluated[value] = value, c
-    end
-    return read(io, Bool)
+    value === nothing || ((catalog.computation[c], catalog.evaluated[value]) = (value, c))
+    return nothing
 end
 
 # A value: the memberships that it states, its hash and its metadata.
@@ -520,14 +525,6 @@ end
 # The columns of the values that `catalog.lmdb` saves, which read their pages from it.
 paged_value_columns(catalog::Catalog) = (value_columns(catalog)..., catalog.stated, catalog.value_hash, values(catalog.metadata.columns)...)
 
-# Decode the values of `catalog_file` with the keys `keys` into `catalog`, as `read_items!`.
-function read_values!(catalog_file::CatalogFile, catalog::Catalog, keys::UnitRange{Int}, metadata::Dict{Symbol,Column})::Nothing
-    transaction(catalog_file.env; flags=LMDB.MDB_RDONLY) do txn
-        each_entry((v, io) -> decode_value!(io, catalog_file, catalog, ItemKey(v), metadata), txn, catalog_file.values; keys)
-    end
-    return nothing
-end
-
 encode_edge(io::IO, catalog_file::CatalogFile, catalog::Catalog, e::Int32) = encode_cells(io, catalog_file, edge_columns(catalog), e)
 decode_edge!(io::IO, catalog_file::CatalogFile, catalog::Catalog, e::Int32) = decode_cells!(io, catalog_file, edge_columns(catalog), e)
 
@@ -538,31 +535,36 @@ pair(::Type{A}, ::Type{B}, key::UInt64) where {A<:Key,B<:Key} = (A(Int32(key >> 
 
 # A member of a group holds nothing; an item that a group process takes holds the edge that the
 # group process reads it by, the term of the revision of the group process, and the number of ids
-# that lead to it. Each gives whether the pair still holds. The group processes that take an item
-# (`group_calls`) are the pairs read the other way, which opening builds again.
-function encode_member(io::IO, catalog::Catalog, (g, m)::Tuple{IdKey,IdKey})::Bool
+# that lead to it. The pair of a group process and `NO_ID`, the first of its pairs, holds the type
+# and the revision of the member values that it takes. Each gives whether the pair still holds.
+function encode_member(io::IO, ::CatalogFile, catalog::Catalog, (g, m)::Tuple{IdKey,IdKey})::Bool
     return m in get(catalog.members, g, ())
 end
-function encode_taken(io::IO, catalog::Catalog, (c, x)::Tuple{ComputationKey,IdKey})::Bool
+function encode_taken(io::IO, catalog_file::CatalogFile, catalog::Catalog, (c, x)::Tuple{ComputationKey,IdKey})::Bool
     taken = get(catalog.group_members, c, nothing)
-    found = taken === nothing ? nothing : get(taken.versions, x, nothing)
+    taken === nothing && return false
+    isnone(x) && (encode(io, catalog_file, Type, taken.T); write(io, taken.revision); return true)
+    found = get(taken.versions, x, nothing)
     found === nothing && return false
     write(io, found.edge.index, found.term, found.paths)
     return true
 end
-decode_member!(io::IO, catalog::Catalog, (g, m)::Tuple{IdKey,IdKey}) = (push!(get!(Set{IdKey}, catalog.members, g), m); nothing)
-function decode_taken!(io::IO, catalog::Catalog, (c, x)::Tuple{ComputationKey,IdKey})::Nothing
-    taken = get(catalog.group_members, c, nothing)
-    taken === nothing && error("the catalog has an item taken by a computation that is no group process")
-    taken.versions[x] = (edge=EdgeKey(read(io, Int32)), term=read(io, UInt64), paths=read(io, Int32))
-    push!(catalog.group_calls, x, c)
+function decode_member!(io::IO, ::CatalogFile, catalog::Catalog, (g, m)::Tuple{IdKey,IdKey})::Nothing
+    push!(get!(Set{IdKey}, catalog.members.entries, g), m)
+    return nothing
+end
+function decode_taken!(io::IO, catalog_file::CatalogFile, catalog::Catalog, (c, x)::Tuple{ComputationKey,IdKey})::Nothing
+    entries = catalog.group_members.entries
+    isnone(x) ? (entries[c] = GroupCallMembers(decode(io, catalog_file, Type), Dict(), read(io, UInt64))) :
+        (entries[c].versions[x] = (edge=EdgeKey(read(io, Int32)), term=read(io, UInt64), paths=read(io, Int32)))
     return nothing
 end
 
 # What the catalog keeps for all its tables: the highest key and the free keys of the computations,
 # the edges and the values; the count of items with a version; the types of values by their type
-# numbers; the code revision of each read and process by its code key; and the revision of what the
-# methods of `process` say about each type of value now.
+# numbers; the code revision of each read and process by its code key; the revision of what the
+# methods of `process` say about each type of value now; and the counts of the computations in each
+# state, so that opening counts none.
 function encode_counts(io::IO, catalog_file::CatalogFile, catalog::Catalog)::Nothing
     write(io, catalog.computations, catalog.edges, catalog.values, Int64(catalog.versions.items_count), Int32(length(catalog.ids)))
     foreach(free -> encode(io, catalog_file, typeof(free), free), (catalog.free_computations, catalog.free_edges, catalog.free_values))
@@ -574,6 +576,11 @@ function encode_counts(io::IO, catalog_file::CatalogFile, catalog::Catalog)::Not
     end
     write(io, Int32(length(catalog.process_methods)))
     foreach(found -> write(io, method_revision(found)), catalog.process_methods)
+    foreach(n -> write(io, Int64(n)), catalog.counts)
+    write(io, Int32(length(catalog.type_counts)))
+    foreach(found -> foreach(n -> write(io, Int64(n)), Iterators.flatten((found.reads, found.processes))), catalog.type_counts)
+    write(io, Int32(length(catalog.unfinished)))
+    foreach(n -> write(io, n), catalog.unfinished)
     ## The name and the types of each column of metadata, so that opening makes the columns before
     ## it reads a value.
     write(io, Int32(length(catalog.metadata.columns)))
@@ -587,9 +594,12 @@ end
 function decode_counts!(io::IO, catalog_file::CatalogFile, catalog::Catalog)::Nothing
     catalog.computations, catalog.edges, catalog.values = read(io, Int32), read(io, Int32), read(io, Int32)
     catalog.versions.items_count = read(io, Int64)
-    ## The items come from `catalog.lmdb` page by page (see `load_catalog`), and their number first.
+    ## The entries of each table come from `catalog.lmdb` page by page (see `load_catalog`), and
+    ## their number first.
     ids = read(io, Int32)
     foreach(column -> @atomic(column.length = ids), paged_item_columns(catalog))
+    foreach(column -> @atomic(column.length = catalog.computations), paged_computation_columns(catalog))
+    foreach(column -> @atomic(column.length = catalog.edges), edge_columns(catalog))
     foreach(free -> append!(free, decode(io, catalog_file, typeof(free))), (catalog.free_computations, catalog.free_edges, catalog.free_values))
     empty!(catalog.type_numbers)
     for (n, T) in enumerate(decode(io, catalog_file, Vector{Type}))
@@ -600,12 +610,16 @@ function decode_counts!(io::IO, catalog_file::CatalogFile, catalog::Catalog)::No
         catalog.code_revisions[key] = read(io, UInt64)
     end
     append!(catalog.method_revisions, (read(io, UInt64) for _ in 1:read(io, Int32)))
+    foreach(n -> catalog.counts[n] = read(io, Int64), eachindex(catalog.counts))
+    for t in 1:read(io, Int32), counts in (type_counts!(catalog, t).reads, type_counts!(catalog, t).processes)
+        foreach(n -> counts[n] = read(io, Int64), eachindex(counts))
+    end
+    append!(catalog.unfinished, (read(io, Int32) for _ in 1:read(io, Int32)))
     for _ in 1:read(io, Int32)
         name = Symbol(decode(io, catalog_file, String))
         T = Union{Missing,decode(io, catalog_file, Vector{Type})...}
         catalog.metadata.columns[name] = Column{T,ItemKey}(missing, catalog.metadata.changes)
     end
-    ## The values come from `catalog.lmdb` page by page too.
     foreach(column -> @atomic(column.length = catalog.values), paged_value_columns(catalog))
     return nothing
 end
@@ -636,10 +650,13 @@ function take_batch!(catalog_file::CatalogFile, catalog::Catalog)::Batch
     map(((written.members, encode_member), (written.taken, encode_taken)), batch.pairs) do (changes, encode_pair), entries
         empty!(entries)
         for p in changes
-            push!(entries, (pair_key(p), encode_pair(io, catalog, p) ? position(io) : -1))
+            push!(entries, (pair_key(p), encode_pair(io, catalog_file, catalog, p) ? position(io) : -1))
         end
         empty!(changes)
     end
+    empty!(batch.notes)
+    foreach(c -> push!(batch.notes, (c.index, encode_note(io, catalog_file, catalog, c) ? position(io) : -1)), written.notes)
+    empty!(written.notes)
     ## Each pair of a code key and a computation joins its list, or leaves it.
     empty!(batch.coded)
     for (key, c) in written.coded
@@ -699,6 +716,13 @@ function write_batch!(catalog_file::CatalogFile, batch::Batch)::Nothing
                     LMDB.put!(txn, db, pair, value)
                     start = stop
                 end
+            end
+            for (key, stop) in batch.notes
+                entry[] = UInt32(key)
+                stop < 0 && (LMDB.delete!(txn, catalog_file.notes, entry); continue)
+                value[] = LMDB.MDB_val(Csize_t(stop - start), pointer(data, start + 1))
+                LMDB.put!(txn, catalog_file.notes, entry, value)
+                start = stop
             end
             for (x, stop) in batch.selections
                 stop < 0 && (LMDB.delete!(txn, catalog_file.selections, x); continue)
@@ -797,7 +821,7 @@ function close_catalog!(workspace::Workspace, stamp::UInt64)::Nothing
     ## A window that still reads the items after the file closes finds the defaults in the pages
     ## that no task read.
     catalog = workspace.catalog
-    for saved in (catalog.ids.to_id.saved, catalog.idkey.saved)
+    for saved in (catalog.ids.to_id.saved, catalog.idkey.saved, catalog.state.saved, catalog.edge_input.saved, catalog.members.saved, catalog.group_members.saved)
         saved === nothing || @lock saved.lock saved.read = nothing
     end
     @lock catalog.ids.lock catalog.ids.find = nothing
@@ -865,6 +889,9 @@ function open_catalog_file(path::AbstractString, project::AbstractProject; rebui
         listed = LMDB.Database(txn, "$prefix listed"; flags=integer)
         (rebuild || version != CATALOG_VERSION) && LMDB.drop(txn, listed)
         push!(dbs, listed)
+        notes = LMDB.Database(txn, "$prefix notes"; flags=integer)
+        (rebuild || version != CATALOG_VERSION) && LMDB.drop(txn, notes)
+        push!(dbs, notes)
     end
     return CatalogFile(env, dbs..., IdDict{Type,UInt32}(), Type[], ReentrantLock(), Batch(), false, 0.0)
 end
@@ -873,10 +900,10 @@ end
 # `io` reads its bytes; with `keys`, a range of numbers, only for the entries of these keys.
 function each_entry(f, txn::LMDB.Transaction, db::LMDB.Database, ::Type{K}=UInt32; keys=nothing)::Nothing where {K}
     cursor = LMDB.Cursor(txn, db)
-    start = Ref(UInt32(keys === nothing ? 0 : first(keys)))
+    start = Ref(keys === nothing ? UInt32(0) : K(first(keys)))
     try
         GC.@preserve start begin
-            key, value = Ref(LMDB.MDB_val(Csize_t(4), Base.unsafe_convert(Ptr{UInt32}, start))), Ref(LMDB.MDBValue())
+            key, value = Ref(LMDB.MDB_val(Csize_t(sizeof(start[])), Base.unsafe_convert(Ptr{typeof(start[])}, start))), Ref(LMDB.MDBValue())
             op = keys === nothing ? LMDB.MDB_FIRST : LMDB.MDB_SET_RANGE
             while LMDB.unchecked_mdb_cursor_get(cursor, key, value, op) == 0
                 found = K === String ? unsafe_string(Ptr{UInt8}(key[].mv_data), key[].mv_size) : unsafe_load(Ptr{K}(key[].mv_data))
@@ -891,26 +918,27 @@ function each_entry(f, txn::LMDB.Transaction, db::LMDB.Database, ::Type{K}=UInt3
     return nothing
 end
 
-# Decode the items of `catalog_file` with the keys `keys` into `catalog`; any task can call it, while
-# it holds the lock of the pages of the items (see `Saved`).
-function read_items!(catalog_file::CatalogFile, catalog::Catalog, keys::UnitRange{Int})::Nothing
-    transaction(catalog_file.env; flags=LMDB.MDB_RDONLY) do txn
-        each_entry((x, io) -> decode_item!(io, catalog_file, catalog, IdKey(x)), txn, catalog_file.items; keys)
-    end
-    return nothing
+# The pages of a table with `n` entries in `db`, whose keys have the type `K`. Reading a page calls
+# `decode!(key, io)` for each of its entries. Any task can read a page, while it holds the lock of
+# the pages. The entries of a table of pairs go by the first key of the pair.
+function saved_pages(decode!, catalog_file::CatalogFile, db::LMDB.Database, n::Integer, ::Type{K}=UInt32)::Saved where {K}
+    return Saved(cld(n, PAGE), function (keys)
+        K === UInt64 && (keys = UInt64(first(keys)) << 32:UInt64(last(keys)) << 32 | 0xffffffff)
+        transaction(txn -> each_entry(decode!, txn, db, K; keys), catalog_file.env; flags=LMDB.MDB_RDONLY)
+        return nothing
+    end)
 end
 
 """
     load_catalog(catalog_file, project) -> Catalog
 
-The catalog that `catalog_file` saved: its computations, each in its saved state and nothing asked
-for, its edges and the members of its groups.
-Its items and its values stay in the file until a task reads them, a page at a time (see
-[`Saved`](@ref)). A new catalog when the file has none, or cannot be read, which then is emptied.
+The catalog that `catalog_file` saved, with each computation in its saved state and nothing asked
+for. Its tables stay in the file until a task reads them, a page at a time (see [`Saved`](@ref)),
+all but the notes and the pages with a missing or a stale computation. A new catalog when the file has none, or cannot be read, which then is emptied.
 """
 function load_catalog(catalog_file::CatalogFile, project::AbstractProject)::Catalog
     fresh = fresh_catalog(project)
-    catalog = Catalog()
+    catalog, noted = Catalog(), ComputationKey[]
     txn = @lock BEGIN_LOCK LMDB.Transaction(catalog_file.env; flags=LMDB.MDB_RDONLY)
     try
         counts = LMDB.get(txn, catalog_file.info, "counts", Vector{UInt8}, nothing)
@@ -923,21 +951,24 @@ function load_catalog(catalog_file::CatalogFile, project::AbstractProject)::Cata
             catalog_file.type_numbers[T] = UInt32(n)
         end
         decode_counts!(IOBuffer(counts), catalog_file, catalog)
-        ## The items stay in `catalog.lmdb` until a task reads them, a page at a time, and the key of
+        ## Each table stays in `catalog.lmdb` until a task reads it, a page at a time, and the key of
         ## each id until a task looks for it.
-        saved = Saved(cld(length(catalog.ids), PAGE), keys -> read_items!(catalog_file, catalog, keys))
-        foreach(column -> column.saved = saved, paged_item_columns(catalog))
+        metadata = copy(catalog.metadata.columns)
+        items = saved_pages((x, io) -> decode_item!(io, catalog_file, catalog, IdKey(x)), catalog_file, catalog_file.items, length(catalog.ids))
+        values_saved = saved_pages((v, io) -> decode_value!(io, catalog_file, catalog, ItemKey(v), metadata), catalog_file, catalog_file.values, catalog.values)
+        computations = saved_pages((c, io) -> decode_computation!(io, catalog_file, catalog, ComputationKey(c)), catalog_file, catalog_file.computations, catalog.computations)
+        edges = saved_pages((e, io) -> decode_edge!(io, catalog_file, catalog, e), catalog_file, catalog_file.edges, catalog.edges)
+        foreach(column -> column.saved = items, paged_item_columns(catalog))
+        foreach(column -> column.saved = values_saved, paged_value_columns(catalog))
+        foreach(column -> column.saved = computations, paged_computation_columns(catalog))
+        foreach(column -> column.saved = edges, edge_columns(catalog))
+        catalog.members.saved = saved_pages((key, io) -> decode_member!(io, catalog_file, catalog, pair(IdKey, IdKey, key)),
+            catalog_file, catalog_file.members, length(catalog.ids), UInt64)
+        catalog.group_members.saved = saved_pages((key, io) -> decode_taken!(io, catalog_file, catalog, pair(ComputationKey, IdKey, key)),
+            catalog_file, catalog_file.taken, catalog.computations, UInt64)
         catalog.ids.find = x -> transaction(txn -> IdKey(LMDB.get(txn, catalog_file.ids, String(x), Int32, Int32(0))),
             catalog_file.env; flags=LMDB.MDB_RDONLY)
-        metadata = copy(catalog.metadata.columns)
-        values_saved = Saved(cld(catalog.values, PAGE), keys -> read_values!(catalog_file, catalog, keys, metadata))
-        foreach(column -> column.saved = values_saved, paged_value_columns(catalog))
-        each_entry(txn, catalog_file.computations) do c, io
-            decode_computation!(io, catalog_file, catalog, ComputationKey(c)) && push!(catalog.eager, ComputationKey(c))
-        end
-        each_entry((e, io) -> decode_edge!(io, catalog_file, catalog, e), txn, catalog_file.edges)
-        each_entry((key, io) -> decode_member!(io, catalog, pair(IdKey, IdKey, key)), txn, catalog_file.members, UInt64)
-        each_entry((key, io) -> decode_taken!(io, catalog, pair(ComputationKey, IdKey, key)), txn, catalog_file.taken, UInt64)
+        each_entry((c, io) -> (push!(noted, ComputationKey(c)); decode_note!(io, catalog_file, catalog, ComputationKey(c))), txn, catalog_file.notes)
     catch error
         @warn "The catalog of the workspace could not be read: everything is computed again" exception=error
         LMDB.abort(txn)
@@ -955,36 +986,35 @@ function load_catalog(catalog_file::CatalogFile, project::AbstractProject)::Cata
     ## something shows that it changed, as a new fingerprint of its source item or new code (see
     ## `confirm_code!`). A computation that failed before it could compute its revision runs again,
     ## and the computations given to `evaluate` that were not read leave.
-    fill!(catalog.counts, 0)
-    for c in eachkey(ComputationKey, catalog.computations)
+    for c in noted
         state = catalog.state[c]
-        state == REMOVED && continue
-        if catalog.kind[c] == EVALUATE && !haskey(catalog.computation, c)
+        if catalog.kind[c] == EVALUATE && state != REMOVED && !haskey(catalog.computation, c)
+            count_state!(catalog, c, state, -1)
             catalog.state[c] = REMOVED
-            mark!(catalog.written.computations, c)
+            push!(catalog.written.notes, c)
             push!(catalog.written.coded, ((EVALUATE, Int32(0), Int32(0)), c))
             foreach(e -> remove_edge!(catalog, e), input_edges(catalog, c))
             foreach(e -> remove_edge!(catalog, e), reader_edges(catalog, c))
-            continue
+        elseif state == ERRORED && catalog.revision[c] == 0
+            count_state!(catalog, c, ERRORED, -1)
+            count_state!(catalog, c, STALE, 1)
+            catalog.state[c] = STALE
+            push!(catalog.written.coded, (FAILED_LIST, c))
         end
-        state == ERRORED && catalog.revision[c] == 0 && (state = STALE; mark!(catalog.written.computations, c); push!(catalog.written.coded, (FAILED_LIST, c)))
-        catalog.state[c] = state
-        catalog.changed[c] = state in (MISSING, STALE)
-        catalog.counts[catalog.kind[c] + 1, Int(state) + 1] += 1
-        t = catalog.tally[c]
-        t == 0 || ((catalog.kind[c] == READ ? type_counts!(catalog, t).reads : type_counts!(catalog, t).processes)[Int(state) + 1] += 1)
     end
     ## Each computation waits for its inputs that are missing or stale; one that waits for none is
     ## decided at the first pass. A group process waits for no member version: none has a priority yet.
-    for e in eachkey(EdgeKey, catalog.edges)
-        reader = catalog.edge_reader[e]
-        (reader == NO_COMPUTATION || catalog.weak[e] || !(catalog.state[catalog.edge_input[e]] in (MISSING, STALE))) && continue
-        catalog.pending[e] = true
-        catalog.waiting[reader] += 1
+    unfinished = filter!(c -> catalog.state[c] in (MISSING, STALE), collect(ComputationKey, unfinished_pages(catalog)))
+    for c in unfinished
+        catalog.changed[c] = true
+        catalog.want[c] > 0 && push!(catalog.eager, c)
+        for e in reader_edges(catalog, c)
+            catalog.weak[e] && continue
+            catalog.pending[e] = true
+            catalog.waiting[catalog.edge_reader[e]] += Int32(1)
+        end
     end
-    for c in eachkey(ComputationKey, catalog.computations)
-        catalog.state[c] in (MISSING, STALE) && catalog.waiting[c] == 0 && push!(catalog.ready, c)
-    end
+    append!(catalog.ready, Iterators.filter(c -> catalog.waiting[c] == 0, unfinished))
     return catalog
 end
 
@@ -1026,7 +1056,7 @@ function restore_selections!(workspace::Workspace)::Nothing
         end
     end
     foreach(x -> push!(catalog.written.selections, get!(catalog.ids, x)), dropped)
-    for c in eachkey(ComputationKey, catalog.computations)
+    for c in coded_computations(catalog_file, (ASSIGNED, Int32(0), Int32(0)))
         catalog.kind[c] == ASSIGNED && catalog.state[c] != REMOVED && !haskey(catalog.computation, c) && delete_pipeline_tree!(workspace, c)
     end
     return nothing
@@ -1055,12 +1085,13 @@ function code_list_key!(key::Vector{UInt8}, (kind, T, source)::Tuple{UInt8,Int32
 end
 
 """
-    coded_computations(catalog_file, key) -> Vector{ComputationKey}
+    coded_computations([keep,] catalog_file, key; first=false) -> Vector{ComputationKey}
 
 Internal. The computations that the list of the code key `key` held in `catalog.lmdb` at its last
-batch (see `code_lists`).
+batch (see `code_lists`), those for which `keep(c)` holds; with `first`, only the first one.
 """
-function coded_computations(catalog_file::CatalogFile, key::Tuple{UInt8,Int32,Int32})::Vector{ComputationKey}
+coded_computations(catalog_file::CatalogFile, key::Tuple{UInt8,Int32,Int32}) = coded_computations(Returns(true), catalog_file, key)
+function coded_computations(keep, catalog_file::CatalogFile, key::Tuple{UInt8,Int32,Int32}; first::Bool=false)::Vector{ComputationKey}
     found = ComputationKey[]
     prefix = code_list_key!(Vector{UInt8}(undef, 13), key, ComputationKey(0))
     transaction(catalog_file.env; flags=LMDB.MDB_RDONLY) do txn
@@ -1072,7 +1103,9 @@ function coded_computations(catalog_file::CatalogFile, key::Tuple{UInt8,Int32,In
                 while LMDB.unchecked_mdb_cursor_get(cursor, at, value, op) == 0
                     bytes = Ptr{UInt8}(at[].mv_data)
                     (at[].mv_size == 13 && all(i -> unsafe_load(bytes, i) == prefix[i], 1:9)) || break
-                    push!(found, ComputationKey(unsafe_load(Ptr{Int32}(bytes + 9))))
+                    c = ComputationKey(unsafe_load(Ptr{Int32}(bytes + 9)))
+                    keep(c) && push!(found, c)
+                    first && !isempty(found) && break
                     op = LMDB.MDB_NEXT
                 end
             end
@@ -1086,7 +1119,7 @@ end
 # Remove every entry of `catalog` but its selections, which keeps its version.
 function empty_catalog_file!(catalog_file::CatalogFile)::Nothing
     @lock WRITE_LOCK transaction(catalog_file.env) do txn
-        foreach(db -> LMDB.drop(txn, db), (catalog_file.items, catalog_file.computations, catalog_file.edges, catalog_file.values, catalog_file.members, catalog_file.taken, catalog_file.types, catalog_file.ids, catalog_file.coded, catalog_file.listed))
+        foreach(db -> LMDB.drop(txn, db), (catalog_file.items, catalog_file.computations, catalog_file.edges, catalog_file.values, catalog_file.members, catalog_file.taken, catalog_file.types, catalog_file.ids, catalog_file.coded, catalog_file.listed, catalog_file.notes))
         LMDB.delete!(txn, catalog_file.info, "counts")
         LMDB.delete!(txn, catalog_file.info, "closed")
         LMDB.delete!(txn, catalog_file.info, "sources")

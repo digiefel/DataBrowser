@@ -6,10 +6,9 @@ again, the workspace reads its catalog and runs only what changed. The values th
 their stores; the catalog keeps what the workspace needs to find them and to tell whether they are
 current.
 
-Today the workspace saves its catalog to `catalog.lmdb` while it runs, and opening reads all of
-it into memory. It also writes the items that each publish changes to `catalog.duckdb`, which
-`query_items` reads. Next, the catalog keeps in memory only the entries of its computations, and
-each view keeps its own order. The roadmap
+Today the workspace saves its catalog to `catalog.lmdb` while it runs, and opening reads a part of it
+only when something needs that part. It also writes the items that each publish changes to `catalog.duckdb`, which
+`query_items` reads. Next, each view keeps its own order. The roadmap
 item "Open a workspace with no work per item" in [0.2.3](../roadmap.md) tracks the work.
 
 ## What the user gets
@@ -98,14 +97,12 @@ with a limit, which Core runs for the view: [views.md, section 4.4](views.md#44-
 
 ### What the catalog keeps in memory
 
-The catalog keeps the entry of every computation in memory, as in `catalog.lmdb`: about 100
-bytes, or 100 MB for a million items. The bookkeeper loads them in the background after the first frame, which
-took 0.75–1.0 s at a million items through LMDB.jl. The ids, labels and metadata stay in the files,
-and the tree reads those of the items it shows.
+The catalog keeps in memory the pages that something read since the workspace opened, each with the
+entries of 4096 keys. Opening reads the pages of the computations that still have to run, and the
+computations that failed. The other pages stay in the file until a window, a script or a change needs
+them.
 
-TODO(scale): near 100 million items, 8 GB of entries is too much, and the bookkeeper would read entries
-from `catalog.lmdb` when needed. That pays only if a direct read of the mapped file costs about as
-much as a read from memory, which is not measured.
+TODO(scale): a page that was read stays in memory until the workspace closes.
 
 ### Opening
 
@@ -208,7 +205,8 @@ same:
 
 The goal: a workspace of 1 million items reopens in under 1 s (`reopen_open_s` in
 `bench/status.txt`), and its windows can be used in under 2 s (`reopen_usable_s`). On 6 December
-2026 they took 1.39 s and 4.36 s.
+2026 they took 1.39 s and 4.36 s. On 13 December 2026, `open_workspace` took 2 ms with 50,000 items and
+with 400,000, and the windows could be used after 0.12 s and 0.5 s.
 
 | Step | What it does | State |
 | --- | --- | --- |
@@ -216,10 +214,11 @@ The goal: a workspace of 1 million items reopens in under 1 s (`reopen_open_s` i
 | 2 | A view is sorted by a SQL `ORDER BY` over `catalog.duckdb` | done |
 | 3 | Closing closes `catalog.duckdb`; once the work ends, DuckDB moves its log into the file | done |
 | 4 | Opening checks the code of the computations by reading, from `catalog.lmdb`, only the computations whose code changed | done |
-| 5 | `catalog.duckdb` is written through the bounded write queue of DataBrowserCache, all its tables in one transaction | next |
-| 6 | `read(workspace, view)` of each view takes its items from the order that the view keeps; no view writes SQL | after 5 |
-| 7 | The labels, ids and metadata of the items stay in the files, and windows read those that they show (300 MB at 1 million items) | after 6 |
-| 8 | No pass of the bookkeeper holds the interactive thread long enough to delay a window | after 7 |
+| 5 | Opening reads the computations, their edges and the members of the groups a page at a time too, and closing goes over no value | done |
+| 6 | `catalog.duckdb` is written through the bounded write queue of DataBrowserCache, all its tables in one transaction | next |
+| 7 | `read(workspace, view)` of each view takes its items from the order that the view keeps; no view writes SQL | after 6 |
+| 8 | The labels, ids and metadata of the items stay in the files, and windows read those that they show (300 MB at 1 million items) | after 7 |
+| 9 | No pass of the bookkeeper holds the interactive thread long enough to delay a window | after 8 |
 
 Each step ends with `bench/status.txt` measured and committed.
 
@@ -228,7 +227,7 @@ Each step ends with `bench/status.txt` measured and committed.
 1. **How a view says which part of its items it shows.** [views.md](views.md#22-the-fields-of-a-view)
    gives a view the state fields `first` and `count`: a tree with `first=101, count=50` shows 50
    lines from line 101. Today a client asks for `rows` instead. What should a view hold?
-2. **Where the order of a view lives, and until when.** Each view keeps its own order. In step 6,
+2. **Where the order of a view lives, and until when.** Each view keeps its own order. In step 7,
    Core keeps it as a table of DuckDB that holds the ids of the view in their order, made again
    after the items or the view change. When should Core drop it: when the view is removed, or
    also while no window shows it?

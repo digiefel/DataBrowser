@@ -805,22 +805,27 @@ that was written. The session state of the catalog (`process_methods`, `code`, `
 `execution`, running, wait, priority, queue, and propagation worklists) are never saved.
 
 Each project keeps its own databases in `catalog.lmdb` (`items`, `computations`,
-`edges`, `values`, `members`, `taken`, `types`, `info`, `selections`, `ids`, `coded` and `listed`),
+`edges`, `values`, `members`, `taken`, `types`, `info`, `selections`, `ids`, `coded`, `listed` and
+`notes`),
 named by a hash of `project_name(project)`. `listed` repeats the owner and the fingerprint of each
 item, so that a listing of a source can be compared with them without reading the entries of the
 items (see [Source updates](#source-updates)). An entry holds the cells of one item, computation, edge
 or value under its key, with types named by a number of the file (`types`), metadata values
 in the form that `StructUtils.lower` gives them, and the call of an `EVALUATE` or `ASSIGNED`
-computation as its function's name and its arguments. An `EVALUATE` computation whose call cannot
+computation as its function's name and its arguments. `notes` holds what few computations have: their
+error, the ids that they give in conflict, and the call of an `EVALUATE` computation. An `EVALUATE` computation whose call cannot
 be read back is marked `REMOVED`, and its edges are unlinked. When the
 `CATALOG_VERSION` of the file differs from the code's — as after upgrading DataBrowser — or `load_catalog`
 cannot read it, the databases of the project are emptied, all but `selections`, and the workspace
 warns and starts with an empty `Catalog`.
 
-When the next session opens the project, `load_catalog` reads the databases of the project: it
-restores its `Catalog` with every computation in its saved state, rebuilds `ProcessMethods` for each
-saved type, and sets `pending = true` on each strong edge whose input is `MISSING` or `STALE` (if
-the databases are empty, it starts with an empty `Catalog`). A computation that failed before it
+When the next session opens the project, `load_catalog` leaves the tables in the file. A `Column` or a
+`PagedDict` reads a page of 4096 keys the first time that a task asks for one of them (`Saved`).
+Opening reads only `notes` and the pages of the computations that are `MISSING` or `STALE`, which the
+catalog counts by page (`unfinished`), and sets `pending = true` on each strong edge whose input is one
+of them. It also rebuilds `ProcessMethods` for each saved type. So an opening takes the same time
+whatever the number of items, and more only when work is left or calls failed (if the databases are
+empty, it starts with an empty `Catalog`). A computation that failed before it
 could compute its revision becomes `STALE`. Then `restore_selections!` assigns each kept selection
 to its item again, and `confirm_code!` compares the code of the new session with the code that the
 saved results came from: the catalog saves the code revision of each read and process by its key

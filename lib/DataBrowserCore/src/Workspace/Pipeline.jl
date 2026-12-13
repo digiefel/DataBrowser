@@ -404,7 +404,7 @@ the last one, or `isequal` to it, and keeps its revision.
 """
 function set_outputs!(workspace::Workspace, c::ComputationKey, outs::Vector{Out}; same::Bool=false)::Nothing
     catalog = workspace.catalog
-    haskey(catalog.errors, c) && (catalog.errors = Base.delete(catalog.errors, c); mark!(catalog.written.computations, c))
+    haskey(catalog.errors, c) && (catalog.errors = Base.delete(catalog.errors, c); push!(catalog.written.notes, c))
     set_state!(workspace, c, COMPUTED)
     same || (catalog.result[c] = catalog.revision[c])
     replace_outputs!(workspace, c, outs; follow=true)
@@ -879,7 +879,7 @@ function update_conflicts!(workspace::Workspace, c::ComputationKey)::Bool
     end
     changed = found === nothing ? haskey(catalog.conflicts, c) : get(catalog.conflicts, c, nothing) != found
     found === nothing ? delete!(catalog.conflicts, c) : (catalog.conflicts[c] = found)
-    mark!(catalog.written.computations, c)
+    (changed || haskey(catalog.errors, c) || found !== nothing) && push!(catalog.written.notes, c)
     ## A computation without a result keeps the message of its failure.
     if catalog.outputs[c] >= 0 && found !== nothing
         catalog.errors = Base.PersistentDict(catalog.errors, c => subject(workspace, c) => failed_call(workspace, c) * "\n" * join(messages, "\n"))
@@ -1384,7 +1384,8 @@ function set_group_call_members!(workspace::Workspace, c::ComputationKey, on::Bo
         taken.edge == NO_EDGE || remove_edge!(catalog, taken.edge)
     end
     delete!(catalog.group_members, c)
-    mark!(catalog.written.computations, c)
+    ## The pair with no item holds `T` and the revision (see `encode_taken`).
+    push!(catalog.written.taken, (c, NO_ID))
     on || return nothing
     ## The revision sums a term for each value taken, so it does not depend on the order in which
     ## the members join.
@@ -1429,7 +1430,7 @@ when it changes, the group process is stale.
 function sync_group_call_member!(workspace::Workspace, group::ComputationKey, x::IdKey, change::Int=0)::Nothing
     catalog = workspace.catalog
     taken = catalog.group_members[group]
-    mark!(catalog.written.computations, group)
+    push!(catalog.written.taken, (group, NO_ID))
     runs(other) = catalog.state[other] == ERRORED || catalog.state[other] in (MISSING, STALE) && (catalog.running[other] || catalog.priority[other] > 0)
     ## A group without a version to take stands for its members.
     stands(found, count) = count > 0 && found == NO_COMPUTATION
