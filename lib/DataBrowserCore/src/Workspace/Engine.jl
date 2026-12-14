@@ -28,22 +28,22 @@
 # bookkeeper publishes a [`Version`](@ref) after each pass that changed something.
 #
 # A computation runs when something wants or requests it, it is missing or stale, and its inputs
-# are current. Jobs run in this order of priority, highest first:
+# are current.
 #
-# 1. what a window shows and what a script asks for (`VIEWED_ITEM`);
-# 2. the reads of source items (`SOURCES_FIRST`);
-# 3. the calls of `process` on the values that the project makes [`eager`](@ref), in the background
-#    (`BACKGROUND_ITEM`).
+# Every job has a priority, highest first:
 #
-# One worker runs only interactive work, the first of the three, so that it starts at once whatever
-# the others run. The others run it too, before the rest. With a single worker, interactive work starts
-# when the call that runs ends. When some comes, the bookkeeper takes back the other jobs that wait at
-# the workers, so that none waits ahead of it.
+# 1. `INTERACTIVE`: what a window shows and what a script asks for;
+# 2. `READING`: the reads of source items;
+# 3. `BACKGROUND`: the calls of `process` on the values that the project makes [`eager`](@ref).
+#
+# A free worker takes the waiting job of highest priority. Each worker also has a lowest priority that
+# it accepts: `INTERACTIVE` for the first worker, and `BACKGROUND`, so any job, for the others. So what
+# a person selects starts at once, whatever background calls run. A single worker accepts any job.
 #
 # ```text
-#   worker 1, interactive                  ▐ what a person selected ▌
-#   worker 2               ▐ read ▌▐ read ▌▐ process ▌▐ process ▌▐ process ▌
-#   worker 3               ▐ read ▌▐ long process ────────────────────▌
+#   worker 1, from INTERACTIVE                  ▐ what a person selected ▌
+#   worker 2, from BACKGROUND   ▐ read ▌▐ read ▌▐ process ▌▐ process ▌▐ process ▌
+#   worker 3, from BACKGROUND   ▐ read ▌▐ long process ────────────────────▌
 # ```
 #
 # A computation whose input is not current yet requests it with its own priority, and waits for it.
@@ -64,7 +64,7 @@
 # every job that takes a value reads it from its store. A value whose type has no store goes to the
 # cache of the workspace, where it stays while something still has to take it (see
 # [`Consumers.jl`](Consumers.md)). A value that left the cache or its store is computed again when
-# needed: by the job that takes it, or for a view or a script, by a job that goes before all others.
+# needed: by the job that takes it, or for a view or a script, by an `INTERACTIVE` job.
 # Each store copies a value when it takes it and when it gives it out, so no computation can change
 # a value that another one receives.
 # TODO: a store that saves more slowly than the workers compute, as a `DuckDBStore` with large
@@ -183,7 +183,7 @@ end
     start_workers!(workspace)
 
 Start the bookkeeper and the workers of the workspace: one worker for each Julia thread that runs
-project code, and at least one. With two or more, the first runs only interactive work. The bookkeeper runs on the interactive thread when Julia has one,
+project code, and at least one. With two or more, the first accepts only `INTERACTIVE` jobs. The bookkeeper runs on the interactive thread when Julia has one,
 where no project code runs, so that a long job never holds up the results of the others.
 """
 function start_workers!(workspace::Workspace)::Nothing
@@ -191,7 +191,7 @@ function start_workers!(workspace::Workspace)::Nothing
     interactive || @warn("Julia runs without an interactive thread: a client waits while a computation runs. Start Julia with `--threads=auto,1`.", maxlog=1)
     count = max(1, Threads.nthreads(:default) - !interactive)
     for n in 1:count
-        worker = Worker(n == 1 && count > 1, Ring{Job}(2DEPTH, NO_JOB), Ring{Done}(4DEPTH, NO_DONE), Ring{Out}(OUTS, NO_OUT),
+        worker = Worker(n == 1 && count > 1 ? INTERACTIVE : BACKGROUND, Ring{Job}(2DEPTH, NO_JOB), Ring{Done}(4DEPTH, NO_DONE), Ring{Out}(OUTS, NO_OUT),
             Base.Event(true), false, false, 0, 0, NO_JOB, AtomicMemory{UInt8}(undef, 2DEPTH), 0, Tuple{Int,Job}[], Out[], nothing)
         worker.task = Threads.@spawn work!(workspace, worker)
         push!(workspace.workers, worker)
@@ -199,7 +199,6 @@ function start_workers!(workspace::Workspace)::Nothing
     @atomic workspace.stopping = false
     workspace.failure = nothing
     empty!(workspace.remaking)
-    empty!(workspace.remakes)
     workspace.bookkeeper = interactive ? (Threads.@spawn :interactive bookkeep!(workspace)) : (Threads.@spawn bookkeep!(workspace))
     return nothing
 end
@@ -543,14 +542,14 @@ function pass!(workspace::Workspace; dispatch::Bool=true)::Bool
             ## while the ones before them do not, and the others sleep.
             drained = isempty(worker.jobs)
             while worker.out < DEPTH
-                job = next_job!(workspace, reports, worker.interactive ? VIEWED_ITEM : BACKGROUND_ITEM)
+                job = next_job!(workspace, reports, worker.lowest)
                 job === NO_JOB && break
                 ## The slot that the job takes waits before the worker can see the job.
                 ring = worker.jobs
                 head = @atomic :monotonic ring.head.value
                 slot = (head & ring.mask) + 1
                 if head - (@atomic :acquire ring.tail.value) > ring.mask
-                    push!(workspace.revoked, job)
+                    push!(workspace.prepared, job)
                     break
                 end
                 @atomic worker.claims[slot] = QUEUED
@@ -560,7 +559,7 @@ function pass!(workspace::Workspace; dispatch::Bool=true)::Bool
                 given = true
             end
             given && (wake!(worker); busy = true)
-            drained && !worker.interactive && break
+            drained && worker.lowest == BACKGROUND && break
         end
         ## A computation that failed as it started is followed in the next pass.
         busy |= propagate!(workspace)
@@ -579,23 +578,21 @@ function pass!(workspace::Workspace; dispatch::Bool=true)::Bool
 end
 
 # The priority of a job.
-priority(workspace::Workspace, job::Job)::UInt8 = job.kind == REMAKE ? VIEWED_ITEM : workspace.catalog.priority[job.computation]
+priority(workspace::Workspace, job::Job)::UInt8 = job.kind == REMAKE ? INTERACTIVE : workspace.catalog.priority[job.computation]
 
 """
     next_job!(workspace, reports, lowest) -> Job
 
-The job to run next, of priority `lowest` at least, or `NO_JOB`: the results to make again for a view
-or a script, then the jobs taken back and the computations of the queue, by their priorities.
+The waiting job of highest priority, at least `lowest`, or `NO_JOB`: one of the jobs `prepared`, which
+go first among equals, or of the computations in the queue.
 """
 function next_job!(workspace::Workspace, reports::Vector{Any}, lowest::UInt8)::Job
-    catalog, revoked = workspace.catalog, workspace.revoked
-    isempty(workspace.remakes) || (workspace.running += 1; return popfirst!(workspace.remakes))
+    catalog, prepared = workspace.catalog, workspace.prepared
     while true
         c = pop!(catalog.queue, lowest)
-        ## A job taken back runs first when its priority is as high.
-        if !isempty(revoked) && priority(workspace, last(revoked)) >= max(lowest, c == NO_COMPUTATION ? 0x00 : catalog.priority[c])
+        if !isempty(prepared) && priority(workspace, last(prepared)) >= max(lowest, c == NO_COMPUTATION ? 0x00 : catalog.priority[c])
             c == NO_COMPUTATION || enqueue!(catalog, c)
-            return pop!(revoked)
+            return pop!(prepared)
         end
         c == NO_COMPUTATION && return NO_JOB
         job = prepare_job!(workspace, c, reports)
@@ -604,8 +601,8 @@ function next_job!(workspace::Workspace, reports::Vector{Any}, lowest::UInt8)::J
 end
 
 # Take back the jobs that wait behind a job that runs for longer than `REVOKE_SECONDS`, to give
-# them to another worker, and when interactive work came, all other jobs that wait. A worker skips a
-# job taken back.
+# them to another worker. When an `INTERACTIVE` job came, take back all jobs of lower priority that
+# wait, so that none runs before it. A worker skips a job taken back.
 function revoke!(workspace::Workspace)::Bool
     revoked, rush = false, workspace.catalog.queue.rush
     workspace.catalog.queue.rush = false
@@ -614,16 +611,16 @@ function revoke!(workspace::Workspace)::Bool
         stuck = started != 0 && worker.out > 1 && time_ns() - started > REVOKE_SECONDS * 1e9
         stuck || rush || continue
         filter!(worker.sent) do (slot, job)
-            stuck || priority(workspace, job) < VIEWED_ITEM || return true
+            stuck || priority(workspace, job) < INTERACTIVE || return true
             (@atomicreplace worker.claims[slot] QUEUED => REVOKED).success || return true
-            pushfirst!(workspace.revoked, job)
+            pushfirst!(workspace.prepared, job)
             worker.out -= 1
             revoked = true
             return false
         end
     end
     ## The last job runs first: the one of highest priority, and the first taken back among equals.
-    sort!(workspace.revoked; by=job -> priority(workspace, job), alg=Base.Sort.DEFAULT_STABLE)
+    sort!(workspace.prepared; by=job -> priority(workspace, job), alg=Base.Sort.DEFAULT_STABLE)
     return revoked
 end
 
@@ -713,7 +710,7 @@ end
 # Count one more pass of the bookkeeper, idle or not, for `wait_workspace_idle!`.
 function record_pass!(workspace::Workspace, busy::Bool)::Nothing
     items = workspace.items
-    quiet = !busy && workspace.running == 0 && isempty(workspace.catalog.queue) && isempty(workspace.remakes) && isempty(workspace.forgotten) &&
+    quiet = !busy && workspace.running == 0 && isempty(workspace.catalog.queue) && isempty(workspace.forgotten) &&
         (@atomic workspace.deleting) == 0 && sources_listed(workspace)
     ## Without a reader that waits, a pass takes no lock.
     (quiet || busy) || return nothing
@@ -889,7 +886,7 @@ function demand!(catalog::Catalog, c::ComputationKey)::Nothing
         p = catalog.priority[c] = max(catalog.want[c], catalog.request[c])
         push!(catalog.turned, c)
         ## Its job may wait at a worker, behind others.
-        p == VIEWED_ITEM && catalog.running[c] && (catalog.queue.rush = true)
+        p == INTERACTIVE && catalog.running[c] && (catalog.queue.rush = true)
         catalog.kind[c] == GROUP && catalog.request[c] > 0 && push!(catalog.asks, c)
         if catalog.waiting[c] == 0
             push!(catalog.ready, c)

@@ -254,7 +254,7 @@ function Catalog()
         code=IdDict{Type,Code}(),
         signatures=Dict{Tuple{UInt8,Int32,Int32},Type}(),
         codes=Dict{Tuple{UInt8,Int32,Int32},Code}(),
-        queue=PriorityQueue(VIEWED_ITEM),
+        queue=PriorityQueue(INTERACTIVE),
         marks=ComputationKey[],
         settles=Tuple{ComputationKey,Bool}[],
         lost=Dict{ComputationKey,String}(),
@@ -561,12 +561,12 @@ mutable struct Workspace
     inbox_lock::Threads.SpinLock
     @atomic stopping::Bool
     failure::Union{Nothing,Exception}
-    ## The jobs that the bookkeeper took back from a worker, to give to another.
-    revoked::Vector{Job}
-    ## The results that are made again now, by their computations and revisions, and the jobs of those
-    ## that wait for a worker. Only the bookkeeper uses both.
+    ## The jobs that wait for a worker outside the queue, by their priorities: those that the
+    ## bookkeeper took back from a worker, and those that make a result again.
+    prepared::Vector{Job}
+    ## The results that are made again now, by their computations and revisions. Only the bookkeeper
+    ## uses it.
     remaking::Dict{Tuple{ComputationKey,UInt64},Remake}
-    remakes::Vector{Job}
     ## The id keys of the items whose cells changed since the last publish.
     changed::Vector{IdKey}
     ## Jobs that run now, and jobs that ended since the workspace opened; and as `work_counts` gives
@@ -645,7 +645,7 @@ function Workspace(
     workspace = Workspace(
         project, OpenSource[], folder, locked, catalog,
         Worker[], nothing, false, Base.Event(true), Any[], Threads.SpinLock(), false, nothing, Job[],
-        Dict{Tuple{ComputationKey,UInt64},Remake}(), Job[], IdKey[], 0, 0, (0, 0, 0),
+        Dict{Tuple{ComputationKey,UInt64},Remake}(), IdKey[], 0, 0, (0, 0, 0),
         Tuple{AbstractStore,Type,UInt64}[], 0, IdDict{Type,Tuple{Float64,Int}}(), config, byte_count(config.cache_memory_limit), false,
         Stores(project, cache_state),
         ## Opening `catalog.duckdb` takes milliseconds, which opening does not wait for.
@@ -677,7 +677,7 @@ start the tasks that serve windows and scripts. Until it ends, [`published`](@re
 function finish_opening!(workspace::Workspace)::Nothing
     catalog, catalog_file = workspace.catalog, workspace.catalog_file
     ## The calls of `process` that take an `eager` value run without being asked, as when they were made.
-    foreach(c -> want!(catalog, c, BACKGROUND_ITEM), catalog.eager)
+    foreach(c -> want!(catalog, c, BACKGROUND), catalog.eager)
     empty!(catalog.eager)
     append!(workspace.sources, OpenSource(source, get!(catalog.ids, id(source))) for source in workspace.pending_sources)
     foreach(opened -> catalog.owner[opened.idkey] = opened.idkey, workspace.sources)

@@ -187,7 +187,7 @@ metadata. For one file `"a.csv"`, five steps lead from discovery to a client rea
    label and metadata with readiness `UNPROCESSED` (or `WORKING` when `RawTrace` is `eager`).
 5. **On-demand `process` and reading data (`workspace[ids]`, `materialize_items`, `loaded`).** When a
    script evaluates `workspace["a.csv"]` or a client reads `"a.csv"`'s data in a
-   view, the workspace raises computation `2` to top priority (`VIEWED_ITEM`), ahead of remaining
+   view, the workspace raises computation `2` to top priority (`INTERACTIVE`), ahead of remaining
    source reads and background processing. The bookkeeper builds computation `2`'s job with a
    `Stored` for `ItemKey(1)`, and the worker reads a copy of `RawTrace` from its store. It runs `process(project, raw_trace)` and returns
    `CleanTrace("a.csv", ...)`. Because `CleanTrace` carries the id `"a.csv"` of the `RawTrace` it
@@ -292,28 +292,31 @@ Each slot in `worker.jobs` has an atomic state byte in `worker.claims`: `QUEUED`
 run on one worker while the others stay asleep, and slower jobs spill across additional workers.
 Also, when a worker's active job has been running for longer than `REVOKE_SECONDS` (`0.05` s) and
 additional jobs sit queued behind it, `revoke!` on the bookkeeper atomically transitions those
-waiting slots from `QUEUED` to `REVOKED` and moves their `Job` structs to `workspace.revoked`,
+waiting slots from `QUEUED` to `REVOKED` and moves their `Job` structs to `workspace.prepared`,
 ordered by priority and oldest-revoked first among ties. When dispatching to free workers, a
 revoked job runs ahead of bucket computations only when its priority is at least as high (`>=`),
 while the slow worker skips `REVOKED` slots once its active job ends. Thus a long `process` call or
 a visualizer waiting on another computation lets unrelated jobs queued behind it move to free
 workers.
 
-The first worker runs only *interactive work*, what a view shows or a script asks for. It sleeps most
-of the time, so what a person selects starts at once, whatever the other workers run. The others
-run interactive work too, before their other jobs, so a large selection uses them all:
+Every job has a *priority*, which says what runs first: `INTERACTIVE` for what a view shows or a
+script asks for, then `READING` for the reads of source items, then `BACKGROUND` for the `process`
+calls of [`eager`](api.md) items. A free worker takes the waiting job of highest priority. Each worker also has a
+lowest priority that it accepts: `INTERACTIVE` for the first worker, and `BACKGROUND`, so any job, for
+the others. So what a person selects starts at once, whatever background calls run:
 
 ```text
-  worker 1, interactive                  ▐ what a person selected ▌
-  worker 2               ▐ read ▌▐ read ▌▐ process ▌▐ process ▌▐ process ▌
-  worker 3               ▐ read ▌▐ long process ────────────────────▌
+  worker 1, from INTERACTIVE                  ▐ what a person selected ▌
+  worker 2, from BACKGROUND   ▐ read ▌▐ read ▌▐ process ▌▐ process ▌▐ process ▌
+  worker 3, from BACKGROUND   ▐ read ▌▐ long process ────────────────────▌
 ```
 
-With a single worker, interactive work starts when the call that runs ends. When interactive work
-comes, `revoke!` also takes back every other job that waits at a worker, so nothing waits ahead of it.
+A single worker accepts any job, so interactive work then starts when the call that runs ends. Since
+jobs wait at the workers too, `revoke!` takes back those of lower priority when an `INTERACTIVE` job
+comes.
 
-When a view or a script needs data that left the cache, `recompute_unstored!` asks for a job of kind
-`REMAKE`, which goes ahead of all others. A job that needs such data makes it itself. Either way, a
+When a view or a script needs data that left the cache, `recompute_unstored!` asks for an
+`INTERACTIVE` job of kind `REMAKE`. A job that needs such data makes it itself. Either way, a
 `Remake` holds the result while it is made, so tasks that need the same data have it made once.
 
 ## The pipeline: items, versions, and groups
@@ -518,10 +521,10 @@ read from `catalog.value[x]` (the deepest version that already has a result):
 The engine schedules `MISSING` and `STALE` computations across three priority levels in
 `catalog.queue` (`PriorityQueue`), popped highest-priority first and LIFO within each level:
 
-1. `VIEWED_ITEM` (`0x03`): computations needed by `workspace[ids]`, `materialize_items`, `evaluate`, a view loading item data (`loaded`), or a subscribed `Computed`
+1. `INTERACTIVE` (`0x03`): computations needed by `workspace[ids]`, `materialize_items`, `evaluate`, a view loading item data (`loaded`), or a subscribed `Computed`
    view input;
-2. `SOURCES_FIRST` (`0x02`): all `READ` computations, including the read of the whole source;
-3. `BACKGROUND_ITEM` (`0x01`): `PROCESS`, `GROUP`, and `MEMBER` computations that take an
+2. `READING` (`0x02`): all `READ` computations, including the read of the whole source;
+3. `BACKGROUND` (`0x01`): `PROCESS`, `GROUP`, and `MEMBER` computations that take an
    `eager` value, enabled once the initial source scan finishes.
 
 The workspace *wants* background work permanently for the session (`want!`), whereas a script or
@@ -1021,7 +1024,7 @@ sequenceDiagram
   evaluates `f` immediately on each item's latest available metadata and label, leaving unprocessed
   items in their current state.
 - **Getting items by id and reading data (`workspace[ids]`, `data(table)`).** `workspace[ids]`
-  calls `wait_processed`, which runs `check_code!`, posts `request_items!` on the bookkeeper at `VIEWED_ITEM` priority, and
+  calls `wait_processed`, which runs `check_code!`, posts `request_items!` on the bookkeeper at `INTERACTIVE` priority, and
   waits on `items.published` (notified by `record_pass!` after each busy or quiet bookkeeper pass)
   until each item's `versions.latest` computation is `COMPUTED` (throwing `KeyError` if an id is unknown, and the error if
   `ERRORED`, and looping if a finished `process` call added a deeper `process` call). Accessing
@@ -1045,7 +1048,7 @@ sequenceDiagram
   `release_selections!` removes one made for an output once no view uses it. `catalog.lmdb` keeps each assigned computation in its `selections`
   database, which a rebuild and a new catalog version keep, and `restore_selections!` assigns them
   again when the workspace opens. A view or a script that assigns a `SubItem` requests it at
-  `VIEWED_ITEM`; the worker that makes it describes its `parent` and `parentindices`, which
+  `INTERACTIVE`; the worker that makes it describes its `parent` and `parentindices`, which
   `set_parent!` keeps in the `subitems` of the parent, and the parent goes to `workspace.changed`,
   so the inputs that hold it get a new revision. A read of `[id, "subitems"]` gives them to a
   client, and requests the subitems that are stale ([selections](plans/selections.md#Highlighting-the-subitems-of-an-item)).
@@ -1063,7 +1066,7 @@ over user-chosen items — with `evaluate(workspace, Computation(f, args...; set
    nested `Computation` arguments (collapsing `Computation(pick, c, id)` to an `ItemKey` when
    ready), deduplicates against existing `EVALUATE` and pipeline computations via `key`, or creates
    a new `EVALUATE` entry kept until the workspace closes.
-2. It requests the computation at `VIEWED_ITEM` priority (which `propagate!` then settles via
+2. It requests the computation at `INTERACTIVE` priority (which `propagate!` then settles via
    `decide!` and `reuse_if_unchanged!`), waits for `COMPUTED` or `ERRORED`, and returns a deep copy
    of the result (or throws the error). Calling `evaluate(c)` without a workspace invokes `f`
    directly without caching.
@@ -1162,8 +1165,8 @@ size, and nanosecond modification time). Extending `DataBrowserAPI` generics (`i
 type API: `define_project(name; sources)`, `register_item!`, `register_collection!`, and `register_csv!`
 generate standard `read`, `process`, and `label` methods on `Project{Name}` (`methods.jl`). `read` runs
 the `detect`, `read` and `expand` callbacks. When an item registration includes `process` or
-`analyze` callbacks, these callbacks run inside `process` (scheduled at `VIEWED_ITEM` priority, or
-`BACKGROUND_ITEM` for an `eager` item) on the `RegisteredDataItem{kind,:read,0}` items that `read`
+`analyze` callbacks, these callbacks run inside `process` (scheduled at `INTERACTIVE` priority, or
+`BACKGROUND` for an `eager` item) on the `RegisteredDataItem{kind,:read,0}` items that `read`
 gives, and produce `RegisteredDataItem{kind,:processed,1}` items. The stage, the last of these
 parameters, counts the `process` calls that led to a value. What `process` gives goes to the
 `DuckDBStore` of the project, and what `read` gives to the cache of the workspace. A registered project has two hierarchies of

@@ -445,11 +445,11 @@ end
 TypeCounts() = TypeCounts(zeros(Int, 4), zeros(Int, 4), 0.0, 0)
 Base.copy(x::TypeCounts) = TypeCounts(copy(x.reads), copy(x.processes), x.seconds, x.jobs)
 
-# The priorities of computations, highest last. A computation that a window shows or a script
-# reads comes first, then the reads of source items, then the background work.
-const BACKGROUND_ITEM = 0x01
-const SOURCES_FIRST = 0x02
-const VIEWED_ITEM = 0x03
+# The priorities of jobs, highest last: the calls of `process` that nobody waits for, the reads of
+# source items, and what a window shows or a script asks for.
+const BACKGROUND = 0x01
+const READING = 0x02
+const INTERACTIVE = 0x03
 
 """
 The code that the computations of one signature run: the function and its name, the roots that
@@ -672,7 +672,7 @@ end
 
 Computations waiting to run, by their priorities from 1 to `levels`, highest first.
 `push!(queue, c, priority)` places `c` in `priority` (or removes it when `priority == 0`), and sets
-`queue.rush` for the highest priority, that of interactive work. `pop!(queue, lowest=1)` returns the
+`queue.rush` for the highest priority, `INTERACTIVE`. `pop!(queue, lowest=1)` returns the
 computation of highest priority, at least `lowest`, skipping stale entries. `delete!(queue, c)`
 removes `c`; `c in queue` reports whether `c` is queued.
 """
@@ -890,11 +890,11 @@ const NO_DONE = Done(NO_JOB, false, 0, nothing, nothing, nothing, false, nothing
 One worker task, with the jobs that the bookkeeper gives it and the jobs it gives back, each in a
 [`Ring`](@ref), and the values of these jobs in `outs`. The worker sleeps on `wake` while it has no
 job. `started` is the `time_ns` at the start of its current job, 0 between jobs, and `busy` the
-nanoseconds of the jobs that it ran, for the timeline. An `interactive` worker runs only interactive
-work.
+nanoseconds of the jobs that it ran, for the timeline. The worker accepts jobs of the priority `lowest`
+or a higher one.
 """
 mutable struct Worker
-    const interactive::Bool
+    const lowest::UInt8
     const jobs::Ring{Job}
     const done::Ring{Done}
     const outs::Ring{Out}

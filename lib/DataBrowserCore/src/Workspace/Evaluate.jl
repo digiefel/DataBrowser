@@ -543,7 +543,7 @@ The computation stays computed: it ran before with the same revision. Its last e
 one.
 
 A job of a worker makes the result itself, and waits when another task makes it already. For a view or a
-script, a worker makes it, in a job that goes before all others. A part of an item, as `view` gives it,
+script, a worker makes it, in an `INTERACTIVE` job. A part of an item, as `view` gives it,
 is made at once, as it takes no time.
 """
 function recompute_unstored!(workspace::Workspace, c::ComputationKey)
@@ -555,7 +555,10 @@ function recompute_unstored!(workspace::Workspace, c::ComputationKey)
             places = Dict{String,Tuple{Type,UInt64}}(catalog.ids[catalog.idkey[v]] => (catalog.value_type[v], catalog.value_revision[v]) for v in values_of(catalog, c))
             new = Remake(Job(workspace, c, catalog.kind[c], nothing, at), places, false, Base.Event(), Base.Event(), 0, nothing)
             here |= new.job.f in (view, pick, SubItem)
-            here || (push!(workspace.remakes, Job(c, REMAKE, new, Any[], (;), nothing, at, at)); catalog.queue.rush = true)
+            here && return new
+            push!(workspace.prepared, Job(c, REMAKE, new, Any[], (;), nothing, at, at))
+            workspace.running += 1
+            catalog.queue.rush = true
             return new
         end
         found.takers += 1
@@ -1019,7 +1022,7 @@ function evaluate(workspace::Workspace, value::Computation)
             c = intern_evaluated!(workspace, value)
             ## The result stays in the cache until `evaluate` has it.
             hold!(workspace, c)
-            request!(catalog, c, VIEWED_ITEM)
+            request!(catalog, c, INTERACTIVE)
             c
         end
         try
@@ -1061,7 +1064,7 @@ when something needs it.
 function Base.setindex!(workspace::Workspace, sub::SubItem, x::AbstractString)::Workspace
     value = Computation(SubItem, String(x), Latest(parent(sub)), sub.indices)
     onbookkeeper(workspace) do
-        request!(workspace.catalog, assign!(workspace, String(x), value), VIEWED_ITEM)
+        request!(workspace.catalog, assign!(workspace, String(x), value), INTERACTIVE)
         reselected!(workspace, x)
     end
     return workspace
@@ -1272,7 +1275,7 @@ function request_items!(workspace::Workspace, ids)::Bool
         catalog.state[c] == ERRORED && error(last(catalog.errors[c]))
         haskey(catalog.lost, c) && throw(LostSourceItem(catalog.lost[c]))
         done(catalog, c) && continue
-        request!(catalog, c, VIEWED_ITEM)
+        request!(catalog, c, INTERACTIVE)
         waiting = true
     end
     return waiting

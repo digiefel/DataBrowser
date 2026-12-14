@@ -653,7 +653,7 @@ function tell!(views::Views, workspace::Workspace)::Nothing
             for input in asked
                 try
                     found = intern_evaluated!(workspace, input.computation)
-                    request!(catalog, found, VIEWED_ITEM)
+                    request!(catalog, found, INTERACTIVE)
                 catch error
                     @error "The computation of an input could not be added to the workspace" input exception = (error, catch_backtrace())
                 end
@@ -958,7 +958,7 @@ function subitems(workspace::Workspace, x::AbstractString)
         push!(found, (; id=catalog.ids[m], indices=catalog.value_parentindices[v]))
         catalog.state[catalog.maker[v]] in (MISSING, STALE) && push!(stale, catalog.maker[v])
     end
-    isempty(stale) || post!(() -> foreach(c -> request!(catalog, c, VIEWED_ITEM), stale), workspace)
+    isempty(stale) || post!(() -> foreach(c -> request!(catalog, c, INTERACTIVE), stale), workspace)
     return (; kind=:subitems, subitems=found)
 end
 
@@ -1491,7 +1491,7 @@ function assign_selection!(workspace::Workspace, x::String, parts::Dict{String,T
     ## highlight it.
     for (parent, indices) in parts
         sub = "$x/$parent"
-        request!(workspace.catalog, assign!(workspace, sub, Computation(SubItem, sub, Latest(parent), indices)), VIEWED_ITEM)
+        request!(workspace.catalog, assign!(workspace, sub, Computation(SubItem, sub, Latest(parent), indices)), INTERACTIVE)
     end
     return assign_selection!(workspace, x, String["$x/$parent" for parent in keys(parts)])
 end

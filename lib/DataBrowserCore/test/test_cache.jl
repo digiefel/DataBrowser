@@ -124,7 +124,7 @@ function DataBrowserAPI.process(::LongProject, item::LongItem{:read})
     return LongItem{:processed}(item.name)
 end
 
-@testset "one worker runs only interactive work" begin
+@testset "a script does not wait for background calls" begin
     workspace = W.open_workspace(LongProject(); cache=false)
     try
         workers = length(workspace.workers)
