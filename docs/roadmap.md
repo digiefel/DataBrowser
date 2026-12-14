@@ -206,7 +206,7 @@ workloads, completed disk writes, cache reads and process memory measurements.
   `catalog.lmdb` when they are shown. The check for source items and code that changed while the workspace
   was closed runs after the open, in the background, and only the computations that take them run
   again.
-  Delayed; the [catalog plan](plans/catalog.md) has the steps.
+  Delayed; the [catalog plan](plans/catalog.md) has the work that is left.
 - [ ] One status model: `scan.state`, `cache_state` and `cache.operation` collapse into one enum and
   one `busy` derivation, and `source_scan_running` and `cache_work_running` become one function.
 

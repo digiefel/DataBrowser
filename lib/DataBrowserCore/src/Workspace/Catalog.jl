@@ -42,8 +42,8 @@
 # `PagedDict`). Opening reads the pages of the computations that are missing or stale, which have
 # work left, and the *notes*: the conflicts, the error and the call of the few computations that have
 # any. So its time follows the work that is left and the failures, whatever the number of items.
-# A workspace of up to 10 million items should open in under 1 s (see the steps of
-# docs/plans/catalog.md).
+# A workspace of up to 10 million items should open in under 1 s (see docs/plans/catalog.md for
+# what still grows with the number of items).
 
 const CATALOG_FILENAME = "catalog.lmdb"
 
