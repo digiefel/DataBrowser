@@ -299,23 +299,18 @@ while the slow worker skips `REVOKED` slots once its active job ends. Thus a lon
 a visualizer waiting on another computation lets unrelated jobs queued behind it move to free
 workers.
 
-Interactive work, what a view shows or a script asks for, starts on the next worker that is free.
-Two rules see to it, with any number of workers and without a setting:
-
-- When interactive work comes, `revoke!` also takes back every other job that waits at a worker, so
-  nothing waits ahead of it.
-- When there are two or more workers, the calls that take more than `LONG_SECONDS` (`0.25` s) never
-  occupy all of them. `takes_long` knows such a call by the mean time of the earlier calls on values
-  of the same type. One worker stays for interactive work, and runs the quick calls of the queue
-  meanwhile. So the first calls on a new type can occupy every worker once.
+The first worker runs only *interactive work*, what a view shows or a script asks for. It sleeps most
+of the time, so what a person selects starts at once, whatever the other workers run. The others
+run interactive work too, before their other jobs, so a large selection uses them all:
 
 ```text
-  worker 1  ▐ long process ▌▐ long process ▌▐ long process ▌
-  worker 2  ▐ long process ▌▐ long process ▌▐ long process ▌
-  worker 3  ▐read▌▐read▌      ▐ what a person selected ▌▐read▌
+  worker 1, interactive                  ▐ what a person selected ▌
+  worker 2               ▐ read ▌▐ read ▌▐ process ▌▐ process ▌▐ process ▌
+  worker 3               ▐ read ▌▐ long process ────────────────────▌
 ```
 
-With one worker, interactive work starts when the call that runs ends.
+With a single worker, interactive work starts when the call that runs ends. When interactive work
+comes, `revoke!` also takes back every other job that waits at a worker, so nothing waits ahead of it.
 
 When a view or a script needs data that left the cache, `recompute_unstored!` asks for a job of kind
 `REMAKE`, which goes ahead of all others. A job that needs such data makes it itself. Either way, a

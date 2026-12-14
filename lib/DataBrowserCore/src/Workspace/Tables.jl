@@ -672,10 +672,9 @@ end
 
 Computations waiting to run, by their priorities from 1 to `levels`, highest first.
 `push!(queue, c, priority)` places `c` in `priority` (or removes it when `priority == 0`), and sets
-`queue.rush` for the highest priority, that of interactive work. `put_off!(queue, c, priority)`
-places `c`, which takes long, after the others of its priority. `pop!(queue; quick=false)` returns
-the computation of highest priority, or with `quick` the highest of those not put off, skipping
-stale entries. `delete!(queue, c)` removes `c`; `c in queue` reports whether `c` is queued.
+`queue.rush` for the highest priority, that of interactive work. `pop!(queue, lowest=1)` returns the
+computation of highest priority, at least `lowest`, skipping stale entries. `delete!(queue, c)`
+removes `c`; `c in queue` reports whether `c` is queued.
 """
 mutable struct PriorityQueue
     const buckets::Vector{Vector{ComputationKey}}
@@ -683,24 +682,18 @@ mutable struct PriorityQueue
     count::Int
     rush::Bool
 end
-## Each priority `p` has two buckets: `2p` for its computations and `2p - 1` for those put off.
-PriorityQueue(levels::Integer) = PriorityQueue([ComputationKey[] for _ in 1:2levels], Column{UInt8,ComputationKey}(0x00), 0, false)
+PriorityQueue(levels::Integer) = PriorityQueue([ComputationKey[] for _ in 1:levels], Column{UInt8,ComputationKey}(0x00), 0, false)
 
 Base.length(queue::PriorityQueue) = queue.count
 Base.isempty(queue::PriorityQueue) = queue.count == 0
 Base.in(c::ComputationKey, queue::PriorityQueue)::Bool = queue.level[c] != 0
 
 function Base.push!(queue::PriorityQueue, c::ComputationKey, p::UInt8)::PriorityQueue
-    2p == length(queue.buckets) && (queue.rush = true)
-    return place!(queue, c, 0x02 * p)
-end
-put_off!(queue::PriorityQueue, c::ComputationKey, p::UInt8)::PriorityQueue = place!(queue, c, 0x02 * p - 0x01)
-
-function place!(queue::PriorityQueue, c::ComputationKey, level::UInt8)::PriorityQueue
-    queue.level[c] == level && return queue
-    (queue.level[c] == 0) == (level == 0) || (queue.count += level == 0 ? -1 : 1)
-    queue.level[c] = level
-    level == 0 || push!(queue.buckets[level], c)
+    p == length(queue.buckets) && (queue.rush = true)
+    queue.level[c] == p && return queue
+    (queue.level[c] == 0) == (p == 0) || (queue.count += p == 0 ? -1 : 1)
+    queue.level[c] = p
+    p == 0 || push!(queue.buckets[p], c)
     return queue
 end
 
@@ -711,8 +704,8 @@ function Base.delete!(queue::PriorityQueue, c::ComputationKey)::PriorityQueue
     return queue
 end
 
-function Base.pop!(queue::PriorityQueue; quick::Bool=false)::ComputationKey
-    for level in length(queue.buckets):(quick ? -2 : -1):1
+function Base.pop!(queue::PriorityQueue, lowest::Integer=1)::ComputationKey
+    for level in length(queue.buckets):-1:lowest
         bucket = queue.buckets[level]
         while !isempty(bucket)
             c = pop!(bucket)
@@ -897,9 +890,11 @@ const NO_DONE = Done(NO_JOB, false, 0, nothing, nothing, nothing, false, nothing
 One worker task, with the jobs that the bookkeeper gives it and the jobs it gives back, each in a
 [`Ring`](@ref), and the values of these jobs in `outs`. The worker sleeps on `wake` while it has no
 job. `started` is the `time_ns` at the start of its current job, 0 between jobs, and `busy` the
-nanoseconds of the jobs that it ran, for the timeline.
+nanoseconds of the jobs that it ran, for the timeline. An `interactive` worker runs only interactive
+work.
 """
 mutable struct Worker
+    const interactive::Bool
     const jobs::Ring{Job}
     const done::Ring{Done}
     const outs::Ring{Out}
