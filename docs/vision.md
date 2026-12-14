@@ -551,11 +551,13 @@ runtime callbacks, dynamic packages, and user code, whereas keeping headless eng
 separated from the clients leaves smaller CLI workers and import/export tools easy to trim
 later.
 
-## 14. Long-Term Architecture Options
+## 14. Long-Term Architecture
+
+The runtime is built toward the client-server split below. The other items are options.
 
 - **Internal protocol / ABI.** A command-oriented internal protocol exposing workspaces, commands,
   data handles, buffers, errors, and metadata while keeping Julia internals private.
-- **Client-server.** The runtime splits into two roles: *DBCore* holds workspace state (calls,
+- **Client-server, the direction of the runtime.** The runtime splits into two roles: *DBCore* holds workspace state (calls,
   states, revisions, items, shared state, and views), while a *host* (initially the Julia
   host) loads *providers* (project code, sources, stores, and views) and executes them on
   request, keeping each store in the host that created its values. Clients talk to DBCore via the
