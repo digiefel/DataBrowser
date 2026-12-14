@@ -53,10 +53,11 @@ fit. Each file has its own level of detail, and a sentence below that level move
   field names or step-by-step accounts of a function. "The workspace saves the catalog while it
   runs, so a killed Julia loses only its last results" belongs there; "the writer commits at most
   once a second" belongs in the code.
-- `docs/plans/` holds designs that are not built yet, and a plan is the only kind of new markdown
-  file. When a plan is built, its detail goes into the code pages, vision and ARCHITECTURE change
-  their wording toward the new design, and the plan file is deleted. A topic that already has a plan
-  gets a change to that plan.
+- `docs/plans/` holds only work that is not done yet, and a plan is the only kind of new markdown
+  file. When a part of a plan is built, it leaves the plan: its detail goes into the docstrings and
+  comments of the code, vision and ARCHITECTURE change their wording toward the new design, and
+  when nothing is left, the plan file is deleted. So never write built behaviour into a plan, and
+  never mark a step of a plan as done. A topic that already has a plan gets a change to that plan.
 - `AGENTS.md` is the introduction for agents, and repeats the essentials.
 
 Describe the design as it is, and leave its history to git: never write "previously X, now Y". When
