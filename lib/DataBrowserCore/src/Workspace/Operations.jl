@@ -332,7 +332,7 @@ function watch!(workspace::Workspace, opened::OpenSource)::Nothing
     end
     function take(changes)
         changes isa SourceError && return report(() -> opened.error = changes.message)
-        upserts, upserted, gone = changes.upserts, String[], String[]
+        upserts, unchanged, upserted, gone = changes.upserts, empty(changes.upserts), String[], String[]
         ## The removals come first, as when an id is both removed and upserted in one batch.
         comparing && union!(handed, changes.removals)
         ## A session that ended before the list of the source was complete left no fingerprint.
@@ -347,6 +347,7 @@ function watch!(workspace::Workspace, opened::OpenSource)::Nothing
                     x = String(id(source_item))
                     k = x in handed ? Int32(0) : LMDB.get(txn, catalog_file.ids, x, Int32, Int32(0))
                     saved = k == 0 ? UInt128(0) : LMDB.get(txn, catalog_file.listed, Ref(UInt32(k)), UInt128, UInt128(0))
+                    opened.gives_again || push!(unchanged, source_item)
                     saved == listed_entry(opened.idkey.index, stable_hash(repr(fingerprint(source_item)))) || return (push!(handed, x); true)
                     push!(found, k)
                     return false
@@ -357,11 +358,14 @@ function watch!(workspace::Workspace, opened::OpenSource)::Nothing
         end
         ## Each source item that the bookkeeper gets goes to the store of its type, where its read
         ## finds it (see `Reported`); the catalog keeps only its type.
+        ## A `MemoryCache` starts empty in each session, so it also gets the unchanged source items of a
+        ## source that has no method to give them again: their reads run when the code changes.
         ## TODO: after the first complete batch, a source item that did not change goes to its store
+        filter!(source_item -> workspace.stores[typeof(source_item)] isa MemoryCache, unchanged)
         ## again each time the source reports it.
         ## A store that refuses a source item leaves its read to ask the source for it.
         places = IdDict{Type,Union{Nothing,AbstractStore}}()
-        for source_item in upserts
+        for source_item in Iterators.flatten((upserts, unchanged))
             place = get!(() -> workspace.stores[typeof(source_item)], places, typeof(source_item))
             place === nothing && continue
             x = String(id(source_item))
