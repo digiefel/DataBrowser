@@ -434,7 +434,7 @@ end
 The value that a function receives for an argument that [`prepare_argument`](@ref) gave: for a
 `Stored`, the result of a computation or one of its values, from the stores, or
 computed again with [`recompute_unstored!`](@ref) when a store lost it. For a vector of `Stored`,
-the values of one type are read together.
+the values of one type are read together, and a computation whose values were lost runs once.
 """
 function fetch_argument(workspace::Workspace, x::Stored)
     ## Most arguments are one value: it is read without grouping by type.
@@ -451,10 +451,15 @@ function fetch_argument(workspace::Workspace, x::Stored)
     result = recompute_unstored!(workspace, x.computation)
     return x.id == "" ? result : pick(result, x.id)
 end
-fetch_argument(workspace::Workspace, xs::Vector{Stored}) =
-    Any[found !== nothing ? something(found) : let result = recompute_unstored!(workspace, x.computation)
-        x.id == "" ? result : pick(result, x.id)
-    end for (found, x) in zip(read_stored(workspace, xs), xs)]
+function fetch_argument(workspace::Workspace, xs::Vector{Stored})
+    ## One computation can give many of the values, as the read of a file with many items: it runs
+    ## once for all those that their stores lost.
+    computed = Dict{ComputationKey,Any}()
+    return Any[found !== nothing ? something(found) :
+        let result = get!(() -> recompute_unstored!(workspace, x.computation), computed, x.computation)
+            x.id == "" ? result : pick(result, x.id)
+        end for (found, x) in zip(read_stored(workspace, xs), xs)]
+end
 function fetch_argument(workspace::Workspace, x::Reported)
     ## Most arguments are one source item: it is read without grouping by type and source.
     place = workspace.stores[x.type]
