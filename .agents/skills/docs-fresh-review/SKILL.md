@@ -37,6 +37,34 @@ docstrings carry the page, and the prose leads from one to the next.
 Keep the reports and rendered pages of each round in the scratchpad, one folder per round. Each
 round raises new questions, so stop when the findings become small, and report the verdicts.
 
+## Documentation
+
+DataBrowser documents its code by literate programming: the explanation of how the code works lives
+in the Julia files, as comments, docstrings and diagrams, and `docs/make.jl` turns each file into a
+page of the site with Documenter and Literate.jl. Every detail of the code goes there, next to the
+code it describes: constants, intervals, field names, databases, the steps of a function.
+
+The markdown files give what a code file can't: context, motivation, and diagrams of how the parts
+fit. Each file has its own level of detail, and a sentence below that level moves to the code:
+
+- `docs/vision.md` says what DataBrowser is for and where it goes. It changes rarely.
+- `docs/ARCHITECTURE.md` gives a bird's-eye view: the parts, why each exists, how they connect, and
+  what each guarantees. It may point to packages, never to a code page, and it holds no constants,
+  field names or step-by-step accounts of a function. "The workspace saves the catalog while it
+  runs, so a killed Julia loses only its last results" belongs there; "the writer commits at most
+  once a second" belongs in the code.
+- `docs/plans/` holds designs that are not built yet, and a plan is the only kind of new markdown
+  file. When a plan is built, its detail goes into the code pages, vision and ARCHITECTURE change
+  their wording toward the new design, and the plan file is deleted. A topic that already has a plan
+  gets a change to that plan.
+- `AGENTS.md` is the introduction for agents, and repeats the essentials.
+
+Describe the design as it is, and leave its history to git: never write "previously X, now Y". When
+two documents, a document and the code, or a document and a decision of the user disagree, fix the
+document; the disagreement is a fix to make, never a question to ask. Before committing a change to
+the documentation, reread every changed sentence and check that it sits at the level of its file.
+`AGENTS.md` holds a copy of this section, so change both together.
+
 ## Writing rules
 
 Read every sentence as that user would: once, without the code. `AGENTS.md`, which `CLAUDE.md`
