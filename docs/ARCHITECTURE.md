@@ -748,7 +748,18 @@ computations that need the data of `c`, and `held` counts the views and scripts 
 `tell!` finds the items that a view no longer shows, and a plot window says which items it shows with
 `shows!`.
 
-This has two costs. After an edit of `read`, the engine can compare a new result with the last one
+The setting `cache_memory_limit` says how much data the cache holds at most, 1 GB by default. It
+matters only when the consumers together need more, such as 100 selected items of 50 MB: the
+workspace then drops some of the data, and makes it again when its consumer takes it.
+`databrowser.toml` keeps the setting under the table of the project, and the Status window of the
+browser or `write!(workspace, "cache_memory_limit", "2 GB")` change it while the workspace is open:
+
+```toml
+[wafers]
+cache_memory_limit = "2 GB"
+```
+
+Data that leaves with its last consumer has two costs. After an edit of `read`, the engine can compare a new result with the last one
 only while the last one is in the cache or a store; else each `process` that takes it runs again,
 even if the result is equal. And when one member of a group without a store changes, the other members
 are read again for the `process` of the group.
@@ -767,14 +778,12 @@ chain of computations whose functions change what they take and what they return
   waits for: 4,096 tries, chosen by the hash of the key, that never change once built. A write builds
   a new path to its value and swaps the root of its trie with one compare-and-swap, and a read
   follows the root it loads. Each entry keeps the time of its last use. `write` keeps a safe copy
-  without measuring it. The bookkeeper deletes the values that nothing has to take, and calls
-  `relieve_memory!` in each pass for the others. After each full garbage collection, it compares
-  `Base.gc_live_bytes()` with `memory_limit()` (a quarter of physical RAM, or half of Julia's
-  `--heap-size-hint` when it has one). Above that limit, a task drops a quarter of the values of
-  the cache of the workspace. `drop!` orders them by whether a job that runs or waits takes
-  them (`needed_values`), by the mean time of the jobs that gave values of their type (`computed`),
-  to the nearest power of two, and by their last use. The next look comes after another full
-  collection, since the memory of a dropped value is free only then.
+  with its size, which `byte_size` adds up by following the types of the fields as `safe_copy` does.
+  The bookkeeper deletes the values that nothing has to take, and calls `relieve_memory!` in each
+  pass for the others: when the cache of the workspace holds more than `cache_memory_limit`, a task
+  drops values until it holds three quarters of it. `drop!` orders them by whether a job that runs
+  or waits takes them (`needed_values`), by the mean time of the jobs that gave values of their type
+  (`computed`), to the nearest power of two, and by their last use.
 - **`DuckDBStore` (`DuckDBStore.jl`, `cache_buffer.jl`).** Persists values in a DuckDB database
   keyed by two plain columns, `type` (`VARCHAR`, holding `string(T)`) and `revision` (`UBIGINT`,
   holding the `UInt64` revision). Beyond its queues and DuckDB's page buffer, it keeps in memory

@@ -1,6 +1,6 @@
 // The status window: what the workspace does now, its work by type of value, its last two minutes,
-// the host, and the errors. It opens above the status bar and reads the addresses `status`, `types`,
-// `timeline` and `errors` while it is open. Every read takes the time of the number of types, of the
+// the host, the limit of its cache, and the errors. It opens above the status bar and reads the
+// addresses `status`, `cache_memory_limit`, `types`, `timeline` and `errors` while it is open. Every read takes the time of the number of types, of the
 // seconds shown and of the errors on screen.
 
 import { whole, type Runtime } from './runtime'
@@ -44,6 +44,7 @@ export function toggleStatus(rt: Runtime, selectItem: (id: string) => void, erro
       <div class="status-timeline"></div>
       <h3>Host</h3>
       <div class="status-host"></div>
+      <label class="status-cache">cache <span></span> of <input class="cache-limit" size="7" spellcheck="false" title="cache_memory_limit"></label>
       <section class="status-errors">
         <h3>Errors <span class="count"></span></h3>
         <input placeholder="Filter" spellcheck="false">
@@ -54,7 +55,7 @@ export function toggleStatus(rt: Runtime, selectItem: (id: string) => void, erro
   document.body.append(panel)
   const $ = <T extends HTMLElement>(selector: string) => panel.querySelector<T>(selector)!
   const list = $('.status-list'), spacer = $('.status-spacer'), lines = $('.status-lines')
-  const input = $<HTMLInputElement>('input'), message = $('.status-message')
+  const input = $<HTMLInputElement>('.status-errors input'), message = $('.status-message')
 
   // The samples of the counts in the last seconds, from which the rates follow.
   const samples: { time: number; read: number; completed: number }[] = []
@@ -81,6 +82,31 @@ export function toggleStatus(rt: Runtime, selectItem: (id: string) => void, erro
       line('Processing', status.completed, status.total, status.completed < status.total ? rate('completed') : '')
     $('.status-host').textContent =
       `workers ${status.working}/${status.workers} busy · heap ${bytes(status.heap)}`
+    $('.status-cache span').textContent = bytes(status.cache)
+  }
+
+  // The setting `cache_memory_limit`: a size such as "1 GB", written when the person leaves the field
+  // or presses Enter. A text that is no size is marked, and Escape gives back the setting.
+  const limit = $<HTMLInputElement>('.cache-limit')
+  let saved = ''
+  const drawLimit = async () => {
+    const text = await rt.read('cache_memory_limit').then(whole, () => null)
+    if (typeof text !== 'string') return
+    saved = text
+    if (document.activeElement !== limit) limit.value = text
+  }
+  const valid = () => /^\s*\d+(\.\d+)?\s*(KB|MB|GB)\s*$/i.test(limit.value)
+  limit.oninput = () => limit.classList.toggle('invalid', !valid())
+  limit.onchange = () => {
+    if (valid()) rt.write('cache_memory_limit', limit.value.trim())
+  }
+  limit.onkeydown = event => {
+    event.stopPropagation()
+    if (event.key === 'Escape') limit.value = saved
+    if (event.key === 'Escape' || event.key === 'Enter') {
+      limit.classList.remove('invalid')
+      panel.focus()
+    }
   }
 
   const drawTypes = async () => {
@@ -213,9 +239,10 @@ export function toggleStatus(rt: Runtime, selectItem: (id: string) => void, erro
   }
   panel.addEventListener('keydown', keys)
 
-  // Follow the four addresses while the window is open; a timer keeps the rates current.
+  // Follow the five addresses while the window is open; a timer keeps the rates current.
   const stops = [
     rt.subscribe('status', drawStatus),
+    rt.subscribe('cache_memory_limit', drawLimit),
     rt.subscribe('types', drawTypes),
     rt.subscribe('timeline', drawTimeline),
     rt.subscribe('errors', () => {

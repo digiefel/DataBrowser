@@ -212,7 +212,7 @@ function update!(change, values::KeyedValues{K,R}, key::K)::Tuple{Union{Nothing,
         previous = found === nothing ? nothing : found.value::R
         new = change(previous)::Union{Nothing,R}
         changed = new === nothing ? (found === nothing ? node : removed(node, h, key)) :
-            inserted(node, Entry{K,R}(key, new, h, 0))
+            inserted(node, Entry{K,R}(key, new, h, Int(time_ns())))
         changed === node && return (previous, new)
         node, done = @atomicreplace trie.node node => changed
         done && return (previous, new)

@@ -623,26 +623,20 @@ end
 """
     relieve_memory!(workspace)
 
-Start a task that drops a quarter of the values in the cache of `workspace`, when the
-process still uses more than [`memory_limit`](@ref) bytes after a full garbage collection. The
-bookkeeper looks once for each full collection, since a value that was dropped frees its memory only
-at the next one.
+Start a task that drops values from the cache of `workspace` when it holds more than its limit (see
+[`write!`](@ref) for `cache_memory_limit`), until it holds three quarters of it.
 """
 function relieve_memory!(workspace::Workspace)::Nothing
-    collector = Base.gc_num()
-    collections = Int(collector.full_sweep)
-    collections > (@atomic workspace.collections) || return nothing
-    @atomic workspace.collections = collections
-    ## Without the bytes allocated since the collection, of which some are garbage already.
-    Base.gc_live_bytes() - collector.allocd > memory_limit() || return nothing
+    cache, limit = workspace.stores.cache_values, @atomic workspace.cache_limit
+    cache.bytes[] > limit && !(@atomic workspace.dropping) || return nothing
     seconds = IdDict{Type,Float64}(T => total / jobs for (T, (total, jobs)) in workspace.computed)
-    @atomic workspace.collections = typemax(Int)
+    @atomic workspace.dropping = true
     track_task!(workspace, Threads.@spawn try
-        drop!(workspace.stores.cache_values, needed_values(workspace), seconds)
+        drop!(cache, limit ÷ 4 * 3, needed_values(workspace), seconds)
     catch error
         @error "The workspace could not drop values from memory" exception=(error, catch_backtrace())
     finally
-        @atomic workspace.collections = Int(Base.gc_num().full_sweep)
+        @atomic workspace.dropping = false
     end)
     return nothing
 end

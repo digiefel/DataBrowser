@@ -126,7 +126,7 @@ for line in eachline(stdin)
             for store in kept
                 found = Any[]
                 parentmodule(typeof(store)).each_entry(entry -> push!(found, entry.key), store.values)
-                foreach(key -> delete!(store.values, key), found)
+                foreach(key -> delete!(store, key...), found)
             end
             GC.gc(true)
             left = Base.gc_live_bytes() ÷ 2^20

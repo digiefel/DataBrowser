@@ -19,6 +19,7 @@ end
 DataBrowserAPI.project_name(::CacheProject) = "cache"
 DataBrowserAPI.sources(::CacheProject) = [CacheSource()]
 DataBrowserAPI.id(::CacheSource) = "source"
+DataBrowserAPI.label(::CacheSource) = "source"
 DataBrowserAPI.watch_source(::CacheSource, on_change; cancel_token) = on_change(DataBrowserAPI.SourceChanges(CacheSourceItem.(string.(1:CACHE_SOURCE_ITEMS)); complete=true))
 Base.read(::CacheSource, ids::Vector{String}) = CacheSourceItem.(ids)
 DataBrowserAPI.id(item::CacheSourceItem) = item.name
@@ -63,5 +64,37 @@ DataBrowserAPI.process(::CacheProject, item::CacheItem{:read}) = CacheItem{:proc
         @test timedwait(() -> !cached("a 1"), 10) === :ok
     finally
         W.close_workspace!(workspace)
+    end
+end
+
+@testset "the cache stays within the limit of databrowser.toml, and dropped data is made again" begin
+    mktempdir() do folder
+        Base.set_active_project(joinpath(folder, "Project.toml"))
+        try
+            workspace = W.open_workspace(CacheProject(false))
+            # The workspace keeps these 20 results of 80 KB, which take more than the limit together.
+            results = [Computation(fill, Float64(n), 10_000) for n in 1:20]
+            held() = count(result -> cache_info(workspace, result).cached, results)
+            try
+                W.wait_workspace_idle!(workspace)
+                @test read(workspace, "cache_memory_limit").text == "1 GB"
+                foreach(result -> evaluate(workspace, result), results)
+                @test held() == 20
+                @test_throws ArgumentError W.write!(workspace, "cache_memory_limit", "a lot")
+                W.write!(workspace, "cache_memory_limit", "800 KB")
+                @test timedwait(() -> held() <= 10, 10) === :ok
+                @test all(n -> evaluate(workspace, results[n]) == fill(Float64(n), 10_000), 1:20)
+            finally
+                W.close_workspace!(workspace)
+            end
+            workspace = W.open_workspace(CacheProject(false))
+            try
+                @test read(workspace, "cache_memory_limit").text == "800 KB"
+            finally
+                W.close_workspace!(workspace)
+            end
+        finally
+            Base.set_active_project(ENVIRONMENT)
+        end
     end
 end

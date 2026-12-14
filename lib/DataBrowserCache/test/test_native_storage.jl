@@ -37,6 +37,12 @@ table(id, values) = TableItem(id, (x=values,), Dict{Symbol,Any}())
     @test haskey(store, TableItem, 1)
     delete!(store, TextItem, 1)
     @test !haskey(store, TextItem, 1)
+    # Data can refer to itself, as a figure does.
+    itself = IdDict{Symbol,Any}()
+    itself[:itself] = itself
+    write(store, 3, TextItem("three", "text", Dict(:data => itself)))
+    copied = read(store, TextItem, 3).metadata[:data]
+    @test copied !== itself && copied[:itself] === copied
 end
 
 @testset "the memory cache drops first what no job needs, then what is quick to compute, then what was used longest ago" begin
@@ -47,8 +53,9 @@ end
     end
     read(cache, TextItem, 2)
     kept(T) = filter(key -> haskey(cache, T, key), 1:4)
-    # A job waits for the values with the key 1. Each call drops a quarter of the values.
-    drop() = DataBrowserCache.drop!(cache, Set(UInt64[1]), IdDict{Type,Float64}(TableItem => 10.0, TextItem => 0.01))
+    # A job waits for the values with the key 1. Each step drops two values, one at a time.
+    speeds = IdDict{Type,Float64}(TableItem => 10.0, TextItem => 0.01)
+    drop() = for _ in 1:2 DataBrowserCache.drop!(cache, cache.bytes[] - 1, Set(UInt64[1]), speeds) end
     drop()
     @test kept(TextItem) == [1, 2] && kept(TableItem) == 1:4
     drop()

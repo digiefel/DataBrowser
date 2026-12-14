@@ -10,13 +10,23 @@ values of that type until the workspace closes. To keep them across sessions, de
 `DataBrowserAPI.storage(project, ::Type{MyItem}) = DuckDBStore(path)`.
 """
 struct MemoryCache <: DataBrowserAPI.AbstractStore
-    values::KeyedValues{Tuple{Type,UInt64},Any}
+    ## Each value with its size, as `byte_size` gives it.
+    values::KeyedValues{Tuple{Type,UInt64},Pair{Any,Int}}
+    bytes::Threads.Atomic{Int}
 end
 
-MemoryCache() = MemoryCache(KeyedValues{Tuple{Type,UInt64},Any}())
+MemoryCache() = MemoryCache(KeyedValues{Tuple{Type,UInt64},Pair{Any,Int}}(), Threads.Atomic{Int}(0))
 
 function Base.write(cache::MemoryCache, key::Integer, item)::Nothing
-    cache.values[(typeof(item), UInt64(key))] = safe_copy(item)
+    replace!(cache, (typeof(item), UInt64(key)), Pair{Any,Int}(safe_copy(item), byte_size(item)))
+    return nothing
+end
+
+# Put `value` under `key`, or delete what is there with `nothing`, and follow the size of the cache.
+function replace!(cache::MemoryCache, key::Tuple{Type,UInt64}, value::Union{Nothing,Pair{Any,Int}})::Nothing
+    before, _ = update!(Returns(value), cache.values, key)
+    size(x) = x === nothing ? 0 : last(x)
+    Threads.atomic_add!(cache.bytes, size(value) - size(before))
     return nothing
 end
 
@@ -26,7 +36,7 @@ function Base.read(cache::MemoryCache, ::Type{T}, keys::AbstractVector)::Vector{
         hit = entry(cache.values, (T, UInt64(key)))
         hit === nothing && continue
         @atomic hit.use = Int(time_ns())
-        found[n] = safe_copy(hit.value)::T
+        found[n] = safe_copy(first(hit.value))::T
     end
     return found
 end
@@ -34,47 +44,33 @@ end
 Base.haskey(cache::MemoryCache, ::Type{T}, key::Integer) where {T} = haskey(cache.values, (T, UInt64(key)))
 
 function Base.delete!(cache::MemoryCache, ::Type{T}, key::Integer) where {T}
-    delete!(cache.values, (T, UInt64(key)))
+    replace!(cache, (T, UInt64(key)), nothing)
     return cache
 end
 
-# The size of the value, measured now.
 function DataBrowserAPI.stored_size(cache::MemoryCache, ::Type{T}, key::Integer)::Int where {T}
     found = entry(cache.values, (T, UInt64(key)))
-    return found === nothing ? 0 : Base.summarysize(found.value)
+    return found === nothing ? 0 : last(found.value)
 end
 
 """
-    memory_limit() -> Int
+    drop!(cache, bytes, needed, seconds)
 
-The bytes that the Julia process may still use after a full garbage collection before a workspace
-drops values from its cache: a quarter of the memory of the machine, or half the
-heap size hint of Julia (`--heap-size-hint`) when it has one. The process can grow to about twice
-what it uses before Julia collects the garbage again, so it stays within about half of the machine.
-"""
-function memory_limit()::Int
-    hint = Int(Base.JLOptions().heap_size_hint)
-    return hint > 0 ? hint ÷ 2 : Int(Sys.total_memory() ÷ 4)
-end
-
-"""
-    drop!(cache, needed, seconds)
-
-Internal. Drop a quarter of the values of `cache`: first those whose keys are not in
+Internal. Drop values of `cache` until it holds at most `bytes`: first those whose keys are not in
 `needed`, the keys of the values that waiting jobs take, then those of the types that take the
 fewest `seconds` to compute, then those used longest ago. Types whose times are within the same
 power of two count as equally quick, and types without a time go last.
 """
-function drop!(cache::MemoryCache, needed::Set{UInt64}, seconds::AbstractDict{Type,Float64})::Nothing
+function drop!(cache::MemoryCache, bytes::Int, needed::Set{UInt64}, seconds::AbstractDict{Type,Float64})::Nothing
     speeds = IdDict{Type,Int}(T => exponent(max(time, 1e-9)) for (T, time) in seconds)
     ## A type without a time was not computed, as a source item. After its read, the cache holds one
     ## only when its source cannot give it again, so it counts as the slowest.
     order(entry) = (entry.key[2] in needed, get(speeds, entry.key[1], typemax(Int))::Int, @atomic entry.use)
-    orders = Tuple{Bool,Int,Int}[]
-    each_entry(entry -> push!(orders, order(entry)), cache.values)
-    isempty(orders) && return nothing
-    last_dropped = partialsort!(orders, cld(length(orders), 4))
-    ## A value read meanwhile has a later use, and stays.
-    each_entry(entry -> order(entry) <= last_dropped && delete_if!(cache.values, entry.key, entry.value), cache.values)
+    orders = Pair{Tuple{Bool,Int,Int},Tuple{Type,UInt64}}[]
+    each_entry(entry -> push!(orders, order(entry) => entry.key), cache.values)
+    for (_, key) in sort!(orders; by=first)
+        cache.bytes[] <= bytes && break
+        replace!(cache, key, nothing)
+    end
     return nothing
 end

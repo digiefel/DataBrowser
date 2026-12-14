@@ -959,6 +959,30 @@ unchangeable(::Type{<:Union{Number,AbstractChar,String,Symbol,Nothing,Missing}})
 ## The answer depends only on `T`, so the compiler computes it once for each `T` it knows.
 Base.@assume_effects :foldable unchangeable(T::Type) = isconcretetype(T) && !ismutabletype(T) && all(unchangeable, fieldtypes(T))
 
+"""
+    byte_size(value) -> Int
+
+The bytes of memory that `value` holds. `byte_size` follows the types of the fields, as
+[`safe_copy`](@ref) does, with code compiled once for each type, so it takes less time than
+`Base.summarysize`. Two fields that hold the same array count it twice. The values that `safe_copy`
+passes to `deepcopy`, which can refer to themselves, go to `Base.summarysize`. A type with its own
+method of `safe_copy` defines its own method of `byte_size` too.
+"""
+byte_size(value::T) where {T} = isbitstype(T) ? sizeof(T) : field_bytes(value)
+byte_size(value::AbstractString) = ncodeunits(value)
+byte_size(value::AbstractDict) = Base.summarysize(value)
+byte_size(value::Dict) = field_bytes(value)
+byte_size(::Union{Symbol,Type,Module,Method,Core.SimpleVector}) = sizeof(Int)
+byte_size(value::Union{Array{T},Memory{T}}) where {T} = isbitstype(T) || Base.isbitsunion(T) ? sizeof(value) :
+    sizeof(Int) * length(value) + sum(i -> isassigned(value, i) ? byte_size(value[i]) : 0, eachindex(value); init=0)
+
+@generated function field_bytes(value::T) where {T}
+    count = fieldcount(T)
+    defined = foldl((a, b) -> :($a && $b), [:(isdefined(value, $i)) for i in 1:count]; init=count > 0)
+    held = [:(byte_size(getfield(value, $i))) for i in 1:count if !isbitstype(fieldtype(T, i))]
+    return :($defined ? +($(sizeof(T)), $(held...)) : Base.summarysize(value))
+end
+
 # The queue of the values given to `write`
 
 """
