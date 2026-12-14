@@ -680,6 +680,8 @@ opens the workspace. Reopening means rerunning the same entry code.
   presentation state. The exact loading/persistence contract is open ([plans/tabs.md](plans/tabs.md)).
 - [ ] Only clients and commands write `dbproject.toml`; entry code reads it. A setting is set in
   code or in the file, never in both, so rerunning entry code never undoes changes made in a client.
+- [x] Keep the settings of a project in a `ProjectConfig` at `workspace.config`, saved in
+  `databrowser.toml` and shown in the Status window. Its first setting is `cache_memory_limit`.
 - [ ] Load or create the config from Julia and Python entry code.
 - [ ] Edit project settings through the API and a client and write them back predictably.
 - [ ] Reopen the saved analysis tabs and layout when the same entry code reopens the project.

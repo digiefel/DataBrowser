@@ -77,11 +77,12 @@ end
             held() = count(result -> cache_info(workspace, result).cached, results)
             try
                 W.wait_workspace_idle!(workspace)
-                @test read(workspace, "cache_memory_limit").text == "1 GB"
+                @test workspace.config.cache_memory_limit == "1 GB"
                 foreach(result -> evaluate(workspace, result), results)
                 @test held() == 20
-                @test_throws ArgumentError W.write!(workspace, "cache_memory_limit", "a lot")
-                W.write!(workspace, "cache_memory_limit", "800 KB")
+                @test_throws ArgumentError workspace.config.cache_memory_limit = "a lot"
+                @test_throws ArgumentError workspace.config.cache_limit = "800 KB"
+                workspace.config.cache_memory_limit = "800 KB"
                 @test timedwait(() -> held() <= 10, 10) === :ok
                 @test all(n -> evaluate(workspace, results[n]) == fill(Float64(n), 10_000), 1:20)
             finally
@@ -89,7 +90,10 @@ end
             end
             workspace = W.open_workspace(CacheProject(false))
             try
-                @test read(workspace, "cache_memory_limit").text == "800 KB"
+                @test workspace.config.cache_memory_limit == "800 KB"
+                # A client changes it at the address `config`.
+                W.write!(workspace, "config", Dict("cache_memory_limit" => "1 MB"))
+                @test workspace.config.cache_memory_limit == "1 MB" && occursin("1 MB", read(workspace, "config").text)
             finally
                 W.close_workspace!(workspace)
             end

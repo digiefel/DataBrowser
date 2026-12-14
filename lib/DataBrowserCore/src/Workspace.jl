@@ -140,6 +140,7 @@ WorkspaceStatus() =
 
 include("Workspace/Tables.jl")
 include("Workspace/Timeline.jl")
+include("Workspace/Config.jl")
 
 function Catalog()
     ## The columns that `catalog.lmdb` saves mark the keys written in the changes of their table.
@@ -580,7 +581,9 @@ mutable struct Workspace
     ## The seconds of the jobs that gave values of each type, and their number, which say how long a
     ## value of the type takes to compute again (see `relieve_memory!`).
     computed::IdDict{Type,Tuple{Float64,Int}}
-    ## The bytes that the cache may hold (see `cache_memory_limit`), and whether a task drops values.
+    ## The settings of the project; the bytes that the cache may hold, its `cache_memory_limit`; and
+    ## whether a task drops values.
+    config::ProjectConfig
     @atomic cache_limit::Int
     @atomic dropping::Bool
     ## The store that the project chooses for each result type, and the cache of the types without one.
@@ -636,14 +639,14 @@ function Workspace(
     catalog_file = cache ? open_catalog_file(joinpath(folder, CATALOG_FILENAME), project; rebuild) : nothing
     catalog = catalog_file === nothing ? fresh_catalog(project) : load_catalog(catalog_file, project)
     cache_state = WorkspaceCache(cache, nothing, rebuild ? :rebuild : :update)
-    views = Views(project, folder)
+    views, config = Views(project, folder), ProjectConfig(project, folder)
     ## The milliseconds since 1970: a session takes fewer generations than it lasts milliseconds.
     base = max(round(Int, 1000time()), catalog_file === nothing ? 0 : (@atomic catalog_file.generation) + 1)
     workspace = Workspace(
         project, OpenSource[], folder, locked, catalog,
         Worker[], nothing, false, Base.Event(true), Any[], Threads.SpinLock(), false, nothing, Job[],
         Dict{Tuple{ComputationKey,UInt64},Remake}(), Job[], IdKey[], 0, 0, (0, 0, 0),
-        Tuple{AbstractStore,Type,UInt64}[], 0, IdDict{Type,Tuple{Float64,Int}}(), limit_bytes(get(views.values, "cache_memory_limit", CACHE_MEMORY_LIMIT)), false,
+        Tuple{AbstractStore,Type,UInt64}[], 0, IdDict{Type,Tuple{Float64,Int}}(), config, byte_count(config.cache_memory_limit), false,
         Stores(project, cache_state),
         ## Opening `catalog.duckdb` takes milliseconds, which opening does not wait for.
         Items(catalog, Threads.@spawn(item_table(folder, project, catalog_file, base)), base,
@@ -660,6 +663,7 @@ function Workspace(
         Timeline(),
         opened, Base.Event(),
     )
+    setfield!(config, :changed, () -> apply_config!(workspace))
     return workspace
 end
 

@@ -22,7 +22,7 @@
 # `storage`, and a store keeps its data whatever the consumers are. The items that one `read` gives
 # stay or leave together, since one `read` makes them all again.
 #
-# The setting `cache_memory_limit` of the workspace says how much data the cache holds at most, 1 GB
+# The setting `cache_memory_limit` of the [`ProjectConfig`](@ref) says how much data the cache holds at most, 1 GB
 # by default. When the consumers together need more, `relieve_memory!` drops first the data that no
 # waiting computation takes, then the data that is the quickest to make again.
 #
@@ -32,15 +32,6 @@
 # The bookkeeper counts the consumers of each computation as their state changes, so it finds the
 # data to drop without a search: `needs` says whether a computation needs its inputs, and
 # `consumers` counts the computations that need each one.
-
-const CACHE_MEMORY_LIMIT = "1 GB"
-
-# The bytes of a size such as "1 GB" or "512 MB".
-function limit_bytes(text)::Int
-    found = text isa AbstractString ? match(r"^\s*(\d+(?:\.\d+)?)\s*(KB|MB|GB)\s*$"i, text) : nothing
-    found === nothing && throw(ArgumentError("`cache_memory_limit` takes a size such as \"1 GB\" or \"512 MB\", not $(repr(text))"))
-    return round(Int, parse(Float64, found[1]) * 1024.0^findfirst(==(uppercase(found[2])), ("KB", "MB", "GB")))
-end
 
 # Whether the computation `c` needs the data of its inputs: it runs or waits to run, or its result goes
 # to no store, as a `SubItem`, and is made from its inputs each time that a consumer takes it.

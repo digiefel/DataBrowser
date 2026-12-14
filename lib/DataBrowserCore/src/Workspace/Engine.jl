@@ -665,8 +665,8 @@ end
 """
     relieve_memory!(workspace)
 
-Start a task that drops values from the cache of `workspace` when it holds more than its limit (see
-[`write!`](@ref) for `cache_memory_limit`), until it holds three quarters of it.
+Start a task that drops values from the cache of `workspace` when it holds more than the
+`cache_memory_limit` of its [`ProjectConfig`](@ref), until it holds three quarters of it.
 """
 function relieve_memory!(workspace::Workspace)::Nothing
     cache, limit = workspace.stores.cache_values, @atomic workspace.cache_limit
