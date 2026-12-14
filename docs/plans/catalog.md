@@ -57,7 +57,7 @@ the entries that changed to the LMDB writer, as a batch. When it publishes the i
 and scripts, it hands the items that changed to the DuckDB writer, which writes their rows: a row
 gathers the entries of an item, of its latest version and of its value, and the publish already
 lists the items whose rows changed. Each writer commits one transaction at a time, and goes on with
-everything that came meanwhile. While work runs, both commit at most once every 10 seconds. A commit
+everything that came meanwhile. While work runs, both pause between commits (`WRITE_INTERVAL`). A commit
 to `catalog.lmdb` waits for the disk, 10 to 30 ms on macOS, on a thread that a worker could use:
 committing after every pass took 20% of the time of a scan at 1 thread. The DuckDB writer so also
 writes once an item that changes after its `read` and again after its `process`. A query that

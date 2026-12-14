@@ -118,7 +118,7 @@ each project opened in that folder.
                         │
                         │ functions in workspace.inbox
                         ▼
-        ┌───────────────────────────────┐   after each pass   ┌──────────────┐
+        ┌───────────────────────────────┐    while it runs    ┌──────────────┐
         │         the bookkeeper        │ ◀─────────────────▶ │ catalog.lmdb │
         │  sole writer of the catalog   │   and on opening    └──────────────┘
         └───┬───────────▲───────────┬───┘
@@ -703,7 +703,7 @@ and clears its outputs; `settle!` then wakes downstream readers in `propagate!`:
 | [`Tables.jl`](code/lib/DataBrowserCore/src/Workspace/Tables.md) | `Column`, `Links`, `Chain`, `IdTable`, `MetadataColumns`, `VersionTable`, `PriorityQueue`, `Stores`, `ComputationKey`, `ItemKey`, `State`, `Readiness`, `Job`, `Done`, `Out`, and `Catalog` |
 | [`Pipeline.jl`](code/lib/DataBrowserCore/src/Workspace/Pipeline.md) | Source items, `SourceGroup`, versions, group member resolution, conflict detection, and metadata columns |
 | [`Evaluate.jl`](code/lib/DataBrowserCore/src/Workspace/Evaluate.md) | Revisions, `reuse_if_unchanged!`, `DESCRIBE` jobs, `Stored`, `Members`, `recompute_unstored!`, stores, `check_code!`, and `evaluate` |
-| [`Catalog.jl`](code/lib/DataBrowserCore/src/Workspace/Catalog.md) | Saving the catalog to `catalog.lmdb` after each pass, loading them on opening, the selections, and `query_items` |
+| [`Catalog.jl`](code/lib/DataBrowserCore/src/Workspace/Catalog.md) | Saving the catalog to `catalog.lmdb` while the workspace runs, reading it on opening, the selections, and `query_items` |
 | [`Lists.jl`](code/lib/DataBrowserCore/src/Workspace/Lists.md) | The SQL that finds the items of each list of a view: the filter, and the groups and their members as `catalog.duckdb` has them |
 | [`Orders.jl`](code/lib/DataBrowserCore/src/Workspace/Orders.md) | `page`, the one call that gives a view its items, from the order of the view: sorting it, moving the items that changed, and saving it to `catalog.lmdb` |
 | [`CodeRevisions.jl`](code/lib/DataBrowserCore/src/CodeRevisions.md) | Reachable-code hashing and untracked-code warnings |
@@ -716,12 +716,12 @@ A workspace separates the catalog, computed values, tags, and view settings acro
 
 | State | Where it lives | Across Julia restarts |
 | --- | --- | --- |
-| The catalog (`Catalog`) | Saved after each pass to `<folder>/catalog.lmdb`, in LMDB databases of their own for each `project_name`; skipped with `open_workspace(...; cache=false)` | Restored for the same project when `cache=true` (and `rebuild=false`) |
+| The catalog (`Catalog`) | Saved to `<folder>/catalog.lmdb` while the workspace runs, in LMDB databases of their own for each `project_name`; skipped with `open_workspace(...; cache=false)` | Restored for the same project when `cache=true` (and `rebuild=false`) |
 | Selections (`workspace[id] = …` and view outputs) | The `selections` database of `catalog.lmdb`; in `databrowser.toml` with `cache=false` | Kept, also by `rebuild=true` and a new catalog version |
 | The cache (values whose type has no store, the default) | A `MemoryCache` of the workspace, in Julia RAM, only while something still has to take them (see [What stays in the cache](#what-stays-in-the-cache)) | Lost; computations re-execute on demand when results are read |
 | `DuckDBStore` (`DataBrowserRecipes`, for what `process` gives) | `<folder>/<project name>.values.duckdb` (or project-chosen path) | Kept on disk (even when `open_workspace` receives `cache=false`, since `workspace.stores[T]` calls `storage(project, T)` unconditionally) |
 | Tags (`tags.txt`) | `<folder>/tags.txt`, one section per `project_name` | Written immediately by `tag!` and `untag!` |
-| Views and window layout (`databrowser.toml`) | `<folder>/databrowser.toml`, one section per `project_name` | Written ~1 s after `visualize!` or `write!`, and on close |
+| Views and window layout (`databrowser.toml`) | `<folder>/databrowser.toml`, one section per `project_name` | Written soon after `visualize!` or `write!`, and on close |
 
 `<folder>` is `project_folder(project)`, which Core asks for once, when the project opens. The
 default is `dirname(Base.active_project())` at that moment. `define_project` of DataBrowserRecipes
@@ -848,92 +848,47 @@ the cache if something else takes it, while `c` remains `COMPUTED`.
 
 ### Saving and reopening
 
-During `close_workspace!`, `stop_workers!` signals workers to stop while the bookkeeper continues
-running `pass!(workspace; dispatch=false)` until every worker finishes its active job, every inbox
-callback runs, and every `delete_from_stores!` task drains — ensuring jobs finishing at shutdown keep
-their results before the bookkeeper sets `workspace.failure` to
-reject new `post!` calls. Next, when `cache=true`, `close_catalog!` (`Catalog.jl`) writes the
-changes that no batch held yet, and closes `catalog.lmdb`.
+The catalog exists so that a project reopens at once and reuses its work: a workspace of up to 10
+million items should open in under a second, and a source item that did not change is not read again.
 
-The workspace does not wait for closing to save. Each column that `catalog.lmdb` saves marks the keys
-written to it (`catalog.written`), and so does each change of an entry of a dictionary of the catalog.
-After a pass, `save_changes!` encodes the changed entries (`take_batch!`) and hands them to a
-writer task, which commits them in one LMDB transaction (`write_batch!`); while work remains, it
-hands a batch at most every `WRITE_INTERVAL` (1 s). So a session that ends in any way, even when
-Julia is killed, loses only its last batch, whose computations run again. If a batch cannot be
-encoded or written, the workspace warns and stops saving, and the next session reads the last batch
-that was written. The session state of the catalog (`process_methods`, `code`, `signatures`, `codes`,
-`execution`, running, wait, priority, queue, and propagation worklists) are never saved.
+The workspace saves the catalog while it runs. A writer task commits what the bookkeeper changed, so
+a session that ends in any way, even when Julia is killed, loses only its last few results, and they
+run again. Closing lets the running jobs finish, writes the last changes and closes the files, so it
+takes the same time whatever the number of items.
 
-Each project keeps its own databases in `catalog.lmdb` (`items`, `computations`,
-`edges`, `values`, `members`, `taken`, `types`, `info`, `selections`, `ids`, `coded`, `listed`,
-`notes`, `unwritten`, `orders` and `order_blocks`),
-named by a hash of `project_name(project)`. `listed` repeats the owner and the fingerprint of each
-item, so that a listing of a source can be compared with them without reading the entries of the
-items (see [Source updates](#source-updates)). An entry holds the cells of one item, computation, edge
-or value under its key, with types named by a number of the file (`types`), metadata values
-in the form that `StructUtils.lower` gives them, and the call of an `EVALUATE` or `ASSIGNED`
-computation as its function's name and its arguments. `notes` holds what few computations have: their
-error, the ids that they give in conflict, and the call of an `EVALUATE` computation. An `EVALUATE` computation whose call cannot
-be read back is marked `REMOVED`, and its edges are unlinked. When the
-`CATALOG_VERSION` of the file differs from the code's — as after upgrading DataBrowser — or `load_catalog`
-cannot read it, the databases of the project are emptied, all but `selections`, and the workspace
-warns and starts with an empty `Catalog`.
+The catalog holds only what the engine can compute again, and the stores keep the values. So when a
+catalog cannot be read, as after an update of DataBrowser, the workspace empties it and runs every
+computation again. The selections are the exception, since they record what a person did: emptying
+the catalog keeps them.
 
-`orders` and `order_blocks` hold the *order* of each view that lists items of the workspace, such as a
-`TreeView` or a `MetadataTable`: the keys of its items, sorted as the view shows them (`Orders.jl`).
-DuckDB sorts them once, by the SQL `ORDER BY` of the view, and each page that the view reads comes
-from this order, with one call, `page`. When items change, the next read moves only these items to
-their new places, and evaluates the filter of the view for them alone. It sorts every item again when
-the view shows the items of another view, when its filter compares an item with others, or when so
-many items changed that sorting them all is as fast. The order is cut in blocks of about 1024 keys, so that a page
-reads only its own blocks, and a change writes only the blocks that it touches. `save_orders!` writes
-the blocks when the workspace becomes idle, and every 10 s while work runs (`ORDERS_INTERVAL`). An order
-also keeps the number of the last write to `catalog.duckdb` that it follows. So when Julia is killed
-before the last changes reach the order, the next read moves the items that changed since that write.
+Opening reads nothing for each item. The catalog stays in its file, and a task reads a page of it
+the first time that it needs one. Opening reads only the computations that still have work and those
+that failed, so windows show the saved items and their orders at once. A result stays current until
+something shows that it changed:
 
-`catalog.duckdb` repeats the items in tables that a query can sort and filter. A writer task of its own
-(`write_items!`) fills them, so a killed Julia can leave one of the two files behind the other. Each file
-therefore lists the items of its last writes, `catalog.lmdb` in `unwritten` and `catalog.duckdb` in the
-table `recent`, with the number of each write. The next session compares the two lists, and writes to
-`catalog.duckdb` only the items that one file has and the other may lack. It writes every item when the
-two files do not belong together, as when a person deleted one of them.
+```text
+  open_workspace
+        │
+        ├─▶ catalog.lmdb: computations with work left, and failures ─▶ windows show the saved items
+        │
+        ├─▶ code that changed while the workspace was closed ─▶ its computations turn STALE,
+        │                                                       and their readers follow
+        │
+        └─▶ each source gives its source items again
+               ├─ same fingerprint ─▶ the read stays COMPUTED, and its values stay in their stores
+               ├─ new fingerprint  ─▶ the read turns STALE and runs again; a result isequal to
+               │                      the last one ends the chain
+               └─ absent from a complete listing ─▶ the item, its computations and its values go
+```
 
-When the next session opens the project, `load_catalog` leaves the tables in the file. A `Column` or a
-`PagedDict` reads a page of 4096 keys the first time that a task asks for one of them (`Saved`).
-Opening reads only `notes` and the pages of the computations that are `MISSING` or `STALE`, which the
-catalog counts by page (`unfinished`), and sets `pending = true` on each strong edge whose input is one
-of them. It also rebuilds `ProcessMethods` for each saved type. So an opening takes the same time
-whatever the number of items, and more only when work is left or calls failed (if the databases are
-empty, it starts with an empty `Catalog`). A computation that failed before it
-could compute its revision becomes `STALE`. Then `restore_selections!` assigns each kept selection
-to its item again, and `confirm_code!` compares the code of the new session with the code that the
-saved results came from: the catalog saves the code revision of each read and process by its key
-(kind, type number of the value it takes, and source), the code revision of the description of each
-type of value, and what the methods of `process` say about each type. `confirm_code!` computes each
-of these once, and calls `mark_stale!` only on the computations whose code changed, on those whose
-values are described otherwise (`downstream=false`), and on the computations given to `evaluate` or
-assigned to an item, which compute their revision again; when the methods of `process` apply
-otherwise, the calls of every version follow them. Every other result stays `COMPUTED`, so opening
-runs nothing and the writer writes nothing again. `Workspace` then populates `Items(catalog)` and
-`workspace.trees` (`shown!` and `listed!`) so restored items and tree views display keys, labels,
-groups, and metadata at once. Next, the `watch!` task of each source passes on its batches, and
-`apply!` runs `upsert_source_item!` on their source items:
+Each view that lists items keeps its order in `catalog.lmdb`, so it shows its first page after a
+reopen without sorting. `catalog.duckdb` repeats the items for queries. After a killed Julia, one of
+the two files can lag behind the other, and the next session writes to `catalog.duckdb` only the
+items that it may lack. Opening with `rebuild=true` empties the catalog of the project, except the
+selections, and runs everything again.
 
-- For each unchanged source item, `fingerprint[x]` matches the saved hash, and its `READ`
-  computation and what follows it stay `COMPUTED`. Stored values stay on disk in `DuckDBStore`
-  until a script, group `process`, or view actually reads their data.
-- A changed source item has a new `fingerprint[x]`: `mark_stale!` makes its `READ` and the
-  downstream calls `STALE`, to run again (with `isequal` cutting off downstream calls whose inputs
-  end up unchanged).
-- When a source sends its complete batch, `remove_source_item!` deletes the source items of that
-  source that it did not report, freeing their computations, values, and store entries.
-
-Opening with `rebuild=true` (or calling `rebuild_cache!`) empties the databases of the project, all
-but `selections`, so the workspace starts from an empty `Catalog` and executes every computation
-again, while the databases of other projects stay intact. Existing `DuckDBStore` files stay in place and overwrite entries as computations run, unless
-opening a store throws `ProjectCacheSchemaError`, in which case `workspace.stores[T]` removes the
-outdated DuckDB file and its `.wal` log first.
+The code pages of `DataBrowserCore` describe the databases of each file, their entries, and when
+each writer commits.
 
 ## How scripts and clients read the workspace
 
