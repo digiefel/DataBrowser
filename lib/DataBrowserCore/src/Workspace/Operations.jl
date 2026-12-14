@@ -200,34 +200,32 @@ function stop!(workspace::Workspace)::Nothing
     save(workspace.views, workspace)
     stop_workers!(workspace)
     ## The items and the tags that changed since the task `write_items!` stopped reach their tables
-    ## too. Both files of the catalog then save the same stamp, unless writing failed.
+    ## too.
     items, catalog = workspace.items, workspace.catalog
-    stamp = workspace.catalog_file === nothing ? UInt64(0) : rand(UInt64(1):typemax(UInt64))
     try
-        write_items!(workspace, Version(catalog, catalog.errors, WorkspaceCounts(), (@atomic items.version).generation),
+        write_items!(workspace, Version(catalog, catalog.errors, WorkspaceCounts(), (@atomic items.version).generation + 1),
             union!(items.unwritten, workspace.changed))
         edit!(fetch(items.table), (@atomic workspace.shared).tags.assignments)
     catch error
         @error "The workspace could not write $QUERY_FILENAME" exception=(error, catch_backtrace())
-        stamp = UInt64(0)
     end
-    close(fetch(items.table), stamp)
+    close(fetch(items.table))
     try
         ## A workspace that closes before it finished opening has not read all its values, so the
         ## stores keep every value.
         if workspace.cache.persistent && workspace.pending_sources === nothing
             ## A session that closes deletes each value that it replaced, so only a session that ended
             ## in another way, such as a killed Julia, leaves earlier versions of values in the
-            ## stores. `kept` tells that the last session closed (see `item_table`). Otherwise, the
+            ## stores. After such a session, the
             ## stores delete those versions now, which takes the time of every value.
             ## TODO: a session with `cache=false` can leave earlier versions too.
             catalog, live = workspace.catalog, Dict{Type,Set{UInt64}}()
-            if !fetch(items.table).kept
+            if workspace.catalog_file !== nothing && !workspace.catalog_file.closed
                 for v in eachkey(ItemKey, catalog.values)
                     catalog.value_revision[v] == 0 || push!(get!(Set{UInt64}, live, catalog.value_type[v]), catalog.value_revision[v])
                 end
             end
-            close_catalog!(workspace, stamp)
+            close_catalog!(workspace)
             foreach(place -> place === nothing || DataBrowserCache.prune!(place, live), unique!(Any[workspace.stores[T] for T in keys(live)]))
         end
         close(workspace.stores)
@@ -347,9 +345,9 @@ function watch!(workspace::Workspace, opened::OpenSource)::Nothing
                     x = String(id(source_item))
                     k = x in handed ? Int32(0) : LMDB.get(txn, catalog_file.ids, x, Int32, Int32(0))
                     saved = k == 0 ? UInt128(0) : LMDB.get(txn, catalog_file.listed, Ref(UInt32(k)), UInt128, UInt128(0))
-                    opened.gives_again || push!(unchanged, source_item)
                     saved == listed_entry(opened.idkey.index, stable_hash(repr(fingerprint(source_item)))) || return (push!(handed, x); true)
                     push!(found, k)
+                    opened.gives_again || push!(unchanged, source_item)
                     return false
                 end
             end
@@ -358,12 +356,12 @@ function watch!(workspace::Workspace, opened::OpenSource)::Nothing
         end
         ## Each source item that the bookkeeper gets goes to the store of its type, where its read
         ## finds it (see `Reported`); the catalog keeps only its type.
+        ## TODO: after the first complete batch, a source item that did not change goes to its store
+        ## again each time the source reports it.
         ## A `MemoryCache` starts empty in each session, so it also gets the unchanged source items of a
         ## source that has no method to give them again: their reads run when the code changes.
-        ## TODO: after the first complete batch, a source item that did not change goes to its store
-        filter!(source_item -> workspace.stores[typeof(source_item)] isa MemoryCache, unchanged)
-        ## again each time the source reports it.
         ## A store that refuses a source item leaves its read to ask the source for it.
+        filter!(source_item -> workspace.stores[typeof(source_item)] isa MemoryCache, unchanged)
         places = IdDict{Type,Union{Nothing,AbstractStore}}()
         for source_item in Iterators.flatten((upserts, unchanged))
             place = get!(() -> workspace.stores[typeof(source_item)], places, typeof(source_item))

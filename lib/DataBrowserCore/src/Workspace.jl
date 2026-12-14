@@ -350,10 +350,14 @@ mutable struct Items
     unwritten::Set{IdKey}
     written::Int
     queries::Int
+    ## What a generation of this session adds to in `catalog.duckdb`, so that it is higher than those
+    ## of earlier sessions; and the generation there of the last transaction (see `item_table`).
+    const base::Int
+    @atomic saved::Int
 end
-Items(catalog::Catalog, table::Task) = (lock = ReentrantLock(); Items(Version(catalog, catalog.errors, WorkspaceCounts(), 0), lock, Threads.Condition(lock),
+Items(catalog::Catalog, table::Task, base::Int, saved::Int) = (lock = ReentrantLock(); Items(Version(catalog, catalog.errors, WorkspaceCounts(), 0), lock, Threads.Condition(lock),
     Dict{Any,@NamedTuple{selection::Any, generation::Int, asked::Float64}}(), Set{IdKey}(), Set{IdKey}(), Base.Event(true), 0, 0, false, 0.0, false,
-    table, Set{IdKey}(), -1, 0))
+    table, Set{IdKey}(), -1, 0, base, saved))
 
 """
 A function that [`subscribe`](@ref) registered for the value at an address. `close(subscription)`
@@ -475,13 +479,10 @@ mutable struct ViewOrder
     saved::Bool
     unsaved::Bool
     const freed::Vector{Int32}
-    ## Under the lock of the trees: the number of the keys of the lists, the items that changed
-    ## since the last read, and whether the next read has to sort every item.
-    total::Int
-    changed::Set{Int32}
-    stale::Bool
+    ## The generation of `catalog.duckdb` that the order follows (see `item_table`).
+    generation::Int
 end
-ViewOrder(number::Integer) = ViewOrder(ReentrantLock(), number, 0, nothing, "", FilterParts("true", "true", false, true), nothing, String[], String[], false, Dict(), Dict(), nothing, Dict(), false, false, Int32[], 0, Set{Int32}(), false)
+ViewOrder(number::Integer) = ViewOrder(ReentrantLock(), number, 0, nothing, "", FilterParts("true", "true", false, true), nothing, String[], String[], false, Dict(), Dict(), nothing, Dict(), false, false, Int32[], -1)
 
 # What the workspace keeps to list its items in views: the order of each view, by its id; what
 # `DataBrowserAPI.groupby` answered for each type of the values (see `groups_by`); whether
@@ -622,13 +623,16 @@ function Workspace(
     catalog_file = cache ? open_catalog_file(joinpath(folder, CATALOG_FILENAME), project; rebuild) : nothing
     catalog = catalog_file === nothing ? fresh_catalog(project) : load_catalog(catalog_file, project)
     cache_state = WorkspaceCache(cache, nothing, rebuild ? :rebuild : :update)
+    ## The milliseconds since 1970: a session takes fewer generations than it lasts milliseconds.
+    base = max(round(Int, 1000time()), catalog_file === nothing ? 0 : (@atomic catalog_file.generation) + 1)
     workspace = Workspace(
         project, OpenSource[], folder, locked, catalog,
         Worker[], nothing, false, Base.Event(true), Any[], Threads.SpinLock(), false, nothing, Job[], IdKey[], 0, 0, (0, 0, 0),
         Tuple{AbstractStore,Type,UInt64}[], 0, IdDict{Type,Tuple{Float64,Int}}(), 0,
         Stores(project, cache_state),
         ## Opening `catalog.duckdb` takes milliseconds, which opening does not wait for.
-        Items(catalog, Threads.@spawn item_table(folder, project, catalog_file)),
+        Items(catalog, Threads.@spawn(item_table(folder, project, catalog_file, base)), base,
+            catalog_file === nothing ? -1 : @atomic catalog_file.generation),
         (; tags(project, folder)..., generation=0),
         ReentrantLock(),
         Views(project, folder),

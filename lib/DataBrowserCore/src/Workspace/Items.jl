@@ -72,6 +72,7 @@ function publish!(workspace::Workspace)::Nothing
         items.published_at, items.working = time(), working
         notify(items.published)
     end
+    workspace.catalog_file === nothing || union!(workspace.catalog_file.changed, workspace.changed)
     empty!(workspace.changed)
     ## `tell!` gives a new revision to each input of a view that holds one of these items.
     notify(workspace.views.event)

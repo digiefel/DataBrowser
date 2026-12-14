@@ -19,9 +19,10 @@
 # To place an item, DuckDB first sorts it among the first items of the blocks, which tells its block,
 # and then among the items of that block. So any `ORDER BY` works, and Julia never compares two items.
 #
-# An order in `catalog.lmdb` goes with the tables of `catalog.duckdb`: opening keeps both, or, after a
-# session that did not close, neither (see `item_table`). One sort then makes the order again.
-# TODO(catalog): keep the orders after a killed Julia too, once the two files agree after one.
+# An order has the generation of `catalog.duckdb` that it follows, the number of its last transaction
+# then. The table `recent` there has the items that each later transaction wrote, so a read, also the first
+# one of a session, finds the items to move, whichever way the last session ended (see
+# `item_table`).
 
 const ORDER_BLOCK = 1024
 
@@ -74,8 +75,7 @@ function view_order(workspace::Workspace, id::AbstractString)::ViewOrder
 end
 
 # Find the orders that the last session saved, once: each stays in `catalog.lmdb` until a read of its
-# view, but the workspace notes from now on which items change. Without the tables of the last
-# session, delete them.
+# view. Without the tables of the last session, delete them.
 function open_orders!(workspace::Workspace)::Nothing
     table = fetch(workspace.items.table)
     @lock workspace.trees begin
@@ -87,7 +87,7 @@ function open_orders!(workspace::Workspace)::Nothing
             transaction(file.env; flags=LMDB.MDB_RDONLY) do txn
                 each_entry(txn, file.orders, String) do id, io
                     order = ViewOrder(read(io, Int32))
-                    order.saved, order.total = true, read(io, Int)
+                    order.saved = true
                     trees.number = max(trees.number, order.number)
                     trees.views[id] = order
                 end
@@ -95,20 +95,6 @@ function open_orders!(workspace::Workspace)::Nothing
         else
             @lock WRITE_LOCK transaction(txn -> foreach(db -> LMDB.drop(txn, db), (file.orders, file.order_blocks)), file.env)
         end
-    end
-    return nothing
-end
-
-# Note that the items with the id keys `changed` changed, for each view that keeps an order. The task
-# `write_items!` calls this before and after it writes their rows: a read takes the items noted after
-# its transaction began, so it finds every row that its transaction sees changed. With `all`, or
-# when many items changed, the next read of the view sorts every item.
-function note_changes!(workspace::Workspace, changed; all::Bool=false)::Nothing
-    @lock workspace.trees for order in values(workspace.trees[].views)
-        order.stale && continue
-        (order.saved || order.key !== nothing) || continue
-        all || foreach(n -> push!(order.changed, n.index), changed)
-        (all || length(order.changed) > max(order.total ÷ 4, ORDER_BLOCK)) && (order.stale = true; empty!(order.changed))
     end
     return nothing
 end
@@ -280,10 +266,12 @@ end
 Internal. Bring `order`, the order of the view `id`, up to date with the items of `catalog.duckdb`
 and with `asked`, the arguments of [`page`](@ref), inside a call of [`read_tables`](@ref).
 
-When nothing changed, this takes the time of comparing the arguments. When items changed, or a person
+When nothing changed, this takes the time of comparing the arguments. When items changed, as the table
+`recent` says, or a person
 expands a group, DuckDB sorts only these items, or the members of that group. It sorts every item of the view
 after a change of the sort or the filter, and after a change of the items when:
 
+- so many items changed that moving them takes longer;
 - the view has an input with items of its own;
 - the filter compares an item with others, as `pulse > (SELECT avg(pulse) FROM items)` does;
 - the view has a filter, and the reader of `catalog.duckdb` does not have its tables yet (see Lists.jl), as
@@ -291,30 +279,27 @@ after a change of the sort or the filter, and after a change of the items when:
 """
 function ordered!(run, stage, workspace::Workspace, id::String, order::ViewOrder, asked)::ViewOrder
     file = orders_file(workspace)
-    ## The transaction of DuckDB begins with its first query, and the changes are taken after it.
-    run("SELECT id FROM states LIMIT 1")
+    generation, since = map(only, run("SELECT generation, since FROM written"))
     order.saved && load_order!(file, id, order)
     order.filter == asked.filter || ((order.filter, order.filters) = (asked.filter, split_filter(run, asked.filter)))
     narrowed, key = narrows(order.filters), order_key(workspace, asked)
-    changed, stale = @lock workspace.trees begin
-        found = (order.changed, order.stale)
-        order.changed, order.stale = Set{Int32}(), false
-        found
-    end
-    same = !stale && order.key == key && order.given == asked.given
+    same = order.key == key && order.given == asked.given && since <= order.generation <= generation
+    ## Items that change all over the view touch most of its blocks, and sorting them all is faster.
+    most = 2sum(length, values(order.lists); init=0)
+    changed = !same || order.generation == generation ? Int[] :
+        run("SELECT DISTINCT position FROM recent WHERE generation > $(order.generation) LIMIT $(most + 1)").position
     same && isempty(changed) && order.expanded == asked.expanded && order.collapsed == asked.collapsed && return order
     try
         same && asked.given === nothing && (!narrowed || order.filtered && (isempty(changed) || order.filters.alone)) &&
-            move!(run, stage, workspace, file, id, order, asked, changed) || sort_all!(run, stage, workspace, file, id, order, asked)
+            move!(run, stage, workspace, file, id, order, asked, changed, most) || sort_all!(run, stage, workspace, file, id, order, asked)
     catch error
         error isa ErrorException || rethrow()
         throw(ArgumentError("The sort \"$(asked.sort)\"$(narrowed ? " or the filter \"$(asked.filter)\"" : "") failed: $(sprint(showerror, error))"))
     end
     order.key, order.given, order.expanded, order.collapsed, order.filtered = key, asked.given, asked.expanded, asked.collapsed, narrowed
-    order.shape = nothing
+    order.generation, order.shape = generation, nothing
     empty!(order.counts)
-    @lock workspace.trees order.total = sum(list_length, values(order.lists); init=0)
-    ## The bookkeeper saves the order once no work remains.
+    ## The bookkeeper has the order saved.
     if asked.given === nothing && file !== nothing
         order.unsaved = true
         @atomic file.orders_changed = true
@@ -388,20 +373,18 @@ function find_opening!(file, order::ViewOrder, groups, given)::Nothing
 end
 
 """
-    move!(run, stage, workspace, file, id, order, asked, changed) -> Bool
+    move!(run, stage, workspace, file, id, order, asked, changed, most) -> Bool
 
 Internal. Move the items with the keys `changed` to their places in `order`, the order of the view `id`,
-and add or remove the lists of the groups that opened or closed. `false` when so many items move that
-sorting every item is as fast; the order is then incomplete.
+and add or remove the lists of the groups that opened or closed. `false` when more than `most` items
+move, or they go to so many blocks that sorting every item is as fast; the order is then incomplete.
 """
-function move!(run, stage, workspace::Workspace, file, id::String, order::ViewOrder, asked, changed::Set{Int32})::Bool
+function move!(run, stage, workspace::Workspace, file, id::String, order::ViewOrder, asked, changed::AbstractVector, most::Int)::Bool
     filters = order.filters
-    ## Items that change all over the view touch most of its blocks, and sorting them all is faster.
-    many = 2sum(length, values(order.lists); init=0)
-    length(changed) > many && return false
+    length(changed) > most && return false
     ungrouped = asked.groupby === nothing ? "" : ungrouped!(run, id, asked)
     if !isempty(changed)
-        stage("_changed", (; _position=collect(Int, changed)))
+        stage("_changed", (; _position=Int.(changed)))
         asked.groupby === nothing || add_members!(run, ungrouped, asked)
         narrows(filters) && refilter!(run, id, asked, filters, workspace.project)
     end
@@ -414,7 +397,7 @@ function move!(run, stage, workspace::Workspace, file, id::String, order::ViewOr
     end
     if !isempty(changed)
         moving = BitSet(run("SELECT _position FROM _changed")._position)
-        length(moving) > many && return false
+        length(moving) > most && return false
         ## The lists that hold the items now, which all lose them first.
         placed = run("SELECT * FROM $(list_items!(run, id, asked, filters, groups_sql(setdiff(groups.id, added)); changed=true))")
         for (at, blocks) in order.lists
@@ -520,17 +503,15 @@ end
 
 # ## Saving
 #
-# The bookkeeper has the orders saved once no work remains: while work runs, each batch of new items
-# would write most blocks again, and a session that does not close loses the orders anyway.
+# The bookkeeper has the orders that changed saved, at once, or while work runs, every
+# `ORDERS_INTERVAL` seconds (see `save_changes!`): each batch of new items changes most blocks.
 
-# The entry of `order` in the database `orders`: its number and its length, then what `load_order!`
-# reads.
-function encode_order(file::CatalogFile, order::ViewOrder, changed::Vector{Int32})::Vector{UInt8}
+# The entry of `order` in the database `orders`: its number, then what `load_order!` reads.
+function encode_order(file::CatalogFile, order::ViewOrder)::Vector{UInt8}
     io = Bytes()
-    write(io, order.number, order.total, order.next)
+    write(io, order.number, order.generation, order.next)
     encode(io, file, String, order.key)
     foreach(ids -> encode(io, file, Vector{String}, ids), (order.expanded, order.collapsed))
-    encode(io, file, Vector{Int32}, changed)
     name((parent, variant)) = (encode(io, file, Union{Nothing,String}, parent === missing ? nothing : parent); encode(io, file, String, variant))
     write(io, Int32(length(order.lists)))
     for (at, blocks) in order.lists
@@ -550,10 +531,9 @@ end
 # Read what `catalog.lmdb` keeps of `order`, all but its blocks.
 function load_order!(file::CatalogFile, id::String, order::ViewOrder)::Nothing
     io = IOBuffer(transaction(txn -> LMDB.get(txn, file.orders, id, Vector{UInt8}), file.env; flags=LMDB.MDB_RDONLY))
-    read(io, Int32), read(io, Int)
-    order.next, order.key = read(io, Int32), decode(io, file, String)
+    read(io, Int32)
+    order.generation, order.next, order.key = read(io, Int), read(io, Int32), decode(io, file, String)
     order.expanded, order.collapsed = decode(io, file, Vector{String}), decode(io, file, Vector{String})
-    union!(order.changed, decode(io, file, Vector{Int32}))
     name() = (something(decode(io, file, Union{Nothing,String}), missing), decode(io, file, String))
     for _ in 1:read(io, Int32)
         at = name()
@@ -568,31 +548,28 @@ function load_order!(file::CatalogFile, id::String, order::ViewOrder)::Nothing
 end
 
 """
-    save_orders!(workspace, file; closing=false)
+    save_orders!(workspace, file)
 
 Internal. Write to `catalog.lmdb` the blocks that changed in the order of each view, which then leave
-memory, and delete the orders of the views that the workspace no longer has. When the workspace closes, each order also saves the
-items that changed since the last read of its view, for the next session to move.
+memory, and delete the orders of the views that the workspace no longer has.
 """
-function save_orders!(workspace::Workspace, file::CatalogFile; closing::Bool=false)::Nothing
+function save_orders!(workspace::Workspace, file::CatalogFile)::Nothing
     @atomic file.orders_changed = false
     present = @lock workspace.views.lock Set(keys(workspace.views.views))
     views = @lock workspace.trees copy(filter!(found -> found.first in present, workspace.trees[].views))
     written, freed, entries = Tuple{ViewOrder,OrderBlock,Vector{Int32}}[], UInt64[], Pair{String,Vector{UInt8}}[]
     for (id, order) in views
         @lock order.lock begin
-            changed = @lock workspace.trees order.stale ? nothing : collect(Int32, order.changed)
-            (order.unsaved || closing && (changed === nothing || !isempty(changed))) || continue
-            order.saved && changed !== nothing && load_order!(file, id, order)
+            order.unsaved || continue
             order.unsaved = false
-            ## An order without a key, or that the next read makes again, is not worth keeping.
-            (changed === nothing || order.key === nothing || order.given !== nothing) && (delete!(views, id); continue)
+            ## The next read makes an order without a key again.
+            (order.key === nothing || order.given !== nothing) && (delete!(views, id); continue)
             for blocks in values(order.lists), block in blocks
                 block.keys === nothing || (block.saved = true; push!(written, (order, block, block.keys)))
             end
             append!(freed, (block_key(order, n) for n in order.freed))
             empty!(order.freed)
-            push!(entries, id => encode_order(file, order, changed))
+            push!(entries, id => encode_order(file, order))
         end
     end
     @lock WRITE_LOCK transaction(file.env) do txn

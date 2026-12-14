@@ -79,7 +79,9 @@ function precompile_engine()::Nothing
                 read(workspace, "inbox"; rows=1:100)
                 wait_workspace_idle!(workspace)
                 ## A read after a change of one item moves this item in the order of the tree.
-                Workspace.note_changes!(workspace, [Workspace.idkey(Workspace.published(workspace), ids[1])])
+                changed = Workspace.idkey(Workspace.published(workspace), ids[1])
+                Workspace.post!(() -> (push!(workspace.changed, changed); nothing), workspace)
+                wait_workspace_idle!(workspace)
                 read(workspace, "view/tree/input/items"; rows=1:100)
                 Workspace.materialize_items(workspace, sort!(query_items(workspace)))
                 close_workspace!(workspace)

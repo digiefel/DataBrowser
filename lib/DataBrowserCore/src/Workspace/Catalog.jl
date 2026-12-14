@@ -49,7 +49,7 @@
 const CATALOG_FILENAME = "catalog.lmdb"
 
 # The version of the layout of the entries; a file of another version is emptied.
-const CATALOG_VERSION = UInt32(15)
+const CATALOG_VERSION = UInt32(16)
 
 # The version of the layout of an entry of the selections, the first bytes of the entry; an entry
 # of another version is dropped.
@@ -690,6 +690,32 @@ end
 # the fingerprint of its source item in the low 64 bits.
 listed_entry(owner::Int32, fingerprint::UInt64)::UInt128 = UInt128(reinterpret(UInt32, owner)) << 64 | fingerprint
 
+# The batch of the changes since the last one, with what opening needs to bring `catalog.duckdb` up to
+# date after a session that ended in any way (see `item_table`).
+function take_batch!(workspace::Workspace, catalog_file::CatalogFile)::Batch
+    items = workspace.items
+    ## Before the entries: what a transaction of `catalog.duckdb` read, the batch then has.
+    catalog_file.taken_generation = @atomic items.saved
+    batch = take_batch!(catalog_file, workspace.catalog)
+    empty!(batch.shown)
+    empty!(batch.unwritten)
+    filter!(catalog_file.logged) do (n, generation)
+        shown = generation <= catalog_file.taken_generation
+        shown && push!(batch.shown, n)
+        return !shown
+    end
+    union!(catalog_file.changed, workspace.changed)
+    if !isempty(catalog_file.changed)
+        ## The next publish gives `catalog.duckdb` the items that changed since the last one.
+        generation = items.base + (@atomic items.version).generation + !isempty(workspace.changed)
+        push!(catalog_file.logged, (catalog_file.log_number += UInt32(1)) => generation)
+        push!(batch.unwritten, generation)
+        append!(batch.unwritten, (Int(x.index) for x in catalog_file.changed))
+        empty!(catalog_file.changed)
+    end
+    return batch
+end
+
 # Whether the bookkeeper wrote an entry since the last batch.
 has_changes(catalog::Catalog) = !all(isempty, catalog.written) || !isempty(catalog.ids.added)
 
@@ -699,6 +725,7 @@ function write_batch!(catalog_file::CatalogFile, batch::Batch)::Nothing
     entry, pair, value = Ref(UInt32(0)), Ref(UInt64(0)), Ref(LMDB.MDBValue())
     data = batch.bytes.data
     @lock WRITE_LOCK transaction(catalog_file.env) do txn
+        LMDB.delete!(txn, catalog_file.info, "closed")
         GC.@preserve batch begin
             start = 0
             for (db, entries) in zip((catalog_file.items, catalog_file.computations, catalog_file.edges, catalog_file.values), batch.entries)
@@ -740,8 +767,12 @@ function write_batch!(catalog_file::CatalogFile, batch::Batch)::Nothing
             value[] = LMDB.MDB_val(Csize_t(batch.counts.size), pointer(batch.counts.data))
             LMDB.put!(txn, catalog_file.info, "counts", value)
         end
+        LMDB.put!(txn, catalog_file.info, "generation", Ref(catalog_file.taken_generation))
+        foreach(n -> LMDB.delete!(txn, catalog_file.unwritten, Ref(n)), batch.shown)
+        isempty(batch.unwritten) || LMDB.put!(txn, catalog_file.unwritten, Ref(catalog_file.log_number), batch.unwritten)
         foreach(((n, name),) -> LMDB.put!(txn, catalog_file.types, Ref(n), name), batch.types)
     end
+    @atomic catalog_file.generation = catalog_file.taken_generation
     return nothing
 end
 
@@ -778,15 +809,18 @@ function save_changes!(workspace::Workspace)::Nothing
     ## While work remains, a batch at most every `WRITE_INTERVAL` seconds: each commit waits for the
     ## disk, about 10 to 30 ms on macOS, and holds a thread that a worker could use meanwhile.
     working = workspace.running + length(workspace.catalog.queue) > 0
-    orders = !working && catalog_file !== nothing && @atomic catalog_file.orders_changed
-    (catalog_file === nothing || (@atomic catalog_file.writing) || !(orders || has_changes(workspace.catalog)) ||
-        working && time() - catalog_file.taken_at < WRITE_INTERVAL) && return nothing
+    (catalog_file === nothing || (@atomic catalog_file.writing) || working && time() - catalog_file.taken_at < WRITE_INTERVAL) && return nothing
+    ## While work runs, each batch of new items changes most blocks of the orders.
+    orders = (@atomic catalog_file.orders_changed) && (!working || time() - catalog_file.orders_saved_at > ORDERS_INTERVAL)
+    ## Once the work ends, a last batch notes that `catalog.duckdb` shows every change.
+    shown = !working && (@atomic catalog_file.generation) < @atomic workspace.items.saved
+    (orders || shown || has_changes(workspace.catalog)) || return nothing
     catalog_file.taken_at = time()
     ## TODO(catalog): a metadata value that the catalog cannot save stops the saving of the whole
     ## workspace; the catalog could leave out that value and describe it again at the next opening.
     started = time_ns()
     batch = try
-        take_batch!(catalog_file, workspace.catalog)
+        take_batch!(workspace, catalog_file)
     catch error
         @error "The catalog of the workspace stops saving: the next session reads what it saved before" exception=(error, catch_backtrace())
         workspace.catalog_file = nothing
@@ -796,7 +830,7 @@ function save_changes!(workspace::Workspace)::Nothing
     @atomic catalog_file.writing = true
     Threads.@spawn try
         write_batch!(catalog_file, batch)
-        orders && save_orders!(workspace, catalog_file)
+        orders && (catalog_file.orders_saved_at = time(); save_orders!(workspace, catalog_file))
         @atomic catalog_file.writing = false
         wake_bookkeeper!(workspace)
     catch error
@@ -805,9 +839,8 @@ function save_changes!(workspace::Workspace)::Nothing
     return nothing
 end
 
-# Write the last changes, after the bookkeeper stopped, and `stamp` unless it is 0 (see `item_table`),
-# and close the catalog.
-function close_catalog!(workspace::Workspace, stamp::UInt64)::Nothing
+# Write the changes of the last moments, after the bookkeeper stopped, and close the catalog.
+function close_catalog!(workspace::Workspace)::Nothing
     catalog_file = workspace.catalog_file
     catalog_file === nothing && return nothing
     workspace.catalog_file = nothing
@@ -815,9 +848,8 @@ function close_catalog!(workspace::Workspace, stamp::UInt64)::Nothing
         sleep(0.001)
     end
     try
-        has_changes(workspace.catalog) && write_batch!(catalog_file, take_batch!(catalog_file, workspace.catalog))
-        stamp == 0 || save_orders!(workspace, catalog_file; closing=true)
-        stamp == 0 || @lock WRITE_LOCK transaction(txn -> LMDB.put!(txn, catalog_file.info, "closed", Ref(stamp)), catalog_file.env)
+        write_batch!(catalog_file, take_batch!(workspace, catalog_file))
+        @lock WRITE_LOCK transaction(txn -> LMDB.put!(txn, catalog_file.info, "closed", Ref(0x01)), catalog_file.env)
     catch error
         @error "The catalog of the workspace could not be saved: the next session reads what it saved before" exception=(error, catch_backtrace())
     end
@@ -869,7 +901,7 @@ function open_catalog_file(path::AbstractString, project::AbstractProject; rebui
         env
     end
     prefix = catalog_prefix(project)
-    dbs = @lock WRITE_LOCK transaction(env) do txn
+    dbs, closed, generation, logged = @lock WRITE_LOCK transaction(env) do txn
         integer = LMDB.MDB_CREATE | LMDB.MDB_INTEGERKEY
         dbs = [LMDB.Database(txn, "$prefix $name"; flags=name == "info" ? LMDB.MDB_CREATE : integer)
             for name in ("items", "computations", "edges", "values", "members", "taken", "types", "info")]
@@ -895,14 +927,18 @@ function open_catalog_file(path::AbstractString, project::AbstractProject; rebui
         notes = LMDB.Database(txn, "$prefix notes"; flags=integer)
         (rebuild || version != CATALOG_VERSION) && LMDB.drop(txn, notes)
         push!(dbs, notes)
-        for (name, flags) in (("orders", LMDB.MDB_CREATE), ("order_blocks", integer))
+        for (name, flags) in (("orders", LMDB.MDB_CREATE), ("order_blocks", integer), ("unwritten", integer))
             db = LMDB.Database(txn, "$prefix $name"; flags)
             (rebuild || version != CATALOG_VERSION) && LMDB.drop(txn, db)
             push!(dbs, db)
         end
-        dbs
+        closed = LMDB.get(txn, info, "closed", UInt8, 0x00) == 0x01
+        logged = Pair{UInt32,Int}[]
+        each_entry((n, io) -> push!(logged, UInt32(n) => read(io, Int)), txn, last(dbs))
+        dbs, closed, LMDB.get(txn, info, "generation", Int, -1), logged
     end
-    return CatalogFile(env, dbs..., IdDict{Type,UInt32}(), Type[], ReentrantLock(), Batch(), false, 0.0, false)
+    return CatalogFile(env, dbs..., closed, IdDict{Type,UInt32}(), Type[], ReentrantLock(), Batch(), false, 0.0, false, 0.0,
+        generation, generation, Set{IdKey}(), logged, maximum(first, logged; init=UInt32(0)))
 end
 
 # Call `f(key, io)` for each entry of `db`, with its key of type `K`, a number or a `String`, where
@@ -1128,13 +1164,13 @@ end
 # Remove every entry of `catalog` but its selections, which keeps its version.
 function empty_catalog_file!(catalog_file::CatalogFile)::Nothing
     @lock WRITE_LOCK transaction(catalog_file.env) do txn
-        foreach(db -> LMDB.drop(txn, db), (catalog_file.items, catalog_file.computations, catalog_file.edges, catalog_file.values, catalog_file.members, catalog_file.taken, catalog_file.types, catalog_file.ids, catalog_file.coded, catalog_file.listed, catalog_file.notes, catalog_file.orders, catalog_file.order_blocks))
-        LMDB.delete!(txn, catalog_file.info, "counts")
-        LMDB.delete!(txn, catalog_file.info, "closed")
+        foreach(db -> LMDB.drop(txn, db), (catalog_file.items, catalog_file.computations, catalog_file.edges, catalog_file.values, catalog_file.members, catalog_file.taken, catalog_file.types, catalog_file.ids, catalog_file.coded, catalog_file.listed, catalog_file.notes, catalog_file.orders, catalog_file.order_blocks, catalog_file.unwritten))
+        foreach(name -> LMDB.delete!(txn, catalog_file.info, name), ("counts", "tables", "generation"))
         LMDB.delete!(txn, catalog_file.info, "sources")
     end
     empty!(catalog_file.type_numbers)
     empty!(catalog_file.numbered_types)
+    @atomic catalog_file.generation = -1
     return nothing
 end
 
@@ -1148,33 +1184,70 @@ end
 # version of the table published last gives them, in one transaction, while queries read the last
 # commit; and the tags, each time they change. `tags.txt` keeps the tags, and the table is a copy.
 #
-# Both files save the same random *stamp* when the workspace closes, and opening keeps the tables of
-# `catalog.duckdb` only when it finds the stamp of `catalog.lmdb` there, and deletes it. After any
-# other end, such as a killed Julia, the tables may lag `catalog.lmdb`, and opening writes every
-# item again.
+# Two tasks write the two files, so after a session that ended in any way, such as a killed Julia,
+# either file can have changes that the other lacks. Each file therefore lists the items of its last
+# transactions, and opening writes to `catalog.duckdb` again, from `catalog.lmdb`, the items of a
+# transaction that the other file does not show:
+#
+# ```text
+#     catalog.lmdb     batch 7: a1, a2    batch 8: a3       ✗ killed
+#     catalog.duckdb   a1, a2             a4                ✗
+#                                         ──────────────▶ opening writes a3 and a4 again
+# ```
+#
+# Each transaction of `catalog.duckdb` has a number, its *generation*, which grows from session to
+# session (see `base` of `Items`). `catalog.duckdb` has the generation of its last one, and
+# in `recent`, the items of each. `catalog.lmdb` has the last generation whose changes it has, and in
+# `unwritten`, the items of each batch, with the generation from which `catalog.duckdb` shows them.
+# The two files belong together when they have the same random *stamp*; otherwise, as when a
+# person deleted one of them, opening writes every item.
 
 const QUERY_FILENAME = "catalog.duckdb"
 
 # The tables of the items for queries, in `catalog.duckdb`, or in memory without a catalog or when
-# another process holds the file, under the schema `project <name>`.
-function item_table(folder::AbstractString, project::AbstractProject, catalog_file::Union{Nothing,CatalogFile})::ItemDatabase
+# another process holds the file, under the schema `project <name>`. The generations of this session start at `base`.
+function item_table(folder::AbstractString, project::AbstractProject, catalog_file::Union{Nothing,CatalogFile}, base::Int)::ItemDatabase
     schema = "project $(project_name(project))"
-    catalog_file === nothing && return ItemDatabase(nothing, schema, UInt64(0))
-    stamp = transaction(txn -> LMDB.get(txn, catalog_file.info, "closed", UInt64, UInt64(0)), catalog_file.env; flags=LMDB.MDB_RDONLY)
+    catalog_file === nothing && return ItemDatabase(nothing, schema)
+    stamp = transaction(txn -> LMDB.get(txn, catalog_file.info, "tables", UInt64, UInt64(0)), catalog_file.env; flags=LMDB.MDB_RDONLY)
     try
-        return ItemDatabase(joinpath(folder, QUERY_FILENAME), schema, stamp)
+        table = ItemDatabase(joinpath(folder, QUERY_FILENAME), schema, stamp, base)
+        table.kept || @lock WRITE_LOCK transaction(txn -> LMDB.put!(txn, catalog_file.info, "tables", Ref(table.stamp)), catalog_file.env)
+        return table
     catch error
         @warn "The workspace cannot write $QUERY_FILENAME, and queries read a copy in memory" exception=error
-        return ItemDatabase(nothing, schema, UInt64(0))
+        return ItemDatabase(nothing, schema)
     end
 end
 
+# The items whose rows in `table` can differ from `catalog.lmdb` when the workspace opens: every item when the
+# table is new, and else those of the last transactions of each file that the other does not show. And the
+# ids in `table` that the catalog does not have.
+function unwritten_items(workspace::Workspace, table::ItemDatabase)::Tuple{Set{IdKey},Vector{String}}
+    catalog, catalog_file = (@atomic workspace.items.version).catalog, workspace.catalog_file
+    table.kept && table.since <= (@atomic catalog_file.generation) || return Set(eachkey(IdKey, length(catalog.ids))), String[]
+    found, unknown = Set{IdKey}(), String[]
+    transaction(catalog_file.env; flags=LMDB.MDB_RDONLY) do txn
+        each_entry(txn, catalog_file.unwritten) do _, io
+            read(io, Int) > table.generation || return
+            while io.at < io.size
+                push!(found, IdKey(read(io, Int)))
+            end
+        end
+    end
+    for x in read_tables((run, _) -> run("SELECT DISTINCT id FROM recent WHERE generation > $(@atomic catalog_file.generation)").id, table)
+        n = catalog.ids[x]
+        isnone(n) ? push!(unknown, x) : push!(found, n)
+    end
+    return found, unknown
+end
+
 # Write to the tables of the items of `workspace` the rows of the items `unwritten`, as `version`
-# gives them.
-function write_items!(workspace::Workspace, version::Version, unwritten::Set{IdKey})::Nothing
-    catalog, columns = version.catalog, version.columns
+# gives them, and delete those of the ids `unknown`.
+function write_items!(workspace::Workspace, version::Version, unwritten::Set{IdKey}, unknown::Vector{String}=String[])::Nothing
+    catalog, columns, items = version.catalog, version.columns, workspace.items
     ## The rows, and the key of the value of each.
-    rows, keys = Pair{String,Union{Nothing,ItemRow}}[], ItemKey[]
+    rows, keys = Pair{String,Union{Nothing,ItemRow}}[x => nothing for x in unknown], fill(NO_ITEM, length(unknown))
     ## Printing a type takes microseconds, so each type is printed once.
     type_names, state_names = IdDict{Type,String}(), Dict(state => lowercase(string(state)) for state in instances(State))
     for n in unwritten
@@ -1198,12 +1271,9 @@ function write_items!(workspace::Workspace, version::Version, unwritten::Set{IdK
         add_cells!(rows, keys, name, cells)
     end
     isempty(rows) && return nothing
-    table = fetch(workspace.items.table)
-    note_changes!(workspace, unwritten)
-    before = copy(table.columns)
-    edit!(table, rows)
-    ## A metadata column of another type sorts every item in another way.
-    note_changes!(workspace, unwritten; all=any(((name, sql),) -> table.columns[name] != sql, before))
+    catalog_file, generation = workspace.catalog_file, items.base + version.generation
+    edit!(fetch(items.table), rows; generation, kept=catalog_file === nothing ? typemax(Int) : @atomic catalog_file.generation)
+    @atomic items.saved = generation
     return nothing
 end
 
@@ -1226,6 +1296,9 @@ end
 # large workspace.
 const WRITE_INTERVAL = 1.0
 
+# While work runs, the seconds between two writes of the orders of the views (see Orders.jl).
+const ORDERS_INTERVAL = 10.0
+
 # The task that writes to the tables of `items` the items that each publish changed, and the tags
 # each time they change, until `items` closes; the workspace writes the last changes after its
 # bookkeeper stops (see `stop!`). A query that waits, and the end of the work, end the wait between
@@ -1234,9 +1307,10 @@ function write_items!(items::Items, workspace::Workspace)::Nothing
     tags, unwritten, wrote = nothing, Set{IdKey}(), time()
     try
         table = fetch(items.table)
+        lagging, unknown = unwritten_items(workspace, table)
+        isempty(lagging) && isempty(unknown) && @atomic items.saved = table.generation
         open_orders!(workspace)
-        ## Tables that do not hold the last session get every item.
-        table.kept || @lock items.lock union!(items.unwritten, eachkey(IdKey, length((@atomic items.version).catalog.ids)))
+        @lock items.lock union!(items.unwritten, lagging)
         while true
             ## The version, its changed items and the tags, together.
             version, unwritten, shared = @lock items.lock begin
@@ -1248,12 +1322,13 @@ function write_items!(items::Items, workspace::Workspace)::Nothing
                 (@atomic items.version), (found = items.unwritten; items.unwritten = Set{IdKey}(); found), (@atomic workspace.shared)
             end
             wrote = time()
-            write_items!(workspace, version, unwritten)
+            write_items!(workspace, version, unwritten, unknown)
+            empty!(unknown)
             shared.tags === tags || edit!(table, (tags = shared.tags).assignments)
             working = @lock items.lock (items.written = max(version.generation, shared.generation); notify(items.published); items.working)
             ## Once the work ends, the rows leave the log of DuckDB for the file, so that the next
             ## opening does not read the log again, whichever way this session ends.
-            working || checkpoint!(table)
+            working || (checkpoint!(table); wake_bookkeeper!(workspace))
         end
     catch error
         @error "The workspace stops writing $QUERY_FILENAME: queries read what it wrote before" exception=(error, catch_backtrace())

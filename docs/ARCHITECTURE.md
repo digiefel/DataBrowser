@@ -808,7 +808,7 @@ that was written. The session state of the catalog (`process_methods`, `code`, `
 
 Each project keeps its own databases in `catalog.lmdb` (`items`, `computations`,
 `edges`, `values`, `members`, `taken`, `types`, `info`, `selections`, `ids`, `coded`, `listed`,
-`notes`, `orders` and `order_blocks`),
+`notes`, `unwritten`, `orders` and `order_blocks`),
 named by a hash of `project_name(project)`. `listed` repeats the owner and the fingerprint of each
 item, so that a listing of a source can be compared with them without reading the entries of the
 items (see [Source updates](#source-updates)). An entry holds the cells of one item, computation, edge
@@ -829,8 +829,16 @@ their new places, and evaluates the filter of the view for them alone. It sorts 
 the view shows the items of another view, when its filter compares an item with others, or when so
 many items changed that sorting them all is as fast. The order is cut in blocks of about 1024 keys, so that a page
 reads only its own blocks, and a change writes only the blocks that it touches. `save_orders!` writes
-them after the last batch of work and at close. A session that did not close, as when Julia was killed,
-loses the orders, and the next read of each view sorts its items once.
+the blocks when the workspace becomes idle, and every 10 s while work runs (`ORDERS_INTERVAL`). An order
+also keeps the number of the last write to `catalog.duckdb` that it follows. So when Julia is killed
+before the last changes reach the order, the next read moves the items that changed since that write.
+
+`catalog.duckdb` repeats the items in tables that a query can sort and filter. A writer task of its own
+(`write_items!`) fills them, so a killed Julia can leave one of the two files behind the other. Each file
+therefore lists the items of its last writes, `catalog.lmdb` in `unwritten` and `catalog.duckdb` in the
+table `recent`, with the number of each write. The next session compares the two lists, and writes to
+`catalog.duckdb` only the items that one file has and the other may lack. It writes every item when the
+two files do not belong together, as when a person deleted one of them.
 
 When the next session opens the project, `load_catalog` leaves the tables in the file. A `Column` or a
 `PagedDict` reads a page of 4096 keys the first time that a task asks for one of them (`Saved`).

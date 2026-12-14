@@ -607,9 +607,8 @@ that the stores of values use (`Writer`, `RowStore` and `WideRowStore` in `cache
   memory pressure that keeps the queue bounded.
 - The writer writes the batches of all the tables of the file in one transaction, so that a query
   never sees an item in `states` without its memberships.
-- TODO: today both files save the stamp that keeps them in step when the workspace closes (see
-  [catalog.md](catalog.md)). Under the rule that nothing is saved at close, the writers save it
-  with their writes instead.
+- Each write also adds the items that it changed to the table `recent`. After a killed Julia, the next
+  session finds there what `catalog.lmdb` lacks (see [catalog.md](catalog.md)).
 
 #### Steps
 

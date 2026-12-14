@@ -1175,10 +1175,14 @@ struct Batch
     listed::Vector{Tuple{Int32,Int32,UInt64}}
     types::Vector{Pair{UInt32,String}}
     counts::Bytes
+    ## The new entry of `unwritten`: its generation, then the keys of its items, or nothing; and the
+    ## entries that leave.
+    unwritten::Vector{Int}
+    shown::Vector{UInt32}
 end
 Batch() = Batch(Bytes(), ntuple(_ -> Tuple{Int32,Int}[], 4), Tuple{Int32,Int}[], ntuple(_ -> Tuple{UInt64,Int}[], 2), Tuple{String,Int}[],
     Tuple{Tuple{UInt8,Int32,Int32},ComputationKey,Bool}[], Tuple{String,Int32}[], Tuple{Int32,Int32,UInt64}[],
-    Pair{UInt32,String}[], Bytes())
+    Pair{UInt32,String}[], Bytes(), Int[], UInt32[])
 
 """
 The open file `catalog.lmdb` of a workspace (see [`Catalog.jl`](Catalog.md)): its LMDB environment
@@ -1209,6 +1213,11 @@ mutable struct CatalogFile
     ## The order of each view, by the id of the view, and the blocks of its lists (see Orders.jl).
     const orders::LMDB.Database
     const order_blocks::LMDB.Database
+    ## The items that each recent batch changed, which `catalog.duckdb` may not show (see `item_table`).
+    const unwritten::LMDB.Database
+    ## Whether the last session closed the workspace, instead of ending in another way, such as a
+    ## killed Julia.
+    const closed::Bool
     const type_numbers::IdDict{Type,UInt32}
     const numbered_types::Vector{Type}
     ## Held to add a type to `numbered_types`, and to read it from another task than the
@@ -1218,8 +1227,18 @@ mutable struct CatalogFile
     @atomic writing::Bool
     ## When the bookkeeper last took a batch (see `save_changes!`).
     taken_at::Float64
-    ## Whether the order of a view changed since the orders were saved.
+    ## Whether the order of a view changed since the orders were saved, and when that was.
     @atomic orders_changed::Bool
+    orders_saved_at::Float64
+    ## The last generation of `catalog.duckdb` whose changes the file has, as of its last commit;
+    ## and that of the batch that the writer writes.
+    @atomic generation::Int
+    taken_generation::Int
+    ## Owned by the bookkeeper: the items that changed since the last batch; and the entries of
+    ## `unwritten`, each with the generation from which `catalog.duckdb` shows its items.
+    const changed::Set{IdKey}
+    const logged::Vector{Pair{UInt32,Int}}
+    log_number::UInt32
 end
 
 # The counts of the type with the number `t`, new for a type counted first.

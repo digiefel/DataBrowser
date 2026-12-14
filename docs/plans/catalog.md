@@ -92,8 +92,6 @@ of the table `items` of `catalog.duckdb`. `catalog.lmdb` keeps this order under 
 that neither a page nor a reopen sorts the items again:
 [views.md, section 4.4](views.md#44-how-core-answers-a-page).
 
-TODO(catalog): a session that did not close loses the orders, and each view then sorts its items once.
-
 ### What the catalog keeps in memory
 
 The catalog keeps in memory the pages that something read since the workspace opened, each with the
@@ -158,9 +156,9 @@ store. The user never has to repair anything: the catalog follows three rules, s
 costs at most a rerun of the results it lost, and a catalog that fails to open is deleted and built
 again, which costs a full rerun. The rules:
 
-1. When the workspace closes, both files save the same random stamp after their last writes, and
-   opening deletes the stamp of `catalog.duckdb`. When opening finds different stamps, as after a
-   killed Julia, `catalog.duckdb` may lag `catalog.lmdb`, and the writer writes every item again.
+1. Each of the two files lists the items of its last writes, with the number of each write. Opening
+   compares the two lists and writes to `catalog.duckdb` only the items that one file has and the other
+   may lack. So nothing has to be saved when the workspace closes.
 2. When a result replaces another, the catalog notes in the same transaction which value its store
    must forget, by type and revision, and clears the note when the store confirms. On opening, the
    workspace sends the remaining notes to the stores again. This replaces the pass over every value
@@ -229,9 +227,6 @@ Each step ends with `bench/status.txt` measured and committed.
 1. **How a view says which part of its items it shows.** [views.md](views.md#22-the-fields-of-a-view)
    gives a view the state fields `first` and `count`: a tree with `first=101, count=50` shows 50
    lines from line 101. Today a client asks for `rows` instead. What should a view hold?
-2. **The stamp that keeps the two files in step.** Rule 1 above saves a stamp in both files when
-   the workspace closes, so that the next opening knows `catalog.duckdb` holds what `catalog.lmdb`
-   holds. Nothing should be saved at close. How should opening know that the two files agree?
-3. **The input of a tree.** [views.md](views.md#23-workspace-views) says a tree shows every item,
+2. **The input of a tree.** [views.md](views.md#23-workspace-views) says a tree shows every item,
    needs no input, and `AllItems` goes away. Today a tree can also show the items of another
    view, such as its selection. Should a tree keep its input?
