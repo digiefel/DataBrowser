@@ -39,6 +39,22 @@ table(id, values) = TableItem(id, (x=values,), Dict{Symbol,Any}())
     @test !haskey(store, TextItem, 1)
 end
 
+@testset "the memory cache drops first what no job needs, then what is quick to compute, then what was used longest ago" begin
+    cache = MemoryCache()
+    for key in 1:4
+        write(cache, key, table("slow", [1.0]))
+        write(cache, key, TextItem("quick", "text", Dict()))
+    end
+    read(cache, TextItem, 2)
+    kept(T) = filter(key -> haskey(cache, T, key), 1:4)
+    # A job waits for the values with the key 1. Each call drops a quarter of the values.
+    drop() = DataBrowserCache.drop!([cache], Set(UInt64[1]), IdDict{Type,Float64}(TableItem => 10.0, TextItem => 0.01))
+    drop()
+    @test kept(TextItem) == [1, 2] && kept(TableItem) == 1:4
+    drop()
+    @test kept(TextItem) == [1] && kept(TableItem) == [1, 3, 4]
+end
+
 @testset "DuckDB storage keeps values after closing" begin
     mktempdir() do dir
         path = joinpath(dir, "values.duckdb")
