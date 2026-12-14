@@ -224,7 +224,6 @@ DataBrowserCore.ImageView
 DataBrowserCore.TextView
 DataBrowserCore.PageView
 DataBrowserCore.StructureView
-DataBrowserCore.AllItems
 ```
 
 ### The desktop application

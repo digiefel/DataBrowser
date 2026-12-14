@@ -534,8 +534,8 @@ Views are declared in Julia and drawn by the renderers of each client. [Views](v
 [embeddable visualization plan](plans/DataBrowser%20embeddable%20visualization%20plan.md) describes the direction.
 
 - [x] Declare a view as a struct with inputs, outputs and state, and add it to a workspace with
-  `visualize!`. An input takes its items from the selection of a view (`selection(tree)`),
-  from fixed ids (`FixedItems`), or from every item (`AllItems`).
+  `visualize!`. An input takes its items from the selection of a view (`selection(tree)`)
+  or from fixed ids (`FixedItems`).
 - [x] Give each input, output and state an address and revisions, and read and write them with
   `subscribe`, `read` and `write!`. The workspace keeps the views and their values between
   sessions.

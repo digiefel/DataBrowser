@@ -20,12 +20,14 @@ export type Span = [number, number] | [number, number, number]
  * of an item of an input. `mime` asks for a representation of the value in place of a part.
  */
 export type Part = {
+  /** For the content of a view, or the inbox and the failed reads: the position of the first item, counted from 1, and the largest number of items. */
+  first?: number
+  count?: number
   path?: string[]
-  /** For a table or a list of items: the rows, and the names of the columns. */
+  /** For a table, or the items of an input: the rows. */
   rows?: Span
+  /** For every list above: the names of the columns. */
   columns?: string[]
-  /** For a list of items: the text of a SQL ORDER BY over the columns `id`, `label` and the metadata keys, such as `'pulse DESC, label'`. */
-  sort?: string
   /** For an array: a range for each dimension, where null is the whole dimension. */
   ranges?: (Span | null)[]
   /** For a text or bytes: a range of bytes. */
@@ -35,7 +37,7 @@ export type Part = {
   mime?: string
   /** The kind to cast the value to before the part is taken, such as `table` or `array`. */
   as?: string
-  /** For the input of a tree view: the id of a group, whose members the read gives, one on each line. */
+  /** For the content of a tree: the id of a group, whose members the read gives. */
   group?: string
 }
 
@@ -51,6 +53,8 @@ export type Field = { name: string; kind: string; summary: string; value: unknow
 export type Reply = { revision: number; working: boolean; type?: string; representations?: string[] } & (
   | { kind: 'table' | 'items' | 'views'; table: Table; total: number; columns?: string[] }
   /** The elements in `values`, the first dimension running fastest; `shape` is the size of the part, and `size` of the whole array. With `json`, each element is JSON text. */
+  /** What the view shows, as the method `read(workspace, view)` of its type returns it. */
+  | { kind: 'content'; content: any }
   | { kind: 'array'; values: ArrayLike<unknown>; json: boolean; shape: number[]; size: number[]; ranges: number[][] }
   | { kind: 'text'; text: string; range: [number, number]; total: number }
   /** `start` is the first byte that an output of a terminal still keeps. */
@@ -67,9 +71,19 @@ export type Reply = { revision: number; working: boolean; type?: string; represe
   | { kind: 'view'; view: Record<string, unknown> }
 )
 
+/** What the view at `address` shows, such as `view/tree/content`, with the values `state` in place of those of its states. */
+export async function content(rt: Runtime, address: string, state: Part): Promise<any> {
+  const reply = await rt.read(address, state)
+  return reply.kind === 'content' ? reply.content : undefined
+}
+
+/** The items `[first, last)`, counted from 0 as the lines of a window, as the states `first` and `count` name them. */
+export const part = (first: number, last: number) => ({ first: first + 1, count: last - first })
+
 /** The reply to a read, from the fields of the message of the host, where a binary field holds bytes. */
 export function decode(message: Record<string, any>): Reply {
   if (message.table) message.table = tableFromIPC(message.table)
+  for (const name of message.tables ?? []) message.content[name] = tableFromIPC(message.content[name])
   if (message.values) {
     const column = tableFromIPC(message.values).getChildAt(0)!
     message.json = tableFromIPC(message.values).schema.fields[0].metadata.has('json')

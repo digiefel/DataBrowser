@@ -1,5 +1,4 @@
-// The declaration is in Julia: kind :tree, input items, output selection, and the states of
-// `TreeView`. This client draws every view of kind :tree with this renderer. The host gives the tree
+// The declaration is in Julia: `TreeView`. This client draws every view of kind :tree with this renderer. The host gives the tree
 // as lines, one for each item at one place of the tree, so the renderer holds only the lines on
 // screen. The host also sorts and filters the tree, by the states that the header writes.
 //
@@ -12,11 +11,12 @@
 //     ─── Inbox (1,480) ───       ← the source items not read yet, from the address `inbox`
 //       c.csv                ○
 
+import type { Table } from 'apache-arrow'
 import './tree.css'
 import { around, renderer } from './renderer'
 import { pick } from './picker'
 import { read as readFilter, write as writeFilter, type Condition, type Key } from './filter'
-import { whole, type Reply } from './runtime'
+import { content, part, whole, type Reply } from './runtime'
 
 const LINE_HEIGHT = 22
 const INDENT = 14
@@ -92,6 +92,9 @@ const toLine = (row: any): Line => ({
   readiness: String(row.readiness),
   color: String(row.color ?? ''),
 })
+
+// The ids of the items of `table`, each once.
+const idsOf = (table: Table): string[] => [...new Set(table.toArray().map(row => String(row.id)))]
 
 // What the tree does with the failed reads, and the next choice that a click on the badge makes.
 const NEXT: Record<string, string> = { hide: 'only', only: 'show', show: 'hide' }
@@ -184,7 +187,7 @@ export default renderer('tree', (el, rt, view) => {
   el.append(header, filters, empty, main, bar, inbox)
 
   let top = 0 // the scroll position to draw
-  let written = 0 // the scroll position last written to the view's state
+  let written = 1 // the position of the first item on screen last written to the view's state
   let settling = 0 // the timer that writes the scroll position once the scroll stops
   let expanded: string[] = [] // the ids of the expanded groups, as the view's state holds them
   let collapsed: string[] = [] // the ids of the groups collapsed while the filters open them
@@ -218,11 +221,11 @@ export default renderer('tree', (el, rt, view) => {
         // A hidden tree, as behind a zoomed window, keeps its lines until it shows again.
         if (!main.clientHeight) break
         const rows = around(main, top, LINE_HEIGHT)
-        const batch = await rt.read(view.inputs.items, { rows })
-        if (batch.kind !== 'items') continue
-        total = batch.total
+        const found = await content(rt, view.content, part(...rows))
+        if (!found) continue
+        total = found.total
         first = rows[0]
-        shown = batch.table.toArray().map(toLine)
+        shown = found.items.toArray().map(toLine)
         empty.hidden = total > 0 || !filter
         const chosen = new Set(selected)
         spacer.style.height = `${total * LINE_HEIGHT}px`
@@ -375,9 +378,9 @@ export default renderer('tree', (el, rt, view) => {
   // Select the items that pass the filters, from every line of the tree.
   // TODO(scale): the read gives every line; ask the host for the ids that pass instead.
   const selectPassing = async () => {
-    const batch = await rt.read(view.inputs.items, { columns: ['id', 'passes'] })
-    if (batch.kind !== 'items') return
-    selected = [...new Set(batch.table.toArray().filter(row => row.passes).map(row => String(row.id)))]
+    const found = await content(rt, view.content, { ...part(0, total), columns: ['id', 'passes'] })
+    if (!found) return
+    selected = [...new Set<string>(found.items.toArray().filter((row: any) => row.passes).map((row: any) => String(row.id)))]
     rt.write(view.outputs.selection, selected)
     draw()
   }
@@ -392,9 +395,9 @@ export default renderer('tree', (el, rt, view) => {
     const close = menu(event.clientX, event.clientY, [
       button('Select members', async () => {
         close()
-        const batch = await rt.read(view.inputs.items, { group: line.id, columns: ['id'] })
-        if (batch.kind !== 'items') return
-        selected = [...new Set(batch.table.toArray().map(row => String(row.id)))]
+        const found = await content(rt, view.content, { group: line.id, ...part(0, line.count), columns: ['id'] })
+        if (!found) return
+        selected = idsOf(found.items)
         rt.write(view.outputs.selection, selected)
         draw()
       }),
@@ -408,8 +411,8 @@ export default renderer('tree', (el, rt, view) => {
     // The cursor moves at once, so that the next key starts from it.
     cursor = line
     if (how !== 'range') anchor = line
-    const batch = await rt.read(view.inputs.items, { rows: [Math.min(from, line), Math.max(from, line) + 1], columns: ['id'] })
-    const found = batch.kind === 'items' ? [...new Set(batch.table.toArray().map(row => String(row.id)))] : []
+    const range = await content(rt, view.content, { ...part(Math.min(from, line), Math.max(from, line) + 1), columns: ['id'] })
+    const found = range ? idsOf(range.items) : []
     if (how !== 'toggle') selected = found
     else selected = selected.includes(found[0]) ? selected.filter(x => x !== found[0]) : [...selected, found[0]]
     rt.write(view.outputs.selection, selected)
@@ -428,8 +431,8 @@ export default renderer('tree', (el, rt, view) => {
     for (let searched = 0; searched < total; ) {
       const at = (start + searched) % total
       const end = Math.min(at + 1000, total)
-      const batch = await rt.read(view.inputs.items, { rows: [at, end], columns: ['label'] })
-      const found = batch.kind !== 'items' ? -1 : batch.table.toArray().findIndex(row => String(row.label).toLowerCase().startsWith(typed))
+      const labels = await content(rt, view.content, { ...part(at, end), columns: ['label'] })
+      const found = labels ? labels.items.toArray().findIndex((row: any) => String(row.label).toLowerCase().startsWith(typed)) : -1
       if (found >= 0) return select(at + found)
       searched += end - at
     }
@@ -441,7 +444,10 @@ export default renderer('tree', (el, rt, view) => {
     // The view's state gets the scroll position once the scroll stops: a write at each scroll
     // event would reach the host 60 times a second, and delay its answers to the reads.
     clearTimeout(settling)
-    settling = window.setTimeout(() => top !== written && rt.write(view.state.scrollTop, (written = top)), 300)
+    settling = window.setTimeout(() => {
+      const item = Math.floor(top / LINE_HEIGHT) + 1
+      if (item !== written) rt.write(view.state.first, (written = item))
+    }, 300)
     const drawn: [number, number] = [first, first + shown.length]
     if (around(main, top, LINE_HEIGHT, drawn, total) !== drawn) draw()
   }
@@ -466,7 +472,7 @@ export default renderer('tree', (el, rt, view) => {
     draw()
   })
   rt.subscribe('failed', async () => {
-    const batch = await rt.read('failed', { rows: [0, 0] })
+    const batch = await rt.read('failed', { count: 0 })
     failures = batch.kind === 'items' ? batch.total : 0
     drawBadge()
   })
@@ -478,7 +484,7 @@ export default renderer('tree', (el, rt, view) => {
   const drawInbox = async () => {
     if (!inbox.hidden && !inboxList.clientHeight) return
     const rows = around(inboxList, inboxList.scrollTop, LINE_HEIGHT)
-    const batch = await rt.read('inbox', { rows })
+    const batch = await rt.read('inbox', part(...rows))
     if (batch.kind !== 'items') return
     inbox.hidden = batch.total === 0
     inbox.querySelector('.tree-separator')!.textContent = `Inbox (${batch.total.toLocaleString('en-US')})`
@@ -576,8 +582,8 @@ export default renderer('tree', (el, rt, view) => {
   })
   // Start from the scroll position kept in the view's state, when the host has one.
   // TODO: two windows of one view should each keep their own scroll position.
-  rt.read(view.state.scrollTop)
-    .then(batch => (top = written = Number(whole(batch) ?? 0)))
+  rt.read(view.state.first)
+    .then(batch => (top = ((written = Number(whole(batch) ?? 1)) - 1) * LINE_HEIGHT))
     .catch(() => {})
-    .finally(() => rt.subscribe(view.inputs.items, draw))
+    .finally(() => rt.subscribe(view.content, draw))
 })

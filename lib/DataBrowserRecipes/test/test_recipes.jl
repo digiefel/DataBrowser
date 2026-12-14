@@ -115,9 +115,9 @@ end
             ## The depth of each line of the tree, once the workspace has placed the items under
             ## their groups, a batch at a time after a read; the group of the source is left out.
             function placed()
-                read(workspace, "view/tree/input/items")
+                read(workspace, "view/tree/content")
                 wait_workspace_idle!(workspace; timeout=60)
-                tree = read(workspace, "view/tree/input/items").table
+                tree = read(workspace, "view/tree/content").content.items
                 return Dict(x => depth for (x, depth) in zip(tree.id, tree.depth) if x != "files")
             end
             ## The tree groups by the collections at first, and shows each item once, under its

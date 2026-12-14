@@ -216,17 +216,8 @@ queries take longer the more values the store holds (0.1 s).
 | 5 | Opening reads the computations, their edges and the members of the groups a page at a time too, and closing goes over no value | done |
 | 6 | `catalog.duckdb` is written through the bounded write queue of DataBrowserCache, all its tables in one transaction | next |
 | 7 | Each view that lists items of the workspace keeps its order in `catalog.lmdb`, and reads its pages from it | done |
-| 8 | `read(workspace, view)` reads what a view shows; no view writes SQL | after 6 |
-| 9 | The labels, ids and metadata of the items stay in the files, and windows read those that they show (300 MB at 1 million items) | after 8 |
+| 8 | `read(workspace, view)` reads what a view shows; no view writes SQL | done |
+| 9 | The labels, ids and metadata of the items stay in the files, and windows read those that they show (300 MB at 1 million items) | after 6 |
 | 10 | No pass of the bookkeeper holds the interactive thread long enough to delay a window | after 9 |
 
 Each step ends with `bench/status.txt` measured and committed.
-
-### Open questions
-
-1. **How a view says which part of its items it shows.** [views.md](views.md#22-the-fields-of-a-view)
-   gives a view the state fields `first` and `count`: a tree with `first=101, count=50` shows 50
-   lines from line 101. Today a client asks for `rows` instead. What should a view hold?
-2. **The input of a tree.** [views.md](views.md#23-workspace-views) says a tree shows every item,
-   needs no input, and `AllItems` goes away. Today a tree can also show the items of another
-   view, such as its selection. Should a tree keep its input?

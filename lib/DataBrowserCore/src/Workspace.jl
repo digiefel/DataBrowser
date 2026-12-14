@@ -19,6 +19,7 @@ using CancellationTokens:
     get_token,
     is_cancellation_requested
 
+using Base.ScopedValues: ScopedValue, with
 using ..CodeRevisions: CodeRevision, code_revision
 using DataBrowserAPI: metadata_dict
 

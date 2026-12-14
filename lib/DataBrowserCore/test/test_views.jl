@@ -64,7 +64,7 @@ Base.set_active_project(joinpath(mktempdir(), "Project.toml"))
         W.write!(workspace, "view/table/output/selection", ["w1"])
         @test take!(woken) > first
         @test read(workspace, "view/linked/input/items").table.id == ["w1"]
-        @test read(workspace, "view/table/state/scrollTop").value == 0.0
+        @test read(workspace, "view/table/state/first").value == 1
 
         # A new result of `w2` gives a new revision to the input that holds `w2`, and none to the
         # input that holds `w1` alone.
@@ -77,19 +77,19 @@ Base.set_active_project(joinpath(mktempdir(), "Project.toml"))
         workspace[["w2"]]
         @test take!(two) > first
         @test W.revision(workspace, "view/one/input/items") == before
-        @test read(workspace, "view/two/input/items"; columns=[:measured]).table.measured == [true]
+        @test read(workspace, "view/two/content"; columns=["measured"]).content.cells.measured == [true]
 
-        # A read with `sort`, a SQL ORDER BY, gives the rows in its order.
-        W.visualize!(workspace, W.MetadataTable(; items=FixedItems(["w2", "w1"])); id="sorted")
-        @test read(workspace, "view/sorted/input/items"; rows=1:1, sort="lot").table.id == ["w1"]
-        @test read(workspace, "view/sorted/input/items"; sort="lot DESC").table.id == ["w2", "w1"]
+        # A read with `sort`, a SQL ORDER BY, gives the items in its order.
+        sorted = W.visualize!(workspace, W.MetadataTable(; items=FixedItems(["w2", "w1"])); id="sorted")
+        @test read(sorted; count=1, sort="lot").cells.id == ["w1"]
+        @test read(sorted; sort="lot DESC").cells.id == ["w2", "w1"]
 
         # A view without an id gets an id that no view has.
-        W.visualize!(workspace, W.MetadataTable(); id="metadata7")
+        metadata = W.visualize!(workspace, W.MetadataTable(); id="metadata7")
         # Every item, sorted, a page at a time.
-        all_items = read(workspace, "view/metadata7/input/items"; columns=[:label])
-        sorted = read(workspace, "view/metadata7/input/items"; rows=2:3, columns=[:label], sort="label DESC")
-        @test sorted.total == all_items.total && sorted.table.label == sort(all_items.table.label; rev=true)[2:3]
+        all_items = read(metadata; columns=["label"])
+        page = read(metadata; first=2, count=2, columns=["label"], sort="label DESC")
+        @test page.total == all_items.total && page.cells.label == sort(all_items.cells.label; rev=true)[2:3]
         @test id(W.visualize!(workspace, W.MetadataTable())) == "metadata8"
     finally
         W.close_workspace!(workspace)
@@ -186,7 +186,7 @@ end
     try
         W.visualize!(workspace, W.MetadataTable(; items=Link("other", :selection)); id="table")
         W.write!(workspace, "view/table/output/selection", ["w1"])
-        W.write!(workspace, "view/table/state/scrollTop", 120)
+        W.write!(workspace, "view/table/state/first", 120)
         W.visualize!(workspace, W.TableView(; items=Computed(lots, FixedItems(["w1"]), Link("table", :selection))); id="lots")
         W.write!(workspace, "view/table/state/widths", Dict("lot" => 200))
         # The layout has a revision for each write.
@@ -205,13 +205,13 @@ end
         @test views.id == ["table", "lots"]
         @test views.inputs[1]["items"] == "view/table/input/items"
         @test read(workspace, "view/table/output/selection").values == ["w1"]
-        @test read(workspace, "view/table/state/scrollTop").value == 120.0
+        @test read(workspace, "view/table/state/first").value == 120
         @test only(read(workspace, "view/table/state/widths").fields) == (name="lot", kind=:scalar, summary="Float64", value=200.0)
         @test read(workspace, "view/table/state/hidden").values == ["id", "readiness"]
         @test JSON.parse(read(workspace, "layout").text) == Dict("split" => "row", "windows" => ["table", nothing])
         # A view declared again under its id keeps the values.
         W.visualize!(workspace, W.MetadataTable(); id="table")
-        @test read(workspace, "view/table/state/scrollTop").value == 120.0
+        @test read(workspace, "view/table/state/first").value == 120
     finally
         W.close_workspace!(workspace)
         Base.set_active_project(ENVIRONMENT)

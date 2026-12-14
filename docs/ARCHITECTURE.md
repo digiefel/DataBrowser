@@ -1033,10 +1033,11 @@ byte size.
 ### Views and the runtime interface
 
 A view (`AbstractView`) is a Julia struct whose fields declare its `ViewInput` inputs (`SelectedItems`,
-`FixedItems`, `AllItems`, `Link`, or `Computed`), its `SelectionOutput` and `ViewOutput` outputs, and
-its persisted state fields (such as `scrollTop` or `expanded`). `visualize!(workspace, view; id)` registers the view in
+`FixedItems`, `Link`, or `Computed`), its `SelectionOutput` and `ViewOutput` outputs, and
+its persisted state fields (such as `first` or `expanded`). `visualize!(workspace, view; id)` registers the view in
 the workspace, which keeps it across sessions in `databrowser.toml` even while zero clients are
-connected ([Views](views.md)).
+connected ([Views](views.md)). `read(workspace, view)` returns what a view shows: each type of view that lists items
+has a method of it, which takes its items from one internal function, `page`.
 
 Every input, output, and state of a view has an *address*, a path string such as
 `view/metadata/input/items`, and an integer revision counter incremented on each change. Three
@@ -1077,7 +1078,7 @@ viewer of WgpuMakie, compiled to WebAssembly.
 | [The runtime interface](runtime-interface.md) | Socket framing, MessagePack messages, Arrow tables, terminals, and writing renderers |
 | [`view_contract.jl`](code/lib/DataBrowserAPI/src/view_contract.md) | `AbstractView`, `ViewInput`, `SelectedItems`, `FixedItems`, `Link`, `Computed`, `SelectionOutput`, and `ViewOutput` |
 | [`Views.jl`](code/lib/DataBrowserCore/src/Workspace/Views.md) | `MetadataTable`, `SmartView` and the other view types that show data, `visualize!`, `tell!`, `loaded`, `read`, `write!`, and `databrowser.toml` |
-| [`Tree.jl`](code/lib/DataBrowserCore/src/Workspace/Tree.md) | `TreeView`, `AllItems`, the inbox and the failed reads, and where an item shows in a tree: its nearest groups and their kinds, which the bookkeeper writes to `catalog.duckdb` |
+| [`Tree.jl`](code/lib/DataBrowserCore/src/Workspace/Tree.md) | `TreeView`, the inbox and the failed reads, and where an item shows in a tree: its nearest groups and their kinds, which the bookkeeper writes to `catalog.duckdb` |
 | [`RuntimeInterface.jl`](code/src/RuntimeInterface.md) | `serve` and Unix-socket client handling |
 
 ## Subpackages

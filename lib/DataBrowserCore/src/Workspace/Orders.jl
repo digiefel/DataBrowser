@@ -118,17 +118,21 @@ function tags_digest(workspace::Workspace)::String
     end
 end
 
-"""
-    page(workspace, id; rows=nothing, sort="", filter="", shelf="tree", groupby=nothing,
-        expanded=String[], collapsed=String[], given=nothing, group=nothing) -> (; total, id, depth, expanded, count, passes)
+# The id of the view that `read` reads, whose order the workspace keeps: `contents` sets it. It is empty
+# for a view that the workspace does not hold, as in `read(workspace, TreeView())`.
+const READ_VIEW = ScopedValue("")
 
-Internal. The items `rows` of the view `id`, a range, or every item for `nothing`, and the number of
-all its items. Every view that lists items of the workspace gets them from this call:
+"""
+    page(workspace; first=1, count=nothing, sort="", filter="", shelf="tree", groupby=nothing, expanded=String[],
+        collapsed=String[], given=nothing, group="", id=READ_VIEW[]) -> (; total, id, depth, expanded, count, passes)
+
+Internal. At most `count` items from the item `first` on, or every item for `nothing`, and the number of
+all the items. Every view that lists items of the workspace gets them from this call in its `read`:
 
 ```julia
-page(workspace, "metadata"; rows=1:40, sort="pulse DESC", shelf="all")      # a `MetadataTable`
-page(workspace, "tree"; rows=1:40, sort="label", groupby=Dict("Run" => true), expanded=["w1"])
-page(workspace, "/inbox"; rows=1:40, shelf="inbox")                         # the address `inbox`
+page(workspace; first=1, count=40, sort="pulse DESC", shelf="all")      # a `MetadataTable`
+page(workspace; first=1, count=40, sort="label", groupby=Dict("Run" => true), expanded=["w1"])    # a `TreeView`
+page(workspace; first=1, count=40, shelf="inbox", id="/inbox")          # the address `inbox`
 ```
 
 - `sort` is a SQL `ORDER BY` and `filter` a SQL condition on the items (see [`TreeView`](@ref)).
@@ -138,23 +142,25 @@ page(workspace, "/inbox"; rows=1:40, shelf="inbox")                         # th
   `groupby` gives a flat list.
 - `given` holds the ids of the input of the view, or is `nothing` for every item of the workspace.
 - `group` gives the members of this group instead, whatever the filter, sorted at each call.
+- `id` is the id of the view whose order the workspace keeps. The views that the workspace does not hold
+  share one order.
 
 The other columns have one value for each item of the page: its `depth` in the tree, whether its members
 show under it (`expanded`), the `count` of its members, and whether it passes the filter or is in a group that
 does (`passes`). The workspace keeps the order of the items of the view, so a page takes the time of its
 own items (see [`ordered!`](@ref)).
 """
-function page(workspace::Workspace, id::AbstractString; rows=nothing, sort::AbstractString="", filter::AbstractString="", shelf::AbstractString="tree",
+function page(workspace::Workspace; first::Integer=1, count::Union{Nothing,Integer}=nothing, sort::AbstractString="", filter::AbstractString="", shelf::AbstractString="tree",
     groupby::Union{Nothing,AbstractDict}=nothing, expanded::Vector{String}=String[], collapsed::Vector{String}=String[],
-    given::Union{Nothing,Vector{String}}=nothing, group=nothing)
-    id, asked = String(id), (; sort, filter, shelf, groupby, expanded, collapsed, given)
+    given::Union{Nothing,Vector{String}}=nothing, group::AbstractString="", id::String=READ_VIEW[])
+    asked = (; sort, filter, shelf, groupby, expanded, collapsed, given)
     order, version = view_order(workspace, id), published(workspace)
     found = (id=String[], depth=Int[], expanded=Bool[], passes=Bool[])
     return read_tables(written_table(workspace)) do run, stage
         @lock order.lock try
             ordered!(run, stage, workspace, id, order, asked)
             order.shape === nothing && (order.shape = shaped(order, asked))
-            if group === nothing
+            if isempty(group)
                 file, shape = orders_file(workspace), order.shape
                 ## The ids at the positions `span` of the list of `shape`, with whether each passes the filter.
                 fetch = function (shape, span)
@@ -168,7 +174,7 @@ function page(workspace::Workspace, id::AbstractString; rows=nothing, sort::Abst
                 shape = Shown(String(group), "all", 0, length(members), Int[], Shown[], Int[], length(members), true)
                 fetch = (_, span) -> (members[span], fill(false, length(span)))
             end
-            range = within(rows, shape.height)
+            range = span(first, count, shape.height)
             isempty(range) || add!(found, shape, 1, range, fetch)
             return (; total=shape.height, found..., count=counted!(run, workspace, id, order, asked, version, found.id))
         catch
@@ -178,6 +184,10 @@ function page(workspace::Workspace, id::AbstractString; rows=nothing, sort::Abst
         end
     end
 end
+
+# The positions of at most `count` items from `first` on, among `total`.
+span(first::Integer, count::Union{Nothing,Integer}, total::Integer)::UnitRange{Int} =
+    max(first, 1):(count === nothing ? total : min(total, max(first, 1) + max(count, 0) - 1))
 
 # The number of the items that show under each item of `ids`.
 function counted!(run, workspace::Workspace, id, order::ViewOrder, asked, version::Version, ids::Vector{String})::Vector{Int}

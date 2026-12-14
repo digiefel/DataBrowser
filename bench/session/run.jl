@@ -29,7 +29,7 @@ const WATCH = get(ENV, "SESSION_WATCH_TREE", "1") == "1"
 const OUT = mkpath(joinpath(@__DIR__, "..", "results", "session-$(REAL ? "real" : ITEMS)-$(THREADS)t" *
     (haskey(ENV, "SESSION_TREE_MIB") ? "-tree$(ENV["SESSION_TREE_MIB"])" : "") * (WATCH ? "" : "-unwatched") * (TRACE ? "-trace" : "")))
 const FOLDER = REAL ? dirname(PROJECT) : mktempdir()
-const TREE, DATA = "view/tree/input/items", "view/data/input/items"
+const TREE, DATA = "view/tree/content", "view/data/input/items"
 const PAGE = 99
 if !REAL
     cp(joinpath(@__DIR__, "smooth.jl"), joinpath(FOLDER, "smooth.jl"))
@@ -88,8 +88,8 @@ end
 
 # ## What a person does
 
-"""The tree on screen: the rows `rows` as the last reply gave them."""
-page(client, rows=0:PAGE) = table(read(client, TREE; rows=[first(rows), last(rows)]))
+"""At most `count` items of the tree, from the item `first` on."""
+page(client, first=1, count=PAGE) = Arrow.Table(read(client, TREE; first, count)["content"]["items"])
 
 """The seconds until a window shows the data of the item `x`, which may have to be read and processed."""
 function show_data(client, x)
@@ -112,7 +112,7 @@ host answers the messages of a client in their order, so the page is of the new 
 function change_tree(client, state, value)
     started = time()
     write!(client, "view/tree/state/$state", value)
-    reply = read(client, TREE; rows=[0, PAGE])
+    reply = read(client, TREE; first=1, count=PAGE)
     return time() - started, reply
 end
 
@@ -143,7 +143,7 @@ function connect(host, session)
     end
     client = Client(value["path"])
     foreach(address -> subscribe(client, address), ("views", "layout", "status", "failed", "inbox", TREE,
-        "view/tree/output/selection", "view/tree/state/expanded", "view/metadata/input/items", DATA))
+        "view/tree/output/selection", "view/tree/state/expanded", "view/metadata/content", DATA))
     foreach(address -> read(client, address), ("layout", "views", "status"))
     record(session, "client connected", time() - host.started)
     return client
@@ -159,7 +159,7 @@ function follow(client, host, session)
     seen = -1
     while true
         if inbox === nothing
-            total = read(client, "inbox"; rows=[0, 24])["total"]
+            total = read(client, "inbox"; first=1, count=24)["total"]
             total > 0 && (inbox = time() - host.started; record(session, "placeholder items listed", inbox; total))
         end
         if WATCH && revision(client, TREE) > seen
@@ -239,11 +239,11 @@ function browse(client, host, session, rng)
     ## A change of the tree that fails leaves its state changed, as in a window.
     change(name, state, value) = attempt(session, name) do
         (seconds, reply) = change_tree(client, state, value)
-        record(session, name, seconds; total=reply["total"])
-        reply["total"]
+        record(session, name, seconds; total=reply["content"]["total"])
+        reply["content"]["total"]
     end
     scroll(name, starts) = attempt(session, name) do
-        spread(session, name, [(s = time(); page(client, r:r+PAGE); time() - s) for r in starts])
+        spread(session, name, [(s = time(); page(client, r + 1); time() - s) for r in starts])
     end
     ## Every item at the first level, as a person sees a flat list.
     kinds = table(read(client, "grouptypes"))
@@ -276,7 +276,7 @@ const RUNS = String[]
 function choose!(client, rng)
     kinds = table(read(client, "grouptypes"))
     (_, reply) = change_tree(client, "groupby", Dict(k => false for k in kinds.kind))
-    lines = page(client, 0:reply["total"])
+    lines = page(client, 1, reply["content"]["total"])
     ## An item whose code throws has no data, and no plot.
     for x in shuffle(rng, [x for (x, group) in zip(lines.id, lines.group) if !group && occursin("#pundfatigue:", x)])
         length(RUNS) == 60 && break

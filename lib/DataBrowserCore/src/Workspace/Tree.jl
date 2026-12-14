@@ -71,27 +71,12 @@
 # ```
 
 """
-    AllItems()
+    TreeView(; first=1, count=100, columns=String[], group="", groupby=Dict(), expanded=String[],
+        collapsed=String[], failed="hide", filter="", sort="label", selection=Selection([]))
 
-Every item that the sources and `process` give, groups included, in the order in which they came to
-the workspace. A source item whose read failed is one of them, and one whose read has given no
-result yet joins them once it has. Items that a script or a view assigns, such as a selection, are
-left out. As the input of a [`TreeView`](@ref), it gives the tree the items that are in no group
-that the tree groups by at its first level.
-
-`read` of an `AllItems` input gives the items in the order that the view keeps, and with `rows`,
-only these rows, as [`read`](@ref read(::Workspace, ::AbstractString)) describes.
-"""
-struct AllItems <: ViewInput end
-items(workspace::Workspace, ::AllItems)::Vector{String} =
-    read_tables((run, _) -> String.(run("SELECT id FROM states WHERE shelf IN ('tree', 'failed') ORDER BY position").id), written_table(workspace))
-
-"""
-    TreeView(; items=AllItems(), expanded=String[], failed="hide", scrollTop=0.0, groupby=Dict(),
-        sort="label", filter="", collapsed=String[])
-
-A view of kind `:tree`: a tree of the items of its input `items`, in which a group holds its members,
-for the groups that the tree groups by. An item shows under its nearest groups that the tree groups
+A view of kind `:tree`: a tree of every item that the sources and `process` give, in which a group holds
+its members, for the groups that the tree groups by. Items that a script or a view assigns, such as a
+selection, are left out. An item shows under its nearest groups that the tree groups
 by, and at the first level when it has none. An item in two groups, one of which holds the other,
 counts only the inner group. A group that is a member of itself, directly or through other groups,
 shows collapsed inside itself.
@@ -103,11 +88,12 @@ shows collapsed inside itself.
   members show under their own nearest groups. A project groups by no kind unless it says
   otherwise, so by default the tree is a flat list of every item, the groups among them. The
   address `grouptypes` lists the kinds of the groups of the workspace.
-- The input `items` gives the items at the first level of the tree. With [`AllItems`](@ref), they
-  are the items of the workspace that are in no group that the tree groups by, so that every other
-  item shows under its groups.
-- The state `expanded` holds the ids of the expanded groups, and the state `scrollTop` how far the
-  tree is scrolled, in pixels.
+- The states `first` and `count` say which part of the tree to read: at most `count` items, from the
+  item at the position `first`. A window writes the first item on screen to `first` once a scroll stops.
+- The state `columns` holds the names of the columns to read, and every column when it is empty.
+- The state `group`, the id of a group, gives the members of this group instead of the tree, whatever the
+  filter.
+- The state `expanded` holds the ids of the expanded groups.
 - The state `sort` orders the members of each group and the first level. It is the text of a
   SQL `ORDER BY` over the table `items` of `catalog.duckdb`, which has the columns `id`, `label`
   and one for each metadata key, such as `"pulse DESC, label"` (see [`query_items`](@ref)). Items
@@ -131,50 +117,45 @@ shows collapsed inside itself.
 - The output `selection` holds the ids of the items selected in the tree, as a [`Selection`](@ref).
   `TreeView(; selection=Selection(ids))` gives the ids that are selected at first.
 
-`read` of the input gives one row for each *line* of the tree, an item at one place of it, from the
-top down. Its columns are `id`; `label`; `depth`, which is 0 at the first level; `group`, whether
-ids show under the item, as under a group that the tree groups by; `expanded`; `count`, the number
-of the ids that show under the item;
+`read(workspace, tree)` gives `(; first, total, items)`. `items` is a table of the items from `first` on, from
+the top of the tree down: an item that shows under two groups is there twice. Its columns are
+`id`; `label`; `depth`, which is 0 at the first level; `group`, whether ids show under the item, as under a
+group that the tree groups by; `expanded`; `count`, the number of the ids that show under the item;
 `readiness`, one of `"CURRENT"`, `"WORKING"`, `"UNPROCESSED"`, `"OUTDATED"` and `"FAILED"`;
-`passes`, whether the item, or a group above it, passes the filters; and `color`, the colour of the
-tag of the item with the highest priority, as `"#rrggbb"`, or `""`. `total` is the number of lines,
-which counts the members of the opened groups only. A read with `group`, the id of a group, gives
-instead one line for each id that shows under the group, whatever the filters.
+`passes`, whether the item, or a group above it, passes the filter; and `color`, the colour of the
+tag of the item with the highest priority, as `"#rrggbb"`, or `""`. `total` is the number of all the items that
+the tree shows, which counts the members of the opened groups only.
 
 ```julia
-visualize!(workspace, TreeView(; sort="pulse DESC"); id="tree")
+read(workspace, TreeView(; first=101, count=50, sort="pulse DESC"))    # 50 items, with no window
+tree = visualize!(workspace, TreeView(; sort="pulse DESC"); id="tree")
 write!(workspace, "view/tree/state/expanded", ["run"])
-write!(workspace, "view/tree/state/sort", "label, pulse DESC")
 write!(workspace, "view/tree/state/filter", "pulse BETWEEN 2 AND 5 AND NOT contains(label, 'old')")
 write!(workspace, "view/tree/state/groupby", Dict("Folder" => true))
-read(workspace, "view/tree/input/items"; rows=1:40)
-read(workspace, "inbox"; rows=1:40)
+read(tree; first=1, count=40).items                                    # what a window shows
+read(tree; group="w1", count=1000, columns=["id"]).items.id            # the members of `w1`
 ```
 
-An item keeps its line while its computations run, finish or fail. A read waits until
+An item keeps its place while its computations run, finish or fail. A read waits until
 `catalog.duckdb` holds the items as the workspace published them last. The workspace keeps the order
-of the lines, also when it closes: after a change of the items, the next read moves only the items
+of the items of each of its views, also when it closes: after a change of the items, the next read moves only the items
 that changed, and after a group is expanded, it sorts only the members of that group. After a change
 of the sort or of the filter, the next read sorts every item. So does a change of the items when the
 filter compares an item with others, as `pulse > (SELECT avg(pulse) FROM items)` does.
 """
-## The defaults let a view that `databrowser.toml` kept without a state take its default.
-StructUtils.@defaults struct TreeView <: AbstractView
-    items::ViewInput
-    selection::SelectionOutput{AbstractDataItem}
-    expanded::Vector{String} = String[]
-    failed::String = "hide"
-    scrollTop::Float64 = 0.0
+Base.@kwdef struct TreeView <: AbstractView
+    selection::SelectionOutput{AbstractDataItem} = SelectionOutput{AbstractDataItem}()
+    first::Int = 1
+    count::Int = 100
+    columns::Vector{String} = String[]
+    group::String = ""
     groupby::Dict{String,Bool} = Dict{String,Bool}()
-    sort::String = "label"
-    filter::String = ""
+    expanded::Vector{String} = String[]
     collapsed::Vector{String} = String[]
+    failed::String = "hide"
+    filter::String = ""
+    sort::String = "label"
 end
-TreeView(; items=AllItems(), selection=SelectionOutput{AbstractDataItem}(), expanded::Vector{String}=String[], failed::AbstractString="hide", scrollTop::Real=0.0,
-    groupby::AbstractDict=Dict{String,Bool}(), sort::AbstractString="label", filter::AbstractString="",
-    collapsed::Vector{String}=String[]) =
-    TreeView(items, selection, expanded, failed, scrollTop, groupby,
-        sort, filter, collapsed)
 DataBrowserAPI.kind(::Type{TreeView}) = :tree
 
 # Where the trees show the item with the id key `x`: `:inbox` for a source item whose read has
@@ -238,45 +219,26 @@ function placement(workspace::Workspace, catalog::Catalog, x::IdKey)
         isempty(kinds) ? missing : join(sort!(kinds), '\n')
 end
 
-"""
-    lines(workspace, view::TreeView, id, rows) -> (total, table)
-
-Internal. The lines `rows` of the tree view `view`, which the workspace holds under `id`, as the
-`table` that [`read`](@ref read(::Workspace, ::AbstractString)) returns, and the number of all its lines. See [`TreeView`](@ref) for
-the columns and for the time that it takes. With `group`, the members of this group.
-"""
-function lines(workspace::Workspace, view::TreeView, id::AbstractString, rows; group=nothing)
-    views = workspace.views
-    ## Copies, as a later write can change the same vector.
-    state(name) = copy_state(views.values["view/$id/state/$name"])
-    (expanded, collapsed, sort, filter, groupby, failed) = @lock views.lock map(state, (:expanded, :collapsed, :sort, :filter, :groupby, :failed))
-    ## TODO(scale): a `Link` gives its ids to DuckDB after each change.
-    given = view.items isa AllItems || failed == "only" ? nothing : unique(items(workspace, view.items))
-    return tree_lines(workspace, page(workspace, id; rows, sort, filter, expanded, collapsed, given, group,
-        shelf=failed == "only" ? "failed" : failed == "show" ? "all" : "tree", groupby=failed == "only" ? nothing : groupby))
+function read(workspace::Workspace, tree::TreeView)
+    (; failed) = tree
+    found = page(workspace; tree.first, tree.count, tree.sort, tree.filter, tree.expanded, tree.collapsed, tree.group,
+        shelf=failed == "only" ? "failed" : failed == "show" ? "all" : "tree", groupby=failed == "only" ? nothing : tree.groupby)
+    return (; tree.first, found.total, items=tree_items(workspace, found, tree.columns))
 end
-copy_state(x) = x isa Union{AbstractVector,AbstractDict} ? copy(x) : x
 
-"""
-    shelf_lines(workspace, list, rows) -> (total, table)
-
-Internal. The lines `rows` of `list`, `inbox` or `failed`, which the addresses `inbox` and
-`failed` give: the source items whose read has given no result yet, or whose read failed, in the
-order of the source, with the columns of the lines of a tree.
-"""
-shelf_lines(workspace::Workspace, list::AbstractString, rows) = tree_lines(workspace, page(workspace, "/$list"; rows, shelf=list))
-
-# The text of each readiness, so that a line takes no new string for it.
+# The text of each readiness, so that an item takes no new string for it.
 const READINESS_TEXT = Tuple(string(r) for r in instances(Readiness))
 
-# The lines of the items of `found`, a page (see `page`), with what the workspace shows of each.
-function tree_lines(workspace::Workspace, found)
+# The items of `found`, a page (see `page`), with what a tree shows of each, as a table with the columns
+# `names`, or with every column when `names` is empty.
+function tree_items(workspace::Workspace, found, names)::TablePart
     version, tagged = published(workspace), (@atomic workspace.shared).tags
     rows = IdKey[idkey(version, x) for x in found.id]
     ## The colour of the tag of the item with the highest priority.
     color(shown) = isempty(shown) ? "" : "#" * bytes2hex(collect(first(shown).color))
-    return found.total, (; found.id, label=String[isnone(row) ? x : version.columns.label[row] for (x, row) in zip(found.id, rows)],
+    table = (; found.id, label=String[isnone(row) ? x : version.columns.label[row] for (x, row) in zip(found.id, rows)],
         found.depth, group=found.count .> 0, found.expanded, found.count,
         readiness=String[READINESS_TEXT[Integer(readiness(version.catalog, isnone(row) ? NO_COMPUTATION : version.columns.version[row]))+1] for row in rows],
         found.passes, color=String[color(tags(tagged, x)) for x in found.id])
+    return TablePart(table, isempty(names) ? collect(Symbol, keys(table)) : Symbol.(names))
 end

@@ -52,17 +52,20 @@ view it is:
   such as rows of a table.
 - A field of type `ViewOutput` is an output that holds any other value that the view writes, such
   as the range that a person draws in a plot.
-- A field of any other type is *state*: a value that the workspace keeps for the view, such as how
-  far a table is scrolled. The field holds the first value of the state.
+- A field of any other type is *state*: a value that the workspace keeps for the view, such as the
+  sort of a table. The field holds the first value of the state.
 
-`MetadataTable`, the table of metadata that DataBrowser provides, has one input, one output and five
+`MetadataTable`, the table of metadata that DataBrowser provides, has one input, one output and these
 states:
 
 ```julia
 struct MetadataTable <: AbstractView
-    items::ViewInput                # input: the items, one row for each
+    items::Union{Nothing,ViewInput} # input: the items, one row for each; `nothing` for every item
     selection::SelectionOutput{AbstractDataItem}    # output: the items selected in the table
-    scrollTop::Float64              # state: how far the table is scrolled, in pixels
+    first::Int                      # state: the position of the first item to read, 1 for the top
+    count::Int                      # state: the largest number of items to read
+    columns::Vector{String}         # state: the names of the columns to read, or empty for all
+    filter::String                  # state: which items to show, as a SQL condition, such as "pulse > 2"
     widths::Dict{String,Float64}    # state: the width of each resized column, in pixels
     order::Vector{String}           # state: the names of the columns, in the order to show them
     hidden::Vector{String}          # state: the names of the columns that the table does not show
@@ -101,8 +104,8 @@ DataBrowser provides these view types:
 
 | View type | Kind | Input | Output | State |
 | --- | --- | --- | --- | --- |
-| `MetadataTable` | `:metadata` | `items` | `selection` | `scrollTop`, `widths`, `order`, `hidden`, `sort` |
-| `TreeView` | `:tree` | `items` | `selection` | `expanded`, `failed`, `scrollTop`, `groupby`, `sort`, `filter`, `collapsed` |
+| `MetadataTable` | `:metadata` | `items` | `selection` | `first`, `count`, `columns`, `filter`, `widths`, `order`, `hidden`, `sort` |
+| `TreeView` | `:tree` | | `selection` | `first`, `count`, `columns`, `group`, `expanded`, `failed`, `groupby`, `sort`, `filter`, `collapsed` |
 | `PlotView` | `:plot` | `items` | | `plot`, `plots`, `limits` |
 | `SmartView` | `:smart` | `items` | `selection` | `views`, `expanded` |
 | `TableView` | `:table` | `items` | `selection` | |
@@ -206,12 +209,13 @@ The field of an input says where its items come from. It holds one of these valu
 | --- | --- |
 | `selection(tree)` | the items selected in the view `tree`; the input follows the selection as it changes |
 | `FixedItems(ids)` | the items with the ids `ids` |
-| `AllItems()` | every item that the sources and `process` give, groups included. It leaves out the source items whose read has given no result yet, and the items that a script or a view assigns, such as a selection |
 | `Computed(f, args...)` | the items that `f` returns; `f` can also return a value of its own, such as a table (see `Computed` in [the API reference](api.md)) |
 
-`PlotView()` and the view types that show data take no items unless you give them some, and `TreeView()` and
-`MetadataTable()` take `AllItems()`. In a tree, `AllItems()` puts at the first level the items that are
-in no group that the tree groups by, so every other item shows under its groups.
+`PlotView()` and the view types that show data take no items unless you give them some. `MetadataTable()` shows
+every item that the sources and `process` give, groups included, unless you give it some items. A `TreeView` has no input: it always
+shows every item. At its first level are the items that are in no group that the tree groups by, and every other item shows
+under its groups. Both leave out the source items whose read has given no result yet, and the items that a
+script or a view assigns, such as a selection.
 
 ```julia
 visualize!(workspace, PlotView(; items=FixedItems(files[1:1])); id="reference")
@@ -333,12 +337,44 @@ For the view `metadata` of the example:
 | `viewtypes` | one row for each view type that a client can add | a method is defined, such as by a package that loads |
 | `layout` | the value that a client wrote last | a client writes it |
 | `view/metadata/input/items` | the items of the input, one row for each | the input has other items, or one of its items gets a new result, label, tags or metadata |
+| `view/metadata/content` | what the view shows | an input of the view gets a new revision, or one of its states is written; for a view without inputs, any item of the workspace changes |
 | `view/metadata/output/selection` | the ids of the items selected in the table | the selection changes, in this view, another view that shares it, or a script |
-| `view/metadata/state/scrollTop` | the value that the view wrote last, `0.0` at first | the view writes it |
+| `view/metadata/state/first` | the value that the view wrote last, `1` at first | the view writes it |
 | `view/metadata/label` | the label of the view: the one written last, else the one given to `visualize!`, else the id | a client writes it |
 
 A change of a selection also gives a new revision to each input that follows it: in the example,
 a click in the tree gives `view/plot/input/items` a new revision.
+
+## Reading what a view shows
+
+`read(workspace, view)` reads the items of the workspace through a view, and returns what the view shows. The states of the
+view say what to read, so a script can read any part of a tree or a table, with no window:
+
+```julia
+found = read(workspace, TreeView(; first=1, count=50, sort="label DESC"))
+found.items.label    # the labels of the first 50 items of the tree, at most
+found.total          # the number of all the items that the tree shows
+
+read(workspace, MetadataTable(; count=30, columns=["id", "device"], sort="device, label DESC")).cells
+read(workspace, MetadataTable(; count=30, sort="lower(label)")).cells    # without regard to case
+```
+
+`sort` is the text of a SQL `ORDER BY`, and `filter` a SQL condition, over a table of the items with the columns `id`, `label`
+and one for each metadata key. Any expression that DuckDB can run works, and DuckDB does the sorting.
+
+For a view of the workspace, `read` takes what `visualize!` returned. Each state has the value written last, as in the
+window, and a keyword gives another one for this read alone:
+
+```julia
+read(tree).total                                # as the window shows the tree now
+read(tree; first=101, count=50).items           # the next items, with the same sort and filter
+```
+
+When you declare a view type of your own that shows items, give it a method of `read`. The method returns any value:
+
+```julia
+Base.read(workspace, view::NoteView) = (; view.text, labels=workspace[items(workspace, view.items)].label)
+```
 
 ## Reading and writing from Julia
 
@@ -358,22 +394,12 @@ found.table.label    # the labels of the first 30 items, at most
 found.total          # the number of items of the input
 ```
 
-A read of items can also sort them. `sort` is the text of a SQL `ORDER BY` over the table `items`
-of `catalog.duckdb`, which has the columns `id`, `label` and one for each metadata key, so any
-expression that DuckDB can order by works. Any view can sort its items this way, and DuckDB does
-the sorting, so a client reads only the rows on screen:
-
-```julia
-read(workspace, "view/metadata/input/items"; rows=1:30, sort="device, label DESC")
-read(workspace, "view/metadata/input/items"; rows=1:30, sort="lower(label)")   # without regard to case
-```
-
 What `read` returns depends on the address:
 
 | Address | `kind` | The reply holds |
 | --- | --- | --- |
 | an input | `:items` | `table`, with one row for each item and the columns `id`, `label`, `groups`, `tags`, one for each metadata key of the workspace, and `readiness`, which is `"FAILED"` for an item that failed |
-| the input of a `TreeView` | `:items` | `table`, with one row for each *line*, an item at one place of the tree, and the columns `id`, `label`, `depth`, `group`, `expanded`, `count`, `readiness` |
+| the content of a view | `:content` | `content`, what `read(workspace, view)` returns (see [Reading what a view shows](#Reading-what-a-view-shows)) |
 | an input, with `path=[id, "data"]` | the kind of the data | a part of the data of the item with that id |
 | an input, with a `path` that starts with the id of an item that failed | `:failure` | `message`, the text of the error |
 | an output that holds a selection | `:array` or `:structure` | the ids of the selected items, or the indices of the selected part of each item, by its id |
@@ -453,12 +479,11 @@ write!(workspace, "view/table/state/hidden", ["id", "groups", "tags"])    # hide
 ```
 
 A client expands a group of a tree by writing the state `expanded`, which holds the ids of the
-expanded groups. The first line of the tree of the example is the group of the folder:
+expanded groups. The first item of the tree of the example is the group of the folder:
 
 ```julia
-lines = read(workspace, "view/tree/input/items").table
-write!(workspace, "view/tree/state/expanded", [lines.id[1]])
-read(workspace, "view/tree/input/items").total    # 3: the group and its two members
+write!(workspace, "view/tree/state/expanded", [read(tree).items.id[1]])
+read(tree).total    # 3: the group and its two members
 ```
 
 The state `groupby` says which groups the tree groups by. Each group has a *kind*, the name of the

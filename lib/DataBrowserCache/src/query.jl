@@ -262,6 +262,8 @@ until a later call replaces them, so a later call of `f` can read what an earlie
 function read_tables(f, table::ItemDatabase)
     @lock table.reading begin
         connection = table.reader
+        ## DuckDB crashes Julia when a closed connection runs a query.
+        isopen(connection) || error("The tables of the items are closed, as their workspace is")
         ## Close each result at once: until then DuckDB keeps the memory of its statement, which counts
         ## towards the memory limit of the next ones.
         function run(sql, parameters=())

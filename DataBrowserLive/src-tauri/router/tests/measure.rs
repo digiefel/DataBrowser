@@ -44,7 +44,7 @@ fn measure() {
     let router = Router::new(vec![Host { prefix: "".into(), socket: format!("{sockets}-host.sock").into(), start: None }]);
 
     // The workspace computes the wide table while an address subscribes to it.
-    let wide = "view/wide/input/rows";
+    let wide = "view/wide/input/items";
     let subscription = router.subscribe(wide, |_| ()).unwrap();
     let rows = |first: u64, last: u64| Value::Map(vec![("rows".into(), Value::Array(vec![first.into(), last.into()]))]);
     loop {
@@ -57,7 +57,7 @@ fn measure() {
     // The time at which each revision of the state reaches its subscriber.
     let arrivals = Arc::new(Mutex::new(Vec::<(u64, f64)>::new()));
     let seen = arrivals.clone();
-    router.subscribe("view/table/state/scrollTop", move |revision| {
+    router.subscribe("view/table/state/first", move |revision| {
         seen.lock().unwrap().push((revision, SystemTime::now().duration_since(UNIX_EPOCH).unwrap().as_secs_f64()));
     }).unwrap();
 

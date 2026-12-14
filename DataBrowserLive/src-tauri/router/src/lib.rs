@@ -1,7 +1,7 @@
 //! The router: the runtime interface for a client, between its views and the hosts.
 //!
 //! A *host* is a process that holds values, such as the Julia process of a workspace. Each value
-//! has an *address*, a string such as `views` or `view/table/input/rows`, and a host owns the
+//! has an *address*, a string such as `views` or `view/table/input/items`, and a host owns the
 //! addresses that start with its prefix. A [`Router`] connects to every host and sends each
 //! `subscribe`, `read`, `write` and `request` to the host that owns its address:
 //!

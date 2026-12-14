@@ -151,10 +151,8 @@ Base.@kwdef struct TreeView <: AbstractView
 end
 ```
 
-Its `read` returns `(; first, total, items)`, where `items` has the same columns as a read of the
-tree today. To find the items, it uses the order that the tree keeps (see [4.4](#44-how-core-answers-a-page)).
-A script can also read a tree that no window shows. A tree shows all items of the workspace, so it needs no input, and `AllItems` goes away.
-Core's `read` no longer needs a special case for the tree.
+Its `read` returns `(; first, total, items)`, as today. To find the items, it uses the order that the tree keeps (see [4.4](#44-how-core-answers-a-page)).
+A script can also read a tree that no window shows. A tree shows all items of the workspace, so it needs no input.
 
 `MetadataTable` works the same way. It returns `(; first, total, names, cells)`, and its fields
 include `first`, `count`, `columns`, `filter`, `search` and `sort`. Its field
@@ -955,8 +953,8 @@ its `mime`, as in `view.read({ mime: 'image/svg+xml' })`.
 | a Makie figure | an object whose `show(el, { limits, zoomed })` draws it, applies `limits`, and calls `zoomed(limits)` after a zoom or pan |
 
 Any other value, such as a function, gives an error that says which field has it. These rules use
-MessagePack, which the messages use today, so content has no need for Arrow. Tables at other
-addresses, such as `timeline`, still use Arrow. Other clients can change content into types of
+MessagePack, which the messages use today, so content has no need for Arrow. Today the tables in the content of a tree and of a
+metadata table are Arrow, as are the tables at other addresses, such as `timeline`. Other clients can change content into types of
 their own language, and a Julia client gets the content itself.
 
 ### 7.3 Makie and other clients
@@ -1017,7 +1015,7 @@ If the view is still the default, the write saves it under the name of that type
 
 The first step adds one new view and leaves every existing view as it is. It builds:
 
-1. the address for content, in Core, and a task for each read, in the host;
+1. a task for each read, in the host (Core already has the address for content);
 2. `view.state`, `view.write`, `view.select`, `view.subscribe` and the mod object, in DBLive, for
    this view;
 3. `items(workspace, view.selection)`, `groups(workspace, id)` and `members(workspace, id)`;

@@ -13,16 +13,16 @@ register_item!(project, :iv; detect=file -> endswith(file.filename, ".csv"),
     read=file -> DataFrame(CSV.File(file.filepath; ntasks=1)), label=(data, metadata) -> metadata[:filename])
 workspace = open_workspace(project; cache=false)
 wait_workspace_idle!(workspace)
-visualize!(workspace, TableView(); id="table")
-visualize!(workspace, TableView(; rows=Computed(wide, Link("table", :selection))); id="wide")
+visualize!(workspace, MetadataTable(); id="table")
+visualize!(workspace, TableView(; items=Computed(wide, Link("table", :selection))); id="wide")
 server = DataBrowser.serve(workspace)
 println("Runtime interface at ", DataBrowser.sockets(workspace))
 for line in eachline(stdin)
     times = Float64[]
-    before = read(workspace, "view/table/state/scrollTop").revision
+    before = read(workspace, "view/table/state/first").revision
     for i in 1:parse(Int, line)
         push!(times, time())
-        write!(workspace, "view/table/state/scrollTop", Float64(i))
+        write!(workspace, "view/table/state/first", i)
         sleep(0.005)
     end
     println(before, " ", join(times, ","))
