@@ -179,7 +179,7 @@ end
     end
 end
 
-# The readings of this project have no store, so the group of a file gets them by reading the file again.
+# The readings of this project have no store, so a group gets them by reading their source item again.
 struct UnstoredProject <: API.AbstractProject
     root::String
 end
@@ -191,7 +191,7 @@ API.read(::UnstoredProject, source::DirectorySource, file::SourceFile) = API.rea
 API.process(::UnstoredProject, file::ReadingFile, readings::AbstractVector{Reading}) =
     Total(API.id(file), API.members(file), sum_of(readings))
 
-@testset "a group reads a file once for all its items whose data is not stored" begin
+@testset "a group reads a source item once for all its items whose data is not stored" begin
     mktempdir() do dir
         write(joinpath(mkpath(joinpath(dir, "files")), "a.dat"), "a 1\nb 2\nc 3\nd 4")
         reads = READS[]

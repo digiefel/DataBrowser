@@ -452,7 +452,7 @@ function fetch_argument(workspace::Workspace, x::Stored)
     return x.id == "" ? result : pick(result, x.id)
 end
 function fetch_argument(workspace::Workspace, xs::Vector{Stored})
-    ## One computation can give many of the values, as the read of a file with many items: it runs
+    ## One computation can give many of the values, as the read of a source item that gives many items: it runs
     ## once for all those that their stores lost.
     computed = Dict{ComputationKey,Any}()
     return Any[found !== nothing ? something(found) :
