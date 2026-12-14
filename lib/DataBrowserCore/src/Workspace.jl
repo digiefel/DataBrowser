@@ -23,7 +23,7 @@ using Base.ScopedValues: ScopedValue, with
 using ..CodeRevisions: CodeRevision, code_revision
 using DataBrowserAPI: metadata_dict
 
-using DataBrowserCache: ProjectCacheSchemaError, MemoryCache, drop!
+using DataBrowserCache: ProjectCacheSchemaError, MemoryCache, drop!, safe_copy
 import DataBrowserCache
 import DataBrowserCache: query_items, read_tables, checkpoint!, edit!, ItemDatabase, ItemRow
 import DataBrowserAnnotations: Tags
@@ -562,6 +562,10 @@ mutable struct Workspace
     failure::Union{Nothing,Exception}
     ## The jobs that the bookkeeper took back from a worker, to give to another.
     revoked::Vector{Job}
+    ## The results that are made again now, by their computations and revisions, and the jobs of those
+    ## that wait for a worker. Only the bookkeeper uses both.
+    remaking::Dict{Tuple{ComputationKey,UInt64},Remake}
+    remakes::Vector{Job}
     ## The id keys of the items whose cells changed since the last publish.
     changed::Vector{IdKey}
     ## Jobs that run now, and jobs that ended since the workspace opened; and as `work_counts` gives
@@ -637,7 +641,8 @@ function Workspace(
     base = max(round(Int, 1000time()), catalog_file === nothing ? 0 : (@atomic catalog_file.generation) + 1)
     workspace = Workspace(
         project, OpenSource[], folder, locked, catalog,
-        Worker[], nothing, false, Base.Event(true), Any[], Threads.SpinLock(), false, nothing, Job[], IdKey[], 0, 0, (0, 0, 0),
+        Worker[], nothing, false, Base.Event(true), Any[], Threads.SpinLock(), false, nothing, Job[],
+        Dict{Tuple{ComputationKey,UInt64},Remake}(), Job[], IdKey[], 0, 0, (0, 0, 0),
         Tuple{AbstractStore,Type,UInt64}[], 0, IdDict{Type,Tuple{Float64,Int}}(), limit_bytes(get(views.values, "cache_memory_limit", CACHE_MEMORY_LIMIT)), false,
         Stores(project, cache_state),
         ## Opening `catalog.duckdb` takes milliseconds, which opening does not wait for.

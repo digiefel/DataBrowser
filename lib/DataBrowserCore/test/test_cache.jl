@@ -98,3 +98,61 @@ end
         end
     end
 end
+
+# A project whose 24 items each take a long `process`, for the test of interactive work.
+struct LongProject <: AbstractProject end
+struct LongItem{S} <: AbstractDataItem
+    name::String
+end
+const LONG_RUNNING, LONG_MOST, LONG_DONE = Threads.Atomic{Int}(0), Threads.Atomic{Int}(0), Threads.Atomic{Int}(0)
+DataBrowserAPI.project_name(::LongProject) = "long"
+DataBrowserAPI.sources(::LongProject) = [CacheSource()]
+DataBrowserAPI.id(item::LongItem) = item.name
+DataBrowserAPI.data(::LongItem) = nothing
+DataBrowserAPI.eager(::LongProject, ::LongItem{:read}) = true
+DataBrowserAPI.read(::LongProject, ::CacheSource, item::CacheSourceItem) =
+    parse(Int, item.name) <= 24 ? [LongItem{:read}(item.name)] : LongItem{:read}[]
+function DataBrowserAPI.process(::LongProject, item::LongItem{:read})
+    Threads.atomic_max!(LONG_MOST, Threads.atomic_add!(LONG_RUNNING, 1) + 1)
+    sleep(0.4)
+    Threads.atomic_sub!(LONG_RUNNING, 1)
+    Threads.atomic_add!(LONG_DONE, 1)
+    return LongItem{:processed}(item.name)
+end
+
+@testset "long calls leave a worker free for interactive work" begin
+    workspace = W.open_workspace(LongProject(); cache=false)
+    try
+        workers = length(workspace.workers)
+        # The first call tells that the calls take long.
+        @test timedwait(() -> LONG_DONE[] >= workers, 60; pollint=0.01) === :ok
+        LONG_MOST[] = 0
+        before = LONG_DONE[]
+        # One after the other, while the long calls run: each waits for no more than one of them.
+        @test [evaluate(workspace, Computation(+, n, 1)) for n in 1:5] == 2:6
+        workers > 2 && @test LONG_DONE[] - before <= workers && LONG_DONE[] < 24
+        W.wait_workspace_idle!(workspace)
+        @test LONG_DONE[] == 24
+        workers > 1 && @test LONG_MOST[] < workers
+    finally
+        W.close_workspace!(workspace)
+    end
+end
+
+const REMADE = Threads.Atomic{Int}(0)
+remade(n) = (Threads.atomic_add!(REMADE, 1); sleep(0.2); fill(n, 10))
+@testset "several scripts that need the same dropped data have it made again once" begin
+    workspace = W.open_workspace(CacheProject(false); cache=false)
+    try
+        result = Computation(remade, 1)
+        evaluate(workspace, result)
+        c = W.key(workspace, result, nothing)
+        delete!(workspace.stores.cache_values, Vector{Int}, workspace.catalog.result[c])
+        REMADE[] = 0
+        taken = fetch.([Threads.@spawn(evaluate(workspace, result)) for _ in 1:4])
+        @test REMADE[] == 1
+        @test all(==(fill(1, 10)), taken) && !any(x -> x === taken[1], taken[2:4])
+    finally
+        W.close_workspace!(workspace)
+    end
+end

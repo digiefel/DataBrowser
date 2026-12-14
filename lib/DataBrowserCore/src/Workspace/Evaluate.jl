@@ -541,36 +541,75 @@ Compute the result of the computation `c` again, when it left its store or the c
 its stores, or in the cache while something else takes it.
 The computation stays computed: it ran before with the same revision. Its last execution is this
 one.
+
+A job of a worker makes the result itself, and waits when another task makes it already. For a view or a
+script, a worker makes it, in a job that goes before all others. A part of an item, as `view` gives it,
+is made at once, as it takes no time.
 """
 function recompute_unstored!(workspace::Workspace, c::ComputationKey)
-    job, at, places = onbookkeeper(workspace) do
+    here = any(worker -> worker.task === current_task(), workspace.workers)
+    remake = onbookkeeper(workspace) do
         catalog = workspace.catalog
-        ## The values of the result, by their ids, as the computation gave them.
-        Job(workspace, c, catalog.kind[c], nothing), catalog.result[c],
-            Dict(catalog.ids[catalog.idkey[v]] => (catalog.value_type[v], catalog.value_revision[v]) for v in values_of(catalog, c))
+        at = catalog.result[c]
+        found = get!(workspace.remaking, (c, at)) do
+            places = Dict{String,Tuple{Type,UInt64}}(catalog.ids[catalog.idkey[v]] => (catalog.value_type[v], catalog.value_revision[v]) for v in values_of(catalog, c))
+            new = Remake(Job(workspace, c, catalog.kind[c], nothing, at), places, false, Base.Event(), Base.Event(), 0, nothing)
+            here |= new.job.f in (view, pick, SubItem)
+            here || (push!(workspace.remakes, Job(c, REMAKE, new, Any[], (;), nothing, at, at)); catalog.queue.rush = true)
+            return new
+        end
+        found.takers += 1
+        return found
     end
-    arguments = Any[fetch_argument(workspace, x) for x in job.arguments]
-    started = time_ns()
-    output = Base.invokelatest(job.f, arguments...; job.settings...)
-    execution = ComputationExecution((time_ns() - started) / 1.0e9, now(), true)
-    ## A later run of the computation may have given another result meanwhile: this one is not kept.
-    ## The cache keeps it only for another consumer.
-    current, cached = onbookkeeper(workspace) do
-        catalog = workspace.catalog
-        catalog.result[c] == at || return (false, false)
-        catalog.execution[c] = execution
-        (true, kept(catalog, c) || consumed(catalog, c))
+    here || wait(remake.turn)
+    ## The workspace that closes wakes the tasks that wait, and no worker makes the result any more.
+    if (@atomicreplace remake.claimed false => true).success
+        make_again!(workspace, remake)
+    else
+        wait(remake.done)
     end
-    current || return output
-    ## The result of `evaluate` is one value, also a vector; a `read` or a `process` gives its items.
-    for x in (job.kind != EVALUATE && output isa AbstractVector ? output : (output,))
-        type, revision = job.kind == EVALUATE ? (typeof(x), at) : get(places, id(x), (Nothing, UInt64(0)))
-        place = workspace.stores[type]
-        place === nothing || place === workspace.stores.cache_values && !cached || write(place, revision, x)
+    remake.result isa Some || throw(remake.result)
+    output = something(remake.result)
+    return remake.takers == 1 ? output : safe_copy(output)
+end
+
+# Make the result of `remake`, claimed by this task, and give it to the tasks that wait.
+function make_again!(workspace::Workspace, remake::Remake)::Nothing
+    job, at = remake.job, remake.job.revision
+    c = job.computation
+    try
+        arguments = Any[fetch_argument(workspace, x) for x in job.arguments]
+        started = time_ns()
+        output = Base.invokelatest(job.f, arguments...; job.settings...)
+        execution = ComputationExecution((time_ns() - started) / 1.0e9, now(), true)
+        ## A later run of the computation may have given another result meanwhile: this one is not kept.
+        ## The cache keeps it only for another consumer.
+        current, cached = onbookkeeper(workspace) do
+            catalog = workspace.catalog
+            catalog.result[c] == at || return (false, false)
+            catalog.execution[c] = execution
+            (true, kept(catalog, c) || consumed(catalog, c))
+        end
+        ## The result of `evaluate` is one value, also a vector; a `read` or a `process` gives its items.
+        current && for x in (job.kind != EVALUATE && output isa AbstractVector ? output : (output,))
+            type, revision = job.kind == EVALUATE ? (typeof(x), at) : get(remake.places, id(x), (Nothing, UInt64(0)))
+            place = workspace.stores[type]
+            place === nothing || place === workspace.stores.cache_values && !cached || write(place, revision, x)
+        end
+        ## The last consumer can be done before the write.
+        cached && post!(() -> push!(workspace.catalog.released, c), workspace)
+        remake.result = Some(output)
+    catch error
+        remake.result = error
     end
-    ## The last consumer can be done before the write.
-    cached && post!(() -> push!(workspace.catalog.released, c), workspace)
-    return output
+    ## No task takes it from now on, so `takers` stays what it is.
+    try
+        onbookkeeper(() -> delete!(workspace.remaking, (c, at)), workspace)
+    finally
+        notify(remake.done)
+        notify(remake.turn)
+    end
+    return nothing
 end
 
 """

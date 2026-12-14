@@ -35,6 +35,18 @@
 # 3. the calls of `process` on the values that the project makes [`eager`](@ref), in the background
 #    (`BACKGROUND_ITEM`).
 #
+# Interactive work, the first of the three, starts on the next worker that is free: when some comes,
+# the bookkeeper takes back the other jobs that wait at the workers. So that a worker is free soon, the
+# calls that take more than `LONG_SECONDS`, as the earlier calls on the same type did, never occupy
+# all workers when there are two or more: one stays for interactive work, and runs the quick calls
+# meanwhile. With one worker, interactive work starts when the call that runs ends.
+#
+# ```text
+#   worker 1  ▐ long process ▌▐ long process ▌▐ long process ▌
+#   worker 2  ▐ long process ▌▐ long process ▌▐ long process ▌
+#   worker 3  ▐read▌▐read▌      ▐ what a person selected ▌▐read▌
+# ```
+#
 # A computation whose input is not current yet requests it with its own priority, and waits for it.
 # A group process waits only for the member computations that are queued or run already: it takes
 # the latest version of each member that has a result, or that will have one soon.
@@ -53,7 +65,7 @@
 # every job that takes a value reads it from its store. A value whose type has no store goes to the
 # cache of the workspace, where it stays while something still has to take it (see
 # [`Consumers.jl`](Consumers.md)). A value that left the cache or its store is computed again when
-# needed.
+# needed: by the job that takes it, or for a view or a script, by a job that goes before all others.
 # Each store copies a value when it takes it and when it gives it out, so no computation can change
 # a value that another one receives.
 # TODO: a store that saves more slowly than the workers compute, as a `DuckDBStore` with large
@@ -68,6 +80,8 @@
 const DEPTH = 32
 # How long a job runs before the bookkeeper gives the jobs that wait behind it to another worker.
 const REVOKE_SECONDS = 0.05
+# The seconds from which a call takes long: such calls leave one worker free (see `pass!`).
+const LONG_SECONDS = 0.25
 # How long a task that finds no work looks again before it sleeps.
 const SPIN_NS = 50_000
 # The longest time that the bookkeeper keeps the interactive thread while it has work (see `bookkeep!`).
@@ -186,6 +200,8 @@ function start_workers!(workspace::Workspace)::Nothing
     end
     @atomic workspace.stopping = false
     workspace.failure = nothing
+    empty!(workspace.remaking)
+    empty!(workspace.remakes)
     workspace.bookkeeper = interactive ? (Threads.@spawn :interactive bookkeep!(workspace)) : (Threads.@spawn bookkeep!(workspace))
     return nothing
 end
@@ -280,6 +296,10 @@ A result `isequal` to the last result of the computation is the `same`: the comp
 revision of its last result.
 """
 function run_job!(workspace::Workspace, worker::Worker, job::Job)::Done
+    if job.kind == REMAKE
+        (@atomicreplace job.f.claimed false => true).success && make_again!(workspace, job.f)
+        return Done(job, false, 0, nothing, nothing, nothing, true, nothing)
+    end
     started = time_ns()
     ## A source that fails to give a source item again fails the read, as `read` would.
     arguments = try
@@ -512,26 +532,24 @@ function pass!(workspace::Workspace; dispatch::Bool=true)::Bool
         end
     end
     propagate!(workspace)
+    ## Once the workers stop, the tasks that wait for a result make it themselves.
+    dispatch || foreach(remake -> notify(remake.turn), values(workspace.remaking))
     if dispatch
         busy |= revoke!(workspace)
+        taken = count(worker -> occupied(workspace, worker), workspace.workers)
         for worker in workspace.workers
             given = false
             started = @atomic worker.started
-            ## A worker whose job runs for long gets no other job.
-            started != 0 && time_ns() - started > REVOKE_SECONDS * 1e9 && continue
+            ## A worker gets no other job while its job runs for long, or after a long one.
+            (started != 0 && time_ns() - started > REVOKE_SECONDS * 1e9 || occupied(workspace, worker)) && continue
             ## A worker that ran every job of its queue keeps up: the next workers get jobs only
             ## while the ones before them do not, and the others sleep.
             drained = isempty(worker.jobs)
+            ## The last worker without a long call gets one only for interactive work.
+            quick = length(workspace.workers) > 1 && taken >= length(workspace.workers) - 1
             while worker.out < DEPTH
-                c = pop!(catalog.queue)
-                ## A job taken back runs first when its priority is as high.
-                if !isempty(workspace.revoked) && (c == NO_COMPUTATION || catalog.priority[last(workspace.revoked).computation] >= catalog.priority[c])
-                    c == NO_COMPUTATION || enqueue!(catalog, c)
-                    c = pop!(workspace.revoked)
-                end
-                c isa Job || c == NO_COMPUTATION && break
-                job = c isa Job ? c : prepare_job!(workspace, c, reports)
-                job === NO_JOB && continue
+                job = next_job!(workspace, reports; quick)
+                job === NO_JOB && break
                 ## The slot that the job takes waits before the worker can see the job.
                 ring = worker.jobs
                 head = @atomic :monotonic ring.head.value
@@ -545,6 +563,7 @@ function pass!(workspace::Workspace; dispatch::Bool=true)::Bool
                 push!(worker.sent, (slot, job))
                 worker.out += 1
                 given = true
+                takes_long(catalog, job.computation) && (taken += 1; break)
             end
             given && (wake!(worker); busy = true)
             drained && break
@@ -565,14 +584,67 @@ function pass!(workspace::Workspace; dispatch::Bool=true)::Bool
     return busy
 end
 
+# The priority of a job.
+priority(workspace::Workspace, job::Job)::UInt8 = job.kind == REMAKE ? VIEWED_ITEM : workspace.catalog.priority[job.computation]
+
+# Whether the computation `c` takes long, as the earlier calls on values of the same type did, or for
+# one of `evaluate`, its last run.
+function takes_long(catalog::Catalog, c::ComputationKey)::Bool
+    t = catalog.tally[c]
+    if t == 0
+        last_run = catalog.execution[c]
+        return last_run !== nothing && last_run.duration > LONG_SECONDS
+    end
+    return catalog.type_counts[t].seconds > LONG_SECONDS * catalog.type_counts[t].jobs
+end
+
+# Whether a long call runs or waits at `worker`: the last job that it has, since it gets none after a long one.
+function occupied(workspace::Workspace, worker::Worker)::Bool
+    started = @atomic worker.started
+    started != 0 && time_ns() - started > LONG_SECONDS * 1e9 && return true
+    return !isempty(worker.sent) && takes_long(workspace.catalog, last(last(worker.sent)).computation)
+end
+
+"""
+    next_job!(workspace, reports; quick) -> Job
+
+The job to run next, or `NO_JOB`: the results to make again for a view or a script, then the jobs
+taken back and the computations of the queue, by their priorities. With `quick`, for the worker that
+stays free of long calls, it is no long call, except for interactive work.
+"""
+function next_job!(workspace::Workspace, reports::Vector{Any}; quick::Bool)::Job
+    catalog, revoked = workspace.catalog, workspace.revoked
+    isempty(workspace.remakes) || (workspace.running += 1; return popfirst!(workspace.remakes))
+    while true
+        c = pop!(catalog.queue; quick)
+        if quick && c != NO_COMPUTATION && catalog.priority[c] < VIEWED_ITEM && takes_long(catalog, c)
+            put_off!(catalog.queue, c, catalog.priority[c])
+            continue
+        end
+        ## A job taken back runs first when its priority is as high.
+        at = quick ? findlast(job -> priority(workspace, job) == VIEWED_ITEM || !takes_long(catalog, job.computation), revoked) : lastindex(revoked)
+        if at !== nothing && at > 0 && (c == NO_COMPUTATION || priority(workspace, revoked[at]) >= catalog.priority[c])
+            c == NO_COMPUTATION || enqueue!(catalog, c)
+            return popat!(revoked, at)
+        end
+        c == NO_COMPUTATION && return NO_JOB
+        job = prepare_job!(workspace, c, reports)
+        job === NO_JOB || return job
+    end
+end
+
 # Take back the jobs that wait behind a job that runs for longer than `REVOKE_SECONDS`, to give
-# them to another worker. A worker skips a job taken back.
+# them to another worker, and when interactive work came, all other jobs that wait. A worker skips a
+# job taken back.
 function revoke!(workspace::Workspace)::Bool
-    revoked = false
+    revoked, rush = false, workspace.catalog.queue.rush
+    workspace.catalog.queue.rush = false
     for worker in workspace.workers
         started = @atomic worker.started
-        (started != 0 && worker.out > 1 && time_ns() - started > REVOKE_SECONDS * 1e9) || continue
+        stuck = started != 0 && worker.out > 1 && time_ns() - started > REVOKE_SECONDS * 1e9
+        stuck || rush || continue
         filter!(worker.sent) do (slot, job)
+            stuck || priority(workspace, job) < VIEWED_ITEM || return true
             (@atomicreplace worker.claims[slot] QUEUED => REVOKED).success || return true
             pushfirst!(workspace.revoked, job)
             worker.out -= 1
@@ -581,7 +653,7 @@ function revoke!(workspace::Workspace)::Bool
         end
     end
     ## The last job runs first: the one of highest priority, and the first taken back among equals.
-    sort!(workspace.revoked; by=job -> workspace.catalog.priority[job.computation], alg=Base.Sort.DEFAULT_STABLE)
+    sort!(workspace.revoked; by=job -> priority(workspace, job), alg=Base.Sort.DEFAULT_STABLE)
     return revoked
 end
 
@@ -671,7 +743,7 @@ end
 # Count one more pass of the bookkeeper, idle or not, for `wait_workspace_idle!`.
 function record_pass!(workspace::Workspace, busy::Bool)::Nothing
     items = workspace.items
-    quiet = !busy && workspace.running == 0 && isempty(workspace.catalog.queue) && isempty(workspace.forgotten) &&
+    quiet = !busy && workspace.running == 0 && isempty(workspace.catalog.queue) && isempty(workspace.remakes) && isempty(workspace.forgotten) &&
         (@atomic workspace.deleting) == 0 && sources_listed(workspace)
     ## Without a reader that waits, a pass takes no lock.
     (quiet || busy) || return nothing
@@ -846,6 +918,8 @@ function demand!(catalog::Catalog, c::ComputationKey)::Nothing
         c = pop!(demanded)
         p = catalog.priority[c] = max(catalog.want[c], catalog.request[c])
         push!(catalog.turned, c)
+        ## Its job may wait at a worker, behind others.
+        p == VIEWED_ITEM && catalog.running[c] && (catalog.queue.rush = true)
         catalog.kind[c] == GROUP && catalog.request[c] > 0 && push!(catalog.asks, c)
         if catalog.waiting[c] == 0
             push!(catalog.ready, c)
@@ -1095,6 +1169,7 @@ function apply_done!(workspace::Workspace, worker::Worker, done::Done, reports::
     done.more === nothing || append!(outs, done.more)
     workspace.running -= 1
     workspace.completed += 1
+    job.kind == REMAKE && return nothing
     counters = workspace.timeline.counters
     job.kind == READ ? (@atomic :monotonic counters.reads += 1) :
         job.kind in (PROCESS, GROUP, MEMBER) && (@atomic :monotonic counters.processes += 1)

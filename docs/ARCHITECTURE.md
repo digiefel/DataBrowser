@@ -299,6 +299,28 @@ while the slow worker skips `REVOKED` slots once its active job ends. Thus a lon
 a visualizer waiting on another computation lets unrelated jobs queued behind it move to free
 workers.
 
+Interactive work, what a view shows or a script asks for, starts on the next worker that is free.
+Two rules see to it, with any number of workers and without a setting:
+
+- When interactive work comes, `revoke!` also takes back every other job that waits at a worker, so
+  nothing waits ahead of it.
+- When there are two or more workers, the calls that take more than `LONG_SECONDS` (`0.25` s) never
+  occupy all of them. `takes_long` knows such a call by the mean time of the earlier calls on values
+  of the same type. One worker stays for interactive work, and runs the quick calls of the queue
+  meanwhile. So the first calls on a new type can occupy every worker once.
+
+```text
+  worker 1  ▐ long process ▌▐ long process ▌▐ long process ▌
+  worker 2  ▐ long process ▌▐ long process ▌▐ long process ▌
+  worker 3  ▐read▌▐read▌      ▐ what a person selected ▌▐read▌
+```
+
+With one worker, interactive work starts when the call that runs ends.
+
+When a view or a script needs data that left the cache, `recompute_unstored!` asks for a job of kind
+`REMAKE`, which goes ahead of all others. A job that needs such data makes it itself. Either way, a
+`Remake` holds the result while it is made, so tasks that need the same data have it made once.
+
 ## The pipeline: items, versions, and groups
 
 ### Project methods and versions

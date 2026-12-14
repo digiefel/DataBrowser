@@ -670,27 +670,37 @@ end
 """
     PriorityQueue(levels)
 
-Computations waiting to run, grouped into priority buckets from 1 to `levels`, highest first.
-`push!(queue, c, priority)` places `c` in `priority` (or removes it when `priority == 0`);
-`pop!(queue)` returns the highest-priority computation, skipping stale entries; `delete!(queue, c)`
-removes `c`; `c in queue` reports whether `c` is queued.
+Computations waiting to run, by their priorities from 1 to `levels`, highest first.
+`push!(queue, c, priority)` places `c` in `priority` (or removes it when `priority == 0`), and sets
+`queue.rush` for the highest priority, that of interactive work. `put_off!(queue, c, priority)`
+places `c`, which takes long, after the others of its priority. `pop!(queue; quick=false)` returns
+the computation of highest priority, or with `quick` the highest of those not put off, skipping
+stale entries. `delete!(queue, c)` removes `c`; `c in queue` reports whether `c` is queued.
 """
 mutable struct PriorityQueue
     const buckets::Vector{Vector{ComputationKey}}
     const level::Column{UInt8,ComputationKey}
     count::Int
+    rush::Bool
 end
-PriorityQueue(levels::Integer) = PriorityQueue([ComputationKey[] for _ in 1:levels], Column{UInt8,ComputationKey}(0x00), 0)
+## Each priority `p` has two buckets: `2p` for its computations and `2p - 1` for those put off.
+PriorityQueue(levels::Integer) = PriorityQueue([ComputationKey[] for _ in 1:2levels], Column{UInt8,ComputationKey}(0x00), 0, false)
 
 Base.length(queue::PriorityQueue) = queue.count
 Base.isempty(queue::PriorityQueue) = queue.count == 0
 Base.in(c::ComputationKey, queue::PriorityQueue)::Bool = queue.level[c] != 0
 
 function Base.push!(queue::PriorityQueue, c::ComputationKey, p::UInt8)::PriorityQueue
-    queue.level[c] == p && return queue
-    (queue.level[c] == 0) == (p == 0) || (queue.count += p == 0 ? -1 : 1)
-    queue.level[c] = p
-    p == 0 || push!(queue.buckets[p], c)
+    2p == length(queue.buckets) && (queue.rush = true)
+    return place!(queue, c, 0x02 * p)
+end
+put_off!(queue::PriorityQueue, c::ComputationKey, p::UInt8)::PriorityQueue = place!(queue, c, 0x02 * p - 0x01)
+
+function place!(queue::PriorityQueue, c::ComputationKey, level::UInt8)::PriorityQueue
+    queue.level[c] == level && return queue
+    (queue.level[c] == 0) == (level == 0) || (queue.count += level == 0 ? -1 : 1)
+    queue.level[c] = level
+    level == 0 || push!(queue.buckets[level], c)
     return queue
 end
 
@@ -701,8 +711,8 @@ function Base.delete!(queue::PriorityQueue, c::ComputationKey)::PriorityQueue
     return queue
 end
 
-function Base.pop!(queue::PriorityQueue)::ComputationKey
-    for level in length(queue.buckets):-1:1
+function Base.pop!(queue::PriorityQueue; quick::Bool=false)::ComputationKey
+    for level in length(queue.buckets):(quick ? -2 : -1):1
         bucket = queue.buckets[level]
         while !isempty(bucket)
             c = pop!(bucket)
@@ -786,6 +796,26 @@ const NO_JOB = Job(NO_COMPUTATION, 0x00, nothing, Any[], (;), nothing, 0, 0)
 
 # A job that only describes values again: their labels, ids, members, metadata and `eager`.
 const DESCRIBE = 0x06
+
+# A job that makes a result again that left its store or the cache, for a view or a script (see `Remake`).
+const REMAKE = 0x07
+
+"""
+The result of a computation that left its store or the cache, while it is made again: the job that
+makes it, and `places`, the type and the revision of each of its values by their ids. The task that
+sets `claimed` first makes it, so that it is made once, and the others wait for `done`. The task of a
+view or a script first waits for `turn`, which comes when a worker made the result, or stops.
+`takers` counts them, and `result` is then `Some(result)`, or the exception.
+"""
+mutable struct Remake
+    const job::Job
+    const places::Dict{String,Tuple{Type,UInt64}}
+    @atomic claimed::Bool
+    const turn::Base.Event
+    const done::Base.Event
+    takers::Int
+    result::Any
+end
 
 # The code key of the list of the computations that failed, which `catalog.lmdb` keeps beside the
 # lists of each code key (see `code_lists`).
