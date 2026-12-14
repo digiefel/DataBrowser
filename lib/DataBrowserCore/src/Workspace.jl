@@ -244,6 +244,11 @@ function Catalog()
         changes=column(UInt32, UInt32(0), ComputationKey, computations),
         execution=column(Union{Nothing,ComputationExecution}, nothing, ComputationKey),
         pending=column(Bool, false, EdgeKey),
+        needs=column(Bool, false, ComputationKey),
+        consumers=ints(ComputationKey),
+        held=Dict{Union{IdKey,ComputationKey},Int}(),
+        turned=ComputationKey[],
+        released=ComputationKey[],
         process_methods=ProcessMethods[],
         code=IdDict{Type,Code}(),
         signatures=Dict{Tuple{UInt8,Int32,Int32},Type}(),
@@ -371,6 +376,8 @@ mutable struct Subscription
     sent::Int
     running::Bool
     @atomic closed::Bool
+    ## The event of the views, which wakes `tell!` when the subscription closes.
+    const event::Base.Event
 end
 
 """
@@ -394,6 +401,8 @@ mutable struct Views
     const computed::Dict{Computed,Any}
     ## The items that the reads of their data loaded last, the latest first; see `loaded`.
     const loaded::Vector{Any}
+    ## The items whose data each place shows, such as a window or an input of a view; see `shows!`.
+    const shown::Dict{String,Set{IdKey}}
     const lost::Vector{Pair{String,Any}}
     unsaved::Bool
     ## The errors that a read of `errors` last listed, with their computations in the order of the
@@ -570,8 +579,7 @@ mutable struct Workspace
     ## The number of full garbage collections when the workspace last looked at the memory of the
     ## process, or `typemax(Int)` while a task drops values.
     @atomic collections::Int
-    ## The store that the project chooses for each result type, or a `MemoryCache` when `storage`
-    ## throws.
+    ## The store that the project chooses for each result type, and the cache of the types without one.
     stores::Stores
     items::Items
     ## The shared state, and the lock that its writers take; see `share!`.
@@ -750,6 +758,7 @@ include("Workspace/Items.jl")
 include("Workspace/Tags.jl")
 include("Workspace/ItemTable.jl")
 include("Workspace/Engine.jl")
+include("Workspace/Consumers.jl")
 include("Workspace/Pipeline.jl")
 include("Workspace/Evaluate.jl")
 include("Workspace/Catalog.jl")

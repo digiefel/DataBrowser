@@ -449,7 +449,7 @@ the source, with `read(source, ids)`, for many ids at once. When neither gives i
 whose project keeps no store of its source items, the read stays stale until the source reports the
 source item again.
 
-Once a read has run, its source item leaves the `MemoryCache` if the source has a method of
+Once a read has run, its source item leaves the cache if the source has a method of
 `read(source, ids)`, since only another run of the read needs it. The source items of a stream
 without that method stay, and so do those in a durable store. When memory is short, the source items
 that stayed are the last values that the workspace drops from the cache.
@@ -677,6 +677,7 @@ and clears its outputs; `settle!` then wakes downstream readers in `propagate!`:
 | Page | Contents |
 | --- | --- |
 | [`Engine.jl`](code/lib/DataBrowserCore/src/Workspace/Engine.md) | Bookkeeper loop, worker loop, ring queues, job revocation, edges, `propagate!`, `demand!`, `decide!`, `prepare_job!`, `apply_done!`, `fail_computation!`, and the `delete_from_stores!` task |
+| [`Consumers.jl`](code/lib/DataBrowserCore/src/Workspace/Consumers.md) | What stays in the cache: `needs_inputs`, `consumed`, `drop_unneeded!`, `hold!`, `release!`, and `shows!` for views |
 | [`Tables.jl`](code/lib/DataBrowserCore/src/Workspace/Tables.md) | `Column`, `Links`, `Chain`, `IdTable`, `MetadataColumns`, `VersionTable`, `PriorityQueue`, `Stores`, `ComputationKey`, `ItemKey`, `State`, `Readiness`, `Job`, `Done`, `Out`, and `Catalog` |
 | [`Pipeline.jl`](code/lib/DataBrowserCore/src/Workspace/Pipeline.md) | Source items, `SourceGroup`, versions, group member resolution, conflict detection, and metadata columns |
 | [`Evaluate.jl`](code/lib/DataBrowserCore/src/Workspace/Evaluate.md) | Revisions, `reuse_if_unchanged!`, `DESCRIBE` jobs, `Stored`, `Members`, `recompute_unstored!`, stores, `check_code!`, and `evaluate` |
@@ -695,7 +696,7 @@ A workspace separates the catalog, computed values, tags, and view settings acro
 | --- | --- | --- |
 | The catalog (`Catalog`) | Saved after each pass to `<folder>/catalog.lmdb`, in LMDB databases of their own for each `project_name`; skipped with `open_workspace(...; cache=false)` | Restored for the same project when `cache=true` (and `rebuild=false`) |
 | Selections (`workspace[id] = …` and view outputs) | The `selections` database of `catalog.lmdb`; in `databrowser.toml` with `cache=false` | Kept, also by `rebuild=true` and a new catalog version |
-| `MemoryCache` (default `storage(project, T)`) | `KeyedValues` in Julia RAM | Lost; computations re-execute on demand when results are read |
+| The cache (values whose type has no store, the default) | A `MemoryCache` of the workspace, in Julia RAM, only while something still has to take them (see [What stays in the cache](#what-stays-in-the-cache)) | Lost; computations re-execute on demand when results are read |
 | `DuckDBStore` (`DataBrowserRecipes`, for what `process` gives) | `<folder>/<project name>.values.duckdb` (or project-chosen path) | Kept on disk (even when `open_workspace` receives `cache=false`, since `workspace.stores[T]` calls `storage(project, T)` unconditionally) |
 | Tags (`tags.txt`) | `<folder>/tags.txt`, one section per `project_name` | Written immediately by `tag!` and `untag!` |
 | Views and window layout (`databrowser.toml`) | `<folder>/databrowser.toml`, one section per `project_name` | Written ~1 s after `visualize!` or `write!`, and on close |
@@ -717,12 +718,40 @@ An `EVALUATE` computation stores its single result whole under `result[c]`. Five
 (which queries workspace tables on demand), a `Selection` and a `SubItem` (rebuilt on demand from
 their `ASSIGNED` computation), and `EVALUATE` calls whose function is `Base.view` or
 `DataBrowserCore.pick` (rebuilt on demand from their input item). When `storage(project, T)`
-returns `nothing`, values of type `T` stay unstored; when `storage` throws, `workspace.stores[T]`
-warns and falls back to a `MemoryCache` (unless `rebuild=true` catches a `ProjectCacheSchemaError`,
+returns `nothing`, as it does by default, `workspace.stores[T]` is the cache of the workspace; when
+`storage` throws, `workspace.stores[T]` warns and is a `MemoryCache` that keeps its values until the workspace closes (unless `rebuild=true` catches a `ProjectCacheSchemaError`,
 in which case it deletes the outdated DuckDB file and retries `storage`).
 
-The engine keeps no value of its own: every job that takes a value reads it from its store, as a
-`Stored`. A value that its store lost, or whose type has no store, is computed again when needed.
+Every job that takes a value reads it from its store or the cache, as a `Stored`. A value that is no
+longer there is computed again when needed.
+
+#### What stays in the cache
+
+A store saves data because the project wants it later. The cache belongs to the engine, and holds
+data only while something still has to take it, a *consumer*:
+
+| Consumer | Until |
+| --- | --- |
+| A computation that runs or waits to run, for the data of its inputs | It is computed, or nothing asks for it |
+| A view, for the items whose data it shows | It shows other items, or its last window closes |
+| A script that waits for items, as in `workspace[id]` | It has them |
+
+When the last consumer is done, the data leaves in the same pass of the bookkeeper. So what `read`
+gives leaves at once when no `process` takes it, and else once each `process` that is `eager` or
+asked for has taken it. A `process` that nothing asks for is no consumer, and neither is the
+selection of a tree: the view that shows the selected items is. The result of `evaluate` stays until
+the workspace closes, because a script asked the workspace to keep it.
+
+The items that one call gives stay or leave together. `Consumers.jl` counts the consumers of each
+computation: `needs[c]` says whether `c` needs its inputs, `consumers[c]` is the number of
+computations that need the data of `c`, and `held` counts the views and scripts that hold an item.
+`tell!` finds the items that a view no longer shows, and a plot window says which items it shows with
+`shows!`.
+
+This has two costs. After an edit of `read`, the engine can compare a new result with the last one
+only while the last one is in the cache or a store; else each `process` that takes it runs again,
+even if the result is equal. And when one member of a group without a store changes, the other members
+are read again for the `process` of the group.
 
 `DataBrowserCache` provides two `AbstractStore` implementations. Once a value goes into a store, it
 never changes: both stores pass each value through `safe_copy` when `write` takes it and when `read`
@@ -738,11 +767,11 @@ chain of computations whose functions change what they take and what they return
   waits for: 4,096 tries, chosen by the hash of the key, that never change once built. A write builds
   a new path to its value and swaps the root of its trie with one compare-and-swap, and a read
   follows the root it loads. Each entry keeps the time of its last use. `write` keeps a safe copy
-  without measuring it. The cache never drops a value by itself: the bookkeeper calls
-  `relieve_memory!` in each pass. After each full garbage collection, it compares
+  without measuring it. The bookkeeper deletes the values that nothing has to take, and calls
+  `relieve_memory!` in each pass for the others. After each full garbage collection, it compares
   `Base.gc_live_bytes()` with `memory_limit()` (a quarter of physical RAM, or half of Julia's
-  `--heap-size-hint` when it has one). Above that limit, a task drops a quarter of the values of all
-  the caches of the workspace together. `drop!` orders them by whether a job that runs or waits takes
+  `--heap-size-hint` when it has one). Above that limit, a task drops a quarter of the values of
+  the cache of the workspace. `drop!` orders them by whether a job that runs or waits takes
   them (`needed_values`), by the mean time of the jobs that gave values of their type (`computed`),
   to the nearest power of two, and by their last use. The next look comes after another full
   collection, since the memory of a dropped value is free only then.
@@ -778,14 +807,13 @@ chain of computations whose functions change what they take and what they return
   without closing, and runs `CHECKPOINT` to fold the write-ahead
   log into the database file.
 
-When `fetch_argument` reads a `Stored` reference whose value is absent from its store — after the workspace dropped it from a `MemoryCache`, after restarting with a `MemoryCache`, when `storage`
-returns `nothing`, or when `DuckDBStore` drops or fails to deserialize an entry —
+When `fetch_argument` reads a `Stored` reference whose value is absent from its store or the cache — after its last consumer was done, after restarting, or when `DuckDBStore` drops or fails to deserialize an entry —
 `recompute_unstored!(workspace, c)` recomputes it in the caller's own task: it calls `onbookkeeper`
 once to build `Job(workspace, c, ...)` together with `c`'s current result revision `at` and output
 `(value_type, value_revision)` map, recursively fetches inputs, and runs `job.f`. Afterward it
 checks on the bookkeeper that `catalog.result[c] == at`; if `c` has not produced a newer result in
-the meantime, it records `ComputationExecution` and writes the fresh output back to its store while
-`c` remains `COMPUTED`.
+the meantime, it records `ComputationExecution` and writes the fresh output back to its store, or to
+the cache if something else takes it, while `c` remains `COMPUTED`.
 
 ### Saving and reopening
 
@@ -1110,7 +1138,7 @@ the `detect`, `read` and `expand` callbacks. When an item registration includes 
 `BACKGROUND_ITEM` for an `eager` item) on the `RegisteredDataItem{kind,:read,0}` items that `read`
 gives, and produce `RegisteredDataItem{kind,:processed,1}` items. The stage, the last of these
 parameters, counts the `process` calls that led to a value. What `process` gives goes to the
-`DuckDBStore` of the project, and what `read` gives to the default `MemoryCache`. A registered project has two hierarchies of
+`DuckDBStore` of the project, and what `read` gives to the cache of the workspace. A registered project has two hierarchies of
 groups side by side: the source items and the collections. The read of a source item with members, such as a folder, gives a `SourceItemGroup` that lists the
 source items in it; the read of a source item that `expand` turns into several items also gives a
 `SourceItemGroup`, with the id of the source item, that lists these items; and the read of the whole

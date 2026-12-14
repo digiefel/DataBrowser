@@ -525,13 +525,13 @@ function subscribe(f, workspace::Workspace, address::AbstractString)::Subscripti
     views = workspace.views
     ## An address without a value throws here.
     revision(workspace, address)
-    subscription = Subscription(f, address, -1, false, false)
+    subscription = Subscription(f, address, -1, false, false, views.event)
     @lock views.lock push!(get!(() -> Subscription[], views.subscriptions, address), subscription)
     notify(views.event)
     return subscription
 end
 
-Base.close(subscription::Subscription)::Nothing = (@atomic subscription.closed = true; nothing)
+Base.close(subscription::Subscription)::Nothing = (@atomic subscription.closed = true; notify(subscription.event); nothing)
 
 """
     request(target, address, name, arguments)
@@ -717,9 +717,10 @@ function tell!(views::Views, workspace::Workspace)::Nothing
                 given = [input for name in fieldnames(typeof(view)) for input in (getfield(view, name),) if input isa ViewInput]
                 (isempty(given) ? !isempty(changed) : any(in(moved), given)) && raise!(views, "view/$x/content")
             end
+            closed = Set{String}()
             for (address, subscriptions) in views.subscriptions
                 filter!(subscription -> !(@atomic subscription.closed), subscriptions)
-                isempty(subscriptions) && continue
+                isempty(subscriptions) && (push!(closed, address); continue)
                 latest = get(views.revisions, address, 0)
                 for subscription in subscriptions
                     (subscription.running || subscription.sent >= latest) && continue
@@ -737,6 +738,16 @@ function tell!(views::Views, workspace::Workspace)::Nothing
                 end
             end
             filter!(found -> !isempty(found.second), views.subscriptions)
+            ## An input shows the data of an item until the last window of its view closes, the view
+            ## leaves, or the input holds the item no more.
+            inputs = Dict{String,ViewInput}(address => input for (address, input, _) in declared)
+            for (address, shown) in collect(views.shown)
+                startswith(address, "view/") || continue
+                input = address in closed ? nothing : get(inputs, address, nothing)
+                input === nothing || input in moved || continue
+                shows!(workspace, address, input === nothing ? Set{IdKey}() : filter(n -> version.columns.id[n] in followed[input].ids, shown))
+            end
+            filter!(kept -> any(((address, shown),) -> startswith(address, "view/") && kept.key in shown, views.shown), views.loaded)
         end
     end
 end
@@ -854,14 +865,20 @@ it asks for the item ahead of background work, as `processed` does, a task then 
 `materialize_items`, and `address` gets a new revision when the item is there, so that its
 subscribers read again. An item that failed gives its [`Failure`](@ref) in place of the item.
 
-The workspace keeps the 16 items that the reads loaded last, so the reads that follow take the
-time of the part that they read.
+The workspace keeps the 16 items that the reads loaded last, while a view shows them, so the reads
+that follow take the time of the part that they read.
 
 TODO: bound the kept items by their size in bytes.
 """
 function loaded(workspace::Workspace, address::AbstractString, id::AbstractString)
     views = workspace.views
     haskey(workspace, id) || error("The workspace has no item with the id '$id'")
+    ## The address shows the item from now on, so its data stays in the cache once it is there.
+    n = workspace.catalog.ids[id]
+    @lock views.lock begin
+        shown = get(Set{IdKey}, views.shown, address)
+        n in shown || shows!(workspace, address, union(shown, (n,)))
+    end
     processed(workspace, [id]) || return nothing
     c = cell(workspace, id, :version, NO_COMPUTATION)
     readiness(workspace.catalog, c) == FAILED && return Some(Failure(last(get(workspace.catalog.errors, c, "" => ""))))
@@ -872,7 +889,7 @@ function loaded(workspace::Workspace, address::AbstractString, id::AbstractStrin
             ## An earlier version of the item leaves, and so does the item loaded longest ago.
             filter!(kept -> kept.id != id, views.loaded)
             length(views.loaded) >= 16 && pop!(views.loaded)
-            kept = (; id=String(id), at, result=Ref{Any}(nothing), waiting=Set([String(address)]))
+            kept = (; id=String(id), key=n, at, result=Ref{Any}(nothing), waiting=Set([String(address)]))
             pushfirst!(views.loaded, kept)
             ## Closing waits for the task, which reads the stores.
             track_task!(workspace, Threads.@spawn begin
@@ -1854,7 +1871,7 @@ end
 # the file keeps it as it is until a view with its id replaces it.
 function Views(project::AbstractProject, folder::String)
     views = Views(ReentrantLock(), Dict{String,AbstractView}(), String[], Dict{String,Any}(), Dict{String,Int}(),
-        Dict{String,Vector{Subscription}}(), Dict{Computed,Any}(), Any[], Pair{String,Any}[], false, nothing => ComputationKey[], Base.Event(true), Base.Event(true), false)
+        Dict{String,Vector{Subscription}}(), Dict{Computed,Any}(), Any[], Dict{String,Set{IdKey}}(), Pair{String,Any}[], false, nothing => ComputationKey[], Base.Event(true), Base.Event(true), false)
     path = joinpath(folder, SETTINGS_FILENAME)
     table = isfile(path) ? get(TOML.parsefile(path), project_name(project), nothing) : nothing
     table === nothing && return views

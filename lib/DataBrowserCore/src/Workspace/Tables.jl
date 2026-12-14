@@ -719,17 +719,19 @@ end
     Stores(project, cache)
 
 The stores chosen by `project` for each value type, opened lazily under a lock.
-`stores[T]` returns the store for values of type `T`, or `nothing` when values of `T` are not
-stored; `close(stores)` closes all opened stores.
+`stores[T]` returns the store for values of type `T`, the cache of the workspace, `cache_values`, when
+the project chooses none (see [`Consumers.jl`](Consumers.md)), or `nothing` when values of `T` are
+made each time something takes them; `close(stores)` closes all opened stores.
 """
 struct Stores
     project::AbstractProject
     cache::WorkspaceCache
     by_type::IdDict{Type,Union{Nothing,AbstractStore}}
+    cache_values::MemoryCache
     lock::ReentrantLock
 end
 Stores(project::AbstractProject, cache::WorkspaceCache) =
-    Stores(project, cache, IdDict{Type,Union{Nothing,AbstractStore}}(), ReentrantLock())
+    Stores(project, cache, IdDict{Type,Union{Nothing,AbstractStore}}(), MemoryCache(), ReentrantLock())
 
 # ## The bookkeeper and the workers
 
@@ -1091,6 +1093,15 @@ mutable struct Catalog
     const execution::Column{Union{Nothing,ComputationExecution},ComputationKey}
     ## For each edge, whether its reader waits for it.
     const pending::Column{Bool,EdgeKey}
+    ## For each computation, whether it needs the data of its inputs, and the number of the
+    ## computations that need its own; the number of views and scripts that hold each item or
+    ## computation; and the computations whose need, or whose last consumer, may have changed in this
+    ## pass (see [`Consumers.jl`](Consumers.md)).
+    const needs::Column{Bool,ComputationKey}
+    const consumers::Column{Int32,ComputationKey}
+    const held::Dict{Union{IdKey,ComputationKey},Int}
+    const turned::Vector{ComputationKey}
+    const released::Vector{ComputationKey}
 
     ## What the methods of `process` say about each type of value; the code of each signature; the
     ## signature, and the code, of the read or the process of each kind, type number and, for a

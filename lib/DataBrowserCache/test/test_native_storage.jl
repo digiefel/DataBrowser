@@ -48,7 +48,7 @@ end
     read(cache, TextItem, 2)
     kept(T) = filter(key -> haskey(cache, T, key), 1:4)
     # A job waits for the values with the key 1. Each call drops a quarter of the values.
-    drop() = DataBrowserCache.drop!([cache], Set(UInt64[1]), IdDict{Type,Float64}(TableItem => 10.0, TextItem => 0.01))
+    drop() = DataBrowserCache.drop!(cache, Set(UInt64[1]), IdDict{Type,Float64}(TableItem => 10.0, TextItem => 0.01))
     drop()
     @test kept(TextItem) == [1, 2] && kept(TableItem) == 1:4
     drop()

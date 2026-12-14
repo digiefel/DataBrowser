@@ -201,7 +201,7 @@ end
 function report(host, name)
     tell(host, "report $name", "reported")
 end
-# With `empty`, the host also empties its `MemoryCache`s: `left` is the live memory after that.
+# With `empty`, the host also empties its cache: `left` is the live memory after that.
 function memory(host, session; empty=false)
     (_, value) = tell(host, empty ? "memory empty" : "memory", "memory")
     record(session, "memory RSS MiB", value["rss"]; live=value["live"], held=value["held"], left=value["left"], columns=value["columns"], fields=JSON.json(value["fields"]))

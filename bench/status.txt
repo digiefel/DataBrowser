@@ -1,34 +1,35 @@
 # Julia 1.13.4; 10 threads; apple-m1; Darwin/aarch64
-# engine: 2026-12-13T13:13:24.308; inputs 0a3a8496f2fdb2c028aeb0ce00fe1ca0fa0d473e27def5e1880436d3a37cadde
-benchmark_s                        150.1847
-cached_materialize_ms                2.7760
-close_s_duckdb                       0.4584   limit 5.0
-close_s_memory                       0.2253   limit 5.0
-concurrent_materialize_ms            3.1043
-open_compile_s                       3.2315
-peak_rss_mib                      5437.5625
-process0_bytes_per_item_duckdb   16465.5576   FAILED: limit 2000.0
-process0_bytes_per_item_memory   14219.6600   FAILED: limit 2000.0
-process0_exponent_duckdb             0.8607   limit 1.3
-process0_exponent_memory             0.9467   limit 1.3
-process0_us_per_item_duckdb         16.4961   FAILED: limit 6.0
-process0_us_per_item_memory         16.5377   FAILED: limit 6.0
-process100ms_ratio_10t               7.6469   FAILED: limit 1.2
-process100ms_ratio_1t                1.0201   limit 1.2
-process100ms_ratio_4t                3.0832   FAILED: limit 1.2
-process100us_us_per_item_10t        14.8181   FAILED: limit 6.0
-process100us_us_per_item_4t         14.3966   FAILED: limit 6.0
-read_mib_s                        1344.0647
-reopen_bytes_per_item_duckdb      1580.0620
-reopen_bytes_per_item_memory      1586.5028
-reopen_compile_s                     1.6492
-reopen_exponent_duckdb               0.5619
-reopen_exponent_memory               0.5629
-reopen_idle_s                        4.9305
-reopen_ms                           13.3487
-reopen_open_s                        1.1398   FAILED: limit 1.0
-reopen_scan_s                       34.2220
-reopen_us_per_item_duckdb            2.3213
-reopen_us_per_item_memory            1.9609
-reopen_usable_s                      4.4621   FAILED: limit 2.0
-write_mib_s                        145.4647
+# engine: 2026-12-14T11:22:48.679; inputs 5e5bf83cd1d1551f22fac692756a8dadd421dea7f9bbdda35e80b4f0308b77c4
+benchmark_s                        187.6344
+cached_materialize_ms                3.0757
+close_s_duckdb                       0.5819   limit 5.0
+close_s_memory                       0.2863   limit 5.0
+concurrent_materialize_ms            4.1828
+open_compile_s                       3.8891
+peak_memory_mib                   7110.9140
+process0_bytes_per_item_duckdb   16860.7240   FAILED: limit 2000.0
+process0_bytes_per_item_memory   14581.8448   FAILED: limit 2000.0
+process0_exponent_duckdb             0.8726   limit 1.3
+process0_exponent_memory             0.9529   limit 1.3
+process0_memory_bytes_per_item    8033.4919
+process0_us_per_item_duckdb         23.7239   FAILED: limit 6.0
+process0_us_per_item_memory         21.1989   FAILED: limit 6.0
+process100ms_ratio_10t               7.7073   FAILED: limit 1.2
+process100ms_ratio_1t                1.0270   limit 1.2
+process100ms_ratio_4t                3.0834   FAILED: limit 1.2
+process100us_us_per_item_10t        22.6950   FAILED: limit 6.0
+process100us_us_per_item_4t         16.6692   FAILED: limit 6.0
+read_mib_s                        1173.5132
+reopen_bytes_per_item_duckdb       952.1768
+reopen_bytes_per_item_memory       952.1888
+reopen_compile_s                     2.2147
+reopen_exponent_duckdb               0.3401
+reopen_exponent_memory               0.3908
+reopen_idle_s                        3.4169
+reopen_ms                           13.4795
+reopen_open_s                        0.1004   limit 1.0
+reopen_scan_s                       46.1501
+reopen_us_per_item_duckdb            1.2517
+reopen_us_per_item_memory            1.1998
+reopen_usable_s                      2.3885   FAILED: limit 2.0
+write_mib_s                        124.8923

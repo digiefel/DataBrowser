@@ -50,8 +50,10 @@
 # more after each run, never once for each change, and takes the latest members when it starts.
 #
 # The worker that runs a job writes its values to their stores before giving the job back, and
-# every job that takes a value reads it from its store. The engine keeps no value of its own: a
-# value that its store no longer has, or whose type has no store, is computed again when needed.
+# every job that takes a value reads it from its store. A value whose type has no store goes to the
+# cache of the workspace, where it stays while something still has to take it (see
+# [`Consumers.jl`](Consumers.md)). A value that left the cache or its store is computed again when
+# needed.
 # Each store copies a value when it takes it and when it gives it out, so no computation can change
 # a value that another one receives.
 # TODO: a store that saves more slowly than the workers compute, as a `DuckDBStore` with large
@@ -550,6 +552,7 @@ function pass!(workspace::Workspace; dispatch::Bool=true)::Bool
         ## A computation that failed as it started is followed in the next pass.
         busy |= propagate!(workspace)
     end
+    drop_unneeded!(workspace)
     flush!(workspace)
     relieve_memory!(workspace)
     save_changes!(workspace)
@@ -620,7 +623,7 @@ end
 """
     relieve_memory!(workspace)
 
-Start a task that drops a quarter of the values in the [`MemoryCache`](@ref)s of `workspace`, when the
+Start a task that drops a quarter of the values in the cache of `workspace`, when the
 process still uses more than [`memory_limit`](@ref) bytes after a full garbage collection. The
 bookkeeper looks once for each full collection, since a value that was dropped frees its memory only
 at the next one.
@@ -632,12 +635,10 @@ function relieve_memory!(workspace::Workspace)::Nothing
     @atomic workspace.collections = collections
     ## Without the bytes allocated since the collection, of which some are garbage already.
     Base.gc_live_bytes() - collector.allocd > memory_limit() || return nothing
-    caches = @lock workspace.stores.lock MemoryCache[place for place in unique(values(workspace.stores.by_type)) if place isa MemoryCache]
-    isempty(caches) && return nothing
     seconds = IdDict{Type,Float64}(T => total / jobs for (T, (total, jobs)) in workspace.computed)
     @atomic workspace.collections = typemax(Int)
     track_task!(workspace, Threads.@spawn try
-        drop!(caches, needed_values(workspace), seconds)
+        drop!(workspace.stores.cache_values, needed_values(workspace), seconds)
     catch error
         @error "The workspace could not drop values from memory" exception=(error, catch_backtrace())
     finally
@@ -708,12 +709,17 @@ function add_edge!(catalog::Catalog, input::ComputationKey, reader::ComputationK
     link!(catalog.first_reader, catalog.next_reader, catalog.prev_reader, input, e)
     mark_edge_pending!(catalog, e)
     raise_height!(catalog, reader, catalog.height[input] + Int32(1))
+    catalog.needs[reader] && count_consumers!(catalog, input, 1)
     return e
 end
 
 # The edge `e` now goes from the computation `input`.
 function retarget_edge!(catalog::Catalog, e::EdgeKey, input::ComputationKey)::Nothing
     clear_edge_pending!(catalog, e)
+    if catalog.needs[catalog.edge_reader[e]]
+        count_consumers!(catalog, catalog.edge_input[e], -1)
+        count_consumers!(catalog, input, 1)
+    end
     unlink!(catalog.first_reader, catalog.next_reader, catalog.prev_reader, catalog.edge_input[e], e)
     catalog.edge_input[e] = input
     link!(catalog.first_reader, catalog.next_reader, catalog.prev_reader, input, e)
@@ -744,6 +750,7 @@ end
 # The edge `e` leaves, and its key goes to a later edge.
 function remove_edge!(catalog::Catalog, e::EdgeKey)::Nothing
     clear_edge_pending!(catalog, e)
+    catalog.needs[catalog.edge_reader[e]] && count_consumers!(catalog, catalog.edge_input[e], -1)
     unlink!(catalog.first_input, catalog.next_input, catalog.prev_input, catalog.edge_reader[e], e)
     unlink!(catalog.first_reader, catalog.next_reader, catalog.prev_reader, catalog.edge_input[e], e)
     catalog.edge_input[e] = catalog.edge_reader[e] = NO_COMPUTATION
@@ -844,6 +851,7 @@ function demand!(catalog::Catalog, c::ComputationKey)::Nothing
     while !isempty(demanded)
         c = pop!(demanded)
         p = catalog.priority[c] = max(catalog.want[c], catalog.request[c])
+        push!(catalog.turned, c)
         catalog.kind[c] == GROUP && catalog.request[c] > 0 && push!(catalog.asks, c)
         if catalog.waiting[c] == 0
             push!(catalog.ready, c)
@@ -887,6 +895,7 @@ function set_state!(workspace::Workspace, c::ComputationKey, state::State)::Noth
     end
     count_state!(catalog, c, state, 1)
     catalog.state[c] = state
+    push!(catalog.turned, c)
     if listed || catalog.tally[c] != tally
         foreach(key -> push!(catalog.written.coded, (key, c)), code_lists(catalog, c; values=false))
         ## The list of the type that `c` took before leaves it.
@@ -1046,6 +1055,7 @@ function settle!(workspace::Workspace, c::ComputationKey, change::Bool)::Nothing
     catalog.request[c] = 0x00
     catalog.priority[c] = catalog.want[c]
     delete!(catalog.queue, c)
+    push!(catalog.turned, c)
     push!(catalog.settles, (c, change))
     return nothing
 end
@@ -1098,6 +1108,16 @@ function apply_done!(workspace::Workspace, worker::Worker, done::Done, reports::
     catalog.running[c] = false
     again = catalog.again[c]
     catalog.again[c] = false
+    ## The data that the job gave leaves the cache in this pass when nothing takes it.
+    push!(catalog.turned, c)
+    push!(catalog.released, c)
+    ## The values of a job that failed, or whose computation left, belong to no computation.
+    if (done.failed || catalog.state[c] == REMOVED) && job.kind != DESCRIBE && !done.same
+        foreach(outs) do out
+            workspace.stores[typeof(out.value)] === workspace.stores.cache_values &&
+                delete!(workspace.stores.cache_values, typeof(out.value), value_revision(out.id, job.revision))
+        end
+    end
     if catalog.state[c] == REMOVED
         recycle_computation!(workspace, c)
         return nothing
@@ -1140,10 +1160,10 @@ function apply_done!(workspace::Workspace, worker::Worker, done::Done, reports::
         job.kind == DESCRIBE || (catalog.result_type[c] = done.result)
         set_outputs!(workspace, c, outs; same=job.kind == DESCRIBE || done.same)
     end
-    ## A source item that was read leaves its `MemoryCache` when its source has a method that gives
-    ## it again: only another run of the read needs it. Any other source item stays.
+    ## A source item that was read leaves the cache when its source has a method that gives it
+    ## again: only another run of the read needs it. Any other source item stays.
     reported = job.kind == READ ? job.arguments[3] : nothing
-    if reported isa Reported && workspace.stores[reported.type] isa MemoryCache &&
+    if reported isa Reported && workspace.stores[reported.type] === workspace.stores.cache_values &&
             any(opened -> opened.source === reported.source && opened.gives_again, workspace.sources)
         forget!(workspace, reported.type, reported.at)
     end
@@ -1155,6 +1175,8 @@ function apply_done!(workspace::Workspace, worker::Worker, done::Done, reports::
     else
         settle!(workspace, c, done.failed || !(job.kind == DESCRIBE || done.same))
     end
+    ## The worker keeps no value of its last job.
+    empty!(outs)
     return nothing
 end
 

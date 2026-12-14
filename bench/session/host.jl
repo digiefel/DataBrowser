@@ -119,8 +119,8 @@ for line in eachline(stdin)
             if !isempty(columns_of(getfield(catalog, f)))]; by=last, rev=true)
         columns = sum(last, fields; init=0.0)
         live = Base.gc_live_bytes() ÷ 2^20
-        ## `memory empty` also empties each `MemoryCache`, which tells how much its values hold.
-        kept = filter(store -> nameof(typeof(store)) == :MemoryCache, unique(collect(values(workspace.stores.by_type))))
+        ## `memory empty` also empties the cache, which tells how much its values hold.
+        kept = [workspace.stores.cache_values]
         held, left = sum(store -> length(store.values), kept; init=0), live
         if !isempty(rest)
             for store in kept

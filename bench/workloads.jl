@@ -12,7 +12,7 @@ const PAYLOAD_ITEMS = 200
 const PAYLOAD_ROWS = 10_000
 # Numbers of one-row items in the scaling sweep. Times per item are recorded at the largest.
 const SCALING_ITEMS = (2_500, 10_000, 40_000)
-# The stores of the items in the scaling sweep: the default `MemoryCache`, and a `DuckDBStore` file.
+# The stores of the items in the scaling sweep: a `MemoryCache`, and a `DuckDBStore` file.
 const SCALING_STORES = (:memory, :duckdb)
 # An exponent of 1 is time proportional to the number of items, 2 is quadratic growth. Timing noise
 # and n log n growth (about 1.1 over these sizes) stay below this limit.

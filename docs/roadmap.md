@@ -250,7 +250,8 @@ workloads, completed disk writes, cache reads and process memory measurements.
 - [x] Replace the single-reader `status_dirty` flag with `generation(ws)`, a counter every watcher
   can compare, and let `workspace_status(ws)` recompute only when it moved.
 - [x] Each result of `read` and `process` goes to the store that `storage(project, T)` chooses for
-  its type, as other computations do. The default is a `MemoryCache`, and a DBRecipes project keeps
+  its type, as other computations do. By default they have no store, and stay in memory only while
+  something takes them, and a DBRecipes project keeps
   its results in one `DuckDBStore`. The cache file keeps the records of the calls and the metadata
   of their items in its table `item_metadata`, and no results.
 - [x] `selection(view)` gives what is selected in a view, and `select!(view, ids)` changes it.
