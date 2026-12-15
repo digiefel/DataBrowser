@@ -1536,38 +1536,46 @@ function _write_loop!(writer::Writer)::Nothing
                 timer === nothing || close(timer)
             end
         end
-        ## Only the writer swaps the buffers of a store.
-        batches = Pair{AbstractDatabaseStore,Queue}[]
-        for store in @atomic writer.stores
-            buffers = @atomic store.buffers
-            isempty(buffers.queued) && continue
-            @atomic store.buffers = typeof(buffers)(typeof(buffers.queued)(), buffers.queued, buffers.flushes + 1)
-            push!(batches, store => buffers.queued)
-        end
-        ## A task that counted itself in a queue before the swap still changes it.
-        for (_, taken) in batches
-            while (@atomic taken.active) > 0
-                yield()
-            end
-        end
-        writer.last_flush = time()
-        ## The tasks that wait for room find it.
-        wake!(writer.wakeup)
-        try
-            for (store, taken) in batches
-                @timed_dbg _flush!(store, taken)
-            end
-        catch error
-            @error "A write to the cache file failed: the file takes no more writes in this session" exception=error
-            ## The tasks that wait for room in the queue find the store failed, and return.
-            wake!(writer.wakeup)
-            rethrow()
-        end
-        for (store, _) in batches
-            buffers = @atomic store.buffers
-            @atomic store.buffers = typeof(buffers)(buffers.queued, nothing, buffers.flushes + 1)
+        write_batch!(writer)
+    end
+end
+
+# Write the changes queued in each store of `writer` as one batch. A function of its own, so that
+# nothing keeps the batch once it is written: while the writer waits for the next changes, the
+# variables of its loop would keep the last batch and every value in it.
+function write_batch!(writer::Writer)::Nothing
+    ## Only the writer swaps the buffers of a store.
+    batches = Pair{AbstractDatabaseStore,Queue}[]
+    for store in @atomic writer.stores
+        buffers = @atomic store.buffers
+        isempty(buffers.queued) && continue
+        @atomic store.buffers = typeof(buffers)(typeof(buffers.queued)(), buffers.queued, buffers.flushes + 1)
+        push!(batches, store => buffers.queued)
+    end
+    ## A task that counted itself in a queue before the swap still changes it.
+    for (_, taken) in batches
+        while (@atomic taken.active) > 0
+            yield()
         end
     end
+    writer.last_flush = time()
+    ## The tasks that wait for room find it.
+    wake!(writer.wakeup)
+    try
+        for (store, taken) in batches
+            @timed_dbg _flush!(store, taken)
+        end
+    catch error
+        @error "A write to the cache file failed: the file takes no more writes in this session" exception=error
+        ## The tasks that wait for room in the queue find the store failed, and return.
+        wake!(writer.wakeup)
+        rethrow()
+    end
+    for (store, _) in batches
+        buffers = @atomic store.buffers
+        @atomic store.buffers = typeof(buffers)(buffers.queued, nothing, buffers.flushes + 1)
+    end
+    return nothing
 end
 
 _read_mutation(::Nothing, key)::Tuple{Bool,Nothing} = (false, nothing)
