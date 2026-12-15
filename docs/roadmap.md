@@ -682,6 +682,9 @@ opens the workspace. Reopening means rerunning the same entry code.
   code or in the file, never in both, so rerunning entry code never undoes changes made in a client.
 - [x] Keep the settings of a project in a `ProjectConfig` at `workspace.config`, saved in
   `databrowser.toml` and shown in the Status window. Its first setting is `cache_memory_limit`.
+- [x] Let the project config say when a `DuckDBStore` writes: `store_write_interval`,
+  `store_write_item_limit` and `store_write_memory_limit`.
+- [ ] Show the three write limits in the Status window, as `cache_memory_limit` is.
 - [ ] Load or create the config from Julia and Python entry code.
 - [ ] Edit project settings through the API and a client and write them back predictably.
 - [ ] Reopen the saved analysis tabs and layout when the same entry code reopens the project.

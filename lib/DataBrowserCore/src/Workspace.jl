@@ -138,9 +138,9 @@ WorkspaceStatus() =
         :none, "Opening", "Opening the project…", true, nothing,
         WorkspaceCounts(), Pair{String,String}[])
 
+include("Workspace/Config.jl")
 include("Workspace/Tables.jl")
 include("Workspace/Timeline.jl")
-include("Workspace/Config.jl")
 
 function Catalog()
     ## The columns that `catalog.lmdb` saves mark the keys written in the changes of their table.
@@ -647,7 +647,7 @@ function Workspace(
         Worker[], nothing, false, Base.Event(true), Any[], Threads.SpinLock(), false, nothing, Job[],
         Dict{Tuple{ComputationKey,UInt64},Remake}(), IdKey[], 0, 0, (0, 0, 0),
         Tuple{AbstractStore,Type,UInt64}[], 0, IdDict{Type,Tuple{Float64,Int}}(), config, byte_count(config.cache_memory_limit), false,
-        Stores(project, cache_state),
+        Stores(project, cache_state, config),
         ## Opening `catalog.duckdb` takes milliseconds, which opening does not wait for.
         Items(catalog, Threads.@spawn(item_table(folder, project, catalog_file, base)), base,
             catalog_file === nothing ? -1 : @atomic catalog_file.generation),

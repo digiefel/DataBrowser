@@ -1700,6 +1700,10 @@ end
 function apply_config!(workspace::Workspace)::Nothing
     views = workspace.views
     @atomic workspace.cache_limit = byte_count(workspace.config.cache_memory_limit)
+    limits = write_limits(workspace.config)
+    for store in @lock(workspace.stores.lock, collect(values(workspace.stores.by_type)))
+        store isa DataBrowserCache.DuckDBStore && DataBrowserCache.set_write_limits!(store, limits)
+    end
     @lock views.lock begin
         raise!(views, "config")
         views.unsaved = true

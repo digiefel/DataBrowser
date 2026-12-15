@@ -782,6 +782,12 @@ browser. The workspace follows it at once, and `databrowser.toml` keeps it:
 cache_memory_limit = "2 GB"
 ```
 
+Three more settings say when a `DuckDBStore` writes the values that wait in memory to its file:
+`store_write_interval` after its last write (`"0.5 s"`), or as soon as `store_write_item_limit`
+items (`10000`) wait, or `store_write_memory_limit` (`"64 MB"`) of data, or of metadata. While the
+items or the memory are at their limit, `process` waits for the write, so the values that wait to be written
+take bounded memory, however fast the workers are.
+
 Data that leaves with its last consumer has two costs. After an edit of `read`, the engine can compare a new result with the last one
 only while the last one is in the cache or a store; else each `process` that takes it runs again,
 even if the result is equal. And when one member of a group without a store changes, the other members
@@ -823,8 +829,10 @@ chain of computations whose functions change what they take and what they return
   or into `stored_values` as a `Serialization` blob alongside the item's `id`; non-reconstructible
   items (such as `SourceGroup`, keeping their `id`) and non-item values (with `id` set to
   `missing`) go whole into `stored_values`. One `Writer` task per DuckDB file flushes queued table
-  mutations every `2.0` s or when a buffer reaches its weight limit (`2_000_000` table rows, or
-  `1/16` of DuckDB's `1024 MiB` page limit for serialized blobs), executing queries and commits on
+  mutations when one of its `WriteLimits` is reached: `store_write_interval` since the last write
+  (0.5 s), `store_write_item_limit` items waiting in one queue (10,000), or `store_write_memory_limit`
+  bytes waiting in one queue (64 MB), three settings of the project config. Each queue is checked on
+  its own, since every worker writes the counters of the queues at once. While a queue is at a limit, a task that adds a change to it waits for the write. It executes queries and commits on
   DuckDB's own threads (`gc_safe=true`) so Julia threads stay free. Each read takes a connection of its own from a pool
   of the file, which it gives back after, so reads on several threads run at once. If a disk flush throws, the
   file stops accepting writes for the rest of the session. Opening the file reads none of its

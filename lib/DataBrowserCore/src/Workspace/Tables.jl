@@ -717,7 +717,7 @@ function Base.pop!(queue::PriorityQueue, lowest::Integer=1)::ComputationKey
 end
 
 """
-    Stores(project, cache)
+    Stores(project, cache, config)
 
 The stores chosen by `project` for each value type, opened lazily under a lock.
 `stores[T]` returns the store for values of type `T`, the cache of the workspace, `cache_values`, when
@@ -730,9 +730,11 @@ struct Stores
     by_type::IdDict{Type,Union{Nothing,AbstractStore}}
     cache_values::MemoryCache
     lock::ReentrantLock
+    ## For the write limits of each `DuckDBStore` that opens.
+    config::ProjectConfig
 end
-Stores(project::AbstractProject, cache::WorkspaceCache) =
-    Stores(project, cache, IdDict{Type,Union{Nothing,AbstractStore}}(), MemoryCache(), ReentrantLock())
+Stores(project::AbstractProject, cache::WorkspaceCache, config::ProjectConfig) =
+    Stores(project, cache, IdDict{Type,Union{Nothing,AbstractStore}}(), MemoryCache(), ReentrantLock(), config)
 
 # ## The bookkeeper and the workers
 

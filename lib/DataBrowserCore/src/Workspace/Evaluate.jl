@@ -651,6 +651,7 @@ function Base.getindex(stores::Stores, type::Type)::Union{Nothing,AbstractStore}
             end
             MemoryCache()
         end
+        place isa DataBrowserCache.DuckDBStore && DataBrowserCache.set_write_limits!(place, write_limits(stores.config))
         something(place, stores.cache_values)
     end
 end
