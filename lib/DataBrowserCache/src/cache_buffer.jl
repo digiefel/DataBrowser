@@ -1,4 +1,6 @@
 const CACHE_BUFFER_ROW_LIMIT = 2_000_000
+# The changes that a queue holds at most: the writer writes a queue that holds this many.
+const CACHE_BUFFER_COUNT_LIMIT = 10_000
 const CACHE_BUFFER_FLUSH_INTERVAL = 2.0
 const CACHE_DELETE_KEY_BATCH = 1_000
 
@@ -254,16 +256,17 @@ function _weight end
 #
 # A store of a database table keeps the changes of its rows in memory, in `queued`. The *writer* of
 # its database file, one task for all the stores of the file, writes them to the tables when 2
-# seconds have passed since its last write, when the weight of a queue reaches its `weight_limit`, or
-# when the file closes. It then takes the queue of every store that has changes, and writes them
+# seconds have passed since its last write, when a queue holds `CACHE_BUFFER_COUNT_LIMIT` changes or
+# reaches its `weight_limit`, or when the file closes. It then takes the queue of every store that has changes, and writes them
 # store by store. While it writes them, the changes are in `writing`. A read gives the rows of the
 # table with the changes of `writing` and `queued` on top. `RowStore` keeps rows of one struct type,
 # by their key.
 #
 # The weight of a change is what `_weight` gives for its row: the rows of a table, or the bytes of a
-# serialized value. A task that adds a change waits while the queue weighs `weight_limit` or more,
-# so one write to the file holds at most the limit and one more change, and the queue never takes
-# more memory. A store without a limit writes everything that arrived in 2 seconds at once.
+# serialized value. A task that adds a change waits while the queue holds `CACHE_BUFFER_COUNT_LIMIT`
+# changes or weighs `weight_limit` or more, so one write to the file holds at most the limits and one
+# more change, and the values that wait to be written take bounded memory, whatever the number of
+# items.
 #
 # The writer holds the connection on which every store of the file writes. Every change of a key
 # goes through `queued`, then `writing`, in the order the tasks add them, and the writer writes one
@@ -1324,7 +1327,8 @@ function _change!(change, store::AbstractDatabaseStore)
         ## The writer is woken only when its wait can end: the queue got its first entry, or reached
         ## its limit. A queue that got lighter can make room for a task that waits to add a change.
         new_count, new_weight = (@atomic queue.count), (@atomic queue.weight)
-        (count == 0 && new_count > 0 || new_weight < weight ||
+        (count == 0 && new_count > 0 || new_weight < weight || new_count < count ||
+         count < CACHE_BUFFER_COUNT_LIMIT <= new_count ||
          store.weight_limit !== nothing && new_weight >= store.weight_limit) && wake!(store.writer.wakeup)
         return result
     end
@@ -1342,17 +1346,18 @@ end
     return nothing
 end
 
-# Wait while the queue of `store`, without the change queued for `key`, weighs its limit or more;
+# Wait while the queue of `store`, without the change queued for `key`, holds or weighs its limit;
 # whether the store still takes changes. A task waits only while the queue is at its limit, which is
 # also when a flush is due: otherwise the task and the writer would wait for each other until the
 # flush interval.
 function _wait_for_room(store::AbstractDatabaseStore, key=nothing)::Bool
     _writable(store) || return false
-    store.weight_limit === nothing && return true
     function room()
         ((@atomic store.writer.closing) || istaskfailed(store.writer.task)) && return true
         queue = (@atomic store.buffers).queued
         previous = key === nothing ? nothing : get(queue, key, nothing)
+        (@atomic queue.count) - (previous !== nothing) < CACHE_BUFFER_COUNT_LIMIT || return false
+        store.weight_limit === nothing && return true
         return (@atomic queue.weight) - _mutation_weight(store, previous) < store.weight_limit
     end
     wait_until(room, store.writer.wakeup)
@@ -1434,8 +1439,9 @@ function Base.append!(
     ## The old place of the payload, whose append leaves the queue, makes room.
     function room()
         ((@atomic store.writer.closing) || istaskfailed(store.writer.task)) && return true
-        store.weight_limit === nothing && return true
         queue = (@atomic store.buffers).queued
+        (@atomic queue.count) < CACHE_BUFFER_COUNT_LIMIT || return false
+        store.weight_limit === nothing && return true
         old_place = get(store.places, payload_key, nothing)
         old = old_place === nothing ? nothing : get(queue, old_place.location, nothing)
         return (@atomic queue.weight) - _mutation_weight(store, old) < store.weight_limit
@@ -1501,7 +1507,8 @@ _queue_empty(store::AbstractDatabaseStore)::Bool = isempty((@atomic store.buffer
 function _flush_due(store::AbstractDatabaseStore, now::Float64)::Bool
     queue = (@atomic store.buffers).queued
     return !isempty(queue) &&
-        ((@atomic store.writer.closing) || store.weight_limit !== nothing && (@atomic queue.weight) >= store.weight_limit ||
+        ((@atomic store.writer.closing) || (@atomic queue.count) >= CACHE_BUFFER_COUNT_LIMIT ||
+         store.weight_limit !== nothing && (@atomic queue.weight) >= store.weight_limit ||
          now - store.writer.last_flush >= CACHE_BUFFER_FLUSH_INTERVAL)
 end
 
