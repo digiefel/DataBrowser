@@ -30,20 +30,19 @@
 # A computation runs when something wants or requests it, it is missing or stale, and its inputs
 # are current.
 #
-# Every job has a priority, highest first:
+# Every job has a *priority*, a number. A free worker takes the waiting job with the highest one.
+# What a window shows or a script asks for has the highest, `INTERACTIVE`. Background work has lower
+# numbers: 2 for the reads of source items, which all other work needs, and 1 for the calls of
+# `process` on the values that the project makes [`eager`](@ref).
 #
-# 1. `INTERACTIVE`: what a window shows and what a script asks for;
-# 2. `READING`: the reads of source items;
-# 3. `BACKGROUND`: the calls of `process` on the values that the project makes [`eager`](@ref).
-#
-# A free worker takes the waiting job of highest priority. Each worker also has a lowest priority that
-# it accepts: `INTERACTIVE` for the first worker, and `BACKGROUND`, so any job, for the others. So what
-# a person selects starts at once, whatever background calls run. A single worker accepts any job.
+# Each worker also has a lowest priority that it accepts: `INTERACTIVE` for the first worker, 1 for
+# the others. So what a person selects starts at once, whatever background calls run. A single worker
+# accepts any job.
 #
 # ```text
-#   worker 1, from INTERACTIVE                  ▐ what a person selected ▌
-#   worker 2, from BACKGROUND   ▐ read ▌▐ read ▌▐ process ▌▐ process ▌▐ process ▌
-#   worker 3, from BACKGROUND   ▐ read ▌▐ long process ────────────────────▌
+#   worker 1, from INTERACTIVE           ▐ what a person selected ▌
+#   worker 2, from 1     ▐ read ▌▐ read ▌▐ process ▌▐ process ▌▐ process ▌
+#   worker 3, from 1     ▐ read ▌▐ long process ────────────────────▌
 # ```
 #
 # A computation whose input is not current yet requests it with its own priority, and waits for it.
@@ -191,7 +190,7 @@ function start_workers!(workspace::Workspace)::Nothing
     interactive || @warn("Julia runs without an interactive thread: a client waits while a computation runs. Start Julia with `--threads=auto,1`.", maxlog=1)
     count = max(1, Threads.nthreads(:default) - !interactive)
     for n in 1:count
-        worker = Worker(n == 1 && count > 1 ? INTERACTIVE : BACKGROUND, Ring{Job}(2DEPTH, NO_JOB), Ring{Done}(4DEPTH, NO_DONE), Ring{Out}(OUTS, NO_OUT),
+        worker = Worker(n == 1 && count > 1 ? INTERACTIVE : 0x01, Ring{Job}(2DEPTH, NO_JOB), Ring{Done}(4DEPTH, NO_DONE), Ring{Out}(OUTS, NO_OUT),
             Base.Event(true), false, false, 0, 0, NO_JOB, AtomicMemory{UInt8}(undef, 2DEPTH), 0, Tuple{Int,Job}[], Out[], nothing)
         worker.task = Threads.@spawn work!(workspace, worker)
         push!(workspace.workers, worker)
@@ -559,7 +558,7 @@ function pass!(workspace::Workspace; dispatch::Bool=true)::Bool
                 given = true
             end
             given && (wake!(worker); busy = true)
-            drained && worker.lowest == BACKGROUND && break
+            drained && worker.lowest < INTERACTIVE && break
         end
         ## A computation that failed as it started is followed in the next pass.
         busy |= propagate!(workspace)

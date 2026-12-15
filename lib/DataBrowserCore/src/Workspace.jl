@@ -677,7 +677,7 @@ start the tasks that serve windows and scripts. Until it ends, [`published`](@re
 function finish_opening!(workspace::Workspace)::Nothing
     catalog, catalog_file = workspace.catalog, workspace.catalog_file
     ## The calls of `process` that take an `eager` value run without being asked, as when they were made.
-    foreach(c -> want!(catalog, c, BACKGROUND), catalog.eager)
+    foreach(c -> want!(catalog, c, 0x01), catalog.eager)
     empty!(catalog.eager)
     append!(workspace.sources, OpenSource(source, get!(catalog.ids, id(source))) for source in workspace.pending_sources)
     foreach(opened -> catalog.owner[opened.idkey] = opened.idkey, workspace.sources)

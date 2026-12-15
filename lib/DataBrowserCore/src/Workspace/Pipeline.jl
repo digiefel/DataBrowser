@@ -138,7 +138,7 @@ function upsert_source_item!(workspace::Workspace, opened::OpenSource, source_it
         mark_stale!(workspace, c)
     end
     catalog.fingerprint[x] = at
-    want!(catalog, c, READING)
+    want!(catalog, c, 0x02)
     ## Before its read has a result, a source item has the label that the source gives it.
     catalog.versions.latest[x] == c && catalog.value[x] == NO_ITEM && (catalog.label[x] = label(source_item); push!(workspace.changed, x))
     return nothing
@@ -175,7 +175,7 @@ function read_source!(workspace::Workspace, opened::OpenSource, ids::Vector{Stri
     ## the source items show under the group of the source as soon as they arrive.
     ## TODO: the group of the source made by the workspace, with the groups design, replaces this.
     delete!(catalog.queue, catalog.read[x])
-    want!(catalog, catalog.read[x], READING)
+    want!(catalog, catalog.read[x], 0x02)
     return nothing
 end
 
@@ -1194,7 +1194,7 @@ takes is [`eager`](@ref).
 function upsert_process_call!(workspace::Workspace, kind::UInt8, x::IdKey, c::ComputationKey, argument::ItemKey, group::IdKey=NO_ID, group_value::ItemKey=NO_ITEM)::Nothing
     catalog = workspace.catalog
     found = find_call(catalog, kind, x, c, group)
-    wanted = catalog.value_eager[argument] ? BACKGROUND : 0x00
+    wanted = catalog.value_eager[argument] ? 0x01 : 0x00
     if found != NO_COMPUTATION
         catalog.want[found] == wanted || want!(catalog, found, wanted)
         ## A group process takes the members that its group has now, and a member process reads

@@ -322,7 +322,7 @@ function watch!(workspace::Workspace, opened::OpenSource)::Nothing
         for page in pages
             report() do
                 for k in unfinished_keys(catalog, page)
-                    catalog.kind[k] == READ && catalog.state[k] in (MISSING, STALE) && catalog.target[k].index in kept && want!(catalog, k, READING)
+                    catalog.kind[k] == READ && catalog.state[k] in (MISSING, STALE) && catalog.target[k].index in kept && want!(catalog, k, 0x02)
                 end
             end
         end

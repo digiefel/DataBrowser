@@ -299,16 +299,17 @@ while the slow worker skips `REVOKED` slots once its active job ends. Thus a lon
 a visualizer waiting on another computation lets unrelated jobs queued behind it move to free
 workers.
 
-Every job has a *priority*, which says what runs first: `INTERACTIVE` for what a view shows or a
-script asks for, then `READING` for the reads of source items, then `BACKGROUND` for the `process`
-calls of [`eager`](api.md) items. A free worker takes the waiting job of highest priority. Each worker also has a
-lowest priority that it accepts: `INTERACTIVE` for the first worker, and `BACKGROUND`, so any job, for
-the others. So what a person selects starts at once, whatever background calls run:
+Every job has a *priority*, a number. A free worker takes the waiting job with the highest one.
+What a view shows or a script asks for has the highest, `INTERACTIVE`. Background work has lower
+numbers: 2 for the reads of source items, which all other work needs, and 1 for the `process` calls
+of [`eager`](api.md) items. Each worker also has a lowest priority that it accepts: `INTERACTIVE` for
+the first worker, 1 for the others. So what a person selects starts at once, whatever background
+calls run:
 
 ```text
-  worker 1, from INTERACTIVE                  ▐ what a person selected ▌
-  worker 2, from BACKGROUND   ▐ read ▌▐ read ▌▐ process ▌▐ process ▌▐ process ▌
-  worker 3, from BACKGROUND   ▐ read ▌▐ long process ────────────────────▌
+  worker 1, from INTERACTIVE           ▐ what a person selected ▌
+  worker 2, from 1     ▐ read ▌▐ read ▌▐ process ▌▐ process ▌▐ process ▌
+  worker 3, from 1     ▐ read ▌▐ long process ────────────────────▌
 ```
 
 A single worker accepts any job, so interactive work then starts when the call that runs ends. Since
@@ -523,8 +524,8 @@ The engine schedules `MISSING` and `STALE` computations across three priority le
 
 1. `INTERACTIVE` (`0x03`): computations needed by `workspace[ids]`, `materialize_items`, `evaluate`, a view loading item data (`loaded`), or a subscribed `Computed`
    view input;
-2. `READING` (`0x02`): all `READ` computations, including the read of the whole source;
-3. `BACKGROUND` (`0x01`): `PROCESS`, `GROUP`, and `MEMBER` computations that take an
+2. `0x02`: all `READ` computations, including the read of the whole source;
+3. `0x01`: `PROCESS`, `GROUP`, and `MEMBER` computations that take an
    `eager` value, enabled once the initial source scan finishes.
 
 The workspace *wants* background work permanently for the session (`want!`), whereas a script or
@@ -1166,7 +1167,7 @@ type API: `define_project(name; sources)`, `register_item!`, `register_collectio
 generate standard `read`, `process`, and `label` methods on `Project{Name}` (`methods.jl`). `read` runs
 the `detect`, `read` and `expand` callbacks. When an item registration includes `process` or
 `analyze` callbacks, these callbacks run inside `process` (scheduled at `INTERACTIVE` priority, or
-`BACKGROUND` for an `eager` item) on the `RegisteredDataItem{kind,:read,0}` items that `read`
+1 for an `eager` item) on the `RegisteredDataItem{kind,:read,0}` items that `read`
 gives, and produce `RegisteredDataItem{kind,:processed,1}` items. The stage, the last of these
 parameters, counts the `process` calls that led to a value. What `process` gives goes to the
 `DuckDBStore` of the project, and what `read` gives to the cache of the workspace. A registered project has two hierarchies of

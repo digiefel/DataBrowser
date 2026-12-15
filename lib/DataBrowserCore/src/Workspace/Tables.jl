@@ -445,10 +445,8 @@ end
 TypeCounts() = TypeCounts(zeros(Int, 4), zeros(Int, 4), 0.0, 0)
 Base.copy(x::TypeCounts) = TypeCounts(copy(x.reads), copy(x.processes), x.seconds, x.jobs)
 
-# The priorities of jobs, highest last: the calls of `process` that nobody waits for, the reads of
-# source items, and what a window shows or a script asks for.
-const BACKGROUND = 0x01
-const READING = 0x02
+# The highest priority of a job, for what a window shows or a script asks for. Background work has
+# lower numbers, which the catalog gives (see `want!`), and 0 means that nobody wants a computation.
 const INTERACTIVE = 0x03
 
 """
