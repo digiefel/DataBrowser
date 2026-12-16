@@ -267,7 +267,10 @@ function open!(windows::PlotWindows, id::String, view::AbstractString, size::Tup
             @lock workspace.views.lock workspace.views.values[state["plot"]]
         else
             code = read(workspace, "file/$file").text
-            loaded[1] == file && loaded[2] == code ? loaded[3] : last(loaded = (file, code, plot_of_code(code, file)))
+            if loaded[1] != file || loaded[2] != code
+                loaded = (file, code, plot_of_code(code, file))
+            end
+            loaded[3]
         end
         ## A plot with data of its own draws without items.
         has_data = chosen isa Graphic && !reads_items(chosen)
