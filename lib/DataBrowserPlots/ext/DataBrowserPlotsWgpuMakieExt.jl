@@ -24,7 +24,7 @@ using DataBrowserCore: subscribe, write!
 using DataBrowserCore.CodeRevisions: code_revision
 using DataBrowserCore.Workspace: CODE_CHANGED, label, processed, revision, shows!
 using DataBrowserPlots: fitting, reads_items
-using DataBrowserPlots.Grafico: Graphic, takes_input, graphic, @plot, mapping
+using DataBrowserPlots.Grafico: Graphic, PlotLine, takes_input, graphic, mapping
 using WgpuMakie: Makie
 
 # The place of `axis` in the grid of its figure, the key of the state `limits` of a `PlotView`:
@@ -193,8 +193,9 @@ function DataBrowserCore.request(windows::PlotWindows, address::AbstractString, 
 end
 
 # A plot that maps nothing and has no lines, which draws the items of its view once the user maps
-# their paths in the plot editor, such as `:data.V`.
-new_plot() = @plot mapping() begin end
+# their paths in the plot editor, such as `:data.V`. `@plot mapping() begin end` would not do: with
+# an empty block, `@plot` draws the header as a line, and `mapping()` alone fails to draw.
+new_plot() = Graphic(PlotLine[]; header=mapping())
 
 # Show the plot view `view` in the window `id`. A window that is open starts again with a new figure.
 function open!(windows::PlotWindows, id::String, view::AbstractString, size::Tuple{Int,Int})

@@ -54,7 +54,8 @@ const windows_under_test = Ref{Any}()
     windows = windows_under_test[] = DataBrowserPlots.plot_windows(workspace)
     try
         DataBrowserCore.Workspace.wait_workspace_idle!(workspace)
-        visualize!(workspace, PlotView(; items=FixedItems(["a", "b"])); id="plot")
+        workspace["shown"] = Selection(["a", "b"])
+        visualize!(workspace, PlotView(; items=workspace["shown"]); id="plot")
         state() = first(read(windows, "plot/w/status").fields).value
         plot() = @lock workspace.views.lock workspace.views.values["view/plot/state/plot"]
         DataBrowserCore.request(windows, "plot/w", "plot.open", Dict("view" => "plot", "width" => 400, "height" => 300))
@@ -79,7 +80,7 @@ const windows_under_test = Ref{Any}()
         @test state() == "drawn"
 
         ## A change of the items draws the edited plot in a new figure.
-        DataBrowserCore.write!(workspace, "view/plot/input/items", FixedItems(["b"]))
+        workspace["shown"] = Selection(["b"])
         @test timedwait(() -> state() == "drawn", 60) === :ok
         @test occursin("visual(Scatter)", repr(plot()))
     finally
