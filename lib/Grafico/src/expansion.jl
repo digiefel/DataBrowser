@@ -304,6 +304,17 @@ end
 # ordinary table. Packages such as DataBrowserPlots specialize this for `ItemTable`.
 is_item_source(_) = false
 
+"""
+    sample_columns(input) -> Union{Nothing,NamedTuple}
+
+The values that the paths of a plot can read from `input`, the items that `figure(plot, input)`
+draws, for the plot editor to list: a column for each path, named as the path is written without
+its colon, such as `chip` for `:chip` and `data.V` for `:data.V`, with the first values of that
+path. `nothing` when `input` gives no columns. Packages such as DataBrowserPlots add methods for
+their items.
+"""
+sample_columns(_) = nothing
+
 # `layer` with each value of its mapping that reads paths, a `Path` or a `Formula`, replaced by
 # `f(value)`. A title or a function after `=>` stays, and a list of values, as `y` and `y2` give, has
 # each of them replaced.
@@ -438,6 +449,15 @@ function takes_input(plot::Graphic)
         any(((_, text),) -> text isa LegendText && reads_input(text.header), plot.texts)
 end
 takes_input(_) = false
+
+# Whether `plot` draws a table of its own, such as `data(df)`, in its header or in a line. A plot
+# without one, such as `@plot mapping() begin end`, draws the items of its input once a line reads them.
+function has_data(plot::Graphic)
+    own(layer::Layer) = layer.data !== nothing && !is_item_source(layer.data)
+    own(layers::Layers) = any(own, layers.layers)
+    own(_) = false
+    return own(plot.header) || any(line -> line.layers isa InputLine && own(line.layers.layer), plot.lines)
+end
 
 # The type of the values that a mapped value gives the points of the items of `input`, as Julia
 # infers it from the types of the values its paths read, without running it; `Any` when it is not

@@ -8,7 +8,8 @@
 #     plot/<id>/input     ◀── a message of the viewer, such as the axis limits after a zoom
 #     plot/<id>/size      ◀── the size of the window
 #
-# The requests `plot.open` and `plot.close` open and close a window.
+# The requests `plot.open` and `plot.close` open and close a window, and `plot.new` gives its view a
+# new plot made by `@plot` that draws nothing yet, for the user to build in the plot editor.
 #
 # Each message builds on those before it, so the client applies all of them, in order. The host
 # keeps a message until the client confirms it. A new figure starts with messages that draw all of
@@ -22,8 +23,8 @@ import DataBrowserCore, DataBrowserPlots, WgpuMakie
 using DataBrowserCore: subscribe, write!
 using DataBrowserCore.CodeRevisions: code_revision
 using DataBrowserCore.Workspace: CODE_CHANGED, label, processed, revision, shows!
-using DataBrowserPlots: fitting
-using DataBrowserPlots.Grafico: Graphic, takes_input
+using DataBrowserPlots: fitting, reads_items
+using DataBrowserPlots.Grafico: Graphic, takes_input, graphic, @plot, mapping
 using WgpuMakie: Makie
 
 # The place of `axis` in the grid of its figure, the key of the state `limits` of a `PlotView`:
@@ -53,6 +54,8 @@ mutable struct PlotWindow
     @atomic closed::Bool
     screen::Union{Nothing,WgpuMakie.Screen}
     subscriptions::Vector{Any}
+    # The address of the state `plot` of the view that the window shows.
+    const plot::String
 end
 total(window::PlotWindow) = window.dropped + length(window.messages)
 
@@ -179,11 +182,19 @@ function DataBrowserCore.request(windows::PlotWindows, address::AbstractString, 
         open!(windows, id, arguments["view"], size_of(arguments))
     elseif name == "plot.close"
         close!(windows, id)
+    elseif name == "plot.new"
+        window = @lock windows.lock get(windows.windows, id, nothing)
+        window === nothing && error("No plot window '$id': open it with the request `plot.open`")
+        write!(windows.workspace, window.plot, new_plot())
     else
         error("A plot window has no request '$name'")
     end
     return nothing
 end
+
+# A plot that maps nothing and has no lines, which draws the items of its view once the user maps
+# their paths in the plot editor, such as `:data.V`.
+new_plot() = @plot mapping() begin end
 
 # Show the plot view `view` in the window `id`. A window that is open starts again with a new figure.
 function open!(windows::PlotWindows, id::String, view::AbstractString, size::Tuple{Int,Int})
@@ -197,7 +208,7 @@ function open!(windows::PlotWindows, id::String, view::AbstractString, size::Tup
     ## confirmation of its messages drops none of the new ones.
     before = close!(windows, id)
     window = PlotWindow(size, Vector{UInt8}[], before, before,
-        (; state="loading", message="", failed=Tuple{String,String}[], failures=0), Base.Event(true), false, nothing, [])
+        (; state="loading", message="", failed=Tuple{String,String}[], failures=0), Base.Event(true), false, nothing, [], state["plot"])
     @lock windows.lock windows.windows[id] = window
     foreach(what -> changed(windows, "plot/$id/$what"; bump=what != "output"), ("status", "size", "output"))
 
@@ -224,13 +235,18 @@ function open!(windows::PlotWindows, id::String, view::AbstractString, size::Tup
     ## plot, by label for a registered one, and the code of the plot. `nothing` when there is no
     ## figure of these.
     drawn = nothing
+    ## The plot that the last edit in the plot editor drew in the figure.
+    edited = nothing
+    ## Whether the plot editor is open. It stays open in the next figure, such as for other items,
+    ## and opens by itself on a plot that has no lines yet.
+    editing = false
     ## The last answer of `fitting`, which the next one starts from, and the size of the figure.
     found, shown = nothing, size
     function draw()
         ## The plot itself, or its label: `read` gives a client only a part of a plot.
         chosen = @lock workspace.views.lock workspace.views.values[state["plot"]]
         ## A plot with data of its own draws without items.
-        has_data = chosen isa Graphic && !takes_input(chosen)
+        has_data = chosen isa Graphic && !reads_items(chosen)
         ids = has_data ? String[] : read(workspace, inputs["items"]; columns=[:id]).table.id
         found = fitting(workspace, ids, chosen, found)
         ## The data of the items of the plot stays in the cache while the window shows them.
@@ -238,13 +254,20 @@ function open!(windows::PlotWindows, id::String, view::AbstractString, size::Tup
         ## A client offers these labels as the values of the state `plot`.
         found.labels == read(workspace, state["plots"]).values || write!(workspace, state["plots"], found.labels)
         isempty(found.asking) || processed(workspace, found.asking)
-        if !isempty(found.waiting) || found.plot === nothing || (isempty(found.drawn) && !has_data)
+        ## A plot made by `@plot` that reads nothing yet draws even without items, so that the
+        ## user can start it in the plot editor.
+        empty = chosen isa Graphic && !takes_input(chosen)
+        if !isempty(found.waiting) || found.plot === nothing || (isempty(found.drawn) && !has_data && !empty)
             drawn = nothing
             clear!()
             return isempty(found.waiting) ? status!("no plot"; found.failed) : status!("loading")
         end
         plot, roots = found.plot isa Graphic ? (found.plot, Any[found.plot]) : (found.plot.label, Any[found.plot.setup, found.plot.draw])
         key = (found.drawn, revision(workspace, found.drawn), plot, code_revision(roots).hash)
+        ## An edit in the plot editor drew the plot of the state `plot` in the figure already.
+        if drawn !== nothing && key[1:2] == drawn[1:2] && edited === chosen
+            drawn = key
+        end
         if key == drawn
             if window.size != shown
                 shown = window.size
@@ -283,6 +306,18 @@ function open!(windows::PlotWindows, id::String, view::AbstractString, size::Tup
             saved = copy(@lock workspace.views.lock workspace.views.values[state["limits"]])
             limits === nothing ? delete!(saved, place(axis)) : (saved[place(axis)] = limits)
             write!(workspace, state["limits"], saved)
+        end
+        ## An edit in the plot editor draws a new plot in the figure, and the view keeps it in its
+        ## state `plot`, so that a new figure, such as for other items, draws it too.
+        source = graphic(figure)
+        (editing || chosen isa Graphic && isempty(chosen.lines)) && WgpuMakie.set_editor!(screen, true)
+        Makie.on(visible -> editing = visible, screen.editor_visible)
+        if source !== nothing
+            edited = source[]
+            Makie.on(source) do plot
+                edited = plot
+                write!(workspace, state["plot"], plot)
+            end
         end
         @lock windows.lock window.screen = screen
         ## The client can have confirmed messages before the window had its screen.
