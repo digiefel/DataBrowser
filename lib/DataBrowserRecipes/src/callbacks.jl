@@ -89,8 +89,7 @@ end
 """
 Run the `read` callback of the registration of kind `K` on a source item, and make its items.
 Without an `expand` callback, the one item has the id of the source item, and the data
-and the metadata of what `read` gave; with one, `expand` and `id` make the items, and the source item
-is a [`SourceItemGroup`](@ref) of them. The metadata of each item also holds the metadata of the
+and the metadata of what `read` gave; with one, `expand` and `id` make the items. The metadata of each item also holds the metadata of the
 source item. With a `collection` callback, each item also names its collection, and the collections
 above it come with the items (see [`_collections!`](@ref)), under the group of `source`.
 """
@@ -100,17 +99,15 @@ function _read(::Val{K}, read, expand, id_callback, collection, source::Abstract
     item_metadata = merge(metadata_dict(metadata(source_item)), read_metadata)
     if expand === nothing
         items = [RegisteredDataItem{K,:read,0}(id(source_item), data, item_metadata)]
-        found = AbstractDataItem[]
     else
         entries = @timed_dbg "expand" _call(expand, CallbackError(:expand, K), data, item_metadata)
         entries isa AbstractVector || error(
             "expand callback for registration $K must return a vector; got $(typeof(entries))")
         items = RegisteredDataItem{K,:read,0}[_registered_item(K, id_callback, entry, item_metadata, id(source_item), position)
             for (position, entry) in pairs(entries)]
-        found = AbstractDataItem[SourceItemGroup(source_item, map(id, items))]
     end
-    collection === nothing || append!(found, _collections!(items, collection, id(source)))
-    return isempty(found) ? only(items) : AbstractDataItem[items; found]
+    collection === nothing && return expand === nothing ? only(items) : items
+    return AbstractDataItem[items; _collections!(items, collection, id(source))]
 end
 
 """
