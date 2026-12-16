@@ -106,14 +106,16 @@ export default renderer('plot', (el, rt, view) => {
   let last: Promise<unknown> = Promise.resolve()
   const queue = (f: () => unknown) => (last = last.then(f).catch(error => (status.textContent = String(error.message ?? error))))
 
-  // Give the viewer the messages that it lacks. A new figure gets a new viewer, which takes the
-  // place of the old one once it has drawn.
+  // Give the viewer the messages that it lacks. A new figure starts again in the viewer of the
+  // window, which keeps its canvas and its panels.
   const read = async (revision: number) => {
     const reply = await rt.read(`${address}/output`, { range: [applied, Math.max(applied, revision)] }).catch(() => undefined)
     if (reply?.kind !== 'messages' || !reply.messages.length || !el.isConnected) return
     if (reply.start === start) viewer!.receive(reply.messages)
-    else {
-      const old = viewer
+    else if (viewer) {
+      viewer.restart(reply.messages)
+      start = reply.start
+    } else {
       viewer = await openViewer(
         figure,
         reply.messages,
@@ -124,7 +126,6 @@ export default renderer('plot', (el, rt, view) => {
           if (opened) rt.write(`${address}/size`, figureSize)
         },
       )
-      old?.close()
       start = reply.start
     }
     applied = reply.range[1]
