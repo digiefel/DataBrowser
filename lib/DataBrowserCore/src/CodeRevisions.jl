@@ -79,6 +79,19 @@ end
 # Read once per session: the packages change only between sessions.
 const PACKAGES = Ref{Union{Nothing,Dict{Base.UUID,Package}}}(nothing)
 
+"""
+Whether the code of the package of the Manifest entry `entry` can change during a session: the
+entry has a `path`, as a package added with `Pkg.develop` has, outside the `packages` folder of every
+depot. Pkg also gives a `path` to each package that lives inside the repository of another package
+that it installed, such as the packages in `lib` of DataBrowser itself; that code never changes.
+"""
+function editable(manifest::String, entry::AbstractDict)::Bool
+    haskey(entry, "path") || return false
+    path = abspath(dirname(manifest), entry["path"])
+    installed = (abspath(depot, "packages") * Base.Filesystem.path_separator for depot in DEPOT_PATH)
+    return !any(folder -> startswith(path, folder), installed)
+end
+
 """The packages of the environments of the load path by their uuid, each from the first environment that has it."""
 function packages()::Dict{Base.UUID,Package}
     known = @lock LOCK PACKAGES[]
@@ -98,7 +111,7 @@ function packages()::Dict{Base.UUID,Package}
             deps = get(entry, "deps", String[])
             text = join((name, entry["uuid"], (get(entry, key, "") for key in ("version", "git-tree-sha1", "repo-url", "repo-rev"))...), ' ')
             get!(found, Base.UUID(entry["uuid"]), Package(name, text,
-                deps isa AbstractDict ? Base.UUID.(collect(values(deps))) : uuid.(deps), haskey(entry, "path")))
+                deps isa AbstractDict ? Base.UUID.(collect(values(deps))) : uuid.(deps), editable(manifest, entry)))
         end
     end
     @lock LOCK PACKAGES[] = found

@@ -317,6 +317,15 @@ end
     @test revision(one) == revision(two)
 end
 
+@testset "the code of a package that Pkg installed never changes, even inside another package" begin
+    editable(entry) = DataBrowserCore.CodeRevisions.editable(joinpath(homedir(), "analysis", "Manifest.toml"), entry)
+    installed = joinpath(first(DEPOT_PATH), "packages", "DataBrowser", "qavuk", "lib", "DataBrowserCore")
+    # A package from `Pkg.develop`, one inside an installed package, and an ordinary installed one.
+    @test editable(Dict("path" => "../MyAnalysis"))
+    @test !editable(Dict("path" => installed))
+    @test !editable(Dict("git-tree-sha1" => "4d51dbbc"))
+end
+
 # Prints the revision of `double`, then after a change of the code that `double` cannot reach, then
 # after a change of the code that it can reach.
 const VOLT_SESSION = raw"""
