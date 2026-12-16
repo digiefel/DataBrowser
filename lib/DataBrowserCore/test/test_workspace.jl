@@ -326,6 +326,15 @@ end
     @test !editable(Dict("git-tree-sha1" => "4d51dbbc"))
 end
 
+import DataBrowserCore.CodeRevisions: EXTENSIONS
+reads_cache() = EXTENSIONS[]
+
+@testset "the code revision leaves out its own caches" begin
+    # The caches hold methods with their compiled code, which took minutes to hash.
+    parts = DataBrowserCore.CodeRevisions.code_revision(collect(methods(reads_cache))).parts
+    @test !any(((name, _),) -> occursin("CodeRevisions", name), parts)
+end
+
 # Prints the revision of `double`, then after a change of the code that `double` cannot reach, then
 # after a change of the code that it can reach.
 const VOLT_SESSION = raw"""

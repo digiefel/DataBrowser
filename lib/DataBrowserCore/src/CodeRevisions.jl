@@ -493,6 +493,9 @@ function visit!(walk::Walk, @nospecialize(x))::Nothing
             x.mod
         end
         changeable(owner) || push!(walk.libraries, Base.moduleroot(owner))
+        ## The caches of this module hold methods with their compiled code: hashing them took minutes,
+        ## and they change with every revision.
+        owner === (@__MODULE__) && return nothing
         if !(value isa Union{Function,Type,Module}) && changeable(owner)
             ## TODO: a global that is reassigned, or constant data that is changed in place, changes
             ## no method, so the revision shows it only after the next method definition.
