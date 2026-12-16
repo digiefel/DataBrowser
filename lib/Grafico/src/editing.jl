@@ -30,6 +30,45 @@ The input that `figure(plot, input)` drew `fig` over, such as the items of a wor
 """
 graphic_input(fig::Makie.Figure) = haskey(fig.attributes, :_grafico_input) ? fig.attributes[:_grafico_input][] : nothing
 
+# The module in which `evaluate_code` runs code: it has the names of Makie and Grafico.
+const CODE_MODULE = Ref{Module}()
+function code_module()
+    isassigned(CODE_MODULE) && return CODE_MODULE[]
+    m = Module(:GraficoCode)
+    Core.eval(m, :(const Makie = $Makie; const Grafico = $(@__MODULE__); using .Makie, .Grafico))
+    return CODE_MODULE[] = m
+end
+
+"""
+    evaluate_code(code::AbstractString)
+
+The value of `code`, such as the text of `repr(plot)`, which gives the plot again:
+`@plot mapping(:data.V, :data.I) begin visual(Lines) end`. The code runs in a module that has the
+names of Makie and Grafico, and a name that neither defines, such as a function of the project,
+comes from `Main`. Code of several expressions, such as a file with comments and a plot, gives the
+value of the last one. The plot editor runs with it the code typed in its fields, and the plot
+windows of DataBrowser the file of a plot.
+"""
+function evaluate_code(code::AbstractString)
+    m = code_module()
+    ## The name of a keyword, such as `color` in `visual(; color = :red)`, stays a name. The names
+    ## of `m` come from `using` in a later world than this code, so `isdefined` runs in the latest.
+    function from_main(e)
+        e isa Symbol && return !Base.invokelatest(isdefined, m, e) && Base.invokelatest(isdefined, Main, e) ? GlobalRef(Main, e) : e
+        (e isa Expr && e.head !== :quote) || return e
+        e.head in (:kw, :(=)) && return Expr(e.head, e.args[1], map(from_main, e.args[2:end])...)
+        return Expr(e.head, map(from_main, e.args)...)
+    end
+    parsed = Meta.parseall(code)
+    value = nothing
+    for e in parsed.args
+        e isa LineNumberNode && continue
+        (Meta.isexpr(e, :error) || Meta.isexpr(e, :incomplete)) && error("The code does not parse: $(e.args[1])")
+        value = Base.invokelatest(Core.eval, m, from_main(e))
+    end
+    return value
+end
+
 # The roles of the positions of a mapping: `mapping(x, y, z)`.
 const POSITIONAL_ROLES = (:x, :y, :z)
 

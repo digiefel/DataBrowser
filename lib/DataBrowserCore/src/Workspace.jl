@@ -7,7 +7,7 @@ using SHA: sha1
 import Revise
 import InteractiveUtils
 import StructArrays, Tables
-import JSON, LMDB, StructUtils, TOML
+import FileWatching, JSON, LMDB, StructUtils, TOML
 using PrettyTables: @text__no_horizontal_lines, @text__no_vertical_lines, TextTableFormat, pretty_table
 using StructArrays: LazyRow, LazyRows, StructArray
 using DataBrowserAPI: @timed_dbg
@@ -415,6 +415,9 @@ mutable struct Views
     ## Notified when a view or a value changed, and when the workspace stops: it wakes `save!`.
     const changed::Base.Event
     @atomic closed::Bool
+    ## Under `lock`: for each folder with a file that a function subscribes to, what follows the
+    ## changes of its files; see `Files.jl`.
+    const monitors::Dict{String,FileWatching.FolderMonitor}
 end
 
 # One list of ids as a tree view shows it, at one place of the tree: the first level
@@ -777,6 +780,7 @@ include("Workspace/Status.jl")
 include("Workspace/Calls.jl")
 include("Workspace/Values.jl")
 include("Workspace/Views.jl")
+include("Workspace/Files.jl")
 include("Workspace/Lists.jl")
 include("Workspace/Orders.jl")
 include("Workspace/Tree.jl")

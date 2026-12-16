@@ -1,7 +1,8 @@
 # Saving windows and views
 
-DataBrowser cannot save a window that shows a plot made by `@plot`. Splitting the window, or
-closing it and undoing the close, already loses the plot. More generally, a script and the
+DataBrowser cannot save a window that shows a plot that a script made with `@plot`, until the plot
+editor changes that plot. Splitting the window, or closing it and undoing the close, loses such a
+plot. More generally, a script and the
 application both set up views and windows, and no single rule decides which of them wins. This page
 describes the problem and the questions to answer before the next step of persistence is built.
 
@@ -38,19 +39,25 @@ Splitting a window, and undoing a close, also use this saved form. The applicati
 view as the file would keep it, and sends it back to make the copy or restore the view. The plot is
 lost even though Julia still has it in memory.
 
+The plot editor, however, writes the code of each plot that it changes to a file of its own, such
+as `plots/time.jl`, and the state `file` of the view keeps the path. While that state is not empty,
+the view draws the plot of the file:
+
+```text
+plot editor ── each edit ──▶ plots/time.jl ◀── file = "plots/time.jl" ── databrowser.toml
+```
+
 | Action | Result |
 |---|---|
-| Split the window of a `@plot` plot | The copy has no plot. |
+| Split the window of a `@plot` plot that the editor never changed | The copy has no plot. |
 | Close that window, then undo | The view comes back without its plot. |
 | Reopen the project without running the script | The view comes back without its plot. |
-| Change the plot during the session, then reopen and run the script | The change is lost, and the plot is the one in the script. |
+| Split the window of a plot that has a file | Both views draw the code of the same file, and an edit in either changes both. |
+| Change the plot in the editor, then reopen and run the script | The view draws the file, and the plot of the script has no effect. |
 | Add a view in the application, then reopen and run the script | The view is kept, though a layout written by the script may give it no window. |
 | Close a view that the script adds, then reopen and run the script | The view comes back. |
 | Rename a view that the script names, then reopen and run the script | The new name is kept. |
 | Move the windows, then reopen and run a script that writes `layout` | The layout of the script replaces that of the person. |
-
-Changes to a plot during a session are values written to the state `plot` of its view, as the
-plot editor will do. DataBrowserLive does not have this editor yet.
 
 These results follow from several rules:
 
@@ -63,9 +70,9 @@ These results follow from several rules:
 
 ## Why a larger file does not solve this
 
-`databrowser.toml` could hold more, such as the code of each `@plot`. However, the same plot would
-then be in two places: the script and the file. After a change in both, neither is clearly the
-right one. The code may also use variables and functions of the script, such as `width` or a local
+`databrowser.toml` could hold more, such as the code of each `@plot`, as the file of an edited plot
+already does. However, the same plot is then in two places: the script and the file. After a change
+in both, neither is clearly the right one. The code may also use variables and functions of the script, such as `width` or a local
 table, which the text of the plot alone does not bring back.
 
 Keeping removed plots in the memory of Julia would fix splitting and undo within a session, but

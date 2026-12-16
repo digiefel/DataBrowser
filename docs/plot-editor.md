@@ -112,7 +112,10 @@ The viewer of WgpuMakie has an editor panel for a figure drawn from a `@plot` pl
 window and in the plot windows of DataBrowserLive, where the same egui panel runs inside the
 WebAssembly viewer. In DataBrowserLive, the plot picker offers a new plot that draws nothing yet,
 and its editor lists the paths of the selected items, such as `:chip` and `:data.V`. The plot view
-keeps each edit in its state `plot`, so the plot stays when the selection changes. A
+keeps the code of the plot in a file of the project, such as `plots/plot.jl`, which its state
+`file` names. Each edit writes the whole file again, so the plot stays when the selection changes
+and when the project opens again. A change of the file in a text editor draws the plot again, and
+the button `Code` of the plot window shows the file in a code view, which shows the code only. A
 plot is a value of type `Graphic`, and each change in the panel makes a new plot from the old one
 with an editing function of Grafico, such as `set_visual(plot, 1, :color, :red)`; the figure then
 draws the new plot. The code under the figure is `repr(plot)`, code that makes the plot again. Text
@@ -120,8 +123,8 @@ typed in the panel is evaluated, so the code shows its value: `6 * 4` becomes `2
 or an anonymous function has no name in the plot, so it shows as a comment, such as
 `data(#= table with columns x, y =#)`.
 
-Edits of the file, the Inspector panel at the right, the code overlays and selection from the code
-are not built.
+Keeping the formatting and comments of the file through an edit, typing in the code view, the
+Inspector panel at the right, the code overlays and selection from the code are not built.
 Makie's own data inspector shows the values of the plot element under the mouse as a tooltip.
 
 The [graphics plan](plans/graphics-grammar.md#accepted-single-panel-source-form) owns the accepted

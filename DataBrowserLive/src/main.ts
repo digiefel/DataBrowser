@@ -9,6 +9,7 @@ import './style.css'
 import './metadata'
 import './tree'
 import './plot'
+import './code'
 // SmartView chooses the display added last among those that fit a value, so the order counts here.
 import './structure'
 import './text'
@@ -425,6 +426,25 @@ class DBTiling extends HTMLElement {
       if (!window) return
       window.programTitle = (event as CustomEvent<string>).detail
       this.render()
+    })
+
+    // A renderer opens a new view beside its window, of the view type of the kind `kind`, with the
+    // settings `settings`: a plot window opens the code of its plot.
+    this.addEventListener('db-open', event => {
+      const id = (event.target as HTMLElement).closest<DBWindow>('db-window')?.dataset.id
+      const { kind, settings } = (event as CustomEvent<{ kind: string; settings: Record<string, unknown> }>).detail
+      focus(id)
+      change(async (root, leaf) => {
+        const types = await rt.read('viewtypes').then(reply => (reply.kind === 'table' ? reply.table.toArray() : []))
+        const type = types.find(found => found.kind === kind)?.type
+        if (!type) return root
+        const { id: view } = await rt.request('views', 'view.add', { view: { view: { type, ...settings } } })
+        await this.list()
+        const second = { id: fresh(), view }
+        this.focused = second.id
+        this.zoomed = ''
+        return insert(root, leaf, second, 'right')
+      })
     })
 
     // A double click on a title bar, away from its buttons, renames the window. The title bar may have

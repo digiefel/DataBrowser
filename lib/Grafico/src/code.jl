@@ -194,7 +194,8 @@ function Base.show(io::IO, plot::Graphic)
     end
     block = [steps; lines; settings]
     print(io, "@plot ", header)
-    isempty(block) && return
+    ## A plot without lines keeps its empty block, which `@plot` reads back as no lines.
+    isempty(block) && !isempty(plot.lines) && return
     print(io, " begin\n")
     foreach(line -> println(io, "    ", line), block)
     print(io, "end")

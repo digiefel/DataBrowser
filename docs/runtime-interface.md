@@ -233,6 +233,7 @@ Here the subitem holds the rows 3 to 5 and both columns, after a write of
 | an output that holds a selection | `array` or `structure` | the ids of the selected items, as an array, or for parts, one field for each item with the indices of its part; empty when nothing is selected |
 | any other output, or a state | the kind of what was written | a scalar null for an output that was never written |
 | the label of a view, such as `view/tree/label` | `text` | the label |
+| a file of the project, such as `file/plots/plot.jl` | `text` | the text of the file at that path from the folder of `databrowser.toml`; an empty text when the file does not exist. It gets a new revision each time the file changes on disk, also when a text editor saves it |
 
 For example, the row of a tree view with the id `tree` in a read of `views` holds:
 
@@ -269,7 +270,7 @@ an input of the view change, or any item for a view without inputs, and when a s
 
 ### Writing
 
-A `write` gives a new value, with a new revision, to an output, to a state, to the label of a view or to `layout`. An empty label gives the view its id again. The
+A `write` gives a new value, with a new revision, to an output, to a state, to the label of a view or to `layout`. An empty label gives the view its id again. A write to a file of the project, such as `file/plots/plot.jl`, saves the text as the file, and makes its folder when needed. The
 host sends no reply, and the subscribers of the address get the new revision. `value` is any JSON
 value. A state takes it made into the type of its field in Julia, such as a number for
 `first`, or the text of a SQL `ORDER BY` for the state `sort`, such as `"pulse DESC, label"`, and a SQL condition for the state `filter`, such as
@@ -431,6 +432,7 @@ The requests for a plot window:
 | --- | --- | --- |
 | `plot.open` | `plot/x` | opens the window `x` for the plot view `view`, with the size `width` and `height`; a window that is open starts again with a new figure |
 | `plot.close` | `plot/x` | closes the window, and deletes its figure and messages |
+| `plot.new` | `plot/x` | gives the view of the window a new plot made by `@plot` that draws nothing yet, for the plot editor: the code of a new file, such as `plots/plot.jl`, which the state `file` of the view names |
 
 Each message builds on those before it, so the viewer needs all of them, in order. The host keeps
 a message until the client confirms it, so a client that lost its connection can read the message
@@ -480,8 +482,8 @@ holds 100 items at most, and `failures` is the number of all the items that fail
 `openViewer` in `lib/WgpuMakie/web/viewer.js` is the viewer for a web page: it draws the messages
 on a canvas, and turns the mouse into messages for the input. At each frame, it draws with the size
 of its element and the pixels of the screen. A drag with the left button zooms to
-a rectangle, a drag with the right button pans, and the wheel zooms.
-TODO: tooltips, and the editor panel.
+a rectangle, a drag with the right button pans, and the wheel zooms. The viewer also draws the
+toolbar, the editor panel and the tooltips of WgpuMakie.
 
 ## Writing a renderer
 

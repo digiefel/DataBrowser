@@ -184,6 +184,7 @@ function stop!(workspace::Workspace)::Nothing
     notify(workspace.timeline.wake)
     close(workspace.items)
     @atomic workspace.views.closed = true
+    unfollow_files(workspace.views)
     notify(workspace.views.event)
     notify(workspace.views.changed)
     for task in lock(copy, workspace.background_tasks)

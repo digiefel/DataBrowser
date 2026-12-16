@@ -106,13 +106,14 @@ DataBrowser provides these view types:
 | --- | --- | --- | --- | --- |
 | `MetadataTable` | `:metadata` | `items` | `selection` | `first`, `count`, `columns`, `filter`, `widths`, `order`, `hidden`, `sort` |
 | `TreeView` | `:tree` | | `selection` | `first`, `count`, `columns`, `group`, `expanded`, `failed`, `groupby`, `sort`, `filter`, `collapsed` |
-| `PlotView` | `:plot` | `items` | | `plot`, `plots`, `limits` |
+| `PlotView` | `:plot` | `items` | | `plot`, `plots`, `limits`, `file` |
 | `SmartView` | `:smart` | `items` | `selection` | `views`, `expanded` |
 | `TableView` | `:table` | `items` | `selection` | |
 | `ImageView` | `:image` | `items` | | |
 | `TextView` | `:text` | `items` | | |
 | `PageView` | `:page` | `items` | | |
 | `StructureView` | `:structure` | `items` | | `expanded` |
+| `CodeView` | `:code` | | | `file` |
 
 A `MetadataTable` shows one row for each item of the workspace, groups included, with the metadata
 of the item in the columns. With other `items`, it shows these. A `TreeView` shows items as a tree in which a group holds its members, for the kinds of
@@ -121,7 +122,9 @@ no tree, but in the list at the address `inbox`; one whose read failed shows in 
 and in the tree when its state `failed` is `"show"` or `"only"`. A `PlotView` shows a plot of its
 items: one made by `@plot` of Grafico, or one that `register_plot!` added for the type of the
 items. Its state `limits` keeps the zoom of each axis, so a new figure of other items, or of the
-same items after the workspace opens again, shows the same part of each axis.
+same items after the workspace opens again, shows the same part of each axis. Its state `file`
+names a file of the project, such as `plots/plot.jl`, whose code makes the plot; the plot editor
+writes the code of each plot that it changes there. A `CodeView` shows the code of such a file.
 
 The other view types show the data of each item, which is a value of any type. A `TableView` shows
 it as a table, or an array as a grid, an `ImageView` as an image, a `TextView` as text, a `PageView`

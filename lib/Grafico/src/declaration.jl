@@ -259,7 +259,9 @@ macro plot(header, block)
     drawn = map(filter(((line, _, _),) -> !Meta.isexpr(line, :(=)) && !(line in settings), collect(zip(lines, invisible, roles_y)))) do (line, hidden, roles)
         :($PlotLine($(input_line(line, names, roles)), Symbol[], $(!hidden)))
     end
-    isempty(drawn) && push!(drawn, :($PlotLine($InputLine($Layer(), nothing, ()), Symbol[], true)))
+    ## A block of settings alone draws the header. An empty block draws nothing, as a new plot of the
+    ## plot editor has no lines until the user adds one.
+    isempty(drawn) && !isempty(lines) && push!(drawn, :($PlotLine($InputLine($Layer(), nothing, ()), Symbol[], true)))
     ## A setting reads the result of a named line by its name, such as `annotate(:fit_label, f)`.
     plot = quote
         $(uses(block, :fit) ? :(fit = $Fit) : nothing)

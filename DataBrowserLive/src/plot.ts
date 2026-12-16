@@ -3,7 +3,9 @@
 // `plots` holds the labels of the registered plots that fit the items, and the command
 // `plot.choose` writes the one that the user picks among them to the state `plot`. The picker also
 // offers a new plot made by `@plot`, which the host makes with the request `plot.new`, and which the
-// user builds in the plot editor of the viewer.
+// user builds in the plot editor of the viewer. The state `file` holds the path of the file whose code
+// makes the plot, such as `plots/plot.jl`, and the button `Code` opens a code view of that file beside
+// the window.
 //
 // Each window that shows the view is a plot window of the host, with a figure of its own. The
 // host makes the messages that draw the figure, and the viewer of WgpuMakie draws them:
@@ -31,17 +33,36 @@ commands.set('plot.choose', {
 export default renderer('plot', (el, rt, view) => {
   const chosen = document.createElement('button')
   chosen.dataset.command = 'plot.choose'
+  const code = document.createElement('button')
+  code.className = 'code'
+  code.textContent = 'Code'
+  code.title = 'Show the code of the plot'
   const status = document.createElement('span')
   const figure = document.createElement('div')
   el.classList.add('plot')
-  el.append(chosen, status, figure)
+  el.append(chosen, code, status, figure)
 
   // The host draws the plot of the state `plot`, or the first plot that fits while the state is empty.
   let plots: string[] = []
   let plot = ''
   let grafico = false // whether the state `plot` holds a plot made by `@plot`
-  const label = () =>
-    (chosen.textContent = grafico ? 'Grafico plot' : ((plot ? plots.find(value => value === plot) : plots[0]) ?? 'No plot'))
+  let file = '' // the file of the plot, which the host draws in place of the state `plot`
+  const label = () => {
+    chosen.textContent = file
+      ? file.split('/').at(-1)!
+      : grafico ? 'Grafico plot' : ((plot ? plots.find(value => value === plot) : plots[0]) ?? 'No plot')
+    code.hidden = !file
+  }
+  rt.subscribe(view.state.file, async () => {
+    const reply = await rt.read(view.state.file)
+    file = reply.kind === 'text' ? reply.text : ''
+    label()
+  })
+  // The window that shows the code opens beside this one.
+  code.onclick = event => {
+    event.stopPropagation()
+    el.dispatchEvent(new CustomEvent('db-open', { bubbles: true, detail: { kind: 'code', settings: { file } } }))
+  }
   rt.subscribe(view.state.plots, async () => {
     plots = [...(whole(await rt.read(view.state.plots)) ?? [])].map(String)
     label()
@@ -57,7 +78,12 @@ export default renderer('plot', (el, rt, view) => {
     pick<string | typeof NEW>(
       'Plot',
       [...plots.map(value => ({ label: value, value })), { label: 'New Grafico plot', value: NEW }],
-      value => (value === NEW ? rt.request(address, 'plot.new') : rt.write(view.state.plot, value)),
+      value => {
+        if (value === NEW) return rt.request(address, 'plot.new')
+        // A registered plot takes the place of the file.
+        rt.write(view.state.file, '')
+        rt.write(view.state.plot, value)
+      },
     ),
   )
 
