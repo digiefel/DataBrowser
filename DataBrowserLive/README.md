@@ -224,7 +224,7 @@ Julia process, for the same project or another, opens in the same desktop app. A
 starts a desktop app of its own, so two Julia processes, or two versions of DataBrowser, share
 nothing. The windows belong to the Julia process that opened them: when it ends, its windows close.
 After the last window closes, the desktop app ends, and the shells of its terminals with it. Each
-terminal keeps its output in the folder `databrowser.terminals` of its workspace, so the next
+terminal keeps its output in a folder of the first Julia depot, under `databrowser/terminals`, so the next
 session shows the old output above the new shell. Errors of the desktop app go to the standard error
 of Julia. When the desktop app has no display, as on a server, it opens no window and serves the
 terminals alone.

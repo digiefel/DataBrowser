@@ -29,6 +29,16 @@ function page()::String
     return folder
 end
 
+# The folder where the terminals of a project keep their output, in the first Julia depot, so that
+# nothing appears in the folder of the project. Its name is a hash of the folder of the project and
+# of the name of the project, since one folder can hold several projects. Moving the folder of the
+# project leaves the old output behind.
+# TODO: name the folder after an id of the project that stays when the folder moves.
+function terminal_outputs(workspace)::String
+    key = realpath(workspace.folder) * "\0" * DataBrowserAPI.project_name(workspace.project)
+    return joinpath(first(DEPOT_PATH), "databrowser", "terminals", bytes2hex(sha1(key))[1:16])
+end
+
 # The command of the desktop app DataBrowserLive, which holds the windows of this Julia process and
 # their terminals. With `local_build`, Julia runs it from its source in `DataBrowserLive/desktop`.
 function desktop_command()::Cmd
@@ -221,8 +231,8 @@ the table show every item and select together, and the two others show the selec
 `close` on the returned `Browser` closes the window and ends the server. Closing the window
 ends the server too, and the end of the Julia process closes the window. After the last window of
 this Julia process closes, the desktop app ends, and the processes of its terminals with it. The
-output of each terminal stays in the folder `databrowser.terminals` of the workspace, and the views
-stay in the workspace, so the next `open_browser` shows them as they were.
+output of each terminal stays in a folder of the first Julia depot, `databrowser/terminals`, and the
+views stay in the workspace, so the next `open_browser` shows them as they were.
 
 Pkg installs the page with DataBrowser. `DataBrowser.use_local_build!()` shows your own build instead.
 """
@@ -236,11 +246,11 @@ function open_browser(workspace)::Browser
     server = serve(workspace)
     app = desktop_app()
     window = try
-        ## Terminals start in the folder of the workspace, and keep their output in it.
+        ## Terminals start in the folder of the workspace.
         folder = realpath(workspace.folder)
         script = "window.databrowser = 'ws://127.0.0.1:$(port(server))'; window.databrowserTerminals = '$(app.address)'; " *
                  "window.databrowserFolder = $(JSON.json(folder)); " *
-                 "window.databrowserTerminalOutputs = $(JSON.json(joinpath(folder, "databrowser.terminals")))"
+                 "window.databrowserTerminalOutputs = $(JSON.json(terminal_outputs(workspace)))"
         request(app, "window/", "window.open", Dict{String,Any}("folder" => page(), "script" => script, "title" => "DataBrowser"))
     catch
         release(app)

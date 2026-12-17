@@ -48,8 +48,8 @@ in `window.databrowserTerminals`. The page therefore sends every address that st
 
 So the terminals keep working while the host is busy. [Terminals](#Terminals) describes the
 addresses of the terminals, and [Windows](#Windows) those of the windows. The terminals of a
-workspace keep their output in its folder `databrowser.terminals`, which the page gives in
-`window.databrowserTerminalOutputs`.
+workspace keep their output in a folder of the first Julia depot, under `databrowser/terminals`,
+which the page gives in `window.databrowserTerminalOutputs`.
 
 A value travels as bytes in the answer to a read, also a large array.
 TODO: the host reads a stored array in place, from a file that the host and the client both
