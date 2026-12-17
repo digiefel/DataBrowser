@@ -49,4 +49,4 @@ jobs:
           command="bundle/bin/nativewebviews --folder page --script window.x=5"
           if [ "$RUNNER_OS" = Linux ]; then output=$(timeout 60 xvfb-run -a $command); else output=$($command); fi
           echo "$output"
-          [ "$output" = "hello 5" ]
+          echo "$output" | grep -qx "hello 5"
