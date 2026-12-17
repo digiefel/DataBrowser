@@ -26,7 +26,7 @@ data of its own. The design is in
 | `src/terminal.ts` | The renderer of the kind `terminal`: it starts the process, draws what the process prints, and sends it the keys |
 | `src/ghostty.ts` | The terminal emulator: the program that turns the bytes printed by a process into a screen of cells with colors. It is libghostty-vt, the emulator of the terminal Ghostty, compiled to WebAssembly |
 | `fetch-ghostty-vt.mjs` | Downloads `src/ghostty-vt.wasm`, the release 1.0.1 of libghostty-vt, at `npm install`, and checks its SHA-256 |
-| `desktop/` | The desktop app DataBrowserLive, written in Julia and compiled with `juliac --trim`: it opens the windows, each with the system's web view (package `lib/NativeWebViews`), and runs the processes of the terminals and keeps their output (package `lib/TerminalServer`) |
+| `desktop/` | The desktop app DataBrowserLive, written in Julia and compiled with `juliac --trim`: it opens the windows, each with the system's web view (package `lib/NativeWebViews`), and runs the processes of the terminals and keeps their screens (package `lib/TerminalServer`) |
 | `test/` | A check of the shell and the renderers against the Julia host |
 
 ## Windows
@@ -224,20 +224,21 @@ Julia process, for the same project or another, opens in the same desktop app. A
 starts a desktop app of its own, so two Julia processes, or two versions of DataBrowser, share
 nothing. The windows belong to the Julia process that opened them: when it ends, its windows close.
 After the last window closes, the desktop app ends, and the shells of its terminals with it. Each
-terminal keeps its output in a folder of the first Julia depot, under `databrowser/terminals`, so the next
-session shows the old output above the new shell. Errors of the desktop app go to the standard error
+terminal keeps a snapshot of its screen and scrollback in a folder of the first Julia depot, under
+`databrowser/terminals`. In the next session the terminal shows its old screen, with a button that
+starts a new shell below it. Errors of the desktop app go to the standard error
 of Julia. When the desktop app has no display, as on a server, it opens no window and serves the
 terminals alone.
 
-A window that shows a terminal reads the last 1 MiB of its output, then the bytes that the process
-prints, and older output when the user scrolls back, up to 16 MiB. In a terminal, the keys of the
+A window that shows a terminal starts from a snapshot of the screen and the scrollback, up to 16
+MiB, which the desktop app keeps, then reads the bytes that the process prints. In a terminal, the keys of the
 table above run their commands, and every other key goes to the process. So does Ctrl with a key
 and without Alt, as Ctrl+C and Ctrl+Z, also on Linux and Windows, where Ctrl+Z undoes elsewhere.
 
 `terminal.new` opens a new terminal, which runs the shell of the user in the folder of the
 workspace. Closing the last window of a terminal stops it, and a shell that exits, as after Ctrl+D,
 closes the windows that show it. When the desktop app ends, the layout keeps the windows of its
-terminals, and the next session starts a new shell in each, below its old output. The layout names
+terminals, and in the next session each shows its old screen with the button "Restart shell". The layout names
 the window of a terminal `terminal/<id>`.
 
 `repl.new` opens a new REPL of the workspace: the Julia REPL, which the Julia host runs in the

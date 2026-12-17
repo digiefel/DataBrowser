@@ -163,6 +163,24 @@ try {
   assert.notEqual(await picture('8-reloaded'), empty)
   assert((await run("echo pid $$ ag''ain", 'again', await total())).includes(`pid ${shell} again`))
 
+  // The desktop app ends and starts again. The terminal comes back with its screen and without a
+  // process, and its button starts a new shell below the old screen.
+  await run("echo before the rest''art", 'before the restart', await total())
+  await client.request('terminal/', 'server.stop')
+  await client.exited
+  client = await startProgram(page, host, { SHELL: '/bin/sh', PS1: '$ ', ENV: '' }, vite, client.folder)
+  await page.reload()
+  await page.waitForSelector('.terminal .again:not([hidden])')
+  const screen = await client.read(`${address}/screen`)
+  assert.equal(screen.kind, 'snapshot')
+  await picture('9-ended')
+  await page.click('.terminal .again')
+  await page.waitForSelector('.terminal .again[hidden]', { state: 'attached' })
+  await canvas.click()
+  const restarted = (await run("echo pid $$ resta''rted", 'restarted', await total())).match(/pid (\d+) restarted/)[1]
+  assert.notEqual(restarted, shell)
+  await picture('10-restarted')
+
   if (errors.length) throw new Error(errors.join('\n'))
   console.log('ok')
 } finally {

@@ -124,3 +124,17 @@ function remove!(output::Output)
     rm(output.folder; recursive=true, force=true)
     return nothing
 end
+
+"""
+    clear!(output::Output)
+
+Delete the kept bytes. The next byte has the position 0 again.
+"""
+function clear!(output::Output)
+    close(output)
+    for name in readdir(output.folder)
+        all(isdigit, name) && rm(joinpath(output.folder, name); force=true)
+    end
+    output.start = output.stop = 0
+    return output
+end

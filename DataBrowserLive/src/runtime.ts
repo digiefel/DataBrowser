@@ -59,6 +59,8 @@ export type Reply = { revision: number; working: boolean; type?: string; represe
   | { kind: 'text'; text: string; range: [number, number]; total: number }
   /** `start` is the first byte that an output of a terminal still keeps. */
   | { kind: 'bytes'; bytes: Uint8Array; range: [number, number]; total: number; start?: number }
+  /** The state of a terminal emulator that libghostty-vt saved, which ends at the position `position` of the output. */
+  | { kind: 'snapshot'; bytes: Uint8Array; position: number }
   /** Messages for the viewer of a plot window; `start` is the number of messages that came before the current figure. */
   | { kind: 'messages'; messages: Uint8Array[]; range: [number, number]; total: number; start: number }
   | { kind: 'scalar'; value: unknown }

@@ -20,10 +20,10 @@ function page()::String
     return folder
 end
 
-# The folder where the terminals of a project keep their output, in the first Julia depot, so that
+# The folder where the terminals of a project keep their snapshots, in the first Julia depot, so that
 # nothing appears in the folder of the project. Its name is a hash of the folder of the project and
 # of the name of the project, since one folder can hold several projects. Moving the folder of the
-# project leaves the old output behind.
+# project leaves the old snapshots behind.
 # TODO: name the folder after an id of the project that stays when the folder moves.
 function terminal_outputs(workspace)::String
     key = realpath(workspace.folder) * "\0" * DataBrowserAPI.project_name(workspace.project)

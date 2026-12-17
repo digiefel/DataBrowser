@@ -12,11 +12,12 @@ import { fileURLToPath } from 'node:url'
  * Connect `page` and the check itself to the Julia host at `host`, such as `ws://127.0.0.1:40123`,
  * and to a new desktop app DataBrowserLive, which gets the variables `env`. `vite` loads the runtime
  * client of the page for the check. The result is the runtime client, which sends the addresses
- * under `terminal/` to the desktop app, with `close`, which ends the desktop app.
+ * under `terminal/` to the desktop app, with `close`, which ends the desktop app, and `folder`, where
+ * the desktop app keeps the snapshots of the terminals; a later desktop app with the same `folder`
+ * finds them.
  */
-export async function startProgram(page, host, env, vite) {
+export async function startProgram(page, host, env, vite, folder = mkdtempSync(join(tmpdir(), 'databrowser-terminals-'))) {
   const root = fileURLToPath(new URL('../..', import.meta.url))
-  const folder = mkdtempSync(join(tmpdir(), 'databrowser-terminals-'))
   // Without DISPLAY, the desktop app opens no window and serves the terminals alone.
   const { DISPLAY, WAYLAND_DISPLAY, ...rest } = process.env
   const app = spawn('julia', ['--startup-file=no', '--threads=2', '--project=DataBrowserLive/desktop', '-m', 'DataBrowserLive', '--folder', folder], {
@@ -31,5 +32,5 @@ export async function startProgram(page, host, env, vite) {
     window.databrowserTerminals = url
   }, [host, url])
   const { connect, route } = await vite.ssrLoadModule('/src/runtime.ts')
-  return { ...route(connect(host), connect(url)), close: () => app.kill() }
+  return { ...route(connect(host), connect(url)), close: () => app.kill(), folder, exited: new Promise(resolve => app.on('exit', resolve)) }
 }

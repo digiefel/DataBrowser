@@ -2,22 +2,27 @@
 // layout shows it as `terminal/<id>`. Its process runs in the desktop app DataBrowserLive, which owns the
 // addresses that start with `terminal/` followed by the id of the terminal:
 //
-//     terminal/<id>/status ──▶ start the shell of the user when the server does not hold the terminal
-//     terminal/<id>/output ──▶ the emulator (ghostty.ts) ──▶ the canvas, one cell at a time
+//     terminal/<id>/status ──▶ open the terminal when the server does not hold it
+//     terminal/<id>/screen ──▶ the emulator (ghostty.ts) starts from this snapshot of the screen
+//     terminal/<id>/output ──▶ the emulator reads the output after the snapshot ──▶ the canvas, one cell at a time
 //     terminal/<id>/size   ◀── the rows and columns that fit the window
 //     terminal/<id>/input  ◀── keys and pasted text
 //
-// A REPL of the workspace, which `repl.new` opens as `repl/<id>`, has the same four addresses in
-// the Julia host, which runs the REPL in the process of the workspace.
+// The desktop app runs an emulator of its own for each terminal, which holds the whole screen and
+// scrollback, saves them as a snapshot, and answers the questions of the process. When the app
+// starts again, a terminal comes back with its old screen, in the state `ended`, without a
+// process: the window shows a button that starts a new shell on that screen.
 //
-// The emulator holds the end of the output only. The renderer reads the last bytes when the
-// window opens, then the new bytes as they arrive, and older bytes when the user scrolls back
-// to the first line that the emulator holds.
+// A REPL of the workspace, which `repl.new` opens as `repl/<id>`, has the addresses other than
+// `screen` in the Julia host, which runs the REPL in the process of the workspace. Its emulator
+// holds the end of the output only: the renderer reads the last bytes when the window opens, then
+// the new bytes as they arrive, and older bytes when the user scrolls back to the first line that
+// the emulator holds.
 // TODO: select text with the mouse and copy it; send the mouse to a process that asks for it.
 // TODO: text typed through an input method, such as an accent typed with two keys.
 // TODO: with several windows on one terminal, the size is the one of the window written last.
-// TODO: the emulator answers the questions of the process, such as the place of the cursor, only
-// in the window with the keyboard focus. The terminal server should answer them.
+// TODO: in a REPL, the emulator answers the questions of the process, such as the place of the
+// cursor, only in the window with the keyboard focus.
 // TODO: follow a change of the appearance of the system from light to dark.
 
 import { onPixels } from '../viewer/pixels.js'
@@ -30,9 +35,10 @@ import { whole } from './runtime'
 // The bytes of the output that a window reads when it opens, and the bytes that one read asks for.
 const TAIL = 1 << 20
 const CHUNK = 1 << 19
-// The bytes of output that the terminal server keeps; beyond them, it drops the oldest.
-const LIMIT = 1 << 30
-// Scrolling back loads older output until the emulator holds this many bytes of it.
+// The bytes of output that the terminal server keeps; beyond them, it drops the oldest. A window
+// that falls further behind starts again from a snapshot of the screen.
+const LIMIT = 16 << 20
+// In a REPL, scrolling back loads older output until the emulator holds this many bytes of it.
 // TODO: show output older than this, with a second emulator over the older bytes.
 const HISTORY = 16 << 20
 // The space around the cells, in pixels.
@@ -46,12 +52,19 @@ const hex = (color: number) => `#${color.toString(16).padStart(6, '0')}`
 export default renderer('terminal', async (el, rt, view) => {
   // `terminal/<id>` or `repl/<id>`.
   const address = view.id
+  // A terminal of the desktop app has a snapshot of its screen, and answers the process itself.
+  const repl = address.startsWith('repl/')
   const canvas = document.createElement('canvas')
   const input = document.createElement('textarea')
   const status = document.createElement('div')
   status.className = 'status'
+  // A terminal that came back without its process starts a new shell with this button.
+  const again = document.createElement('button')
+  again.className = 'again'
+  again.textContent = 'Restart shell'
+  again.hidden = true
   el.classList.add('terminal')
-  el.append(canvas, input, status)
+  el.append(canvas, input, status, again)
   const context = canvas.getContext('2d', { alpha: false })!
   await load()
   if (!el.isConnected) return
@@ -86,14 +99,26 @@ export default renderer('terminal', async (el, rt, view) => {
   let title = ''
   let size = fit()
   let state = ''
-  // Start the emulator again, empty, to read the output from the position `from`.
-  const restart = (from: number) => {
+  // Start the emulator again to read the output from the position `from`: empty, or with the
+  // screen of `snapshot`, which ends at `from`.
+  let snapshotted = false
+  const restart = (from: number, snapshot?: Uint8Array) => {
     emulator?.free()
-    emulator = new Emulator(size.columns, size.rows, text => live && document.activeElement === input && rt.write(`${address}/input`, text))
+    emulator = new Emulator(size.columns, size.rows, text => repl && live && document.activeElement === input && rt.write(`${address}/input`, text), snapshot)
     emulator.colors(foreground, background, dark ? undefined : LIGHT)
+    if (snapshot) size = { columns: emulator.columns, rows: emulator.rows }
     first = position = from
+    snapshotted = !!snapshot
     live = false
     all = true
+  }
+  // Start from the snapshot of the screen, which a REPL does not have. The result says whether it did.
+  const fromScreen = async () => {
+    if (repl) return false
+    const reply = await rt.read(`${address}/screen`).catch(() => undefined)
+    if (reply?.kind !== 'snapshot' || !el.isConnected) return false
+    restart(Number(reply.position), reply.bytes)
+    return true
   }
 
   // Draw the rows that changed, at most once for each frame of the screen.
@@ -162,18 +187,19 @@ export default renderer('terminal', async (el, rt, view) => {
       if (reply?.kind !== 'bytes' || !el.isConnected) return
       kept = reply.start ?? 0
       let bytes = reply.bytes
-      if (position < 0) {
-        // The first read starts at the last bytes of the output.
-        restart(Math.max(kept, reply.total - TAIL))
+      // The first read, and a read after the output that the window still needed was dropped,
+      // starts from a snapshot of the screen. Without one, it starts at the last bytes of the output.
+      if (position < 0 || (snapshotted && position < kept)) {
+        if (!(await fromScreen())) restart(Math.max(kept, reply.total - TAIL))
         continue
       }
-      // A terminal that printed much more than the window read skips to the last bytes. Scrolling back reads the rest.
-      if (live && reply.total - position > 2 * TAIL) {
+      // A REPL that printed much more than the window read skips to the last bytes. Scrolling back reads the rest.
+      if (live && !snapshotted && reply.total - position > 2 * TAIL) {
         restart(reply.total - TAIL)
         continue
       }
-      // A read that starts inside the output starts after the end of a line.
-      if (position === first && first > kept) bytes = bytes.subarray(bytes.indexOf(10) + 1)
+      // A read that starts inside the output, and not at the end of a snapshot, starts after the end of a line.
+      if (position === first && first > kept && !snapshotted) bytes = bytes.subarray(bytes.indexOf(10) + 1)
       emulator.write(bytes)
       position = reply.range[1]
       draw()
@@ -187,7 +213,7 @@ export default renderer('terminal', async (el, rt, view) => {
   // Read older output: start again from a position as far before `first` as the emulator holds
   // output, and scroll back to the same line.
   const older = async () => {
-    if (first <= kept || position - first >= HISTORY) return
+    if (snapshotted || first <= kept || position - first >= HISTORY) return
     const { back } = emulator.scrolled()
     restart(Math.max(kept, first - Math.max(TAIL, position - first)))
     await read()
@@ -222,19 +248,27 @@ export default renderer('terminal', async (el, rt, view) => {
   }
   rt.subscribe(`${address}/size`, sized)
 
-  // Start the shell of the user in the folder of the workspace, or the REPL. The output goes to the folder that the window names, where the next session finds it. A terminal or a REPL that runs stays as it is.
-  const start = async () => {
-    const started = address.startsWith('repl/')
+  // Open the terminal, or start the REPL. A terminal saved in an earlier session comes back with
+  // its screen and without a process; a new one starts the shell of the user in the folder of the
+  // workspace. `terminal.start` starts a shell in a terminal that has none. The snapshot goes to
+  // the folder that the window names, where the next session finds it. A terminal or a REPL that
+  // runs stays as it is.
+  const start = async (name: 'terminal.open' | 'terminal.start') => {
+    const started = repl
       ? rt.request(address, 'repl.start', fit())
-      : rt.request(address, 'terminal.start', { command: '', args: [], folder: window.databrowserFolder ?? '', outputs: window.databrowserTerminalOutputs ?? '', env: {}, limit: LIMIT, ...fit() })
+      : rt.request(address, name, { command: '', args: [], folder: window.databrowserFolder ?? '', outputs: window.databrowserTerminalOutputs ?? '', env: {}, limit: LIMIT, ...fit() })
     await started.catch(error => (status.textContent = error.message))
   }
-  // The server holds no terminal after it starts, so the terminal starts again, and prints after its old output.
+  again.addEventListener('click', () => void start('terminal.start'))
+  again.addEventListener('pointerdown', event => event.stopPropagation())
   // A process that exited, also while no client ran, closes the windows that show it.
   rt.subscribe(`${address}/status`, async () => {
     state = whole(await rt.read(`${address}/status`)).state
+    again.hidden = state !== 'ended'
+    // A restored terminal prints nothing until it starts: the window reads its screen now.
+    if (state === 'ended' && position < 0) queue(read)
     if (state === 'exited') return void el.dispatchEvent(new CustomEvent('db-exited', { bubbles: true }))
-    if (state === 'absent') await start()
+    if (state === 'absent') await start('terminal.open')
     // A terminal that starts has a size, and tells no subscriber of it.
     if (state === 'running') await sized()
     if (state === 'running') resize()

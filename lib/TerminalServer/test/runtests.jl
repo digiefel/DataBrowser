@@ -2,6 +2,7 @@ using Test
 using TerminalServer
 using TerminalServer: Output, BLOCK, remove!
 import HTTP, MsgPack
+using LibGhostty: restore, text
 
 @testset "output on disk" begin
     mktempdir() do folder
@@ -134,6 +135,9 @@ end
 # The text of the output of terminal `id` so far.
 output_text(page, id, number) = String(ask(page, number, Dict("op" => "read", "address" => "terminal/$id/output", "part" => Dict("range" => [0, 1000000])))["bytes"])
 
+# The text of the screen of terminal `id`, from the snapshot that the server sends.
+screen_text(page, id, number) = text(restore(ask(page, number, Dict("op" => "read", "address" => "terminal/$id/screen"))["bytes"]))
+
 @testset "a terminal starts again in its last folder" begin
     mktempdir() do folder
         outputs = joinpath(folder, "outputs")
@@ -162,24 +166,56 @@ output_text(page, id, number) = String(ask(page, number, Dict("op" => "read", "a
         ask(page, 2, Dict("op" => "request", "address" => "terminal/", "name" => "server.stop", "arguments" => Dict()))
         wait(server)
 
-        ## The next session starts the terminal in the saved folder, below its old output.
+        @test isfile(joinpath(outputs, "r.output", "snapshot"))
+
+        ## The next session restores the screen of the terminal without a process: it has ended.
         server = open(program)
         page = Page(readline(server))
-        started = ask(page, 3, Dict("op" => "request", "address" => "terminal/r", "name" => "terminal.start", "arguments" => arguments))
-        @test samefile(started["result"]["folder"], target)
-        @test occursin("before", output_text(page, "r", 4))
-        ask(page, 5, Dict("op" => "request", "address" => "terminal/", "name" => "server.stop", "arguments" => Dict()))
+        opened = ask(page, 3, Dict("op" => "request", "address" => "terminal/r", "name" => "terminal.open", "arguments" => arguments))
+        @test opened["result"]["status"]["state"] == "ended"
+        @test samefile(opened["result"]["folder"], target)
+        @test occursin("before", screen_text(page, "r", 4))
+        ## Starting it runs a process in the saved folder, below the old screen.
+        started = ask(page, 5, Dict("op" => "request", "address" => "terminal/r", "name" => "terminal.start", "arguments" => arguments))
+        @test started["result"]["status"]["state"] == "running"
+        @test occursin("before", screen_text(page, "r", 6))
+        @test startswith(output_text(page, "r", 7), "\e[?1047l")
+        ask(page, 8, Dict("op" => "request", "address" => "terminal/", "name" => "server.stop", "arguments" => Dict()))
         wait(server)
     end
 end
 
-@testset "the folder in an OSC 7 sequence" begin
-    folder(text) = TerminalServer.osc7_folder(Vector{UInt8}(text))
-    if Sys.iswindows()
-        @test folder("\e]7;file:///C:/Users/a%20b\a") == "C:\\Users\\a b"
-    else
-        @test folder("x\e]7;file://host/tmp/a%20b\aY\e]7;file:///home/u\e\\") == "/home/u"
-        @test folder("x\e]7;file://host/tmp/a%20b\a") == "/tmp/a b"
+if !Sys.iswindows()
+    @testset "the server answers a program's question" begin
+        mktempdir() do folder
+            command = haskey(ENV, "TERMINAL_SERVER_PROGRAM") ? `$(ENV["TERMINAL_SERVER_PROGRAM"])` :
+                      `$(Base.julia_cmd()) --startup-file=no --project=$(dirname(@__DIR__)) -m TerminalServer`
+            server = open(`$command --folder $folder --idle-seconds 30`)
+            page = Page(readline(server))
+            ## The program asks for the place of the cursor and prints the answer that it reads.
+            script = raw"stty raw -echo; printf '\033[6n'; answer=$(dd bs=1 count=6 2>/dev/null); printf '[%s]' \"${answer#?}\"; sleep 1"
+            ask(page, 1, Dict("op" => "request", "address" => "terminal/q", "name" => "terminal.start",
+                              "arguments" => Dict("command" => "sh", "args" => ["-c", script], "rows" => 10, "columns" => 40)))
+            found = false
+            for _ in 1:200
+                found = occursin("[[1;1R]", output_text(page, "q", 2))
+                found && break
+                sleep(0.05)
+            end
+            @test found
+            ask(page, 3, Dict("op" => "request", "address" => "terminal/", "name" => "server.stop", "arguments" => Dict()))
+            wait(server)
+        end
     end
-    @test folder("no sequence") == ""
+end
+
+@testset "the folder in an OSC 7 URL" begin
+    folder = TerminalServer.url_folder
+    if Sys.iswindows()
+        @test folder("file:///C:/Users/a%20b") == "C:\\Users\\a b"
+    else
+        @test folder("file://host/tmp/a%20b") == "/tmp/a b"
+        @test folder("file:///home/u") == "/home/u"
+    end
+    @test folder("") == ""
 end

@@ -34,7 +34,7 @@ Every value has an *address*, a string such as `views` or `view/metadata/content
 [Addresses and revisions](views.md#Addresses-and-revisions) lists them.
 
 The *desktop app DataBrowserLive* holds every window that one Julia process opens, and the
-*terminal server*, which runs the processes of the terminals and keeps their output. The Julia
+*terminal server*, which runs the processes of the terminals and keeps their screens. The Julia
 process starts it as a child process, and it ends when the last of those windows closes. It speaks
 the runtime interface on a WebSocket of its own, which the page connects to directly; its address is
 in `window.databrowserTerminals`. The page therefore sends every address that starts with
@@ -48,7 +48,7 @@ in `window.databrowserTerminals`. The page therefore sends every address that st
 
 So the terminals keep working while the host is busy. [Terminals](#Terminals) describes the
 addresses of the terminals, and [Windows](#Windows) those of the windows. The terminals of a
-workspace keep their output in a folder of the first Julia depot, under `databrowser/terminals`,
+workspace keep their snapshots in a folder of the first Julia depot, under `databrowser/terminals`,
 which the page gives in `window.databrowserTerminalOutputs`.
 
 A value travels as bytes in the answer to a read, also a large array.
@@ -318,11 +318,12 @@ operation itself throws. The connection stays open after an error.
 ### Terminals
 
 The terminal server owns the addresses that start with `terminal/`. A terminal with the id `x`
-has four of them:
+has five of them:
 
 | Address | A read gives | A write | Gets a new revision when |
 | --- | --- | --- | --- |
 | `terminal/x/output` | the bytes that the process printed, as the kind `bytes` | | the process prints; the revision is the number of bytes printed so far |
+| `terminal/x/screen` | a snapshot of the screen and the scrollback, as the kind `snapshot` | | the process prints |
 | `terminal/x/input` | | sends bytes to the process, as if typed | |
 | `terminal/x/size` | a structure with the fields `rows` and `columns` | `{"rows":R,"columns":C}` gives the terminal that size | the size changes |
 | `terminal/x/status` | a structure with the field `state`, and `code` or `signal` after an exit | | the process starts or exits |
@@ -335,23 +336,34 @@ still keeps: beyond the limit of the terminal, the server drops the oldest bytes
 therefore follows a terminal by reading, at each new revision, the bytes from the last position
 that it read.
 
-The `state` of a status is `running`, `exited`, or `absent` when the server does not hold the
-terminal. An exit holds the exit code of the process in `code`, or the name of the signal that
-ended it in `signal`.
+The server runs a terminal emulator of its own for each terminal: libghostty-vt, through the
+package LibGhostty. The emulator reads all the output, as a client does, and so holds the screen
+and the scrollback at every moment. It also answers the questions of the process, such as the place
+of the cursor, so a client sends no answers. A read of `terminal/x/screen` gives the state of that
+emulator in `bytes`, in the format of libghostty-vt's snapshots, and the position of the output
+where it ends in `position`. A client that opens a terminal makes its own emulator from the
+snapshot, then reads the output from that position, so it never reads old output.
+
+The `state` of a status is `running`; `exited`; `ended`, for a terminal whose screen the server
+restored from an earlier session and that has no process yet; or `absent` when the server does not
+hold the terminal. An exit holds the exit code of the process in `code`, or the name of the signal
+that ended it in `signal`.
 
 The requests of the terminal server:
 
 | Request | At the address | What the server does |
 | --- | --- | --- |
 | `terminal.start` | `terminal/x` | starts the process of the terminal `x`, from the arguments `command`, `args`, `folder`, `env`, `rows`, `columns`, `limit` and `outputs`, the folder of its output files; a terminal that runs stays as it is |
-| `terminal.stop` | `terminal/x` | stops the process, and deletes the output |
+| `terminal.open` | `terminal/x` | as `terminal.start`, except for a terminal with a snapshot from an earlier session: its screen comes back, in the state `ended`, without a process |
+| `terminal.stop` | `terminal/x` | stops the process, and deletes the output and the snapshot |
 | `terminal.list` | `terminal/` | gives the terminals that it holds |
-| `server.stop` | `terminal/` | stops every process and ends; the output stays |
+| `server.stop` | `terminal/` | saves the snapshots, stops every process and ends |
 
-The server keeps the output of each terminal in files, with the folder that its process was last
-in, and keeps nothing else: after it starts again, every terminal is `absent` until a client sends
-`terminal.start` for it. The new process then starts in that folder, and prints after the last
-position of the old output.
+The server saves the snapshot of each terminal to a file a few seconds after it prints, and when the
+server stops, with the folder that its process was last in. After the server starts again, every
+terminal is `absent` until a client sends `terminal.open` for it. Its old screen then comes back
+without a process, as a shell cannot outlive the app that ran it; the next `terminal.start` starts a
+new process in the saved folder, which prints below the old screen.
 The docstring of the package `TerminalServer` describes the server and its files.
 
 ### Windows

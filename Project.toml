@@ -34,7 +34,7 @@ DataBrowserPlots = {path = "lib/DataBrowserPlots"}
 DataBrowserRecipes = {path = "lib/DataBrowserRecipes"}
 DataBrowserSources = {path = "lib/DataBrowserSources"}
 Grafico = {rev = "main", url = "https://github.com/digiefel/Grafico"}
-WgpuMakie = {rev = "v0.1.0", url = "https://github.com/digiefel/WgpuMakie"}
+WgpuMakie = {rev = "v0.1.1", url = "https://github.com/digiefel/WgpuMakie"}
 
 [compat]
 Arrow = "2.8.1"

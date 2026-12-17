@@ -5,7 +5,11 @@ authors = ["Davide Lombardo <dlombardo32@gmail.com>"]
 
 [deps]
 HTTP = "cd3eb016-35fb-5094-929b-558a96fad6f3"
+LibGhostty = "08e2f1e5-3231-41f2-9243-f84e401e8d8b"
 Reseau = "802f3686-a58f-41ce-bb0c-3c43c75bba36"
+
+[sources]
+LibGhostty = {url = "https://github.com/digiefel/LibGhostty.jl", rev = "v0.1.0"}
 
 [compat]
 HTTP = "2.17.1"

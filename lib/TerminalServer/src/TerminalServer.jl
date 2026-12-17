@@ -1,16 +1,17 @@
 """
     TerminalServer
 
-A small background program that runs terminal processes, such as a shell, and saves everything
-they print. The page of DataBrowserLive and the Julia host can restart while the terminal
-processes keep running, because the terminal server is the process that holds them.
+A small program that runs terminal processes, such as a shell, and keeps their screens. The page of
+DataBrowserLive and the Julia host can restart while the terminal processes keep running, because
+the terminal server is the process that holds them.
 
 ```text
  pages (several at once)              terminal server                    terminal processes
 +------------------------+ WebSocket +----------------------------+  PTY  +----------------+
-| read output by position|<--------->| one PTY for each terminal  |<----->| sh, julia, ... |
-| send input, resize     |           | output appended to disk    |       +----------------+
-+------------------------+           +----------------------------+
+| read screen and output |<--------->| one PTY for each terminal  |<----->| sh, julia, ... |
+| send input, resize     |           | an emulator for each, with |       +----------------+
++------------------------+           | its snapshot saved to disk |
+                                     +----------------------------+
                                         folder given with --folder
 ```
 
@@ -34,12 +35,20 @@ it. A terminal with the id `x` has four addresses:
 | Address | Read | Write | Revision |
 | --- | --- | --- | --- |
 | `terminal/x/output` | the kept bytes of the positions `from` up to, but without, `to` | | the position after the last byte |
+| `terminal/x/screen` | the snapshot of the emulator, and the position of the output where it ends | | the position after the last byte |
 | `terminal/x/input` | | bytes, sent to the process as if typed | |
 | `terminal/x/size` | the fields `rows` and `columns` | `{"rows","columns"}` resizes the PTY | the count of resizes |
 | `terminal/x/status` | the field `state`, and `code` or `signal` after an exit | | goes up at each start and each exit |
 
+Each terminal has an emulator, libghostty-vt through the package LibGhostty, which reads the output
+and answers the questions of the process. The server saves the emulator's snapshot to the output
+folder of the terminal every 2 seconds after the terminal printed, at an exit and when the server
+stops. A server that starts again restores a terminal from its snapshot, in the state `ended`,
+without a process.
+
 A request names its terminal by the address `terminal/<id>`, where the id is any text without a
-`/`: `terminal.start` starts it, `terminal.stop` stops it and deletes its output, `terminal.list`
+`/`: `terminal.start` starts it, `terminal.open` restores it or starts it, `terminal.stop` stops it
+and deletes its output and snapshot, `terminal.list`
 at `terminal/` lists the terminals, and `server.stop` at `terminal/` ends the server.
 
 A program that also opens windows, such as DataBrowserLive, runs the server inside itself with
@@ -49,6 +58,7 @@ A program that also opens windows, such as DataBrowserLive, runs the server insi
 module TerminalServer
 
 import HTTP
+import LibGhostty
 import Reseau
 using Reseau: TCP
 
@@ -84,9 +94,13 @@ end
     Terminal
 
 The settings and the state of one terminal. `starts` counts the processes that it started,
-`exit` says how the last one ended, or is `nothing` while it runs, and `resizes` counts the
-changes of size. `input` holds the bytes that wait for the process to read them. `current` is the
-folder that the process was last seen in, or "" before the server knows it.
+`exit` says how the last one ended, or is `nothing` while it runs or before the first start, and
+`resizes` counts the changes of size. `input` holds the bytes that wait for the process to read
+them. `current` is the folder that the process was last seen in, or "" before the server knows it.
+
+`emulator` reads all the output, as the page does, and so always holds the screen and the
+scrollback of the terminal. The server saves it as a snapshot, and `saved` is the position of the
+output when it saved the last one.
 """
 mutable struct Terminal
     const id::String
@@ -104,6 +118,26 @@ mutable struct Terminal
     # TODO: the queue has no limit, so it grows while a process reads nothing.
     input::Channel{Vector{UInt8}}
     current::String
+    emulator::LibGhostty.Terminal
+    saved::Int
+end
+
+"""The bytes of scrollback that the emulator of a terminal keeps, as the page's emulator does."""
+const SCROLLBACK = 16 << 20
+
+# The file in the output folder of a terminal that keeps the snapshot of its emulator.
+snapshot_file(terminal::Terminal) = joinpath(terminal.output.folder, "snapshot")
+
+# Save the snapshot of the emulator of `terminal` when it read output since the last one. The
+# server holds its lock. The file is written whole under another name, then renamed, so that a
+# crash leaves the old snapshot or the new one.
+function save_snapshot(terminal::Terminal)
+    (terminal.saved == terminal.output.stop || terminal.output.removed) && return nothing
+    file = snapshot_file(terminal)
+    write(file * ".new", LibGhostty.snapshot(terminal.emulator))
+    mv(file * ".new", file; force=true)
+    terminal.saved = terminal.output.stop
+    return nothing
 end
 
 # The file in the output folder of a terminal that keeps the folder its process was last seen in,
@@ -118,30 +152,18 @@ function moved!(terminal::Terminal, folder::String)
     return nothing
 end
 
-# The folder that the last OSC 7 sequence in `bytes` names, or "". Shells send it at each prompt as
-# `ESC ] 7 ; file://host/path`, ended by BEL or by `ESC \`, with the path in percent-encoding.
-function osc7_folder(bytes::AbstractVector{UInt8})::String
-    marker = codeunits("\e]7;file://")
-    found = ""
-    i = 1
-    while true
-        range = findnext(marker, bytes, i)
-        range === nothing && return found
-        start = findnext(==(UInt8('/')), bytes, last(range) + 1)
-        start === nothing && return found
-        stop = start
-        while stop <= length(bytes) && bytes[stop] != 0x07 && bytes[stop] != 0x1b
-            stop += 1
-        end
-        stop > length(bytes) && return found
-        path = percent_decoded(view(bytes, start:stop-1))
-        ## A Windows path arrives as /C:/Users/....
-        @static if Sys.iswindows()
-            length(path) >= 3 && path[3] == ':' && (path = replace(path[2:end], '/' => '\\'))
-        end
-        found = path
-        i = stop
+# The folder of a URL `file://host/path` that a shell sends in an OSC 7 sequence at each prompt, and
+# that the emulator keeps, or "". The path is in percent-encoding.
+function url_folder(url::String)::String
+    startswith(url, "file://") || return ""
+    start = findnext('/', url, 8)
+    start === nothing && return ""
+    path = percent_decoded(codeunits(url[start:end]))
+    ## A Windows path arrives as /C:/Users/....
+    @static if Sys.iswindows()
+        length(path) >= 3 && path[3] == ':' && (path = replace(path[2:end], '/' => '\\'))
     end
+    return path
 end
 
 function percent_decoded(bytes::AbstractVector{UInt8})::String
@@ -163,8 +185,11 @@ function percent_decoded(bytes::AbstractVector{UInt8})::String
 end
 
 
-"""The revision of the status: each start and each exit adds one."""
-status_revision(terminal::Terminal) = 2 * terminal.starts - (terminal.exit === nothing ? 1 : 0)
+"""
+The revision of the status: 1 for a terminal that the server restored and has not started, 2n
+while its n-th process runs, and 2n + 1 after that process exited.
+"""
+status_revision(terminal::Terminal) = terminal.starts == 0 ? 1 : 2 * terminal.starts + (terminal.process === nothing ? 1 : 0)
 
 """
     Connection
@@ -286,6 +311,7 @@ end
 # started it since the server started, is absent.
 function status(terminal::Union{Terminal,Nothing})::Vector{Pair{String,Value}}
     terminal === nothing && return ["state" => Value("absent")]
+    terminal.starts == 0 && return ["state" => Value("ended")]
     exit = terminal.exit
     exit === nothing && return ["state" => Value("running")]
     signal = exit.signal
@@ -330,6 +356,13 @@ function launch(server::Server, terminal::Terminal)
     return nothing
 end
 
+# Add `bytes` to the output of `terminal`, which its emulator reads too. The server holds its lock.
+function show_output(terminal::Terminal, bytes::AbstractVector{UInt8})
+    append!(terminal.output, bytes)
+    write(terminal.emulator, bytes)
+    return nothing
+end
+
 # Write the bytes of `input` to the PTY until `input` closes, at the exit of the process, or a
 # write fails.
 function send_input(process::TerminalProcess, input::Channel{Vector{UInt8}})
@@ -347,13 +380,22 @@ end
 # closes it.
 function save_output(server::Server, terminal::Terminal, process::TerminalProcess, input::Channel{Vector{UInt8}}, starts::Int)
     bytes = Vector{UInt8}(undef, 64 << 10)
+    reported = ""
     while true
         count = read_output!(process, bytes)
         count == 0 && break
-        @lock server.lock begin
-            append!(terminal.output, view(bytes, 1:count))
-            moved!(terminal, osc7_folder(view(bytes, 1:count)))
+        answer = @lock server.lock begin
+            show_output(terminal, view(bytes, 1:count))
+            ## The folder of the last OSC 7 sequence, when the shell reported a new one.
+            url = LibGhostty.folder(terminal.emulator)
+            if url != reported
+                reported = url
+                moved!(terminal, url_folder(url))
+            end
+            LibGhostty.responses!(terminal.emulator)
         end
+        ## The emulator answers the questions of the program, such as the place of the cursor.
+        isempty(answer) || !isopen(input) || put!(input, answer)
         notify(server, "terminal/" * terminal.id * "/output")
     end
     exit = exited(process)
@@ -366,10 +408,13 @@ function save_output(server::Server, terminal::Terminal, process::TerminalProces
     end
     close_terminal(process)
     @lock server.lock begin
-        ## A terminal that started another process since then keeps the state of that one.
-        terminal.starts == starts || return nothing
+        ## A terminal that started another process since then keeps the state of that one. A
+        ## server that stops ended the process itself: a page that saw the exit would close the
+        ## window and stop the terminal, which deletes its snapshot.
+        (terminal.starts == starts && !server.stopping) || return nothing
         terminal.exit, terminal.process = exit, nothing
         close(input)
+        save_snapshot(terminal)
     end
     notify(server, "terminal/" * terminal.id * "/status")
     return nothing
@@ -380,53 +425,92 @@ setting(arguments::Value, name::String, default::String) = (value = field(argume
 setting(arguments::Value, name::String, default::Int) = integer(field(arguments, name), default)
 
 """
-    start(server::Server, id::String, arguments::Value) -> Value
+    hold(server::Server, id::String, arguments::Value) -> (Terminal, Bool)
+
+Find or make the terminal `id` with the settings of the request, without starting a process. The
+server holds its lock. A terminal that runs stays as it is. A new terminal with a snapshot from an
+earlier session gets its screen back; the result then also says `true`.
+"""
+function hold(server::Server, id::String, arguments::Value)::Tuple{Terminal,Bool}
+    old = get(server.terminals, id, nothing)
+    old !== nothing && old.process !== nothing && return old, false
+    command = setting(arguments, "command", "")
+    args = String[text(argument) for argument in field(arguments, "args").items]
+    if isempty(command)
+        command, args = default_shell(), default_arguments()
+    end
+    folder = setting(arguments, "folder", pwd())
+    variables = field(arguments, "env")
+    env = Dict{String,String}(key => text(value) for (key, value) in zip(variables.keys, variables.items))
+    rows, columns = setting(arguments, "rows", 24), setting(arguments, "columns", 80)
+    limit = setting(arguments, "limit", 1 << 30)
+    if old !== nothing
+        old.command, old.args, old.folder, old.env = command, args, folder, env
+        old.output.limit = limit
+        return old, false
+    end
+    ## The output goes to the folder that the request names, where a later session finds the
+    ## snapshot of the screen and the folder that the process was last in.
+    outputs = setting(arguments, "outputs", server.folder)
+    output = Output(joinpath(outputs, id * ".output"), limit)
+    snapshot = joinpath(output.folder, "snapshot")
+    saved = joinpath(output.folder, "folder")
+    current = isfile(saved) ? read(saved, String) : ""
+    isdir(current) && (folder = current)
+    restored = false
+    emulator = if isfile(snapshot)
+        try
+            restored = true
+            LibGhostty.restore(read(snapshot); scrollback_bytes=SCROLLBACK)
+        catch
+            ## A snapshot of another version of libghostty-vt may not load.
+            restored = false
+            LibGhostty.Terminal(columns, rows; scrollback_bytes=SCROLLBACK)
+        end
+    else
+        LibGhostty.Terminal(columns, rows; scrollback_bytes=SCROLLBACK)
+    end
+    if restored
+        columns, rows = size(emulator)
+        ## The page reads the screen from the snapshot, so the old output is of no use.
+        clear!(output)
+    end
+    terminal = Terminal(id, command, args, folder, env, rows, columns, 0, nothing, 0,
+                        output, nothing, Channel{Vector{UInt8}}(0), current, emulator, restored ? 0 : -1)
+    server.terminals[id] = terminal
+    return terminal, restored
+end
+
+"""
+    start(server::Server, id::String, arguments::Value; restore::Bool = false) -> Value
 
 Answer `terminal.start`: the terminal `id` runs after this request. A terminal that runs stays as
 it is, so that a page that restarts finds its process again. A new terminal, or one whose process
 has exited, takes the settings of the request.
+
+Answer `terminal.open` with `restore`: a terminal whose screen the server restored from an
+earlier session stays without a process, in the state `ended`, until `terminal.start`.
 """
-function start(server::Server, id::String, arguments::Value)::Value
+function start(server::Server, id::String, arguments::Value; restore::Bool=false)::Value
     @lock server.lock begin
-        old = get(server.terminals, id, nothing)
-        old !== nothing && old.process !== nothing && return describe(old)
-        command = setting(arguments, "command", "")
-        args = String[text(argument) for argument in field(arguments, "args").items]
-        if isempty(command)
-            command, args = default_shell(), default_arguments()
+        known = haskey(server.terminals, id)
+        terminal, restored = hold(server, id, arguments)
+        ## A terminal that the server held before without ever starting it has a restored screen.
+        restored |= known && terminal.starts == 0
+        if terminal.process === nothing && !(restore && restored)
+            ## A process that starts on a restored screen prints below it, after the old screen's
+            ## program, such as vim, has left the alternate screen and reset the modes and colors.
+            restored && terminal.starts == 0 &&
+                show_output(terminal, codeunits("\e[?1047l\e[!p\e[0m\r\n"))
+            try
+                launch(server, terminal)
+            catch
+                ## A new terminal whose command cannot start is not kept.
+                known || restored || (delete!(server.terminals, id); close(terminal.emulator))
+                rethrow()
+            end
         end
-        folder = setting(arguments, "folder", pwd())
-        variables = field(arguments, "env")
-        env = Dict{String,String}(key => text(value) for (key, value) in zip(variables.keys, variables.items))
-        rows, columns = setting(arguments, "rows", 24), setting(arguments, "columns", 80)
-        limit = setting(arguments, "limit", 1 << 30)
-        ## The output goes to the folder that the request names, such as a folder of the project,
-        ## where it is still there when the terminal starts again in a later session.
-        outputs = setting(arguments, "outputs", server.folder)
-        terminal = if old === nothing
-            output = Output(joinpath(outputs, id * ".output"), limit)
-            ## A terminal of an earlier session starts again in the folder its process was last in,
-            ## below its old output. The old output may end inside a program such as vim: leave the
-            ## alternate screen and reset the modes and colors before the new process prints.
-            saved = joinpath(output.folder, "folder")
-            current = isfile(saved) ? read(saved, String) : ""
-            isdir(current) && (folder = current)
-            output.stop > 0 && append!(output, codeunits("\e[?1049l\e[!p\e[0m\r\n"))
-            Terminal(id, command, args, folder, env, rows, columns, 0, nothing, 0,
-                     output, nothing, Channel{Vector{UInt8}}(0), current)
-        else
-            old.command, old.args, old.folder, old.env, old.rows, old.columns = command, args, folder, env, rows, columns
-            old.output.limit = limit
-            old
-        end
-        server.terminals[id] = terminal
-        try
-            launch(server, terminal)
-        catch
-            ## A new terminal whose command cannot start is not kept.
-            old === nothing && delete!(server.terminals, id)
-            rethrow()
-        end
+        notify(server, "terminal/" * id * "/status")
         return describe(terminal)
     end
 end
@@ -445,6 +529,7 @@ function remove(server::Server, id::String)
         process = terminal.process
         process === nothing || hang_up(process)
         remove!(terminal.output)
+        close(terminal.emulator)
     end
     notify(server, "terminal/" * id * "/status")
     return nothing
@@ -465,6 +550,10 @@ function read_value(server::Server, address::String, part::Value)::Value
             bytes = read(output, from, length(range) < 2 ? typemax(Int) : integer(range[2], typemax(Int)))
             return map_value("kind" => Value("bytes"), "revision" => Value(output.stop), "range" => Value(Value[Value(from), Value(from + length(bytes))]),
                              "total" => Value(output.stop), "start" => Value(output.start), "bytes" => Value(bytes))
+        elseif terminal !== nothing && name == "screen"
+            ## The snapshot and the position of the output where it ends belong together.
+            return map_value("kind" => Value("snapshot"), "revision" => Value(terminal.output.stop),
+                             "position" => Value(terminal.output.stop), "bytes" => Value(LibGhostty.snapshot(terminal.emulator)))
         elseif terminal !== nothing && name == "size"
             return structure(["rows" => Value(terminal.rows), "columns" => Value(terminal.columns)], terminal.resizes)
         elseif name == "status"
@@ -487,6 +576,7 @@ function write_value(server::Server, address::String, value::Value)
         @lock server.lock begin
             terminal.rows, terminal.columns = integer(field(value, "rows"), terminal.rows), integer(field(value, "columns"), terminal.columns)
             terminal.resizes += 1
+            LibGhostty.resize(terminal.emulator, terminal.columns, terminal.rows)
             process = terminal.process
             process === nothing || resize(process, terminal.rows, terminal.columns)
         end
@@ -504,8 +594,13 @@ function request(server::Server, connection::Connection, address::String, name::
     if name == "terminal.start"
         named || error("the address names no terminal")
         return start(server, id, arguments)
+    elseif name == "terminal.open"
+        named || error("the address names no terminal")
+        return start(server, id, arguments; restore=true)
     elseif name == "terminal.stop"
         named || error("the address names no terminal")
+        ## The snapshots of a server that stops stay for the next session.
+        server.stopping && error("the server stops")
         remove(server, id)
         return Value()
     elseif name == "terminal.list"
@@ -693,9 +788,9 @@ function running(folder::String)::String
     end
 end
 
-# Ask the operating system for the folder of the process of each running terminal, every 2 seconds,
+# Every 2 seconds, ask the operating system for the folder of the process of each running terminal,
 # so that a terminal starts in its last folder in a later session even when its shell sends no
-# OSC 7.
+# OSC 7, and save the snapshots of the terminals.
 function follow_folders(server::Server)
     while !server.stopping
         Reseau.IOPoll.sleep(2.0)
@@ -704,10 +799,13 @@ function follow_folders(server::Server)
     return nothing
 end
 
+# Note the folder of each process, and save the snapshot of each terminal that printed since the
+# last one.
 function update_folders(server::Server)
     @lock server.lock for terminal in values(server.terminals)
         process = terminal.process
         process === nothing || moved!(terminal, current_folder(process))
+        save_snapshot(terminal)
     end
     return nothing
 end
@@ -715,9 +813,10 @@ end
 """
     stop_server(server::Server)
 
-Stop every process. The output of each terminal stays in the folder.
+Save the snapshot of each terminal, then stop every process. The snapshots stay in the folder.
 """
 function stop_server(server::Server)
+    server.stopping = true
     update_folders(server)
     @lock server.lock for terminal in values(server.terminals)
         process = terminal.process
