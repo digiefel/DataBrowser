@@ -112,10 +112,10 @@ export default renderer('plot', (el, rt, view) => {
     const reply = await rt.read(`${address}/output`, { range: [applied, Math.max(applied, revision)] }).catch(() => undefined)
     if (reply?.kind !== 'messages' || !reply.messages.length || !el.isConnected) return
     if (reply.start === start) viewer!.receive(reply.messages)
-    else if (viewer) {
-      viewer.restart(reply.messages)
-      start = reply.start
-    } else {
+    else if (viewer?.restart(reply.messages)) start = reply.start
+    else {
+      // A viewer whose graphics device was lost gives its place to a new one.
+      viewer?.close()
       viewer = await openViewer(
         figure,
         reply.messages,
