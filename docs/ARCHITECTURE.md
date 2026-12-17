@@ -1178,11 +1178,10 @@ the `detect`, `read` and `expand` callbacks. When an item registration includes 
 1 for an `eager` item) on the `RegisteredDataItem{kind,:read,0}` items that `read`
 gives, and produce `RegisteredDataItem{kind,:processed,1}` items. The stage, the last of these
 parameters, counts the `process` calls that led to a value. What `process` gives goes to the
-`DuckDBStore` of the project, and what `read` gives to the cache of the workspace. A registered project has two hierarchies of
-groups side by side: the source items and the collections. The read of a source item with members, such as a folder, gives a `SourceItemGroup` that lists the
-source items in it; the read of a source item that `expand` turns into several items also gives a
-`SourceItemGroup`, with the id of the source item, that lists these items; and the read of the whole
-source gives the `SourceGroup` of the source items at the top, which no other source item holds. A
+`DuckDBStore` of the project, and what `read` gives to the cache of the workspace. The items of a
+registered project are those that its registrations read, and the collections that hold them: a
+folder, or a file that `expand` splits, is no item. The read of the whole source gives the
+`SourceGroup` of every source item. A
 `collection` callback makes each read also give the item's chain of `NamedCollection{level,:read,0}`
 groups, each naming the one above it with `groups`, the top one naming the group of the source. The
 ids of these groups start with the id of the source, as `measurements/wafer:W1/device:A`, so each
@@ -1190,6 +1189,6 @@ source has its own.
 Collection callbacks also define a group `process` per collection level that computes updated
 member data and metadata, and member `process` methods that pass those results down, one stage
 later, into the items and the collections below. `DataBrowserAPI.groupby` makes a tree view group by the
-collections at first. `DataBrowserAPI.project_name(project)` defaults to a
+collections. `DataBrowserAPI.project_name(project)` defaults to a
 project type's name and returns `project.name` for `DataBrowserRecipes.Project`, naming its
 databases in `catalog.lmdb` and its sections in `tags.txt` and `databrowser.toml`.

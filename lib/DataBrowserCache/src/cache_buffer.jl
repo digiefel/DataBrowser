@@ -265,8 +265,8 @@ function _weight end
 # goes through `queued`, then `writing`, in the order the tasks add them, and the writer writes one
 # batch after the other: a delete and a later append of one key reach the file in that order.
 #
-# No lock guards the queues. A queue keeps its changes in tries that tasks change in place without
-# waiting (see `KeyedValues`). The store names its queues in one `Buffers` value, in an atomic field
+# No lock guards the queues. A queue keeps its changes in a hash table that tasks change in place
+# without waiting (see `KeyedValues`). The store names its queues in one `Buffers` value, in an atomic field
 # that only the writer swaps: it puts a new empty queue in place of the one it takes, then waits
 # until no task is still changing the one it took (see `_change!`).
 
@@ -1596,8 +1596,8 @@ function _overlay!(
     wanted=Returns(true),
 )::Nothing where {K,R}
     each_entry(queue.changes) do entry
-        key, mutation = entry.key, entry.value
-        wanted(key) || return
+        key, mutation = entry.key, current(entry)
+        (mutation === nothing || !wanted(key)) && return
         if mutation.kind === BUFFER_DELETE
             delete!(rows, key)
         else

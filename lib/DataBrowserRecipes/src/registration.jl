@@ -89,8 +89,8 @@ data and the metadata of an item.
   The item has the id of the source item, such as `measurements/a.csv`.
 - `expand(data, metadata)` returns a vector of entries, each data or `(data=..., metadata=...)`, for
   a source item that holds several items, such as a file with a table for each channel. Each entry
-  is an item, with the metadata of `read` and its own, and the source item is a group that lists
-  these items. `expand` runs right after `read`.
+  is an item, with the metadata of `read` and its own, and the source item is no item. `expand` runs
+  right after `read`.
 - `id(data, metadata)` returns the key of an entry, such as its channel number, so that the entry
   keeps its id when the order of the entries changes. The default is the position of the entry.
   The id of an entry is the id of its source item, the kind and the key, such as
@@ -105,9 +105,7 @@ data and the metadata of an item.
   top level down, such as `(wafer = metadata[:wafer], device = metadata[:device])`.
   [`register_collection!`](@ref) registers the callbacks that run in the collections of a level.
   Without `collection`, the item is in no collection. The collections of the top level are in the
-  group of the source. A tree view groups the items by their collections at first, and its state
-  `groupby` can also group them by the folders and the files that hold them, the groups of kind
-  `SourceItemGroup`.
+  group of the source. A tree view groups the items by their collections.
 
 With `eager=true`, the `process` and `analyze` callbacks run as soon as the item is read, and the
 items take the results of their collections at once. Otherwise they run when the browser shows an

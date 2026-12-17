@@ -118,25 +118,33 @@ end
 function _precompile_engine()::Nothing
     # A project keeps its saved data beside the active environment, which is the user's: a temporary
     # environment keeps it away from the user's files.
-    environment = Base.active_project()
-    mktempdir() do folder
-        Base.set_active_project(joinpath(folder, "Project.toml"))
-        project = _precompile_project()
-        workspace = open_workspace(project)
-        wait_workspace_idle!(workspace)
-        workspace_status(workspace)
-        ids = sort!(items(workspace))
-        items(workspace[ids])
-        _precompile_browser(workspace, ids)
-        select!(views(workspace)["tree"], filter(endswith(".csv"), ids)[1:2])
-        _precompile_plot(workspace)
-        close_workspace!(workspace)
-        # Open the folder again: now the items come from the cache.
-        workspace = open_workspace(project)
-        wait_workspace_idle!(workspace)
-        items(workspace[items(workspace)])
-        close_workspace!(workspace)
+    # The load path is the temporary environment too: the code revision of a workspace reads the
+    # Manifests of the load path to tell the user's code from libraries, and precompilation runs with
+    # the load path of whichever project loads DataBrowser.
+    environment, load_path = Base.active_project(), copy(LOAD_PATH)
+    try
+        mktempdir() do folder
+            Base.set_active_project(joinpath(folder, "Project.toml"))
+            append!(empty!(LOAD_PATH), ["@", "@stdlib"])
+            project = _precompile_project()
+            workspace = open_workspace(project)
+            wait_workspace_idle!(workspace)
+            workspace_status(workspace)
+            ids = sort!(items(workspace))
+            items(workspace[ids])
+            _precompile_browser(workspace, ids)
+            select!(views(workspace)["tree"], filter(endswith(".csv"), ids)[1:2])
+            _precompile_plot(workspace)
+            close_workspace!(workspace)
+            # Open the folder again: now the items come from the cache.
+            workspace = open_workspace(project)
+            wait_workspace_idle!(workspace)
+            items(workspace[items(workspace)])
+            close_workspace!(workspace)
+        end
+    finally
         Base.set_active_project(environment)
+        append!(empty!(LOAD_PATH), load_path)
     end
     return nothing
 end
