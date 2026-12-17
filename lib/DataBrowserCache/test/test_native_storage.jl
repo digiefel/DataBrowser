@@ -262,6 +262,34 @@ end
     @test_throws InvalidStateException put!(ring, (0, 0))
 end
 
+@testset "a ring gives every value of a put! that returned, also while it closes" begin
+    # A `put!` that claims its place just before `close` fills it after: one round in many.
+    lost = 0
+    for _ in 1:200
+        ring = DataBrowserCache.Ring{Tuple{Int,Int}}(8)
+        taken = Tuple{Int,Int}[]
+        taker = Threads.@spawn while (found = take!(ring)) !== nothing
+            push!(taken, something(found))
+        end
+        # Four tasks put until the ring closes, and keep what each `put!` that returned put.
+        put = [Tuple{Int,Int}[] for _ in 1:4]
+        putters = [Threads.@spawn try
+            for n in 1:1_000_000
+                put!(ring, (task, n))
+                push!(put[task], (task, n))
+            end
+        catch error
+            error isa InvalidStateException || rethrow()
+        end for task in 1:4]
+        sleep(0.001)
+        close(ring)
+        foreach(wait, putters)
+        wait(taker)
+        lost += sort(taken) != sort(reduce(vcat, put))
+    end
+    @test lost == 0
+end
+
 @testset "a DuckDB store reads at once what tasks write and delete" begin
     mktempdir() do dir
         path = joinpath(dir, "values.duckdb")

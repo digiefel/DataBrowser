@@ -1023,11 +1023,15 @@ mutable struct Ring{T}
     end
 end
 
+# The `head` of a closed ring once its last value was taken: no `put!` can claim a place any more.
+const SEALED = -1
+
 # Add `value` to `ring` if it has room, and say whether it had.
 function try_put!(ring::Ring{T}, value::T)::Bool where {T}
     capacity = length(ring.places)
     head = @atomic ring.head
     while true
+        head == SEALED && return false
         turn = ring.turns[(head & (capacity - 1)) + 1]
         ahead = turn[] - head
         if ahead == 0
@@ -1076,16 +1080,25 @@ function try_take!(ring::Ring{T})::Union{Nothing,Some{T}} where {T}
 end
 
 # The next value of `ring`, waiting while it is empty, or `nothing` once it is empty and closed.
+# After `close`, a `put!` that claimed its place before may still fill it: the ring gives that
+# value too, and then seals its head, so that a `put!` that comes later throws.
 function Base.take!(ring::Ring{T})::Union{Nothing,Some{T}} where {T}
     while true
         found = try_take!(ring)
         found === nothing || return found
+        if @atomic ring.closed
+            (@atomic ring.head) == SEALED && return nothing
+            tail = @atomic ring.tail
+            (@atomicreplace ring.head tail => SEALED).success && return nothing
+            ## A place was claimed and is not filled yet.
+            yield()
+            continue
+        end
         @atomic ring.taker_waits = true
         found = try_take!(ring)
         found === nothing && !(@atomic ring.closed) && wait(ring.filled)
         @atomic ring.taker_waits = false
         found === nothing || return found
-        (@atomic ring.closed) && return try_take!(ring)
     end
 end
 
