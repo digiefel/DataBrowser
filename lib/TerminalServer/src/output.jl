@@ -105,6 +105,18 @@ end
 
 Delete the output from disk.
 """
+"""
+    close(output::Output)
+
+Close the file that `output` appends to. Windows deletes no file that is open, so close an output
+before another one on the same folder drops its blocks. The next `append!` opens the file again.
+"""
+function Base.close(output::Output)
+    output.last === nothing || close(output.last)
+    output.last = nothing
+    return nothing
+end
+
 function remove!(output::Output)
     output.removed = true
     output.last === nothing || close(output.last)

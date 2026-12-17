@@ -99,6 +99,7 @@ jobs:
           version: "1.13"
       - name: Test TerminalServer
         run: |
+          julia --startup-file=no --project=lib/TerminalServer -e 'using Pkg; Pkg.instantiate()'
           julia --startup-file=no --project=lib/TerminalServer/test -e 'using Pkg; Pkg.instantiate()'
           julia --startup-file=no --project=lib/TerminalServer/test lib/TerminalServer/test/runtests.jl
       - name: Compile TerminalServer with juliac --trim=safe and test the compiled program

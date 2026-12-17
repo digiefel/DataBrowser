@@ -12,6 +12,7 @@ import HTTP, MsgPack
         ## Output that crosses a block goes on in a second file, and opens again as it was.
         append!(output, zeros(UInt8, BLOCK))
         @test length(readdir(output.folder)) == 2
+        close(output)
         again = Output(output.folder, 0)
         @test (again.start, again.stop) == (0, BLOCK + 5)
         @test read(again, BLOCK, BLOCK + 10) == zeros(UInt8, 5)
