@@ -1056,10 +1056,11 @@ These smaller variants of the proposed model were also considered:
 
 ## 10. Choices to make
 
-1. **Metadata in data views.** This proposal gives them none, because that keeps them the easiest to
-   write. A view that shows data with metadata is a workspace view, or uses a function that puts
-   metadata in its data. If most views made on the spot need metadata, it may be worth adding it to
-   data views after all.
+1. **What a view receives, and who draws it.** Three wishes pull against each other: a view is one
+   simple function on plain Julia values; it takes the data and the metadata of its items together,
+   but only what it asks for; and the client or the host, such as with Makie, draws it and runs its
+   interaction. With data views and workspace views alone, a plot, which needs metadata and several
+   items, becomes a workspace view that handles missing, running and failed items by itself.
 2. **Zoom and scrolling between items.** In this proposal, all values of the same type in a
    `SmartView` share them. They stay as they are when another item is selected, which helps to
    compare similar signals or images. The other choice is to save them for each item. Each one then
