@@ -1,13 +1,13 @@
 # Build the desktop application DataBrowserLive for each platform and publish it as the artifact
-# `databrowser_live` that Artifacts.toml names. Each run makes a release `live-<commit>` with the
+# `databrowser_live` that Artifacts.toml names. Each run makes a release `build-<commit>` with the
 # files, then commits the new Artifacts.toml to the branch it ran on. Pkg downloads the file of that
 # Artifacts.toml when it installs DataBrowser. The plots of the application draw with the web viewer
 # of the WgpuMakie that Manifest.toml pins, so a new WgpuMakie also builds the application again.
-name: live
+name: build
 
 on:
   push:
-    paths: ["DataBrowserLive/**", "Manifest.toml", ".github/workflows/live.yml", ".github/artifacts.jl"]
+    paths: ["DataBrowserLive/**", "Manifest.toml", ".github/workflows/build.yml", ".github/artifacts.jl"]
   workflow_dispatch:
 
 permissions:
@@ -46,7 +46,7 @@ jobs:
       - run: tar -czf databrowser-live-${{ matrix.platform }}.tar.gz -C DataBrowserLive/src-tauri/target/release databrowser-live terminal-server
       - uses: actions/upload-artifact@v4
         with:
-          name: live-${{ matrix.platform }}
+          name: DataBrowserLive-${{ matrix.platform }}
           path: databrowser-live-${{ matrix.platform }}.tar.gz
 
   release:
@@ -65,7 +65,7 @@ jobs:
         env:
           GH_TOKEN: ${{ github.token }}
         run: |
-          tag="live-$(git rev-parse --short=12 HEAD)"
+          tag="build-$(git rev-parse --short=12 HEAD)"
           gh release create "$tag" files/*.tar.gz --target "$GITHUB_SHA" --title "$tag" \
             --notes "DataBrowserLive built from $GITHUB_SHA." --prerelease
           echo "TAG=$tag" >> "$GITHUB_ENV"

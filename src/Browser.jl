@@ -1,7 +1,7 @@
 # The desktop application DataBrowserLive. Pkg installs it as an artifact, built by the workflow
-# `live` of the repository from the same commit as this code:
+# `build` of the repository from the same commit as this code:
 #
-#     DataBrowserLive/ ── GitHub Actions ──▶ release live-<commit> ──▶ Artifacts.toml ──▶ Pkg
+#     DataBrowserLive/ ── GitHub Actions ──▶ release build-<commit> ──▶ Artifacts.toml ──▶ Pkg
 #
 # With the setting `local_build`, DataBrowser runs the application built in its own folder instead,
 # for work on DataBrowserLive.
