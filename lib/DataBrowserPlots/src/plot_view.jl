@@ -84,6 +84,47 @@ DataBrowserAPI.label(::GraficoView)::String = "Plot"
 # `file` keeps the path of the code of a plot instead.
 Workspace.stored(::Graphic) = nothing
 
+# The plot of a `GraficoView` that has none yet: it maps nothing and has no lines, and draws the
+# items of its view once the user maps their paths in the plot editor, such as `:data.V`.
+# `@plot mapping() begin end` would not do: with an empty block, `@plot` draws the header as a
+# line, and `mapping()` alone fails to draw.
+const EMPTY_PLOT = Graphic(Grafico.PlotLine[]; header=Grafico.mapping())
+
+"""
+    read(workspace, view::MakieView) -> NamedTuple
+    read(workspace, view::GraficoView) -> NamedTuple
+
+What `view` shows: the plot that draws its items, and the items it draws, as [`fitting`](@ref)
+gives them, and `files`, the files of the project whose code makes the plot. The figure is `Grafico.figure(content.plot, workspace, content.drawn)`, once
+`content.waiting` is empty. `read` loads no data and returns at once: it asks the workspace for the
+items that are not computed yet, and gives them in `waiting`.
+
+A `MakieView` draws the plot of `item_plots` with the label of its state `plot`, or the first one.
+A `GraficoView` draws the plot of its file, or else the plot that a script gave it, or else an
+empty plot for the plot editor. A plot made by `@plot` with data of its own draws no items.
+
+```julia
+content = read(workspace, MakieView(; items=FixedItems(["a.csv"])))
+Grafico.figure(content.plot, workspace, content.drawn)
+```
+
+TODO(scale): `fitting` looks at every item at each read. A window that waits for many items read
+only those it waits for, from its last answer.
+"""
+Base.read(workspace, view::MakieView) =
+    (; asked(workspace, fitting(workspace, Workspace.items(workspace, view.items), view.plot))..., files=String[])
+function Base.read(workspace, view::GraficoView)
+    plot = isempty(view.file) ? something(view.plot, EMPTY_PLOT) : read_plot_file(workspace, view.file)
+    ids = reads_items(plot) ? Workspace.items(workspace, view.items) : String[]
+    return (; asked(workspace, fitting(workspace, ids, plot))..., files=isempty(view.file) ? String[] : [view.file])
+end
+
+# Ask `workspace` for the items of `found` that nothing asks for yet, and give `found`.
+function asked(workspace, found)
+    isempty(found.asking) || Workspace.processed(workspace, found.asking)
+    return found
+end
+
 """
     read_plot_file(workspace, file::AbstractString) -> Graphic
 
@@ -91,7 +132,20 @@ The plot that the code of `file` makes, as the state `file` of a [`GraficoView`]
 path from the folder of `databrowser.toml`, such as `plots/grafico1.jl`. The code runs as
 `Grafico.evaluate_code` runs it, so it can call the functions of the project.
 """
-read_plot_file(workspace, file::AbstractString)::Graphic = plot_of_code(read(workspace, "file/$file").text, file)
+function read_plot_file(workspace, file::AbstractString)::Graphic
+    code = read(workspace, "file/$file").text
+    key = (objectid(workspace), String(file))
+    kept = @lock PLOT_FILES_LOCK get(PLOT_FILES, key, nothing)
+    kept !== nothing && first(kept) == code && return last(kept)
+    plot = plot_of_code(code, file)
+    @lock PLOT_FILES_LOCK PLOT_FILES[key] = code => plot
+    return plot
+end
+
+# The code of each file of a plot that `read_plot_file` read, and the plot that the code made, so
+# that the code runs again only when it changes.
+const PLOT_FILES = Dict{Tuple{UInt,String},Pair{String,Graphic}}()
+const PLOT_FILES_LOCK = ReentrantLock()
 
 # The plot that `code`, the text of the file `file`, makes.
 function plot_of_code(code::AbstractString, file::AbstractString)::Graphic
@@ -165,7 +219,8 @@ item: `fitting` computes no item and loads no data. It holds `ids` and `chosen`,
   by `@plot`, it draws the items of every type. Otherwise `plot` is an [`ItemPlot`](@ref) that
   [`item_plots`](@ref) gives, by its label, for every type of the items. With `chosen` empty, the
   plot is the first one by label.
-- `labels`, the labels of the plots that every type of the items has.
+- `labels`, the labels of the plots that every type of the items has, or `nothing` when `chosen`
+  is a plot made by `@plot`.
 - `drawn`, the ids of the items that the plot draws: those whose latest version has its result.
 - `failed`, the ids of the items whose latest version failed. The plot leaves them out.
 - `waiting`, the ids of the items that are not computed yet. It is empty when no plot draws the
@@ -216,7 +271,7 @@ function fitting(workspace, ids::AbstractVector{<:AbstractString}, chosen::Union
         end
         readiness in (Workspace.UNPROCESSED, Workspace.OUTDATED) && push!(asking, x)
     end
-    chosen isa Graphic && return (; ids, chosen, types, plot=chosen, labels=String[], drawn, failed, waiting, idkeys, asking)
+    chosen isa Graphic && return (; ids, chosen, types, plot=chosen, labels=nothing, drawn, failed, waiting, idkeys, asking)
     ## The plots of every type, by label, in the order of the plots of the first type. A method may
     ## come from a script that ran after this task started.
     plots = ItemPlot[]
