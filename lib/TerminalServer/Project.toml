@@ -1,0 +1,19 @@
+name = "TerminalServer"
+uuid = "8c7953ca-b84a-4a67-86a3-ff7458e7db4f"
+version = "0.1.0"
+authors = ["Davide Lombardo <dlombardo32@gmail.com>"]
+
+[deps]
+RuntimeTransport = "c1f652a6-a0fb-42ef-ae82-a5fc118b253e"
+HTTP = "cd3eb016-35fb-5094-929b-558a96fad6f3"
+LibGhostty = "08e2f1e5-3231-41f2-9243-f84e401e8d8b"
+Reseau = "802f3686-a58f-41ce-bb0c-3c43c75bba36"
+
+[sources]
+RuntimeTransport = {path = "../RuntimeTransport"}
+LibGhostty = {rev = "v0.1.0", url = "https://github.com/digiefel/LibGhostty.jl"}
+
+[compat]
+HTTP = "2.17.1"
+Reseau = "1.7.2"
+julia = "1.13"

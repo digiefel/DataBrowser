@@ -12,10 +12,11 @@ folder, url = ARGS
 # The hash of the files inside a tarball, computed as git computes the hash of a folder.
 tree_hash(file) = Tar.tree_hash(IOBuffer(read(`gzip -dc $file`)))
 
-# The platforms that the workflow builds the application for, by the name of its file.
+# The platforms that the workflow builds DataBrowserLive for, by the name of its file.
 const PLATFORMS = Dict(
     "aarch64-apple-darwin" => Platform("aarch64", "macos"),
     "x86_64-linux-gnu" => Platform("x86_64", "linux"; libc = "glibc"),
+    "x86_64-w64-mingw32" => Platform("x86_64", "windows"),
 )
 
 function entry(name, platform)

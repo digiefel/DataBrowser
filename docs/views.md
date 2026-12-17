@@ -600,9 +600,8 @@ browser = open_browser(workspace)
 ```
 
 To start a client yourself, such as the page in a browser, call `DataBrowser.serve(workspace)` in
-place of `open_browser`. The client finds the project with two environment variables:
-`DATABROWSER_WORKSPACE` is `workspace.folder`, and `DATABROWSER_SOCKETS` is
-`DataBrowser.sockets(workspace)`. [The runtime interface](runtime-interface.md) describes how a client connects, and
+place of `open_browser`, and connect the client to the address that `DataBrowser.address(server)` gives, such as
+`ws://127.0.0.1:40123/3f9c…`. [The runtime interface](runtime-interface.md) describes how a client connects, and
 `DataBrowserLive/README.md` shows how to start one.
 
 The client shows each view in a *window*, a part of the screen with a title bar, and a view lives
@@ -618,9 +617,9 @@ its windows at the address `layout`, so the arrangement is the same after a rest
 
 A window can also show a *terminal*, a shell of the user that starts in the folder of the
 workspace. The command `terminal.new` (Alt+T) opens one in a new window, and closing its last
-window stops it. The shell runs in the *terminal server*, a program of the client that keeps the
-output in the folder `databrowser.terminals`, so the shell keeps running while the client or the
-Julia process restarts. [The runtime interface](runtime-interface.md#Terminals) describes it.
+window stops it. The shell runs in the desktop app DataBrowserLive, which also holds the windows of
+the client, so the shell responds while Julia is busy. A snapshot of each terminal's screen stays in a folder of
+the Julia depot, so after a restart each terminal shows its old screen, with a button that starts a new shell below it. [The runtime interface](runtime-interface.md#Terminals) describes it.
 
 A window can also show a *REPL* of the workspace: the Julia REPL, running in the Julia process
 that holds the workspace. It runs code in `Main`, where the script that opened the workspace

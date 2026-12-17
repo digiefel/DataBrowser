@@ -5,7 +5,7 @@ DataBrowser and all its parts, for a project described with the functions of Dat
 - `define_project`, `register_item!`, `register_collection!` and `register_csv!` of
   DataBrowserRecipes, which describe the project;
 - `open_workspace` and `close_workspace!` of DataBrowserCore, which open the project and close it,
-  and [`open_browser`](@ref), which shows a workspace in the desktop application
+  and [`open_browser`](@ref), which shows a workspace in a window of
   DataBrowserLive;
 - `register_plot!` of DataBrowserPlots, which adds a plot for a kind of item;
 - `data` of DataBrowserAPI, the data of an item or of the items of a workspace, as in
@@ -35,7 +35,7 @@ module DataBrowser
 
 using PrecompileTools
 using Artifacts: @artifact_str
-using Preferences: @load_preference, @set_preferences!
+using SHA: sha1
 
 using DataBrowserAPI
 using DataBrowserRecipes
@@ -51,9 +51,12 @@ include("RuntimeInterface.jl")
 include("Browser.jl")
 include("Precompile.jl")
 
+# The precompile workload serves a workspace, which sets the flag in the saved image.
+__init__() = (CLOSE_AT_EXIT[] = false; nothing)
+
 # The project
 export define_project, register_item!, register_collection!, register_csv!
-# The workspace and the desktop application
+# The workspace and its window
 export open_workspace, close_workspace!, open_browser
 # Plots
 export register_plot!

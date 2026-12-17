@@ -45,7 +45,7 @@ if isempty(read(workspace, "views").table.id)
 end
 say("views")
 const server = DataBrowser.serve(workspace)
-say("served", JSON.json((; path=DataBrowser.sockets(workspace) * "-host.sock", compile=compiled())))
+say("served", JSON.json((; address=DataBrowser.address(server), compile=compiled())))
 
 # The samples of the profiler, by the task that was running: the outermost function of DataBrowser
 # on its stack, and below it the functions of DataBrowser that it called. Counts are in milliseconds

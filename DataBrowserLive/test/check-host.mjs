@@ -1,7 +1,5 @@
 // Checks the client against the Julia host: starts `host.jl`, shows its table view and
 // its plot view in headless Chromium, zooms the plot along x, and changes the selection and the code of the plot in Julia. Run with `npm test`.
-//
-// The page reaches the host through `databrowser-web`, which `router.mjs` starts.
 
 import { chromium } from 'playwright'
 import { createServer } from 'vite'
@@ -12,7 +10,6 @@ import { join } from 'node:path'
 import { createInterface } from 'node:readline'
 import { strict as assert } from 'node:assert'
 import { fileURLToPath } from 'node:url'
-import { startRouter } from './router.mjs'
 
 const root = fileURLToPath(new URL('../..', import.meta.url))
 // The folder of the project.
@@ -24,11 +21,10 @@ const julia = spawn('julia', ['--project=examples', '--threads=auto', '-i', 'Dat
 const vite = await createServer({ root: fileURLToPath(new URL('..', import.meta.url)), logLevel: 'error', server: { port: 0, strictPort: false } })
 // The full Chromium without a window: its headless shell has no WebGPU, which draws the plots.
 const browser = await chromium.launch({ channel: 'chromium', headless: true, args: ['--enable-unsafe-webgpu'] })
-let router
 try {
-  // The host prints the start of the path of its socket once it serves.
+  // The host prints the address of its WebSocket once it serves.
   const output = createInterface(julia.stdout)
-  const sockets = await new Promise(resolve => output.on('line', line => {
+  const url = await new Promise(resolve => output.on('line', line => {
     const found = line.match(/Runtime interface at (.*)/)
     if (found) resolve(found[1])
   }))
@@ -37,7 +33,8 @@ try {
   const errors = []
   page.on('pageerror', error => errors.push(String(error)))
 
-  router = await startRouter(page, { DATABROWSER_WORKSPACE: folder, DATABROWSER_SOCKETS: sockets }, vite)
+  // The page connects to the host at the address that this variable holds.
+  await page.addInitScript(url => (window.databrowser = url), url)
   await page.goto(vite.resolvedUrls.local[0])
 
   // What a screenshot of a plot shows: the number of its colours, the colour of its background,
@@ -154,7 +151,6 @@ try {
   if (errors.length) throw new Error(errors.join('\n'))
   console.log('ok')
 } finally {
-  router?.close()
   await browser.close()
   await vite.close()
   // SIGTERM lets Julia remove its socket and its temporary folders.

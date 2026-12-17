@@ -1,6 +1,6 @@
-// Checks a terminal against the Julia host and the terminal server: starts `host.jl` and the
-// router, which starts the terminal server. The check opens a terminal with Alt+T in headless
-// Chromium, types into it, floods it with output, reloads the page, and restarts the terminal server.
+// Checks a terminal against the Julia host and the desktop app DataBrowserLive: starts `host.jl` and
+// the desktop app, which holds the terminals. The check opens a terminal with Alt+T in headless
+// Chromium, types into it, floods it with output, and reloads the page.
 // Run with `npm test`. With a folder as argument, the check saves pictures of the terminal there.
 
 import { chromium } from 'playwright'
@@ -12,7 +12,7 @@ import { join } from 'node:path'
 import { createInterface } from 'node:readline'
 import { strict as assert } from 'node:assert'
 import { fileURLToPath } from 'node:url'
-import { startRouter } from './router.mjs'
+import { startProgram } from './desktop.mjs'
 
 const root = fileURLToPath(new URL('../..', import.meta.url))
 const pictures = process.argv[2]
@@ -20,10 +20,10 @@ const folder = mkdtempSync(join(tmpdir(), 'databrowser-'))
 const julia = spawn('julia', ['--project=examples', '--threads=auto', '-i', 'DataBrowserLive/test/host.jl', folder], { cwd: root, stdio: ['pipe', 'pipe', 'inherit'] })
 const vite = await createServer({ root: fileURLToPath(new URL('..', import.meta.url)), logLevel: 'error', server: { port: 0, strictPort: false } })
 const browser = await chromium.launch({ headless: true })
-let router
+let client
 try {
-  // The host prints the start of the path of its socket once it serves.
-  const sockets = await new Promise(resolve => createInterface(julia.stdout).on('line', line => {
+  // The host prints the address of its WebSocket once it serves.
+  const host = await new Promise(resolve => createInterface(julia.stdout).on('line', line => {
     const found = line.match(/Runtime interface at (.*)/)
     if (found) resolve(found[1])
   }))
@@ -31,16 +31,15 @@ try {
   const page = await browser.newPage({ viewport: { width: 1400, height: 900 }, deviceScaleFactor: 2, colorScheme: 'dark' })
   const errors = []
   page.on('pageerror', error => errors.push(String(error)))
-  // The router starts the terminal server. A terminal runs the shell of the user, which here is
-  // `sh` with a plain prompt.
-  router = await startRouter(page, { DATABROWSER_WORKSPACE: folder, DATABROWSER_SOCKETS: sockets, SHELL: '/bin/sh', PS1: '$ ', ENV: '' }, vite)
+  // A terminal runs the shell of the user, which here is `sh` with a plain prompt.
+  client = await startProgram(page, host, { SHELL: '/bin/sh', PS1: '$ ', ENV: '' }, vite)
   await page.goto(vite.resolvedUrls.local[0])
   // Alt+T opens a new terminal, whose address is in the layout.
   await page.waitForSelector('db-window')
   await page.keyboard.press('Alt+T')
   let address
   while (!address) {
-    const layout = JSON.parse((await router.read('layout').catch(() => ({ text: 'null' }))).text ?? 'null')
+    const layout = JSON.parse((await client.read('layout').catch(() => ({ text: 'null' }))).text ?? 'null')
     const views = layout ? JSON.stringify(layout).match(/"view":"(terminal\/[^"]+)"/) : null
     address = views?.[1]
     if (!address) await page.waitForTimeout(100)
@@ -51,7 +50,7 @@ try {
     for (let tries = 0; tries < 300; tries++) {
       const all = []
       for (let at = from; ; ) {
-        const reply = await router.read(`${address}/output`, { range: [at, at + (1 << 22)] }).catch(() => ({ bytes: [], range: [at, at] }))
+        const reply = await client.read(`${address}/output`, { range: [at, at + (1 << 22)] }).catch(() => ({ bytes: [], range: [at, at] }))
         if (!reply.bytes.length) break
         all.push(Buffer.from(reply.bytes))
         at = reply.range[1]
@@ -62,7 +61,7 @@ try {
     }
     throw new Error(`the terminal never printed ${text}`)
   }
-  const total = async () => (await router.read(`${address}/output`, { range: [0, 0] })).total
+  const total = async () => (await client.read(`${address}/output`, { range: [0, 0] })).total
   // The picture of the terminal, once two pictures in a row are the same.
   const canvas = page.locator('.terminal canvas')
   const picture = async name => {
@@ -90,7 +89,7 @@ try {
   await printed('$ ')
   const empty = await picture()
   // A window of another size gives the terminal its rows and columns: first the zoomed window, then a smaller page.
-  const size = async () => (await router.read(`${address}/size`)).fields.map(field => field.value).join(' ')
+  const size = async () => (await client.read(`${address}/size`)).fields.map(field => field.value).join(' ')
   const resized = async from => {
     for (let tries = 0; (await size()) === from; tries++) {
       assert(tries < 300, 'the terminal keeps its size')
@@ -164,31 +163,31 @@ try {
   assert.notEqual(await picture('8-reloaded'), empty)
   assert((await run("echo pid $$ ag''ain", 'again', await total())).includes(`pid ${shell} again`))
 
-  // The router starts a terminal server that stopped. The new server does not hold the terminal,
-  // so the page starts it: a new process prints after the old output.
-  const old = await total()
-  const alive = pid => {
-    try {
-      return process.kill(pid, 0)
-    } catch {
-      return false
-    }
-  }
-  await router.request('terminal/', 'server.stop')
-  while (alive(Number(shell))) await page.waitForTimeout(100)
-  while ((await router.read(`${address}/status`)).fields.find(field => field.name === 'state').value !== 'running') await page.waitForTimeout(100)
-  const next = (await run("echo pid $$ o''f the new shell", 'of the new shell', old)).match(/pid (\d+) of the new shell/)[1]
-  assert.notEqual(next, shell)
-  assert((await printed('again', old - 200)).includes(`pid ${shell} again`))
-  await picture('9-server-restarted')
+  // The desktop app ends and starts again. The terminal comes back with its screen and without a
+  // process, and its button starts a new shell below the old screen.
+  await run("echo before the rest''art", 'before the restart', await total())
+  await client.request('terminal/', 'server.stop')
+  await client.exited
+  client = await startProgram(page, host, { SHELL: '/bin/sh', PS1: '$ ', ENV: '' }, vite, client.folder)
+  await page.reload()
+  await page.waitForSelector('.terminal .again:not([hidden])')
+  const screen = await client.read(`${address}/screen`)
+  assert.equal(screen.kind, 'snapshot')
+  await picture('9-ended')
+  await page.click('.terminal .again')
+  await page.waitForSelector('.terminal .again[hidden]', { state: 'attached' })
+  await canvas.click()
+  const restarted = (await run("echo pid $$ resta''rted", 'restarted', await total())).match(/pid (\d+) restarted/)[1]
+  assert.notEqual(restarted, shell)
+  await picture('10-restarted')
 
   if (errors.length) throw new Error(errors.join('\n'))
   console.log('ok')
 } finally {
-  // The page would start its terminal again, and the router the terminal server.
+  // The page would start its terminal again.
   await browser.close()
-  await router?.request('terminal/', 'server.stop')
-  router?.close()
+  await client?.request('terminal/', 'server.stop')
+  client?.close()
   await vite.close()
   // SIGTERM lets Julia remove its socket and its temporary folders.
   if (julia.kill()) await new Promise(resolve => julia.on('exit', resolve))

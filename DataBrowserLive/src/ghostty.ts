@@ -60,6 +60,23 @@ function make(name: string, ...args: number[]): number {
   return lib.ghostty_wasm_take_opaque(slot)
 }
 
+// A new terminal with the state in `snapshot`.
+function restore(snapshot: Uint8Array): number {
+  const at = lib.ghostty_wasm_alloc(snapshot.length)
+  bytes(at, snapshot.length).set(snapshot)
+  try {
+    const decoder = make('ghostty_snapshot_decoder_new_buf', at, snapshot.length)
+    try {
+      if (lib.ghostty_snapshot_decoder_decode(decoder, slot)) throw new Error('ghostty_snapshot_decoder_decode failed')
+      return lib.ghostty_wasm_take_opaque(slot)
+    } finally {
+      lib.ghostty_snapshot_decoder_free(decoder)
+    }
+  } finally {
+    lib.ghostty_wasm_free(at, snapshot.length)
+  }
+}
+
 // The character that each key gives on a US keyboard without Shift, for the keys that are no letter or digit.
 const punctuation: Record<string, string> = { Backquote: '`', Minus: '-', Equal: '=', BracketLeft: '[', BracketRight: ']', Backslash: '\\', Semicolon: ';', Quote: "'", Comma: ',', Period: '.', Slash: '/', Space: ' ' }
 
@@ -74,8 +91,19 @@ export class Emulator {
   // The row where the cursor was last drawn.
   cursorRow = -1
 
-  constructor(public columns: number, public rows: number, answer_: (text: string) => void) {
-    this.terminal = make('ghostty_terminal_new', columns, rows)
+  /**
+   * `snapshot`, when given, is the state of a terminal that libghostty-vt saved, such as the
+   * one that the desktop app keeps: the emulator starts with its screen, scrollback and size, and
+   * `columns` and `rows` are ignored.
+   */
+  constructor(public columns: number, public rows: number, answer_: (text: string) => void, snapshot?: Uint8Array) {
+    this.terminal = snapshot ? restore(snapshot) : make('ghostty_terminal_new', columns, rows)
+    if (snapshot) {
+      lib.ghostty_terminal_get(this.terminal, 1 /* DATA_COLS */, scratch)
+      lib.ghostty_terminal_get(this.terminal, 2 /* DATA_ROWS */, scratch + 2)
+      this.columns = view().getUint16(scratch, true)
+      this.rows = view().getUint16(scratch + 2, true)
+    }
     answers.set(this.terminal, answer_)
     lib.ghostty_terminal_set(this.terminal, 2 /* OPT_WRITE_PTY */, answer)
     // The lines that left the screen take at most 32 MiB.

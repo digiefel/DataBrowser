@@ -1,58 +1,237 @@
-# The desktop application DataBrowserLive. Pkg installs it as an artifact, which the workflow `build`
-# of the repository builds for each version:
+# The page of DataBrowserLive, which shows a workspace in a window of the desktop app DataBrowserLive.
+# Pkg installs the page and the desktop app as an artifact, which the workflow `build` of the
+# repository builds for each version:
 #
 #     version in Project.toml ── GitHub Actions ──▶ release v<version> ──▶ Artifacts.toml ──▶ Pkg
 #
-# With the setting `local_build`, DataBrowser runs the application built in its own folder instead,
-# for work on DataBrowserLive.
-const LOCAL_BUILD = @load_preference("local_build", false)
+# When DataBrowser runs from a checkout of its repository, such as one that `Pkg.develop` or a
+# `[sources]` path gives, it shows the page built in `DataBrowserLive/dist` instead, and runs the
+# desktop app from its source in `DataBrowserLive/desktop`, so that changes to either take effect.
 
-"""
-    use_local_build!(on::Bool = true)
+# Whether DataBrowser runs from a checkout: Pkg keeps the packages that it installs in the folder
+# `packages` of a depot, and a checkout is anywhere else.
+from_checkout()::Bool = !any(depot -> startswith(pkgdir(@__MODULE__), joinpath(depot, "packages")), DEPOT_PATH)
 
-Make [`open_browser`](@ref) run the DataBrowserLive application built in the folder `DataBrowserLive`
-of DataBrowser, instead of the one that Pkg installed. Takes effect when Julia starts again. The
-setting lives in the `LocalPreferences.toml` of the active environment.
-"""
-function use_local_build!(on::Bool = true)
-    @set_preferences!("local_build" => on)
-    @info "open_browser runs the $(on ? "application built in $(joinpath(pkgdir(@__MODULE__), "DataBrowserLive"))" : "application installed by Pkg") after Julia starts again."
+# The folder of the page: `index.html` and the files that it loads.
+function page()::String
+    from_checkout() || return joinpath(artifact"databrowser_live", "page")
+    folder = joinpath(pkgdir(@__MODULE__), "DataBrowserLive", "dist")
+    isfile(joinpath(folder, "index.html")) || error("DataBrowser runs from a checkout, and the page of DataBrowserLive is not built: run `npm install && npm run build` in '$(dirname(folder))'")
+    return folder
 end
 
-# The program of the application.
-function application()
-    LOCAL_BUILD || return joinpath(artifact"databrowser_live", "databrowser-live")
-    path = joinpath(pkgdir(@__MODULE__), "DataBrowserLive", "src-tauri", "target", "release", "databrowser-live")
-    isfile(path) || error("The local build of DataBrowserLive is missing: run `npm install && npm run tauri build -- --no-bundle` in '$(dirname(dirname(dirname(dirname(path)))))'")
-    return path
+# The folder where the terminals of a project keep their snapshots, in the first Julia depot, so that
+# nothing appears in the folder of the project. Its name is a hash of the folder of the project and
+# of the name of the project, since one folder can hold several projects. Moving the folder of the
+# project leaves the old snapshots behind.
+# TODO: name the folder after an id of the project that stays when the folder moves.
+function terminal_outputs(workspace)::String
+    key = realpath(workspace.folder) * "\0" * DataBrowserAPI.project_name(workspace.project)
+    return joinpath(first(DEPOT_PATH), "databrowser", "terminals", bytes2hex(sha1(key))[1:16])
+end
+
+# The command of the desktop app DataBrowserLive, which holds the windows of this Julia process and
+# their terminals. In a checkout, Julia runs it from its source in `DataBrowserLive/desktop`.
+function desktop_command()::Cmd
+    if from_checkout()
+        project = joinpath(pkgdir(@__MODULE__), "DataBrowserLive", "desktop")
+        return `$(Base.julia_cmd()) --startup-file=no --threads=2 --project=$project -m DataBrowserLive`
+    end
+    return `$(joinpath(artifact"databrowser_live", "bin", Sys.iswindows() ? "databrowser-live.exe" : "databrowser-live"))`
+end
+
+"""
+    DesktopApp
+
+The desktop app DataBrowserLive of this Julia process: its process, and the connection to it, which
+speaks the runtime interface: the WebSocket, and for each subscription, read and request that waits
+for answers, the channel that receives them. `browsers` counts the windows that this process has
+open in it.
+"""
+mutable struct DesktopApp
+    const process::Base.Process
+    const address::String
+    const socket::HTTP.WebSockets.WebSocket
+    const answers::Dict{UInt32,Channel{Any}}
+    const lock::ReentrantLock
+    const last::Threads.Atomic{UInt32}
+    browsers::Int
+end
+
+# The desktop app of this Julia process, while one runs, and the lock that guards it and its count
+# of browsers.
+const DESKTOP_APP = Ref{Union{DesktopApp,Nothing}}(nothing)
+const DESKTOP_APP_LOCK = ReentrantLock()
+
+"""
+    start_desktop_app() -> DesktopApp
+
+Start the desktop app DataBrowserLive as a child of this Julia process, and connect to it. Its
+errors go to the standard error of Julia. It closes its windows and ends when the connection closes,
+which also happens when Julia ends.
+"""
+function start_desktop_app()::DesktopApp
+    ## The folder keeps the output of terminals that name no folder of their own.
+    process = open(pipeline(`$(desktop_command()) --folder $(mktempdir())`; stderr=stderr))
+    address = readline(process)
+    startswith(address, "ws://") || error("DataBrowserLive did not start")
+    socket = HTTP.WebSockets.open(address)
+    connection = DesktopApp(process, address, socket, Dict{UInt32,Channel{Any}}(), ReentrantLock(), Threads.Atomic{UInt32}(0), 0)
+    ## Each answer arrives in parts, which `receive!` of RuntimeTransport puts together.
+    errormonitor(Threads.@spawn try
+        parts = Parts()
+        for part in socket
+            received = receive!(parts, part)
+            received === nothing && continue
+            id, bytes = received
+            channel = @lock connection.lock get(connection.answers, id, nothing)
+            channel === nothing || put!(channel, MsgPack.unpack(bytes))
+        end
+    finally
+        ## The desktop app ended or Julia closed the connection: nothing waits for an answer any more.
+        @lock connection.lock foreach(close, values(connection.answers))
+    end)
+    return connection
+end
+
+
+
+# Send `message` with a new id, and return the id and the channel that receives its answers. The
+# channel stays in `connection.answers` until `forget` removes it.
+function start(connection::DesktopApp, message::Dict{String,Any})::Tuple{UInt32,Channel{Any}}
+    id = Threads.atomic_add!(connection.last, UInt32(1)) + UInt32(1)
+    answers = Channel{Any}(Inf)
+    @lock connection.lock connection.answers[id] = answers
+    HTTP.WebSockets.send(connection.socket, MsgPack.pack(merge(message, Dict("id" => id))))
+    return id, answers
+end
+
+# Stop waiting for the answers of the message `id`.
+forget(connection::DesktopApp, id::UInt32) = (@lock connection.lock delete!(connection.answers, id); nothing)
+
+# Send `message`, which gets one answer, such as a read or a request, and give that answer.
+function ask(connection::DesktopApp, message::Dict{String,Any})
+    id, answers = start(connection, message)
+    try
+        return take!(answers)
+    finally
+        forget(connection, id)
+    end
+end
+
+"""
+    request(connection::DesktopApp, address, name, arguments) -> Any
+
+Ask the desktop app DataBrowserLive to do what `name` names at `address`, and give the result.
+"""
+function request(connection::DesktopApp, address::String, name::String, arguments::Dict{String,Any})
+    answer = ask(connection, Dict{String,Any}("op" => "request", "address" => address, "name" => name, "arguments" => arguments))
+    get(answer, "op", "") == "error" && error("DataBrowserLive: " * answer["message"])
+    return answer["result"]
 end
 
 """
     Browser
 
-What [`open_browser`](@ref) returns: the DataBrowserLive application that shows a workspace, with
-the server that it connects to. `close` ends both.
+What [`open_browser`](@ref) returns: the window of DataBrowserLive that shows a workspace, with
+the server that it connects to and the desktop app that holds the window. `close` closes the
+window and ends the server.
 """
-struct Browser
-    server::Sockets.PipeServer
-    application::Base.Process
+mutable struct Browser
+    const server::RuntimeServer
+    const app::DesktopApp
+    const window::Int
+    closed::Bool
 end
 
+"""
+    desktop_app() -> DesktopApp
+
+The desktop app of this Julia process, started when none runs, with one more browser counted.
+"""
+function desktop_app()::DesktopApp
+    @lock DESKTOP_APP_LOCK begin
+        app = DESKTOP_APP[]
+        if app === nothing || !process_running(app.process) || HTTP.WebSockets.isclosed(app.socket)
+            app = DESKTOP_APP[] = start_desktop_app()
+        end
+        app.browsers += 1
+        return app
+    end
+end
+
+# Count one browser less in `app`. After the last one, close the connection, so that the desktop app
+# ends with the processes of its terminals.
+function release(app::DesktopApp)
+    @lock DESKTOP_APP_LOCK begin
+        app.browsers -= 1
+        if app.browsers == 0
+            close(app.socket)
+            DESKTOP_APP[] === app && (DESKTOP_APP[] = nothing)
+        end
+    end
+    return nothing
+end
+
+# The browsers that are open. When Julia ends, `close_all` closes them.
+const OPEN_BROWSERS = Set{Browser}()
+
 function Base.close(browser::Browser)
-    kill(browser.application)
+    @lock DESKTOP_APP_LOCK begin
+        browser.closed && return nothing
+        browser.closed = true
+    end
+    @lock OPEN_LOCK delete!(OPEN_BROWSERS, browser)
+    if !HTTP.WebSockets.isclosed(browser.app.socket)
+        try
+            request(browser.app, "window/", "window.close", Dict{String,Any}("window" => browser.window))
+        catch
+            ## The desktop app ended.
+        end
+    end
+    release(browser.app)
     close(browser.server)
     return nothing
 end
 
-Base.isopen(browser::Browser) = process_running(browser.application)
+Base.isopen(browser::Browser) = isopen(browser.server)
 
 Base.show(io::IO, browser::Browser) = print(io, "Browser(", isopen(browser) ? "open" : "closed", ")")
+
+# Close `browser` once the user closes its window: the desktop app gives a new revision of `window/`
+# each time a window opens or closes, and a read of `window/` lists the windows that are open.
+function close_with_window(browser::Browser)
+    app = browser.app
+    id, revisions = start(app, Dict{String,Any}("op" => "subscribe", "address" => "window/"))
+    try
+        for _ in revisions
+            browser.closed && return nothing
+            answer = ask(app, Dict{String,Any}("op" => "read", "address" => "window/"))
+            browser.window in answer["values"] && continue
+            close(browser)
+            return nothing
+        end
+        ## The desktop app ended, and the window with it.
+        close(browser)
+    finally
+        forget(app, id)
+        try
+            HTTP.WebSockets.send(app.socket, MsgPack.pack(Dict("op" => "unsubscribe", "id" => id, "address" => "window/")))
+        catch
+            ## The connection closed.
+        end
+    end
+    return nothing
+end
 
 """
     open_browser(workspace) -> Browser
 
-Show `workspace` in the desktop application DataBrowserLive, and return at once. The application
-runs as a process of its own, so the REPL stays free while its window is open.
+Show `workspace` in a window of DataBrowserLive, and return at once. The window belongs to the
+desktop app DataBrowserLive, a child process of this Julia process that holds all its windows and
+their terminals: the first `open_browser` starts it, and each call asks it for a window. The REPL
+stays free while the window is open, and the window and its terminals respond while Julia compiles
+or collects garbage.
 
 ```julia
 workspace = open_workspace(project)
@@ -64,19 +243,19 @@ close(browser)
 A workspace that has no view gets four: a `TreeView` with the id `tree`, a `MetadataTable` with the
 id `metadata`, a `PlotView` with the id `plot` and a `SmartView` with the id `data`. The tree and
 the table show every item and select together, and the two others show the selected items. `open_browser` then calls
-[`serve`](@ref), which the application connects to.
+[`serve`](@ref), which the page connects to.
 
-`close` on the returned `Browser` ends the application and the server. Closing the window of the
-application does the same, and so does the end of the Julia process. The views stay in the
-workspace, so the next `open_browser` shows them as they were.
+`close` on the returned `Browser` closes the window and ends the server. Closing the window
+ends the server too, and the end of the Julia process closes the window. After the last window of
+this Julia process closes, the desktop app ends, and the processes of its terminals with it. The
+output of each terminal stays in a folder of the first Julia depot, `databrowser/terminals`, and the
+views stay in the workspace, so the next `open_browser` shows them as they were.
 
-Pkg installs the application with DataBrowser, for macOS on Apple silicon and for Linux on x86-64.
-`DataBrowser.use_local_build!()` runs your own build instead.
-
-`open_browser` throws when the project is already served.
+Pkg installs the page and the desktop app with DataBrowser. When DataBrowser runs from a checkout of
+its repository, `open_browser` shows the page built in `DataBrowserLive/dist` and runs the desktop
+app from its source.
 """
 function open_browser(workspace)::Browser
-    program = application()
     if isempty(read(workspace, "views").table.id)
         tree = visualize!(workspace, TreeView(); id="tree")
         visualize!(workspace, MetadataTable(; selection=selection(tree)); id="metadata")
@@ -84,15 +263,29 @@ function open_browser(workspace)::Browser
         visualize!(workspace, SmartView(; items=selection(tree)); id="data")
     end
     server = serve(workspace)
-    ## The application reads the folder of the project and the start of the paths of its sockets
-    ## from these variables. What it prints as an error shows in the REPL.
-    command = addenv(`$program`, "DATABROWSER_WORKSPACE" => workspace.folder, "DATABROWSER_SOCKETS" => sockets(workspace))
-    browser = Browser(server, run(pipeline(command; stderr); wait=false))
-    ## A closed window leaves no server behind, so the workspace can be shown again.
-    errormonitor(Threads.@spawn begin
-        wait(browser.application)
+    app = desktop_app()
+    window = try
+        ## Terminals start in the folder of the workspace.
+        folder = realpath(workspace.folder)
+        script = "window.databrowser = '$(address(server))'; window.databrowserTerminals = '$(app.address)'; " *
+                 "window.databrowserFolder = $(JSON.json(folder)); " *
+                 "window.databrowserTerminalOutputs = $(JSON.json(terminal_outputs(workspace)))"
+        request(app, "window/", "window.open", Dict{String,Any}("folder" => page(), "script" => script, "title" => "DataBrowser"))
+    catch
+        release(app)
         close(server)
-    end)
-    atexit(() -> close(browser))
+        rethrow()
+    end
+    browser = Browser(server, app, window, false)
+    @lock OPEN_LOCK push!(OPEN_BROWSERS, browser)
+    ## A closed window leaves no server behind, so the workspace can be shown again.
+    errormonitor(Threads.@spawn close_with_window(browser))
     return browser
+end
+
+# Close every browser and server that is open, when Julia ends.
+function close_all()
+    foreach(close, @lock OPEN_LOCK collect(OPEN_BROWSERS))
+    foreach(close, @lock OPEN_LOCK collect(OPEN_SERVERS))
+    return nothing
 end

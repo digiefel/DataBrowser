@@ -1,24 +1,28 @@
 # The *runtime interface* is the protocol between a client, which shows the views of a workspace,
-# and the Julia process that holds the workspace. `serve` offers it on a Unix domain socket.
-# Each frame is a 4-byte little-endian length followed by one MessagePack map with a field `op`:
+# and the Julia process that holds the workspace. `serve` offers it on a WebSocket of this machine,
+# which a web page, such as the one of DataBrowserLive, opens with `new WebSocket(url)`. Each
+# message of the client is one MessagePack map with a field `op`, and the client gives each
+# subscription, read and request a number `id` of its own:
 #
 # ```text
 #     client                                               host
-#     {op: "hello"}                                     ─▶
-#                                                       ◀─ {op: "hello", capabilities: ["subscribe", "read", "write", "request"]}
-#     {op: "subscribe", address: A}                     ─▶
-#                                                       ◀─ {op: "revision", address: A, revision: N}
+#     {op: "subscribe", id, address: A}                 ─▶
+#                                                       ◀─ {revision: N}
 #                                                          now, and again at each new revision
-#     {op: "unsubscribe", address: A}                   ─▶
-#     {op: "read", request: R, address: A,
-#      path: [...], rows: [first, last], ...}           ─▶
-#                                                       ◀─ {op: "read", request: R, address: A, revision: N,
-#                                                           working: B, kind: K, ...}
+#     {op: "unsubscribe", id}                           ─▶
+#     {op: "read", id, address: A,
+#      part: {path: [...], rows: [first, last], ...}}   ─▶
+#                                                       ◀─ {revision: N, working: B, kind: K, ...}
 #     {op: "write", address: A, value: V}               ─▶
-#     {op: "request", request: R, address: A,
+#     {op: "request", id, address: A,
 #      name: NAME, arguments: {...}}                    ─▶
-#                                                       ◀─ {op: "reply", request: R, result: ...}
+#                                                       ◀─ {result: ...}
 # ```
+#
+# Each answer is a MessagePack map too, and travels in parts of at most 1 MB, each a WebSocket
+# message of its own: the `id` as 4 little-endian bytes, a byte that is 1 in the last part, and
+# the bytes of the part. The answers that wait take turns, one part each, so that a small answer
+# does not wait for the end of a large one.
 #
 # The addresses that start with `repl/` name the REPLs of the host, which `REPLs.jl` describes, and
 # the requests `repl.start` and `repl.stop` start and stop them. The addresses that start with
@@ -34,12 +38,12 @@
 # for the client to keep which windows it shows, and where: a write gives it any value that JSON
 # can hold, and a read returns that value as JSON text.
 #
-# A read gives a part of a value of any type. The request is an open map: beside `op`, `request`
-# and `address`, its fields are the keyword arguments of `read` of DataBrowserCore, which name the
-# part: `path`, `rows`, `columns`, `sort`, `ranges`, `range`, `fields` and `mime`. The reply is an open map
-# too: beside `revision` and `working`, it holds `kind`, the kind of the value, and the fields that
-# `read` returns for that kind. For the content of a view, at `view/<id>/content`, the other fields of the request
-# are values of its states, such as `first` and `count`, for this read alone. Four things differ from Julia:
+# A read gives a part of a value of any type. `part` is an open map: its fields are the keyword
+# arguments of `read` of DataBrowserCore, which name the part: `path`, `rows`, `columns`, `sort`,
+# `ranges`, `range`, `fields` and `mime`. The answer is an open map too: beside `revision` and
+# `working`, it holds `kind`, the kind of the value, and the fields that `read` returns for that
+# kind. For the content of a view, at `view/<id>/content`, the other fields of `part` are values
+# of its states, such as `first` and `count`, for this read alone. Four things differ from Julia:
 #
 # - A range is `[first, last]`, where `first` counts from 0 and `last` is left out, or
 #   `[first, last, step]`. So `rows: [0, 30]` asks for the first 30 rows.
@@ -53,16 +57,16 @@
 #   that part of the array. `bytes` is a binary field.
 #
 # `working` is `true` when a later value is on its way: the result of a computation that runs, or
-# the data of an item that is computed or loaded. The reply then holds the last value, or `missing`
-# as a scalar, and a new revision follows. When the computation failed, the read gets the reply `error`.
-# A request that fails gets the reply `{op: "error", request: R, message: "..."}`, where `request`
-# is nil for a message other than a read.
+# the data of an item that is computed or loaded. The answer then holds the last value, or `missing`
+# as a scalar, and a new revision follows. When the computation failed, the read gets an error.
+# A subscription, read or request that fails gets the answer `{op: "error", message: "..."}`.
 
 import Arrow
 using Arrow: Tables
+import HTTP
 import JSON
 import MsgPack
-import Sockets
+using RuntimeTransport: new_token, allowed, send_in_parts, Parts, receive!
 
 # A cell as an Arrow column can hold it: numbers, strings and lists of them stay, a pair becomes
 # the JSON text of the list of its two values, as `databrowser.toml` holds it, and any other value,
@@ -77,17 +81,8 @@ held(cell) = JSON.json(cell)
 # Whether `held` gives the JSON text of `cell`.
 encoded(cell) = !(cell isa Union{Missing,Real,AbstractString,Symbol,AbstractVector})
 
-# The start of the path of each socket of the project that `workspace` opened, such as
-# `/tmp/databrowser-501/0f3a…`, where 501 is the number of the user. A project has the same sockets
-# each time it opens. The operating system limits the path of a socket to about 100 bytes, so the
-# path holds a hash of the folder and the name of the project, whatever their length.
-function sockets(workspace)::String
-    project = realpath(workspace.folder) * "\n" * DataBrowserAPI.project_name(workspace.project)
-    return "/tmp/databrowser-$(Libc.getuid())/" * bytes2hex(DataBrowserCore.Workspace.sha1(project))[1:16]
-end
-
 # Bytes that MessagePack writes as one binary field: a vector, or the bytes of an `IOBuffer` from its
-# start, which a frame takes with no copy. A `Vector{UInt8}` alone would become a list of numbers.
+# start, which an answer takes with no copy. A `Vector{UInt8}` alone would become a list of numbers.
 struct Binary{T<:Union{Vector{UInt8},IOBuffer}}
     bytes::T
 end
@@ -161,12 +156,53 @@ wire(x::NamedTuple) = Dict{String,Any}(String(name) => wire(value) for (name, va
 wire(x::AbstractDict) = Dict{String,Any}(string(key) => wire(value) for (key, value) in x)
 
 """
-    serve(workspace) -> Sockets.PipeServer
+    RuntimeServer
 
-Offer the runtime interface of `workspace` on a Unix domain socket, and return the server at
-once. A client that connects there, such as the DataBrowserLive application, lists the views of
-the workspace, follows their values and writes to them. `close` on the returned server ends
-every connection. `serve` opens no window.
+The server that `serve` returns. `address(server)` gives the address of its WebSocket, and `close`
+ends it, with its connections, its REPLs and its plot windows.
+"""
+struct RuntimeServer
+    websocket::HTTP.WebSockets.Server
+    token::String
+    repls::REPLs
+    windows::Any
+end
+
+"""
+    address(server::RuntimeServer) -> String
+
+The address of the WebSocket of `server`, such as `ws://127.0.0.1:40123/<token>`, where the token
+is the random text that `serve` made. A client must connect to the whole address.
+"""
+address(server::RuntimeServer)::String =
+    "ws://" * HTTP.WebSockets.server_addr(server.websocket) * "/" * server.token
+
+# The servers that are open. When Julia ends, `close_all` closes them.
+const OPEN_SERVERS = Set{RuntimeServer}()
+const OPEN_LOCK = ReentrantLock()
+
+# Whether `close_all` runs when Julia ends. The first `serve` adds the hook, so that it runs before
+# the hooks of the workspaces opened earlier, which close them.
+const CLOSE_AT_EXIT = Threads.Atomic{Bool}(false)
+
+function Base.close(server::RuntimeServer)
+    @lock OPEN_LOCK delete!(OPEN_SERVERS, server)
+    close(server.websocket)
+    close(server.repls)
+    close(server.windows)
+    return nothing
+end
+
+"""
+    serve(workspace; port=0) -> RuntimeServer
+
+Offer the runtime interface of `workspace` on a WebSocket at `ws://127.0.0.1:<port>/<token>`, and
+return the server at once. With the port 0, the operating system picks a free one. The *token* is a
+random text that `serve` makes, and the server refuses a client whose address lacks it: every
+program of this computer reaches the port, but only the programs that get the address from
+`address(server)` can use the workspace and its REPLs. A client that connects there, such as the page of DataBrowserLive, lists the views of the
+workspace, follows their values and writes to them. `close` on the returned server ends every
+connection. `serve` opens no window: `open_browser` does.
 
 ```julia
 using DataBrowser, DataBrowserCore
@@ -174,111 +210,69 @@ workspace = open_workspace(project)
 tree = visualize!(workspace, TreeView())
 visualize!(workspace, MetadataTable(; selection=selection(tree)))
 server = DataBrowser.serve(workspace)
+DataBrowser.address(server)  # "ws://127.0.0.1:40123/3f9c…"
 # ...
 close(server)
 ```
 
-The socket is the file `/tmp/databrowser-<user number>/<hash>-host.sock`, where the hash stands for
-the folder and the name of the project. To start DataBrowserLive by hand, set the environment
-variable `DATABROWSER_WORKSPACE` to `workspace.folder`, and `DATABROWSER_SOCKETS` to
-`DataBrowser.sockets(workspace)`. `close` on the server removes the socket, and so does the end of
-the Julia process. After a crash, the next `serve` of the project replaces the socket. `serve`
-throws when the project is already served.
-
 `serve` also calls `plot_windows` of DataBrowserPlots, which gives each plot window of a client a
 figure of its own. `close` on the returned server also closes these windows.
 """
-function serve(workspace)
-    ## TODO: a named pipe on Windows.
-    path = sockets(workspace) * "-host.sock"
-    served = try
-        close(Sockets.connect(path))
-        true
-    catch
-        ## No socket, or the socket of a host that ended without `close`.
-        false
-    end
-    served && error("The project '$(DataBrowserAPI.project_name(workspace.project))' of '$(workspace.folder)' is already served: close its browser or its server first")
-    mkpath(dirname(path))
-    rm(path; force=true)
-    server = Sockets.listen(path)
-    ## `close` removes the socket.
-    atexit(() -> close(server))
+function serve(workspace; port::Integer=0)::RuntimeServer
     windows = DataBrowserPlots.plot_windows(workspace)
     repls = REPLs()
-    errormonitor(Threads.@spawn begin
-        clients = Sockets.PipeEndpoint[]
-        try
-            while true
-                client = Sockets.accept(server)
-                ## The operating system gives a socket a buffer of 8 KiB on macOS. With 1 MiB,
-                ## the reply to the read of a table of 8 MB is sent in about half the time.
-                ccall(:uv_send_buffer_size, Cint, (Ptr{Cvoid}, Ref{Cint}), client.handle, 1 << 20)
-                push!(filter!(isopen, clients), client)
-                ## The interactive thread is the one that reads and writes the sockets. A task
-                ## of another thread wakes that thread for each message, which takes 0.05 to
-                ## 0.1 ms: ten times the round trip of a small message.
-                ## TODO: a read that takes long, such as a sorted table of a million rows,
-                ## holds the interactive thread; give such a read to another thread.
-                errormonitor(Threads.@spawn :interactive answer(workspace, repls, windows, client))
-            end
-        catch error
-            ## `close` on the server ends `accept` with an error.
-            isopen(server) && rethrow()
-        finally
-            close(repls)
-            close(windows)
-            ## The clients disconnect last: precompilation waits for that to know that this task ends.
-            foreach(close, clients)
-        end
-    end)
+    token = new_token()
+    check(request, origin) = allowed(request.target, something(origin, ""), token)
+    websocket = HTTP.WebSockets.listen!("127.0.0.1", port; check_origin=check) do socket
+        ## The interactive thread is the one that answers. A task of another thread wakes that
+        ## thread for each message, which takes 0.05 to 0.1 ms: ten times the round trip of a
+        ## small message.
+        ## TODO: a read that takes long, such as a sorted table of a million rows, holds the
+        ## interactive thread; give such a read to another thread.
+        wait(errormonitor(Threads.@spawn :interactive answer(workspace, repls, windows, socket)))
+    end
+    server = RuntimeServer(websocket, token, repls, windows)
+    @lock OPEN_LOCK push!(OPEN_SERVERS, server)
+    Threads.atomic_xchg!(CLOSE_AT_EXIT, true) || atexit(close_all)
     return server
 end
 
 # Answer the messages of one client until it disconnects.
 function answer(workspace, repls::REPLs, windows, socket)::Nothing
-    subscriptions = Dict{String,Any}()
-    sending = ReentrantLock()
-    ## One frame: the length of the map, then the map. A client that left takes no frame. Each frame
-    ## and each Arrow stream of a read is written into the same buffer as the one before, so that
-    ## a reply allocates little beyond its bytes.
-    frame, stream = IOBuffer(), IOBuffer()
-    function send(message)
-        @lock sending begin
-            truncate(frame, 0)
-            write(frame, htol(UInt32(0)))
-            MsgPack.pack(frame, message)
-            mapsize = position(frame) - 4
-            write(seekstart(frame), htol(UInt32(mapsize)))
-            try
-                write(socket, seekstart(frame))
-            catch error
-                error isa Base.IOError || rethrow()
-            end
-        end
-    end
+    ## The subscriptions of the client, by its number.
+    subscriptions = Dict{UInt32,Any}()
+    answers = Channel{Pair{UInt32,Vector{UInt8}}}(Inf)
+    sending = errormonitor(Threads.@spawn :interactive try
+        send_in_parts(part -> HTTP.WebSockets.send(socket, part), answers)
+    catch error
+        ## The client left, or the connection ended; Reseau reports a closed socket as a
+        ## SystemError, such as "write: Broken pipe".
+        error isa Union{InvalidStateException,HTTP.WebSockets.WebSocketError,Base.IOError,EOFError,SystemError} || rethrow()
+    end)
+    ## Each Arrow stream of a read is written into the same buffer as the one before, so that an
+    ## answer allocates little beyond its bytes.
+    stream = IOBuffer()
+    send(id, message) = isopen(answers) && put!(answers, UInt32(id) => MsgPack.pack(message))
     try
-        while !eof(socket)
-            message = MsgPack.unpack(read(socket, ltoh(read(socket, UInt32))))
-            op, address = get(message, "op", nothing), get(message, "address", "")
+        for bytes in socket
+            message = MsgPack.unpack(bytes)
+            op, id, address = get(message, "op", nothing), get(message, "id", 0), get(message, "address", "")
             ## The REPLs of the host, the plot windows of the clients, or the workspace.
             target = startswith(address, "repl/") ? repls : startswith(address, "plot/") ? windows : workspace
             try
-                if op == "hello"
-                    send((; op="hello", capabilities=["subscribe", "read", "write", "request"]))
-                elseif op == "subscribe"
-                    ## A second subscription to an address replaces the first, and sends the
-                    ## revision again.
-                    haskey(subscriptions, address) && close(pop!(subscriptions, address))
-                    subscriptions[address] = subscribe(target, address) do revision
-                        send((; op="revision", address, revision))
+                if op == "subscribe"
+                    ## A second subscription with a number replaces the first.
+                    haskey(subscriptions, id) && close(pop!(subscriptions, id))
+                    subscriptions[id] = subscribe(target, address) do revision
+                        send(id, (; revision))
                     end
                 elseif op == "unsubscribe"
-                    haskey(subscriptions, address) && close(pop!(subscriptions, address))
+                    haskey(subscriptions, id) && close(pop!(subscriptions, id))
                 elseif op == "read"
+                    part = something(get(message, "part", nothing), Dict{String,Any}())
                     ## The fields that name the part are the keyword arguments of `read`.
                     asked = (Symbol(name) => name in ("rows", "range", "fields") ? span(value) : name == "ranges" ? map(span, value) : value
-                        for (name, value) in message if !(name in ("op", "request", "address")))
+                        for (name, value) in part)
                     found = read(target, address; asked...)
                     reply = wire(Base.structdiff(found, (; table=0, values=0, content=0)))
                     if haskey(found, :content)
@@ -291,22 +285,24 @@ function answer(workspace, repls::REPLs, windows, socket)::Nothing
                     end
                     haskey(found, :table) && (reply["table"] = batch(found.table, stream))
                     haskey(found, :values) && merge!(reply, Dict("values" => batch(TablePart([:values], AbstractVector[vec(found.values)])), "shape" => collect(size(found.values))))
-                    send(merge!(reply, Dict("op" => "read", "request" => message["request"], "address" => address)))
+                    send(id, reply)
                 elseif op == "write"
                     write!(target, address, message["value"])
                 elseif op == "request"
                     result = request(target, address, message["name"], message["arguments"])
-                    send((; op="reply", request=message["request"], result))
+                    send(id, (; result))
                 else
                     error("The runtime interface has no op '$op'")
                 end
             catch error
-                send((; op="error", request=get(message, "request", nothing), message=sprint(showerror, error)))
+                send(id, (; op="error", message=sprint(showerror, error)))
             end
         end
+    catch error
+        error isa Union{HTTP.WebSockets.WebSocketError,Base.IOError,EOFError,SystemError} || rethrow()
     finally
         foreach(close, values(subscriptions))
-        close(socket)
+        close(answers)
     end
     return nothing
 end

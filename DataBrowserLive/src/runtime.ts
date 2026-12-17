@@ -1,12 +1,12 @@
-// The runtime client: the runtime interface as renderers use it. Under it is a WebSocket to the
-// router (`src-tauri/router`), which sends each address to the host that owns it and connects
-// again to a host that restarts:
+// The runtime client: the runtime interface as renderers use it. Under it are two WebSockets: one
+// to the Julia host, which owns the workspace, and one to the desktop app DataBrowserLive, which owns
+// the terminals. `route` sends each address to the one that owns it:
 //
-//     renderers ── rt.subscribe, rt.read, ──▶ WebSocket ──▶ router ──▶ hosts
-//                  rt.write, rt.request
+//     renderers ── rt.subscribe, rt.read, ──▶ route ──┬──▶ WebSocket ──▶ Julia host
+//                  rt.write, rt.request               └──▶ WebSocket ──▶ desktop app (terminal/…)
 //
-// `src-tauri/router/src/websocket.rs` describes the messages. A reply is the MessagePack map that
-// the host sent.
+// `docs/runtime-interface.md` describes the messages. A reply is the MessagePack map that the
+// host or the desktop app sent.
 
 import { decode as unpack, encode as pack } from '@msgpack/msgpack'
 import { tableFromIPC, type Table } from 'apache-arrow'
@@ -59,6 +59,8 @@ export type Reply = { revision: number; working: boolean; type?: string; represe
   | { kind: 'text'; text: string; range: [number, number]; total: number }
   /** `start` is the first byte that an output of a terminal still keeps. */
   | { kind: 'bytes'; bytes: Uint8Array; range: [number, number]; total: number; start?: number }
+  /** The state of a terminal emulator that libghostty-vt saved, which ends at the position `position` of the output. */
+  | { kind: 'snapshot'; bytes: Uint8Array; position: number }
   /** Messages for the viewer of a plot window; `start` is the number of messages that came before the current figure. */
   | { kind: 'messages'; messages: Uint8Array[]; range: [number, number]; total: number; start: number }
   | { kind: 'scalar'; value: unknown }
@@ -120,7 +122,7 @@ export interface Runtime {
 }
 
 /**
- * The runtime interface of the workspace of the router at `url`, such as `ws://localhost:1421`.
+ * The runtime interface of the server at `url`, such as `ws://127.0.0.1:40123`: a Julia host or the desktop app DataBrowserLive.
  * After the connection ends, it connects again every 200 ms, and sends again the subscriptions
  * and each read and request without a reply.
  */
@@ -209,9 +211,24 @@ export function connect(url: string): Runtime {
       }
     },
     read: async (address, part = {}) => decode(await ask({ op: 'read', address, part })),
-    // TODO: a write made while the router or the host is away is lost.
+    // TODO: a write made while the host or the desktop app is away is lost.
     // TODO: keep the capabilities of the `hello` reply, so that a view can disable what the host lacks.
     write: (address, value) => send(pack({ op: 'write', address, value }, { ignoreUndefined: true })),
     request: async (address, name, args = {}) => (await ask({ op: 'request', address, name, arguments: args })).result,
+  }
+}
+
+/**
+ * One runtime interface over two: `terminals` takes the addresses that start with `terminal/`, and
+ * `host` every other address. The desktop app DataBrowserLive holds the terminals, so they keep working
+ * while the Julia host is busy, and the host holds the workspace.
+ */
+export function route(host: Runtime, terminals: Runtime): Runtime {
+  const of = (address: string) => (address.startsWith('terminal/') ? terminals : host)
+  return {
+    subscribe: (address, f) => of(address).subscribe(address, f),
+    read: (address, part) => of(address).read(address, part),
+    write: (address, value) => of(address).write(address, value),
+    request: (address, name, args) => of(address).request(address, name, args),
   }
 }

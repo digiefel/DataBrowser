@@ -1,7 +1,7 @@
 # DataBrowserLive
 
-DataBrowserLive is the Tauri client of DataBrowser: a desktop application that shows the views of
-a workspace in windows. It connects to a running host through the runtime interface and keeps no
+DataBrowserLive is the desktop client of DataBrowser: a web page that shows the views of a
+workspace, in a window of the desktop app DataBrowserLive. It connects to a running host through the runtime interface and keeps no
 data of its own. The design is in
 [the embeddable visualization plan](../docs/plans/DataBrowser%20embeddable%20visualization%20plan.md).
 
@@ -13,7 +13,7 @@ data of its own. The design is in
 | `src/layout.ts` | The layout as a value: a tree of splits |
 | `src/commands.ts` | Commands, key bindings and the command palette |
 | `src/picker.ts` | The picker: a list that filters as the user types |
-| `src/runtime.ts` | The runtime client: `subscribe`, `read`, `write` and `request`, over a WebSocket to the router |
+| `src/runtime.ts` | The runtime client: `subscribe`, `read`, `write` and `request`, over a WebSocket to the Julia host, and the addresses under `terminal/` over a WebSocket to the desktop app |
 | `src/renderer.ts` | The renderers of this client, one for each kind of view |
 | `src/metadata.ts` | The renderer of the kind `metadata`: the metadata of the items as one table |
 | `src/table.ts` | What every table draws with: its cells, its header and its rows |
@@ -26,9 +26,7 @@ data of its own. The design is in
 | `src/terminal.ts` | The renderer of the kind `terminal`: it starts the process, draws what the process prints, and sends it the keys |
 | `src/ghostty.ts` | The terminal emulator: the program that turns the bytes printed by a process into a screen of cells with colors. It is libghostty-vt, the emulator of the terminal Ghostty, compiled to WebAssembly |
 | `fetch-ghostty-vt.mjs` | Downloads `src/ghostty-vt.wasm`, the release 1.0.1 of libghostty-vt, at `npm install`, and checks its SHA-256 |
-| `src-tauri/` | The Tauri application: one OS window that loads the shell, and a router |
-| `src-tauri/router/` | The crate `databrowser-router`: it connects web pages over a WebSocket, and sends each address to the host that owns it, on that host's socket. Its program `databrowser-web` is the router for a page in a browser |
-| `terminal-server/` | The terminal server: the program that runs the processes of the terminals and keeps their output, which the router starts when a terminal needs it |
+| `desktop/` | The desktop app DataBrowserLive, written in Julia and compiled with `juliac --trim`: it opens the windows, each with the system's web view (package `lib/NativeWebViews`), and runs the processes of the terminals and keeps their screens (package `lib/TerminalServer`) |
 | `test/` | A check of the shell and the renderers against the Julia host |
 
 ## Windows
@@ -188,77 +186,62 @@ and the commands are the table `commands`.
 ## Run
 
 `open_browser(workspace)` in Julia opens the client. Pkg installs the client with DataBrowser, as an
-artifact that the workflow `.github/workflows/build.yml` builds for macOS on Apple silicon and for
-Linux, each time the version in `Project.toml` is raised. The example of the repository opens it:
+artifact that the workflow `.github/workflows/build.yml` builds for macOS on Apple silicon, for
+Linux and for Windows, each time the version in `Project.toml` is raised. The example of the repository opens it:
 
 ```bash
 julia --project=examples --threads=auto examples/live.jl    # from the repository
 ```
 
-To work on the client, build it, and make `open_browser` run your build, which takes effect when
-Julia starts again:
+When DataBrowser runs from a checkout of this repository, as in the example above, `open_browser`
+shows the page built in `dist` and runs the desktop app from its source in `desktop/`, so build the
+page first, and again after each change:
 
 ```bash
 npm install
-npm run tauri build -- --no-bundle
-julia --project=.. -e 'using DataBrowser; DataBrowser.use_local_build!()'
+npm run build
 ```
 
 The build copies the web viewer of WgpuMakie, which draws the plots, with `copy-viewer.jl`. The
 viewer comes from the WgpuMakie of the Julia environment of DataBrowser, so the viewer and the
 Julia host read the same messages.
 
-### While you change the client
-
-`npm run tauri dev` opens the client and loads each change of the page at once. Start the Julia
-host separately, because `open_browser` opens the built client. The client finds the project with
-two environment variables:
-
-- `DATABROWSER_WORKSPACE` is the folder of the project, which holds `databrowser.toml`. In Julia,
-  it is `workspace.folder`.
-- `DATABROWSER_SOCKETS` is the start of the paths of the sockets of the project, such as
-  `/tmp/databrowser-501/0f3a9c…`. In Julia, it is `DataBrowser.sockets(workspace)`.
-
-Start the client with these values, here `FOLDER` and `SOCKETS`. They stay the same each time the
-project opens. For example, `test/host.jl` serves the workspace of the checks in a new folder
-`/tmp/live`, and prints the value of `SOCKETS` after `Runtime interface at`:
-
-```bash
-mkdir /tmp/live
-julia --project=../examples --threads=auto test/host.jl /tmp/live
-DATABROWSER_WORKSPACE=FOLDER DATABROWSER_SOCKETS=SOCKETS npm run tauri dev    # in another terminal
-```
-
-The client also runs as a page in a browser that supports WebGPU, which draws the plots. The
-program `databrowser-web` takes the place of the desktop application:
-
-```bash
-julia --project=.. copy-viewer.jl
-(cd src-tauri && cargo build -p databrowser-router -p terminal-server)
-DATABROWSER_WORKSPACE=FOLDER DATABROWSER_SOCKETS=SOCKETS src-tauri/target/debug/databrowser-web
-npm run dev    # in another terminal; then open http://localhost:1420
-```
-
-In both, the web page reaches the workspace only through the router:
+Two processes take part when `open_browser(workspace)` runs:
 
 ```text
-    web page ── WebSocket ──▶ router ──┬── Unix socket ──▶ Julia host
-    (shell, renderers)                 └── Unix socket ──▶ terminal server
+   Julia process (the host)                         desktop app DataBrowserLive
+   ┌──────────────────────────┐   starts as a child ┌──────────────────────────────┐
+   │ workspaces, project code │ ──────────────────▶ │ windows: one web view each   │
+   │ serve(workspace):        │   window.open       │ terminals: shells on PTYs    │
+   │   WebSocket on 127.0.0.1 │                     │ WebSocket on 127.0.0.1       │
+   └────────────▲─────────────┘                     └──────────────▲───────────────┘
+                │ views                                            │ terminal/…
+                └──────────── web page (shell, renderers) ─────────┘
 ```
 
-The router starts the terminal server when the first terminal needs it. The server keeps the
-output of the terminals in a folder of the project, inside `databrowser.terminals`, and keeps their
-processes running while the client restarts; `terminal-server/README.md` describes it.
+The first `open_browser` of a Julia process starts its desktop app, and every later window of that
+Julia process, for the same project or another, opens in the same desktop app. Another Julia process
+starts a desktop app of its own, so two Julia processes, or two versions of DataBrowser, share
+nothing. The address of each WebSocket holds a random token that its process makes at start, and
+each process refuses a client whose address lacks it, so other programs of the computer cannot use
+the workspace or the terminals. The windows belong to the Julia process that opened them: when it ends, its windows close.
+After the last window closes, the desktop app ends, and the shells of its terminals with it. Each
+terminal keeps a snapshot of its screen and scrollback in a folder of the first Julia depot, under
+`databrowser/terminals`. In the next session the terminal shows its old screen, with a button that
+starts a new shell below it. Errors of the desktop app go to the standard error
+of Julia. When the desktop app has no display, as on a server, it opens no window and serves the
+terminals alone.
 
-A window that shows a terminal reads the last 1 MiB of its output, then the bytes that the process
-prints, and older output when the user scrolls back, up to 16 MiB. In a terminal, the keys of the
+A window that shows a terminal starts from a snapshot of the screen and the scrollback, up to 16
+MiB, which the desktop app keeps, then reads the bytes that the process prints. In a terminal, the keys of the
 table above run their commands, and every other key goes to the process. So does Ctrl with a key
 and without Alt, as Ctrl+C and Ctrl+Z, also on Linux and Windows, where Ctrl+Z undoes elsewhere.
 
 `terminal.new` opens a new terminal, which runs the shell of the user in the folder of the
 workspace. Closing the last window of a terminal stops it, and a shell that exits, as after Ctrl+D,
-closes the windows that show it, also when it exits while the app is closed. The layout names the window of a
-terminal `terminal/<id>`.
+closes the windows that show it. When the desktop app ends, the layout keeps the windows of its
+terminals, and in the next session each shows its old screen with the button "Restart shell". The layout names
+the window of a terminal `terminal/<id>`.
 
 `repl.new` opens a new REPL of the workspace: the Julia REPL, which the Julia host runs in the
 process of the workspace. Its window is a terminal window, named `repl/<id>` in the layout, and
@@ -269,17 +252,17 @@ closing its last window stops the REPL.
 ```bash
 npm test                                          # the shell and the renderers
 node test/check-terminal.mjs pictures             # the terminal alone, with pictures in the folder `pictures`
-(cd src-tauri && cargo test -p databrowser-router)    # the router
+julia --project=desktop/test -e 'using Pkg; Pkg.instantiate()'    # once
+julia --project=desktop/test desktop/test/runtests.jl              # the desktop app; under xvfb-run on Linux without a display
 ```
 
 The checks start the Julia host `test/host.jl` on a temporary folder. `npm test` checks
-the types, then drives the page in headless Chromium, with the router of `databrowser-web`.
-`test/check-host.mjs` checks the shell, the tree, the table, the plot and the value, and
-`test/check-terminal.mjs` checks the terminal against the terminal server: typing, a new size,
-50 MB of output, a page that loads again, and a terminal server that starts again.
+the types, then drives the page in headless Chromium. `test/check-host.mjs` checks the shell, the
+tree, the table, the plot and the value, and `test/check-terminal.mjs` checks the terminal against
+the desktop app DataBrowserLive, which `test/desktop.mjs` starts without a window: typing, a new size,
+50 MB of output and a page that loads again.
 The plots need the web viewer of WgpuMakie, which `julia --project=.. copy-viewer.jl` copies.
-The first run needs the browser of Playwright: `npx playwright install chromium`. `cargo test`
-checks the router on the socket of the host, with a second host that owns a prefix.
+The first run needs the browser of Playwright: `npx playwright install chromium`.
 
 ## Add a renderer
 
