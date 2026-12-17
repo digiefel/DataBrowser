@@ -193,8 +193,8 @@ Linux and for Windows, each time the version in `Project.toml` is raised. The ex
 julia --project=examples --threads=auto examples/live.jl    # from the repository
 ```
 
-When DataBrowser runs from a checkout of this repository, as in the example above, `open_browser`
-shows the page built in `dist` and runs the desktop app from its source in `desktop/`, so build the
+For work on the client, `DataBrowser.use_local_build!()` makes `open_browser` show the page built
+in `dist` and run the desktop app from its source in `desktop/`, after Julia starts again; build the
 page first, and again after each change:
 
 ```bash

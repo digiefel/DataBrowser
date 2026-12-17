@@ -4,19 +4,29 @@
 #
 #     version in Project.toml ── GitHub Actions ──▶ release v<version> ──▶ Artifacts.toml ──▶ Pkg
 #
-# When DataBrowser runs from a checkout of its repository, such as one that `Pkg.develop` or a
-# `[sources]` path gives, it shows the page built in `DataBrowserLive/dist` instead, and runs the
-# desktop app from its source in `DataBrowserLive/desktop`, so that changes to either take effect.
+# With the setting `local_build`, DataBrowser shows the page built in `DataBrowserLive/dist` instead,
+# and runs the desktop app from its source in `DataBrowserLive/desktop`, for work on either.
 
-# Whether DataBrowser runs from a checkout: Pkg keeps the packages that it installs in the folder
-# `packages` of a depot, and a checkout is anywhere else.
-from_checkout()::Bool = !any(depot -> startswith(pkgdir(@__MODULE__), joinpath(depot, "packages")), DEPOT_PATH)
+const LOCAL_BUILD = @load_preference("local_build", false)
+
+"""
+    use_local_build!(on::Bool = true)
+
+Make DataBrowser show the page built in its own folder, `DataBrowserLive/dist`, and run the desktop
+app DataBrowserLive from its source in `DataBrowserLive/desktop`, instead of the ones that Pkg
+installed. Takes effect when Julia starts again. The setting lives in the `LocalPreferences.toml` of
+the active environment.
+"""
+function use_local_build!(on::Bool = true)
+    @set_preferences!("local_build" => on)
+    @info "DataBrowser uses $(on ? "the page and the desktop app in $(pkgdir(@__MODULE__))" : "the page and the desktop app installed by Pkg") after Julia starts again."
+end
 
 # The folder of the page: `index.html` and the files that it loads.
 function page()::String
-    from_checkout() || return joinpath(artifact"databrowser_live", "page")
+    LOCAL_BUILD || return joinpath(artifact"databrowser_live", "page")
     folder = joinpath(pkgdir(@__MODULE__), "DataBrowserLive", "dist")
-    isfile(joinpath(folder, "index.html")) || error("DataBrowser runs from a checkout, and the page of DataBrowserLive is not built: run `npm install && npm run build` in '$(dirname(folder))'")
+    isfile(joinpath(folder, "index.html")) || error("DataBrowser uses the local build, and the page of DataBrowserLive is not built: run `npm install && npm run build` in '$(dirname(folder))'")
     return folder
 end
 
@@ -31,9 +41,10 @@ function terminal_outputs(workspace)::String
 end
 
 # The command of the desktop app DataBrowserLive, which holds the windows of this Julia process and
-# their terminals. In a checkout, Julia runs it from its source in `DataBrowserLive/desktop`.
+# their terminals. With the setting `local_build`, Julia runs it from its source in
+# `DataBrowserLive/desktop`.
 function desktop_command()::Cmd
-    if from_checkout()
+    if LOCAL_BUILD
         project = joinpath(pkgdir(@__MODULE__), "DataBrowserLive", "desktop")
         return `$(Base.julia_cmd()) --startup-file=no --threads=2 --project=$project -m DataBrowserLive`
     end
