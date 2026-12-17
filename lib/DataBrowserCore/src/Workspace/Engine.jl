@@ -1158,10 +1158,15 @@ function apply_done!(workspace::Workspace, worker::Worker, done::Done, reports::
         return nothing
     end
     ## Neither its store nor its source gave the source item of a read: the read stays stale until
-    ## the source reports the source item again, and a request for it fails meanwhile.
+    ## the source reports the source item again, and a request for it fails meanwhile. A report that
+    ## came while the read ran put the source item in its store, so the read runs once more.
     if done.result isa LostSourceItem
-        catalog.lost[c] = done.result.id
-        settle!(workspace, c, false)
+        if again
+            run_again!(workspace, c)
+        else
+            catalog.lost[c] = done.result.id
+            settle!(workspace, c, false)
+        end
         return nothing
     end
     delete!(catalog.lost, c)
@@ -1203,15 +1208,22 @@ function apply_done!(workspace::Workspace, worker::Worker, done::Done, reports::
         forget!(workspace, reported.type, reported.at)
     end
     if again
-        set_state!(workspace, c, STALE)
-        catalog.changed[c] = true
-        catalog.priority[c] = max(catalog.want[c], catalog.request[c])
-        catalog.waiting[c] == 0 && push!(catalog.ready, c)
+        run_again!(workspace, c)
     else
         settle!(workspace, c, done.failed || !(job.kind == DESCRIBE || done.same))
     end
     ## The worker keeps no value of its last job.
     empty!(outs)
+    return nothing
+end
+
+# The computation `c`, whose job ended, became stale while the job ran: it runs once more.
+function run_again!(workspace::Workspace, c::ComputationKey)::Nothing
+    catalog = workspace.catalog
+    set_state!(workspace, c, STALE)
+    catalog.changed[c] = true
+    catalog.priority[c] = max(catalog.want[c], catalog.request[c])
+    catalog.waiting[c] == 0 && push!(catalog.ready, c)
     return nothing
 end
 
