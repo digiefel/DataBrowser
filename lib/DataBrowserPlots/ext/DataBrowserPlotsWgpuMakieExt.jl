@@ -308,8 +308,8 @@ function open!(windows::PlotWindows, id::String, view::AbstractString, size::Tup
         ## A view without a file, such as one that a script gave a plot, gets a new file at its first
         ## edit. Only the figure of a plot made by `@plot` has an editor.
         source = graphic(figure)
-        (editing || source !== nothing && isempty(source[].lines)) && WgpuMakie.set_editor!(screen, true)
         Makie.on(visible -> editing = visible, screen.editor_visible)
+        (editing || source !== nothing && isempty(source[].lines)) && WgpuMakie.set_editor!(screen, true)
         if source !== nothing
             files = found.files
             Makie.on(source) do plot

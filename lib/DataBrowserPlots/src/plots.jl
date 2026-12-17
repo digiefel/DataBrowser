@@ -70,5 +70,6 @@ figure(plot::Graphic, workspace::Workspace.Workspace, ids::AbstractVector{<:Abst
     reads_items(plot) ? Grafico.figure(plot, workspace[ids]) : Grafico.figure(plot)
 
 # Whether a plot made by `@plot` draws the items of a view: when it reads their paths, such as
-# `:data.V`, or has no data of its own.
-reads_items(plot::Graphic) = Grafico.takes_input(plot) || !Grafico.has_data(plot)
+# `:data.V`, or has no lines yet, as when the plot editor starts. A plot of values of its own,
+# such as `mapping(1:10, rand(10))`, reads no item.
+reads_items(plot::Graphic) = Grafico.takes_input(plot) || isempty(plot.lines)

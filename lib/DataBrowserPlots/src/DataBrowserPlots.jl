@@ -35,20 +35,29 @@ function Grafico.sample_columns(items::ItemTable)
     columns = Pair{Symbol,Any}[name => first(values, 200) for (name, values) in pairs(Tables.columns(items))
         if !(name in (:id, :groups, :tags))]
     isempty(items) && return (; columns...)
-    first_data = DataBrowserAPI.data(items)[1]
-    if Tables.istable(first_data)
-        table = Tables.columns(first_data)
-        for name in Tables.columnnames(table)
-            push!(columns, Symbol("data.", name) => first(Tables.getcolumn(table, name), 200))
-        end
-    else
-        for name in propertynames(first_data)
-            value = getproperty(first_data, name)
-            push!(columns, Symbol("data.", name) => value isa AbstractVector ? first(value, 200) : [value])
-        end
+    ## The editor lists the paths of the data of the first item. When that item failed, it lists
+    ## the metadata alone.
+    first_data = try
+        DataBrowserAPI.data(items)[1]
+    catch error
+        error isa InterruptException && rethrow()
+        return (; columns...)
     end
+    append!(columns, data_columns(first_data))
     return (; columns...)
 end
+
+# The paths that `:data.<name>` reads in `data`, each with its first values: the columns of a
+# table, or the fields of other data.
+data_columns(data) = Tables.istable(data) ? table_columns(Tables.columns(data)) : field_columns(data)
+table_columns(table) =
+    [Symbol("data.", name) => first(Tables.getcolumn(table, name), 200) for name in Tables.columnnames(table)]
+field_columns(data) = [Symbol("data.", name) => sample(getproperty(data, name)) for name in propertynames(data)]
+# TODO: a path reads the fields of data, so `:data.<key>` reads no key of a dictionary; list its
+# keys once paths read them.
+field_columns(::AbstractDict) = Pair{Symbol,Any}[]
+sample(value::AbstractVector) = first(value, 200)
+sample(value) = [value]
 
 Grafico.unnest_items(selection::ItemTable; columns...) =
     Workspace.unnest(; columns..., ITEM => collect(eachindex(selection)))

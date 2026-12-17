@@ -55,6 +55,15 @@ DataBrowserPlots.item_plots(::PlotTestProject, ::Type{PlotTestTrace}) = [ItemPlo
         axis = only(filter(c -> c isa Axis, drawn.content))
         @test axis.title[] == "D2, D1"
         @test [length(p[1][]) for p in axis.scene.plots if p isa Lines] == [3, 2]
+        ## A plot of values of its own reads no item.
+        own = @plot mapping(1:3, [2.0, 4.0, 6.0]) begin
+            visual(Lines)
+        end
+        found = read(workspace, GraficoView(; items=FixedItems(["b", "a"]), plot=own))
+        @test isempty(found.drawn) && found.figure isa Figure
+        ## The plot editor lists the metadata and the fields of the data of the first item.
+        columns = Grafico.sample_columns(workspace[["a"]])
+        @test columns.device == ["D1"] && columns[Symbol("data.y")] == [1.0, 2.0]
     finally
         close_workspace!(workspace)
     end
