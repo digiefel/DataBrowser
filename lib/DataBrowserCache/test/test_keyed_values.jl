@@ -90,3 +90,22 @@ end
     @test (@atomic values.table) !== table
     @test Dict(values) == Dict(k => -k for k in 1:10_000)
 end
+
+@testset "once every part of a move is taken on, each call goes over one part, in turn" begin
+    values = KeyedValues{Int,Int}(8 * MOVE_SLOTS)
+    foreach(k -> values[k] = k, 1:5 * MOVE_SLOTS)
+    table = @atomic values.table
+    next_table!(values, table)
+    # Every part is taken on, and a task that took on the third part stopped: the others are done.
+    @atomic table.claimed = length(table.slots)
+    for i in eachindex(table.slots)
+        2MOVE_SLOTS < i <= 3MOVE_SLOTS || DataBrowserCache.move_slot!(values, table, i)
+    end
+    # The first two calls go over the first two parts, which are done: the third part still waits.
+    DataBrowserCache.help_move!(values, table)
+    DataBrowserCache.help_move!(values, table)
+    @test (@atomic table.moved) == length(table.slots) - MOVE_SLOTS
+    DataBrowserCache.help_move!(values, table)
+    @test (@atomic table.moved) == length(table.slots) && (@atomic values.table) !== table
+    @test Dict(values) == Dict(k => k for k in 1:5 * MOVE_SLOTS)
+end
