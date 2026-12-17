@@ -1056,11 +1056,27 @@ These smaller variants of the proposed model were also considered:
 
 ## 10. Choices to make
 
-1. **What a view receives, and who draws it.** Three wishes pull against each other: a view is one
-   simple function on plain Julia values; it takes the data and the metadata of its items together,
-   but only what it asks for; and the client or the host, such as with Makie, draws it and runs its
-   interaction. With data views and workspace views alone, a plot, which needs metadata and several
-   items, becomes a workspace view that handles missing, running and failed items by itself.
+1. **How a plot gets the data and the metadata of several items.** Take a plot of the I–V sweeps
+   of the selected devices: one line for each item, from its data, with a color for each value of
+   its metadata `device`. Its author wants to write only this, with plain Julia values:
+
+   ```julia
+   draw(sweeps, devices)    # sweeps: the data of each item, any Julia value; devices: its metadata
+   ```
+
+   Neither kind of view gives that:
+
+   | | gets | handles by itself |
+   | --- | --- | --- |
+   | data view, `read(view, data)` | the data of one item | nothing |
+   | workspace view, `read(workspace, view)` | the whole workspace | which items are computed, running or failed; asking for the others; loading their data; keeping it in the cache |
+
+   So the plot is a workspace view, and DataBrowserPlots repeats for it what Core does for the
+   other views. The open question is how a view asks for the data and the metadata of several
+   items, and only the parts it uses, while Core does the waiting and the loading. A second question
+   joins it: the host draws a plot with Makie and sends it, while the client draws a table itself, so
+   zoom, hover and the plot editor run on different sides.
+
 2. **Zoom and scrolling between items.** In this proposal, all values of the same type in a
    `SmartView` share them. They stay as they are when another item is selected, which helps to
    compare similar signals or images. The other choice is to save them for each item. Each one then
