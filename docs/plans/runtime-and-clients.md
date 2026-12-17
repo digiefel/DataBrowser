@@ -163,9 +163,10 @@ description](https://viralinstruction.com/posts/cancellation/); Julia's source h
 
 ## Proposals
 
-- **Commands in the runtime interface.** The protocol has `subscribe`, `read` and `write` today;
-  commands that run in the host would join them, and Julia clients would call the same commands
-  as functions.
+- **Commands in the runtime interface.** The protocol has `subscribe`, `read`, `write` and
+  `request`, which asks a host for a named action such as `view.add` or `terminal.start`. Commands
+  that run project code in the host would become more requests, and Julia clients would call the
+  same commands as functions.
 - **Client-declared visible ids.** A client reports which ids it currently displays, letting DBCore
   prioritize those calls (form owned by [the client API](client-api.md)).
 - **WebAssembly components as plugins** for sources, stores, and transforms: language-neutral,
