@@ -41,13 +41,13 @@
 # to `subscribe`. An input gets a new revision when it holds other ids, or when one of its items
 # gets a new result, label, tags, metadata, readiness or subitems, so a change of an item wakes only the subscribers of
 # the inputs that hold it. The task sleeps until a value may have changed: `select!` and `tag!` wake it when they publish the shared state,
-# the publishing task `keep!` ([`Items.jl`](Items.md)) wakes it when it publishes a version of the
-# table `items`, which also follows a change of the project's code, and `write!` and `visualize!`
-# wake it too.
+# the bookkeeper wakes it after each pass in which `publish!` ([`Items.jl`](Items.md)) publishes a
+# version of the table `items`, which also follows a change of the project's code, and `write!` and
+# `visualize!` wake it too.
 #
 # ```text
 #     select!, tag! ─────────┐
-#     keep! publishes ───────┼─ wake ─▶ tell! ── the revision of each subscribed address ──▶ f(revision)
+#     publish! ──────────────┼─ wake ─▶ tell! ── the revision of each subscribed address ──▶ f(revision)
 #       the items that changed
 #     write!, visualize! ────┘
 # ```
@@ -242,18 +242,18 @@ function TablePart(workspace::Workspace, version::Version, ids::Vector{String}, 
     ## The metadata keys that the columns of the items take for their own names are left out, as `ItemTable` does.
     names = names === nothing ? [:id, :label, :groups, :tags, sort!([key for key in keys(version.metadata) if !(key in own) && key !== :data])..., :readiness] :
         Symbol.(names)
-    numbers = Int32[number(version, x) for x in ids]
+    idkeys = Int32[idkey(version, x) for x in ids]
     tagged = (@atomic workspace.shared).tags
     function cells(name)
         name === :id && return ids
-        name === :label && return String[version.columns.label[n] for n in numbers]
-        name === :groups && return Vector{String}[copy(version.columns.groups[n]) for n in numbers]
+        name === :label && return String[version.columns.label[n] for n in idkeys]
+        name === :groups && return Vector{String}[copy(version.columns.groups[n]) for n in idkeys]
         name === :tags && return Vector{String}[[tag.name for tag in tags(tagged, x)] for x in ids]
-        name === :readiness && return String[READINESS_TEXT[Integer(readiness(version.engine, version.columns.version[n]))+1] for n in numbers]
+        name === :readiness && return String[READINESS_TEXT[Integer(readiness(version.catalog, version.columns.version[n]))+1] for n in idkeys]
         haskey(version.metadata, name) || throw(ArgumentError("The items have no column '$name'"))
         ## The metadata of an item sits at the key of its latest value that has a result.
         column = version.metadata[name]
-        return eltype(column)[column[version.columns.value[n]] for n in numbers]
+        return eltype(column)[column[version.columns.value[n]] for n in idkeys]
     end
     return TablePart(names, AbstractVector[cells(name) for name in names])
 end
@@ -410,7 +410,7 @@ function visualize!(workspace::Workspace, stored::AbstractDict; id::Union{Nothin
     found === nothing && error("The workspace has no view type $(repr(get(get(stored, "view", Dict()), "type", nothing)))")
     view, values = found
     added = visualize!(workspace, view; id)
-    kept = Set("output/$(found.name)" for found in selections(added.id, view) if haskey((@atomic workspace.engine.assigned), found.id))
+    kept = Set("output/$(found.name)" for found in selections(added.id, view) if haskey((@atomic workspace.catalog.assigned), found.id))
     for (name, value) in values
         name in kept || write!(workspace, "view/$(added.id)/$name", value)
     end
@@ -556,7 +556,7 @@ Internal. The task that gives the inputs of the views their revisions and calls 
 given to [`subscribe`](@ref), until the workspace stops. The workspace starts this task when it
 opens. The task sleeps until `views.event` wakes it, and then
 
-1. takes the items that changed since it last woke: the items that `keep!` gave it, which were
+1. takes the items that changed since it last woke: the items that `publish!` gave it, which were
    added or removed, or got a new result, label, groups, metadata, readiness or subitems (see
    [The subitems of an item](#The-subitems-of-an-item)); and the items whose tags changed;
 2. gives a new revision to each input that holds one of these items, and to each input whose ids
@@ -593,12 +593,12 @@ function tell!(views::Views, workspace::Workspace)::Nothing
         ## The ids of the items that changed, together with a version of the table that shows the
         ## changes.
         table = workspace.items
-        version, numbers = @lock table.lock begin
-            numbers, table.untold = table.untold, Set{Int32}()
-            (@atomic table.version), numbers
+        version, idkeys = @lock table.lock begin
+            idkeys, table.untold = table.untold, Set{Int32}()
+            (@atomic table.version), idkeys
         end
         shared = @atomic workspace.shared
-        changed = String[version.columns.id[n] for n in numbers]
+        changed = String[version.columns.id[n] for n in idkeys]
         if tagged !== nothing && shared.tags !== tagged
             before, after, defined = tagged.assignments, shared.tags.assignments, isequal(tagged.catalog, shared.tags.catalog)
             append!(changed, x for x in union(keys(before), keys(after))
@@ -639,11 +639,11 @@ function tell!(views::Views, workspace::Workspace)::Nothing
         ## its result, and the next run takes the latest value. A `Computed` input that a function
         ## subscribes to is asked from the workers when one of its inputs changed, and when its
         ## computation has no result and nothing asks for it, as after a change of its code.
-        engine = workspace.engine
+        catalog = workspace.catalog
         union!(intersect!(waiting, keys(taken)), filter(in(moved), keys(taken)))
         asked = filter(subscribed) do input
             found = key(workspace, input.computation, nothing)
-            found == 0 || readiness(engine, found) in (UNPROCESSED, OUTDATED)
+            found == NOWHERE || readiness(catalog, found) in (UNPROCESSED, OUTDATED)
         end
         isempty(waiting) && isempty(asked) || onbookkeeper(workspace) do
             workspace.closed && return nothing
@@ -652,9 +652,9 @@ function tell!(views::Views, workspace::Workspace)::Nothing
                 reading = Int32[key(workspace, taking.computation, nothing) for taking in subscribed if input in view_inputs(taking)]
                 filter!(!=(0), reading)
                 for reader in reading
-                    append!(reading, (engine.edge_reader[e] for e in reader_edges(engine, reader)))
+                    append!(reading, (catalog.edge_reader[e] for e in reader_edges(catalog, reader)))
                 end
-                any(reader -> engine.running[reader], reading) && continue
+                any(reader -> catalog.running[reader], reading) && continue
                 foreach(c -> mark_stale!(workspace, c), reading)
                 delete!(waiting, input)
                 union!(asked, filter(taking -> input in view_inputs(taking), subscribed))
@@ -662,7 +662,7 @@ function tell!(views::Views, workspace::Workspace)::Nothing
             for input in asked
                 try
                     found = intern_evaluated!(workspace, input.computation)
-                    request!(engine, found, VIEWED_ITEM)
+                    request!(catalog, found, VIEWED_ITEM)
                 catch error
                     @error "The computation of an input could not be added to the workspace" input exception = (error, catch_backtrace())
                 end
@@ -678,18 +678,18 @@ function tell!(views::Views, workspace::Workspace)::Nothing
         @lock views.lock begin
             filter!(found -> haskey(every, found.first), views.computed)
             for (input, found) in zip(subscribed, found_keys)
-                at = revision(engine, found)
-                ready = readiness(engine, found)
+                at = revision(catalog, found)
+                ready = readiness(catalog, found)
                 had = get(views.computed, input, (; value=nothing, ids=String[], failure="", working=true, asked=UInt(0)))
                 next = if !(ready in (CURRENT, FAILED))
                     merge(had, (; working=true))
                 elseif had.asked == at
                     had
                 elseif ready == FAILED
-                    merge(had, (; failure=last(get(engine.errors, found, "" => "")), working=false, asked=at))
+                    merge(had, (; failure=last(get(catalog.errors, found, "" => "")), working=false, asked=at))
                 else
                     ## A later result is on its way when an input of the computation changed.
-                    later = any(in(waiting), view_inputs(input)) || revision(engine, found) != at
+                    later = any(in(waiting), view_inputs(input)) || revision(catalog, found) != at
                     Threads.@spawn begin
                         result = try
                             value = fetch_argument(workspace, onbookkeeper(() -> Stored(workspace, found), workspace); copy=true)
@@ -780,11 +780,6 @@ view_inputs(x::Computation) = view_inputs(x.args)
 view_inputs(x::Tuple) = reduce(vcat, map(view_inputs, x); init=ViewInput[])
 view_inputs(_) = ViewInput[]
 
-# Among the arguments of a computation, a `Computed` stands for its computation, and any other
-# input for the computation that gives its value.
-bound_argument(workspace::Workspace, x::Computed, table, latest) = bound(workspace, x.computation, table, latest)
-bound_argument(::Workspace, x::ViewInput, _, _) = Computation(identity, x)
-
 # The value of an input, as `identity(input)` receives it when it runs: the value of the
 # output that a `Link` names, or `missing` before its first write, and the items of any other input
 # that the workspace has, as an `ItemTable`.
@@ -794,8 +789,8 @@ function fetch_argument(workspace::Workspace, input::Link)
 end
 function fetch_argument(workspace::Workspace, input::ViewInput)
     version = @atomic workspace.items.version
-    numbers = filter!(!iszero, Int32[number(version, x) for x in items(workspace, input)])
-    return ItemTable(workspace, version, (@atomic workspace.shared), numbers)
+    idkeys = filter!(!iszero, Int32[idkey(version, x) for x in items(workspace, input)])
+    return ItemTable(workspace, version, (@atomic workspace.shared), idkeys)
 end
 
 # The revision of an input among the arguments of `identity(input)`: the revision of the
@@ -808,8 +803,8 @@ end
 function argument_revision(workspace::Workspace, input::ViewInput)::UInt64
     seed = hash(:items)
     for x in items(workspace, input)
-        n = workspace.engine.ids[x]
-        seed = hash(n == 0 ? UInt64(0) : workspace.engine.result[workspace.engine.versions.latest[n]], hash(x, seed))
+        n = workspace.catalog.ids[x]
+        seed = hash(n == NOWHERE ? UInt64(0) : workspace.catalog.result[workspace.catalog.versions.latest[n]], hash(x, seed))
     end
     return seed
 end
@@ -872,7 +867,7 @@ function loaded(workspace::Workspace, address::AbstractString, id::AbstractStrin
     haskey(workspace, id) || error("The workspace has no item with the id '$id'")
     processed(workspace, [id]) || return nothing
     c = cell(workspace, id, :version, Int32(0))
-    readiness(workspace.engine, c) == FAILED && return Some(Failure(last(get(workspace.engine.errors, c, "" => ""))))
+    readiness(workspace.catalog, c) == FAILED && return Some(Failure(last(get(workspace.catalog.errors, c, "" => ""))))
     at = revision(workspace, [id])
     @lock views.lock begin
         found = findfirst(kept -> kept.id == id && kept.at == at, views.loaded)
@@ -918,7 +913,7 @@ end
 #         [(id = "view/data/output/selection/a.csv", indices = [[3:1:5], [1:1:2]])]
 # ```
 #
-# A worker finds these positions once, when it describes the value of the subitem, and the engine
+# A worker finds these positions once, when it describes the value of the subitem, and the catalog
 # keeps them with the value, and the values of the subitems of each item (see `set_parent!`). A read
 # takes them from there, without the data of the item, so it takes the time of the number of
 # subitems and of their ranges, whatever the size of the data; an item without subitems costs one
@@ -935,20 +930,20 @@ ahead of background work, as after a new version of the item; until then, they k
 of their last value.
 """
 function subitems(workspace::Workspace, x::AbstractString)
-    engine = workspace.engine
-    n = engine.ids[x]
-    n == 0 && error("The workspace has no item with the id '$x'")
+    catalog = workspace.catalog
+    n = catalog.ids[x]
+    n == NOWHERE && error("The workspace has no item with the id '$x'")
     found = @NamedTuple{id::String, indices::Vector{Vector{StepRange{Int,Int}}}}[]
     stale = Int32[]
-    ## The bookkeeper replaces the cell at each change, so the vector stays as it is read; a value
-    ## freed in the meantime has no number.
-    for v in engine.subitems[n]
-        m = engine.number[v]
-        m == 0 && continue
-        push!(found, (; id=engine.ids[m], indices=engine.value_parentindices[v]))
-        engine.state[engine.maker[v]] in (MISSING, STALE) && push!(stale, engine.maker[v])
+    ## The bookkeeper replaces the cell at each change, so the vector stays as it is read; an item
+    ## freed in the meantime has no id key.
+    for v in catalog.subitems[n]
+        m = catalog.idkey[v]
+        m == NOWHERE && continue
+        push!(found, (; id=catalog.ids[m], indices=catalog.value_parentindices[v]))
+        catalog.state[catalog.maker[v]] in (MISSING, STALE) && push!(stale, catalog.maker[v])
     end
-    isempty(stale) || post!(() -> foreach(c -> request!(engine, c, VIEWED_ITEM), stale), workspace)
+    isempty(stale) || post!(() -> foreach(c -> request!(catalog, c, VIEWED_ITEM), stale), workspace)
     return (; kind=:subitems, subitems=found)
 end
 
@@ -994,7 +989,7 @@ every tenth row and column, which is what a client asks for when its window has 
 the array has elements.
 
 The fields of a structure are the fields of a struct, the entries of a dictionary by the text of
-their keys, or the elements of a tuple by their numbers. Each entry of `fields` holds the `name`
+their keys, or the elements of a tuple by their id keys. Each entry of `fields` holds the `name`
 of the field, its `kind`, its `summary` and its `value` when the field is a scalar or a text of
 at most 200 bytes. The `summary` is the name of the type of the field, after its size for an
 array, such as `"201×11 Matrix{Float64}"`.
@@ -1215,7 +1210,7 @@ function read(workspace::Workspace, address::AbstractString; path=(), rows=nothi
             last(views.failures)
         end
         shown = order[within(rows, length(order))]
-        kinds = workspace.engine.kind
+        kinds = workspace.catalog.kind
         cells = (; id=String[first(errors[c]) for c in shown],
             call=String[kinds[c] == READ ? "read" : kinds[c] in (EVALUATE, ASSIGNED) ? "evaluate" : "process" for c in shown],
             summary=String[split(last(errors[c]), '\n'; limit=3)[2] for c in shown], message=String[last(errors[c]) for c in shown])
@@ -1231,9 +1226,9 @@ function read(workspace::Workspace, address::AbstractString; path=(), rows=nothi
         found = (; kind=:items, table, total)
     elseif address == "tags"
         ## The tags of the workspace, with the highest priority first.
-        catalog = sort((@atomic workspace.shared).tags.catalog; by=tag -> -tag.priority)
-        found = part((; name=String[tag.name for tag in catalog], color=String["#" * bytes2hex(collect(tag.color)) for tag in catalog],
-            priority=Int[tag.priority for tag in catalog]); rows, columns)
+        sorted = sort((@atomic workspace.shared).tags.catalog; by=tag -> -tag.priority)
+        found = part((; name=String[tag.name for tag in sorted], color=String["#" * bytes2hex(collect(tag.color)) for tag in sorted],
+            priority=Int[tag.priority for tag in sorted]); rows, columns)
     elseif address == "grouptypes"
         ## The kinds of the groups that the tree views met, each with a type of its groups and
         ## whether the project groups by it.
@@ -1324,8 +1319,8 @@ type_name(workspace::Workspace, T::Type)::String = T <: AbstractDataItem ? Strin
 # ```
 #
 # The bookkeeper assigns these items, and a read of the output makes the written form from them
-# (see `output`). The catalog keeps them, as it keeps every item that a script assigns. A workspace
-# without a catalog, as with `cache=false`, keeps the written form in `databrowser.toml`, and makes
+# (see `output`). `catalog.lmdb` keeps them, as it keeps every item that a script assigns. A
+# workspace without that file, as with `cache=false`, keeps the written form in `databrowser.toml`, and makes
 # the items from it when it opens (see `restore_outputs!`).
 
 # The selection of each output of `view`, which has the id `x`: the name of the output, the id of
@@ -1377,7 +1372,7 @@ function output(workspace::Workspace, address::AbstractString)
     found === nothing && return get(workspace.views.values, address, missing)
     members = selected(workspace, found.id)
     found.type === SubItem || return members
-    assigned, parts = (@atomic workspace.engine.assigned), Dict{String,Any}()
+    assigned, parts = (@atomic workspace.catalog.assigned), Dict{String,Any}()
     for x in members
         sub = get(assigned, x, nothing)
         sub !== nothing && sub.f === SubItem && (parts[sub.args[2].id] = Any[written(i) for i in sub.args[3]])
@@ -1388,7 +1383,7 @@ end
 # The members of the selection with the id `x`, or no ids when the workspace has none. The vector
 # stays the same one until the members change, which `tell!` and the orders of the tables count on.
 function selected(workspace::Workspace, x::AbstractString)::Vector{String}
-    found = get((@atomic workspace.engine.assigned), x, nothing)
+    found = get((@atomic workspace.catalog.assigned), x, nothing)
     return found !== nothing && found.f === Selection ? found.args[2] : NO_IDS
 end
 
@@ -1419,7 +1414,7 @@ function assign_selection!(workspace::Workspace, x::String, parts::Dict{String,T
     ## highlight it.
     for (parent, indices) in parts
         sub = "$x/$parent"
-        request!(workspace.engine, assign!(workspace, sub, Computation(SubItem, sub, Latest(parent), indices)), VIEWED_ITEM)
+        request!(workspace.catalog, assign!(workspace, sub, Computation(SubItem, sub, Latest(parent), indices)), VIEWED_ITEM)
     end
     return assign_selection!(workspace, x, String["$x/$parent" for parent in keys(parts)])
 end
@@ -1454,7 +1449,7 @@ end
 # view whose type is not defined keeps its selections, as `databrowser.toml` keeps the view.
 function release_selections!(workspace::Workspace)::Nothing
     used, lost = @lock workspace.views.lock used_selections(workspace.views), first.(workspace.views.lost)
-    for (x, value) in (@atomic workspace.engine.assigned)
+    for (x, value) in (@atomic workspace.catalog.assigned)
         value.f === Selection && startswith(x, "view/") && !(x in used) && !(split(x, '/')[2] in lost) && unassign_selection!(workspace, x)
     end
     return nothing
@@ -1463,7 +1458,7 @@ end
 """
     restore_outputs!(workspace)
 
-Make the selections that `databrowser.toml` keeps, as a workspace without a catalog keeps them. The
+Make the selections that `databrowser.toml` keeps, as a workspace without `catalog.lmdb` keeps them. The
 workspace calls `restore_outputs!` once, when it opens. A selection that cannot be made is dropped
 with a warning.
 """
@@ -1860,9 +1855,9 @@ function save(views::Views, workspace::Workspace)::Nothing
         views.unsaved || return nothing
         views.unsaved = false
         entries = Dict{String,Any}(views.lost)
-        ## The catalog keeps the selections, when the workspace has one.
+        ## `catalog.lmdb` keeps the selections, when the workspace saves to it.
         for x in views.order
-            entries[x] = stored(workspace, x; selections=workspace.catalog === nothing)
+            entries[x] = stored(workspace, x; selections=workspace.catalog_file === nothing)
         end
         table = Dict{String,Any}("order" => [views.order; first.(views.lost)], "views" => entries,
             "revisions" => Dict{String,Any}(address => views.revisions[address] for address in ("views", "layout") if haskey(views.revisions, address)))

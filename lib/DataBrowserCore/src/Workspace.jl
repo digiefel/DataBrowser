@@ -79,7 +79,7 @@ A write replaces the shared state whole with [`share!`](@ref), so a reader loads
 const Shared = @NamedTuple{tags::TagState, tags_error::String, generation::Int}
 
 """
-The cache of a workspace: whether it saves the tables of the engine in its catalog while it runs
+The cache of a workspace: whether it saves its catalog to `catalog.lmdb` while it runs
 (`persistent`; see [`Catalog.jl`](Workspace/Catalog.md)), the error that keeps a store file from use, such
 as an old layout, for which the browser offers a rebuild, and whether the last opening loaded the
 saved tables (`:update`) or started empty (`:rebuild`). A store sets `disk_error` when it first
@@ -109,7 +109,7 @@ A single snapshot of everything a watcher needs to show about a workspace's back
 
 This is the stable contract between the engine and any watcher (the GUI today, scripts and workflows
 later): watchers read `WorkspaceStatus` and nothing else about jobs, progress, or the cache. It is
-recomputed only after engine publications and discovery progress, so an idle render loop reads a
+recomputed only after the engine publishes a version and after discovery progress, so an idle render loop reads a
 cached value instead of rebuilding strings every frame.
 
 - `level` drives the watcher's color/emphasis: `:busy`, `:fresh` or `:error`.
@@ -140,73 +140,165 @@ WorkspaceStatus() =
 include("Workspace/Tables.jl")
 include("Workspace/Timeline.jl")
 
-function Engine()
-    ## The columns that the catalog saves mark the keys written in the changes of their table.
+function Catalog()
+    ## The columns that `catalog.lmdb` saves mark the keys written in the changes of their table.
     items, computations, edges, values = Changes(), Changes(), Changes(), Changes()
     column(T, default, changes=nothing) = Column{T}(default, changes)
     ints(changes=nothing) = Column{Int32}(Int32(0), changes)
     links(changes) = Links(ints(changes), ints(changes), Dict{Int32,Vector{Int32}}())
-    return Engine(IdTable(Dict{String,Int32}(), column(String, "", items), ReentrantLock()), VersionTable(links(items)),
-        ints(items), column(String, "", items), column(Type, Any, items), ints(items), ints(items), column(Any, nothing, items),
-        column(UInt64, UInt64(0), items), ints(items), ints(items),
-        Dict{Tuple{Int32,Int32},Int32}(), Dict{Int32,Vector{Tuple{Int32,Int32}}}(), links(items), Dict{Int32,Set{Int32}}(), links(items), links(nothing), column(Vector{Int32}, NO_SUBITEMS), Dict{Int32,SharedRoots}(), Dict{Int32,Int32}(), Dict{Int32,UInt64}(), Set{Int32}(),
-        column(UInt8, 0x00, computations), ints(computations), ints(computations), ints(computations), ints(computations), ints(computations),
-        column(Int32, Int32(-1), computations), ints(computations), ints(computations),
-        column(State, REMOVED), column(Bool, false), column(Bool, false), ints(), column(Bool, false), column(UInt8, 0x00), column(UInt8, 0x00),
-        column(UInt8, 0x00), column(UInt32, UInt32(0), computations),
-        column(UInt64, UInt64(0), computations), column(UInt64, UInt64(0), computations), column(Type, Nothing, computations), column(UInt64, UInt64(0), computations),
-        ints(computations), column(Int32, Int32(-1), computations), ints(computations), ints(computations), column(Union{Nothing,ComputationExecution}, nothing), ints(computations),
-        Int32[], Int32(0), Dict{Int32,Vector{Int32}}(), Dict{Int32,GroupCallMembers}(),
-        Dict{Computation,Int32}(), Dict{Int32,Computation}(), Base.PersistentDict{String,Computation}(), Dict{Int32,Vector{Int32}}(),
-        ints(computations), ints(computations), ints(edges), ints(edges), ints(edges), ints(edges), ints(edges), ints(edges), column(Bool, false, edges), column(Bool, false), Int32[], Int32(0),
-        ints(values), ints(values), column(Type, NoResult, values), column(Int32, Int32(1), values), column(String, "", values),
-        column(Union{Nothing,Vector{String}}, nothing, values), column(Vector{String}, NO_IDS, values), column(Bool, false, values),
-        ints(values), column(Vector{Vector{StepRange{Int,Int}}}, NO_PARENTINDICES, values), column(UInt64, UInt64(0), values),
-        column(Any, nothing), ints(values), ints(values), ints(values),
-        Int32[], Int32(0), MetadataColumns(values),
-        IdDict{Type,Int32}(NoResult => Int32(1)), ProcessMethods[], IdDict{Type,Code}(), Dict{Tuple{UInt8,Int32,Int32},Type}(), Dict{Tuple{UInt8,Int32,Int32},Code}(),
-        Base.PersistentDict{Int32,Pair{String,String}}(),
-        PriorityQueue(VIEWED_ITEM), Int32[], Tuple{Int32,Bool}[], Int32[], Int32[], Int32[],
-        Tuple{Int32,Int32}[], Int32[], Int32[], Tuple{Int32,Int32}[], Tuple{Int32,Int32}[], Int32[], Int32[], Int32[], zeros(Int, 6, 5), TypeCounts[],
-        (; items, computations, edges, values, members=Set{Tuple{Int32,Int32}}(), taken=Set{Tuple{Int32,Int32}}(),
-            selections=Set{Int32}()))
+    ## Each field by its name, so that the fields of `Catalog` can come in any order.
+    fields = (;
+        ids=IdTable(Dict{String,Int32}(), column(String, "", items), ReentrantLock()),
+        source_item=column(Any, nothing, items),
+        fingerprint=column(UInt64, UInt64(0), items),
+        owner=ints(items),
+        kind=column(UInt8, 0x00, computations),
+        target=ints(computations),
+        input=ints(computations),
+        argument=ints(computations),
+        group=ints(computations),
+        group_value=ints(computations),
+        state=column(State, REMOVED),
+        revision=column(UInt64, UInt64(0), computations),
+        result=column(UInt64, UInt64(0), computations),
+        result_type=column(Type, Nothing, computations),
+        described=column(UInt64, UInt64(0), computations),
+        errors=Base.PersistentDict{Int32,Pair{String,String}}(),
+        group_members=Dict{Int32,GroupCallMembers}(),
+        computation=Dict{Int32,Computation}(),
+        assigned=Base.PersistentDict{String,Computation}(),
+        edge_input=ints(edges),
+        edge_reader=ints(edges),
+        weak=column(Bool, false, edges),
+        idkey=ints(values),
+        maker=ints(values),
+        value_type=column(Type, NoResult, values),
+        value_label=column(String, "", values),
+        value_members=column(Union{Nothing,Vector{String}}, nothing, values),
+        value_groups=column(Vector{String}, NO_IDS, values),
+        value_eager=column(Bool, false, values),
+        value_parent=ints(values),
+        value_parentindices=column(Vector{Vector{StepRange{Int,Int}}}, NO_PARENTINDICES, values),
+        value_revision=column(UInt64, UInt64(0), values),
+        value_hash=Dict{Int32,UInt64}(),
+        metadata=MetadataColumns(values),
+        versions=VersionTable(links(items)),
+        value=ints(items),
+        label=column(String, "", items),
+        type=column(Type, Any, items),
+        source=ints(items),
+        read=ints(items),
+        claims=ints(items),
+        memberships=Dict{Tuple{Int32,Int32},Int32}(),
+        stated=Dict{Int32,Vector{Tuple{Int32,Int32}}}(),
+        parents=links(items),
+        members=Dict{Int32,Set{Int32}}(),
+        groups=links(items),
+        group_calls=links(nothing),
+        subitems=column(Vector{Int32}, NO_SUBITEMS),
+        shared=Dict{Int32,SharedRoots}(),
+        stating=Dict{Int32,Int32}(),
+        depth=column(Int32, Int32(-1), computations),
+        origin=ints(computations),
+        height=ints(computations),
+        first_value=ints(computations),
+        outputs=column(Int32, Int32(-1), computations),
+        first_call=ints(computations),
+        next_call=ints(computations),
+        tally=ints(computations),
+        conflicts=Dict{Int32,Vector{Int32}}(),
+        evaluated=Dict{Computation,Int32}(),
+        followers=Dict{Int32,Vector{Int32}}(),
+        free_computations=Int32[],
+        computations=Int32(0),
+        first_input=ints(computations),
+        first_reader=ints(computations),
+        next_input=ints(edges),
+        prev_input=ints(edges),
+        next_reader=ints(edges),
+        prev_reader=ints(edges),
+        free_edges=Int32[],
+        edges=Int32(0),
+        type_number=column(Int32, Int32(1), values),
+        next_value=ints(values),
+        next_claim=ints(values),
+        uses=ints(values),
+        free_values=Int32[],
+        values=Int32(0),
+        type_numbers=IdDict{Type,Int32}(NoResult => Int32(1)),
+        counts=zeros(Int, 6, 5),
+        type_counts=TypeCounts[],
+        earlier_hash=Set{Int32}(),
+        running=column(Bool, false),
+        again=column(Bool, false),
+        waiting=ints(),
+        changed=column(Bool, false),
+        priority=column(UInt8, 0x00),
+        want=column(UInt8, 0x00),
+        request=column(UInt8, 0x00),
+        changes=column(UInt32, UInt32(0), computations),
+        execution=column(Union{Nothing,ComputationExecution}, nothing),
+        pending=column(Bool, false),
+        held=column(Any, nothing),
+        process_methods=ProcessMethods[],
+        code=IdDict{Type,Code}(),
+        signatures=Dict{Tuple{UInt8,Int32,Int32},Type}(),
+        codes=Dict{Tuple{UInt8,Int32,Int32},Code}(),
+        queue=PriorityQueue(VIEWED_ITEM),
+        marks=Int32[],
+        settles=Tuple{Int32,Bool}[],
+        ready=Int32[],
+        demanded=Int32[],
+        asks=Int32[],
+        refreshes=Tuple{Int32,Int32}[],
+        restates=Int32[],
+        joins=Int32[],
+        moves=Tuple{Int32,Int32}[],
+        followed=Tuple{Int32,Int32}[],
+        old_values=Int32[],
+        output_ids=Int32[],
+        given_ids=Int32[],
+        written=(; items, computations, edges, values, members=Set{Tuple{Int32,Int32}}(),
+            taken=Set{Tuple{Int32,Int32}}(), selections=Set{Int32}()),
+    )
+    return Catalog((fields[name] for name in fieldnames(Catalog))...)
 end
 
 """
 The ids of the groups of each item, as a column of `Vector{String}`: each cell is a new vector.
 """
 struct GroupIds <: AbstractVector{Vector{String}}
-    engine::Engine
+    catalog::Catalog
 end
-Base.size(groups::GroupIds) = size(groups.engine.ids.to_id)
-Base.getindex(groups::GroupIds, n::Integer) = let engine = groups.engine
-    found = engine.groups.first[n]
-    found == 0 ? String[] : String[engine.ids[g] for g in engine.groups[n]]
+Base.size(groups::GroupIds) = size(groups.catalog.ids.to_id)
+Base.getindex(groups::GroupIds, n::Integer) = let catalog = groups.catalog
+    found = catalog.groups.first[n]
+    found == NOWHERE ? String[] : String[catalog.ids[g] for g in catalog.groups[n]]
 end
 
 """
 The id of the source item of each item, as a column of `String`, or `""`.
 """
 struct SourceIds <: AbstractVector{String}
-    engine::Engine
+    catalog::Catalog
 end
-Base.size(sources::SourceIds) = size(sources.engine.ids.to_id)
-Base.getindex(sources::SourceIds, n::Integer) = let engine = sources.engine
-    engine.versions.latest[n] == 0 ? "" : engine.ids[engine.source[n]]
+Base.size(sources::SourceIds) = size(sources.catalog.ids.to_id)
+Base.getindex(sources::SourceIds, n::Integer) = let catalog = sources.catalog
+    catalog.versions.latest[n] == NOWHERE ? "" : catalog.ids[catalog.source[n]]
 end
 
 """
 A *version* of the items of a workspace, as windows and scripts read it: the columns of the items
-by their numbers (`id`; `version`, the computation of the latest version, 0 when the workspace does
+by their id keys (`id`; `version`, the computation of the latest version, 0 when the workspace does
 not have the item; `label`, `type`, `value`, the key of the latest value that has a result,
 `groups` and `source`), the metadata columns by the keys of the values, the `errors` and the counts
 of the workspace, the counts of each type of value that a computation takes (see `TypeCounts`), and
-the generation of its publish. The columns are those of the engine, which the bookkeeper writes in
+the generation of its publish. The columns are those of the catalog, which the bookkeeper writes in
 place, so a reader sees changes at once; `metadata`, `errors`, `counts`, `types` and `generation`
 stay as they were published.
 """
 struct Version
-    engine::Engine
+    catalog::Catalog
     columns::@NamedTuple{id::Column{String}, version::Column{Int32}, label::Column{String}, type::Column{Type},
         value::Column{Int32}, groups::GroupIds, source::SourceIds}
     metadata::Dict{Symbol,Column}
@@ -215,9 +307,9 @@ struct Version
     types::Vector{Pair{Type,TypeCounts}}
     generation::Int
 end
-Version(engine::Engine, errors, counts::WorkspaceCounts, generation::Int, types=Pair{Type,TypeCounts}[]) = Version(engine,
-    (; id=engine.ids.to_id, version=engine.versions.latest, engine.label, engine.type, engine.value, groups=GroupIds(engine), source=SourceIds(engine)),
-    copy(engine.metadata), errors, counts, types, generation)
+Version(catalog::Catalog, errors, counts::WorkspaceCounts, generation::Int, types=Pair{Type,TypeCounts}[]) = Version(catalog,
+    (; id=catalog.ids.to_id, version=catalog.versions.latest, catalog.label, catalog.type, catalog.value, groups=GroupIds(catalog), source=SourceIds(catalog)),
+    copy(catalog.metadata), errors, counts, types, generation)
 
 """
 What windows and scripts read of a workspace, and wait for: the latest published [`Version`](@ref),
@@ -253,7 +345,7 @@ mutable struct Items
     written::Int
     queries::Int
 end
-Items(engine::Engine, table::Task) = (lock = ReentrantLock(); Items(Version(engine, engine.errors, WorkspaceCounts(), 0), lock, Threads.Condition(lock),
+Items(catalog::Catalog, table::Task) = (lock = ReentrantLock(); Items(Version(catalog, catalog.errors, WorkspaceCounts(), 0), lock, Threads.Condition(lock),
     Dict{Any,@NamedTuple{selection::Any, generation::Int, asked::Float64}}(), Set{Int32}(), Set{Int32}(), Base.Event(true), 0, 0, false, 0.0, false,
     table, Set{Int32}(), -1, 0))
 
@@ -307,16 +399,16 @@ end
 # What the tree views of one workspace keep, as values join and leave groups, and the order of its
 # items:
 #
-# - `lists`, under `:all`, the items that `AllItems` gives: their ids and their numbers in the table
-#   `items`, in the order of these numbers, and the number of changes of the list. The bookkeeper
+# - `lists`, under `:all`, the items that `AllItems` gives: their ids and their id keys, in the
+#   order of these keys, and the number of changes of the list. The bookkeeper
 #   changes it as an item joins or leaves (see `shown!`), so a read takes only the rows it returns.
 # - `members`, the lists `:inbox`, the source items whose read has given no result yet, and
 #   `:failed`, those whose read failed, in the order in which they first came to the workspace,
-#   which is the order of the source. `numbers` holds the number of each id in the table `items`,
+#   which is the order of the source. `idkeys` holds the key of each id,
 #   which gives that order. `moved` holds, for each list, the values that joined or left it since
-#   the last read, with their numbers; a read applies them, so that a value takes no time to join
+#   the last read, with their keys; a read applies them, so that a value takes no time to join
 #   or leave.
-# - `filed`, the list of each source item, by its number, that shows in the inbox (`:inbox`) or with
+# - `filed`, the list of each source item, by its id key, that shows in the inbox (`:inbox`) or with
 #   the failed reads (`:failed`); every other value shows in the tree. Only the bookkeeper uses it.
 # - `changes`, the number of changes of `members`.
 # - `views`, what each tree view kept from its last read, and the order of the rows of each other
@@ -366,8 +458,8 @@ ViewTree() = ViewTree(nothing, Shown(String[], 0, Int[], Shown[], Int[], 0, true
 #   or `(:failed, id)` for a failed read. An item that shows under no group has no entry.
 # - `lists`, the other direction: under the id of a group, the items that show under it, under
 #   `(:failed, id)` the failed reads among them, and under `:roots` and `(:failed, :roots)` the
-#   items at the first level. Each list holds the ids and their numbers in the table `items`, in
-#   the order of these numbers, and the number of its changes. `changes` counts every change.
+#   items at the first level. Each list holds the ids and their id keys, in the
+#   order of these keys, and the number of its changes. `changes` counts every change.
 # - `sweep`, the number of the last time that the bookkeeper started to place every item again.
 mutable struct Placement
     const view::String
@@ -385,7 +477,7 @@ Placement(view::String) = Placement(view, nothing, Dict{String,Bool}(), Dict{Typ
 struct Trees
     lists::Dict{Any,Tuple{Vector{String},Vector{Int32},Int}}
     members::Dict{Any,Vector{String}}
-    numbers::Dict{Any,Vector{Int32}}
+    idkeys::Dict{Any,Vector{Int32}}
     moved::Dict{Any,Vector{Tuple{String,Int32,Bool}}}
     filed::Dict{Int32,Symbol}
     changes::Base.RefValue{Int}
@@ -396,28 +488,28 @@ Trees() = Trees(Dict{Any,Tuple{Vector{String},Vector{Int32},Int}}(), Dict{Any,Ve
     Ref(0), Dict{String,ViewTree}(), Dict{String,Placement}())
 
 """
-    OpenSource(source, number)
+    OpenSource(source, idkey)
 
 A source of the project while the project is open: the source as `open_source` gave it, and the
-number of its id; the numbers of the source items that it reported since its last complete batch
+key of its id; the id keys of the source items that it reported since its last complete batch
 (see `SourceChanges`), and those that are not read, because another source has their ids; whether
 it sent a complete batch yet, or stopped; and its error, the last failure that it reported until
 its next batch, which says whether it has source items that are not read.
 """
 mutable struct OpenSource
     const source::AbstractDataSource
-    const number::Int32
+    const idkey::Int32
     const reported::BitSet
     const conflicts::BitSet
     listed::Bool
     error::String
 end
-OpenSource(source::AbstractDataSource, number::Integer) = OpenSource(source, number, BitSet(), BitSet(), false, "")
+OpenSource(source::AbstractDataSource, idkey::Integer) = OpenSource(source, idkey, BitSet(), BitSet(), false, "")
 
 """
 One open project and all package-managed state belonging to it.
 
-The bookkeeper alone writes `engine`; other tasks change it by giving the bookkeeper a function to
+The bookkeeper alone writes `catalog`; other tasks change it by giving the bookkeeper a function to
 run, with `post!` or `onbookkeeper` (see [`Engine.jl`](Workspace/Engine.md)).
 """
 mutable struct Workspace
@@ -428,7 +520,7 @@ mutable struct Workspace
     ## `lock_project`).
     folder::String
     locked::IOStream
-    engine::Engine
+    catalog::Catalog
     ## The workers and the bookkeeper task; whether it sleeps, and the event that wakes it; the
     ## functions that other tasks give it to run, under `inbox_lock`; whether it stops; and, once it
     ## stopped, the error that a function given to it then throws.
@@ -442,7 +534,7 @@ mutable struct Workspace
     failure::Union{Nothing,Exception}
     ## The jobs that the bookkeeper took back from a worker, to give to another.
     revoked::Vector{Job}
-    ## The numbers of the items whose cells changed since the last publish.
+    ## The id keys of the items whose cells changed since the last publish.
     changed::Vector{Int32}
     ## Jobs that run now, and jobs that ended since the workspace opened; and as `work_counts` gives
     ## them, written by the bookkeeper.
@@ -454,7 +546,7 @@ mutable struct Workspace
     ## and how many of these tasks run.
     writes::Vector{Write}
     @atomic writing::Int
-    ## The values whose results wait to go to their stores: the engine holds them until then.
+    ## The values whose results wait to go to their stores: the catalog holds them until then.
     unwritten::Set{Int32}
     ## The store that the project chooses for each result type, or a `MemoryStore` when `storage`
     ## throws.
@@ -467,8 +559,8 @@ mutable struct Workspace
     ## What the tree views keep, under its lock; `filed!`, `place!` and `regroup!` change it.
     trees::Base.Lockable{Trees,ReentrantLock}
     cache::WorkspaceCache
-    ## The catalog that saves the tables of `engine`, while the workspace runs with a cache.
-    catalog::Union{Nothing,Catalog}
+    ## The open file `catalog.lmdb`, which saves `catalog` while the workspace runs with a cache.
+    catalog_file::Union{Nothing,CatalogFile}
     ## Requested disk cache. Kept even when a schema error falls back to a memory cache, so a
     ## rebuild can open a real disk cache again.
     disk_cache::Bool
@@ -502,23 +594,23 @@ function Workspace(
     rebuild::Bool=false,
     cache::Bool=true,
 )::Workspace
-    ## A rebuild empties the tables that the catalog saved for this project.
-    catalog = cache ? open_catalog(joinpath(folder, CATALOG_FILENAME), project; rebuild) : nothing
-    engine = catalog === nothing ? Engine() : load_catalog(catalog, project)
-    catalog === nothing && push!(engine.process_methods, ProcessMethods(project, NoResult))
+    ## A rebuild empties the tables that `catalog.lmdb` saved for this project.
+    catalog_file = cache ? open_catalog_file(joinpath(folder, CATALOG_FILENAME), project; rebuild) : nothing
+    catalog = catalog_file === nothing ? Catalog() : load_catalog(catalog_file, project)
+    catalog_file === nothing && push!(catalog.process_methods, ProcessMethods(project, NoResult))
     cache_state = WorkspaceCache(cache, nothing, rebuild ? :rebuild : :update)
     workspace = Workspace(
-        project, OpenSource[OpenSource(source, get!(engine.ids, id(source))) for source in opened], folder, locked, engine,
+        project, OpenSource[OpenSource(source, get!(catalog.ids, id(source))) for source in opened], folder, locked, catalog,
         Worker[], nothing, false, Base.Event(true), Any[], Threads.SpinLock(), false, nothing, Job[], Int32[], 0, 0, (0, 0, 0),
         Write[], 0, Set{Int32}(),
         Stores(project, cache_state),
         ## Opening `catalog.duckdb` takes milliseconds, which opening does not wait for.
-        Items(engine, Threads.@spawn item_table(folder, project, catalog)),
+        Items(catalog, Threads.@spawn item_table(folder, project, catalog_file)),
         (; tags(project, folder)..., generation=0),
         ReentrantLock(),
         Views(project, folder),
         Base.Lockable(Trees()),
-        cache_state, catalog,
+        cache_state, catalog_file,
         cache,
         Base.Lockable(Task[]), ReentrantLock(),
         Base.Threads.Atomic{Int}(0), -1 => WorkspaceStatus(),
@@ -526,16 +618,16 @@ function Workspace(
         Timeline(),
     )
     ## The views show the items of the catalog at once.
-    foreach(x -> (filed!(workspace, x); shown!(workspace, x)), Int32(1):Int32(length(engine.ids)))
+    foreach(x -> (filed!(workspace, x); shown!(workspace, x)), Int32(1):Int32(length(catalog.ids)))
     ## The sources that the project no longer has leave, with their source items.
-    for x in 1:length(engine.ids)
-        engine.owner[x] == 0 || any(opened -> opened.number == engine.owner[x], workspace.sources) ||
-            remove_source_item!(workspace, engine.ids[x])
+    for x in 1:length(catalog.ids)
+        catalog.owner[x] == NOWHERE || any(opened -> opened.idkey == catalog.owner[x], workspace.sources) ||
+            remove_source_item!(workspace, catalog.ids[x])
     end
-    foreach(opened -> engine.owner[opened.number] = opened.number, workspace.sources)
+    foreach(opened -> catalog.owner[opened.idkey] = opened.idkey, workspace.sources)
     ## Each view that `databrowser.toml` kept follows its states.
     foreach(id -> stated!(workspace, id, workspace.views.views[id]), workspace.views.order)
-    catalog === nothing || restore_selections!(workspace)
+    catalog_file === nothing || restore_selections!(workspace)
     restore_outputs!(workspace)
     return workspace
 end
@@ -543,10 +635,10 @@ end
 # Whether the workspace has every source item that its sources had when it opened.
 sources_listed(workspace::Workspace)::Bool = all(opened -> opened.listed, workspace.sources)
 
-# The source that gives the source item with the number `x`, or the source with that number.
+# The source that gives the source item with the id key `x`, or the source with that id key.
 function source_of(workspace::Workspace, x::Integer)::AbstractDataSource
-    owner = workspace.engine.owner[x]
-    return workspace.sources[findfirst(opened -> opened.number == owner, workspace.sources)].source
+    owner = workspace.catalog.owner[x]
+    return workspace.sources[findfirst(opened -> opened.idkey == owner, workspace.sources)].source
 end
 
 # ---------------------------------------------------------------------------
@@ -581,6 +673,5 @@ include("Workspace/Calls.jl")
 include("Workspace/Values.jl")
 include("Workspace/Views.jl")
 include("Workspace/Tree.jl")
-include("Workspace/MemoryDiagnostics.jl")
 
 end

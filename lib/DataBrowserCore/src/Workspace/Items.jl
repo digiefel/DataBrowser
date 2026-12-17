@@ -1,4 +1,4 @@
-# Windows and scripts read the items of a workspace from the columns of its engine, the table of the
+# Windows and scripts read the items of a workspace from the columns of its catalog, the table of the
 # items with one entry for each id, as in a spreadsheet ([`Tables.jl`](Tables.md)). Several
 # computations can give an item with the same id, such as the `read` and the `process` of a
 # measurement, and the last of them, here the `process`, gives the *latest version* of the item. For
@@ -49,22 +49,22 @@ Publish a new [`Version`](@ref) of the items, with the next generation, when an 
 [`tell!`](@ref) the items that changed. The bookkeeper calls it after each pass that did something.
 """
 function publish!(workspace::Workspace)::Nothing
-    engine, items = workspace.engine, workspace.items
-    working = workspace.running > 0 || !isempty(engine.queue) || !sources_listed(workspace)
+    catalog, items = workspace.catalog, workspace.items
+    working = workspace.running > 0 || !isempty(catalog.queue) || !sources_listed(workspace)
     ## The status of the workspace follows the start and the end of the work.
-    changed = !isempty(workspace.changed) || engine.errors !== (@atomic items.version).errors || working != items.working
+    changed = !isempty(workspace.changed) || catalog.errors !== (@atomic items.version).errors || working != items.working
     (changed && (!(working && items.working) || time() - items.published_at >= PUBLISH_INTERVAL)) || return nothing
     ## The time since the last publish, while work remained, for the timeline.
     items.working && @atomic :monotonic workspace.timeline.counters.gap max round(UInt64, (time() - items.published_at) * 1e9)
-    count(kinds, states) = sum(engine.counts[k + 1, s + 1] for k in kinds for s in states)
+    count(kinds, states) = sum(catalog.counts[k + 1, s + 1] for k in kinds for s in states)
     computed, errored = Int(COMPUTED), Int(ERRORED)
-    counts = WorkspaceCounts(count((READ,), 0:3), count((READ,), (computed, errored)), length(engine.versions),
+    counts = WorkspaceCounts(count((READ,), 0:3), count((READ,), (computed, errored)), length(catalog.versions),
         count((PROCESS, GROUP, MEMBER), (computed,)))
     ## The counts of each type that some computation took, by the number of the type.
-    types = Pair{Type,TypeCounts}[engine.process_methods[t].T => copy(found)
-        for (t, found) in enumerate(engine.type_counts) if any(!iszero, found.reads) || any(!iszero, found.processes)]
+    types = Pair{Type,TypeCounts}[catalog.process_methods[t].T => copy(found)
+        for (t, found) in enumerate(catalog.type_counts) if any(!iszero, found.reads) || any(!iszero, found.processes)]
     @lock items.lock begin
-        @atomic items.version = Version(engine, engine.errors, counts, Threads.atomic_add!(workspace.generation, 1) + 1, types)
+        @atomic items.version = Version(catalog, catalog.errors, counts, Threads.atomic_add!(workspace.generation, 1) + 1, types)
         isempty(items.answers) || (union!(items.pending, workspace.changed); notify(items.asking))
         union!(items.untold, workspace.changed)
         union!(items.unwritten, workspace.changed)
@@ -127,7 +127,7 @@ the bookkeeper. The task holds the answer of each function until 10 seconds afte
 uses any more. A later call with the function runs it on every item again.
 """
 function answer!(items::Items, workspace::Workspace)::Nothing
-    ## Owned by this task: for each function the sorted numbers of the items that pass it, and the
+    ## Owned by this task: for each function the sorted id keys of the items that pass it, and the
     ## tags that it last read.
     passed, tagged = Dict{Any,Vector{Int32}}(), nothing
     try
@@ -147,15 +147,15 @@ function answer!(items::Items, workspace::Workspace)::Nothing
                 before, after, defined = tagged.assignments, shared.tags.assignments, isequal(tagged.catalog, shared.tags.catalog)
                 for x in union(keys(before), keys(after))
                     defined && isequal(get(before, x, nothing), get(after, x, nothing)) && continue
-                    n = number(version, x)
-                    n == 0 || push!(changed, n)
+                    n = idkey(version, x)
+                    n == NOWHERE || push!(changed, n)
                 end
             end
             tagged = shared.tags
             filter!(found -> found.first in functions, passed)
             ## Without functions, the task keeps nothing, and the next function runs on every item.
             isempty(functions) && continue
-            present(n) = version.columns.version[n] != 0
+            present(n) = version.columns.version[n] != NOWHERE
             ## The answers stay as they are when no item that `filter` shows changed.
             remade = Any[]
             if !isempty(changed) || any(f -> !haskey(passed, f), functions)
@@ -185,9 +185,9 @@ function answer!(items::Items, workspace::Workspace)::Nothing
                     ## The items that did not change stay, and the others that pass join them, in
                     ## the order of their rows.
                     ## TODO(scale): this goes through all the items of the answer.
-                    numbers = before === nothing ? moved : sort!(append!(filter(!in(changed), before), moved))
-                    passed[f] = numbers
-                    (before === nothing || before != numbers || any(in(changed), numbers)) && push!(remade, f)
+                    idkeys = before === nothing ? moved : sort!(append!(filter(!in(changed), before), moved))
+                    passed[f] = idkeys
+                    (before === nothing || before != idkeys || any(in(changed), idkeys)) && push!(remade, f)
                 end
             end
             ## The answers that are new, or whose items or cells changed, copy the cells of this
@@ -236,19 +236,19 @@ end
 # `PUBLISH_INTERVAL`, 0.05 s. To wait until an item is computed, read `workspace[id]` instead,
 # which also asks for the item.
 #
-# The *number* of the item `x` in `version` is the position of its row in that version of the
-# table, or 0 when `version` does not have the item.
-function number(version::Version, x::AbstractString)::Int32
-    n = version.engine.ids[x]
-    return n != 0 && version.columns.version[n] != 0 ? n : Int32(0)
+# The key of the id `x`, the position of its row in the table, or 0 when `version` does not have
+# the item.
+function idkey(version::Version, x::AbstractString)::Int32
+    n = version.catalog.ids[x]
+    return n != NOWHERE && version.columns.version[n] != NOWHERE ? n : NOWHERE
 end
 
 # The cell of the item `x` in the column `name` of `version`, or `default` when `version` does not
 # have the item. The second method reads the version of the table published last. When `name` is a
 # literal symbol, such as `:label`, the compiler knows the type of the cell.
 Base.@constprop :aggressive function cell(version::Version, x::AbstractString, name::Symbol, default)
-    n = number(version, x)
-    return n == 0 ? default : getfield(version.columns, name)[n]
+    n = idkey(version, x)
+    return n == NOWHERE ? default : getfield(version.columns, name)[n]
 end
 Base.@constprop :aggressive cell(workspace::Workspace, x::AbstractString, name::Symbol, default) =
     cell((@atomic workspace.items.version), x, name, default)
@@ -262,7 +262,7 @@ workspace with their ids, `workspace[ids]`.
 """
 function items(workspace::Workspace)::Vector{String}
     columns = (@atomic workspace.items.version).columns
-    return [columns.id[number] for number in eachindex(columns.id) if columns.version[number] != 0]
+    return [columns.id[x] for x in eachindex(columns.id) if columns.version[x] != NOWHERE]
 end
 
 """
@@ -273,7 +273,7 @@ that come from the browser, such as the items selected in it or a view that it s
 items that the workspace does not have yet, or no longer has. `workspace[ids]` throws a `KeyError`
 for such an id, so check these ids with `haskey` first.
 """
-Base.haskey(workspace::Workspace, x::AbstractString)::Bool = number((@atomic workspace.items.version), x) != 0
+Base.haskey(workspace::Workspace, x::AbstractString)::Bool = idkey((@atomic workspace.items.version), x) != NOWHERE
 
 # TODO(query model): the browser reads the groups that hold an item with the internal `groups`,
 # until `filter` can find them with the query model planned in the roadmap (0.5.0).
@@ -366,11 +366,11 @@ How far the work on the latest version of the item `id` is, as a value of the ty
 An id that the workspace does not have is `UNPROCESSED` too, and `haskey` tells the two apart.
 """
 readiness(workspace::Workspace, x::AbstractString)::Readiness = readiness((@atomic workspace.items.version), x)
-readiness(version::Version, x::AbstractString)::Readiness = readiness(version.engine, cell(version, x, :version, Int32(0)))
-function readiness(engine::Engine, c::Integer)::Readiness
-    c == 0 && return UNPROCESSED
-    state = engine.state[c]
-    return state == COMPUTED ? CURRENT : state == ERRORED ? FAILED : engine.running[c] || engine.priority[c] > 0 ? WORKING :
+readiness(version::Version, x::AbstractString)::Readiness = readiness(version.catalog, cell(version, x, :version, Int32(0)))
+function readiness(catalog::Catalog, c::Integer)::Readiness
+    c == NOWHERE && return UNPROCESSED
+    state = catalog.state[c]
+    return state == COMPUTED ? CURRENT : state == ERRORED ? FAILED : catalog.running[c] || catalog.priority[c] > 0 ? WORKING :
         state == STALE ? OUTDATED : UNPROCESSED
 end
 
@@ -382,7 +382,7 @@ version, or of a computation that it waits for. It is empty unless the readiness
 `FAILED`. Its first line says what failed, and a stack trace follows.
 """
 function failure(workspace::Workspace, x::AbstractString)::String
-    engine = workspace.engine
+    catalog = workspace.catalog
     c = cell(workspace, x, :version, Int32(0))
-    return c != 0 && engine.state[c] == ERRORED ? last(get(engine.errors, c, "" => "")) : ""
+    return c != NOWHERE && catalog.state[c] == ERRORED ? last(get(catalog.errors, c, "" => "")) : ""
 end

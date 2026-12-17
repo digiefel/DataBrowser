@@ -323,7 +323,7 @@ so headless engine work never compiles plotting or GPU code.
 at least two packages and consist solely of data or declarations — abstract extension types,
 lightweight value types, and generic-function declarations — without behavior or heavy
 dependencies. Implementations and live machinery (such as `Workspace`, the index, and the
-scheduler) belong in the engine packages; whenever `DataBrowserAPI` starts accumulating behavior or
+scheduler) belong in the packages of the Julia host; whenever `DataBrowserAPI` starts accumulating behavior or
 heavy types, that indicates a misplaced boundary.
 
 See [roadmap.md](roadmap.md) for the concrete boundaries, current-code mapping, and phasing.

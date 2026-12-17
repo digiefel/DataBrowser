@@ -356,7 +356,7 @@ function bookkeep!(workspace::Workspace)::Nothing
                 took = time_ns() - started
                 @atomic :monotonic counters.bookkeeper += took
                 @atomic :monotonic counters.pass max took
-                @atomic :monotonic counters.queued max length(workspace.engine.queue)
+                @atomic :monotonic counters.queued max length(workspace.catalog.queue)
                 @atomic :monotonic counters.given max sum(worker -> worker.out, workspace.workers)
                 @atomic :monotonic counters.unwritten max length(workspace.unwritten)
                 idle = UInt64(0)
@@ -421,7 +421,7 @@ worker with the jobs of highest priority that can run. Then hand the results to 
 task, and publish a version when something changed. Return whether anything happened.
 """
 function pass!(workspace::Workspace; dispatch::Bool=true)::Bool
-    engine, reports = workspace.engine, Any[]
+    catalog, reports = workspace.catalog, Any[]
     busy = false
     if !isempty(workspace.inbox)
         functions = @lock workspace.inbox_lock (found = copy(workspace.inbox); empty!(workspace.inbox); found)
@@ -459,15 +459,15 @@ function pass!(workspace::Workspace; dispatch::Bool=true)::Bool
             ## while the ones before them do not, and the others sleep.
             drained = isempty(worker.jobs)
             while worker.out < DEPTH
-                c = pop!(engine.queue)
+                c = pop!(catalog.queue)
                 ## A job taken back runs first when its priority is as high.
-                if !isempty(workspace.revoked) && (c == 0 || engine.priority[last(workspace.revoked).computation] >= engine.priority[c])
-                    c == 0 || enqueue!(engine, c)
+                if !isempty(workspace.revoked) && (c == NOWHERE || catalog.priority[last(workspace.revoked).computation] >= catalog.priority[c])
+                    c == NOWHERE || enqueue!(catalog, c)
                     c = pop!(workspace.revoked)
                 end
-                c isa Job || c == 0 && break
-                if c isa Integer && engine.priority[c] < floor
-                    enqueue!(engine, c)
+                c isa Job || c == NOWHERE && break
+                if c isa Integer && catalog.priority[c] < floor
+                    enqueue!(catalog, c)
                     @atomic :monotonic workspace.timeline.counters.held += 1
                     break
                 end
@@ -496,7 +496,7 @@ function pass!(workspace::Workspace; dispatch::Bool=true)::Bool
     flush!(workspace)
     save_changes!(workspace)
     if busy || !isempty(workspace.changed)
-        @atomic workspace.work = (workspace.completed, workspace.completed + workspace.running + length(engine.queue), workspace.running)
+        @atomic workspace.work = (workspace.completed, workspace.completed + workspace.running + length(catalog.queue), workspace.running)
         publish!(workspace)
     end
     foreach(report -> DataBrowserAPI.report_error(report...), reports)
@@ -520,7 +520,7 @@ function revoke!(workspace::Workspace)::Bool
         end
     end
     ## The last job runs first: the one of highest priority, and the first taken back among equals.
-    sort!(workspace.revoked; by=job -> workspace.engine.priority[job.computation], alg=Base.Sort.DEFAULT_STABLE)
+    sort!(workspace.revoked; by=job -> workspace.catalog.priority[job.computation], alg=Base.Sort.DEFAULT_STABLE)
     return revoked
 end
 
@@ -573,17 +573,17 @@ end
 # After the results `writes` went to their stores: the engine lets go of the values that no job
 # waits for, and the computations whose result a store refused fail.
 function finish_store_writes!(workspace::Workspace, writes::Vector{Write}, refused)::Nothing
-    engine, reports = workspace.engine, Any[]
+    catalog, reports = workspace.catalog, Any[]
     ## The key may hold another value by now.
     for (; at, value, key) in writes
         value === nothing && continue
-        engine.value_revision[key] == at && engine.held[key] === value && (delete!(workspace.unwritten, key); release_held!(workspace, key))
+        catalog.value_revision[key] == at && catalog.held[key] === value && (delete!(workspace.unwritten, key); release_held!(workspace, key))
     end
     for (c, errors) in refused
-        engine.state[c] == REMOVED && continue
+        catalog.state[c] == REMOVED && continue
         fail_computation!(workspace, c, errors, reports; saved=false)
         ## A computation whose job runs follows when its job ends.
-        engine.running[c] || settle!(workspace, c, true)
+        catalog.running[c] || settle!(workspace, c, true)
     end
     foreach(report -> DataBrowserAPI.report_error(report...), reports)
     return nothing
@@ -592,7 +592,7 @@ end
 # Count one more pass of the bookkeeper, idle or not, for `wait_workspace_idle!`.
 function record_pass!(workspace::Workspace, busy::Bool)::Nothing
     items = workspace.items
-    quiet = !busy && workspace.running == 0 && isempty(workspace.engine.queue) && isempty(workspace.writes) &&
+    quiet = !busy && workspace.running == 0 && isempty(workspace.catalog.queue) && isempty(workspace.writes) &&
         (@atomic workspace.writing) == 0 && sources_listed(workspace)
     ## Without a reader that waits, a pass takes no lock.
     (quiet || busy) || return nothing
@@ -607,50 +607,50 @@ end
 # ## Edges
 
 # The edges of the computations that `c` reads, and of the computations that read `c`.
-input_edges(engine::Engine, c::Integer) = Chain(engine.next_input, engine.first_input[c])
-reader_edges(engine::Engine, c::Integer) = Chain(engine.next_reader, engine.first_reader[c])
+input_edges(catalog::Catalog, c::Integer) = Chain(catalog.next_input, catalog.first_input[c])
+reader_edges(catalog::Catalog, c::Integer) = Chain(catalog.next_reader, catalog.first_reader[c])
 
 """
-    add_edge!(engine, input, reader; weak=false) -> Int32
+    add_edge!(catalog, input, reader; weak=false) -> Int32
 
 A new edge: the computation `reader` reads the result of the computation `input`. A weak edge goes
 from a member version to a group process. The reader waits for the input when the input may give
 another result (see [`mark_edge_pending!`](@ref)).
 """
-function add_edge!(engine::Engine, input::Integer, reader::Integer; weak::Bool=false)::Int32
-    e = isempty(engine.free_edges) ? (engine.edges += Int32(1)) : pop!(engine.free_edges)
-    engine.edge_input[e], engine.edge_reader[e], engine.weak[e] = input, reader, weak
-    link!(engine.first_input, engine.next_input, engine.prev_input, reader, e)
-    link!(engine.first_reader, engine.next_reader, engine.prev_reader, input, e)
-    mark_edge_pending!(engine, e)
-    raise_height!(engine, reader, engine.height[input] + Int32(1))
+function add_edge!(catalog::Catalog, input::Integer, reader::Integer; weak::Bool=false)::Int32
+    e = isempty(catalog.free_edges) ? (catalog.edges += Int32(1)) : pop!(catalog.free_edges)
+    catalog.edge_input[e], catalog.edge_reader[e], catalog.weak[e] = input, reader, weak
+    link!(catalog.first_input, catalog.next_input, catalog.prev_input, reader, e)
+    link!(catalog.first_reader, catalog.next_reader, catalog.prev_reader, input, e)
+    mark_edge_pending!(catalog, e)
+    raise_height!(catalog, reader, catalog.height[input] + Int32(1))
     return e
 end
 
 # The edge `e` now goes from the computation `input`.
-function retarget_edge!(engine::Engine, e::Integer, input::Integer)::Nothing
-    clear_edge_pending!(engine, e)
-    unlink!(engine.first_reader, engine.next_reader, engine.prev_reader, engine.edge_input[e], e)
-    engine.edge_input[e] = input
-    link!(engine.first_reader, engine.next_reader, engine.prev_reader, input, e)
-    mark_edge_pending!(engine, e)
-    raise_height!(engine, engine.edge_reader[e], engine.height[input] + Int32(1))
+function retarget_edge!(catalog::Catalog, e::Integer, input::Integer)::Nothing
+    clear_edge_pending!(catalog, e)
+    unlink!(catalog.first_reader, catalog.next_reader, catalog.prev_reader, catalog.edge_input[e], e)
+    catalog.edge_input[e] = input
+    link!(catalog.first_reader, catalog.next_reader, catalog.prev_reader, input, e)
+    mark_edge_pending!(catalog, e)
+    raise_height!(catalog, catalog.edge_reader[e], catalog.height[input] + Int32(1))
     return nothing
 end
 
 # Make the height of `c` at least `height`, and the heights of its readers above it. A height never
 # goes down. One above the number of computations means that two computations read each other.
-function raise_height!(engine::Engine, c::Integer, height::Int32)::Nothing
-    engine.height[c] >= height && return nothing
-    engine.height[c] = height
+function raise_height!(catalog::Catalog, c::Integer, height::Int32)::Nothing
+    catalog.height[c] >= height && return nothing
+    catalog.height[c] = height
     next = Int32[c]
     while !isempty(next)
         c = pop!(next)
-        engine.height[c] > engine.computations && error("computations read each other without end")
-        for e in reader_edges(engine, c)
-            reader = engine.edge_reader[e]
-            engine.height[reader] > engine.height[c] && continue
-            engine.height[reader] = engine.height[c] + Int32(1)
+        catalog.height[c] > catalog.computations && error("computations read each other without end")
+        for e in reader_edges(catalog, c)
+            reader = catalog.edge_reader[e]
+            catalog.height[reader] > catalog.height[c] && continue
+            catalog.height[reader] = catalog.height[c] + Int32(1)
             push!(next, reader)
         end
     end
@@ -658,32 +658,32 @@ function raise_height!(engine::Engine, c::Integer, height::Int32)::Nothing
 end
 
 # The edge `e` leaves, and its key goes to a later edge.
-function remove_edge!(engine::Engine, e::Integer)::Nothing
-    clear_edge_pending!(engine, e)
-    unlink!(engine.first_input, engine.next_input, engine.prev_input, engine.edge_reader[e], e)
-    unlink!(engine.first_reader, engine.next_reader, engine.prev_reader, engine.edge_input[e], e)
-    engine.edge_input[e] = engine.edge_reader[e] = 0
-    engine.weak[e] = false
-    push!(engine.free_edges, e)
+function remove_edge!(catalog::Catalog, e::Integer)::Nothing
+    clear_edge_pending!(catalog, e)
+    unlink!(catalog.first_input, catalog.next_input, catalog.prev_input, catalog.edge_reader[e], e)
+    unlink!(catalog.first_reader, catalog.next_reader, catalog.prev_reader, catalog.edge_input[e], e)
+    catalog.edge_input[e] = catalog.edge_reader[e] = 0
+    catalog.weak[e] = false
+    push!(catalog.free_edges, e)
     return nothing
 end
 
 # Put the edge `e` first in the list of `c`, or take it out, in a list linked both ways.
 function link!(first::Column{Int32}, next::Column{Int32}, prev::Column{Int32}, c::Integer, e::Integer)::Nothing
     next[e], prev[e] = first[c], 0
-    first[c] == 0 || (prev[first[c]] = e)
+    first[c] == NOWHERE || (prev[first[c]] = e)
     first[c] = e
     return nothing
 end
 function unlink!(first::Column{Int32}, next::Column{Int32}, prev::Column{Int32}, c::Integer, e::Integer)::Nothing
-    prev[e] == 0 ? (first[c] = next[e]) : (next[prev[e]] = next[e])
-    next[e] == 0 || (prev[next[e]] = prev[e])
+    prev[e] == NOWHERE ? (first[c] = next[e]) : (next[prev[e]] = next[e])
+    next[e] == NOWHERE || (prev[next[e]] = prev[e])
     next[e] = prev[e] = 0
     return nothing
 end
 
 """
-    mark_edge_pending!(engine, e) -> Bool
+    mark_edge_pending!(catalog, e) -> Bool
 
 Make the reader of the edge `e` wait for its input, when the input may give another result: it is
 missing or stale, or its job runs. A group process waits for a member version only when the
@@ -694,45 +694,45 @@ TODO: a group process whose members keep getting new work, with no gap, waits wi
 wait only for the member versions that will run when it became stale, and run once more for the
 later ones.
 """
-function mark_edge_pending!(engine::Engine, e::Integer)::Bool
-    input, reader = engine.edge_input[e], engine.edge_reader[e]
-    engine.pending[e] && return false
-    engine.running[input] || engine.state[input] in (MISSING, STALE) || return false
-    engine.weak[e] && !engine.running[input] && engine.priority[input] == 0 && return false
-    engine.pending[e] = true
-    engine.waiting[reader] += Int32(1)
-    !engine.weak[e] && engine.priority[reader] > engine.priority[input] && request!(engine, input, engine.priority[reader])
+function mark_edge_pending!(catalog::Catalog, e::Integer)::Bool
+    input, reader = catalog.edge_input[e], catalog.edge_reader[e]
+    catalog.pending[e] && return false
+    catalog.running[input] || catalog.state[input] in (MISSING, STALE) || return false
+    catalog.weak[e] && !catalog.running[input] && catalog.priority[input] == 0 && return false
+    catalog.pending[e] = true
+    catalog.waiting[reader] += Int32(1)
+    !catalog.weak[e] && catalog.priority[reader] > catalog.priority[input] && request!(catalog, input, catalog.priority[reader])
     return true
 end
 
 # The reader of the edge `e` waits no more for its input, and may be decided when it waits for no
 # other input.
-function clear_edge_pending!(engine::Engine, e::Integer)::Nothing
-    engine.pending[e] || return nothing
-    reader = engine.edge_reader[e]
-    engine.pending[e] = false
-    engine.waiting[reader] -= Int32(1)
-    engine.waiting[reader] == 0 && push!(engine.ready, reader)
+function clear_edge_pending!(catalog::Catalog, e::Integer)::Nothing
+    catalog.pending[e] || return nothing
+    reader = catalog.edge_reader[e]
+    catalog.pending[e] = false
+    catalog.waiting[reader] -= Int32(1)
+    catalog.waiting[reader] == 0 && push!(catalog.ready, reader)
     return nothing
 end
 
 # ## Priorities
 
 """
-    enqueue!(engine, c)
+    enqueue!(catalog, c)
 
 Put the computation `c` in the priority queue at its priority, when it is missing or stale, has a
 priority, and no job runs for it; take it out when it has no priority now.
 """
-function enqueue!(engine::Engine, c::Integer)::Nothing
-    (engine.running[c] || !(engine.state[c] in (MISSING, STALE))) && return nothing
-    push!(engine.queue, c, engine.priority[c])
+function enqueue!(catalog::Catalog, c::Integer)::Nothing
+    (catalog.running[c] || !(catalog.state[c] in (MISSING, STALE))) && return nothing
+    push!(catalog.queue, c, catalog.priority[c])
     return nothing
 end
 
 """
-    want!(engine, c, priority)
-    request!(engine, c, priority)
+    want!(catalog, c, priority)
+    request!(catalog, c, priority)
 
 Want the computation `c` with `priority`, as background work wants it, or with 0 no longer, or
 request it, as a window or a script does. A want lasts; a request ends when the computation is
@@ -741,34 +741,34 @@ computation runs at the highest of the two, and so do the inputs that it waits f
 group process also requests its members (see [`ask_members!`](@ref)), and it runs once they are
 all computed; a want runs it with the member versions that are current or run anyway.
 """
-function want!(engine::Engine, c::Integer, p::UInt8)::Nothing
-    engine.want[c] = p
-    demand!(engine, c)
+function want!(catalog::Catalog, c::Integer, p::UInt8)::Nothing
+    catalog.want[c] = p
+    demand!(catalog, c)
     return nothing
 end
-function request!(engine::Engine, c::Integer, p::UInt8)::Nothing
-    engine.state[c] in (COMPUTED, ERRORED, REMOVED) && return nothing
-    engine.request[c] = max(engine.request[c], p)
-    demand!(engine, c)
+function request!(catalog::Catalog, c::Integer, p::UInt8)::Nothing
+    catalog.state[c] in (COMPUTED, ERRORED, REMOVED) && return nothing
+    catalog.request[c] = max(catalog.request[c], p)
+    demand!(catalog, c)
     return nothing
 end
 
 # Give `c` the priority of its want and request, and the inputs that it waits for the same priority:
 # a computation that waits for nothing is decided (see `decide!`).
-function demand!(engine::Engine, c::Integer)::Nothing
-    demanded = push!(engine.demanded, c)
+function demand!(catalog::Catalog, c::Integer)::Nothing
+    demanded = push!(catalog.demanded, c)
     while !isempty(demanded)
         c = pop!(demanded)
-        p = engine.priority[c] = max(engine.want[c], engine.request[c])
-        engine.kind[c] == GROUP && engine.request[c] > 0 && push!(engine.asks, c)
-        if engine.waiting[c] == 0
-            push!(engine.ready, c)
+        p = catalog.priority[c] = max(catalog.want[c], catalog.request[c])
+        catalog.kind[c] == GROUP && catalog.request[c] > 0 && push!(catalog.asks, c)
+        if catalog.waiting[c] == 0
+            push!(catalog.ready, c)
             continue
         end
-        for e in input_edges(engine, c)
-            input = engine.edge_input[e]
-            (engine.pending[e] && !engine.weak[e] && engine.priority[input] < p) || continue
-            engine.request[input] = max(engine.request[input], p)
+        for e in input_edges(catalog, c)
+            input = catalog.edge_input[e]
+            (catalog.pending[e] && !catalog.weak[e] && catalog.priority[input] < p) || continue
+            catalog.request[input] = max(catalog.request[input], p)
             push!(demanded, input)
         end
     end
@@ -784,32 +784,32 @@ Set the state of the computation `c`, and keep the counts of each kind of comput
 state, and for the pipeline, of each type of value that its computations take (see `TypeCounts`).
 """
 function set_state!(workspace::Workspace, c::Integer, state::State)::Nothing
-    engine = workspace.engine
-    before = engine.state[c]
+    catalog = workspace.catalog
+    before = catalog.state[c]
     before == state && return nothing
     ## The readiness of the item whose latest version `c` is changes with it.
-    engine.kind[c] != EVALUATE && engine.versions.latest[engine.target[c]] == c && push!(workspace.changed, engine.target[c])
-    kind = Int(engine.kind[c]) + 1
-    kind <= size(engine.counts, 1) || (kind = size(engine.counts, 1))
-    before == REMOVED || (engine.counts[kind, Int(before) + 1] -= 1)
-    state == REMOVED || (engine.counts[kind, Int(state) + 1] += 1)
-    if engine.kind[c] != EVALUATE
+    catalog.kind[c] != EVALUATE && catalog.versions.latest[catalog.target[c]] == c && push!(workspace.changed, catalog.target[c])
+    kind = Int(catalog.kind[c]) + 1
+    kind <= size(catalog.counts, 1) || (kind = size(catalog.counts, 1))
+    before == REMOVED || (catalog.counts[kind, Int(before) + 1] -= 1)
+    state == REMOVED || (catalog.counts[kind, Int(state) + 1] += 1)
+    if catalog.kind[c] != EVALUATE
         ## `c` leaves the counts of the type that it was counted under, and joins those of the type
         ## that it takes now: the type of its source item, or of the value that it takes.
-        read, t = engine.kind[c] == READ, engine.tally[c]
-        before == REMOVED || t == 0 || ((read ? engine.type_counts[t].reads : engine.type_counts[t].processes)[Int(before) + 1] -= 1)
-        argument = engine.argument[c]
-        t = state == REMOVED ? Int32(0) : read ? type_number!(workspace, source_item_type(engine.source_item[engine.target[c]])) :
-            argument == 0 ? Int32(0) : engine.type_number[argument]
-        t == 0 || ((read ? type_counts!(engine, t).reads : type_counts!(engine, t).processes)[Int(state) + 1] += 1)
-        engine.tally[c] = t
+        read, t = catalog.kind[c] == READ, catalog.tally[c]
+        before == REMOVED || t == 0 || ((read ? catalog.type_counts[t].reads : catalog.type_counts[t].processes)[Int(before) + 1] -= 1)
+        argument = catalog.argument[c]
+        t = state == REMOVED ? Int32(0) : read ? type_number!(workspace, source_item_type(catalog.source_item[catalog.target[c]])) :
+            argument == NOWHERE ? NOWHERE : catalog.type_number[argument]
+        t == 0 || ((read ? type_counts!(catalog, t).reads : type_counts!(catalog, t).processes)[Int(state) + 1] += 1)
+        catalog.tally[c] = t
     end
-    engine.state[c] = state
-    ## The catalog keeps only whether a computation is removed: opening turns the others stale.
-    (before == REMOVED) == (state == REMOVED) || mark!(engine.written.computations, c)
+    catalog.state[c] = state
+    ## `catalog.lmdb` keeps only whether a computation is removed: opening turns the others stale.
+    (before == REMOVED) == (state == REMOVED) || mark!(catalog.written.computations, c)
     ## A source item whose read fails, or runs again after it failed, moves between the inbox and
     ## the failed reads.
-    engine.kind[c] == READ && filed!(workspace, engine.target[c])
+    catalog.kind[c] == READ && filed!(workspace, catalog.target[c])
     return nothing
 end
 
@@ -822,27 +822,27 @@ its revision, and becomes current without a job when its inputs did not change a
 gets one more job after it.
 """
 function mark_stale!(workspace::Workspace, c::Integer; downstream::Bool=true)::Nothing
-    engine = workspace.engine
-    engine.state[c] == REMOVED && return nothing
-    engine.changed[c] = true
+    catalog = workspace.catalog
+    catalog.state[c] == REMOVED && return nothing
+    catalog.changed[c] = true
     mark_dirty!(workspace, c; downstream)
-    engine.waiting[c] == 0 && push!(engine.ready, c)
+    catalog.waiting[c] == 0 && push!(catalog.ready, c)
     return nothing
 end
 
 # The computation `c` may give another result: a current or failed one becomes stale, and with
 # `downstream`, its readers wait for it (see `propagate!`); one whose job runs gets one more job.
 function mark_dirty!(workspace::Workspace, c::Integer; downstream::Bool=true)::Nothing
-    engine = workspace.engine
-    state = engine.state[c]
+    catalog = workspace.catalog
+    state = catalog.state[c]
     state == REMOVED && return nothing
-    engine.changes[c] += UInt32(1)
-    if engine.running[c]
-        engine.again[c] = true
+    catalog.changes[c] += UInt32(1)
+    if catalog.running[c]
+        catalog.again[c] = true
     elseif state in (COMPUTED, ERRORED)
         set_state!(workspace, c, STALE)
-        engine.priority[c] = max(engine.want[c], engine.request[c])
-        downstream && push!(engine.marks, c)
+        catalog.priority[c] = max(catalog.want[c], catalog.request[c])
+        downstream && push!(catalog.marks, c)
     end
     return nothing
 end
@@ -868,39 +868,39 @@ The marks come before the settles, so that a computation that waits for no input
 until the next pass. Return whether anything happened.
 """
 function propagate!(workspace::Workspace)::Bool
-    engine = workspace.engine
+    catalog = workspace.catalog
     busy = false
     while true
-        if !isempty(engine.refreshes)
-            c, x = pop!(engine.refreshes)
-            engine.state[c] == REMOVED || sync_downstream!(workspace, c, x)
-        elseif !isempty(engine.restates)
-            restate!(workspace, pop!(engine.restates))
-        elseif !isempty(engine.moves)
-            join!(workspace, pop!(engine.moves)...)
-        elseif !isempty(engine.joins)
-            rejoin!(workspace, pop!(engine.joins))
-        elseif !isempty(engine.marks)
-            c = pop!(engine.marks)
-            for e in reader_edges(engine, c)
-                mark_edge_pending!(engine, e) && mark_dirty!(workspace, engine.edge_reader[e])
+        if !isempty(catalog.refreshes)
+            c, x = pop!(catalog.refreshes)
+            catalog.state[c] == REMOVED || sync_downstream!(workspace, c, x)
+        elseif !isempty(catalog.restates)
+            restate!(workspace, pop!(catalog.restates))
+        elseif !isempty(catalog.moves)
+            join!(workspace, pop!(catalog.moves)...)
+        elseif !isempty(catalog.joins)
+            rejoin!(workspace, pop!(catalog.joins))
+        elseif !isempty(catalog.marks)
+            c = pop!(catalog.marks)
+            for e in reader_edges(catalog, c)
+                mark_edge_pending!(catalog, e) && mark_dirty!(workspace, catalog.edge_reader[e])
             end
-        elseif !isempty(engine.settles)
-            c, change = pop!(engine.settles)
-            for e in reader_edges(engine, c)
-                reader = engine.edge_reader[e]
-                clear_edge_pending!(engine, e)
+        elseif !isempty(catalog.settles)
+            c, change = pop!(catalog.settles)
+            for e in reader_edges(catalog, c)
+                reader = catalog.edge_reader[e]
+                clear_edge_pending!(catalog, e)
                 change || continue
                 ## A reader that did not wait for `c`, as a group process for a member version that
                 ## got a priority after the group process became stale, runs once more.
-                engine.changed[reader] = true
+                catalog.changed[reader] = true
                 mark_dirty!(workspace, reader)
-                engine.waiting[reader] == 0 && push!(engine.ready, reader)
+                catalog.waiting[reader] == 0 && push!(catalog.ready, reader)
             end
-        elseif !isempty(engine.asks)
-            ask_members!(workspace, pop!(engine.asks))
-        elseif !isempty(engine.ready)
-            decide!(workspace, pop!(engine.ready))
+        elseif !isempty(catalog.asks)
+            ask_members!(workspace, pop!(catalog.asks))
+        elseif !isempty(catalog.ready)
+            decide!(workspace, pop!(catalog.ready))
         else
             return busy
         end
@@ -917,30 +917,30 @@ failed, again without a job when its revision is the one of its last run (see
 priority, when it has one, to run.
 """
 function decide!(workspace::Workspace, c::Integer)::Nothing
-    engine = workspace.engine
-    (engine.state[c] in (MISSING, STALE) && engine.waiting[c] == 0 && !engine.running[c]) || return nothing
+    catalog = workspace.catalog
+    (catalog.state[c] in (MISSING, STALE) && catalog.waiting[c] == 0 && !catalog.running[c]) || return nothing
     reuse_if_unchanged!(workspace, c) && return nothing
-    for e in input_edges(engine, c)
-        input = engine.edge_input[e]
-        if engine.state[input] == ERRORED
+    for e in input_edges(catalog, c)
+        input = catalog.edge_input[e]
+        if catalog.state[input] == ERRORED
             fail_computation!(workspace, c, nothing, Any[]; from=input)
             settle!(workspace, c, true)
             return nothing
         end
     end
-    enqueue!(engine, c)
+    enqueue!(catalog, c)
     return nothing
 end
 
 # The computation `c` is current or failed now: its request ends, and its readers wait for it no
 # more. `change` says whether its result changed.
 function settle!(workspace::Workspace, c::Integer, change::Bool)::Nothing
-    engine = workspace.engine
-    engine.changed[c] = false
-    engine.request[c] = 0x00
-    engine.priority[c] = engine.want[c]
-    delete!(engine.queue, c)
-    push!(engine.settles, (Int32(c), change))
+    catalog = workspace.catalog
+    catalog.changed[c] = false
+    catalog.request[c] = 0x00
+    catalog.priority[c] = catalog.want[c]
+    delete!(catalog.queue, c)
+    push!(catalog.settles, (Int32(c), change))
     return nothing
 end
 
@@ -951,10 +951,10 @@ Start the computation `c`, which waited in the queue: the job for a worker, or `
 longer needs one, as when an input became stale since.
 """
 function prepare_job!(workspace::Workspace, c::Int32, reports::Vector{Any})::Job
-    engine = workspace.engine
-    (engine.state[c] in (MISSING, STALE) && !engine.running[c] && engine.waiting[c] == 0) || return NO_JOB
+    catalog = workspace.catalog
+    (catalog.state[c] in (MISSING, STALE) && !catalog.running[c] && catalog.waiting[c] == 0) || return NO_JOB
     ## A read waits for its source item, which `upsert_source_item!` asks for again.
-    engine.kind[c] == READ && !given(engine, engine.target[c]) && return NO_JOB
+    catalog.kind[c] == READ && !given(catalog, catalog.target[c]) && return NO_JOB
     job = try
         build_job(workspace, c)
     catch
@@ -963,7 +963,7 @@ function prepare_job!(workspace::Workspace, c::Int32, reports::Vector{Any})::Job
         return NO_JOB
     end
     job === NO_JOB && return NO_JOB
-    engine.running[c] = true
+    catalog.running[c] = true
     workspace.running += 1
     return job
 end
@@ -977,7 +977,7 @@ that became stale while the job ran keeps the result, and runs once more: its re
 then.
 """
 function apply_done!(workspace::Workspace, worker::Worker, done::Done, reports::Vector{Any})::Nothing
-    engine, job = workspace.engine, done.job
+    catalog, job = workspace.catalog, done.job
     c = job.computation
     ## The values of the job, which leave the queue in any case.
     outs = empty!(worker.popped_outs)
@@ -991,43 +991,43 @@ function apply_done!(workspace::Workspace, worker::Worker, done::Done, reports::
     job.kind == READ ? (@atomic :monotonic counters.reads += 1) :
         job.kind in (PROCESS, GROUP, MEMBER) && (@atomic :monotonic counters.processes += 1)
     done.execution === nothing || @atomic :monotonic counters.job max round(UInt64, done.execution.duration * 1e9)
-    engine.running[c] = false
-    again = engine.again[c]
-    engine.again[c] = false
-    if engine.state[c] == REMOVED
+    catalog.running[c] = false
+    again = catalog.again[c]
+    catalog.again[c] = false
+    if catalog.state[c] == REMOVED
         recycle_computation!(workspace, c)
         return nothing
     end
     if done.execution !== nothing
-        engine.execution[c] = done.execution
-        t = engine.tally[c]
-        t == 0 || (found = engine.type_counts[t]; found.seconds += done.execution.duration; found.jobs += 1)
+        catalog.execution[c] = done.execution
+        t = catalog.tally[c]
+        t == 0 || (found = catalog.type_counts[t]; found.seconds += done.execution.duration; found.jobs += 1)
     end
     ## The computation takes the revision of the job only now: one whose job did not end before the
     ## workspace closed keeps the revision of its last result.
-    engine.revision[c] = job.revision
+    catalog.revision[c] = job.revision
     if done.failed
         fail_computation!(workspace, c, done.errors, reports)
-    elseif engine.kind[c] == ASSIGNED && !(length(outs) == 1 && only(outs).id == engine.ids[engine.target[c]])
+    elseif catalog.kind[c] == ASSIGNED && !(length(outs) == 1 && only(outs).id == catalog.ids[catalog.target[c]])
         ## A computation assigned to an item gives that item alone.
         fail_computation!(workspace, c, try
-            error("it gives no item with the id \"$(engine.ids[engine.target[c]])\" alone")
+            error("it gives no item with the id \"$(catalog.ids[catalog.target[c]])\" alone")
         catch
             current_exceptions()
         end, reports)
     elseif job.kind == EVALUATE
         set_evaluate_result!(workspace, c, done.result, done.same)
     else
-        job.kind == DESCRIBE || (engine.result_type[c] = done.result)
+        job.kind == DESCRIBE || (catalog.result_type[c] = done.result)
         set_outputs!(workspace, c, outs; same=job.kind == DESCRIBE || done.same)
     end
     ## The value that the job took leaves the memory of the engine once no other job waits for it.
-    job.kind in (PROCESS, GROUP, MEMBER) && release_held!(workspace, engine.argument[c])
+    job.kind in (PROCESS, GROUP, MEMBER) && release_held!(workspace, catalog.argument[c])
     if again
         set_state!(workspace, c, STALE)
-        engine.changed[c] = true
-        engine.priority[c] = max(engine.want[c], engine.request[c])
-        engine.waiting[c] == 0 && push!(engine.ready, c)
+        catalog.changed[c] = true
+        catalog.priority[c] = max(catalog.want[c], catalog.request[c])
+        catalog.waiting[c] == 0 && push!(catalog.ready, c)
     else
         settle!(workspace, c, done.failed || !(job.kind == DESCRIBE || done.same))
     end
@@ -1045,24 +1045,24 @@ fails gives no values. With `saved`, the failure stays until the revision of `c`
 session; else the next session runs `c` again.
 """
 function fail_computation!(workspace::Workspace, c::Integer, errors, reports::Vector{Any}; saved::Bool=true, from::Integer=0)::Nothing
-    engine = workspace.engine
-    kind = engine.kind[c]
-    message = if from != 0
+    catalog = workspace.catalog
+    kind = catalog.kind[c]
+    message = if from != NOWHERE
         ## The computation shows the error of the input that failed.
-        last(engine.errors[from])
+        last(catalog.errors[from])
     else
         push!(reports, (failed_call(workspace, c), errors))
         failed_call(workspace, c) * "\n" * DataBrowserAPI.error_summary(errors)
     end
-    engine.errors = Base.PersistentDict(engine.errors, Int32(c) => subject(workspace, c) => message)
-    mark!(engine.written.computations, c)
+    catalog.errors = Base.PersistentDict(catalog.errors, Int32(c) => subject(workspace, c) => message)
+    mark!(catalog.written.computations, c)
     set_state!(workspace, c, ERRORED)
-    engine.result[c] = 0
+    catalog.result[c] = 0
     ## A failure that the next session must not take keeps no revision.
-    saved && from == 0 || (engine.revision[c] = 0)
+    saved && from == NOWHERE || (catalog.revision[c] = 0)
     if kind == EVALUATE
-        engine.first_value[c] == 0 || free_value!(workspace, engine.first_value[c])
-        engine.first_value[c], engine.outputs[c] = 0, -1
+        catalog.first_value[c] == NOWHERE || free_value!(workspace, catalog.first_value[c])
+        catalog.first_value[c], catalog.outputs[c] = 0, -1
     else
         clear_outputs!(workspace, c)
     end
@@ -1073,27 +1073,27 @@ end
 # when `same`. The result is its one value, which goes to its store, unless it comes from `view` or
 # `pick`, which are made again when needed.
 function set_evaluate_result!(workspace::Workspace, c::Integer, result, same::Bool)::Nothing
-    engine = workspace.engine
-    haskey(engine.errors, c) && (engine.errors = Base.delete(engine.errors, c); mark!(engine.written.computations, c))
+    catalog = workspace.catalog
+    haskey(catalog.errors, c) && (catalog.errors = Base.delete(catalog.errors, c); mark!(catalog.written.computations, c))
     set_state!(workspace, c, COMPUTED)
     same && return nothing
-    engine.result[c], engine.result_type[c] = engine.revision[c], typeof(result)
-    v = engine.first_value[c]
-    v == 0 && (v = engine.first_value[c] = alloc_value!(workspace, c, Int32(0)); engine.outputs[c] = 1)
-    engine.computation[c].f in (view, pick) ? (engine.value_revision[v] = engine.revision[c]) :
-        hold_value!(workspace, c, v, result, engine.revision[c])
-    engine.value_type[v] = typeof(result)
+    catalog.result[c], catalog.result_type[c] = catalog.revision[c], typeof(result)
+    v = catalog.first_value[c]
+    v == NOWHERE && (v = catalog.first_value[c] = alloc_value!(workspace, c, Int32(0)); catalog.outputs[c] = 1)
+    catalog.computation[c].f in (view, pick) ? (catalog.value_revision[v] = catalog.revision[c]) :
+        hold_value!(workspace, c, v, result, catalog.revision[c])
+    catalog.value_type[v] = typeof(result)
     return nothing
 end
 
 # Let go of the value `v`, which the engine holds for the jobs that take it, unless it waits to go to
 # its store, or a call of `process` that takes it waits to run.
 function release_held!(workspace::Workspace, v::Integer)::Nothing
-    engine = workspace.engine
-    (engine.held[v] === nothing || v in workspace.unwritten) && return nothing
-    any(call -> engine.argument[call] == v && engine.state[call] in (MISSING, STALE) && engine.priority[call] > 0,
-        calls_of(engine, engine.maker[v])) && return nothing
-    engine.held[v] = nothing
+    catalog = workspace.catalog
+    (catalog.held[v] === nothing || v in workspace.unwritten) && return nothing
+    any(call -> catalog.argument[call] == v && catalog.state[call] in (MISSING, STALE) && catalog.priority[call] > 0,
+        calls_of(catalog, catalog.maker[v])) && return nothing
+    catalog.held[v] = nothing
     return nothing
 end
 
@@ -1104,34 +1104,34 @@ Recycle the computation `c`, whose job ended or which has none: its key goes to 
 computation.
 """
 function recycle_computation!(workspace::Workspace, c::Integer)::Nothing
-    engine = workspace.engine
-    engine.running[c] && return nothing
-    for column in (engine.kind, engine.target, engine.input, engine.argument, engine.group, engine.group_value, engine.depth, engine.origin, engine.height,
-            engine.priority, engine.want, engine.request, engine.revision, engine.result, engine.result_type,
-            engine.described, engine.first_value, engine.outputs, engine.first_call, engine.next_call, engine.execution)
+    catalog = workspace.catalog
+    catalog.running[c] && return nothing
+    for column in (catalog.kind, catalog.target, catalog.input, catalog.argument, catalog.group, catalog.group_value, catalog.depth, catalog.origin, catalog.height,
+            catalog.priority, catalog.want, catalog.request, catalog.revision, catalog.result, catalog.result_type,
+            catalog.described, catalog.first_value, catalog.outputs, catalog.first_call, catalog.next_call, catalog.execution)
         column[c] = column.default
     end
-    haskey(engine.errors, c) && (engine.errors = Base.delete(engine.errors, c); mark!(engine.written.computations, c))
-    push!(engine.free_computations, c)
+    haskey(catalog.errors, c) && (catalog.errors = Base.delete(catalog.errors, c); mark!(catalog.written.computations, c))
+    push!(catalog.free_computations, c)
     return nothing
 end
 
 """
     alloc_computation!(workspace, kind, x, argument=0) -> Int32
 
-A new computation of `kind`, which takes a version of the value with the number `x`, the value with
+A new computation of `kind`, which takes a version of the item with the id key `x`, the value with
 the key `argument`, or reads the source item `x`: missing, with no priority.
 """
 function alloc_computation!(workspace::Workspace, kind::UInt8, x::Integer, argument::Integer=0)::Int32
-    engine = workspace.engine
-    c = isempty(engine.free_computations) ? (engine.computations += Int32(1)) : pop!(engine.free_computations)
-    engine.kind[c] = kind
-    engine.target[c] = x
-    engine.argument[c] = argument
-    engine.state[c] = REMOVED
+    catalog = workspace.catalog
+    c = isempty(catalog.free_computations) ? (catalog.computations += Int32(1)) : pop!(catalog.free_computations)
+    catalog.kind[c] = kind
+    catalog.target[c] = x
+    catalog.argument[c] = argument
+    catalog.state[c] = REMOVED
     set_state!(workspace, c, MISSING)
-    engine.changes[c] += UInt32(1)
-    engine.changed[c] = true
+    catalog.changes[c] += UInt32(1)
+    catalog.changed[c] = true
     return c
 end
 
@@ -1142,31 +1142,31 @@ Remove the computation `c` from the workspace. When its job runs, its key stays 
 ends, and the job's result is dropped.
 """
 function delete_computation!(workspace::Workspace, c::Integer)::Nothing
-    engine = workspace.engine
-    delete!(engine.queue, c)
-    engine.changes[c] += UInt32(1)
-    while engine.first_input[c] != 0
-        remove_edge!(engine, engine.first_input[c])
+    catalog = workspace.catalog
+    delete!(catalog.queue, c)
+    catalog.changes[c] += UInt32(1)
+    while catalog.first_input[c] != NOWHERE
+        remove_edge!(catalog, catalog.first_input[c])
     end
     ## The computations that waited for it wait no more.
-    while engine.first_reader[c] != 0
-        e = engine.first_reader[c]
+    while catalog.first_reader[c] != NOWHERE
+        e = catalog.first_reader[c]
         ## A group process that still takes a version from `c` takes none from it now.
-        members_state = get(engine.group_members, engine.edge_reader[e], nothing)
+        members_state = get(catalog.group_members, catalog.edge_reader[e], nothing)
         if members_state !== nothing
-            mark!(engine.written.computations, engine.edge_reader[e])
+            mark!(catalog.written.computations, catalog.edge_reader[e])
             for (x, t) in members_state.versions
                 t.edge == e || continue
                 members_state.versions[x] = (edge=Int32(0), term=t.term, paths=t.paths)
-                push!(engine.written.taken, (engine.edge_reader[e], x))
+                push!(catalog.written.taken, (catalog.edge_reader[e], x))
             end
         end
-        remove_edge!(engine, e)
+        remove_edge!(catalog, e)
     end
-    if haskey(engine.computation, c)
-        delete!(engine.evaluated, engine.computation[c])
-        delete!(engine.computation, c)
-        engine.kind[c] == ASSIGNED && (@atomic engine.assigned = Base.delete(engine.assigned, engine.ids[engine.target[c]]))
+    if haskey(catalog.computation, c)
+        delete!(catalog.evaluated, catalog.computation[c])
+        delete!(catalog.computation, c)
+        catalog.kind[c] == ASSIGNED && (@atomic catalog.assigned = Base.delete(catalog.assigned, catalog.ids[catalog.target[c]]))
     end
     set_state!(workspace, c, REMOVED)
     recycle_computation!(workspace, c)

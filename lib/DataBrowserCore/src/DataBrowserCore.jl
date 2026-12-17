@@ -1,6 +1,7 @@
 """
-Headless workspace engine: the tables of the computations and their jobs, and the workspace
-lifecycle over them and the `DataBrowserCache` stores.
+The workspace without its GUI: the catalog, the tables of the items, computations and values;
+the engine, which runs the computations; and the lifecycle of the workspace over them and the
+`DataBrowserCache` stores.
 """
 module DataBrowserCore
 

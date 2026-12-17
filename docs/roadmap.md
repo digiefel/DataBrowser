@@ -98,7 +98,7 @@ baseline.
 Decisions taken during the audit of September 2026:
 
 - The memory-only cache backend (`MemoryCacheDB`, `AbstractCacheDB`) is removed. With `cache=false`,
-  the workspace keeps its tables in memory only and writes no catalog. Granular caching (per computation,
+  the workspace keeps its catalog in memory only and writes no `catalog.lmdb`. Granular caching (per computation,
   per kind), non-replayable source retention, and disk-budget control are payload *policies* consulted
   by that one backend. Establish recovery/retention requirements during 0.2.2/0.2.6; complete policy
   controls, production streaming, and pipeline inspection can follow. Do not assume every missing
@@ -189,7 +189,7 @@ workloads, completed disk writes, cache reads and process memory measurements.
   items, items and collections that also holds stage status and the job queue.
 - [x] Collections become groups: a group is an item of a subtype of `AbstractGroup`, and
   `members(g)` gives the ids of its members. Each `read` and `process` is a computation with one
-  integer key in the tables of the workspace and in the catalog. Users hold only ids. A later item
+  integer key in the catalog of the workspace and in `catalog.lmdb`. Users hold only ids. A later item
   with an id that the workspace has is a new version of that id; when the new version is `isequal`
   to the earlier one, the computations that take it do not run again
   ([Architecture](ARCHITECTURE.md)).
@@ -199,10 +199,10 @@ workloads, completed disk writes, cache reads and process memory measurements.
   layers live in one place: the catalog.
 
 - [x] Run the workspace on one bookkeeper task, the only writer of its tables, with workers that
-  take jobs through queues without a lock; save the tables in the catalog when the workspace closes.
+  take jobs through queues without a lock; save the catalog in `catalog.lmdb` when the workspace closes.
   The cache records of each computation (`CacheDB`) are gone.
-- [ ] Open a workspace with no work per item: the tree, the selection and the values come from the
-  catalog when they are shown. The check for source items and code that changed while the workspace
+- [ ] Open a workspace with no work per item: the tree, the selection and the values come from
+  `catalog.lmdb` when they are shown. The check for source items and code that changed while the workspace
   was closed runs after the open, in the background, and only the computations that take them run
   again.
   Delayed; the [catalog plan](plans/catalog.md) has the steps.

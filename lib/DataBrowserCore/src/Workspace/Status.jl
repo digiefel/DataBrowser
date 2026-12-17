@@ -47,8 +47,8 @@ source group, the value its `process` takes, or else its computation, with the i
 among its arguments, as in `fit("a/1")`.
 """
 function subject(workspace::Workspace, c::Integer)::String
-    engine = workspace.engine
-    return engine.kind[c] == EVALUATE ? id(readable(workspace, engine.computation[c])) : engine.ids[engine.target[c]]
+    catalog = workspace.catalog
+    return catalog.kind[c] == EVALUATE ? id(readable(workspace, catalog.computation[c])) : catalog.ids[catalog.target[c]]
 end
 
 """
@@ -58,11 +58,11 @@ values of its members, or of a member with the value of its group; or the comput
 `evaluate`. For example, `Failed to read a.csv from DirectorySource("data")`.
 """
 function failed_call(workspace::Workspace, c::Integer)::String
-    engine, x = workspace.engine, subject(workspace, c)
-    kind = engine.kind[c]
-    kind == READ && return "Failed to read $x from $(DataBrowserAPI.source_description(source_of(workspace, engine.target[c])))"
+    catalog, x = workspace.catalog, subject(workspace, c)
+    kind = catalog.kind[c]
+    kind == READ && return "Failed to read $x from $(DataBrowserAPI.source_description(source_of(workspace, catalog.target[c])))"
     kind == GROUP && return "Failed to process the group $x with the values of its members"
-    kind == MEMBER && return "Failed to process $x with the value of its group $(engine.ids[engine.group[c]])"
+    kind == MEMBER && return "Failed to process $x with the value of its group $(catalog.ids[catalog.group[c]])"
     kind in (EVALUATE, ASSIGNED) && return "Failed to compute $x"
     return "Failed to process $x"
 end
@@ -70,7 +70,7 @@ end
 # A computation as people read it: the key of a computation among its arguments becomes that
 # computation, and the `ItemKey` of a value becomes its id.
 readable(workspace::Workspace, x::ComputationKey) = readable(workspace, public(workspace, x))
-readable(workspace::Workspace, x::ItemKey) = workspace.engine.ids[workspace.engine.number[x]]
+readable(workspace::Workspace, x::ItemKey) = workspace.catalog.ids[workspace.catalog.idkey[x]]
 readable(workspace::Workspace, x::Computation) = Computation(x.f, map(v -> readable(workspace, v), x.args), x.settings)
 readable(workspace::Workspace, x::Tuple) = map(v -> readable(workspace, v), x)
 readable(workspace::Workspace, x::AbstractVector) = holds_keys(x) ? map(v -> readable(workspace, v), x) : x

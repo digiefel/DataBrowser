@@ -129,7 +129,7 @@ function fitting(workspace, ids::AbstractVector{<:AbstractString}, chosen::Union
         n = again ? before.numbers[at] : Int32(0)
         n != 0 && n <= length(columns.id) && columns.id[n] == x || (n = Workspace.number(version, x))
         T = n == 0 ? Any : columns.type[n]
-        readiness = Workspace.readiness(version.engine, n == 0 ? 0 : columns.version[n])
+        readiness = Workspace.readiness(version.catalog, n == 0 ? 0 : columns.version[n])
         if readiness == Workspace.FAILED
             push!(failed, x)
         elseif readiness == Workspace.CURRENT
