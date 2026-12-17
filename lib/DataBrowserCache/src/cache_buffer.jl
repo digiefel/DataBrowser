@@ -923,10 +923,15 @@ value that went into a store never changes.
 that holds nothing that can change, such as a number, a string or an immutable struct of them, is
 its own safe copy: Julia treats changing it, through `unsafe_*` functions, pointers or `ccall`, as
 undefined behavior. An array copies its elements, a `Dict` its values, and a struct each of its
-fields. Two fields that hold the same array get one copy each. So a type whose values refer to
-themselves, or that holds handles to memory outside Julia, defines its own method of `safe_copy`.
+fields. Two fields that hold the same array get one copy each. A struct whose field types lead back
+to its own type, as a tree node with a field `parent` that holds another node, goes to `deepcopy`,
+which copies each object once. A `Regex` compiles its pattern again. Any other type that holds
+handles to memory outside Julia, or whose values refer to themselves through fields of an abstract
+type such as `Any`, defines its own method of `safe_copy` and of [`byte_size`](@ref).
 """
-safe_copy(value::T) where {T} = unchangeable(T) ? value : copy_fields(value)
+safe_copy(value::T) where {T} = unchangeable(T) ? value : refers_to_itself(T) ? deepcopy(value) : copy_fields(value)
+## The copy holds its own compiled pattern, which its finalizer frees.
+safe_copy(value::Regex) = Regex(value.pattern, value.compile_options, value.match_options)
 safe_copy(value::Union{Tuple,NamedTuple}) = unchangeable(typeof(value)) ? value : map(safe_copy, value)
 safe_copy(value::Union{Array{T},Memory{T}}) where {T} = unchangeable(T) ? copy(value) : copy_elements(value)
 function safe_copy(value::Dict{K,V}) where {K,V}
@@ -966,6 +971,25 @@ unchangeable(::Type{<:Union{Number,AbstractChar,String,Symbol,Nothing,Missing}})
 ## The answer depends only on `T`, so the compiler computes it once for each `T` it knows.
 Base.@assume_effects :foldable unchangeable(T::Type) = isconcretetype(T) && !ismutabletype(T) && all(unchangeable, fieldtypes(T))
 
+# Whether a value of the concrete type `T` can hold itself, or another value of type `T`, through
+# its fields, the elements of its arrays, or their fields, as a tree node with a field `parent`.
+# Fields of an abstract type, such as `Any`, are not followed.
+Base.@assume_effects :foldable refers_to_itself(T::Type) = leads_to(T, T, Base.IdSet{Any}())
+
+function leads_to(target::Type, T::Type, seen::Base.IdSet{Any})::Bool
+    for field in held_types(T), held in Base.uniontypes(field)
+        held === target && return true
+        isconcretetype(held) && !(held in seen) || continue
+        push!(seen, held)
+        leads_to(target, held, seen) && return true
+    end
+    return false
+end
+
+# The types of the values that a value of type `T` holds.
+held_types(T::Type) = T <: Union{Array,Memory} ? (eltype(T),) :
+    T <: Union{Number,AbstractChar,String,Symbol,Ptr,Type,Module} ? () : fieldtypes(T)
+
 """
     byte_size(value) -> Int
 
@@ -975,7 +999,8 @@ The bytes of memory that `value` holds. `byte_size` follows the types of the fie
 passes to `deepcopy`, which can refer to themselves, go to `Base.summarysize`. A type with its own
 method of `safe_copy` defines its own method of `byte_size` too.
 """
-byte_size(value::T) where {T} = isbitstype(T) ? sizeof(T) : field_bytes(value)
+byte_size(value::T) where {T} = isbitstype(T) ? sizeof(T) : refers_to_itself(T) ? Base.summarysize(value) : field_bytes(value)
+byte_size(value::Regex) = sizeof(Regex) + ncodeunits(value.pattern)
 byte_size(value::AbstractString) = ncodeunits(value)
 byte_size(value::AbstractDict) = Base.summarysize(value)
 byte_size(value::Dict) = field_bytes(value)

@@ -231,6 +231,27 @@ end
     @test safe_copy(keyed)[[1]] == "one"
 end
 
+mutable struct Node
+    name::String
+    parent::Union{Nothing,Node}
+    children::Vector{Node}
+end
+@testset "safe_copy and byte_size take a value that refers to itself, and a Regex" begin
+    import DataBrowserCache: safe_copy, byte_size
+    root = Node("root", nothing, Node[])
+    push!(root.children, Node("leaf", root, Node[]))
+    copied = safe_copy(root)
+    @test copied.children[1].parent === copied && copied.children[1].name == "leaf"
+    copied.children[1].name = "changed"
+    @test root.children[1].name == "leaf"
+    @test byte_size(root) > 0
+    # The copy of a Regex still matches once the original is gone.
+    copy_of_regex() = safe_copy(Regex("a+b"))
+    pattern = copy_of_regex()
+    GC.gc(true)
+    @test occursin(pattern, "xaab") && byte_size(pattern) > 0
+end
+
 @testset "a DuckDB store reads on several tasks at once" begin
     mktempdir() do dir
         path = joinpath(dir, "values.duckdb")
