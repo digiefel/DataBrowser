@@ -329,8 +329,9 @@ views(workspace::Workspace)::Dict{String,ViewHandle} =
 
 Add `view` to `workspace` under `id`, and return the view of the workspace. The id names the view in
 the addresses of its values, such as `view/<id>/input/items`, and cannot hold a `/`. Without `id`,
-the view gets its kind and a number, such as `metadata1`, which is an id that no view of the workspace
-has.
+the view gets its kind and the smallest number that gives an id that no view of the workspace has,
+such as `plot1`, then `plot2`. A view removed since the workspace opened keeps its id from being
+taken, so that undoing the removal in a client brings back the view under its id.
 
 As an item does, a view also has a *label*, the name that a client shows for it, such as in the
 title of its window. The label is `label`, or the id without it. A client renames a view by writing
@@ -353,8 +354,9 @@ function visualize!(workspace::Workspace, view::AbstractView; id::Union{Nothing,
     id === nothing || !occursin('/', id) || error("The id of a view cannot hold a '/': '$id'")
     @lock views.lock begin
         ## A view without an id takes none whose selection another view still uses.
-        taken = union(keys(views.views), first.(views.lost), (split(x, '/')[2] for x in used_selections(views) if startswith(x, "view/")))
-        id === nothing && (id = first(x for x in ("$(kind(view))$n" for n in Iterators.countfrom(length(views.order) + 1)) if !(x in taken)))
+        taken = union(keys(views.views), first.(views.lost), views.removed, (split(x, '/')[2] for x in used_selections(views) if startswith(x, "view/")))
+        id === nothing && (id = first(x for x in ("$(kind(view))$n" for n in Iterators.countfrom(1)) if !(x in taken)))
+        delete!(views.removed, id)
         for found in selections(id, view), (x, other) in views.views, shared in selections(x, other)
             x != id && found.id == shared.id && found.type !== shared.type &&
                 error("The views '$id' and '$x' cannot share a selection: one selects items, and the other selects parts of their data")
@@ -449,6 +451,7 @@ function unvisualize!(workspace::Workspace, id::AbstractString)::Dict{String,Any
         view === nothing && error("The workspace has no view with the id '$id'")
         removed = stored(workspace, id)
         delete!(views.views, id)
+        push!(views.removed, id)
         filter!(!=(id), views.order)
         delete!(views.values, "view/$id/label")
         ## The revisions stay, so that a view added later under the same id counts on from them.
@@ -1926,7 +1929,7 @@ end
 # the file keeps it as it is until a view with its id replaces it.
 function Views(project::AbstractProject, folder::String)
     views = Views(ReentrantLock(), Dict{String,AbstractView}(), String[], Dict{String,Any}(), Dict{String,Int}(),
-        Dict{String,Vector{Subscription}}(), Dict{Computed,Any}(), Any[], Dict{String,Set{IdKey}}(), Pair{String,Any}[], false, nothing => ComputationKey[], Base.Event(true), Base.Event(true), false, Dict{String,FileWatching.FolderMonitor}())
+        Dict{String,Vector{Subscription}}(), Dict{Computed,Any}(), Any[], Dict{String,Set{IdKey}}(), Pair{String,Any}[], Set{String}(), false, nothing => ComputationKey[], Base.Event(true), Base.Event(true), false, Dict{String,FileWatching.FolderMonitor}())
     path = joinpath(folder, SETTINGS_FILENAME)
     table = isfile(path) ? get(TOML.parsefile(path), project_name(project), nothing) : nothing
     table === nothing && return views

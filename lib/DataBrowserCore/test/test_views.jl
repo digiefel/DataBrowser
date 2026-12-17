@@ -90,7 +90,11 @@ Base.set_active_project(joinpath(mktempdir(), "Project.toml"))
         all_items = read(metadata; columns=["label"])
         page = read(metadata; first=2, count=2, columns=["label"], sort="label DESC")
         @test page.total == all_items.total && page.cells.label == sort(all_items.cells.label; rev=true)[2:3]
-        @test id(W.visualize!(workspace, W.MetadataTable())) == "metadata8"
+        # Its kind and the smallest number free among the views of that kind; a view removed in
+        # this session keeps its id, for a client that adds it again.
+        @test id(W.visualize!(workspace, W.MetadataTable())) == "metadata1"
+        W.unvisualize!(workspace, "metadata1")
+        @test id(W.visualize!(workspace, W.MetadataTable())) == "metadata2"
     finally
         W.close_workspace!(workspace)
         rm(joinpath(dirname(Base.active_project()), "databrowser.toml"))
