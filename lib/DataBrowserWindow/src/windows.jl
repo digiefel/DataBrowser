@@ -41,14 +41,13 @@ struct WNDCLASSEXW
     small_icon::Ptr{Cvoid}
 end
 
-const IID_ICoreWebView2_3 = GUID(0xA0D6DF20, 0x3B92, 0x416D, (0xAA, 0x0C, 0x43, 0x7A, 0x9C, 0x72, 0x78, 0x57))
-
 """The host name at which WebView2 serves the files of the page."""
 const HOST = "$SCHEME.localhost"
 
 const OPTIONS = Ref{Options}()
 const WINDOW = Ref{Ptr{Cvoid}}(C_NULL)
 const CONTROLLER = Ref{Ptr{Cvoid}}(C_NULL)
+const ENVIRONMENT = Ref{Ptr{Cvoid}}(C_NULL)
 
 """
     wide(text::String) -> Vector{UInt16}
@@ -80,6 +79,7 @@ method(object::Ptr{Cvoid}, position::Int) = unsafe_load(unsafe_load(Ptr{Ptr{Ptr{
 const IID_IUNKNOWN = GUID(0x00000000, 0x0000, 0x0000, (0xC0, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x46))
 const IID_ENVIRONMENT_COMPLETED = GUID(0x4E8A3389, 0xC9D8, 0x4BD2, (0xB6, 0xB5, 0x12, 0x4F, 0xEE, 0x6C, 0xC1, 0x4D))
 const IID_CONTROLLER_COMPLETED = GUID(0x6C4819F3, 0xC9B7, 0x4260, (0x81, 0x27, 0xC9, 0xF5, 0xBD, 0xE7, 0xF6, 0x8C))
+const IID_WEB_RESOURCE_REQUESTED = GUID(0xAB00B74C, 0x15F1, 0x4646, (0x80, 0xE8, 0xE7, 0x63, 0x41, 0xD2, 0x5D, 0x71))
 const IID_WEB_MESSAGE_RECEIVED = GUID(0x57213F19, 0x00E6, 0x49FA, (0x8E, 0x07, 0x89, 0x8E, 0xA0, 0x1E, 0xCB, 0xD2))
 
 """A COM object of this program: its vtable, then the identifier of the one interface it has."""
@@ -169,6 +169,55 @@ function received_web_message(handler::Ptr{Cvoid}, sender::Ptr{Cvoid}, arguments
     return 0
 end
 
+"""
+    request_path(uri::String) -> String
+
+The path of an address of the page, such as `/assets/main.js` for
+`https://databrowser.localhost/assets/main.js?v=1`, with its escapes such as `%20` decoded.
+"""
+function request_path(uri::String)::String
+    rest = uri[length("https://" * HOST) + 1:end]
+    stop = findfirst(c -> c == '?' || c == '#', rest)
+    stop === nothing || (rest = rest[1:prevind(rest, stop)])
+    bytes = UInt8[]
+    i = 1
+    raw = codeunits(rest)
+    while i <= length(raw)
+        if raw[i] == UInt8('%') && i + 2 <= length(raw)
+            push!(bytes, parse(UInt8, String(raw[i+1:i+2]); base=16))
+            i += 3
+        else
+            push!(bytes, raw[i])
+            i += 1
+        end
+    end
+    return String(bytes)
+end
+
+# Answer a request of the web view for a file of the page.
+function requested_web_resource(handler::Ptr{Cvoid}, sender::Ptr{Cvoid}, arguments::Ptr{Cvoid})::HRESULT
+    request = Ref{Ptr{Cvoid}}(C_NULL)
+    ccall(method(arguments, 3), HRESULT, (Ptr{Cvoid}, Ref{Ptr{Cvoid}}), arguments, request)  # get_Request
+    uri = Ref{Ptr{UInt16}}(C_NULL)
+    ccall(method(request[], 3), HRESULT, (Ptr{Cvoid}, Ref{Ptr{UInt16}}), request[], uri)  # get_Uri
+    address = from_wide(uri[])
+    ccall((:CoTaskMemFree, "ole32"), Cvoid, (Ptr{UInt16},), uri[])
+    ccall(method(request[], 2), UInt32, (Ptr{Cvoid},), request[])  # Release
+
+    file = page_file(OPTIONS[].folder, request_path(address))
+    status, bytes, type = file === nothing ? (404, UInt8[], "text/plain") : (200, read(file), mime_type(file))
+    stream = ccall((:SHCreateMemStream, "shlwapi"), Ptr{Cvoid}, (Ptr{UInt8}, UInt32), bytes, length(bytes))
+    response = Ref{Ptr{Cvoid}}(C_NULL)
+    ccall(method(ENVIRONMENT[], 4), HRESULT,  # CreateWebResourceResponse
+          (Ptr{Cvoid}, Ptr{Cvoid}, Cint, Ptr{UInt16}, Ptr{UInt16}, Ref{Ptr{Cvoid}}),
+          ENVIRONMENT[], stream, status, wide(status == 200 ? "OK" : "Not Found"),
+          wide("Content-Type: " * type * "\r\nCache-Control: no-store"), response)
+    ccall(method(arguments, 5), HRESULT, (Ptr{Cvoid}, Ptr{Cvoid}), arguments, response[])  # put_Response
+    ccall(method(response[], 2), UInt32, (Ptr{Cvoid},), response[])  # Release
+    ccall(method(stream, 2), UInt32, (Ptr{Cvoid},), stream)  # Release
+    return 0
+end
+
 function created_controller(handler::Ptr{Cvoid}, result::HRESULT, controller::Ptr{Cvoid})::HRESULT
     trace("created the controller: HRESULT " * string(result))
     if result != 0 || controller == C_NULL
@@ -195,11 +244,13 @@ function created_controller(handler::Ptr{Cvoid}, result::HRESULT, controller::Pt
 
     url = options.url
     if !isempty(options.folder)
-        webview3 = Ref{Ptr{Cvoid}}(C_NULL)
-        ccall(method(webview[], 0), HRESULT, (Ptr{Cvoid}, Ref{GUID}, Ref{Ptr{Cvoid}}), webview[], IID_ICoreWebView2_3, webview3)
-        # SetVirtualHostNameToFolderMapping; access kind 1 allows every page to read the files.
-        ccall(method(webview3[], 71), HRESULT, (Ptr{Cvoid}, Ptr{UInt16}, Ptr{UInt16}, Cint),
-              webview3[], wide(HOST), wide(options.folder), 1)
+        # Answer every request for an address of HOST with the files of the folder. The context 0
+        # covers every kind of request: documents, scripts, fetches and the rest.
+        ccall(method(webview[], 57), HRESULT, (Ptr{Cvoid}, Ptr{UInt16}, Cint),  # AddWebResourceRequestedFilter
+              webview[], wide("https://" * HOST * "/*"), 0)
+        ccall(method(webview[], 55), HRESULT, (Ptr{Cvoid}, Ptr{Cvoid}, Ref{Int64}),  # add_WebResourceRequested
+              webview[], com_object(IID_WEB_RESOURCE_REQUESTED,
+                                    @cfunction(requested_web_resource, HRESULT, (Ptr{Cvoid}, Ptr{Cvoid}, Ptr{Cvoid}))), token)
         url = "https://" * HOST * "/index.html"
     end
     fit_webview()
@@ -215,6 +266,8 @@ function created_environment(handler::Ptr{Cvoid}, result::HRESULT, environment::
         quit_application()
         return 0
     end
+    ccall(method(environment, 1), UInt32, (Ptr{Cvoid},), environment)  # AddRef: the program keeps it
+    ENVIRONMENT[] = environment
     ccall(method(environment, 3), HRESULT, (Ptr{Cvoid}, Ptr{Cvoid}, Ptr{Cvoid}),  # CreateCoreWebView2Controller
           environment, WINDOW[], com_object(IID_CONTROLLER_COMPLETED, @cfunction(created_controller, HRESULT, (Ptr{Cvoid}, HRESULT, Ptr{Cvoid}))))
     return 0
