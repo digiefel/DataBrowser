@@ -207,3 +207,57 @@ end
     keyed = Dict([1] => "one")
     @test safe_copy(keyed)[[1]] == "one"
 end
+
+@testset "a DuckDB store reads on several tasks at once" begin
+    mktempdir() do dir
+        path = joinpath(dir, "values.duckdb")
+        store = DuckDBStore(path)
+        foreach(k -> write(store, k, table("v$k", [Float64(k)])), 1:200)
+        close(store)
+        # Reopened, the store reads every value from the file, four tasks at once.
+        store = DuckDBStore(path)
+        found = fetch.([Threads.@spawn([read(store, TableItem, k).data.x for k in task:4:200]) for task in 1:4])
+        @test all(task -> found[task] == [[Float64(k)] for k in task:4:200], 1:4)
+        close(store)
+    end
+end
+
+@testset "a ring takes the values of many tasks in their order" begin
+    ring = DataBrowserCache.Ring{Tuple{Int,Int}}(8)
+    # Four tasks put 10,000 values each into a ring of 8 places, so they wait for room most of the time.
+    taken = Tuple{Int,Int}[]
+    taker = Threads.@spawn while (found = take!(ring)) !== nothing
+        push!(taken, something(found))
+    end
+    @sync for task in 1:4
+        Threads.@spawn foreach(n -> put!(ring, (task, n)), 1:10_000)
+    end
+    close(ring)
+    wait(taker)
+    @test length(taken) == 40_000
+    @test all(task -> [n for (t, n) in taken if t == task] == 1:10_000, 1:4)
+    @test_throws InvalidStateException put!(ring, (0, 0))
+end
+
+@testset "a DuckDB store reads at once what tasks write and delete" begin
+    mktempdir() do dir
+        path = joinpath(dir, "values.duckdb")
+        store = DuckDBStore(path)
+        # Four tasks write, delete and write again their own keys, and read each key at once.
+        @sync for task in 1:4
+            Threads.@spawn for k in task:4:400
+                write(store, k, table("a$k", [Float64(k)]))
+                @assert read(store, TableItem, k).id == "a$k"
+                delete!(store, TableItem, k)
+                @assert !haskey(store, TableItem, k) && only(read(store, TableItem, [k])) === nothing
+                k % 3 == 0 || write(store, k, table("b$k", [Float64(k)]))
+            end
+        end
+        expected(k) = k % 3 == 0 ? nothing : "b$k"
+        @test all(k -> something(only(read(store, TableItem, [k])), (id=nothing,)).id == expected(k), 1:400)
+        close(store)
+        store = DuckDBStore(path)
+        @test all(k -> something(only(read(store, TableItem, [k])), (id=nothing,)).id == expected(k), 1:400)
+        close(store)
+    end
+end

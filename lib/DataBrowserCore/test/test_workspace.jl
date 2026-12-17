@@ -641,6 +641,50 @@ DataBrowserAPI.read(p::GatedProject, ::ManyGatedSource, s::GatedSourceItem) = Da
     end
 end
 
+# A source that cannot give its source items again, as a stream: in a new session, a value whose
+# store lost it, and whose read needs its source item again, waits until the source reports it.
+struct StreamSource <: AbstractDataSource end
+# Whether the source reports its source item when the workspace opens.
+const STREAM_REPORTS = Ref(true)
+struct StreamProject <: AbstractProject end
+DataBrowserAPI.id(::StreamSource) = "stream"
+DataBrowserAPI.label(::StreamSource) = "stream"
+DataBrowserAPI.sources(::StreamProject) = [StreamSource()]
+DataBrowserAPI.watch_source(::StreamSource, on_change; cancel_token) =
+    STREAM_REPORTS[] ? on_change(DataBrowserAPI.SourceChanges([EngineSourceItem(1, false)]; complete=true)) : nothing
+DataBrowserAPI.read(::StreamProject, ::StreamSource, s::EngineSourceItem) = EngineItem("source", (x=[s.version],), Dict())
+DataBrowserAPI.process(::StreamProject, i::EngineItem{:read}) = EngineItem{:processed}("1", (x=i.data.x .* 2,), Dict())
+DataBrowserAPI.eager(::StreamProject, ::EngineItem) = true
+
+@testset "a value whose source item is lost fails its request until the source reports it again" begin
+    mktempdir() do depot
+        Base.set_active_project(joinpath(depot, "Project.toml"))
+        try
+            ws = W.open_workspace(StreamProject())
+            try
+                settled(ws)
+                @test data(only(W.materialize_items(ws, ["1"]))).x == [2]
+            finally
+                W.close_workspace!(ws)
+            end
+            # The values were in memory, and the source reports its source item only when it opens.
+            STREAM_REPORTS[] = false
+            ws = W.open_workspace(StreamProject())
+            try
+                settled(ws)
+                request = Threads.@spawn try W.materialize_items(ws, ["1"]) catch error error end
+                @test timedwait(() -> istaskdone(request), 20) === :ok
+                @test fetch(request) isa Exception
+                @test occursin("source item \"source\"", sprint(showerror, fetch(request)))
+            finally
+                W.close_workspace!(ws)
+            end
+        finally
+            Base.set_active_project(ENVIRONMENT)
+        end
+    end
+end
+
 # The tags file is in the folder of the active environment: under `Pkg.test`, a temporary folder.
 @testset "tags apply to items and are kept in tags.txt" begin
     names(found) = [tag.name for tag in found]

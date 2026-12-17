@@ -744,13 +744,15 @@ struct Job
     computation::ComputationKey
     kind::UInt8
     f::Any
-    arguments::Any
+    ## Each argument in its own box, which the project, a source and a stored value already are, so
+    ## that a job of any project needs no new tuple of their types.
+    arguments::Vector{Any}
     settings::Any
     previous::Any
     revision::UInt64
     result::UInt64
 end
-const NO_JOB = Job(NO_COMPUTATION, 0x00, nothing, (), (;), nothing, 0, 0)
+const NO_JOB = Job(NO_COMPUTATION, 0x00, nothing, Any[], (;), nothing, 0, 0)
 
 # A job that only describes values again: their labels, ids, members, metadata and `eager`.
 const DESCRIBE = 0x06
@@ -1075,6 +1077,9 @@ mutable struct Catalog
     ## and the group processes that a request reached, whose members it asks for next (see `ask_members!`).
     const marks::Vector{ComputationKey}
     const settles::Vector{Tuple{ComputationKey,Bool}}
+    ## The computations whose last job lost a source item that neither its store nor its source can
+    ## give again, with the id of that source item: a request for one fails until it runs again.
+    const lost::Dict{ComputationKey,String}
     const ready::Vector{ComputationKey}
     const demanded::Vector{ComputationKey}
     const asks::Vector{ComputationKey}

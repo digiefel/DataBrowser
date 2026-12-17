@@ -249,6 +249,7 @@ function Catalog()
         queue=PriorityQueue(VIEWED_ITEM),
         marks=ComputationKey[],
         settles=Tuple{ComputationKey,Bool}[],
+        lost=Dict{ComputationKey,String}(),
         ready=ComputationKey[],
         demanded=ComputationKey[],
         asks=ComputationKey[],

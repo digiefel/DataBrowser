@@ -739,9 +739,11 @@ chain of computations whose functions change what they take and what they return
   keyed by two plain columns, `type` (`VARCHAR`, holding `string(T)`) and `revision` (`UBIGINT`,
   holding the `UInt64` revision). Beyond its queues and DuckDB's page buffer, it keeps in memory
   only the key of each value that it knows, and the place of the data of each item in its tables:
-  `read` takes the id, the type and the metadata of an item from the file. `write` pushes `(key, value)` onto a bounded `WriteQueue` (`Channel` of 256
-  entries, keeping `pending` readable by `read_hit` meanwhile). A `prepare!` task drains that
-  channel: for an `AbstractDataItem` that `reconstruct(T, id, data, metadata)` can rebuild, it puts
+  `read` takes the id, the type and the metadata of an item from the file. `write` and `delete!` push `(key, value)` onto a bounded `WriteQueue`, a ring of 256
+  places that tasks fill and empty without locks, and a deletion travels as a `Deleted` value, so
+  that one task applies writes and deletions in their order. Meanwhile `pending`, a map without
+  locks, gives `read` the value or the deletion that waits. A `prepare!` task drains that
+  ring: for an `AbstractDataItem` that `reconstruct(T, id, data, metadata)` can rebuild, it puts
   metadata into `WideRowStore` (`stored_item_metadata`, with one typed DuckDB column
   `name::JuliaType` per metadata name and Julia type via `StructUtils.lower` / `make`), puts
   `StoredShell` (`id` and serialized type) into `stored_item_types`, and puts `data(item)` either
@@ -751,11 +753,13 @@ chain of computations whose functions change what they take and what they return
   `missing`) go whole into `stored_values`. One `Writer` task per DuckDB file flushes queued table
   mutations every `2.0` s or when a buffer reaches its weight limit (`2_000_000` table rows, or
   `1/16` of DuckDB's `1024 MiB` page limit for serialized blobs), executing queries and commits on
-  DuckDB's own threads (`gc_safe=true`) so Julia threads stay free. If a disk flush throws, the
+  DuckDB's own threads (`gc_safe=true`) so Julia threads stay free. Each read takes a connection of its own from a pool
+  of the file, which it gives back after, so reads on several threads run at once. If a disk flush throws, the
   file stops accepting writes for the rest of the session. Opening the file reads none of its
   values: `learn!` looks up which tables hold a key, and the place of its data, the first time that
   `read` or `haskey` needs it, and the store keeps them, with those of each key that it writes or
-  deletes in the session (`known`). A file without values at open makes every key known.
+  deletes in the session, in a map without locks (`keys`). Each store of a table keeps its changes in
+  such a map too, which the writer takes whole once no task is adding to it. A file without values at open makes every key known.
   A key that the store never read and now deletes or replaces goes to `ForgottenKeys`, the first
   store of the `Writer`, whose flush deletes its rows from every table of values by their key before
   the rest of the batch. On `close`, `DuckDBStore` drains `WriteQueue`, flushes `Writer`, deletes the

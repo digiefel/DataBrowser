@@ -16,8 +16,8 @@ using Serialization
 using Dates
 import StructUtils
 
-include("cache_buffer.jl")
 include("RecentValues.jl")
+include("cache_buffer.jl")
 include("MemoryStore.jl")
 include("DuckDBStore.jl")
 include("query.jl")
