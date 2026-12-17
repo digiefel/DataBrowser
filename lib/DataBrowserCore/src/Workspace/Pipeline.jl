@@ -130,9 +130,15 @@ function upsert_source_item!(workspace::Workspace, opened::OpenSource, source_it
     ## The catalog keeps the type of the source item; `watch!` wrote the source item to its store.
     catalog.source_item[x] = typeof(source_item)
     catalog.owner[x] == opened.idkey || (catalog.owner[x] = opened.idkey)
-    ## The computations that lost this source item can run again: its store has it now.
-    isempty(catalog.lost) || filter!(((_, lost),) -> lost != id(source_item), catalog.lost)
     c = catalog.read[x]
+    ## The computations that lost this source item can run again: its store has it now. The read
+    ## runs with the want below; any other, such as a process whose input left its store, runs again
+    ## here, since no new version of its input comes when the fingerprint is the same.
+    isempty(catalog.lost) || for (lost, lost_id) in collect(catalog.lost)
+        lost_id == id(source_item) || continue
+        delete!(catalog.lost, lost)
+        lost == c || run_again!(workspace, lost)
+    end
     if c == NO_COMPUTATION
         c = add_read!(workspace, x)
     elseif catalog.fingerprint[x] != at

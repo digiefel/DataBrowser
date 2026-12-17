@@ -799,6 +799,45 @@ DataBrowserAPI.eager(::NamedStreamProject, ::EngineItem) = true
     end
 end
 
+@testset "a process whose input is lost runs again when the source reports the source item again" begin
+    mktempdir() do depot
+        Base.set_active_project(joinpath(depot, "Project.toml"))
+        try
+            report(items...) = STREAM_REPORT[](DataBrowserAPI.SourceChanges(NamedStreamItem[items...]))
+            STREAM_REPORT[] = nothing
+            ws = W.open_workspace(NamedStreamProject())
+            try
+                @test timedwait(() -> STREAM_REPORT[] !== nothing, 20) === :ok
+                report(NamedStreamItem("a"))
+                settled(ws)
+            finally
+                W.close_workspace!(ws)
+            end
+            # In a new session the values of "a" are gone with the memory. A change of `process`
+            # runs it again: it needs the value of the read, whose source item is lost too.
+            STREAM_REPORT[] = nothing
+            @eval DataBrowserAPI.process(::NamedStreamProject, i::EngineItem{:read}) =
+                EngineItem{:processed}(replace(i.key, "read" => "processed"), (x=i.data.x .* 3,), Dict())
+            ws = W.open_workspace(NamedStreamProject())
+            try
+                @test timedwait(() -> STREAM_REPORT[] !== nothing, 20) === :ok
+                settled(ws)
+                @test !isempty(ws.catalog.lost)
+                # The stream reports "a" again, as it was: the process runs again on its own.
+                report(NamedStreamItem("a"))
+                settled(ws)
+                @test isempty(ws.catalog.lost)
+                @test sum(ws.catalog.counts[:, Int(W.STALE) + 1]) == 0
+                @test data(only(W.materialize_items(ws, ["a/processed"]))).x == [3]
+            finally
+                W.close_workspace!(ws)
+            end
+        finally
+            Base.set_active_project(ENVIRONMENT)
+        end
+    end
+end
+
 # Two sources that the test makes report source items, each with its function in `PAIR_REPORT`.
 struct PairSource <: AbstractDataSource
     name::String
