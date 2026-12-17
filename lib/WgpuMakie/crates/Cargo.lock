@@ -3094,6 +3094,14 @@ dependencies = [
 ]
 
 [[package]]
+name = "wgpu-makie-fonts"
+version = "0.1.0"
+dependencies = [
+ "skrifa",
+ "vello_cpu",
+]
+
+[[package]]
 name = "wgpu-makie-native"
 version = "0.1.0"
 dependencies = [

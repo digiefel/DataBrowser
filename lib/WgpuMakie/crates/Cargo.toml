@@ -5,6 +5,7 @@ members = [
     "wgpu-makie-scene",
     "wgpu-makie-render",
     "wgpu-makie-svg",
+    "wgpu-makie-fonts",
     "wgpu-makie-editor",
     "wgpu-makie-embed",
     "wgpu-makie-native",

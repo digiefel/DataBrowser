@@ -1,0 +1,14 @@
+[package]
+name = "wgpu-makie-fonts"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+
+# `cdylib` is the native library that Julia calls; `rlib` is the Rust library that the viewer links.
+[lib]
+crate-type = ["rlib", "cdylib"]
+
+# The same versions that egui's epaint uses, so the viewer compiles each crate once.
+[dependencies]
+skrifa = { version = "0.44", default-features = false, features = ["std", "autohint_shaping"] }
+vello_cpu = { version = "0.2", default-features = false, features = ["std", "u8_pipeline"] }
