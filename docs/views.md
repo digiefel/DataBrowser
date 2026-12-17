@@ -132,8 +132,8 @@ a plot made by `@plot` of Grafico, which the user builds in the plot editor. The
 of both keeps the zoom of each axis, so a new figure of other items, or of the same items after
 the workspace opens again, shows the same part of each axis. The state `file` of a `GraficoView`
 names a file of the project, such as `plots/grafico1.jl`, whose code makes the plot; the plot editor
-writes the code of the plot there after each edit. A `CodeView` shows the code of such a file. As for every view, `read(workspace, view)` gives what a plot view shows: the plot and the items
-it draws, whose figure is `Grafico.figure(content.plot, workspace, content.drawn)`.
+writes the code of the plot there after each edit. A `CodeView` shows the code of such a file. As for every view, `read(workspace, view)` gives what a plot view shows: its Makie figure, as
+`read(workspace, view).figure`.
 
 The other view types show the data of each item, which is a value of any type. A `TableView` shows
 it as a table, or an array as a grid, an `ImageView` as an image, a `TextView` as text, a `PageView`

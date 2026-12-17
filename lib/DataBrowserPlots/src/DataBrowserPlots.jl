@@ -1,9 +1,10 @@
 """
-Plots of selected items, as views of a workspace. Each view shows a Makie figure:
+Plots of selected items, as views of a workspace. As for every view, `read(workspace, view)` gives
+what the view shows, here a Makie figure, which [`figure`](@ref) makes from the plot of the view:
 
 ```text
-MakieView    items ──▶ a plot that item_plots gives ──────────────────▶ Makie figure ──▶ plot window
-GraficoView  items ──▶ a plot made by @plot ──▶ Grafico.figure ──▶ Makie figure ──▶ plot window
+MakieView    items ──▶ a plot that item_plots gives ───────────────▶ figure ──▶ Makie figure
+GraficoView  items ──▶ a plot made by @plot ──▶ Grafico.figure ──▶ figure ──▶ Makie figure
 ```
 
 A project gives plots for a type of item with [`item_plots`](@ref). A plot declaration of
@@ -17,6 +18,7 @@ import DataBrowserAPI: @timed_dbg
 import DataBrowserCore.Workspace
 using DataBrowserCore: ItemTable
 import Grafico
+import Makie
 using Grafico: Analysis, Fit, ITEM, PlotTheme, Points, Result, Graphic,
     category, column, grouping, is_y_scale, mappings, scale_categories, scale_kinds, setting, taken
 import Tables
@@ -108,7 +110,7 @@ function Base.which(value::Workspace.Computation{<:Analysis})
 end
 
 export ItemPlot, MakieView, GraficoView
-public item_plots
+public item_plots, figure
 public read_plot_file, write_plot_file
 
 end

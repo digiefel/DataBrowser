@@ -94,36 +94,44 @@ const EMPTY_PLOT = Graphic(Grafico.PlotLine[]; header=Grafico.mapping())
     read(workspace, view::MakieView) -> NamedTuple
     read(workspace, view::GraficoView) -> NamedTuple
 
-What `view` shows: the plot that draws its items, and the items it draws, as [`fitting`](@ref)
-gives them, and `files`, the files of the project whose code makes the plot. The figure is `Grafico.figure(content.plot, workspace, content.drawn)`, once
-`content.waiting` is empty. `read` loads no data and returns at once: it asks the workspace for the
-items that are not computed yet, and gives them in `waiting`.
+What `view` shows: `figure`, the Makie figure of its plot and its items, or `nothing` while items
+are still computing or when no plot draws them. `read` returns at once: it asks the workspace for
+the items that are not computed yet, and gives them in `waiting`. Besides, it gives `drawn`, the
+items that the figure draws; `failed`, the items that failed, which it leaves out; `labels`, the
+labels of the plots that fit the items, or `nothing` for a `GraficoView`; and `files`, the files of
+the project whose code makes the plot.
 
 A `MakieView` draws the plot of `item_plots` with the label of its state `plot`, or the first one.
 A `GraficoView` draws the plot of its file, or else the plot that a script gave it, or else an
 empty plot for the plot editor. A plot made by `@plot` with data of its own draws no items.
 
 ```julia
-content = read(workspace, MakieView(; items=FixedItems(["a.csv"])))
-Grafico.figure(content.plot, workspace, content.drawn)
+read(workspace, MakieView(; items=FixedItems(["a.csv"]))).figure
 ```
 
-TODO(scale): `fitting` looks at every item at each read. A window that waits for many items read
-only those it waits for, from its last answer.
+TODO(scale): `read` looks at every item each time. A window that waits for many items looked only
+at those it waited for.
 """
 Base.read(workspace, view::MakieView) =
-    (; asked(workspace, fitting(workspace, Workspace.items(workspace, view.items), view.plot))..., files=String[])
+    shown(workspace, fitting(workspace, Workspace.items(workspace, view.items), view.plot), String[])
 function Base.read(workspace, view::GraficoView)
     plot = isempty(view.file) ? something(view.plot, EMPTY_PLOT) : read_plot_file(workspace, view.file)
     ids = reads_items(plot) ? Workspace.items(workspace, view.items) : String[]
-    return (; asked(workspace, fitting(workspace, ids, plot))..., files=isempty(view.file) ? String[] : [view.file])
+    return shown(workspace, fitting(workspace, ids, plot), isempty(view.file) ? String[] : [view.file])
 end
 
-# Ask `workspace` for the items of `found` that nothing asks for yet, and give `found`.
-function asked(workspace, found)
+# What a plot view shows for `found`, the answer of `fitting`, and the files of its plot. A plot made
+# by `@plot` that reads nothing yet draws even without items, so that the user can start it in the
+# plot editor.
+function shown(workspace, found, files::Vector{String})
     isempty(found.asking) || Workspace.processed(workspace, found.asking)
-    return found
+    chosen = found.chosen
+    ready = isempty(found.waiting) && found.plot !== nothing &&
+        (!isempty(found.drawn) || chosen isa Graphic && (!reads_items(chosen) || !Grafico.takes_input(chosen)))
+    made = ready ? figure(found.plot, workspace, found.drawn) : nothing
+    return (; figure=made, found.drawn, found.waiting, found.failed, found.labels, files)
 end
+
 
 """
     read_plot_file(workspace, file::AbstractString) -> Graphic

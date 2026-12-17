@@ -46,30 +46,27 @@ item_plots(::AbstractProject, ::Type)::Vector{ItemPlot} = ItemPlot[]
 
 """
     figure(plot::ItemPlot, workspace, ids) -> Makie.Figure
+    figure(plot::Graphic, workspace, ids) -> Makie.Figure
 
-The figure of a plot that [`item_plots`](@ref) gives, for the items `ids` of `workspace`: the
-figure that `setup` creates, after `draw` drew into it. Both get the data and the metadata of the
+The Makie figure of `plot` for the items `ids` of `workspace`. For a plot that
+[`item_plots`](@ref) gives, the figure that `setup` creates, after `draw` drew into it. Both get the data and the metadata of the
 items. As `workspace[ids]` does, `figure` waits for the items that are not computed yet,
 and throws the error of an item that failed.
 """
-function Grafico.figure(plot::ItemPlot, workspace::Workspace.Workspace, ids::AbstractVector{<:AbstractString})
+function figure(plot::ItemPlot, workspace::Workspace.Workspace, ids::AbstractVector{<:AbstractString})::Makie.Figure
     data = DataBrowserAPI.data(workspace[ids])
     metadata = [DataBrowserAPI.metadata(workspace, x) for x in ids]
-    figure = plot.setup(data, metadata)
-    plot.draw(data, metadata, figure)
-    return figure
+    made = plot.setup(data, metadata)
+    plot.draw(data, metadata, made)
+    return made
 end
 
-"""
-    figure(plot::Graphic, workspace, ids) -> Makie.Figure
-
-The figure of a plot made by `@plot`, for the items `ids` of `workspace`, with the same waits and
-errors as `workspace[ids]`. A plot with data of its own, such as `data(table)`, draws that
-data in place of the items. A plot that reads nothing yet, such as `@plot mapping() begin end`,
-still takes the items, so that an edit in the plot editor, such as a mapping of `:data.V`, draws
-them in the same figure.
-"""
-Grafico.figure(plot::Graphic, workspace::Workspace.Workspace, ids::AbstractVector{<:AbstractString}) =
+# The figure of a plot made by `@plot`, which `Grafico.figure` makes, with the same waits and errors
+# as `workspace[ids]`. A plot with data of its own, such as `data(table)`, draws that data in place
+# of the items. A plot that reads nothing yet, such as `@plot mapping() begin end`, still takes the
+# items, so that an edit in the plot editor, such as a mapping of `:data.V`, draws them in the same
+# figure.
+figure(plot::Graphic, workspace::Workspace.Workspace, ids::AbstractVector{<:AbstractString})::Makie.Figure =
     reads_items(plot) ? Grafico.figure(plot, workspace[ids]) : Grafico.figure(plot)
 
 # Whether a plot made by `@plot` draws the items of a view: when it reads their paths, such as

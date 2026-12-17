@@ -47,11 +47,11 @@ DataBrowserPlots.item_plots(::PlotTestProject, ::Type{PlotTestTrace}) = [ItemPlo
     try
         ## The ids of the traces exist once the source has reported them.
         DataBrowserCore.Workspace.wait_workspace_idle!(workspace)
-        ## `read` gives what a view shows: the plot of its items, and the items it draws.
+        ## `read` gives what a view shows: the Makie figure of the plot of its items.
         found = read(workspace, MakieView(; items=FixedItems(["b", "a"])))
         @test found.labels == ["Traces"]
         @test isempty(found.waiting) && found.drawn == ["b", "a"]
-        drawn = Grafico.figure(found.plot, workspace, found.drawn)
+        drawn = found.figure
         axis = only(filter(c -> c isa Axis, drawn.content))
         @test axis.title[] == "D2, D1"
         @test [length(p[1][]) for p in axis.scene.plots if p isa Lines] == [3, 2]
