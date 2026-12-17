@@ -110,8 +110,6 @@ empty plot for the plot editor. A plot made by `@plot` with data of its own draw
 read(workspace, MakieView(; items=FixedItems(["a.csv"]))).figure
 ```
 
-TODO(scale): `read` looks at every item each time. A window that waits for many items looked only
-at those it waited for.
 """
 Base.read(workspace, view::MakieView) =
     shown(workspace, fitting(workspace, Workspace.items(workspace, view.items), view.plot), String[])
@@ -125,7 +123,7 @@ end
 # by `@plot` that reads nothing yet draws even without items, so that the user can start it in the
 # plot editor.
 function shown(workspace, found, files::Vector{String})
-    isempty(found.asking) || Workspace.processed(workspace, found.asking)
+    isempty(found.waiting) || Workspace.processed(workspace, found.waiting)
     chosen = found.chosen
     ready = isempty(found.waiting) && found.plot !== nothing &&
         (!isempty(found.drawn) || chosen isa Graphic && (!reads_items(chosen) || !Grafico.takes_input(chosen)))
@@ -217,70 +215,38 @@ read(windows, "plot/x/output").messages
 function plot_windows end
 
 """
-    fitting(workspace, ids, chosen, before=nothing) -> NamedTuple
+    fitting(workspace, ids, chosen) -> NamedTuple
 
 What a [`MakieView`](@ref) or a [`GraficoView`](@ref) draws for the items `ids` with the plot
-`chosen`: the label of a plot that [`item_plots`](@ref) gives, or a plot made by `@plot`. The answer comes
-from the table `items` of the workspace alone, which holds the type and the readiness of each
-item: `fitting` computes no item and loads no data. It holds `ids` and `chosen`, and:
+`chosen`: the label of a plot that [`item_plots`](@ref) gives, or a plot made by `@plot`. The
+workspace lists the computed and the failed items among `ids`, as for every view that lists items,
+with a filter on the table `states` (see `page`): `fitting` computes no item and loads no data. It
+holds `ids` and `chosen`, and:
 
 - `plot`, the plot that draws the items, or `nothing` when none does. When `chosen` is a plot made
   by `@plot`, it draws the items of every type. Otherwise `plot` is an [`ItemPlot`](@ref) that
-  [`item_plots`](@ref) gives, by its label, for every type of the items. With `chosen` empty, the
-  plot is the first one by label.
+  [`item_plots`](@ref) gives, by its label, for every type of the computed items. With `chosen`
+  empty, the plot is the first one by label.
 - `labels`, the labels of the plots that every type of the items has, or `nothing` when `chosen`
   is a plot made by `@plot`.
-- `drawn`, the ids of the items that the plot draws: those whose latest version has its result.
+- `drawn`, the ids of the computed items, which the plot draws, in the order of `ids`.
 - `failed`, the ids of the items whose latest version failed. The plot leaves them out.
-- `waiting`, the ids of the items that are not computed yet. It is empty when no plot draws the
-  items.
-- `asking`, the ids among `waiting` that nothing asks the workspace for yet: the view asks for
-  them with `processed`.
+- `waiting`, the ids of the other items, which are not computed yet. It is empty when the computed
+  items have types and no plot draws them.
 
 An item that is not computed yet has the type of its latest version that has a result, which a
 `process` method can change, so its type is not known: it is in `waiting`, and the view finds
-its plot once it is computed. A group is the exception: it counts with the type that it has now,
-because the `process` of a group takes the data of every member, and a view asks for that
-only when a plot draws the group.
+its plot once it is computed.
 
-`before` is an earlier answer. When it has the same `ids` and `chosen` and still waits, `fitting`
-goes through its `waiting` alone, by the id keys of these items in the table `items`, which the
-answer holds in `idkeys`. So a view that waits for many items takes, at each new revision, a few
-nanoseconds for each item that it still waits for, as `select` does while it waits.
-
-TODO(scale): take the time of the items that changed, as `tell!` does.
-
-TODO: a group whose `process` gives it another type finds its plot only once another view or a
-script asked for the group.
+TODO: a selection of groups alone is computed even when no plot draws groups.
 """
-function fitting(workspace, ids::AbstractVector{<:AbstractString}, chosen::Union{AbstractString,Graphic}, before=nothing)
+function fitting(workspace, ids::AbstractVector{<:AbstractString}, chosen::Union{AbstractString,Graphic})
+    computed, errored = Set(in_state(workspace, ids, "computed")), Set(in_state(workspace, ids, "errored"))
+    drawn, failed = String[x for x in ids if x in computed], String[x for x in ids if x in errored]
+    waiting = String[x for x in ids if !(x in computed || x in errored)]
     version = Workspace.published(workspace)
-    columns = version.columns
-    again = before !== nothing && !isempty(before.waiting) && before.chosen == chosen && before.ids == ids
-    drawn, failed = again ? (before.drawn, before.failed) : (String[], String[])
-    types = again ? before.types : Set{Type}()
-    ## `idkeys` holds the id key of each item of `waiting` in the table `items`, so that the next
-    ## call finds its cells without looking up its id. The key of an item that left the workspace
-    ## gives no version.
-    waiting, idkeys, asking, last = String[], Workspace.IdKey[], String[], nothing
-    for (at, x) in enumerate(again ? before.waiting : ids)
-        n = again ? before.idkeys[at] : Workspace.idkey(version, x)
-        T = Workspace.isnone(n) ? Any : columns.type[n]
-        readiness = Workspace.readiness(version.catalog, columns.version[n])
-        if readiness == Workspace.FAILED
-            push!(failed, x)
-        elseif readiness == Workspace.CURRENT
-            ## The items of one type follow each other, mostly.
-            T === last || (push!(types, T); last = T)
-            push!(drawn, x)
-        else
-            T <: AbstractGroup && T !== last && (push!(types, T); last = T)
-            push!(waiting, x)
-            push!(idkeys, n)
-        end
-        readiness in (Workspace.UNPROCESSED, Workspace.OUTDATED) && push!(asking, x)
-    end
-    chosen isa Graphic && return (; ids, chosen, types, plot=chosen, labels=nothing, drawn, failed, waiting, idkeys, asking)
+    types = Set{Type}(version.columns.type[n] for x in drawn for n in (Workspace.idkey(version, x),) if !Workspace.isnone(n))
+    chosen isa Graphic && return (; ids, chosen, plot=chosen, labels=nothing, drawn, failed, waiting)
     ## The plots of every type, by label, in the order of the plots of the first type. A method may
     ## come from a script that ran after this task started.
     plots = ItemPlot[]
@@ -290,6 +256,15 @@ function fitting(workspace, ids::AbstractVector{<:AbstractString}, chosen::Union
     end
     at = findfirst(plot -> isempty(chosen) || plot.label == chosen, plots)
     ## Items that no plot draws are not asked for.
-    isempty(types) || at !== nothing || (empty!(waiting); empty!(idkeys); empty!(asking))
-    return (; ids, chosen, types, plot=at === nothing ? nothing : plots[at], labels=String[plot.label for plot in plots], drawn, failed, waiting, idkeys, asking)
+    isempty(types) || at !== nothing || empty!(waiting)
+    return (; ids, chosen, plot=at === nothing ? nothing : plots[at], labels=String[plot.label for plot in plots], drawn, failed, waiting)
+end
+
+# The items of `ids` whose latest version is in `state` of the table `states`, such as `computed`
+# or `errored`, as the view that `read` reads lists them, with a list for each state.
+function in_state(workspace, ids::AbstractVector{<:AbstractString}, state::String)::Vector{String}
+    isempty(ids) && return String[]
+    found = Workspace.page(workspace; given=collect(String, ids), shelf="all", groupby=nothing,
+        filter="id IN (SELECT id FROM states WHERE state = '$state')", id="$(Workspace.READ_VIEW[])/$state")
+    return found.id[found.passes]
 end
