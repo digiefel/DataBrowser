@@ -357,7 +357,7 @@ function watch!(workspace::Workspace, opened::OpenSource)::Nothing
                 end
             end
             union!(kept, found)
-            report(() -> union!(opened.reported, found))
+            report(() -> (union!(opened.reported, found); union!(opened.seen, found)))
         end
         ## Each source item that the bookkeeper gets goes to the store of its type, where its read
         ## finds it (see `Reported`); the catalog keeps only its type.

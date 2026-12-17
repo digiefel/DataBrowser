@@ -763,6 +763,41 @@ DataBrowserAPI.eager(::NamedStreamProject, ::EngineItem) = true
     end
 end
 
+# Two sources that the test makes report source items, each with its function in `PAIR_REPORT`.
+struct PairSource <: AbstractDataSource
+    name::String
+end
+struct PairProject <: AbstractProject end
+const PAIR_REPORT = Dict{String,Any}()
+DataBrowserAPI.id(s::PairSource) = s.name
+DataBrowserAPI.label(s::PairSource) = s.name
+DataBrowserAPI.sources(::PairProject) = [PairSource("A"), PairSource("B")]
+DataBrowserAPI.watch_source(s::PairSource, on_change; cancel_token) = (PAIR_REPORT[s.name] = on_change; nothing)
+DataBrowserAPI.read(::PairProject, s::PairSource, x::NamedStreamItem) = EngineItem("$(x.name)/read", (source=s.name,), Dict())
+
+@testset "a source item that a second source reports stays with the first, also after its complete batch" begin
+    mktempdir() do depot
+        Base.set_active_project(joinpath(depot, "Project.toml"))
+        try
+            empty!(PAIR_REPORT)
+            ws = W.open_workspace(PairProject())
+            try
+                @test timedwait(() -> length(PAIR_REPORT) == 2, 20) === :ok
+                # A sends its whole list, as a folder does, then B reports the same id.
+                PAIR_REPORT["A"](DataBrowserAPI.SourceChanges([NamedStreamItem("x")]; complete=true))
+                settled(ws)
+                PAIR_REPORT["B"](DataBrowserAPI.SourceChanges([NamedStreamItem("x")]; complete=true))
+                settled(ws)
+                @test data(only(W.materialize_items(ws, ["x/read"]))).source == "A"
+            finally
+                W.close_workspace!(ws)
+            end
+        finally
+            Base.set_active_project(ENVIRONMENT)
+        end
+    end
+end
+
 # The tags file is in the folder of the active environment: under `Pkg.test`, a temporary folder.
 @testset "tags apply to items and are kept in tags.txt" begin
     names(found) = [tag.name for tag in found]

@@ -517,7 +517,8 @@ Trees() = Trees(Dict{String,ViewOrder}(), Dict{Type,Bool}(), false, nothing, 0, 
 
 A source of the project while the project is open: the source as `open_source` gave it, and the
 key of its id; the id keys of the source items that it reported since its last complete batch
-(see `SourceChanges`), and those that are not read, because another source has their ids; whether
+(see `SourceChanges`), those that it reported in this session and still has, and those that are
+not read, because another source has their ids; whether
 it reported a source item that its list lacks, since the last batch; whether it sent a complete
 batch yet, or stopped; its error,
 the last failure that it reported until its next batch, which says whether it has source items that
@@ -528,6 +529,7 @@ mutable struct OpenSource
     const idkey::IdKey
     ## TODO(typed keys): the id keys as integers, which a `BitSet` holds.
     const reported::BitSet
+    const seen::BitSet
     const conflicts::BitSet
     added::Bool
     listed::Bool
@@ -535,7 +537,7 @@ mutable struct OpenSource
     const gives_again::Bool
 end
 OpenSource(source::AbstractDataSource, idkey::IdKey) =
-    OpenSource(source, idkey, BitSet(), BitSet(), false, false, "", Base.invokelatest(which, read, Tuple{typeof(source),Vector{String}}) !==
+    OpenSource(source, idkey, BitSet(), BitSet(), BitSet(), false, false, "", Base.invokelatest(which, read, Tuple{typeof(source),Vector{String}}) !==
         which(read, Tuple{AbstractDataSource,Vector{String}}))
 
 """
