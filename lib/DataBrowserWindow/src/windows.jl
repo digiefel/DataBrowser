@@ -129,7 +129,7 @@ end
 Print a step of the start of WebView2 on standard error, when the environment variable
 `DATABROWSER_WINDOW_TRACE` is set.
 """
-trace(text::String) = TRACE[] && println(Core.stderr, "DataBrowserWindow: ", text)
+trace(text::String) = TRACE[] && print_line(2, "DataBrowserWindow: " * text)
 const TRACE = Ref(false)
 
 """
@@ -172,7 +172,7 @@ end
 function created_controller(handler::Ptr{Cvoid}, result::HRESULT, controller::Ptr{Cvoid})::HRESULT
     trace("created the controller: HRESULT " * string(result))
     if result != 0 || controller == C_NULL
-        println(Core.stderr, "Failed to create the WebView2 controller: HRESULT ", result)
+        print_line(2, "Failed to create the WebView2 controller: HRESULT " * string(result))
         quit_application()
         return 0
     end
@@ -211,7 +211,7 @@ end
 function created_environment(handler::Ptr{Cvoid}, result::HRESULT, environment::Ptr{Cvoid})::HRESULT
     trace("created the environment: HRESULT " * string(result))
     if result != 0 || environment == C_NULL
-        println(Core.stderr, "Failed to start WebView2: HRESULT ", result)
+        print_line(2, "Failed to start WebView2: HRESULT " * string(result))
         quit_application()
         return 0
     end
@@ -257,7 +257,7 @@ function run_application(options::Options)
     library = webview2_library()
     trace("WebView2 library: " * library)
     if isempty(library) || !isfile(library)
-        println(Core.stderr, "WebView2 is not installed: get it from https://developer.microsoft.com/microsoft-edge/webview2/")
+        print_line(2, "WebView2 is not installed: get it from https://developer.microsoft.com/microsoft-edge/webview2/")
         return nothing
     end
     initialized = ccall((:CoInitializeEx, "ole32"), HRESULT, (Ptr{Cvoid}, UInt32), C_NULL, 0x2)  # apartment-threaded

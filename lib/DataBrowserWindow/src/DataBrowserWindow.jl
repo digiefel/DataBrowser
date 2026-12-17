@@ -61,6 +61,28 @@ page_script(options::Options, post::String) =
     "window.databrowserWindow = { postMessage: (text) => " * post * " };\n" * options.script
 
 """
+    print_line(output::Int, text::String)
+
+Write `text` and a line break to standard output (`output` 1) or standard error (`output` 2)
+with the system's own write function. The window's event loop never runs Julia's, so `println`
+could leave the text queued: on Windows a second line to a pipe never left the process.
+"""
+function print_line(output::Int, text::String)
+    line = codeunits(text * "\n")
+    GC.@preserve line begin
+        @static if Sys.iswindows()
+            handle = ccall((:GetStdHandle, "kernel32"), Ptr{Cvoid}, (UInt32,), output == 1 ? 0xFFFFFFF5 : 0xFFFFFFF4)
+            written = Ref{UInt32}(0)
+            ccall((:WriteFile, "kernel32"), Cint, (Ptr{Cvoid}, Ptr{UInt8}, UInt32, Ref{UInt32}, Ptr{Cvoid}),
+                  handle, pointer(line), length(line), written, C_NULL)
+        else
+            ccall(:write, Cssize_t, (Cint, Ptr{UInt8}, Csize_t), output, pointer(line), length(line))
+        end
+    end
+    return nothing
+end
+
+"""
     received_message(text::String)
 
 Print a message of the page on a line of standard output, where the Julia host reads it. The message
@@ -70,8 +92,7 @@ function received_message(text::String)
     if text == "quit"
         quit_application()
     else
-        # Core.stdout writes at once and has a concrete type, as `juliac --trim` needs.
-        println(Core.stdout, text)
+        print_line(1, text)
     end
     return nothing
 end
@@ -123,14 +144,14 @@ end
 function (@main)(args::Vector{String})::Cint
     options = parse_options(args)
     if options === nothing
-        println(Core.stderr, USAGE)
+        print_line(2, USAGE)
         return 2
     end
     @static if Sys.isapple() || Sys.islinux() || Sys.iswindows()
         run_application(options)
         return 0
     else
-        println(Core.stderr, "DataBrowserWindow does not run on this system yet.")
+        print_line(2, "DataBrowserWindow does not run on this system yet.")
         return 1
     end
 end
