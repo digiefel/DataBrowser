@@ -222,7 +222,9 @@ Two processes take part when `open_browser(workspace)` runs:
 The first `open_browser` of a Julia process starts its desktop app, and every later window of that
 Julia process, for the same project or another, opens in the same desktop app. Another Julia process
 starts a desktop app of its own, so two Julia processes, or two versions of DataBrowser, share
-nothing. The windows belong to the Julia process that opened them: when it ends, its windows close.
+nothing. The address of each WebSocket holds a random token that its process makes at start, and
+each process refuses a client whose address lacks it, so other programs of the computer cannot use
+the workspace or the terminals. The windows belong to the Julia process that opened them: when it ends, its windows close.
 After the last window closes, the desktop app ends, and the shells of its terminals with it. Each
 terminal keeps a snapshot of its screen and scrollback in a folder of the first Julia depot, under
 `databrowser/terminals`. In the next session the terminal shows its old screen, with a button that

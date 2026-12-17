@@ -141,7 +141,7 @@ function connect(host, session)
         (t, v) = event(host, name)
         record(session, "host $name", t - host.started; (v === nothing ? () : (Symbol(k) => x for (k, x) in v if k == "compile"))...)
     end
-    client = Client(value["port"])
+    client = Client(value["address"])
     foreach(address -> subscribe(client, address), ("views", "layout", "status", "failed", "inbox", TREE,
         "view/tree/output/selection", "view/tree/state/expanded", "view/metadata/content", DATA))
     foreach(address -> read(client, address), ("layout", "views", "status"))

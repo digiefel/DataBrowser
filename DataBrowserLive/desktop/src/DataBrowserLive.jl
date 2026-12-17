@@ -24,8 +24,9 @@ while Julia is busy.
 databrowser-live --folder FOLDER [--idle-seconds 60]
 ```
 
-The desktop app prints the address of its WebSocket, such as `ws://127.0.0.1:40123`. The Julia
-process connects to it and sends the request `window.open` at the address `window/`, with the
+The desktop app prints the address of its WebSocket, such as `ws://127.0.0.1:40123/<token>`, where
+the token is a random text without which the desktop app refuses a connection. The Julia process
+connects to it and sends the request `window.open` at the address `window/`, with the
 fields of [`NativeWebViews.Options`](@ref): `folder` or `url`, `script` and `title`. The answer is
 the number of the window. `window.close` with the field `window` closes it. A read of `window/`
 gives the numbers of the windows that are open, and its revision goes up each time a window opens
@@ -141,9 +142,9 @@ end
 # they have one.
 function serve(folder::String, idle::Float64, available::Bool)
     windows = Windows(Int[], Dict{Int,Connection}(), ReentrantLock(), 0, available)
-    server, port = start_server(folder, windows)
+    server, address = start_server(folder, windows)
     run_task(@noinline () -> follow_windows(server))
-    print_line(1, "ws://127.0.0.1:" * string(port))
+    print_line(1, address)
     wait_until_closed(server, idle)
     available && NativeWebViews.quit()
     return nothing

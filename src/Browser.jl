@@ -98,13 +98,27 @@ end
 
 
 
-# Send `message` with a new id, and return the channel that receives its answers.
-function start(connection::DesktopApp, message::Dict{String,Any})::Channel{Any}
+# Send `message` with a new id, and return the id and the channel that receives its answers. The
+# channel stays in `connection.answers` until `forget` removes it.
+function start(connection::DesktopApp, message::Dict{String,Any})::Tuple{UInt32,Channel{Any}}
     id = Threads.atomic_add!(connection.last, UInt32(1)) + UInt32(1)
     answers = Channel{Any}(Inf)
     @lock connection.lock connection.answers[id] = answers
     HTTP.WebSockets.send(connection.socket, MsgPack.pack(merge(message, Dict("id" => id))))
-    return answers
+    return id, answers
+end
+
+# Stop waiting for the answers of the message `id`.
+forget(connection::DesktopApp, id::UInt32) = (@lock connection.lock delete!(connection.answers, id); nothing)
+
+# Send `message`, which gets one answer, such as a read or a request, and give that answer.
+function ask(connection::DesktopApp, message::Dict{String,Any})
+    id, answers = start(connection, message)
+    try
+        return take!(answers)
+    finally
+        forget(connection, id)
+    end
 end
 
 """
@@ -113,7 +127,7 @@ end
 Ask the desktop app DataBrowserLive to do what `name` names at `address`, and give the result.
 """
 function request(connection::DesktopApp, address::String, name::String, arguments::Dict{String,Any})
-    answer = take!(start(connection, Dict{String,Any}("op" => "request", "address" => address, "name" => name, "arguments" => arguments)))
+    answer = ask(connection, Dict{String,Any}("op" => "request", "address" => address, "name" => name, "arguments" => arguments))
     get(answer, "op", "") == "error" && error("DataBrowserLive: " * answer["message"])
     return answer["result"]
 end
@@ -161,11 +175,15 @@ function release(app::DesktopApp)
     return nothing
 end
 
+# The browsers that are open. When Julia ends, `close_all` closes them.
+const OPEN_BROWSERS = Set{Browser}()
+
 function Base.close(browser::Browser)
     @lock DESKTOP_APP_LOCK begin
         browser.closed && return nothing
         browser.closed = true
     end
+    @lock OPEN_LOCK delete!(OPEN_BROWSERS, browser)
     if !HTTP.WebSockets.isclosed(browser.app.socket)
         try
             request(browser.app, "window/", "window.close", Dict{String,Any}("window" => browser.window))
@@ -185,16 +203,26 @@ Base.show(io::IO, browser::Browser) = print(io, "Browser(", isopen(browser) ? "o
 # Close `browser` once the user closes its window: the desktop app gives a new revision of `window/`
 # each time a window opens or closes, and a read of `window/` lists the windows that are open.
 function close_with_window(browser::Browser)
-    revisions = start(browser.app, Dict{String,Any}("op" => "subscribe", "address" => "window/"))
-    for _ in revisions
-        browser.closed && return nothing
-        answer = take!(start(browser.app, Dict{String,Any}("op" => "read", "address" => "window/")))
-        browser.window in answer["values"] && continue
+    app = browser.app
+    id, revisions = start(app, Dict{String,Any}("op" => "subscribe", "address" => "window/"))
+    try
+        for _ in revisions
+            browser.closed && return nothing
+            answer = ask(app, Dict{String,Any}("op" => "read", "address" => "window/"))
+            browser.window in answer["values"] && continue
+            close(browser)
+            return nothing
+        end
+        ## The desktop app ended, and the window with it.
         close(browser)
-        return nothing
+    finally
+        forget(app, id)
+        try
+            HTTP.WebSockets.send(app.socket, MsgPack.pack(Dict("op" => "unsubscribe", "id" => id, "address" => "window/")))
+        catch
+            ## The connection closed.
+        end
     end
-    ## The desktop app ended, and the window with it.
-    close(browser)
     return nothing
 end
 
@@ -241,7 +269,7 @@ function open_browser(workspace)::Browser
     window = try
         ## Terminals start in the folder of the workspace.
         folder = realpath(workspace.folder)
-        script = "window.databrowser = 'ws://127.0.0.1:$(port(server))'; window.databrowserTerminals = '$(app.address)'; " *
+        script = "window.databrowser = '$(address(server))'; window.databrowserTerminals = '$(app.address)'; " *
                  "window.databrowserFolder = $(JSON.json(folder)); " *
                  "window.databrowserTerminalOutputs = $(JSON.json(terminal_outputs(workspace)))"
         request(app, "window/", "window.open", Dict{String,Any}("folder" => page(), "script" => script, "title" => "DataBrowser"))
@@ -251,8 +279,15 @@ function open_browser(workspace)::Browser
         rethrow()
     end
     browser = Browser(server, app, window, false)
+    @lock OPEN_LOCK push!(OPEN_BROWSERS, browser)
     ## A closed window leaves no server behind, so the workspace can be shown again.
     errormonitor(Threads.@spawn close_with_window(browser))
-    atexit(() -> close(browser))
     return browser
+end
+
+# Close every browser and server that is open, when Julia ends.
+function close_all()
+    foreach(close, @lock OPEN_LOCK collect(OPEN_BROWSERS))
+    foreach(close, @lock OPEN_LOCK collect(OPEN_SERVERS))
+    return nothing
 end

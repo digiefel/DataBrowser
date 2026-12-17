@@ -600,8 +600,8 @@ browser = open_browser(workspace)
 ```
 
 To start a client yourself, such as the page in a browser, call `DataBrowser.serve(workspace)` in
-place of `open_browser`, and connect the client to `ws://127.0.0.1:<port>`, where the port is
-`DataBrowser.port(server)`. [The runtime interface](runtime-interface.md) describes how a client connects, and
+place of `open_browser`, and connect the client to the address that `DataBrowser.address(server)` gives, such as
+`ws://127.0.0.1:40123/3f9c…`. [The runtime interface](runtime-interface.md) describes how a client connects, and
 `DataBrowserLive/README.md` shows how to start one.
 
 The client shows each view in a *window*, a part of the screen with a title bar, and a view lives

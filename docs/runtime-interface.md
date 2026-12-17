@@ -15,17 +15,20 @@ the protocol through four functions and never builds a message itself.
 `serve(workspace)` offers the runtime interface on a *WebSocket*, a connection that a web page
 opens to a program with `new WebSocket(url)`, and over which both sides send messages at any
 time. The host listens on the address 127.0.0.1, which only programs of the same computer reach,
-at a port that the operating system picks: `DataBrowser.port(server)` gives it.
+at a port that the operating system picks. Since every program of the computer, of any user,
+reaches that port, the address also holds a *token*, a random text that the host makes when it
+starts, and the host refuses a client whose address lacks it. `DataBrowser.address(server)` gives
+the whole address, and `open_browser` hands it to the page of its window.
 
 ```text
-    page of DataBrowserLive ── ws://127.0.0.1:40123 ──▶ the Julia host
+    page of DataBrowserLive ── ws://127.0.0.1:40123/3f9c… ──▶ the Julia host
     (renderers)                    subscribe, read,
                                    write, request
 ```
 
 `open_browser` asks the desktop app DataBrowserLive for a window, and gives its page the address of the
-WebSocket in the variable `window.databrowser`. A page that
-another site serves cannot connect: the host accepts a connection only from the window, from a page
+WebSocket in the variable `window.databrowser`. Besides the token, the host also checks where a
+connection comes from: it accepts one only from the window, from a page
 of a server on the same computer, such as the development server of DataBrowserLive, and from a
 program that is no page.
 
@@ -36,8 +39,8 @@ Every value has an *address*, a string such as `views` or `view/metadata/content
 The *desktop app DataBrowserLive* holds every window that one Julia process opens, and the
 *terminal server*, which runs the processes of the terminals and keeps their screens. The Julia
 process starts it as a child process, and it ends when the last of those windows closes. It speaks
-the runtime interface on a WebSocket of its own, which the page connects to directly; its address is
-in `window.databrowserTerminals`. The page therefore sends every address that starts with
+the runtime interface on a WebSocket of its own, which the page connects to directly; its address,
+with a token that the desktop app makes, is in `window.databrowserTerminals`. The page therefore sends every address that starts with
 `terminal/` to the desktop app, and every other address to the host:
 
 ```text

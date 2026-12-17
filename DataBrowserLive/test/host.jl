@@ -45,7 +45,7 @@ visualize!(workspace, PlotView(; items=selection(tree)); id="plot")
 
 server = serve(workspace)
 # The checks read the address of the runtime interface from this line.
-println("Runtime interface at ws://127.0.0.1:", DataBrowser.port(server))
+println("Runtime interface at ", DataBrowser.address(server))
 while !isinteractive() && isopen(server)
     sleep(1)
 end

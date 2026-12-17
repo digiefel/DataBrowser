@@ -23,8 +23,10 @@ the output:
 julia -m TerminalServer --folder FOLDER [--idle-seconds 60]
 ```
 
-The program prints the address of its WebSocket, such as `ws://127.0.0.1:40123`, on a line of
-standard output. When a server of the same folder already runs, the program prints the address of
+The program prints the address of its WebSocket, such as `ws://127.0.0.1:40123/<token>`, on a
+line of standard output. The *token* is a random text that the server makes when it starts, and it
+refuses a client whose address lacks it: every program of the computer reaches the port, but only
+the programs that the address is given to can use the terminals. When a server of the same folder already runs, the program prints the address of
 that server and ends, so DataBrowser starts the program each time it needs the server. The server
 ends when it has had no running process and no page connected for `--idle-seconds`, 60 by default,
 or when a page sends the request `server.stop`.
@@ -59,6 +61,7 @@ module TerminalServer
 
 import HTTP
 import LibGhostty
+import Random
 import Reseau
 using Reseau: TCP
 
@@ -261,6 +264,7 @@ mutable struct Server{W}
     const connections::Vector{Connection}
     const lock::ReentrantLock
     const windows::W
+    const token::String
     stopping::Bool
 end
 
@@ -654,6 +658,31 @@ function handle(server::Server, connection::Connection, bytes::Vector{UInt8})
     return nothing
 end
 
+# A new random token of 32 hexadecimal digits. Every program of this computer can reach the port of
+# the server, so a client must also give the token as the path of the address, as in
+# `ws://127.0.0.1:40123/<token>`. Only the process that started the server, and the pages that it
+# gives the address to, know the token.
+new_token()::String = bytes2hex(rand(Random.RandomDevice(), UInt8, 16))
+
+# Whether the path `given` is `/` and the token, in a time that does not depend on the first
+# character where they differ, so that a program cannot guess the token one character at a time.
+function same_token(given::AbstractString, token::String)::Bool
+    expected = codeunits("/" * token)
+    bytes = codeunits(given)
+    length(bytes) == length(expected) || return false
+    difference = 0x00
+    for i in eachindex(expected)
+        difference |= bytes[i] ⊻ expected[i]
+    end
+    return difference == 0x00
+end
+
+# The path of an HTTP request, from its first line, such as `GET /<token> HTTP/1.1`, or "".
+function request_path(request::String)::String
+    words = split(first(split(request, "\r\n")), ' ')
+    return length(words) >= 2 ? String(words[2]) : ""
+end
+
 # The origins of the pages that may connect: the window of NativeWebViews, a page of a server on
 # this machine, and a client that is no page, which sends no origin. A page of any other site that
 # the user visits in a browser could otherwise type into the terminals.
@@ -727,7 +756,7 @@ function serve(server::Server, socket::TCP.Conn)
         end
         request = String(received[1:last(stop)])
         key = header(request, "sec-websocket-key")
-        if isempty(key) || !trusted(header(request, "origin"))
+        if isempty(key) || !same_token(request_path(request), server.token) || !trusted(header(request, "origin"))
             write(socket, "HTTP/1.1 403 Forbidden\r\nContent-Length: 0\r\nConnection: close\r\n\r\n")
             return nothing
         end
@@ -772,17 +801,18 @@ function accept_pages(server::Server, listener::TCP.Listener)
     end
 end
 
-# The file that holds the port of the server of a folder.
-port_file(folder::String) = joinpath(folder, "server.port")
+# The file that holds the address of the server of a folder, with its token. Only the user who
+# started the server may read it.
+address_file(folder::String) = joinpath(folder, "server.address")
 
 # The address of the server of `folder` that runs, or "".
 function running(folder::String)::String
-    text = isfile(port_file(folder)) ? strip(read(port_file(folder), String)) : ""
-    port = tryparse(Int, text)
-    port === nothing && return ""
+    address = isfile(address_file(folder)) ? String(strip(read(address_file(folder), String))) : ""
+    found = match(r"^ws://127\.0\.0\.1:(\d+)/[0-9a-f]+$", address)
+    found === nothing && return ""
     try
-        close(TCP.connect(TCP.loopback_addr(port)))
-        return "ws://127.0.0.1:" * string(port)
+        close(TCP.connect(TCP.loopback_addr(parse(Int, found.captures[1]))))
+        return address
     catch
         return ""
     end
@@ -822,26 +852,31 @@ function stop_server(server::Server)
         process = terminal.process
         process === nothing || hang_up(process)
     end
-    rm(port_file(server.folder); force=true)
+    rm(address_file(server.folder); force=true)
     return nothing
 end
 
 """
-    start_server(folder::String, windows) -> (Server, Int)
+    start_server(folder::String, windows) -> (Server, String)
 
-Start the server of `folder` on a free port of this machine, write the port into the folder, and
-accept pages in a task. Return the server and its port.
+Start the server of `folder` on a free port of this machine, with a new token, and accept pages in a
+task. Return the server and its address, such as `ws://127.0.0.1:40123/<token>`, which the server
+also writes into the file `server.address` of the folder, readable only by the user.
 """
-function start_server(folder::String, windows::W)::Tuple{Server{W},Int} where {W}
+function start_server(folder::String, windows::W)::Tuple{Server{W},String} where {W}
     listener = TCP.listen(TCP.loopback_addr(0))
     bound = TCP.addr(listener)
     bound isa TCP.SocketAddrV4 || error("the server listens on no address")
-    port = Int(bound.port)
-    write(port_file(folder), string(port))
-    server = Server(folder, Dict{String,Terminal}(), Connection[], ReentrantLock(), windows, false)
+    token = new_token()
+    address = "ws://127.0.0.1:" * string(Int(bound.port)) * "/" * token
+    ## The file is empty while its permissions change, so no other user reads the token.
+    touch(address_file(folder))
+    chmod(address_file(folder), 0o600)
+    write(address_file(folder), address)
+    server = Server(folder, Dict{String,Terminal}(), Connection[], ReentrantLock(), windows, token, false)
     run_task(@noinline () -> accept_pages(server, listener))
     run_task(@noinline () -> follow_folders(server))
-    return server, port
+    return server, address
 end
 
 """
@@ -898,8 +933,8 @@ function (@main)(args::Vector{String})::Cint
         return 0
     end
     detach_from_parent()
-    server, port = start_server(folder, NoWindows())
-    println(Core.stdout, "ws://127.0.0.1:" * string(port))
+    server, address = start_server(folder, NoWindows())
+    println(Core.stdout, address)
     wait_until_idle(server, idle)
     return 0
 end

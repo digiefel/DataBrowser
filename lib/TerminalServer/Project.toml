@@ -6,12 +6,14 @@ authors = ["Davide Lombardo <dlombardo32@gmail.com>"]
 [deps]
 HTTP = "cd3eb016-35fb-5094-929b-558a96fad6f3"
 LibGhostty = "08e2f1e5-3231-41f2-9243-f84e401e8d8b"
+Random = "9a3f8284-a2c9-5f02-9a11-845980a1fd5c"
 Reseau = "802f3686-a58f-41ce-bb0c-3c43c75bba36"
 
 [sources]
-LibGhostty = {url = "https://github.com/digiefel/LibGhostty.jl", rev = "v0.1.0"}
+LibGhostty = {rev = "v0.1.0", url = "https://github.com/digiefel/LibGhostty.jl"}
 
 [compat]
 HTTP = "2.17.1"
+Random = "1.11.0"
 Reseau = "1.7.2"
 julia = "1.13"

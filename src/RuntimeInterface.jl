@@ -66,6 +66,7 @@ using Arrow: Tables
 import HTTP
 import JSON
 import MsgPack
+import Random
 
 # A cell as an Arrow column can hold it: numbers, strings and lists of them stay, a pair becomes
 # the JSON text of the list of its two values, as `databrowser.toml` holds it, and any other value,
@@ -167,25 +168,46 @@ end
 """
     RuntimeServer
 
-The server that `serve` returns. `port(server)` gives the port of its WebSocket, and `close` ends
-it, with its connections, its REPLs and its plot windows.
+The server that `serve` returns. `address(server)` gives the address of its WebSocket, and `close`
+ends it, with its connections, its REPLs and its plot windows.
 """
 struct RuntimeServer
     websocket::HTTP.WebSockets.Server
+    token::String
     repls::REPLs
     windows::Any
 end
 
 """
-    port(server::RuntimeServer) -> Int
+    address(server::RuntimeServer) -> String
 
-The port of the WebSocket of `server`, on the address 127.0.0.1.
+The address of the WebSocket of `server`, such as `ws://127.0.0.1:40123/<token>`, where the token
+is the random text that `serve` made. A client must connect to the whole address.
 """
-port(server::RuntimeServer)::Int = parse(Int, last(split(HTTP.WebSockets.server_addr(server.websocket), ':')))
+address(server::RuntimeServer)::String =
+    "ws://" * HTTP.WebSockets.server_addr(server.websocket) * "/" * server.token
+
+# Whether the path `given` is `/` and `token`, in a time that does not depend on the first
+# character where they differ, so that a program cannot guess the token one character at a time.
+function same_token(given::AbstractString, token::String)::Bool
+    expected = codeunits("/" * token)
+    bytes = codeunits(given)
+    length(bytes) == length(expected) || return false
+    difference = 0x00
+    for i in eachindex(expected)
+        difference |= bytes[i] ⊻ expected[i]
+    end
+    return difference == 0x00
+end
 
 Base.isopen(server::RuntimeServer) = !HTTP.WebSockets._server_shutting_down(server.websocket)
 
+# The servers that are open. When Julia ends, `close_all` closes them.
+const OPEN_SERVERS = Set{RuntimeServer}()
+const OPEN_LOCK = ReentrantLock()
+
 function Base.close(server::RuntimeServer)
+    @lock OPEN_LOCK delete!(OPEN_SERVERS, server)
     close(server.websocket)
     close(server.repls)
     close(server.windows)
@@ -195,9 +217,11 @@ end
 """
     serve(workspace; port=0) -> RuntimeServer
 
-Offer the runtime interface of `workspace` on a WebSocket at `ws://127.0.0.1:<port>`, and return
-the server at once. With the port 0, the operating system picks a free one, which `port(server)`
-gives. A client that connects there, such as the page of DataBrowserLive, lists the views of the
+Offer the runtime interface of `workspace` on a WebSocket at `ws://127.0.0.1:<port>/<token>`, and
+return the server at once. With the port 0, the operating system picks a free one. The *token* is a
+random text that `serve` makes, and the server refuses a client whose address lacks it: every
+program of this computer reaches the port, but only the programs that get the address from
+`address(server)` can use the workspace and its REPLs. A client that connects there, such as the page of DataBrowserLive, lists the views of the
 workspace, follows their values and writes to them. `close` on the returned server ends every
 connection. `serve` opens no window: `open_browser` does.
 
@@ -207,7 +231,7 @@ workspace = open_workspace(project)
 tree = visualize!(workspace, TreeView())
 visualize!(workspace, MetadataTable(; selection=selection(tree)))
 server = DataBrowser.serve(workspace)
-DataBrowser.port(server)  # 40123
+DataBrowser.address(server)  # "ws://127.0.0.1:40123/3f9c…"
 # ...
 close(server)
 ```
@@ -218,7 +242,9 @@ figure of its own. `close` on the returned server also closes these windows.
 function serve(workspace; port::Integer=0)::RuntimeServer
     windows = DataBrowserPlots.plot_windows(workspace)
     repls = REPLs()
-    websocket = HTTP.WebSockets.listen!("127.0.0.1", port; check_origin=(_, origin) -> trusted(origin)) do socket
+    token = bytes2hex(rand(Random.RandomDevice(), UInt8, 16))
+    allowed(request, origin) = same_token(request.target, token) && trusted(origin)
+    websocket = HTTP.WebSockets.listen!("127.0.0.1", port; check_origin=allowed) do socket
         ## The interactive thread is the one that answers. A task of another thread wakes that
         ## thread for each message, which takes 0.05 to 0.1 ms: ten times the round trip of a
         ## small message.
@@ -226,8 +252,8 @@ function serve(workspace; port::Integer=0)::RuntimeServer
         ## interactive thread; give such a read to another thread.
         wait(errormonitor(Threads.@spawn :interactive answer(workspace, repls, windows, socket)))
     end
-    server = RuntimeServer(websocket, repls, windows)
-    atexit(() -> close(server))
+    server = RuntimeServer(websocket, token, repls, windows)
+    @lock OPEN_LOCK push!(OPEN_SERVERS, server)
     return server
 end
 

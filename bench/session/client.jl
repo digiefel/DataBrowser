@@ -16,8 +16,8 @@ struct Client
     changed::Threads.Condition
     count::Ref{Int}
 end
-function Client(port::Integer)
-    socket = HTTP.WebSockets.open("ws://127.0.0.1:$port")
+function Client(address::String)
+    socket = HTTP.WebSockets.open(address)
     client = Client(socket, Dict{String,Int}(), Dict{Int,String}(), Dict{Int,Dict}(), Dict{Int,Vector{UInt8}}(), Threads.Condition(), Ref(0))
     errormonitor(@async begin
         try

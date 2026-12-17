@@ -51,6 +51,8 @@ include("RuntimeInterface.jl")
 include("Browser.jl")
 include("Precompile.jl")
 
+__init__() = atexit(close_all)
+
 # The project
 export define_project, register_item!, register_collection!, register_csv!
 # The workspace and its window

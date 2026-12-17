@@ -75,7 +75,7 @@ function _precompile_browser(workspace, ids)::Nothing
     end
     asked = count(message -> message["op"] == "read", messages)
     server = serve(workspace)
-    HTTP.WebSockets.open("ws://127.0.0.1:$(port(server))") do socket
+    HTTP.WebSockets.open(address(server)) do socket
         ## A server that stops answering ends the workload with an error, rather than precompilation
         ## waiting for ever.
         timer = Timer(_ -> close(socket), 60)

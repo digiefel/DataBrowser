@@ -78,9 +78,15 @@ shows_size(text) = Sys.iswindows() ? occursin(Regex("Lines:" * GAP * "33"), text
         program = `$command --folder $folder --idle-seconds 30`
         server = open(program)
         address = readline(server)
-        @test startswith(address, "ws://127.0.0.1:")
+        @test occursin(r"^ws://127\.0\.0\.1:\d+/[0-9a-f]{32}$", address)
         ## A second start finds the server that runs.
         @test readchomp(program) == address
+        ## The server refuses an address without its token, or with another one, and only the user
+        ## reads the file that holds it.
+        port = split(address, '/')[3]
+        @test_throws Exception HTTP.WebSockets.open(identity, "ws://" * port)
+        @test_throws Exception HTTP.WebSockets.open(identity, "ws://" * port * "/" * "0"^32)
+        Sys.iswindows() || @test filemode(joinpath(folder, "server.address")) & 0o077 == 0
 
         page = Page(address)
         @test ask(page, 1, Dict("op" => "read", "address" => "terminal/a/status"))["fields"][1]["value"] == "absent"
@@ -128,7 +134,7 @@ shows_size(text) = Sys.iswindows() ? occursin(Regex("Lines:" * GAP * "33"), text
         wait(server)
         @test success(server)
         @test isdir(joinpath(folder, "a.output"))
-        @test !isfile(joinpath(folder, "server.port"))
+        @test !isfile(joinpath(folder, "server.address"))
     end
 end
 
