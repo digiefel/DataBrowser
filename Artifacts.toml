@@ -4,8 +4,8 @@ git-tree-sha1 = "27cf61ab50478cd6d3c805f1a698efdc582c0d2d"
 os = "macos"
 
     [[databrowser_live.download]]
-    sha256 = "1d41c01aecd20ab5fa286bcc22eeed332754d7588ae10993dbeea786f7d70fc5"
-    url = "https://github.com/digiefel/DataBrowser/releases/download/live-06b4342b0c0c/databrowser-live-aarch64-apple-darwin.tar.gz"
+    sha256 = "697a785310d47941a42c138648fed6b84843fb644ffd66336b674335adc2e5d7"
+    url = "https://github.com/digiefel/DataBrowser/releases/download/build-ca8ef4d2c443/databrowser-live-aarch64-apple-darwin.tar.gz"
 [[databrowser_live]]
 arch = "x86_64"
 git-tree-sha1 = "6079bc7979ffb6df8ce240962407cf7ea3ec6dd7"
@@ -13,5 +13,5 @@ libc = "glibc"
 os = "linux"
 
     [[databrowser_live.download]]
-    sha256 = "c6ff62672b82a240e5ab618d8e0c8afc1d20e8fbc3f71396df7668b912d44517"
-    url = "https://github.com/digiefel/DataBrowser/releases/download/live-06b4342b0c0c/databrowser-live-x86_64-linux-gnu.tar.gz"
+    sha256 = "6f6084861232a2af394f8d9c501f5d39877cca61e16c0d605ee282e0bfd8838b"
+    url = "https://github.com/digiefel/DataBrowser/releases/download/build-ca8ef4d2c443/databrowser-live-x86_64-linux-gnu.tar.gz"
