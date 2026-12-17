@@ -1,5 +1,5 @@
 # Tests of the window program. The tests of files and options run everywhere; the tests that open a
-# window run on macOS, each in a process of its own, as the Julia host runs the program. The page of
+# window run where a display exists, each in a process of its own, as the Julia host runs the program. The page of
 # each test reports back with messages, which the program prints on standard output.
 using DataBrowserWindow
 using DataBrowserWindow: page_file, mime_type, parse_options, Options
@@ -62,9 +62,10 @@ function run_window(folder::String, script::String; timeout = 60)
     return fetch(reader), time() - started
 end
 
-const POST = "window.webkit.messageHandlers.databrowserWindow.postMessage"
+const POST = "window.databrowserWindow.postMessage"
 
-if Sys.isapple()
+# On Linux the window needs a display; in a headless session, run the tests under `xvfb-run`.
+if Sys.isapple() || Sys.iswindows() || (Sys.islinux() && (haskey(ENV, "DISPLAY") || haskey(ENV, "WAYLAND_DISPLAY")))
     @testset "window" begin
         mktempdir() do parent
             folder = mkpath(joinpath(parent, "page"))
@@ -75,6 +76,7 @@ if Sys.isapple()
             write(joinpath(folder, "main.js"), """
                 import { answer } from './other.js';
                 const post = (text) => $POST(text);
+                window.addEventListener('unhandledrejection', (event) => { post('error ' + event.reason); post('quit'); });
                 post('first ' + window.databrowser);
                 post('module ' + answer);
                 await WebAssembly.instantiateStreaming(fetch('./empty.wasm'));
@@ -93,7 +95,9 @@ if Sys.isapple()
             @test "wasm" in lines
             @test "missing 404" in lines
             @test "escape 404" in lines
-            @test "gpu true" in lines
+            @test !any(startswith("error"), lines)
+            # WebKitGTK has no WebGPU in the builds of Linux distributions yet.
+            Sys.islinux() || @test "gpu true" in lines
         end
     end
 end

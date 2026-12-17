@@ -8,12 +8,6 @@ struct CGRect
     height::Float64
 end
 
-"""The scheme of the address at which the window serves the files of the page."""
-const SCHEME = "databrowser"
-
-"""The name under which the page sends messages: `window.webkit.messageHandlers.databrowserWindow`."""
-const MESSAGE_HANDLER_NAME = "databrowserWindow"
-
 const OPTIONS = Ref{Options}()
 const APPLICATION = Ref{id}(nil)
 const APP_DELEGATE_CLASS = Ref{id}(nil)
@@ -32,17 +26,17 @@ function did_finish_launching(self::id, cmd::Ptr{Cvoid}, notification::id)::Cvoi
     return nothing
 end
 
-# Print each message of the page on a line of standard output; "quit" ends the program.
 function received_script_message(self::id, cmd::Ptr{Cvoid}, controller::id, message::id)::Cvoid
-    text = julia_string(@msg id message "body")
-    if text == "quit"
-        @msg Cvoid APPLICATION[] "terminate:" nil::id
-    else
-        # Core.stdout writes at once and has a concrete type, as `juliac --trim` needs.
-        println(Core.stdout, text)
-    end
+    received_message(julia_string(@msg id message "body"))
     return nothing
 end
+
+"""
+    quit_application()
+
+End the program: AppKit closes the windows and exits the process.
+"""
+quit_application() = @msg Cvoid APPLICATION[] "terminate:" nil::id
 
 # Answer a request of the web view for a file of the page.
 function start_url_scheme_task(self::id, cmd::Ptr{Cvoid}, webview::id, task::id)::Cvoid
@@ -163,11 +157,10 @@ function open_window(options::Options)::id
         @msg Cvoid configuration "setURLSchemeHandler:forURLScheme:" handler::id nsstring(SCHEME)::id
     end
     controller = @msg id configuration "userContentController"
-    if !isempty(options.script)
-        # Injection time 0 is the start of the document, before the page's own scripts.
-        script = @msg id (@msg id objc_class("WKUserScript") "alloc") "initWithSource:injectionTime:forMainFrameOnly:" nsstring(options.script)::id 0::Int true::Bool
-        @msg Cvoid controller "addUserScript:" script::id
-    end
+    # Injection time 0 is the start of the document, before the page's own scripts.
+    source = page_script(options, WEBKIT_POST)
+    script = @msg id (@msg id objc_class("WKUserScript") "alloc") "initWithSource:injectionTime:forMainFrameOnly:" nsstring(source)::id 0::Int true::Bool
+    @msg Cvoid controller "addUserScript:" script::id
     @msg Cvoid controller "addScriptMessageHandler:name:" new_object(MESSAGE_HANDLER_CLASS[])::id nsstring(MESSAGE_HANDLER_NAME)::id
     # Web Inspector, opened with the context menu or from Safari's Develop menu.
     preferences = @msg id configuration "preferences"
@@ -185,7 +178,7 @@ function open_window(options::Options)::id
     @msg Cvoid window "setContentView:" webview::id
     @msg Cvoid window "center"
 
-    url = isempty(options.folder) ? options.url : "$SCHEME://localhost/index.html"
+    url = isempty(options.folder) ? options.url : SCHEME * "://localhost/index.html"
     request = @msg id objc_class("NSURLRequest") "requestWithURL:" (@msg id objc_class("NSURL") "URLWithString:" nsstring(url)::id)::id
     @msg id webview "loadRequest:" request::id
     @msg Cvoid window "makeKeyAndOrderFront:" nil::id

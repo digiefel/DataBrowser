@@ -98,9 +98,9 @@ end
 Load a system framework, such as `"AppKit"`, so that its classes exist.
 """
 function load_framework(name::String)
-    path = "/System/Library/Frameworks/$name.framework/$name"
+    path = "/System/Library/Frameworks/" * name * ".framework/" * name
     RTLD_NOW_GLOBAL = Cint(0x2 | 0x8)
     handle = ccall(:dlopen, Ptr{Cvoid}, (Cstring, Cint), path, RTLD_NOW_GLOBAL)
-    handle == C_NULL && error("Failed to load the framework $path")
+    handle == C_NULL && error("Failed to load the framework " * path)
     return nothing
 end
