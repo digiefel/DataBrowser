@@ -57,6 +57,9 @@ DataBrowserAPI.kind(::Type{PlotView}) = :plot
 
 # `databrowser.toml` keeps no plot made by `@plot`, which can hold functions and data: the state
 # `file` keeps the path of the code of a plot instead.
+# TODO: splitting a window and undoing a close also go through this saved form, so a plot that a
+# script made and the plot editor never changed is lost there, and after a reopen without the
+# script (docs/plans/saving-windows.md).
 Workspace.stored(::Graphic) = ""
 
 """
