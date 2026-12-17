@@ -1281,6 +1281,8 @@ function recycle_computation!(workspace::Workspace, c::ComputationKey)::Nothing
         column[c] = column.default
     end
     haskey(catalog.errors, c) && (catalog.errors = Base.delete(catalog.errors, c); push!(catalog.written.notes, c))
+    ## The source item that the computation lost is not the one of the next computation that takes the key.
+    delete!(catalog.lost, c)
     push!(catalog.free_computations, c)
     return nothing
 end

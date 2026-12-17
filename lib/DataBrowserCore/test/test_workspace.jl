@@ -703,6 +703,66 @@ DataBrowserAPI.eager(::StreamProject, ::EngineItem) = true
     end
 end
 
+# A stream whose source items have ids of their own, and which reports them when the test calls
+# `STREAM_REPORT[]`, such as a new source item in place of a lost one.
+struct NamedStreamItem <: AbstractDataSourceItem
+    name::String
+end
+struct NamedStream <: AbstractDataSource end
+struct NamedStreamProject <: AbstractProject end
+const STREAM_REPORT = Ref{Any}(nothing)
+DataBrowserAPI.id(::NamedStream) = "named stream"
+DataBrowserAPI.label(::NamedStream) = "named stream"
+DataBrowserAPI.id(s::NamedStreamItem) = s.name
+DataBrowserAPI.label(s::NamedStreamItem) = s.name
+DataBrowserAPI.fingerprint(s::NamedStreamItem) = s.name
+DataBrowserAPI.sources(::NamedStreamProject) = [NamedStream()]
+DataBrowserAPI.watch_source(::NamedStream, on_change; cancel_token) = (STREAM_REPORT[] = on_change; nothing)
+DataBrowserAPI.read(::NamedStreamProject, ::NamedStream, s::NamedStreamItem) = EngineItem("$(s.name)/read", (x=[1],), Dict())
+DataBrowserAPI.process(::NamedStreamProject, i::EngineItem{:read}) = EngineItem{:processed}(replace(i.key, "read" => "processed"), (x=i.data.x .* 2,), Dict())
+DataBrowserAPI.eager(::NamedStreamProject, ::EngineItem) = true
+
+@testset "a source item that leaves takes its lost read with it" begin
+    mktempdir() do depot
+        Base.set_active_project(joinpath(depot, "Project.toml"))
+        try
+            report(items...; removed=String[]) = STREAM_REPORT[](DataBrowserAPI.SourceChanges(NamedStreamItem[items...], removed))
+            ws = W.open_workspace(NamedStreamProject())
+            try
+                @test timedwait(() -> STREAM_REPORT[] !== nothing, 20) === :ok
+                report(NamedStreamItem("a"))
+                settled(ws)
+                @test data(only(W.materialize_items(ws, ["a/processed"]))).x == [2]
+            finally
+                W.close_workspace!(ws)
+            end
+            # In a new session the values of "a" are gone with the memory, and the stream does not
+            # report "a" again. A change of `read` runs the read of "a" again, which ends with
+            # `LostSourceItem`, so its request fails. Then "a" leaves and "b" comes.
+            STREAM_REPORT[] = nothing
+            @eval DataBrowserAPI.read(::NamedStreamProject, ::NamedStream, s::NamedStreamItem) = EngineItem("$(s.name)/read", (x=[1 + 0],), Dict())
+            ws = W.open_workspace(NamedStreamProject())
+            try
+                @test timedwait(() -> STREAM_REPORT[] !== nothing, 20) === :ok
+                settled(ws)
+                @test_throws Exception W.materialize_items(ws, ["a/processed"])
+                # The computations of "a" leave, and the next computation that takes the key of its
+                # read, such as the read of a new source item, does not count as lost.
+                report(; removed=["a"])
+                settled(ws)
+                @test isempty(ws.catalog.lost)
+                report(NamedStreamItem("b"))
+                settled(ws)
+                @test data(only(W.materialize_items(ws, ["b/processed"]))).x == [2]
+            finally
+                W.close_workspace!(ws)
+            end
+        finally
+            Base.set_active_project(ENVIRONMENT)
+        end
+    end
+end
+
 # The tags file is in the folder of the active environment: under `Pkg.test`, a temporary folder.
 @testset "tags apply to items and are kept in tags.txt" begin
     names(found) = [tag.name for tag in found]
