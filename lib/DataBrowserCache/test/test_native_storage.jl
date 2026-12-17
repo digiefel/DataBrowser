@@ -104,3 +104,37 @@ end
         close(store)
     end
 end
+
+@testset "a reopened DuckDB store replaces, deletes and prunes values that it did not read" begin
+    mktempdir() do dir
+        path = joinpath(dir, "values.duckdb")
+        item(id, x) = TableItem(id, (x=[x],), Dict{Symbol,Any}(:x => x))
+        store = DuckDBStore(path)
+        write(store, 1, item("a", 1.0))
+        write(store, 2, TextItem("text", "removed", Dict()))
+        write(store, 3, item("a", 3.0))
+        write(store, 5, item("b", 5.0))
+        close(store)
+        # The store opens without reading these values, so each change finds them by key.
+        store = DuckDBStore(path)
+        write(store, 1, item("a", 9.0))
+        delete!(store, TextItem, 2)
+        # The revision 3 of the item "a" is an earlier version, which closing deletes.
+        DataBrowserCache.prune!(store, Dict{Type,Set{UInt64}}(TableItem => Set{UInt64}([1, 5])))
+        close(store)
+        store = DuckDBStore(path)
+        @test read(store, TableItem, 1).data.x == [9.0]
+        @test read(store, TableItem, 1).metadata[:x] == 9.0
+        @test read(store, TableItem, 5).data.x == [5.0]
+        @test !haskey(store, TextItem, 2)
+        @test !haskey(store, TableItem, 3)
+        close(store)
+        # No rows of the deleted values stay in the file.
+        DuckDB = DataBrowserCache.DuckDB
+        database = DuckDB.DB(path)
+        count(table) = only(DuckDB.DBInterface.execute(database, "SELECT count(*) AS n FROM $table")).n
+        @test [count(table) for table in ("item_data", "stored_item_types", "stored_item_metadata", "stored_values")] == [2, 2, 2, 0]
+        @test count("payload_0") == 2
+        DuckDB.DBInterface.close!(database)
+    end
+end

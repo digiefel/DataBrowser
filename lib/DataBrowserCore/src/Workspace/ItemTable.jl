@@ -235,7 +235,7 @@ Base.getindex(workspace::Workspace, x::AbstractString)::AbstractDataItem = only(
 
 function Base.getindex(workspace::Workspace, ids::AbstractVector{<:AbstractString})::ItemTable
     version = wait_processed(workspace, ids)
-    return ItemTable(workspace, version, (@atomic workspace.shared), Int32[idkey(version, x) for x in ids])
+    return ItemTable(workspace, version, (@atomic workspace.shared), IdKey[idkey(version, x) for x in ids])
 end
 
 """
@@ -332,8 +332,8 @@ end
 # of the cells, and of each vector in them, so that a change to the `ItemTable` leaves the version
 # as it is. The metadata of an item sits in each metadata column at the `ItemKey` of its latest
 # value that has a result, the column `value` of the table `items`. An item without such a value has
-# the key `NO_RESULT`, where every metadata column holds `missing`.
-function ItemTable(workspace::Workspace, version::Version, shared::Shared, idkeys::Vector{Int32}; every::Bool=false)
+# the key `NO_ITEM`, where every metadata column holds `missing`.
+function ItemTable(workspace::Workspace, version::Version, shared::Shared, idkeys::Vector{IdKey}; every::Bool=false)
     copied(cells, at=idkeys) = eltype(cells)[(cell = cells[n]; cell isa Vector ? copy(cell) : cell) for n in at]
     columns, ids = version.columns, copied(version.columns.id)
     at = copied(columns.value)

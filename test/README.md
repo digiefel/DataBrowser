@@ -150,16 +150,30 @@ per item of the first opening at 40,000 items. `close_s` is the time in seconds 
 workspace, which saves the index and writes the `DuckDBStore` file; it fails above 5 s, whatever the
 number of items. `reopen_us_per_item` is the time per item to open the workspace again from that
 index until it is idle. `process0_bytes_per_item` and `reopen_bytes_per_item` are the bytes that all
-threads allocate per item in the same two openings.
+threads allocate per item in the same two openings. The measurements of the reopen have no limit
+here: the large reopen below has its own.
 
-The overhead of the workspace has a budget: a fixed cost per item of about 3 µs and 2,000 bytes,
-whatever the project's code and the size of its results. The benchmark fails when the bytes per item
-of either opening exceed 2,000; allocations do not depend on the machine. Time is noisy, so it fails
+The overhead of the first opening has a budget: a fixed cost per item of about 3 µs and 2,000
+bytes, whatever the project's code and the size of its results. The benchmark fails when its bytes
+per item exceed 2,000; allocations do not depend on the machine. Time is noisy, so it fails
 only above twice the budget, 6 µs per item. `process0_exponent` and `reopen_exponent` are the slopes
 of log(time) against log(number of items) over the three sizes: 1 means the time is proportional to
 the number of items, 2 means it is proportional to its square. Fixed costs weigh more at small
-sizes, so exponents below 1 are common. The workload fails when an exponent is above 1.3. This limit
-leaves room for timing noise and for n log n growth, about 1.1 at these sizes.
+sizes, so exponents below 1 are common. The workload fails when `process0_exponent` is above 1.3.
+This limit leaves room for timing noise and for n log n growth, about 1.1 at these sizes.
+
+A reopen must take the same time whatever the number of items. So the benchmark also opens a large
+workspace once: 1 million items of one row in a `DuckDBStore`, with a tree that selects two of them.
+`reopen_scan_s` is the time of its first opening, which builds it. Then it opens it again:
+
+- `reopen_open_s`: until `open_workspace` returns and lists every item. It fails above 1 s.
+- `reopen_usable_s`: until a simulated client gets what DataBrowserLive asks for when it opens
+  `examples/planets.jl`: the layout, the views and the status, a page of the tree with its states,
+  the tables of group kinds, tags and metadata, the failed items, the inbox, the data of the two
+  selected items, and the metadata of 12 others. It fails above 2 s.
+- `reopen_idle_s`: until every computation is confirmed current, without a limit.
+
+TODO: 10 million items, once the scan that builds the workspace is cheap enough.
 
 The budget holds whatever time the project's code takes. In the other two scans, `process` works for
 some time on each item, allocating as real code does. Each scan runs once in the workspace and once

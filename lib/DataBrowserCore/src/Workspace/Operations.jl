@@ -91,11 +91,7 @@ function modify_workspace!(
                 Workspace(workspace.project, opened, workspace.folder, workspace.locked; rebuild,
                     cache=something(cache, workspace.disk_cache))
             end
-            ## The items that views and scripts assigned stay, such as selections. Without
-            ## `catalog.lmdb`, only the workspace itself has those that no view selects.
-            for (x, value) in (@atomic workspace.catalog.assigned)
-                assign!(fresh, x, value)
-            end
+            assigned = @atomic workspace.catalog.assigned
             ## What a browser keeps of the workspace stays: its lock, its shared state, its views, its
             ## generation. The table `items` comes last, with its catalog: a frame that finds it open
             ## reads the other fields of the rebuilt workspace.
@@ -110,6 +106,10 @@ function modify_workspace!(
             @atomic workspace.work = (0, 0, 0)
             changed!(workspace)
             start!(workspace)
+            ## The items that views and scripts assigned stay, such as selections. Without
+            ## `catalog.lmdb`, only the workspace itself has those that no view selects. The
+            ## bookkeeper assigns them once it has finished opening.
+            onbookkeeper(() -> foreach(((x, value),) -> assign!(workspace, x, value), assigned), workspace)
         catch
             workspace.closed = true
             try
@@ -158,12 +158,17 @@ end
 # while a job runs. Without an interactive thread, as with `--threads=4,0`, Julia runs them on the
 # default threads.
 function start!(workspace::Workspace)::Nothing
+    start_workers!(workspace)
+    return nothing
+end
+
+# Start the tasks that serve windows and scripts, and those that watch the sources and the code of
+# the project, once the bookkeeper has finished opening (see `finish_opening!`).
+function start_tasks!(workspace::Workspace)::Nothing
     track_task!(workspace, Threads.@spawn answer!(workspace.items, workspace))
-    track_task!(workspace, Threads.@spawn write_items!(workspace.items, workspace))
     @atomic workspace.views.closed = false
     track_task!(workspace, Threads.@spawn :interactive tell!(workspace.views, workspace))
     track_task!(workspace, Threads.@spawn save!(workspace.views, workspace))
-    start_workers!(workspace)
     track_task!(workspace, Threads.@spawn :interactive record!(workspace.timeline, workspace))
     foreach(opened -> track_task!(workspace, Threads.@spawn watch!(workspace, opened)), workspace.sources)
     track_task!(workspace, watch_code(workspace))
@@ -199,7 +204,7 @@ function stop!(workspace::Workspace)::Nothing
     items, catalog = workspace.items, workspace.catalog
     stamp = workspace.catalog_file === nothing ? UInt64(0) : rand(UInt64(1):typemax(UInt64))
     try
-        write_items!(items, Version(catalog, catalog.errors, WorkspaceCounts(), (@atomic items.version).generation),
+        write_items!(workspace, Version(catalog, catalog.errors, WorkspaceCounts(), (@atomic items.version).generation),
             union!(items.unwritten, workspace.changed))
         edit!(fetch(items.table), (@atomic workspace.shared).tags.assignments)
     catch error
@@ -208,17 +213,20 @@ function stop!(workspace::Workspace)::Nothing
     end
     close(fetch(items.table), stamp)
     try
-        if workspace.cache.persistent
-            close_catalog!(workspace, stamp)
+        ## A workspace that closes before it finished opening has not read all its values, so the
+        ## stores keep every value.
+        if workspace.cache.persistent && workspace.pending_sources === nothing
             ## TODO(catalog): the catalog plan replaces this pass over every value with the notes
-            ## of the values that each store must forget (see docs/plans/catalog.md).
+            ## of the values that each store must forget (see docs/plans/catalog.md). The pass reads
+            ## every page of the values from `catalog.lmdb`, before it closes.
             ## The stores delete the earlier versions of the values, which a session that saved no
             ## `catalog.lmdb` leaves behind. A workspace without that file leaves the stores as they
             ## are, for the file of the project.
             catalog, live = workspace.catalog, Dict{Type,Set{UInt64}}()
-            for v in eachindex(catalog.value_revision)
+            for v in eachkey(ItemKey, catalog.values)
                 catalog.value_revision[v] == 0 || push!(get!(Set{UInt64}, live, catalog.value_type[v]), catalog.value_revision[v])
             end
+            close_catalog!(workspace, stamp)
             foreach(place -> place === nothing || DataBrowserCache.prune!(place, live), unique(values(workspace.stores.by_type)))
         end
         close(workspace.stores)
@@ -292,13 +300,49 @@ end
 Internal. The task that takes the source items of the source `opened` from [`watch_source`](@ref): the
 bookkeeper applies each batch with [`apply!`](@ref), the batches found when the workspace opens and
 those that come later alike. A failure of the source shows in the status of the workspace.
+
+The bookkeeper compares a large batch with the catalog in slices of at most `SLICE_NS`, so that
+between two slices it serves windows and scripts, as when a source with a million files opens.
 """
 function watch!(workspace::Workspace, opened::OpenSource)::Nothing
     token = get_token(workspace.cancel_source)
     report(f) = is_cancellation_requested(token) || onbookkeeper(() -> (f(); changed!(workspace)), workspace)
+    function take(changes)
+        changes isa SourceError && return report(() -> opened.error = changes.message)
+        catalog, upserts, upserted, gone = workspace.catalog, changes.upserts, String[], String[]
+        ## The removals come first, as when an id is both removed and upserted in one batch.
+        isempty(changes.removals) || report(() -> apply!(workspace, opened, SourceChanges(empty(upserts), changes.removals, false)))
+        ## The source items of the batch, 64 at a time until the slice ends.
+        next = 1
+        while next <= length(upserts) && !is_cancellation_requested(token)
+            report() do
+                stop = time_ns() + SLICE_NS
+                while next <= length(upserts) && time_ns() < stop
+                    part = next:min(next + 63, length(upserts))
+                    append!(upserted, upsert_batch!(workspace, opened, view(upserts, part)))
+                    next = last(part) + 1
+                end
+            end
+        end
+        ## After a complete batch, the source items of this source that it did not report since its
+        ## last complete batch leave.
+        ## TODO(catalog): this reads the owner of every item, and so every page of the items.
+        x, scanned = 1, !changes.complete
+        while !scanned && !is_cancellation_requested(token)
+            report() do
+                stop = time_ns() + SLICE_NS
+                while x <= length(catalog.ids) && time_ns() < stop
+                    owner = catalog.owner[IdKey(x)]
+                    owner == opened.idkey && IdKey(x) != opened.idkey && !(x in opened.reported) && push!(gone, catalog.ids[IdKey(x)])
+                    x += 1
+                end
+                scanned = x > length(catalog.ids)
+            end
+        end
+        report(() -> apply!(workspace, opened, SourceChanges(empty(upserts), String[], changes.complete); upserted, gone))
+    end
     try
-        watch_source(opened.source, changes -> report(() -> changes isa SourceError ?
-            (opened.error = changes.message) : apply!(workspace, opened, changes)); cancel_token=token)
+        watch_source(opened.source, take; cancel_token=token)
     catch error
         error isa OperationCanceledException && return nothing
         @error "The source failed" source=id(opened.source) exception=(error, catch_backtrace())
