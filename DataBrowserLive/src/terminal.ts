@@ -1,5 +1,5 @@
 // A terminal belongs to the client: the command `terminal.new` gives it an id, and a window of the
-// layout shows it as `terminal/<id>`. Its process runs in the terminal server, which owns the
+// layout shows it as `terminal/<id>`. Its process runs in the program DataBrowserLive, which owns the
 // addresses that start with `terminal/` followed by the id of the terminal:
 //
 //     terminal/<id>/status ──▶ start the shell of the user when the server does not hold the terminal

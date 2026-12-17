@@ -23,8 +23,8 @@ at a port that the operating system picks: `DataBrowser.port(server)` gives it.
                                    write, request
 ```
 
-`open_browser` starts the window of DataBrowserLive, a program of the package NativeWebViews, and
-gives the page the address of the WebSocket in the variable `window.databrowser`. A page that
+`open_browser` asks the program DataBrowserLive for a window, and gives its page the address of the
+WebSocket in the variable `window.databrowser`. A page that
 another site serves cannot connect: the host accepts a connection only from the window, from a page
 of a server on the same computer, such as the development server of DataBrowserLive, and from a
 program that is no page.
@@ -33,14 +33,23 @@ Every value has an *address*, a string such as `views` or `view/metadata/content
 *revision*, a number that increases each time the value changes;
 [Addresses and revisions](views.md#Addresses-and-revisions) lists them.
 
-The *terminal server*, a program that runs the processes of the terminals and keeps their output,
-owns the addresses that start with `terminal/`; [Terminals](#Terminals) describes them. It runs in
-a process of its own, so that the shells keep running when the Julia host restarts. Each project
-has its own terminal server, which keeps the output of the terminals in
-`databrowser.terminals/<hash>` in the folder of the project, where the hash stands for the folder
-and the name of the project.
-TODO: the terminal server speaks the runtime interface over a WebSocket of its own, which the page
-connects to directly; until then, nothing starts it.
+The *program DataBrowserLive* holds every window of DataBrowserLive on the computer and the
+*terminal server*, which runs the processes of the terminals and keeps their output. The program
+runs in a process of its own and speaks the runtime interface on a WebSocket of its own, which the
+page connects to directly; its address is in `window.databrowserTerminals`. The page therefore
+sends every address that starts with `terminal/` to the program, and every other address to the
+host:
+
+```text
+    page of DataBrowserLive ── window.databrowser ──────────▶ the Julia host
+                            ── window.databrowserTerminals ─▶ the program DataBrowserLive
+                                                              terminal/..., window/
+```
+
+So the terminals keep working while the host is busy, and the shells keep running when the host
+ends. [Terminals](#Terminals) describes the addresses of the terminals, and [Windows](#Windows) those
+of the windows. The program keeps the output of the terminals in a scratch space of DataBrowser in
+the first Julia depot.
 
 A value travels as bytes in the answer to a read, also a large array.
 TODO: the host reads a stored array in place, from a file that the host and the client both
@@ -294,7 +303,8 @@ The host answers with the `result`, or with an error.
                                                       ◀─ 4: {"result":{...}}
 ```
 
-The terminal server has the requests that [Terminals](#Terminals) lists, and the Julia host those
+The program DataBrowserLive has the requests that [Terminals](#Terminals) and [Windows](#Windows)
+list, and the Julia host those
 that [Adding and removing views](#Adding-and-removing-views), [REPLs](#REPLs) and
 [Plot windows](#Plot-windows) list.
 
@@ -341,7 +351,18 @@ The requests of the terminal server:
 The server keeps the output of each terminal in files, and keeps nothing else: after it starts
 again, every terminal is `absent` until a client sends `terminal.start` for it, and the new
 process prints after the last position of the old output.
-`DataBrowserLive/terminal-server/README.md` describes the server and its files.
+The docstring of the package `TerminalServer` describes the server and its files.
+
+### Windows
+
+The program DataBrowserLive owns the address `window/`. A read gives the numbers of the windows that
+are open, as the kind `array`, and the revision goes up each time a window opens or closes, so a
+host learns when the user closes its window.
+
+| Request | At the address | What the program does |
+| --- | --- | --- |
+| `window.open` | `window/` | opens a window on the page of the folder `folder`, or of the address `url`, with the title `title`, and runs the JavaScript `script` in the page before the page's own scripts; the result is the number of the window |
+| `window.close` | `window/` | closes the window numbered `window` |
 
 ### Adding and removing views
 

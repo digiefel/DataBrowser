@@ -28,23 +28,28 @@ already runs for `FOLDER`, it prints the address of the one that runs and ends, 
 program each time it opens a window. The host then sends the request `window.open` at the address
 `window/`, with the fields of [`NativeWebViews.Options`](@ref): `folder` or `url`, `script` and
 `title`. The answer is the number of the window. `window.close` with the field `window` closes it.
+A read of `window/` gives the numbers of the windows that are open, and its revision goes up each
+time a window opens or closes, so the host learns when the user closes its window.
 `FOLDER` keeps the output of the terminals.
 """
 module DataBrowserLive
 
 import NativeWebViews, TerminalServer
 using NativeWebViews: Options, EVENTS, open_window, close_window, run_windows, run_task, print_line
-using TerminalServer: Value, field, text, integer, start_server, wait_until_idle, running, detach_from_parent
+using TerminalServer: Value, map_value, field, text, integer, start_server, wait_until_idle, running, detach_from_parent
 
 """
     Windows
 
-The windows that are open, by number. The requests of pages open and close them on the threads of
-the server, and closes by the user arrive through `NativeWebViews.EVENTS`, so a lock guards them.
+The windows that are open, by number, and `changes`, the count of the windows that opened and
+closed, which is the revision of the address `window/`. The requests of pages open and close
+windows on the threads of the server, and closes by the user arrive through `NativeWebViews.EVENTS`,
+so a lock guards them.
 """
-struct Windows
-    open::Set{Int}
-    lock::ReentrantLock
+mutable struct Windows
+    const open::Vector{Int}
+    const lock::ReentrantLock
+    changes::Int
 end
 
 function TerminalServer.window_request(windows::Windows, name::String, arguments::Value)::Value
@@ -54,7 +59,10 @@ function TerminalServer.window_request(windows::Windows, name::String, arguments
                           title=isempty(text(field(arguments, "title"))) ? "DataBrowser" : text(field(arguments, "title")))
         isempty(options.url) == isempty(options.folder) && error("window.open needs a folder or a url")
         window = open_window(options)
-        @lock windows.lock push!(windows.open, window)
+        @lock windows.lock begin
+            push!(windows.open, window)
+            windows.changes += 1
+        end
         return Value(window)
     elseif name == "window.close"
         close_window(integer(field(arguments, "window"), 0))
@@ -65,19 +73,37 @@ end
 
 TerminalServer.busy(windows::Windows) = @lock windows.lock !isempty(windows.open)
 
-# Forget each window that closes. The messages of the pages need no answer.
-function follow_windows(windows::Windows)
+TerminalServer.window_revision(windows::Windows) = @lock windows.lock windows.changes
+
+function TerminalServer.read_windows(windows::Windows)::Value
+    @lock windows.lock begin
+        count = length(windows.open)
+        return map_value("kind" => Value("array"), "values" => Value(Value[Value(window) for window in windows.open]),
+                         "json" => Value(false), "shape" => Value(Value[Value(count)]), "size" => Value(Value[Value(count)]),
+                         "ranges" => Value(Value[Value(Value[Value(0), Value(count)])]), "revision" => Value(windows.changes))
+    end
+end
+
+# Forget each window that closes, and tell the pages that follow `window/`. The messages of the
+# pages need no answer.
+function follow_windows(server::TerminalServer.Server{Windows})
+    windows = server.windows
     while true
         event = take!(EVENTS)
-        event.kind === :closed && @lock windows.lock delete!(windows.open, event.window)
+        event.kind === :closed || continue
+        @lock windows.lock begin
+            filter!(!=(event.window), windows.open)
+            windows.changes += 1
+        end
+        TerminalServer.notify(server, "window/")
     end
 end
 
 # Serve until the program is idle, then end the event loop of the windows.
 function serve(folder::String, idle::Float64)
-    windows = Windows(Set{Int}(), ReentrantLock())
-    run_task(@noinline () -> follow_windows(windows))
+    windows = Windows(Int[], ReentrantLock(), 0)
     server, port = start_server(folder, windows)
+    run_task(@noinline () -> follow_windows(server))
     print_line(1, "ws://127.0.0.1:" * string(port))
     wait_until_idle(server, idle)
     NativeWebViews.quit()

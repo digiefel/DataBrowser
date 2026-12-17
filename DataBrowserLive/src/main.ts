@@ -18,7 +18,7 @@ import './image'
 import './grid'
 import './smart'
 import './terminal'
-import { connect, whole, type Runtime } from './runtime'
+import { connect, route, whole, type Runtime } from './runtime'
 import { renderers, type View } from './renderer'
 import { commands, keyOf, run } from './commands'
 import { pick } from './picker'
@@ -39,14 +39,17 @@ const fresh = () => crypto.randomUUID().slice(0, 8)
 /** A change of the windows, as undo and redo take it: the layout before and after it, and the focused window in each. */
 type Step = { before: Layout | undefined; after: Layout | undefined; focused: [string, string] }
 
-// The desktop client gives its page the address of its router. A page in a browser reaches the
+// The window of the program DataBrowserLive gives its page two addresses: the Julia host's, for
+// the workspace, and the program's own, for the terminals. A page in a browser reaches the
 // program `databrowser-web`, at its usual port.
 declare global {
   interface Window {
     databrowser?: string
+    databrowserTerminals?: string
   }
 }
-const rt = connect(window.databrowser ?? `ws://${location.hostname}:1421`)
+const host = connect(window.databrowser ?? `ws://${location.hostname}:1421`)
+const rt = window.databrowserTerminals ? route(host, connect(window.databrowserTerminals)) : host
 
 // The drawing of each button: 12 by 12, in the color of the text.
 const icon = (path: string) => `<svg viewBox="0 0 12 12" width="12" height="12" fill="none" stroke="currentColor">${path}</svg>`

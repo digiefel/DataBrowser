@@ -120,7 +120,7 @@ export interface Runtime {
 }
 
 /**
- * The runtime interface of the workspace of the router at `url`, such as `ws://localhost:1421`.
+ * The runtime interface of the server at `url`, such as `ws://127.0.0.1:40123`: a Julia host or the program DataBrowserLive.
  * After the connection ends, it connects again every 200 ms, and sends again the subscriptions
  * and each read and request without a reply.
  */
@@ -213,5 +213,20 @@ export function connect(url: string): Runtime {
     // TODO: keep the capabilities of the `hello` reply, so that a view can disable what the host lacks.
     write: (address, value) => send(pack({ op: 'write', address, value }, { ignoreUndefined: true })),
     request: async (address, name, args = {}) => (await ask({ op: 'request', address, name, arguments: args })).result,
+  }
+}
+
+/**
+ * One runtime interface over two: `terminals` takes the addresses that start with `terminal/`, and
+ * `host` every other address. The program DataBrowserLive holds the terminals, so they keep working
+ * while the Julia host is busy, and the host holds the workspace.
+ */
+export function route(host: Runtime, terminals: Runtime): Runtime {
+  const of = (address: string) => (address.startsWith('terminal/') ? terminals : host)
+  return {
+    subscribe: (address, f) => of(address).subscribe(address, f),
+    read: (address, part) => of(address).read(address, part),
+    write: (address, value) => of(address).write(address, value),
+    request: (address, name, args) => of(address).request(address, name, args),
   }
 }

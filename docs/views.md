@@ -617,9 +617,9 @@ its windows at the address `layout`, so the arrangement is the same after a rest
 
 A window can also show a *terminal*, a shell of the user that starts in the folder of the
 workspace. The command `terminal.new` (Alt+T) opens one in a new window, and closing its last
-window stops it. The shell runs in the *terminal server*, a program of the client that keeps the
-output in the folder `databrowser.terminals`, so the shell keeps running while the client or the
-Julia process restarts. [The runtime interface](runtime-interface.md#Terminals) describes it.
+window stops it. The shell runs in the program DataBrowserLive, which also holds the windows of the
+client and keeps the output of the terminals, so the shell keeps running while the Julia process
+restarts. [The runtime interface](runtime-interface.md#Terminals) describes it.
 
 A window can also show a *REPL* of the workspace: the Julia REPL, running in the Julia process
 that holds the workspace. It runs code in `Main`, where the script that opened the workspace

@@ -141,6 +141,21 @@ Whether `windows` keeps the server running: true while a window is open.
 busy(::NoWindows) = false
 
 """
+    window_revision(windows) -> Int
+
+The revision of the address `window/`, which goes up each time a window opens or closes.
+"""
+window_revision(::NoWindows) = 0
+
+"""
+    read_windows(windows) -> Value
+
+The value of the address `window/`: the array of the numbers of the windows that are open, as a
+read answer of the kind `array` gives it.
+"""
+read_windows(::NoWindows)::Value = error("window/ cannot be read")
+
+"""
     Server{W}
 
 Everything that the server holds. `lock` guards the terminals and the connections, which the
@@ -189,6 +204,7 @@ end
 The current revision of `address`, which is 0 for a terminal that the server does not hold.
 """
 function revision(server::Server, address::String)::Int
+    address == "window/" && return window_revision(server.windows)
     @lock server.lock begin
         id, part = split_address(address)
         part in ("output", "size", "status") || error(address * " has no revisions")
@@ -359,6 +375,7 @@ end
 
 # Read the value at `address`, as the answer of a read gives it.
 function read_value(server::Server, address::String, part::Value)::Value
+    address == "window/" && return read_windows(server.windows)
     @lock server.lock begin
         id, name = split_address(address)
         terminal = get(server.terminals, id, nothing)
@@ -420,7 +437,9 @@ function request(server::Server, address::String, name::String, arguments::Value
         server.stopping = true
         return Value()
     elseif address == "window/"
-        return window_request(server.windows, name, arguments)
+        result = window_request(server.windows, name, arguments)
+        notify(server, "window/")
+        return result
     end
     error("unknown request " * name)
 end
