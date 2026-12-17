@@ -22,7 +22,7 @@ The whole model is:
    read, process      ┌──▶ workspace view ── read(workspace, view) ──┐
         │             │                                              ├─ content ─▶ renderer ─▶ screen
         ▼             │                                              │                │
-    workspace ────────┴──▶ data view ─────── read(data, view) ───────┘                │
+    workspace ────────┴──▶ data view ─────── read(view, data) ───────┘                │
         ▲                        ▲                                                    │
         └── selections, state ───┴── the state to read with, such as a range ─────────┘
 ```
