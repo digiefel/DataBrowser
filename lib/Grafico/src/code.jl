@@ -192,6 +192,9 @@ function Base.show(io::IO, plot::Graphic)
     else
         "mapping()"
     end
+    ## `@plot` draws the header for a block of settings alone, so a plot without lines but with
+    ## settings starts its block with `nothing`, a line that draws nothing.
+    isempty(plot.lines) && !isempty([steps; settings]) && pushfirst!(lines, "nothing")
     block = [steps; lines; settings]
     print(io, "@plot ", header)
     ## A plot without lines keeps its empty block, which `@plot` reads back as no lines.

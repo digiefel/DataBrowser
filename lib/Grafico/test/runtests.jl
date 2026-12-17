@@ -260,3 +260,27 @@ include("test_plotmarks.jl")
 
 
 include("test_annotations.jl")
+
+# A name of `Main` used by plot code, such as a function of the project.
+grafico_code_scale(v) = 10v
+const grafico_code_x = 1
+
+@testset "evaluate_code takes from Main only the names that the code does not give a value" begin
+    @test Grafico.evaluate_code("grafico_code_scale(2)") == 20
+    # Names that the code defines stay its own, and leave those of `Main` as they are.
+    @test Grafico.evaluate_code("grafico_code_x(v) = 2v\ngrafico_code_x(3)") == 6
+    @test Grafico.evaluate_code("grafico_code_scale(v, w) = v + w\ngrafico_code_scale(1, 2)") == 3
+    @test length(methods(grafico_code_scale)) == 1
+    @test Grafico.evaluate_code("[grafico_code_x for grafico_code_x in 1:3]") == [1, 2, 3]
+    @test Grafico.evaluate_code("let grafico_code_x = 5; grafico_code_x end") == 5
+end
+
+@testset "a plot without lines gives itself again through its code, also with settings" begin
+    for code in ("@plot mapping(:a, :b) begin end", "@plot mapping(:a, :b) begin\n    nothing\n    theme(fontsize = 20)\nend")
+        plot = Grafico.evaluate_code(code)
+        @test isempty(plot.lines)
+        @test repr(Grafico.evaluate_code(repr(plot))) == repr(plot)
+    end
+    # A block of settings alone draws the header.
+    @test length(Grafico.evaluate_code("@plot mapping(:a, :b) begin\n    theme(fontsize = 20)\nend").lines) == 1
+end

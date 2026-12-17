@@ -230,7 +230,9 @@ A mapping can draw several values on the vertical axis: `y2`, `y3` and so on are
     mapping(; x=:gap, y=:Rp => "V > 0", y2=:Rm => "V < 0", marker=ydims(), linestyle=ydims())
 
 With a header and a block, each line of the block is a layer of the header, and the layers are
-drawn in order. A line that evaluates to `nothing` or `false` is left out.
+drawn in order. A line that evaluates to `nothing` or `false` is left out. A block of settings
+alone, such as `theme(; fontsize=20)`, draws the header; a line `nothing` before the settings makes a
+plot without lines.
 
     @plot mapping(:gap, :R; color=:Chip) begin
         visual(Scatter; markersize=6)
@@ -240,6 +242,9 @@ drawn in order. A line that evaluates to `nothing` or `false` is left out.
 """
 macro plot(header, block)
     Meta.isexpr(block, :block) || error("@plot takes a header and a `begin ... end` block of layers")
+    ## A line `nothing` draws nothing, and keeps a block of settings from drawing the header.
+    nothing_line = :nothing in block.args
+    block = Expr(:block, filter(!=(:nothing), block.args)...)
     assigned=Symbol[first(line.args) for line in block.args if Meta.isexpr(line,:(=))]
     header, block = keep_function_code(header, assigned), keep_function_code(block, assigned)
     (header,block),wrap_data=bind_plot_inputs((header,block),assigned)
@@ -261,7 +266,7 @@ macro plot(header, block)
     end
     ## A block of settings alone draws the header. An empty block draws nothing, as a new plot of the
     ## plot editor has no lines until the user adds one.
-    isempty(drawn) && !isempty(lines) && push!(drawn, :($PlotLine($InputLine($Layer(), nothing, ()), Symbol[], true)))
+    isempty(drawn) && !isempty(lines) && !nothing_line && push!(drawn, :($PlotLine($InputLine($Layer(), nothing, ()), Symbol[], true)))
     ## A setting reads the result of a named line by its name, such as `annotate(:fit_label, f)`.
     plot = quote
         $(uses(block, :fit) ? :(fit = $Fit) : nothing)
