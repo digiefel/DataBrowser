@@ -219,16 +219,19 @@ function find_or_make!(values::KeyedValues{K,R}, table::Table, key::K, h::UInt64
         found = @atomic table.slots[i]
         if found === FREE
             next = @atomic table.next
-            ## A new key goes to the next table once a move started, so that the move ends.
-            next !== nothing && break
-            make || return nothing
-            if 4 * ((@atomic table.taken) + 1) > 3 * length(table.slots)
-                next_table!(values, table)
-                break
+            next === nothing && !make && return nothing
+            if next === nothing && 4 * ((@atomic table.taken) + 1) <= 3 * length(table.slots)
+                entry = Entry{K,R}(key, h, DELETED, 0)
+                found, done = @atomicreplace table.slots[i] FREE => entry
+                done && ((@atomic table.taken += 1); return entry)
+            else
+                ## A new key goes to the next table once a move started, so that the move ends.
+                ## Every task that looks for the key meets this slot first, so closing it keeps a
+                ## task that saw no next table from making a second entry of the key here.
+                next === nothing && next_table!(values, table)
+                found, done = @atomicreplace table.slots[i] FREE => CLOSED
+                done && break
             end
-            entry = Entry{K,R}(key, h, DELETED, 0)
-            found, done = @atomicreplace table.slots[i] FREE => entry
-            done && ((@atomic table.taken += 1); return entry)
         end
         if found isa Entry{K,R}
             if found.hash == h && isequal(found.key, key)
