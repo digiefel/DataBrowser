@@ -8,6 +8,10 @@
 #     plot/<id>/input     ◀── a message of the viewer, such as the axis limits after a zoom
 #     plot/<id>/size      ◀── the size of the window
 #
+# TODO: the addresses `plot/<id>` are a workaround. A view gives what it shows through its `read`, as
+# docs/plans/views.md section 6.1 plans for the plot views; a window then needs no addresses of its
+# own, and finds no view by its id.
+#
 # The requests `plot.open` and `plot.close` open and close a window. A window of a `GraficoView` that
 # has no plot yet draws an empty one, with the plot editor open, for the user to build. The first
 # edit writes the code to a new file, such as `plots/grafico1.jl`, which the state `file` names.
@@ -24,7 +28,7 @@ import DataBrowserCore, DataBrowserPlots, WgpuMakie
 using DataBrowserCore: subscribe, write!
 using DataBrowserCore.CodeRevisions: code_revision
 using DataBrowserCore.Workspace: CODE_CHANGED, label, processed, revision, shows!
-using DataBrowserPlots: fitting, reads_items, plot_code, plot_of_code, unused_plot_file
+using DataBrowserPlots: GraficoView, ItemPlot, MakieView, fitting, reads_items, plot_code, plot_of_code, unused_plot_file
 using DataBrowserPlots.Grafico: Graphic, PlotLine, takes_input, graphic, mapping
 using WgpuMakie: Makie
 
@@ -55,9 +59,8 @@ mutable struct PlotWindow
     @atomic closed::Bool
     screen::Union{Nothing,WgpuMakie.Screen}
     subscriptions::Vector{Any}
-    # The view that the window shows, and the address of each of its states.
+    # The id of the view that the window shows.
     const view::String
-    const state::Dict{String,String}
 end
 total(window::PlotWindow) = window.dropped + length(window.messages)
 
@@ -190,33 +193,78 @@ function DataBrowserCore.request(windows::PlotWindows, address::AbstractString, 
     return nothing
 end
 
+# What each type of view does in a plot window. The window calls these functions on the view, with
+# the current value of each of its states.
+
 # The plot of a `GraficoView` that has none yet: it maps nothing and has no lines, and draws the
 # items of its view once the user maps their paths in the plot editor, such as `:data.V`. `@plot mapping() begin end` would not do: with
 # an empty block, `@plot` draws the header as a line, and `mapping()` alone fails to draw.
-new_plot() = Graphic(PlotLine[]; header=mapping())
+const EMPTY = Graphic(PlotLine[]; header=mapping())
+
+# The plot that `view` draws: the label of a plot that `item_plots` gives, or a plot made by
+# `@plot`. `loaded` maps the file of a plot to its code and the plot that the code made, so that the
+# code runs again only when it changes.
+plot_of(view::MakieView, workspace, loaded) = view.plot
+function plot_of(view::GraficoView, workspace, loaded)
+    isempty(view.file) && return something(view.plot, EMPTY)
+    code = read(workspace, "file/$(view.file)").text
+    kept = get(loaded, view.file, nothing)
+    kept !== nothing && first(kept) == code && return last(kept)
+    plot = plot_of_code(code, view.file)
+    loaded[view.file] = code => plot
+    return plot
+end
+
+# The file of the plot of `view`, whose changes draw it again, or an empty path.
+plot_file(::MakieView) = ""
+plot_file(view::GraficoView) = view.file
+
+# Give `view`, with the id `id`, the labels of the plots that fit its items: a `MakieView` offers
+# them as the values of its state `plot`.
+offer!(::GraficoView, workspace, id, labels) = nothing
+offer!(view::MakieView, workspace, id, labels) =
+    labels == view.plots || write!(workspace, "view/$id/state/plots", labels)
+
+# Keep `plot`, which an edit in the plot editor made, as the plot of `view`, with the id `id`: write
+# its code to the file of the view, or to a new file at the first edit.
+function edited!(view::GraficoView, workspace, id, plot::Graphic, loaded)
+    file = isempty(view.file) ? unused_plot_file(workspace, id) : view.file
+    code = plot_code(plot)
+    ## The window reads the file again after the write, and finds the plot of the edit.
+    loaded[file] = code => plot
+    write!(workspace, "file/$file", code)
+    isempty(view.file) && write!(workspace, "view/$id/state/file", file)
+end
+
+# What a figure was drawn from, besides its items: a plot that `item_plots` gives, by its label,
+# or a plot made by `@plot`. And the functions whose code makes the figure, so that a new version of
+# them draws it again.
+identity_of(plot::ItemPlot) = plot.label
+identity_of(plot::Graphic) = plot
+code_of(plot::ItemPlot) = Any[plot.setup, plot.draw]
+code_of(plot::Graphic) = Any[plot]
 
 # Show the view `view`, a `MakieView` or a `GraficoView`, in the window `id`. A window that is open
 # starts again with a new figure.
 function open!(windows::PlotWindows, id::String, view::AbstractString, size::Tuple{Int,Int})
     workspace = windows.workspace
-    views = read(workspace, "views").table
-    at = findfirst(==(view), views.id)
-    at !== nothing && views.kind[at] in ("makie", "grafico") || error("The workspace has no MakieView or GraficoView '$view'")
-    inputs, state = views.inputs[at], views.state[at]
-    grafico = views.kind[at] == "grafico"
-    ## The plot of a `GraficoView` without a file or a plot.
-    blank = new_plot()
+    views = workspace.views
+    declared = @lock views.lock get(views.views, view, nothing)
+    declared isa Union{MakieView,GraficoView} || error("The workspace has no MakieView or GraficoView '$view'")
+    ## The view with the current value of each of its states.
+    current() = @lock views.lock Workspace.current_view(views, view)
+    items = "view/$view/input/items"
 
     ## The numbers of the messages go on from those of the window before, so that a late
     ## confirmation of its messages drops none of the new ones.
     before = close!(windows, id)
     window = PlotWindow(size, Vector{UInt8}[], before, before,
-        (; state="loading", message="", failed=Tuple{String,String}[], failures=0), Base.Event(true), false, nothing, [], view, state)
+        (; state="loading", message="", failed=Tuple{String,String}[], failures=0), Base.Event(true), false, nothing, [], view)
     @lock windows.lock windows.windows[id] = window
     foreach(what -> changed(windows, "plot/$id/$what"; bump=what != "output"), ("status", "size", "output"))
 
     function status!(state; message="", failed=String[])
-        explain(x) = (label(workspace, x), String(first(split(read(workspace, inputs["items"]; path=[x]).message, '\n'))))
+        explain(x) = (label(workspace, x), String(first(split(read(workspace, items; path=[x]).message, '\n'))))
         status = (; state, message, failed=Tuple{String,String}[explain(x) for x in first(failed, 100)], failures=length(failed))
         status == window.status && return
         @lock windows.lock window.status = status
@@ -245,9 +293,8 @@ function open!(windows::PlotWindows, id::String, view::AbstractString, size::Tup
     editing = false
     ## The last answer of `fitting`, which the next one starts from, and the size of the figure.
     found, shown = nothing, size
-    ## The file of the plot, its code and the plot that the code made, so that the code runs again
-    ## only when it changes.
-    loaded = ("", "", nothing)
+    ## The code of each file of a plot, and the plot that the code made.
+    loaded = Dict{String,Pair{String,Graphic}}()
     ## The file that wakes the window when it changes, such as after an edit in a text editor, and
     ## the subscription to its address.
     followed, following = "", nothing
@@ -257,30 +304,16 @@ function open!(windows::PlotWindows, id::String, view::AbstractString, size::Tup
         followed, following = file, isempty(file) ? nothing : subscribe(_ -> notify(window.wake), workspace, "file/$file")
     end
     function draw()
-        ## The label of the plot of a `MakieView`. For a `GraficoView`, the plot of its file, or else
-        ## the plot that a script gave it: `read` gives a client only a part of a plot.
-        file = grafico ? @lock(workspace.views.lock, workspace.views.values[state["file"]]) : ""
-        follow(file)
-        chosen = if !grafico
-            @lock workspace.views.lock workspace.views.values[state["plot"]]
-        elseif isempty(file)
-            ## A view without a plot has no address for it.
-            something(@lock(workspace.views.lock, get(workspace.views.values, get(state, "plot", ""), nothing)), blank)
-        else
-            code = read(workspace, "file/$file").text
-            if loaded[1] != file || loaded[2] != code
-                loaded = (file, code, plot_of_code(code, file))
-            end
-            loaded[3]
-        end
+        shown_view = current()
+        follow(plot_file(shown_view))
+        chosen = plot_of(shown_view, workspace, loaded)
         ## A plot with data of its own draws without items.
         has_data = chosen isa Graphic && !reads_items(chosen)
-        ids = has_data ? String[] : read(workspace, inputs["items"]; columns=[:id]).table.id
+        ids = has_data ? String[] : read(workspace, items; columns=[:id]).table.id
         found = fitting(workspace, ids, chosen, found)
         ## The data of the items of the plot stays in the cache while the window shows them.
         shows!(workspace, "plot/$id", found.plot === nothing ? String[] : [found.drawn; found.waiting])
-        ## A client offers these labels as the values of the state `plot` of a `MakieView`.
-        grafico || found.labels == read(workspace, state["plots"]).values || write!(workspace, state["plots"], found.labels)
+        offer!(shown_view, workspace, view, found.labels)
         isempty(found.asking) || processed(workspace, found.asking)
         ## A plot made by `@plot` that reads nothing yet draws even without items, so that the
         ## user can start it in the plot editor.
@@ -290,8 +323,7 @@ function open!(windows::PlotWindows, id::String, view::AbstractString, size::Tup
             clear!()
             return isempty(found.waiting) ? status!("no plot"; found.failed) : status!("loading")
         end
-        plot, roots = found.plot isa Graphic ? (found.plot, Any[found.plot]) : (found.plot.label, Any[found.plot.setup, found.plot.draw])
-        key = (found.drawn, revision(workspace, found.drawn), plot, code_revision(roots).hash)
+        key = (found.drawn, revision(workspace, found.drawn), identity_of(found.plot), code_revision(code_of(found.plot)).hash)
         ## An edit in the plot editor drew the plot of the state `plot` in the figure already.
         if drawn !== nothing && key[1:2] == drawn[1:2] && edited === chosen
             drawn = key
@@ -323,7 +355,7 @@ function open!(windows::PlotWindows, id::String, view::AbstractString, size::Tup
         ## each zoom, pan or reset in the viewer changes the state.
         ## TODO: a write of `limits` from elsewhere shows only in the next figure.
         @lock WgpuMakie.FIGURE_LOCK begin
-            limits = @lock workspace.views.lock workspace.views.values[state["limits"]]
+            limits = shown_view.limits
             for axis in figure.content
                 axis isa Makie.Axis && haskey(limits, place(axis)) || continue
                 x0, y0, x1, y1 = limits[place(axis)]
@@ -331,13 +363,13 @@ function open!(windows::PlotWindows, id::String, view::AbstractString, size::Tup
             end
         end
         Makie.on(screen.axislimits) do (; axis, limits)
-            saved = copy(@lock workspace.views.lock workspace.views.values[state["limits"]])
+            saved = copy(current().limits)
             limits === nothing ? delete!(saved, place(axis)) : (saved[place(axis)] = limits)
-            write!(workspace, state["limits"], saved)
+            write!(workspace, "view/$view/state/limits", saved)
         end
-        ## An edit in the plot editor draws a new plot in the figure, and the view keeps its code in
-        ## the file of the state `file`, so that a new figure, such as for other items, draws it too.
-        ## A plot without a file, such as one that a script gave, gets a new file at its first edit.
+        ## An edit in the plot editor draws a new plot in the figure, and the view keeps it (see
+        ## `edited!`), so that a new figure, such as for other items, draws it too. Only the figure
+        ## of a plot made by `@plot` has an editor.
         source = graphic(figure)
         (editing || chosen isa Graphic && isempty(chosen.lines)) && WgpuMakie.set_editor!(screen, true)
         Makie.on(visible -> editing = visible, screen.editor_visible)
@@ -345,13 +377,7 @@ function open!(windows::PlotWindows, id::String, view::AbstractString, size::Tup
             edited = source[]
             Makie.on(source) do plot
                 edited = plot
-                saved = @lock workspace.views.lock workspace.views.values[state["file"]]
-                file = isempty(saved) ? unused_plot_file(workspace, view) : saved
-                ## The window reads the file again after the write, and finds the plot of the edit.
-                code = plot_code(plot)
-                loaded = (file, code, plot)
-                write!(workspace, "file/$file", code)
-                isempty(saved) && write!(workspace, state["file"], file)
+                edited!(current(), workspace, view, plot, loaded)
             end
         end
         @lock windows.lock window.screen = screen
@@ -384,7 +410,12 @@ function open!(windows::PlotWindows, id::String, view::AbstractString, size::Tup
         ## A window opened again under the same id shows its own items.
         @lock(windows.lock, haskey(windows.windows, id)) || shows!(workspace, "plot/$id", String[])
     end)
-    woken = [subscribe(_ -> notify(window.wake), workspace, address) for address in (inputs["items"], (state[name] for name in ("plot", "file") if haskey(state, name))...)]
+    ## The window draws again when the items or a state of the view change. A state that holds
+    ## nothing, such as the plot of a `GraficoView` without one, has no address.
+    T = typeof(declared)
+    states = ["view/$view/state/$name" for (name, F) in zip(fieldnames(T), fieldtypes(T))
+        if Workspace.role(F) == "state" && getfield(declared, name) !== nothing]
+    woken = [subscribe(_ -> notify(window.wake), workspace, address) for address in [items; states]]
     ## The window can close before it has its subscriptions.
     closed = @lock windows.lock (append!(window.subscriptions, woken); @atomic window.closed)
     closed && foreach(close, woken)
