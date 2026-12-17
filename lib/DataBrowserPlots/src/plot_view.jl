@@ -96,7 +96,8 @@ const EMPTY_PLOT = Graphic(Grafico.PlotLine[]; header=Grafico.mapping())
 
 What `view` shows: `figure`, the Makie figure of its plot and its items, or `nothing` while items
 are still computing or when no plot draws them. `read` returns at once: it asks the workspace for
-the items that are not computed yet, and gives them in `waiting`. Besides, it gives `drawn`, the
+the items that are not computed yet, and gives them in `waiting`. Besides, it gives `plot`, the
+plot that makes the figure, an [`ItemPlot`](@ref) or a plot made by `@plot`; `drawn`, the
 items that the figure draws; `failed`, the items that failed, which it leaves out; `labels`, the
 labels of the plots that fit the items, or `nothing` for a `GraficoView`; and `files`, the files of
 the project whose code makes the plot.
@@ -129,7 +130,7 @@ function shown(workspace, found, files::Vector{String})
     ready = isempty(found.waiting) && found.plot !== nothing &&
         (!isempty(found.drawn) || chosen isa Graphic && (!reads_items(chosen) || !Grafico.takes_input(chosen)))
     made = ready ? figure(found.plot, workspace, found.drawn) : nothing
-    return (; figure=made, found.drawn, found.waiting, found.failed, found.labels, files)
+    return (; figure=made, found.plot, found.drawn, found.waiting, found.failed, found.labels, files)
 end
 
 

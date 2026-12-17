@@ -27,6 +27,7 @@ module DataBrowserPlotsWgpuMakieExt
 import DataBrowserCore, DataBrowserPlots, WgpuMakie
 using DataBrowserCore: subscribe, write!
 using DataBrowserCore: Workspace
+using DataBrowserCore.CodeRevisions: code_revision
 using DataBrowserCore.Workspace: CODE_CHANGED, label, revision, shows!
 using DataBrowserPlots: MakieView, GraficoView, plot_code, unused_plot_file
 using DataBrowserPlots.Grafico: graphic
@@ -228,12 +229,15 @@ function open!(windows::PlotWindows, id::String, view::AbstractString, size::Tup
         screen === nothing || close(screen)
     end
 
-    ## The revision of the content of the view, of the file of its plot and of the code when the
-    ## window last read the view, and after the changes that the window itself made. The window
-    ## reads the view again when one of them is another.
+    ## The revision of the content of the view, of the file of its plot and of the code of its plot
+    ## when the window last read the view, and after the changes that the window itself made. The
+    ## window reads the view again when one of them is another. The code of the plot is that of
+    ## the functions it calls, so a new method elsewhere, such as in the plot editor, changes nothing.
     content = "view/$view/content"
     read_at = nothing
-    stamp() = (revision(workspace, content), isempty(followed) ? 0 : revision(workspace, "file/$followed"), Base.get_world_counter())
+    plot = nothing
+    stamp() = (revision(workspace, content), isempty(followed) ? 0 : revision(workspace, "file/$followed"),
+        plot === nothing ? UInt(0) : code_revision(Any[plot]).hash)
     ## Whether the plot editor is open. It stays open in the next figure, such as for other items,
     ## and opens by itself on a plot that has no lines yet.
     editing = false
@@ -260,13 +264,13 @@ function open!(windows::PlotWindows, id::String, view::AbstractString, size::Tup
             @lock WgpuMakie.FIGURE_LOCK Workspace.contents(workspace, view, (;))
         catch error
             @error "Failed to draw the view '$view' in the plot window '$id'" exception = (error, catch_backtrace())
-            read_at = (at[1], at[2], Base.get_world_counter())
+            read_at = at
             clear!()
             return status!("failed"; message=String(first(split(sprint(showerror, error), '\n'))))
         end
-        ## The code of a plot file that the read ran is no change of the code.
-        read_at = (at[1], at[2], Base.get_world_counter())
+        plot = found.plot
         follow(isempty(found.files) ? "" : only(found.files))
+        read_at = (at[1], stamp()[2:3]...)
         ## The data of the items of the plot stays in the cache while the window shows them.
         shows!(workspace, "plot/$id", [found.drawn; found.waiting])
         ## A client offers these labels as the values of the state `plot` of a `MakieView`.
