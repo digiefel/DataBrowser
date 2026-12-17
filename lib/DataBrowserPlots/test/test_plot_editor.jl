@@ -123,3 +123,21 @@ const windows_under_test = Ref{Any}()
         close_workspace!(workspace)
     end
 end
+
+# The plot of the file of a new plot, read in a workspace that is closed and no longer used.
+function plot_of_closed_workspace(folder::AbstractString)::Grafico.Graphic
+    workspace = open_workspace(EditorTestProject(EditorTestSource(EditorTestSweep[]), folder); cache=false)
+    mkpath(joinpath(folder, "plots"))
+    write(joinpath(folder, "plots", "a.jl"), "@plot mapping(1:3, [2.0, 4.0, 6.0]) begin visual(Lines) end\n")
+    plot = DataBrowserPlots.read_plot_file(workspace, "plots/a.jl")
+    close_workspace!(workspace)
+    return plot
+end
+
+@testset "a closed workspace takes the plots of its files with it" begin
+    kept = length(DataBrowserPlots.PLOT_FILES)
+    @test plot_of_closed_workspace(mktempdir()) isa Grafico.Graphic
+    GC.gc(true)
+    ## Workspaces of the tests above can leave too.
+    @test length(DataBrowserPlots.PLOT_FILES) <= kept
+end

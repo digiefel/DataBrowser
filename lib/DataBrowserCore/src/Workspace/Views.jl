@@ -1183,11 +1183,13 @@ function read(workspace::Workspace, address::AbstractString; path=(), rows=nothi
     at, working = revision(workspace, address), false
     listed(values) = values[within(rows, length(values))]
     if address == "views"
-        declared = @lock views.lock [x => views.views[x] for x in views.order]
-        total, declared = length(declared), listed(declared)
+        total, declared, from = @lock views.lock let declared = [x => views.views[x] for x in views.order]
+            shown = listed(declared)
+            length(declared), shown, [label_from(views, x) for (x, _) in shown]
+        end
         addresses(x, view, asked) = Dict{String,String}(String(name) => "view/$x/$asked/$name"
             for (name, T) in zip(fieldnames(typeof(view)), fieldtypes(typeof(view))) if role(T) == asked && getfield(view, name) !== nothing)
-        labels = @lock views.lock String[view_label(views, x) for (x, _) in declared]
+        labels = String[view_label(found, x) for ((x, _), found) in zip(declared, from)]
         table = (id=String[x for (x, _) in declared], label=labels, kind=String[String(kind(view)) for (_, view) in declared],
             inputs=[addresses(x, view, "input") for (x, view) in declared],
             outputs=[addresses(x, view, "output") for (x, view) in declared],
@@ -1218,7 +1220,7 @@ function read(workspace::Workspace, address::AbstractString; path=(), rows=nothi
     elseif address == "config"
         found = part(JSON.json(settings(workspace.config)); asked...)
     elseif (x = @lock views.lock viewed(views, address, "label")) !== nothing
-        found = part(@lock(views.lock, view_label(views, x)); asked...)
+        found = part(view_label(@lock(views.lock, label_from(views, x)), x); asked...)
     elseif (x = @lock views.lock viewed(views, address)) !== nothing
         found = (; kind=:view, view=@lock(views.lock, stored(workspace, x)))
     elseif (x = @lock views.lock viewed(views, address, "content")) !== nothing
@@ -1695,8 +1697,9 @@ function write!(workspace::Workspace, address::AbstractString, value)::Nothing
         members = picked(found.type, value)
         return post!(() -> assign_selection!(workspace, found.id, members), workspace)
     end
-    ## The view whose state `address` is.
-    stated = nothing
+    ## The view whose state `address` is, and for a state, what gave its label before and after
+    ## the write: a label can follow the states.
+    stated = relabeled = nothing
     @lock views.lock begin
         if address == "layout"
             views.values[address] = value
@@ -1709,11 +1712,9 @@ function write!(workspace::Workspace, address::AbstractString, value)::Nothing
             T, part = fieldtype(typeof(view), name), split(address, '/')[3]
             part == "input" && error("'$address' is an input, which takes its value from $(getfield(view, name))")
             x = split(address, '/')[2]
-            named = view_label(views, x)
+            before = label_from(views, x)
             views.values[address] = T === ViewOutput ? value : taken_state(T, value)
-            T === ViewOutput || (stated = view; raise!(views, "view/$x/content"))
-            ## A label that follows the states is part of the table `views` too.
-            view_label(views, x) == named || raise!(views, "views")
+            T === ViewOutput || (stated = view; relabeled = (x, before, label_from(views, x)); raise!(views, "view/$x/content"))
         end
         raise!(views, address)
         ## The view as a whole changes with each of its values.
@@ -1721,6 +1722,11 @@ function write!(workspace::Workspace, address::AbstractString, value)::Nothing
             raise!(views, whole)
         end
         views.unsaved = true
+    end
+    ## The table `views` holds the label, so a changed label gives it a new revision.
+    if relabeled !== nothing
+        x, before, after = relabeled
+        view_label(before, x) == view_label(after, x) || @lock views.lock raise!(views, "views")
     end
     stated === nothing || stated!(workspace, split(address, '/')[2], stated)
     notify(views.event)
@@ -1755,13 +1761,19 @@ function current_view(views::Views, x::AbstractString)::AbstractView
         for (name, F) in zip(fieldnames(T), fieldtypes(T)))...)
 end
 
-# The label of the view `x`: the one written to its address `view/<x>/label`, or the name that
-# `DataBrowserAPI.label` gives for the view with its current states. A method that fails gives the
-# kind of the view. Under the lock of `views`.
-function view_label(views::Views, x::AbstractString)::String
+# What the label of the view `x` comes from: the label written to its address `view/<x>/label`, or
+# else the view with its current states, which `DataBrowserAPI.label` names. Under the lock of
+# `views`.
+function label_from(views::Views, x::AbstractString)::Union{String,AbstractView}
     written = get(views.values, "view/$x/label", nothing)
-    written === nothing || return written
-    view = current_view(views, x)
+    return written === nothing ? current_view(views, x) : written
+end
+
+# The label of the view `x`, from what `label_from` gave. `DataBrowserAPI.label` is code of a
+# project or a script, which can be slow or wait for the workspace, so it runs outside the lock of
+# `views`. A method that fails gives the kind of the view.
+view_label(written::String, ::AbstractString)::String = written
+function view_label(view::AbstractView, x::AbstractString)::String
     return try
         ## The method may come from a script that ran after this task started.
         String(Base.invokelatest(DataBrowserAPI.label, view))

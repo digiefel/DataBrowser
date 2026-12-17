@@ -33,6 +33,19 @@ DataBrowserAPI.data(wafer::MeasuredWafer) = wafer.name
 DataBrowserAPI.metadata(wafer::MeasuredWafer) = Dict(:lot => "L" * wafer.name, :measured => true)
 DataBrowserAPI.process(::WafersProject, wafer::Wafer) = MeasuredWafer(wafer.name)
 
+# A view whose label reads the workspace in another task and waits for it, as a label that looks
+# something up in the workspace does. The read takes the lock of the views, so the label must run
+# outside that lock.
+struct ReadingView <: DataBrowserAPI.AbstractView
+    name::String
+end
+DataBrowserAPI.kind(::Type{ReadingView}) = :reading
+const READ_WORKSPACE = Ref{Any}(nothing)
+function DataBrowserAPI.label(view::ReadingView)
+    reading = Threads.@spawn read(READ_WORKSPACE[], "layout")
+    return timedwait(() -> istaskdone(reading), 5) === :ok ? view.name : "waited for the workspace"
+end
+
 # The workspace keeps its views in `databrowser.toml`, in the folder of the active environment: a
 # temporary one for these tests.
 Base.set_active_project(joinpath(mktempdir(), "Project.toml"))
@@ -137,6 +150,13 @@ end
         @test read(workspace, "view/code/label").text == "Fit code"
         W.write!(workspace, "view/code/label", "")
         @test read(workspace, "view/code/label").text == "b.jl"
+
+        # The label of a view can read the workspace.
+        READ_WORKSPACE[] = workspace
+        W.visualize!(workspace, ReadingView("Reading a"); id="reading")
+        @test labels()["reading"] == "Reading a"
+        W.write!(workspace, "view/reading/state/name", "Reading b")
+        @test labels()["reading"] == "Reading b" && read(workspace, "view/reading/label").text == "Reading b"
     finally
         W.close_workspace!(workspace)
         rm(joinpath(dirname(Base.active_project()), "databrowser.toml"))

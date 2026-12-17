@@ -141,17 +141,17 @@ path from the folder of `databrowser.toml`, such as `plots/grafico1.jl`. The cod
 """
 function read_plot_file(workspace, file::AbstractString)::Graphic
     code = read(workspace, "file/$file").text
-    key = (objectid(workspace), String(file))
-    kept = @lock PLOT_FILES_LOCK get(PLOT_FILES, key, nothing)
+    kept = @lock PLOT_FILES_LOCK get(get(PLOT_FILES, workspace, Dict()), file, nothing)
     kept !== nothing && first(kept) == code && return last(kept)
     plot = plot_of_code(code, file)
-    @lock PLOT_FILES_LOCK PLOT_FILES[key] = code => plot
+    @lock PLOT_FILES_LOCK get!(Dict{String,Pair{String,Graphic}}, PLOT_FILES, workspace)[String(file)] = code => plot
     return plot
 end
 
-# The code of each file of a plot that `read_plot_file` read, and the plot that the code made, so
-# that the code runs again only when it changes.
-const PLOT_FILES = Dict{Tuple{UInt,String},Pair{String,Graphic}}()
+# For each workspace, the code of each file of a plot that `read_plot_file` read, and the plot that
+# the code made, so that the code runs again only when it changes. A workspace that no one uses any
+# more leaves the dictionary with its plots.
+const PLOT_FILES = WeakKeyDict{Workspace.Workspace,Dict{String,Pair{String,Graphic}}}()
 const PLOT_FILES_LOCK = ReentrantLock()
 
 # The plot that `code`, the text of the file `file`, makes.
