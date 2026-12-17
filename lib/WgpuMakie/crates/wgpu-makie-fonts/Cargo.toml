@@ -12,3 +12,7 @@ crate-type = ["rlib", "cdylib"]
 [dependencies]
 skrifa = { version = "0.44", default-features = false, features = ["std", "autohint_shaping"] }
 vello_cpu = { version = "0.2", default-features = false, features = ["std", "u8_pipeline"] }
+
+# FreeType, built from source, only for the test that compares this crate with it.
+[dev-dependencies]
+freetype-rs = { version = "0.38", features = ["bundled"] }
