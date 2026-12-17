@@ -123,6 +123,7 @@ include("plots/measurement_views.jl")
 
 const PROJECT = define_project(
     "DataBrowserProfilingRuO2";
+    sources=[],
     description="Ferroelectric RuO2test profiling workload",
 )
 

@@ -41,8 +41,7 @@ function computation end
     evaluate(workspace, computation)
 
 The value of `computation`. `evaluate(computation)` calls its function and the functions of its
-inputs. `evaluate(workspace, computation)` reuses the results that the workspace already has, and
-leaves the selection of the workspace as it is.
+inputs. `evaluate(workspace, computation)` reuses the results that the workspace already has.
 """
 function evaluate end
 

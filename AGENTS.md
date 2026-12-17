@@ -31,8 +31,8 @@ These rules apply to every text: replies in chat, documentation, docstrings, com
 messages and the text of the GUI. The skill `docs-fresh-review` holds a copy of them, so change
 both together.
 
-Write the way a person explains something to a colleague. Call things by their everyday names, and
-make each one the subject of the sentences about it:
+Write the way a person explains something to a colleague. Say who or what acts, then what it does,
+and call things by their everyday names:
 
 - "List the items that the tree shows" → "Build the tree"
 - "The lines of the tree could not be made" → "Failed to build the tree"
@@ -41,9 +41,9 @@ When you write documentation, reread each sentence once, as its reader would. Th
 faults most likely to trip a reader, each with sentences that show the fault and its fix. Still, no
 rule justifies a sentence that sounds unnatural.
 
-1. **Explain each term where it first appears.** Say what it is in the same sentence, in familiar
-   words, and with a comparison when one fits; a concrete noun is always clearer than a vague
-   description. When a text needs several new terms, define each one in the example that first
+1. **Explain each term where it first appears.** Say what it is at the end of the same
+   sentence, in familiar words, and with a comparison when one fits; a concrete noun is always
+   clearer than a vague description. When a text needs several new terms, define each one in the example that first
    uses it. Also, mark a term in italics where you define it, and nowhere else.
    - "A place that keeps values" → "A table with one row for each value, as in a spreadsheet"
    - "`Row(3)`" with no explanation → "`Row(3)` is the third row of the table"
@@ -58,12 +58,15 @@ rule justifies a sentence that sounds unnatural.
    - "The cache keeps results, not inputs." → "The cache keeps the result of each computation."
    - "Users are all the same: an admin, a bot and a guest" → "Every user has the same rights,
      whether an admin, a bot or a guest."
-3. **Make the actor the subject of a main clause.** A long opening phrase keeps the reader waiting
-   for the actor, and so do two nouns before their verb.
+3. **Say who or what acts, then what it does.** Never put a description between a subject and its
+   verb. A long opening phrase also keeps the reader waiting for the actor. If the action has a
+   condition, start with a short clause that begins with *if* or *when*.
    - "For an order that has shipped and a cancellation from the customer, the store refunds it" →
      "When a customer cancels an order that has already shipped, the store refunds it."
-   - "the items that the tree shows" → "the items shown by the tree", or "the tree shows the items"
-   - "the files that the user opens" → "the files opened by the user"
+   - "A field that a saved view lacks takes its default value." → "If a saved view has no value for
+     a field, use the default."
+   - "The files opened by the user are locked." → "When the user opens a file, the server locks
+     it."
 4. **Let each word mean one thing at first reading.** Use one term for each thing, the same one the
    code uses. Beyond that, three things make a word ambiguous: a noun used as a verb, above all
    when the text also uses it as a thing; a short word before the context makes it clear; and a
@@ -84,6 +87,32 @@ rule justifies a sentence that sounds unnatural.
    - "Drafts are saved every minute. Attachments have a size limit." → "Drafts are saved every
      minute. There is also a size limit for attachments."
 
+## Diagrams
+
+Explain with diagrams, and use text only for what they can't show. The drawing itself shows what
+each word belongs to and how the parts relate. If a word only sits near the others, the reader has
+to guess. Use real values and say what each part is, so that the diagram makes sense to someone who
+sees nothing else. In a table, say what one row is and fill in a few rows.
+
+```text
+              ┌────────────────────────┐
+              │ The user types "Hello" │
+              └────────────┬───────────┘
+            ┌──────────────┴──────────────┐
+            │ save after each edit        │ save on close
+            ▼                             ▼
+┌───────────────────────┐     ┌───────────────────────┐
+│ file on disk: "Hello" │     │ file on disk: empty   │
+└───────────┬───────────┘     └───────────┬───────────┘
+            │ editor crashes              │ editor crashes
+            ▼                             ▼
+┌───────────────────────┐     ┌───────────────────────┐
+│ reopens with "Hello"  │     │ reopens empty         │
+└───────────────────────┘     └───────────────────────┘
+```
+
+To guide the user through code or changes, use the `code-walk` skill.
+
 ## Commands
 
 ```bash
@@ -98,6 +127,10 @@ the item tree, selection, and the browser UI.
 Project code should not touch cache files, background jobs, or UI state. It is user code: a black box,
 never to be thought about or optimized.
 
+From the REPL alone, a user must be able to discover what exists, for example which plots a project
+has, and browse everything that the GUI allows them to do. Functions that act are not enough: the
+API also needs discovery calls and readable printed output.
+
 When a workspace opens, the package calls the project's `read` for each source item, then `process`
 for every value that a call gives, as long as a method of the project takes it: on an item, on a
 group with the values of its members, and on each member with its group. A result with the id of
@@ -111,11 +144,27 @@ Use [test/README.md](test/README.md) as the authority for package tests, individ
 full verification. While editing, run only relevant tests. Before committing, run full verification
 once; unchanged successful workloads are reused. Skip execution for documentation-only changes.
 
+If any other check or measurement needs a workspace, ask the user where to run it, unless they
+already said where for this task. If an agent runs it, tell the agent to use that place. To reproduce
+a performance problem, use the smallest amount of data that shows it, for example one subfolder, and
+never the user's full data on all threads.
+
+## Performance
+
+**`bench/status.txt` is how we track optimizations.** Its history shows how each one changed
+performance. For every optimization, run the benchmark and include the updated file in the same
+commit, even if a budget check fails. Numbers in a commit message do not replace it. Use scratch
+scripts only to break down where the time goes. Skip the benchmark only if the change has no effect
+or the benchmark does not measure it. If it takes too long to run for each commit, make it smaller.
+
+**Gains must carry over to real projects.** Check them on a real project as well as in the
+benchmark. Ask the user which project to use, unless they already said so for this task. Run the
+check in that project's own folder, through Kaimon in the user's session, never on a stand-in.
+
 ## Work style
 
 Work in small reviewable items. Always clear up confusion. Do not assume. Ask the user whenever there's decisions,
 proposing various options to stimulate ideas. Asking is always better than assuming.
 Conversations are always preferred to long outputs. A question mark is worth 1000 words.
 
-After a turn with changes still pending, propose a series of one or more commits with a simple title.
-Remember to advise the user when a commit or more are due, or overdue.
+Commit verified work without asking, then continue.

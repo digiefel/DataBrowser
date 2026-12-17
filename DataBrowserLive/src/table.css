@@ -1,0 +1,141 @@
+/* The table: every row is 24px high, as ROW_HEIGHT in table.ts, and table.ts gives each cell its place and width. */
+.table .spacer {
+  position: relative;
+  min-width: 100%;
+}
+
+.table .rows {
+  position: absolute;
+  left: 0;
+  min-width: 100%;
+}
+
+.table .row {
+  position: relative;
+  height: 24px;
+  line-height: 24px;
+  font-variant-numeric: tabular-nums;
+}
+
+.table .row > div {
+  position: absolute;
+  top: 0;
+  box-sizing: border-box;
+  height: 24px;
+  padding: 0 8px;
+  overflow: hidden;
+  white-space: nowrap;
+  text-overflow: ellipsis;
+}
+
+.table .row > .number {
+  text-align: right;
+}
+
+/* A path is cut in the middle: its folders give way, and its last part stays. */
+.table .row > .path {
+  display: flex;
+}
+
+.table .path > span {
+  flex: none;
+  max-width: 100%;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+
+.table .path > :first-child {
+  flex: 0 1 auto;
+  min-width: 0;
+}
+
+/* The header stays at the top while the rows scroll under it, and its button stays at the right. */
+.table .header {
+  position: sticky;
+  top: 0;
+  z-index: 1;
+  display: flex;
+  justify-content: flex-end;
+  min-width: 100%;
+  background: var(--background);
+  box-shadow: inset 0 -1px var(--line);
+  color: var(--dim);
+  font-weight: 500;
+  user-select: none;
+}
+
+.table .header > div {
+  box-shadow: inset -1px -1px var(--line);
+}
+
+/* An arrow marks the column that the rows are sorted by. */
+.table .header > [aria-sort] {
+  color: var(--text);
+}
+
+.table .header > [aria-sort]::before {
+  content: '↑ ';
+  color: var(--accent);
+}
+
+.table .header > [aria-sort='descending']::before {
+  content: '↓ ';
+}
+
+/* The grip of a column lies over its right border. */
+.table .grip {
+  position: absolute;
+  top: 0;
+  right: 0;
+  width: 7px;
+  height: 24px;
+  cursor: col-resize;
+}
+
+.table .grip:hover {
+  background: color-mix(in srgb, var(--accent) 35%, transparent);
+}
+
+/* The marker shows where a dragged column goes. */
+.table .marker {
+  position: absolute;
+  top: 0;
+  width: 2px;
+  height: 24px;
+  margin-left: -1px;
+  background: var(--accent);
+}
+
+.table .header > button {
+  position: sticky;
+  right: 0;
+  display: grid;
+  place-items: center;
+  width: 24px;
+  height: 24px;
+  background: var(--background);
+  box-shadow: inset 0 -1px var(--line);
+}
+
+.table .header > button:hover {
+  color: var(--text);
+  background: var(--hover);
+}
+
+.table .rows .row:hover {
+  background: var(--hover);
+}
+
+.table .rows .row.selected {
+  background: var(--selected);
+}
+
+/* The row of an item that failed. */
+.table .rows .row.failed {
+  color: light-dark(#d1343f, #f0616d);
+}
+
+/* The row that the keyboard moves from. */
+.table .rows .row.cursor {
+  box-shadow: inset 2px 0 var(--accent);
+}

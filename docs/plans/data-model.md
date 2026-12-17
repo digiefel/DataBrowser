@@ -6,7 +6,7 @@ members of a selected group, and whether group levels become metadata, remain op
 
 ## Levels of groups as metadata
 
-The browser tree shows groups such as the folders of a `DirectorySource` or the hierarchy levels of
+The tree view shows groups such as the folders of a `DirectorySource` or the hierarchy levels of
 a `DataBrowserRecipes` project. Today a selection lists those groups only by id in its `groups`
 column; under one proposal, their levels appear as metadata too — one `folder` value holding the
 relative path (such as `"72b/L/bigTLM"`) plus the level names defined by a recipe (such as `wafer`
@@ -94,7 +94,7 @@ gate_V   [-2.0, -1.6, …, 2.0]     bias 2    …
 One curve per gate voltage, for each map:
 
 ```julia
-@plot mapping(:bias_V, :data; color=:gate_V', layout=:Device) * visual(Lines)
+@plot mapping(:bias_V, :data; color=:gate_V', wrap=:Device) * visual(Lines)
 ```
 
 `bias_V` runs down the rows and `gate_V'` along the columns, so each entry gets its bias, its gate
@@ -103,7 +103,7 @@ and its item's device: one point per entry.
 A heatmap per map. A heatmap is a grid mark, so it takes the matrix and the two voltage lists whole:
 
 ```julia
-@plot mapping(:bias_V, :gate_V, :data; layout=:Device) * visual(Heatmap)
+@plot mapping(:bias_V, :gate_V, :data; wrap=:Device) * visual(Heatmap)
 ```
 
 The voltage lists may also be cell edges, one entry longer than the matrix side. Without voltages,

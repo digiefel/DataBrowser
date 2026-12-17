@@ -1,6 +1,6 @@
 # Graphics grammar and plot builder
 
-Target design, curated on 21 October 2026. Use AlgebraOfGraphics first.
+Target design, curated on 21 October 2026. Grafico implements the grammar.
 
 The accepted panel and source-editing interactions live in [plot editor](../plot-editor.md).
 [Fitting](fitting.md) owns numerical behavior. [Processing](processing.md) owns shared execution;
@@ -13,7 +13,7 @@ coordinates, facets, guides and themes. It must cover ordinary scientific work b
 images, heatmaps, scattered points, interpolation, distributions and multidimensional data.
 These examples define breadth; they are not claims of complete implementation.
 
-`DataBrowserPlots` must also work with ordinary Julia data without a workspace or GUI. Native
+Grafico must also work with ordinary Julia data without a workspace or GUI. Native
 statistical results and coefficients must be usable without rendering. A workspace plot can
 publish/reuse a tracked computation through the same model as other analysis; defining it in a
 plot must not force the author to write the same calculation again elsewhere.
@@ -182,7 +182,7 @@ section above.
  │    a table with one row per group → data(table) * mapping * visual
  │    the result's roles, such as color, join the mapping, so the legend matches the points
  │
- └─ figure: AlgebraOfGraphics draws every layer, then the legend of this package
+ └─ figure: Grafico draws every layer, then its legend
 ```
 
 `fit` takes
@@ -205,10 +205,86 @@ drawn at 10⁻¹⁰; a column mapped as the half-length of `Errorbars` is a widt
 
 ### Open questions
 - Values named by the place they fill, as `aggregate(y = mean, low = minimum, high = maximum)`.
-  Makie does not name the places of a visual, so the names would come from this package.
+  Makie does not name the places of a visual, so the names would come from Grafico.
 - Points grouped by y, with the values drawn on x, for a visual with `direction = :x`.
-- Where `Result` belongs. It is to move out of this package into Core, as a general record of
+- Where `Result` belongs. It is to move out of Grafico into Core, as a general record of
   what a function produced from which inputs; that design is discussed separately.
+
+## Marks
+
+A *mark* is a drawing built from Grafico's shapes, such as `CircleMark`, `Segment` and
+`TextMark`: `+` puts marks on top of each other, and `T`, `U` and `R` move, scale and rotate them
+([Grafico README](../../lib/Grafico/README.md#graphic-marks)). Marks are the one way to draw on a
+figure. A figure annotation is a mark drawn once, a glyph is a mark drawn once for each row of
+data, and an inset is a whole plot placed as a mark.
+
+The place where the code writes a mark decides which part of the figure holds it:
+
+```julia
+spec = @plot data(df) * mapping(:time, :signal) begin
+    visual(Lines)
+    T(4.2, 2.5) * TextMark("peak")                                # at a point of the data
+    T(0.85rel, 0.06rel) * scalebar                                # in the corner of the panel
+    mapping(:time, :signal, :angle) * visual((x, y, θ) -> T(x, y) * R(θ) * Segment((0, 0), (14px, 0)))
+end
+
+figure(spec + T(0.6, 0.55) * U(0.35) * zoomed)                    # over the whole figure
+```
+
+| Where the code writes the mark | What its numbers are | Drawn |
+|---|---|---|
+| a line of `@plot` | values on the axes, `rel` or `px` | once |
+| `mapping(…) * visual(f)` | values on the axes, `rel` or `px` | once for each row |
+| `figure(plot + mark)` | 0 to 1 of the figure | once |
+
+`scalebar` stands for a mark built from shapes, such as
+`Segment((0, 0), (1, 0)) + T(0.5, 0) * T(0, 4px) * TextMark("1 s")`.
+
+### Units
+
+Each number of a mark can carry its unit, written right after it, as Unitful.jl writes `5m`:
+
+- a plain number is a value on the axis;
+- `0.85rel` is a fraction of the panel, from its left or bottom edge;
+- `14px` is pixels, the unit of `fontsize` and `markersize`.
+
+The unit belongs to each number, not to the mark, because one mark often needs several. A scale
+bar sits in the corner of the panel and is 1 s long; an arrow sits on a data point and is 14 px
+long; a band can run from the edge of the panel to x = 5, as `VSpanMark(0rel, 5)`. Makie reads every
+point of one of its plots in the same `space`, so Grafico converts these numbers into values on the
+axes itself, each time the limits or the size of the panel change.
+
+`T` adds numbers, so a coordinate can have several units, as in `T(x, y) * T(0, 4px)`: 4 px above a
+data point. The leftmost `T` with a value on the axis or a `rel` decides where the coordinate is
+measured from, the zero of the axis or the edge of the panel. Inside `T(0.85rel, 0.06rel)`, the bar
+of the scale bar is then a length of 1 on the axis.
+
+The axis limits include a coordinate only when it is measured from the zero of the axis, so a mark
+in a corner of the panel or a band from its edge never changes them.
+
+### Animation
+
+The place of a mark can be an `Observable`, so the [motion grammar](../../lib/Grafico/README.md#composed-motion)
+moves it with `to`. Once annotations are marks, a label slides along a curve, an arrow
+grows and a region fades in with the same `to`, and no kind of annotation needs code of its own
+for animation.
+
+### Today
+
+The editor's annotate tools add marks to the plot as lines, such as `T(4.2, 1.6) *
+TextMark("Note")` or `VSpanMark(3, 5)`. Dragging a handle of a mark gives the mark a new place with
+`move_mark`, and the code of the plot shows the new numbers.
+Besides marks, Grafico still has two other ways to draw on a figure:
+
+- `AnnotationSpec`, written by `annotate`, which draws the label of a fit. A mark cannot show the
+  result of a fit yet, so the editor has no button for a fit label until it can.
+- `InsetSpec` places a plot in a rectangle given as four numbers.
+
+Only marks can be combined and animated. The work, in order:
+
+1. A mark line shows the result of a fit, such as `T(0.04rel, 0.94rel) * TextMark(f)` for the fit
+   `f` of the same plot, and `annotate` gives way to marks.
+2. `InsetSpec` gives way to a placed plot, such as `T(0.6, 0.55) * U(0.35) * plot`.
 
 ## Open design and implementation work
 
@@ -217,7 +293,7 @@ drawn at 10⁻¹⁰; a column mapped as the half-length of `Errorbars` is a widt
    from the `fit` and `aggregate` lines alone.
 2. Integrate declared computations with Core revisions, invalidation and retained results.
    Standalone use remains possible; workspace integration must not create a private fit cache.
-   Built in part: in the browser, each group of a `fit` or an `aggregate` is a `Computation` of the
+   Built in part: each group of a `fit` or an `aggregate` is a `Computation` of the
    workspace, named by the code of its line and its items, which the workspace computes again when
    one of the items changes. A group whose points the plot no longer has stays in the workspace
    until it closes.
@@ -235,12 +311,12 @@ drawn at 10⁻¹⁰; a column mapped as the half-length of `Errorbars` is a widt
 
 ## Current implementation and evidence
 
-The current package exports `figure`, `@plot`, `@invisible` and `register_plot!`. Its
-AlgebraOfGraphics extension and declaration implementation support the shared-header path and
-named `fit` and `aggregate` results. See the
-[package docstring](../../lib/DataBrowserPlots/src/DataBrowserPlots.jl),
-[declaration implementation](../../lib/DataBrowserPlots/src/declaration.jl) and
-[roadmap](../roadmap.md#0110--core-visualizers).
+Grafico exports `figure`, `@plot`, `@invisible`, `fit` and `aggregate`, and its declaration
+implementation supports the shared-header path and named `fit` and `aggregate` results.
+DataBrowserPlots exports `register_plot!`, which adds plots for a kind of item, and `PlotView`,
+which draws the Grafico plots of the items selected in a workspace. See the [Grafico README](../../lib/Grafico/README.md), the
+[declaration implementation](../../lib/Grafico/src/declaration.jl) and the
+[roadmap](../roadmap.md#0110--views-and-the-desktop-client).
 
 The scratch prototype `work/gui-editing/fit-capture-probe.jl`, which left the repository in commit
 `99e6737` (`git show 00f1e65:work/gui-editing/fit-capture-probe.jl` prints it), explored named dependencies,

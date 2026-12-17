@@ -24,7 +24,7 @@ open.
 ## Members and the call that produced a value
 
 Every value has both its members and the call and inputs that produced it. Today the tree displays
-members; how the browser also displays where a value came from, such as in a second view, remains
+members; how a client also displays where a value came from, such as in a second view, remains
 open.
 
 ## Source metadata

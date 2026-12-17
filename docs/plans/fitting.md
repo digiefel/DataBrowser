@@ -5,7 +5,7 @@ contract. [Graphics](graphics-grammar.md) owns declarations; [processing](proces
 shared execution and [storage](storage.md) owns retained results. Fitting is one analysis operation,
 not the organizing model for every workspace result.
 
-Partly built. `DataBrowserFitting` holds the least-squares solver behind `fit(curve, starts;
+Partly built. Grafico holds the least-squares solver behind `fit(curve, starts;
 xlim)` in `@plot`, which fits one curve for each group of points. Its result gives each parameter
 as the estimate ± one standard error, from the covariance scaled by the residuals, and the
 workspace keeps it until it closes. Bands, the methods `:covariance` and `:deltachi2`,
@@ -152,9 +152,9 @@ All consumers must see one consistent result revision, including background inte
 
 ## Package evaluation and validation
 
-`DataBrowserFitting` uses NonlinearSolve directly: a `NonlinearLeastSquaresProblem` solved with
-Levenberg–Marquardt, and ForwardDiff for the Jacobian of the standard errors. DataBrowserPlots
-loads it on the first fit of a session. Weighted and bounded solves, fixed parameters and status
+The solver in Grafico uses NonlinearSolve directly: a `NonlinearLeastSquaresProblem` solved with
+Levenberg–Marquardt, and ForwardDiff for the Jacobian of the standard errors. Both load with
+Grafico. Weighted and bounded solves, fixed parameters and status
 beyond convergence are not built; CurveFit remains a candidate for them. Load time is not the main
 decision criterion.
 

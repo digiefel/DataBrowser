@@ -1,0 +1,11 @@
+[package]
+name = "terminal-server"
+version = "0.1.0"
+edition = "2021"
+workspace = "../src-tauri"
+description = "Keeps terminal processes alive and their output on disk while clients restart"
+
+[dependencies]
+libc = "0.2"
+portable-pty = "0.9"
+rmpv = "1"

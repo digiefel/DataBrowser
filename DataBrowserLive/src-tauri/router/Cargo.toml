@@ -1,0 +1,11 @@
+[package]
+name = "databrowser-router"
+version = "0.1.0"
+edition = "2021"
+description = "The router of a client: it connects web pages, and sends each address to the host that owns it"
+
+[dependencies]
+futures-util = { version = "0.3", default-features = false, features = ["sink"] }
+rmpv = "1"
+tokio = { version = "1", features = ["net", "rt", "sync"] }
+tokio-tungstenite = "0.26"
