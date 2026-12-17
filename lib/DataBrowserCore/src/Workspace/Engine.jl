@@ -668,9 +668,11 @@ function relieve_memory!(workspace::Workspace)::Nothing
     cache, limit = workspace.stores.cache_values, @atomic workspace.cache_limit
     cache.bytes[] > limit && !(@atomic workspace.dropping) || return nothing
     seconds = IdDict{Type,Float64}(T => total / jobs for (T, (total, jobs)) in workspace.computed)
+    ## The bookkeeper alone changes the tables, so it lists the needed values before the task starts.
+    needed = needed_values(workspace)
     @atomic workspace.dropping = true
     track_task!(workspace, Threads.@spawn try
-        drop!(cache, limit ÷ 4 * 3, needed_values(workspace), seconds)
+        drop!(cache, limit ÷ 4 * 3, needed, seconds)
     catch error
         @error "The workspace could not drop values from memory" exception=(error, catch_backtrace())
     finally
@@ -679,9 +681,8 @@ function relieve_memory!(workspace::Workspace)::Nothing
     return nothing
 end
 
-# The keys of the values that the computations that run or wait to run take from their stores. A task
-# reads them while the bookkeeper changes the tables, so a few can be missing: their values may be
-# dropped, and are then computed again.
+# The keys of the values that the computations that run or wait to run take from their stores. Only
+# the bookkeeper calls it, because it reads the tables that the bookkeeper changes.
 function needed_values(workspace::Workspace)::Set{UInt64}
     catalog, needed = workspace.catalog, Set{UInt64}()
     for c in unfinished_keys(catalog)

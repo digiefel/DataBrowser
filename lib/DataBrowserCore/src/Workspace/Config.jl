@@ -89,8 +89,9 @@ end
 # The bytes of a size such as "1 GB" or "512 MB", the value of the setting `name`.
 function byte_count(text, ::Val{name}=Val(:cache_memory_limit))::Int where {name}
     found = text isa AbstractString ? match(r"^\s*(\d+(?:\.\d+)?)\s*(KB|MB|GB)\s*$"i, text) : nothing
-    found === nothing && throw(ArgumentError("`$name` takes a size such as \"1 GB\" or \"512 MB\", not $(repr(text))"))
-    return round(Int, parse(Float64, found[1]) * 1024.0^findfirst(==(uppercase(found[2])), ("KB", "MB", "GB")))
+    bytes = found === nothing ? 0 : round(Int, parse(Float64, found[1]) * 1024.0^findfirst(==(uppercase(found[2])), ("KB", "MB", "GB")))
+    bytes > 0 || throw(ArgumentError("`$name` takes a size above zero, such as \"1 GB\" or \"512 MB\", not $(repr(text))"))
+    return bytes
 end
 
 # The seconds of a time such as "0.5 s" or "500 ms".
