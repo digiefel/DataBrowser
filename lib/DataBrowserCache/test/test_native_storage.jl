@@ -25,7 +25,7 @@ API.reconstruct(::Type{TextItem}, id::AbstractString, text, metadata::Dict) =
 table(id, values) = TableItem(id, (x=values,), Dict{Symbol,Any}())
 
 @testset "native memory storage" begin
-    store = MemoryStore()
+    store = MemoryCache()
     write(store, 1, table("one", zeros(1000)))
     @test read(store, TableItem, 1).data.x == zeros(1000)
     @test API.stored_size(store, TableItem, 1) >= 8000
@@ -37,6 +37,29 @@ table(id, values) = TableItem(id, (x=values,), Dict{Symbol,Any}())
     @test haskey(store, TableItem, 1)
     delete!(store, TextItem, 1)
     @test !haskey(store, TextItem, 1)
+    # Data can refer to itself, as a figure does.
+    itself = IdDict{Symbol,Any}()
+    itself[:itself] = itself
+    write(store, 3, TextItem("three", "text", Dict(:data => itself)))
+    copied = read(store, TextItem, 3).metadata[:data]
+    @test copied !== itself && copied[:itself] === copied
+end
+
+@testset "the memory cache drops first what no job needs, then what is quick to compute, then what was used longest ago" begin
+    cache = MemoryCache()
+    for key in 1:4
+        write(cache, key, table("slow", [1.0]))
+        write(cache, key, TextItem("quick", "text", Dict()))
+    end
+    read(cache, TextItem, 2)
+    kept(T) = filter(key -> haskey(cache, T, key), 1:4)
+    # A job waits for the values with the key 1. Each step drops two values, one at a time.
+    speeds = IdDict{Type,Float64}(TableItem => 10.0, TextItem => 0.01)
+    drop() = for _ in 1:2 DataBrowserCache.drop!(cache, cache.bytes[] - 1, Set(UInt64[1]), speeds) end
+    drop()
+    @test kept(TextItem) == [1, 2] && kept(TableItem) == 1:4
+    drop()
+    @test kept(TextItem) == [1] && kept(TableItem) == [1, 3, 4]
 end
 
 @testset "DuckDB storage keeps values after closing" begin
@@ -150,7 +173,7 @@ API.reconstruct(::Type{Counter}, id::AbstractString, n, ::Dict) = Counter(id, n)
 
 @testset "a value never changes once it is in a store" begin
     mktempdir() do dir
-        for store in (MemoryStore(), DuckDBStore(joinpath(dir, "values.duckdb")))
+        for store in (MemoryCache(), DuckDBStore(joinpath(dir, "values.duckdb")))
             # Changing a value after `write` leaves the stored value as it was written.
             written = table("one", [1.0, 2.0])
             write(store, 1, written)

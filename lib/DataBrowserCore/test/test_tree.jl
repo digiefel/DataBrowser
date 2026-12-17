@@ -34,10 +34,10 @@ API.groupby(::TreeProject, ::Type{<:API.AbstractGroup}) = true
 
 # The lines of the tree view `tree` once the workspace has placed its items under their groups: a
 # read asks the workspace to place them, and the workspace places them between its other work.
-function placed(workspace; rows=nothing)
-    read(workspace, "view/tree/input/items"; rows)
+function placed(workspace)
+    read(W.views(workspace)["tree"])
     W.wait_workspace_idle!(workspace; timeout=20)
-    return read(workspace, "view/tree/input/items"; rows)
+    return read(W.views(workspace)["tree"])
 end
 
 @testset "tree view: lines, counts and selection" begin
@@ -45,38 +45,38 @@ end
     try
         W.wait_workspace_idle!(workspace; timeout=20)
         tree = W.visualize!(workspace, W.TreeView(; selection=API.Selection(["a"])); id="tree")
-        lines(; rows=nothing) = read(workspace, "view/tree/input/items"; rows)
+        lines(; state...) = read(tree; state...)
 
         # Only the group of the source is in no group.
-        @test W.Tables.columntable(placed(workspace).table) == (id=["samples"], label=["samples"], depth=[0], group=[true], expanded=[false], count=[2],
+        @test W.Tables.columntable(placed(workspace).items) == (id=["samples"], label=["samples"], depth=[0], group=[true], expanded=[false], count=[2],
             readiness=["CURRENT"], passes=[true], color=[""])
 
         # The group of the source also holds `a` and `b`, which show only under `run`.
         W.write!(workspace, "view/tree/state/expanded", ["samples", "run"])
         shown = lines()
-        @test shown.table.id == ["samples", "c", "run", "a", "b"]
-        @test shown.table.depth == [0, 1, 1, 2, 2]
-        @test shown.table.expanded == [true, false, true, false, false]
-        @test shown.table.count == [2, 0, 2, 0, 0]
-        part = lines(; rows=3:4)
-        @test part.table.id == ["run", "a"] && part.total == 5
+        @test shown.items.id == ["samples", "c", "run", "a", "b"]
+        @test shown.items.depth == [0, 1, 1, 2, 2]
+        @test shown.items.expanded == [true, false, true, false, false]
+        @test shown.items.count == [2, 0, 2, 0, 0]
+        part = lines(; first=3, count=2)
+        @test part.items.id == ["run", "a"] && part.total == 5
 
         W.write!(workspace, "view/tree/state/expanded", ["samples"])
-        @test lines().table.id == ["samples", "c", "run"]
+        @test lines().items.id == ["samples", "c", "run"]
 
         # Each group sorts its members by the state `sort` of the view, a SQL ORDER BY; "" keeps the
         # order of the source.
         W.write!(workspace, "view/tree/state/sort", "label DESC")
-        @test lines().table.id == ["samples", "run", "c"]
+        @test lines().items.id == ["samples", "run", "c"]
         W.write!(workspace, "view/tree/state/sort", "id")
-        @test lines().table.id == ["samples", "c", "run"]
+        @test lines().items.id == ["samples", "c", "run"]
         @test read(workspace, "view/tree/state/sort").text == "id"
         # A sort that DuckDB cannot run throws.
         W.write!(workspace, "view/tree/state/sort", "nothing_like_this")
         @test_throws ArgumentError lines()
         W.write!(workspace, "view/tree/state/expanded", ["samples", "run"])
         W.write!(workspace, "view/tree/state/sort", "")
-        @test lines().table.id == ["samples", "c", "run", "a", "b"]
+        @test lines().items.id == ["samples", "c", "run", "a", "b"]
 
         # The output holds what is selected, which a view that shares the selection shows too.
         @test read(workspace, "view/tree/output/selection").values == ["a"]
@@ -96,7 +96,7 @@ end
     try
         W.wait_workspace_idle!(workspace; timeout=20)
         W.visualize!(workspace, W.TreeView(; expanded=["samples", "run"]); id="tree")
-        lines() = placed(workspace).table
+        lines() = placed(workspace).items
         lines()
         @test read(workspace, "grouptypes").table.kind == ["Run", "SourceGroup"]
 
@@ -124,7 +124,7 @@ end
                 try
                     W.wait_workspace_idle!(workspace; timeout=20)
                     W.visualize!(workspace, W.TreeView(); id="tree")
-                    @test placed(workspace).table.count == [2]
+                    @test placed(workspace).items.count == [2]
                 finally
                     W.close_workspace!(workspace)
                 end
@@ -150,7 +150,7 @@ API.read(project::TreeProject, ::LiveTreeSource, file::TreeFile) = API.read(proj
     try
         # Without a sort, the members show in the order in which they came to the workspace.
         W.visualize!(workspace, W.TreeView(; sort=""); id="tree")
-        lines() = read(workspace, "view/tree/input/items").table
+        lines() = read(W.views(workspace)["tree"]).items
         put!(source.batches, API.SourceChanges(TreeFile.(["run", "a"])))
         put!(source.batches, API.SourceChanges(TreeFile.(["b"])))
         W.write!(workspace, "view/tree/state/expanded", ["samples", "run"])
@@ -199,7 +199,7 @@ API.groupby(::InboxProject, ::Type{API.SourceGroup}) = true
     workspace = W.open_workspace(project; cache=false)
     try
         W.visualize!(workspace, W.TreeView(; expanded=["samples"]); id="tree")
-        tree() = read(workspace, "view/tree/input/items").table
+        tree() = read(W.views(workspace)["tree"]).items
         # The files wait in the inbox until their reads give items, and the failed read leaves it.
         @test timedwait(() -> read(workspace, "failed").table.id == ["bad"], 20) === :ok
         inbox = read(workspace, "inbox")

@@ -1,9 +1,10 @@
 using DataBrowserAPI
-using DataBrowserCache: MemoryStore, DuckDBStore
+using DataBrowserCache: MemoryCache, DuckDBStore
 import DataBrowserAPI as API
 import DataBrowserCore.Workspace as Workspace
 using Statistics: cov, median, var
 using TOML
+include("memory.jl")
 
 const BENCH_TIMEOUT = 120.0
 # 200 items keep the peak memory of the benchmark below 3 GB.
@@ -11,7 +12,7 @@ const PAYLOAD_ITEMS = 200
 const PAYLOAD_ROWS = 10_000
 # Numbers of one-row items in the scaling sweep. Times per item are recorded at the largest.
 const SCALING_ITEMS = (2_500, 10_000, 40_000)
-# The stores of the items in the scaling sweep: the default `MemoryStore`, and a `DuckDBStore` file.
+# The stores of the items in the scaling sweep: a `MemoryCache`, and a `DuckDBStore` file.
 const SCALING_STORES = (:memory, :duckdb)
 # An exponent of 1 is time proportional to the number of items, 2 is quadratic growth. Timing noise
 # and n log n growth (about 1.1 over these sizes) stay below this limit.
@@ -28,6 +29,8 @@ const OVERHEAD_LIMITS = (process0_us_per_item=3.0, process0_bytes_per_item=2_000
 # TODO: 10 million items, once the scan that builds the workspace is cheap enough.
 const REOPEN_ITEMS = 1_000_000
 const OPEN_LIMIT_S = 1.0
+# The items of the opening that `measure_memory` measures.
+const MEMORY_ITEMS = 200_000
 const USABLE_LIMIT_S = 2.0
 # The lines of the tree that DataBrowserLive reads in a window 800 pixels tall: three pages of 38.
 const TREE_ROWS = 114
@@ -118,7 +121,7 @@ API.eager(project::BenchProject, ::BenchItem) = project.eager
 # What `process` gives goes to the `DuckDBStore` of the workload that has one; what `read` gives goes
 # to the default store. The 64 MiB of tables of the cache workload fit in memory with their metadata.
 API.storage(project::BenchProject, ::Type{BenchItem{:processed}}) = project.values === nothing ?
-    MemoryStore() : DuckDBStore(project.values)
+    MemoryCache() : DuckDBStore(project.values)
 
 function API.read(project::BenchProject, ::PreparedSource, item::BenchSourceItem)
     Threads.atomic_add!(project.reads, 1)
@@ -196,7 +199,7 @@ end
 """
 Time of the first opening until idle, which reads and processes every item, of closing that idle
 workspace, and of a reopen from its index until idle, for sources of increasing size; callbacks only
-return prepared data. `store` is `:memory` to keep the items in a `MemoryStore`, or `:duckdb` to keep
+return prepared data. `store` is `:memory` to keep the items in a `MemoryCache`, or `:duckdb` to keep
 them in a `DuckDBStore` file. Each exponent is the least-squares slope of log(time) against
 log(number of items). The time to close, and the time and the bytes allocated for each item, are
 those of the largest source. The name of each measurement ends with `store`.
@@ -321,6 +324,48 @@ function measure_work_threads(repeats)
 end
 
 """
+The memory that the first opening of `MEMORY_ITEMS` one-row items adds to the process, in bytes per
+item: the most that the process uses until the workspace is idle, less what it used before. `read`
+results stay in the default store, and `process` results go to a `DuckDBStore`. It runs in a new
+Julia process, as memory that other workloads freed would hide what the opening takes.
+"""
+function measure_memory()
+    ## A small opening loads the code and the libraries that every opening needs.
+    with_benchmark_cache() do
+        first_opening(prepared_source(1_000, 1), joinpath(dirname(Base.active_project()), "values.duckdb"), String[])
+    end
+    source = prepared_source(MEMORY_ITEMS, 1)
+    GC.gc(true)
+    before = used_memory()
+    with_benchmark_cache() do
+        ws, idle, peak = nothing, Threads.Atomic{Bool}(false), before
+        sampler = Threads.@spawn :interactive while !idle[]
+            peak = max(peak, used_memory())
+            sleep(0.05)
+        end
+        try
+            ws = Workspace.open_workspace(BenchProject(; source, values=joinpath(dirname(Base.active_project()), "values.duckdb"), eager=true))
+            settle!(ws)
+        finally
+            idle[] = true
+            wait(sampler)
+            ws === nothing || Workspace.close_workspace!(ws)
+        end
+        return Dict{String,Any}("process0_memory_bytes_per_item" => (peak - before) / MEMORY_ITEMS)
+    end
+end
+
+"""The result of [`measure_memory`](@ref) in a new Julia process."""
+function measure_memory_process()
+    return mktempdir() do folder
+        output = joinpath(folder, "memory.toml")
+        julia = `$(Base.julia_cmd()) --startup-file=no --project=$BENCH_PROJECT --threads=$(Threads.nthreads(:default)),$(Threads.nthreads(:interactive))`
+        span(() -> run(`$julia $(joinpath(@__DIR__, "worker.jl")) $output memory`), "processes", "memory")
+        TOML.parsefile(output)
+    end
+end
+
+"""
 The compile time of `startup.jl` in a new Julia process: the first opening of its project, then the
 opening of the same workspace again in another process.
 """
@@ -403,14 +448,14 @@ the data of the selected items and the metadata of the fixed ones.
 """
 function client!(ws, selected, fixed)
     foreach(address -> Workspace.read(ws, address), ("layout", "views", "status"))
-    Workspace.read(ws, "view/tree/input/items"; rows=1:TREE_ROWS)
-    for state in ("scrollTop", "expanded", "failed", "collapsed", "sort", "groupby", "filter", "tags", "conditions")
+    Workspace.read(ws, "view/tree/content"; count=TREE_ROWS)
+    for state in ("first", "expanded", "failed", "collapsed", "sort", "groupby", "filter")
         Workspace.read(ws, "view/tree/state/$state")
     end
     Workspace.read(ws, "view/tree/output/selection")
     foreach(address -> Workspace.read(ws, address), ("grouptypes", "tags", "metadata"))
-    Workspace.read(ws, "failed"; rows=1:0)
-    Workspace.read(ws, "inbox"; rows=1:TREE_ROWS)
+    Workspace.read(ws, "failed"; count=0)
+    Workspace.read(ws, "inbox"; count=TREE_ROWS)
     ## The two plots of the selected items, and the plot of the metadata of the fixed items.
     foreach(API.data, Workspace.materialize_items(ws, selected))
     ws[fixed]
@@ -497,7 +542,8 @@ function run_benchmark(repeats::Int)
         for name in keys(first(samples)))
     merge!(result, Dict(String(name) => value for (name, value) in pairs(span(measure_reopen, "run", "reopen"))))
     merge!(result, span(() -> measure_work_scans(repeats), "run", "work scans"),
-        span(() -> measure_work_threads(repeats), "run", "work processes"))
+        span(() -> measure_work_threads(repeats), "run", "work processes"),
+        span(measure_memory_process, "run", "memory process"))
     ## Compile time is the same in each new process: one measurement.
     merge!(result, Dict(String(name) => value for (name, value) in pairs(span(measure_startup, "run", "startup"))))
     ## The limit of each checked measurement; a measurement above its limit fails.

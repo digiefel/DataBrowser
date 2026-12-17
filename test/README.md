@@ -47,8 +47,8 @@ julia --project=bench --threads=auto test/runtests.jl precompile --force
 | `Annotations` | `test_annotations.jl`: tag/note files, persistence and inheritance. |
 | `Sources` | `test_directory.jl`: discovery, exclusions, recursion and change fingerprints. |
 | `Recipes` | `test_recipes.jl`: registration as methods of `read` and `process`, CSV loading, and collection callbacks that give the items of a workspace new data and metadata. |
-| `Cache` | `test_native_storage.jl`: the store in memory, which saves an item under its type and key, and the DuckDB store, which keeps tables and other values after closing. |
-| `Core` | `test_computations.jl`: input traversal, native-value evaluation, per-item storage policy, computation caching, complete native fields, strict store types, a store that refuses a result until the next opening, copied cache results and uncached materialization across reopening, and execution information for successful and failed calls, pipeline calls reused as computation inputs, and a store that saves slowly, which holds back the reads. `test_workspace.jl`: reconstruction, reopening, code changes, an edited or failing `label` method, metadata of two types under one name, failure recovery, a value whose source item neither its store nor its source can give again, tags and status during on-demand processing. `test_groups.jl`: groups read from source items with members, the group of the source, group and member `process` results that follow file changes, a failing member and its repair, a file that gives one id twice, two calls that give versions of one item at one depth, a group process that takes the results of its member processes, reopening without running, and a code change that makes group results stale. `test_selection.jl`: selection, filtering, table access, and the items that pass a function, which follow changes. `test_source_updates.jl`: actual directory-file edits, removal/recreation, recovery from reader/processor failures, and two files that give the same id, which both show the conflict. `test_visualizers.jl`: the value of a visualizer of the workspace, from fixed items, the selection, a function and another visualizer; a changed setting, a refused cycle, and a closed input visualizer. `test_values.jl`: scans of a part of a data frame, a 3-D array, a text, a struct with an array field, an image-like matrix, a dictionary and a function, alone and as the data of items; the time of a scan of a part of a huge value. |
+| `Cache` | `test_native_storage.jl`: the store in memory, which saves an item under its type and key, the order in which it drops values, and the DuckDB store, which keeps tables and other values after closing. |
+| `Core` | `test_computations.jl`: input traversal, native-value evaluation, per-item storage policy, computation caching, complete native fields, strict store types, a store that refuses a result until the next opening, copied cache results and uncached materialization across reopening, and execution information for successful and failed calls, pipeline calls reused as computation inputs, and a store that saves slowly, which holds back the reads. `test_workspace.jl`: reconstruction, reopening, code changes, an edited or failing `label` method, metadata of two types under one name, failure recovery, a value whose source item neither its store nor its source can give again, tags and status during on-demand processing. `test_groups.jl`: groups read from source items with members, the group of the source, group and member `process` results that follow file changes, a failing member and its repair, a file that gives one id twice, two calls that give versions of one item at one depth, one read that gives the data of all the items of a group, a group process that takes the results of its member processes, reopening without running, and a code change that makes group results stale. `test_cache.jl`: data without a store, which stays in the cache until the `process` that takes it ran or the view that shows it closed; and the setting `cache_memory_limit` of the project config, which the cache follows at once and `databrowser.toml` keeps. It also checks that a script does not wait for background calls, and that dropped data is made again once for several scripts. `test_selection.jl`: selection, filtering, table access, and the items that pass a function, which follow changes. `test_source_updates.jl`: actual directory-file edits, removal/recreation, recovery from reader/processor failures, and two files that give the same id, which both show the conflict. `test_visualizers.jl`: the value of a visualizer of the workspace, from fixed items, the selection, a function and another visualizer; a changed setting, a refused cycle, and a closed input visualizer. `test_values.jl`: scans of a part of a data frame, a 3-D array, a text, a struct with an array field, an image-like matrix, a dictionary and a function, alone and as the data of items; the time of a scan of a part of a huge value. |
 | `Plots` | `test_declaration.jl`, `test_fitting.jl`, `test_legend.jl`: ordinary plot declarations, plotted values, grouped fits and legend content. `test_secondary_axis.jl`: second y axes, their scales and the settings they share with the first. `test_registered_plot.jl`: a plot of `register_plot!` drawn with the data and the metadata of its items. |
 | `Profiling` | `test_timings.jl`: concurrent instrumentation, snapshots and lifecycle. |
 
@@ -143,7 +143,7 @@ A scaling sweep checks that the time to open a workspace grows in proportion to 
 items. It opens workspaces of 2,500, 10,000 and 40,000 items of one row each, each in a new cache,
 with a project whose items are `eager`, so that each item is read and processed; `read` and `process`
 only return prepared values, so the sweep measures the overhead of the workspace. The sweep runs
-twice: once with the items kept in the default `MemoryStore`, and once in a `DuckDBStore` file,
+twice: once with the items kept in the default `MemoryCache`, and once in a `DuckDBStore` file,
 with the same limits. The name of each measurement of the sweep ends with its store, as in
 `process0_us_per_item_memory` and `process0_us_per_item_duckdb`. `process0_us_per_item` is the time
 per item of the first opening at 40,000 items. `close_s` is the time in seconds to close that idle
@@ -191,6 +191,12 @@ These two scans run with the threads of the benchmark, and again in a new Julia 
 threads, and with 1 thread, where only `process100ms` runs. The name of each measurement ends with
 its number of threads, as in `process100ms_ratio_4t`.
 
+Two measurements show memory, and count also what the system compressed or moved to the disk.
+`process0_memory_bytes_per_item` is what each item adds to the memory of the process in the first
+opening of 200,000 items of one row, in a new Julia process; it includes memory that Julia freed and
+the system has not taken back yet. `peak_memory_mib` is the most memory that the process of the
+benchmark uses in the whole run, mainly during the first opening of the 1 million items.
+
 Two measurements count compiling. Once precompilation is over, opening a project should run
 compiled code only. `bench/startup.jl` opens, in a new Julia process, a project of
 `register_item!` with collections, and answers one message of each kind that DataBrowserLive
@@ -202,3 +208,33 @@ the code that compiles again for each project.
 `benchmark_s` is the time of the whole benchmark, from the start of its Julia process until that
 process ends, including the processes that it starts for other numbers of threads and for
 `bench/startup.jl`.
+
+## A whole session
+
+The session benchmark measures what a person waits for, from the start of Julia until the reply
+that a window shows: opening a project for the first time, opening it again in a new Julia process,
+opening items and plots, scrolling, sorting and filtering the tree, a change of the source, and an
+edit of the code. Run it to find where the time goes; the full verification does not run it.
+
+```sh
+# A generated project: 100,000 measurements, 4 worker threads.
+julia --project=bench bench/session/run.jl 100000 4
+
+# A real project, in its own folder: the script that opens it.
+julia --project=bench bench/session/run.jl 0 auto path/to/browser.jl
+```
+
+`run.jl` takes the place of DataBrowserLive: it starts the Julia process of the project
+(`bench/session/host.jl`), connects to its socket and sends the messages that the windows send. It
+prints each time as it measures it, and writes `results.json` and a profile of each part of the
+session to `bench/results/session-<items>-<threads>t/`.
+
+A real project runs in place. The session writes to its catalog, its stores and its
+`databrowser.toml`, so keep a copy of that file to put the views back. The steps for a real project
+name the items, metadata and functions of one project: change them at the top of `browse`, in
+`choose!` and in the last lines of `run.jl` for another one.
+
+Three environment variables help to find the cause of a result, each with results in a folder of its
+own: `SESSION_TREE_MIB=4096` gives the tables behind the tree another memory limit,
+`SESSION_WATCH_TREE=0` opens the project without reading the tree, and `SESSION_TRACE=1` writes what
+Julia compiles to `<session>.trace`.

@@ -1,6 +1,6 @@
 """
-The stores that keep the results of computations, `MemoryStore` and `DuckDBStore`, and the queries
-of the metadata of items, `query_items` and `sorted_items`.
+The stores that keep the results of computations, `MemoryCache` and `DuckDBStore`, and the queries
+of the metadata of items, `query_items`.
 """
 module DataBrowserCache
 
@@ -16,17 +16,16 @@ using Serialization
 using Dates
 import StructUtils
 
-include("RecentValues.jl")
+include("KeyedValues.jl")
 include("cache_buffer.jl")
-include("MemoryStore.jl")
+include("MemoryCache.jl")
 include("DuckDBStore.jl")
 include("query.jl")
 
-export MemoryStore,
+export MemoryCache,
     DuckDBStore,
     ProjectCacheSchemaError,
     query_items,
-    sorted_items,
     read_tables,
     checkpoint!,
     set_cache_memory_limit!

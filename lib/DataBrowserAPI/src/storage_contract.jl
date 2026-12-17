@@ -40,14 +40,16 @@ Base.close(::AbstractStore) = nothing
     storage(::Type{T}) -> Union{Nothing,AbstractStore}
 
 The store for computation results of type `T`: items, and any other value a computation returns.
-The project form defaults to `storage(T)`. Return `nothing` to keep no results of type `T`. The
-default is a `DataBrowserCache.MemoryStore`. The workspace calls it once for each result type
-each time it opens; when it throws, the workspace warns and keeps the results of type `T` in a
-`MemoryStore`.
+The project form defaults to `storage(T)`, which gives `nothing`: the results of type `T` have no
+store, and the workspace holds them in memory only while something still has to take them, such as
+a `process` that waits to run or a view that shows them. It computes them again when something
+needs them later. The workspace calls `storage` once for each result type each time it opens; when
+it throws, the workspace warns and keeps the results of type `T` in memory until it closes.
 """
 function storage end
 
 storage(::AbstractProject, type::Type) = storage(type)
+storage(::Type) = nothing
 
 """
     stored_size(store, T, key) -> Int

@@ -1,5 +1,5 @@
 using PrecompileTools: @compile_workload
-using DataBrowserCache: MemoryStore, DuckDBStore
+using DataBrowserCache: MemoryCache, DuckDBStore
 
 # A project for the precompile workload: items of tables, from a source in memory. The code of a
 # project compiles when the project first runs. This project runs the code of the engine around it,
@@ -38,7 +38,7 @@ end
 DataBrowserAPI.sources(::PrecompileProject) = [PrecompileSource()]
 DataBrowserAPI.eager(::PrecompileProject, ::PrecompileItem) = true
 DataBrowserAPI.storage(project::PrecompileProject, ::Type{<:PrecompileItem}) =
-    project.file === nothing ? MemoryStore() : DuckDBStore(project.file)
+    project.file === nothing ? MemoryCache() : DuckDBStore(project.file)
 DataBrowserAPI.read(::PrecompileProject, ::PrecompileSource, item::PrecompileSourceItem) =
     PrecompileItem{:read}(first(splitext(item.id)), (time=collect(1.0:100.0), value=rand(100)),
         Dict{Symbol,Any}(:filename => item.id))
@@ -70,14 +70,19 @@ function precompile_engine()::Nothing
                 ## first, as before the workspace closed.
                 workspace = open_workspace(project)
                 foreach(address -> read(workspace, address), ("layout", "views", "status", "grouptypes", "tags", "metadata"))
-                read(workspace, "view/tree/input/items"; rows=1:100)
-                foreach(("scrollTop", "expanded", "failed", "collapsed", "sort", "groupby", "filter", "tags", "conditions")) do state
+                read(workspace, "view/tree/content"; count=100)
+                foreach(("first", "expanded", "failed", "collapsed", "sort", "groupby", "filter")) do state
                     read(workspace, "view/tree/state/$state")
                 end
                 read(workspace, "view/tree/output/selection")
-                read(workspace, "view/metadata/input/items"; rows=1:50, sort="label DESC")
-                read(workspace, "inbox"; rows=1:100)
+                read(workspace, "view/metadata/content"; count=50, sort="label DESC")
+                read(workspace, "inbox"; count=100)
                 wait_workspace_idle!(workspace)
+                ## A read after a change of one item moves this item in the order of the tree.
+                changed = Workspace.idkey(Workspace.published(workspace), ids[1])
+                Workspace.post!(() -> (push!(workspace.changed, changed); nothing), workspace)
+                wait_workspace_idle!(workspace)
+                read(workspace, "view/tree/content"; count=100)
                 Workspace.materialize_items(workspace, sort!(query_items(workspace)))
                 close_workspace!(workspace)
             end

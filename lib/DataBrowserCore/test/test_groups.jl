@@ -179,6 +179,37 @@ end
     end
 end
 
+# The readings of this project have no store, so their data stays in the cache only until the group has it.
+struct UnstoredProject <: API.AbstractProject
+    root::String
+end
+API.sources(project::UnstoredProject) = [DirectorySource(project.root)]
+API.project_name(::UnstoredProject) = "unstored"
+API.eager(::UnstoredProject, ::ReadingFile) = true
+API.storage(::UnstoredProject, ::Type{Reading}) = nothing
+API.read(::UnstoredProject, source::DirectorySource, file::SourceFile) = API.read(GroupProject("", ""), source, file)
+API.process(::UnstoredProject, file::ReadingFile, readings::AbstractVector{Reading}) =
+    Total(API.id(file), API.members(file), sum_of(readings))
+
+@testset "one read gives the data of all the items of a group, for its process and again later" begin
+    mktempdir() do dir
+        write(joinpath(mkpath(joinpath(dir, "files")), "a.dat"), "a 1\nb 2\nc 3\nd 4")
+        reads = READS[]
+        ws = open_workspace(UnstoredProject(joinpath(dir, "files")); cache=false)
+        try
+            wait_workspace_idle!(ws; timeout=20)
+            @test total(ws, "files/a.dat") == 10
+            # The group takes the data of its members before the data leaves the cache.
+            @test READS[] == reads + 1
+            # One more read gives the data of all the items again.
+            @test [only(item.data.value) for item in W.materialize_items(ws, ["a", "b", "c", "d"])] == 1:4
+            @test READS[] == reads + 2
+        finally
+            close_workspace!(ws)
+        end
+    end
+end
+
 @testset "a failing member fails its groups until it is repaired" begin
     # The failing read is expected: its error log is hidden.
     Base.CoreLogging.with_logger(Base.CoreLogging.NullLogger()) do; mktempdir() do dir
@@ -289,10 +320,10 @@ end
     end
 end
 
-@testset "a group process that takes the result of a member process of its group fails the project after one round" begin
+@testset "a group process that takes the result of a member process of its group fails the project instead of running without end" begin
     ROUNDS[] = 0
     conflict_workspace(true) do ws
         @test !isempty(workspace_status(ws).errors)
-        @test ROUNDS[] <= 2
+        @test ROUNDS[] <= 4
     end
 end

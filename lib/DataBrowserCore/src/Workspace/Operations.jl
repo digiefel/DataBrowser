@@ -176,7 +176,7 @@ function start_tasks!(workspace::Workspace)::Nothing
 end
 
 # Stop all work, write the views to their file, save both files of the catalog, and close the stores and the
-# source. Kept results stay in their stores for the next opening, and their earlier versions go. A
+# source. Kept results stay in their stores for the next opening. A
 # task that failed shows its error, and the workspace still closes.
 # TODO: values of items removed while the workspace was closed stay in the stores.
 function stop!(workspace::Workspace)::Nothing
@@ -200,34 +200,33 @@ function stop!(workspace::Workspace)::Nothing
     save(workspace.views, workspace)
     stop_workers!(workspace)
     ## The items and the tags that changed since the task `write_items!` stopped reach their tables
-    ## too. Both files of the catalog then save the same stamp, unless writing failed.
+    ## too.
     items, catalog = workspace.items, workspace.catalog
-    stamp = workspace.catalog_file === nothing ? UInt64(0) : rand(UInt64(1):typemax(UInt64))
     try
-        write_items!(workspace, Version(catalog, catalog.errors, WorkspaceCounts(), (@atomic items.version).generation),
+        write_items!(workspace, Version(catalog, catalog.errors, WorkspaceCounts(), (@atomic items.version).generation + 1),
             union!(items.unwritten, workspace.changed))
         edit!(fetch(items.table), (@atomic workspace.shared).tags.assignments)
     catch error
         @error "The workspace could not write $QUERY_FILENAME" exception=(error, catch_backtrace())
-        stamp = UInt64(0)
     end
-    close(fetch(items.table), stamp)
+    close(fetch(items.table))
     try
         ## A workspace that closes before it finished opening has not read all its values, so the
         ## stores keep every value.
         if workspace.cache.persistent && workspace.pending_sources === nothing
-            ## TODO(catalog): the catalog plan replaces this pass over every value with the notes
-            ## of the values that each store must forget (see docs/plans/catalog.md). The pass reads
-            ## every page of the values from `catalog.lmdb`, before it closes.
-            ## The stores delete the earlier versions of the values, which a session that saved no
-            ## `catalog.lmdb` leaves behind. A workspace without that file leaves the stores as they
-            ## are, for the file of the project.
+            ## A session that closes deletes each value that it replaced, so only a session that ended
+            ## in another way, such as a killed Julia, leaves earlier versions of values in the
+            ## stores. After such a session, the
+            ## stores delete those versions now, which takes the time of every value.
+            ## TODO: a session with `cache=false` can leave earlier versions too.
             catalog, live = workspace.catalog, Dict{Type,Set{UInt64}}()
-            for v in eachkey(ItemKey, catalog.values)
-                catalog.value_revision[v] == 0 || push!(get!(Set{UInt64}, live, catalog.value_type[v]), catalog.value_revision[v])
+            if workspace.catalog_file !== nothing && !workspace.catalog_file.closed
+                for v in eachkey(ItemKey, catalog.values)
+                    catalog.value_revision[v] == 0 || push!(get!(Set{UInt64}, live, catalog.value_type[v]), catalog.value_revision[v])
+                end
             end
-            close_catalog!(workspace, stamp)
-            foreach(place -> place === nothing || DataBrowserCache.prune!(place, live), unique(values(workspace.stores.by_type)))
+            close_catalog!(workspace)
+            foreach(place -> place === nothing || DataBrowserCache.prune!(place, live), unique!(Any[workspace.stores[T] for T in keys(live)]))
         end
         close(workspace.stores)
     finally
@@ -313,32 +312,29 @@ function watch!(workspace::Workspace, opened::OpenSource)::Nothing
     catalog, catalog_file = workspace.catalog, workspace.catalog_file
     ## The keys of the source items found unchanged, and the ids that this listing removed or gave
     ## to the bookkeeper: the file may not have their changes yet, so they are not compared again.
-    comparing, kept, handed = catalog_file !== nothing, BitSet(), Set{String}()
-    ## Once the comparing ends, the reads of the unchanged source items run again in the background
-    ## when they turn stale, as those that `upsert_source_item!` takes; those stale already run now.
-    ## TODO(catalog): this goes over every computation, once the catalog loads them a page at a time.
+    comparing, kept, handed, incomplete = catalog_file !== nothing, BitSet(), Set{String}(), false
+    ## Once the comparing ends, the missing and stale reads of the unchanged source items run too:
+    ## opening left them without a want (see `finish_opening!`). The bookkeeper takes the
+    ## computations of one page at a time.
     function want_kept()
-        c, wanted = 1, false
-        while !wanted && !is_cancellation_requested(token)
+        pages = Int[]
+        report(() -> append!(pages, findall(>(0), catalog.unfinished)))
+        for page in pages
             report() do
-                stop = time_ns() + SLICE_NS
-                while c <= catalog.computations && time_ns() < stop
-                    k = ComputationKey(c)
-                    if catalog.kind[k] == READ && catalog.target[k].index in kept
-                        catalog.state[k] in (MISSING, STALE) ? want!(catalog, k, SOURCES_FIRST) : (catalog.want[k] = SOURCES_FIRST)
-                    end
-                    c += 1
+                for k in unfinished_keys(catalog, page)
+                    catalog.kind[k] == READ && catalog.state[k] in (MISSING, STALE) && catalog.target[k].index in kept && want!(catalog, k, 0x02)
                 end
-                wanted = c > catalog.computations
             end
         end
         comparing = false
     end
     function take(changes)
         changes isa SourceError && return report(() -> opened.error = changes.message)
-        upserts, upserted, gone = changes.upserts, String[], String[]
+        upserts, unchanged, upserted, gone = changes.upserts, empty(changes.upserts), String[], String[]
         ## The removals come first, as when an id is both removed and upserted in one batch.
         comparing && union!(handed, changes.removals)
+        ## A session that ended before the list of the source was complete left no fingerprint.
+        comparing && report(() -> incomplete |= catalog.fingerprint[opened.idkey] == 0)
         isempty(changes.removals) || report(() -> apply!(workspace, opened, SourceChanges(empty(upserts), changes.removals, false)))
         ## A source item is unchanged when the file gives it to this source, with the same
         ## fingerprint. Its read keeps the result that it has, and the bookkeeper never sees it.
@@ -351,6 +347,7 @@ function watch!(workspace::Workspace, opened::OpenSource)::Nothing
                     saved = k == 0 ? UInt128(0) : LMDB.get(txn, catalog_file.listed, Ref(UInt32(k)), UInt128, UInt128(0))
                     saved == listed_entry(opened.idkey.index, stable_hash(repr(fingerprint(source_item)))) || return (push!(handed, x); true)
                     push!(found, k)
+                    opened.gives_again || push!(unchanged, source_item)
                     return false
                 end
             end
@@ -361,9 +358,12 @@ function watch!(workspace::Workspace, opened::OpenSource)::Nothing
         ## finds it (see `Reported`); the catalog keeps only its type.
         ## TODO: after the first complete batch, a source item that did not change goes to its store
         ## again each time the source reports it.
+        ## A `MemoryCache` starts empty in each session, so it also gets the unchanged source items of a
+        ## source that has no method to give them again: their reads run when the code changes.
         ## A store that refuses a source item leaves its read to ask the source for it.
+        filter!(source_item -> workspace.stores[typeof(source_item)] isa MemoryCache, unchanged)
         places = IdDict{Type,Union{Nothing,AbstractStore}}()
-        for source_item in upserts
+        for source_item in Iterators.flatten((upserts, unchanged))
             place = get!(() -> workspace.stores[typeof(source_item)], places, typeof(source_item))
             place === nothing && continue
             x = String(id(source_item))
@@ -400,6 +400,11 @@ function watch!(workspace::Workspace, opened::OpenSource)::Nothing
                 for k in left
                     catalog.owner[IdKey(k)] == opened.idkey && !(k in opened.reported) && push!(gone, catalog.ids[IdKey(k)])
                 end
+            end
+            ## The unchanged source items join a list that the last session left incomplete.
+            incomplete && report() do
+                opened.added = true
+                append!(upserted, (catalog.ids[IdKey(k)] for k in kept if catalog.owner[IdKey(k)] == opened.idkey))
             end
             want_kept()
         else

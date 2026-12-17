@@ -250,7 +250,8 @@ workloads, completed disk writes, cache reads and process memory measurements.
 - [x] Replace the single-reader `status_dirty` flag with `generation(ws)`, a counter every watcher
   can compare, and let `workspace_status(ws)` recompute only when it moved.
 - [x] Each result of `read` and `process` goes to the store that `storage(project, T)` chooses for
-  its type, as other computations do. The default is a `MemoryStore`, and a DBRecipes project keeps
+  its type, as other computations do. By default they have no store, and stay in memory only while
+  something takes them, and a DBRecipes project keeps
   its results in one `DuckDBStore`. The cache file keeps the records of the calls and the metadata
   of their items in its table `item_metadata`, and no results.
 - [x] `selection(view)` gives what is selected in a view, and `select!(view, ids)` changes it.
@@ -403,10 +404,10 @@ selection model.
   ([#4](https://github.com/digiefel/MeasurementBrowser/pull/4))
 - [x] Sort the members of each group of a tree view by a list of keys, each ascending or
   descending: the state `sort` of `TreeView`.
-- [ ] Sort a view by any SQL `ORDER BY` over the table `items` of `catalog.duckdb`, so that a page
-  of a million items is one query
-  ([views](plans/views.md#44-how-core-answers-a-page)). A `MetadataTable` of every
-  item reads its pages so; a tree view still sends the ids of each list that it shows to DuckDB.
+- [x] Sort a view by any SQL `ORDER BY` over the table `items` of `catalog.duckdb`. The workspace
+  keeps the order of each view in `catalog.lmdb`, so that a page, a change of one item and a reopen do
+  not sort the items again ([architecture](ARCHITECTURE.md#saving-and-reopening)).
+- [x] Move only the items that changed, in a view with a filter too.
 - [x] Show the metadata of every item in one table, `MetadataTable`, with one column for each metadata
   key.
   A person sorts the table, and resizes, moves and hides its columns, and the workspace keeps
@@ -417,8 +418,8 @@ selection model.
   it. `filter(f, workspace)` keeps the answer of one function current.
 - [ ] Add a visual filter builder to the client.
 - [x] Set the order of a tree view in the client, and keep it with the view.
-- [x] Filter a tree view by text, tags and metadata conditions, with the groups that hold what
-  passes opened above it: the states `filter`, `tags` and `conditions` of `TreeView`.
+- [x] Filter a tree view by any SQL condition on the items and their tags, with the groups that hold
+  what passes opened above it: the state `filter` of `TreeView`.
 - [x] Choose the kinds of groups that a tree view groups by, flat by default unless the project
   says otherwise: the state `groupby` of `TreeView`, `DataBrowserAPI.groupby`, and the Group by
   menu of the tree in DataBrowserLive.
@@ -534,8 +535,8 @@ Views are declared in Julia and drawn by the renderers of each client. [Views](v
 [embeddable visualization plan](plans/DataBrowser%20embeddable%20visualization%20plan.md) describes the direction.
 
 - [x] Declare a view as a struct with inputs, outputs and state, and add it to a workspace with
-  `visualize!`. An input takes its items from the selection of a view (`selection(tree)`),
-  from fixed ids (`FixedItems`), or from every item (`AllItems`).
+  `visualize!`. An input takes its items from the selection of a view (`selection(tree)`)
+  or from fixed ids (`FixedItems`).
 - [x] Give each input, output and state an address and revisions, and read and write them with
   `subscribe`, `read` and `write!`. The workspace keeps the views and their values between
   sessions.
@@ -679,6 +680,11 @@ opens the workspace. Reopening means rerunning the same entry code.
   presentation state. The exact loading/persistence contract is open ([plans/tabs.md](plans/tabs.md)).
 - [ ] Only clients and commands write `dbproject.toml`; entry code reads it. A setting is set in
   code or in the file, never in both, so rerunning entry code never undoes changes made in a client.
+- [x] Keep the settings of a project in a `ProjectConfig` at `workspace.config`, saved in
+  `databrowser.toml` and shown in the Status window. Its first setting is `cache_memory_limit`.
+- [x] Let the project config say when a `DuckDBStore` writes: `store_write_interval`,
+  `store_write_item_limit` and `store_write_memory_limit`.
+- [ ] Show the three write limits in the Status window, as `cache_memory_limit` is.
 - [ ] Load or create the config from Julia and Python entry code.
 - [ ] Edit project settings through the API and a client and write them back predictably.
 - [ ] Reopen the saved analysis tabs and layout when the same entry code reopens the project.

@@ -1,15 +1,14 @@
-// The declaration is in Julia: kind :metadata, input items, output selection, and the state
-// scrollTop, widths, order, hidden and sort. This client draws every view of kind :metadata with
-// this renderer: one row for each item, with its metadata in the columns. The host sorts the rows by
-// the `sort` that each read gives, so the table asks for the rows and the columns on screen alone.
+// The declaration is in Julia: `MetadataTable`. This client draws every view of kind :metadata with
+// this renderer: one row for each item, with its metadata in the columns. The host sorts the items, so the
+// table reads the items and the columns on screen alone.
 // A click selects a row, with Cmd or Ctrl it adds or removes one, and with Shift it selects every
 // row from the last one clicked; the Up and Down keys move the selection.
 
-import { DataType } from 'apache-arrow'
+import { DataType, type Field } from 'apache-arrow'
 import { commands, keyOf, keys } from './commands'
 import { pick } from './picker'
 import { around, renderer } from './renderer'
-import { whole } from './runtime'
+import { content, part, whole } from './runtime'
 import { fill, ROW_HEIGHT, WIDTH } from './table'
 
 const MIN_WIDTH = 40
@@ -43,7 +42,7 @@ export default renderer('metadata', (el, rt, view) => {
   el.append(header, spacer)
 
   let top = 0 // the scroll position to draw
-  let written = 0 // the scroll position last written to the view's state
+  let written = 1 // the position of the first item on screen last written to the view's state
   let settling = 0 // the timer that writes the scroll position once the scroll stops
   let selected: string[] = [] // the ids of the selected rows, as the view's output holds them
   let cursor = -1 // the number of the row that the keyboard moves from
@@ -95,17 +94,15 @@ export default renderer('metadata', (el, rt, view) => {
         // short scroll shows. Every row also carries its id, and its readiness when the input has one.
         const all = columns()
         const placed = all.filter(column => column.left + column.width > el.scrollLeft - WIDTH && column.left < el.scrollLeft + el.clientWidth + WIDTH)
-        const batch = await rt.read(view.inputs.items, {
-          rows: asked,
-          sort,
+        const found = await content(rt, view.content, {
+          ...part(...asked),
           columns: [...new Set(['id', ...names.filter(name => name === 'readiness'), ...placed.map(column => column.name)])],
         })
-        // TODO: the input can also hold another value that a computation gave, which shows nothing here.
-        if (!('table' in batch)) continue
-        const fields = new Map(batch.table.schema.fields.map(field => [field.name, field]))
+        if (!found) continue
+        const fields = new Map<string, Field>(found.cells.schema.fields.map((field: Field) => [field.name, field]))
         const width = all.reduce((sum, column) => sum + column.width, BUTTON)
         header.style.width = rows.style.width = spacer.style.width = `${width}px`
-        const values = batch.table.toArray()
+        const values = found.cells.toArray()
         const typed = placed.map(column => {
           const type = fields.get(column.name)!.type
           return { ...column, number: DataType.isInt(type) || DataType.isFloat(type), json: fields.get(column.name)!.metadata.has('json') }
@@ -120,7 +117,7 @@ export default renderer('metadata', (el, rt, view) => {
         }
         header.append(marker, button)
         button.title = [commands.get('metadata.columns')?.title, keyOf('metadata.columns')].filter(Boolean).join(' · ')
-        total = batch.total
+        total = found.total
         drawn = [first, first + values.length]
         const chosen = new Set(selected)
         spacer.style.height = `${total * ROW_HEIGHT}px`
@@ -144,7 +141,10 @@ export default renderer('metadata', (el, rt, view) => {
     // The view's state gets the scroll position once the scroll stops: a write at each scroll
     // event would reach the host 60 times a second, and delay its answers to the reads.
     clearTimeout(settling)
-    settling = window.setTimeout(() => top !== written && rt.write(view.state.scrollTop, (written = top)), 300)
+    settling = window.setTimeout(() => {
+      const item = Math.floor(top / ROW_HEIGHT) + 1
+      if (item !== written) rt.write(view.state.first, (written = item))
+    }, 300)
     if (el.scrollLeft !== left || around(el, top, ROW_HEIGHT, drawn, total) !== drawn) draw()
   }
   // Select the row number `row`: alone, added to or removed from the selection, or with every row
@@ -156,8 +156,8 @@ export default renderer('metadata', (el, rt, view) => {
     // The cursor moves at once, so that the next key starts from it.
     cursor = row
     if (how !== 'range') anchor = row
-    const batch = await rt.read(view.inputs.items, { rows: [Math.min(from, row), Math.max(from, row) + 1], sort, columns: ['id'] })
-    const found = 'table' in batch ? batch.table.toArray().map(values => String(values.id)) : []
+    const range = await content(rt, view.content, { ...part(Math.min(from, row), Math.max(from, row) + 1), columns: ['id'] })
+    const found: string[] = range ? range.cells.toArray().map((values: any) => String(values.id)) : []
     if (how !== 'toggle') selected = found
     else selected = selected.includes(found[0]) ? selected.filter(id => id !== found[0]) : [...selected, found[0]]
     rt.write(view.outputs.selection, selected)
@@ -255,13 +255,13 @@ export default renderer('metadata', (el, rt, view) => {
   })
   // The table starts from the scroll position kept in the state, and writes its own from then on.
   // TODO: two windows of one view should each keep their own scroll position.
-  rt.read(view.state.scrollTop).then(batch => {
-    top = written = Number(whole(batch) ?? 0)
+  rt.read(view.state.first).then(batch => {
+    written = Number(whole(batch) ?? 1)
+    top = (written - 1) * ROW_HEIGHT
     waiting--
-    // A read of no rows gives the columns of the input, which can change with each revision.
-    rt.subscribe(view.inputs.items, async () => {
-      const batch = await rt.read(view.inputs.items, { rows: [0, 0] })
-      names = 'table' in batch ? batch.table.schema.fields.map(field => field.name) : []
+    // A read of no items gives the names of the columns, which can change with each revision.
+    rt.subscribe(view.content, async () => {
+      names = (await content(rt, view.content, { count: 0 }))?.names ?? []
       await draw()
     })
   })

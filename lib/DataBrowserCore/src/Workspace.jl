@@ -19,12 +19,13 @@ using CancellationTokens:
     get_token,
     is_cancellation_requested
 
+using Base.ScopedValues: ScopedValue, with
 using ..CodeRevisions: CodeRevision, code_revision
 using DataBrowserAPI: metadata_dict
 
-using DataBrowserCache: ProjectCacheSchemaError
+using DataBrowserCache: ProjectCacheSchemaError, MemoryCache, drop!, safe_copy
 import DataBrowserCache
-import DataBrowserCache: query_items, sorted_items, read_tables, checkpoint!, edit!, ItemDatabase, ItemRow
+import DataBrowserCache: query_items, read_tables, checkpoint!, edit!, ItemDatabase, ItemRow
 import DataBrowserAnnotations: Tags
 import DataBrowserAnnotations.Tags: Tag, TagState, Untagged
 import ..DataBrowserCore
@@ -137,6 +138,7 @@ WorkspaceStatus() =
         :none, "Opening", "Opening the project…", true, nothing,
         WorkspaceCounts(), Pair{String,String}[])
 
+include("Workspace/Config.jl")
 include("Workspace/Tables.jl")
 include("Workspace/Timeline.jl")
 
@@ -158,13 +160,13 @@ function Catalog()
         argument=column(ItemKey, NO_ITEM, ComputationKey, computations),
         group=column(IdKey, NO_ID, ComputationKey, computations),
         group_value=column(ItemKey, NO_ITEM, ComputationKey, computations),
-        state=column(State, REMOVED, ComputationKey),
+        state=column(State, REMOVED, ComputationKey, computations),
         revision=column(UInt64, UInt64(0), ComputationKey, computations),
         result=column(UInt64, UInt64(0), ComputationKey, computations),
         result_type=column(Type, Nothing, ComputationKey, computations),
         described=column(UInt64, UInt64(0), ComputationKey, computations),
         errors=Base.PersistentDict{ComputationKey,Pair{String,String}}(),
-        group_members=Dict{ComputationKey,GroupCallMembers}(),
+        group_members=PagedDict{ComputationKey,GroupCallMembers}(),
         computation=Dict{ComputationKey,Computation}(),
         assigned=Base.PersistentDict{String,Computation}(),
         edge_input=column(ComputationKey, NO_COMPUTATION, EdgeKey, edges),
@@ -194,9 +196,9 @@ function Catalog()
         memberships=column(Vector{Tuple{IdKey,Int32}}, Tuple{IdKey,Int32}[], IdKey, items),
         stated=column(Union{Nothing,Vector{Tuple{IdKey,IdKey}}}, nothing, ItemKey, values),
         parents=links(IdKey, NO_ID, IdKey, items),
-        members=Dict{IdKey,Set{IdKey}}(),
+        members=PagedDict{IdKey,Set{IdKey}}(),
         groups=links(IdKey, NO_ID, IdKey, items),
-        group_calls=links(ComputationKey, NO_COMPUTATION, IdKey, nothing),
+        group_calls=links(ComputationKey, NO_COMPUTATION, IdKey, items),
         subitems=column(Vector{ItemKey}, NO_SUBITEMS, IdKey, items),
         shared=column(Union{Nothing,SharedRoots}, nothing, IdKey, items),
         stating=column(ItemKey, NO_ITEM, IdKey, items),
@@ -230,6 +232,7 @@ function Catalog()
         type_numbers=IdDict{Type,Int32}(NoResult => Int32(1)),
         counts=zeros(Int, 6, 5),
         type_counts=TypeCounts[],
+        unfinished=Int32[],
         hashed=BitSet(),
         eager=ComputationKey[],
         running=column(Bool, false, ComputationKey),
@@ -242,11 +245,16 @@ function Catalog()
         changes=column(UInt32, UInt32(0), ComputationKey, computations),
         execution=column(Union{Nothing,ComputationExecution}, nothing, ComputationKey),
         pending=column(Bool, false, EdgeKey),
+        needs=column(Bool, false, ComputationKey),
+        consumers=ints(ComputationKey),
+        held=Dict{Union{IdKey,ComputationKey},Int}(),
+        turned=ComputationKey[],
+        released=ComputationKey[],
         process_methods=ProcessMethods[],
         code=IdDict{Type,Code}(),
         signatures=Dict{Tuple{UInt8,Int32,Int32},Type}(),
         codes=Dict{Tuple{UInt8,Int32,Int32},Code}(),
-        queue=PriorityQueue(VIEWED_ITEM),
+        queue=PriorityQueue(INTERACTIVE),
         marks=ComputationKey[],
         settles=Tuple{ComputationKey,Bool}[],
         lost=Dict{ComputationKey,String}(),
@@ -262,7 +270,7 @@ function Catalog()
         output_ids=IdKey[],
         given_ids=IdKey[],
         lists=Tuple{UInt8,Int32,Int32}[],
-        written=(; items, computations, edges, values, members=Set{Tuple{IdKey,IdKey}}(),
+        written=(; items, computations, edges, values, notes=Set{ComputationKey}(), members=Set{Tuple{IdKey,IdKey}}(),
             taken=Set{Tuple{ComputationKey,IdKey}}(), coded=Set{Tuple{Tuple{UInt8,Int32,Int32},ComputationKey}}(),
             selections=Set{IdKey}()),
     )
@@ -349,10 +357,14 @@ mutable struct Items
     unwritten::Set{IdKey}
     written::Int
     queries::Int
+    ## What a generation of this session adds to in `catalog.duckdb`, so that it is higher than those
+    ## of earlier sessions; and the generation there of the last transaction (see `item_table`).
+    const base::Int
+    @atomic saved::Int
 end
-Items(catalog::Catalog, table::Task) = (lock = ReentrantLock(); Items(Version(catalog, catalog.errors, WorkspaceCounts(), 0), lock, Threads.Condition(lock),
+Items(catalog::Catalog, table::Task, base::Int, saved::Int) = (lock = ReentrantLock(); Items(Version(catalog, catalog.errors, WorkspaceCounts(), 0), lock, Threads.Condition(lock),
     Dict{Any,@NamedTuple{selection::Any, generation::Int, asked::Float64}}(), Set{IdKey}(), Set{IdKey}(), Base.Event(true), 0, 0, false, 0.0, false,
-    table, Set{IdKey}(), -1, 0))
+    table, Set{IdKey}(), -1, 0, base, saved))
 
 """
 A function that [`subscribe`](@ref) registered for the value at an address. `close(subscription)`
@@ -365,6 +377,8 @@ mutable struct Subscription
     sent::Int
     running::Bool
     @atomic closed::Bool
+    ## The event of the views, which wakes `tell!` when the subscription closes.
+    const event::Base.Event
 end
 
 """
@@ -388,6 +402,8 @@ mutable struct Views
     const computed::Dict{Computed,Any}
     ## The items that the reads of their data loaded last, the latest first; see `loaded`.
     const loaded::Vector{Any}
+    ## The items whose data each place shows, such as a window or an input of a view; see `shows!`.
+    const shown::Dict{String,Set{IdKey}}
     const lost::Vector{Pair{String,Any}}
     unsaved::Bool
     ## The errors that a read of `errors` last listed, with their computations in the order of the
@@ -401,17 +417,13 @@ mutable struct Views
     @atomic closed::Bool
 end
 
-# What the tree views of one workspace keep: for each tree view, by its id, what it kept from its
-# last read (see `ViewTree`); and `hooked`, what `DataBrowserAPI.groupby` answered for each type of
-# the values (see `groups_by`).
-
 # One list of ids as a tree view shows it, at one place of the tree: the first level
 # (`group = missing`), or the members of an expanded group, in the variant `variant` of the list
-# (see "Reading the lines of a tree" in Tree.jl). `length` is the number of its ids, `positions`
+# (see Lists.jl). `length` is the number of its ids, `positions`
 # holds the positions of the expanded groups that open there, `inner` the lists shown under each
 # of them, and `after` the number of lines of this list up to the last line under each of them.
 # `height` is the number of lines of the list, and `passed` whether a group above it passes the
-# filters of the view, or the view has none. DuckDB holds the ids themselves.
+# filters of the view, or the view has none. The order of the view holds the ids themselves.
 struct Shown
     group::Union{Missing,String}
     variant::String
@@ -424,19 +436,78 @@ struct Shown
     passed::Bool
 end
 
-# What one tree view keeps from its last read: the shape of its lines, `shape`, and `key`, what
-# DuckDB made its tables and the shape from (see `lines`).
-mutable struct ViewTree
-    key::Any
-    shape::Shown
+# A block of a list of an order: its number and the number of its keys, then the keys of its items,
+# or `nothing` once only `catalog.lmdb` holds them; and whether `catalog.lmdb` has a block with this
+# number. The vector of keys never changes: a block that changes gets another one.
+mutable struct OrderBlock
+    const number::Int32
+    const count::Int
+    keys::Union{Nothing,Vector{Int32}}
+    saved::Bool
 end
-ViewTree() = ViewTree(nothing, Shown(missing, "all", 0, 0, Int[], Shown[], Int[], 0, true))
+OrderBlock(number, keys::Vector{Int32}; saved::Bool=false) = OrderBlock(number, length(keys), keys, saved)
 
-struct Trees
-    views::Dict{String,ViewTree}
-    hooked::Dict{Type,Bool}
+# A list of an order: the id of its group, or `missing` for the first level, and its variant (see
+# Lists.jl).
+const ListKey = Tuple{Union{Missing,String},String}
+
+# The parts of the filter of a view (see `split_filter`).
+struct FilterParts
+    whole::String
+    hiding::String
+    seeks::Bool
+    alone::Bool
 end
-Trees() = Trees(Dict{String,ViewTree}(), Dict{Type,Bool}())
+narrows(filters::FilterParts)::Bool = filters.whole != "true"
+
+# The order of the items of one view, which each read of the view takes its page from (see Orders.jl).
+mutable struct ViewOrder
+    ## Held by each read of the view, and to save the order.
+    const lock::ReentrantLock
+    ## The number of the order in `catalog.lmdb`, and the highest number of its blocks.
+    const number::Int32
+    next::Int32
+    ## What the lists follow: the states of the view (see `order_key`), the
+    ## last filter that `split_filter` parsed, with its parts, the ids of the input of the
+    ## view, or `nothing` for every item of the workspace, the expanded and the collapsed groups,
+    ## and whether the reader of `catalog.duckdb` holds the tables of the filter (see Lists.jl).
+    key::Union{Nothing,String}
+    filter::String
+    filters::FilterParts
+    given::Union{Nothing,Vector{String}}
+    expanded::Vector{String}
+    collapsed::Vector{String}
+    filtered::Bool
+    const lists::Dict{ListKey,Vector{OrderBlock}}
+    ## In each list, the items that can open: their positions, their ids and whether they pass.
+    const opening::Dict{ListKey,Vector{Tuple{Int,String,Bool}}}
+    ## The shape of the lines of a tree, or `nothing` after a change, and the number of the ids that
+    ## show under each item that a read returned since then.
+    shape::Union{Nothing,Shown}
+    const counts::Dict{String,Int}
+    ## Whether only `catalog.lmdb` holds the order, as the last session saved it; whether it changed
+    ## since it was saved; and the numbers of the saved blocks that it no longer has.
+    saved::Bool
+    unsaved::Bool
+    const freed::Vector{Int32}
+    ## The generation of `catalog.duckdb` that the order follows (see `item_table`).
+    generation::Int
+end
+ViewOrder(number::Integer) = ViewOrder(ReentrantLock(), number, 0, nothing, "", FilterParts("true", "true", false, true), nothing, String[], String[], false, Dict(), Dict(), nothing, Dict(), false, false, Int32[], -1)
+
+# What the workspace keeps to list its items in views: the order of each view, by its id; what
+# `DataBrowserAPI.groupby` answered for each type of the values (see `groups_by`); whether
+# `open_orders!` ran, the file that holds the saved orders, and the highest number of an order; and
+# the digest of the tags (see `tags_digest`).
+mutable struct Trees
+    const views::Dict{String,ViewOrder}
+    const hooked::Dict{Type,Bool}
+    opened::Bool
+    file::Union{Nothing,CatalogFile}
+    number::Int32
+    digest::Pair{Any,String}
+end
+Trees() = Trees(Dict{String,ViewOrder}(), Dict{Type,Bool}(), false, nothing, 0, nothing => "")
 
 """
     OpenSource(source, idkey)
@@ -445,9 +516,9 @@ A source of the project while the project is open: the source as `open_source` g
 key of its id; the id keys of the source items that it reported since its last complete batch
 (see `SourceChanges`), and those that are not read, because another source has their ids; whether
 it reported a source item that its list lacks, since the last batch; whether it sent a complete
-batch yet, or stopped; and its error,
+batch yet, or stopped; its error,
 the last failure that it reported until its next batch, which says whether it has source items that
-are not read.
+are not read; and whether it can give a source item again, with a `read(source, ids)` of its own.
 """
 mutable struct OpenSource
     const source::AbstractDataSource
@@ -458,9 +529,11 @@ mutable struct OpenSource
     added::Bool
     listed::Bool
     error::String
+    const gives_again::Bool
 end
 OpenSource(source::AbstractDataSource, idkey::IdKey) =
-    OpenSource(source, idkey, BitSet(), BitSet(), false, false, "")
+    OpenSource(source, idkey, BitSet(), BitSet(), false, false, "", Base.invokelatest(which, read, Tuple{typeof(source),Vector{String}}) !==
+        which(read, Tuple{AbstractDataSource,Vector{String}}))
 
 """
 One open project and all package-managed state belonging to it.
@@ -488,8 +561,12 @@ mutable struct Workspace
     inbox_lock::Threads.SpinLock
     @atomic stopping::Bool
     failure::Union{Nothing,Exception}
-    ## The jobs that the bookkeeper took back from a worker, to give to another.
-    revoked::Vector{Job}
+    ## The jobs that wait for a worker outside the queue, by their priorities: those that the
+    ## bookkeeper took back from a worker, and those that make a result again.
+    prepared::Vector{Job}
+    ## The results that are made again now, by their computations and revisions. Only the bookkeeper
+    ## uses it.
+    remaking::Dict{Tuple{ComputationKey,UInt64},Remake}
     ## The id keys of the items whose cells changed since the last publish.
     changed::Vector{IdKey}
     ## Jobs that run now, and jobs that ended since the workspace opened; and as `work_counts` gives
@@ -501,8 +578,15 @@ mutable struct Workspace
     ## hands to a task that deletes them; and whether such a task runs.
     forgotten::Vector{Tuple{AbstractStore,Type,UInt64}}
     @atomic deleting::Int
-    ## The store that the project chooses for each result type, or a `MemoryStore` when `storage`
-    ## throws.
+    ## The seconds of the jobs that gave values of each type, and their number, which say how long a
+    ## value of the type takes to compute again (see `relieve_memory!`).
+    computed::IdDict{Type,Tuple{Float64,Int}}
+    ## The settings of the project; the bytes that the cache may hold, its `cache_memory_limit`; and
+    ## whether a task drops values.
+    config::ProjectConfig
+    @atomic cache_limit::Int
+    @atomic dropping::Bool
+    ## The store that the project chooses for each result type, and the cache of the types without one.
     stores::Stores
     items::Items
     ## The shared state, and the lock that its writers take; see `share!`.
@@ -555,16 +639,21 @@ function Workspace(
     catalog_file = cache ? open_catalog_file(joinpath(folder, CATALOG_FILENAME), project; rebuild) : nothing
     catalog = catalog_file === nothing ? fresh_catalog(project) : load_catalog(catalog_file, project)
     cache_state = WorkspaceCache(cache, nothing, rebuild ? :rebuild : :update)
+    views, config = Views(project, folder), ProjectConfig(project, folder)
+    ## The milliseconds since 1970: a session takes fewer generations than it lasts milliseconds.
+    base = max(round(Int, 1000time()), catalog_file === nothing ? 0 : (@atomic catalog_file.generation) + 1)
     workspace = Workspace(
         project, OpenSource[], folder, locked, catalog,
-        Worker[], nothing, false, Base.Event(true), Any[], Threads.SpinLock(), false, nothing, Job[], IdKey[], 0, 0, (0, 0, 0),
-        Tuple{AbstractStore,Type,UInt64}[], 0,
-        Stores(project, cache_state),
+        Worker[], nothing, false, Base.Event(true), Any[], Threads.SpinLock(), false, nothing, Job[],
+        Dict{Tuple{ComputationKey,UInt64},Remake}(), IdKey[], 0, 0, (0, 0, 0),
+        Tuple{AbstractStore,Type,UInt64}[], 0, IdDict{Type,Tuple{Float64,Int}}(), config, byte_count(config.cache_memory_limit), false,
+        Stores(project, cache_state, config),
         ## Opening `catalog.duckdb` takes milliseconds, which opening does not wait for.
-        Items(catalog, Threads.@spawn item_table(folder, project, catalog_file)),
+        Items(catalog, Threads.@spawn(item_table(folder, project, catalog_file, base)), base,
+            catalog_file === nothing ? -1 : @atomic catalog_file.generation),
         (; tags(project, folder)..., generation=0),
         ReentrantLock(),
-        Views(project, folder),
+        views,
         Base.Lockable(Trees()),
         cache_state, catalog_file,
         cache,
@@ -574,6 +663,7 @@ function Workspace(
         Timeline(),
         opened, Base.Event(),
     )
+    setfield!(config, :changed, () -> apply_config!(workspace))
     return workspace
 end
 
@@ -587,9 +677,7 @@ start the tasks that serve windows and scripts. Until it ends, [`published`](@re
 function finish_opening!(workspace::Workspace)::Nothing
     catalog, catalog_file = workspace.catalog, workspace.catalog_file
     ## The calls of `process` that take an `eager` value run without being asked, as when they were made.
-    for c in catalog.eager
-        catalog.state[c] != REMOVED && catalog.kind[c] in (PROCESS, GROUP, MEMBER) && want!(catalog, c, BACKGROUND_ITEM)
-    end
+    foreach(c -> want!(catalog, c, 0x01), catalog.eager)
     empty!(catalog.eager)
     append!(workspace.sources, OpenSource(source, get!(catalog.ids, id(source))) for source in workspace.pending_sources)
     foreach(opened -> catalog.owner[opened.idkey] = opened.idkey, workspace.sources)
@@ -626,6 +714,11 @@ function finish_opening!(workspace::Workspace)::Nothing
     ## the opening, so it lets them run first.
     yield()
     confirm_code!(workspace)
+    ## A read that has to run waits until its source reports the source item, which may have left
+    ## while the project was closed (see `watch!`).
+    for c in unfinished_keys(catalog)
+        catalog.kind[c] == READ && catalog.state[c] in (MISSING, STALE) && (catalog.want[c] = catalog.priority[c] = 0x00)
+    end
     start_tasks!(workspace)
     return nothing
 end
@@ -675,6 +768,7 @@ include("Workspace/Items.jl")
 include("Workspace/Tags.jl")
 include("Workspace/ItemTable.jl")
 include("Workspace/Engine.jl")
+include("Workspace/Consumers.jl")
 include("Workspace/Pipeline.jl")
 include("Workspace/Evaluate.jl")
 include("Workspace/Catalog.jl")
@@ -683,6 +777,8 @@ include("Workspace/Status.jl")
 include("Workspace/Calls.jl")
 include("Workspace/Values.jl")
 include("Workspace/Views.jl")
+include("Workspace/Lists.jl")
+include("Workspace/Orders.jl")
 include("Workspace/Tree.jl")
 
 end

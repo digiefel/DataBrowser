@@ -202,8 +202,12 @@ mutable struct Column{T,K} <: AbstractVector{T}
     const default::T
     changes::Union{Nothing,Changes}
     saved::Union{Nothing,Saved}
+    ## A page of defaults that stands for every page without a written cell, so that a column whose
+    ## last page is read first makes that page alone.
+    blank::Memory{T}
 end
-Column{T,K}(default, changes::Union{Nothing,Changes}=nothing) where {T,K} = Column{T,K}(Memory{Memory{T}}(undef, 0), 0, default, changes, nothing)
+Column{T,K}(default, changes::Union{Nothing,Changes}=nothing) where {T,K} =
+    Column{T,K}(Memory{Memory{T}}(undef, 0), 0, default, changes, nothing, Memory{T}(undef, 0))
 
 Base.size(column::Column) = (@atomic(:acquire, column.length),)
 Base.IndexStyle(::Type{<:Column}) = IndexLinear()
@@ -235,10 +239,10 @@ function store!(column::Column{T}, value, key::Integer)::Bool where {T}
     pages = column.pages
     at = Int(key) - 1
     page = at >> PAGE_BITS + 1
-    if page > length(pages)
+    if page > length(pages) || @inbounds(pages[page]) === column.blank
         ## A task that reads a page from `catalog.lmdb` adds pages too, under the lock of `saved`.
         saved = column.saved
-        pages = saved === nothing ? add_pages!(column, page) : @lock(saved.lock, add_pages!(column, page))
+        pages = saved === nothing ? add_page!(column, page) : @lock(saved.lock, add_page!(column, page))
     end
     cells = @inbounds pages[page]
     before = @inbounds cells[at & (PAGE - 1) + 1]
@@ -247,15 +251,15 @@ function store!(column::Column{T}, value, key::Integer)::Bool where {T}
     return @inbounds(cells[at & (PAGE - 1) + 1]) !== before
 end
 
-# The pages of `column`, with new pages up to `page`.
-function add_pages!(column::Column{T}, page::Int)::Memory{Memory{T}} where {T}
+# The pages of `column`, with the page `page`, in which cells can be written.
+function add_page!(column::Column{T}, page::Int)::Memory{Memory{T}} where {T}
     pages = column.pages
-    page <= length(pages) && return pages
-    added = Memory{Memory{T}}(undef, page)
+    page <= length(pages) && pages[page] !== column.blank && return pages
+    page > length(pages) + 1 && isempty(column.blank) && (column.blank = fill!(Memory{T}(undef, PAGE), column.default))
+    added = Memory{Memory{T}}(undef, max(page, length(pages)))
     copyto!(added, pages)
-    for n in length(pages)+1:page
-        added[n] = fill!(Memory{T}(undef, PAGE), column.default)
-    end
+    foreach(n -> added[n] = column.blank, length(pages)+1:page-1)
+    added[page] = fill!(Memory{T}(undef, PAGE), column.default)
     @atomic :release column.pages = added
     return added
 end
@@ -269,6 +273,30 @@ function Base.convert(::Type{Column{T}}, column::Column{S,K}) where {T,S,K}
     end
     return wider
 end
+
+"""
+    PagedDict{K,V}()
+
+A dictionary whose entries `catalog.lmdb` saved and that reads them a page of keys at a time, as a
+[`Column`](@ref) reads its cells: the first time that the bookkeeper asks for a key of a page,
+`saved` reads the entries of all its keys. Only the bookkeeper uses it.
+"""
+mutable struct PagedDict{K<:Key,V}
+    const entries::Dict{K,V}
+    saved::Union{Nothing,Saved}
+end
+PagedDict{K,V}() where {K,V} = PagedDict{K,V}(Dict{K,V}(), nothing)
+# The entries, after reading the page of `key`.
+function entries(dict::PagedDict, key::Key)
+    dict.saved === nothing || read_page!(dict.saved, (Int(key.index) - 1) >> PAGE_BITS + 1)
+    return dict.entries
+end
+Base.get(dict::PagedDict, key::Key, default) = get(entries(dict, key), key, default)
+Base.get!(f::Base.Callable, dict::PagedDict, key::Key) = get!(f, entries(dict, key), key)
+Base.haskey(dict::PagedDict, key::Key) = haskey(entries(dict, key), key)
+Base.getindex(dict::PagedDict, key::Key) = entries(dict, key)[key]
+Base.setindex!(dict::PagedDict, value, key::Key) = (entries(dict, key)[key] = value; dict)
+Base.delete!(dict::PagedDict, key::Key) = (delete!(entries(dict, key), key); dict)
 
 """
     Links(first)
@@ -417,11 +445,9 @@ end
 TypeCounts() = TypeCounts(zeros(Int, 4), zeros(Int, 4), 0.0, 0)
 Base.copy(x::TypeCounts) = TypeCounts(copy(x.reads), copy(x.processes), x.seconds, x.jobs)
 
-# The priorities of computations, highest last. A computation that a window shows or a script
-# reads comes first, then the reads of source items, then the background work.
-const BACKGROUND_ITEM = 0x01
-const SOURCES_FIRST = 0x02
-const VIEWED_ITEM = 0x03
+# The highest priority of a job, for what a window shows or a script asks for. Background work has
+# lower numbers, which the catalog gives (see `want!`), and 0 means that nobody wants a computation.
+const INTERACTIVE = 0x03
 
 """
 The code that the computations of one signature run: the function and its name, the roots that
@@ -642,23 +668,26 @@ end
 """
     PriorityQueue(levels)
 
-Computations waiting to run, grouped into priority buckets from 1 to `levels`, highest first.
-`push!(queue, c, priority)` places `c` in `priority` (or removes it when `priority == 0`);
-`pop!(queue)` returns the highest-priority computation, skipping stale entries; `delete!(queue, c)`
+Computations waiting to run, by their priorities from 1 to `levels`, highest first.
+`push!(queue, c, priority)` places `c` in `priority` (or removes it when `priority == 0`), and sets
+`queue.rush` for the highest priority, `INTERACTIVE`. `pop!(queue, lowest=1)` returns the
+computation of highest priority, at least `lowest`, skipping stale entries. `delete!(queue, c)`
 removes `c`; `c in queue` reports whether `c` is queued.
 """
 mutable struct PriorityQueue
     const buckets::Vector{Vector{ComputationKey}}
     const level::Column{UInt8,ComputationKey}
     count::Int
+    rush::Bool
 end
-PriorityQueue(levels::Integer) = PriorityQueue([ComputationKey[] for _ in 1:levels], Column{UInt8,ComputationKey}(0x00), 0)
+PriorityQueue(levels::Integer) = PriorityQueue([ComputationKey[] for _ in 1:levels], Column{UInt8,ComputationKey}(0x00), 0, false)
 
 Base.length(queue::PriorityQueue) = queue.count
 Base.isempty(queue::PriorityQueue) = queue.count == 0
 Base.in(c::ComputationKey, queue::PriorityQueue)::Bool = queue.level[c] != 0
 
 function Base.push!(queue::PriorityQueue, c::ComputationKey, p::UInt8)::PriorityQueue
+    p == length(queue.buckets) && (queue.rush = true)
     queue.level[c] == p && return queue
     (queue.level[c] == 0) == (p == 0) || (queue.count += p == 0 ? -1 : 1)
     queue.level[c] = p
@@ -673,8 +702,8 @@ function Base.delete!(queue::PriorityQueue, c::ComputationKey)::PriorityQueue
     return queue
 end
 
-function Base.pop!(queue::PriorityQueue)::ComputationKey
-    for level in length(queue.buckets):-1:1
+function Base.pop!(queue::PriorityQueue, lowest::Integer=1)::ComputationKey
+    for level in length(queue.buckets):-1:lowest
         bucket = queue.buckets[level]
         while !isempty(bucket)
             c = pop!(bucket)
@@ -688,20 +717,24 @@ function Base.pop!(queue::PriorityQueue)::ComputationKey
 end
 
 """
-    Stores(project, cache)
+    Stores(project, cache, config)
 
 The stores chosen by `project` for each value type, opened lazily under a lock.
-`stores[T]` returns the store for values of type `T`, or `nothing` when values of `T` are not
-stored; `close(stores)` closes all opened stores.
+`stores[T]` returns the store for values of type `T`, the cache of the workspace, `cache_values`, when
+the project chooses none (see [`Consumers.jl`](Consumers.md)), or `nothing` when values of `T` are
+made each time something takes them; `close(stores)` closes all opened stores.
 """
 struct Stores
     project::AbstractProject
     cache::WorkspaceCache
     by_type::IdDict{Type,Union{Nothing,AbstractStore}}
+    cache_values::MemoryCache
     lock::ReentrantLock
+    ## For the write limits of each `DuckDBStore` that opens.
+    config::ProjectConfig
 end
-Stores(project::AbstractProject, cache::WorkspaceCache) =
-    Stores(project, cache, IdDict{Type,Union{Nothing,AbstractStore}}(), ReentrantLock())
+Stores(project::AbstractProject, cache::WorkspaceCache, config::ProjectConfig) =
+    Stores(project, cache, IdDict{Type,Union{Nothing,AbstractStore}}(), MemoryCache(), ReentrantLock(), config)
 
 # ## The bookkeeper and the workers
 
@@ -756,6 +789,26 @@ const NO_JOB = Job(NO_COMPUTATION, 0x00, nothing, Any[], (;), nothing, 0, 0)
 
 # A job that only describes values again: their labels, ids, members, metadata and `eager`.
 const DESCRIBE = 0x06
+
+# A job that makes a result again that left its store or the cache, for a view or a script (see `Remake`).
+const REMAKE = 0x07
+
+"""
+The result of a computation that left its store or the cache, while it is made again: the job that
+makes it, and `places`, the type and the revision of each of its values by their ids. The task that
+sets `claimed` first makes it, so that it is made once, and the others wait for `done`. The task of a
+view or a script first waits for `turn`, which comes when a worker made the result, or stops.
+`takers` counts them, and `result` is then `Some(result)`, or the exception.
+"""
+mutable struct Remake
+    const job::Job
+    const places::Dict{String,Tuple{Type,UInt64}}
+    @atomic claimed::Bool
+    const turn::Base.Event
+    const done::Base.Event
+    takers::Int
+    result::Any
+end
 
 # The code key of the list of the computations that failed, which `catalog.lmdb` keeps beside the
 # lists of each code key (see `code_lists`).
@@ -837,9 +890,11 @@ const NO_DONE = Done(NO_JOB, false, 0, nothing, nothing, nothing, false, nothing
 One worker task, with the jobs that the bookkeeper gives it and the jobs it gives back, each in a
 [`Ring`](@ref), and the values of these jobs in `outs`. The worker sleeps on `wake` while it has no
 job. `started` is the `time_ns` at the start of its current job, 0 between jobs, and `busy` the
-nanoseconds of the jobs that it ran, for the timeline.
+nanoseconds of the jobs that it ran, for the timeline. The worker accepts jobs of the priority `lowest`
+or a higher one.
 """
 mutable struct Worker
+    const lowest::UInt8
     const jobs::Ring{Job}
     const done::Ring{Done}
     const outs::Ring{Out}
@@ -908,7 +963,7 @@ mutable struct Catalog
     ## The subject and the message of each failed computation; see `subject`.
     errors::Base.PersistentDict{ComputationKey,Pair{String,String}}
     ## For each group process, the member values that it takes.
-    const group_members::Dict{ComputationKey,GroupCallMembers}
+    const group_members::PagedDict{ComputationKey,GroupCallMembers}
     ## The computations given to `evaluate`, by their keys.
     const computation::Dict{ComputationKey,Computation}
     ## For each item that a computation is assigned to (see `assign!`), this computation, by the id
@@ -970,7 +1025,7 @@ mutable struct Catalog
     const memberships::Column{Vector{Tuple{IdKey,Int32}},IdKey}
     const stated::Column{Union{Nothing,Vector{Tuple{IdKey,IdKey}}},ItemKey}
     const parents::Links{IdKey,IdKey}
-    const members::Dict{IdKey,Set{IdKey}}
+    const members::PagedDict{IdKey,Set{IdKey}}
     const groups::Links{IdKey,IdKey}
     const group_calls::Links{IdKey,ComputationKey}
     ## For each id, the values of its *subitems*, the values whose `value_parent` it is (see
@@ -1035,14 +1090,17 @@ mutable struct Catalog
     ## by its number.
     const counts::Matrix{Int}
     const type_counts::Vector{TypeCounts}
+    ## For each page of the computations, the number of its computations that are missing or stale:
+    ## opening reads only the pages that have one (see `load_catalog`).
+    const unfinished::Vector{Int32}
 
     ## ━━ Session state ━━
     ## The keys of the values that got their hash in this session, or left. Any other value with a
     ## hash has the hash that an earlier session gave, which compares only with the hashes of that
     ## session, as `hash` can differ from one session to the next (see `earlier_hash`).
     const hashed::BitSet
-    ## The calls of `process` that take an `eager` value, which opening read, and which the
-    ## bookkeeper wants once it has finished opening (see `finish_opening!`).
+    ## The missing and stale calls of `process` that take an `eager` value, which opening read, and
+    ## which the bookkeeper wants once it has finished opening (see `finish_opening!`).
     const eager::Vector{ComputationKey}
     ## For each computation: whether a job runs for it, and whether it became stale while it ran;
     ## the number of its inputs that it waits for, and whether what it reads may have changed since
@@ -1060,6 +1118,15 @@ mutable struct Catalog
     const execution::Column{Union{Nothing,ComputationExecution},ComputationKey}
     ## For each edge, whether its reader waits for it.
     const pending::Column{Bool,EdgeKey}
+    ## For each computation, whether it needs the data of its inputs, and the number of the
+    ## computations that need its own; the number of views and scripts that hold each item or
+    ## computation; and the computations whose need, or whose last consumer, may have changed in this
+    ## pass (see [`Consumers.jl`](Consumers.md)).
+    const needs::Column{Bool,ComputationKey}
+    const consumers::Column{Int32,ComputationKey}
+    const held::Dict{Union{IdKey,ComputationKey},Int}
+    const turned::Vector{ComputationKey}
+    const released::Vector{ComputationKey}
 
     ## What the methods of `process` say about each type of value; the code of each signature; the
     ## signature, and the code, of the read or the process of each kind, type number and, for a
@@ -1101,12 +1168,13 @@ mutable struct Catalog
     const output_ids::Vector{IdKey}
     const given_ids::Vector{IdKey}
     const lists::Vector{Tuple{UInt8,Int32,Int32}}
-    ## The keys of each table written since `catalog.lmdb` last saved them, the pairs of a group
+    ## The keys of each table written since `catalog.lmdb` last saved them, the computations whose
+    ## conflicts, error or call changed (see `encode_note`), the pairs of a group
     ## and a member, and of a group process and an item that it takes, the pairs of a code key and
     ## a computation whose list may have changed (see `code_lists`), and the items whose assigned
     ## computation changed (see `Catalog.jl`).
     const written::@NamedTuple{items::Changes, computations::Changes, edges::Changes, values::Changes,
-        members::Set{Tuple{IdKey,IdKey}}, taken::Set{Tuple{ComputationKey,IdKey}},
+        notes::Set{ComputationKey}, members::Set{Tuple{IdKey,IdKey}}, taken::Set{Tuple{ComputationKey,IdKey}},
         coded::Set{Tuple{Tuple{UInt8,Int32,Int32},ComputationKey}}, selections::Set{IdKey}}
 end
 
@@ -1130,6 +1198,8 @@ the batch names first; and what the catalog keeps for all its tables.
 struct Batch
     bytes::Bytes
     entries::NTuple{4,Vector{Tuple{Int32,Int}}}
+    ## The conflicts, the error and the call of each computation of `written.notes`, as `pairs`.
+    notes::Vector{Tuple{Int32,Int}}
     pairs::NTuple{2,Vector{Tuple{UInt64,Int}}}
     selections::Vector{Tuple{String,Int}}
     ## The pairs of a code key and a computation to add to `coded`, `true`, or to delete from it,
@@ -1141,10 +1211,14 @@ struct Batch
     listed::Vector{Tuple{Int32,Int32,UInt64}}
     types::Vector{Pair{UInt32,String}}
     counts::Bytes
+    ## The new entry of `unwritten`: its generation, then the keys of its items, or nothing; and the
+    ## entries that leave.
+    unwritten::Vector{Int}
+    shown::Vector{UInt32}
 end
-Batch() = Batch(Bytes(), ntuple(_ -> Tuple{Int32,Int}[], 4), ntuple(_ -> Tuple{UInt64,Int}[], 2), Tuple{String,Int}[],
+Batch() = Batch(Bytes(), ntuple(_ -> Tuple{Int32,Int}[], 4), Tuple{Int32,Int}[], ntuple(_ -> Tuple{UInt64,Int}[], 2), Tuple{String,Int}[],
     Tuple{Tuple{UInt8,Int32,Int32},ComputationKey,Bool}[], Tuple{String,Int32}[], Tuple{Int32,Int32,UInt64}[],
-    Pair{UInt32,String}[], Bytes())
+    Pair{UInt32,String}[], Bytes(), Int[], UInt32[])
 
 """
 The open file `catalog.lmdb` of a workspace (see [`Catalog.jl`](Catalog.md)): its LMDB environment
@@ -1170,6 +1244,16 @@ mutable struct CatalogFile
     ## The owner and the fingerprint of each item, by its key, as one `UInt128` (see `listed_entry`):
     ## a listing of a source compares with them, without reading the entries of the items.
     const listed::LMDB.Database
+    ## The conflicts, the error and the call of the few computations that have any (see `encode_note`).
+    const notes::LMDB.Database
+    ## The order of each view, by the id of the view, and the blocks of its lists (see Orders.jl).
+    const orders::LMDB.Database
+    const order_blocks::LMDB.Database
+    ## The items that each recent batch changed, which `catalog.duckdb` may not show (see `item_table`).
+    const unwritten::LMDB.Database
+    ## Whether the last session closed the workspace, instead of ending in another way, such as a
+    ## killed Julia.
+    const closed::Bool
     const type_numbers::IdDict{Type,UInt32}
     const numbered_types::Vector{Type}
     ## Held to add a type to `numbered_types`, and to read it from another task than the
@@ -1179,6 +1263,18 @@ mutable struct CatalogFile
     @atomic writing::Bool
     ## When the bookkeeper last took a batch (see `save_changes!`).
     taken_at::Float64
+    ## Whether the order of a view changed since the orders were saved, and when that was.
+    @atomic orders_changed::Bool
+    orders_saved_at::Float64
+    ## The last generation of `catalog.duckdb` whose changes the file has, as of its last commit;
+    ## and that of the batch that the writer writes.
+    @atomic generation::Int
+    taken_generation::Int
+    ## Owned by the bookkeeper: the items that changed since the last batch; and the entries of
+    ## `unwritten`, each with the generation from which `catalog.duckdb` shows its items.
+    const changed::Set{IdKey}
+    const logged::Vector{Pair{UInt32,Int}}
+    log_number::UInt32
 end
 
 # The counts of the type with the number `t`, new for a type counted first.

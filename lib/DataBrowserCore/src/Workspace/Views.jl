@@ -14,9 +14,9 @@
 #     views                           the views                               visualize!
 #     layout                          what a client wrote last                write!
 #     status                          how far the workspace has got           a read, a process, a batch
-#     view/metadata1/input/items      every item                              tags, new results
+#     view/metadata1/content          what the view shows                     its items, tags, its states
 #     view/metadata1/output/selection what is selected in the view            select!, write!
-#     view/metadata1/state/scrollTop  what the view wrote last                write!
+#     view/metadata1/state/first      what the view wrote last                write!
 # ```
 #
 # A value is any Julia value: a list of items, a number, a text, a table, an array or a struct.
@@ -53,11 +53,11 @@
 # ```
 
 """
-    MetadataTable(; items=AllItems(), selection=Selection([]), scrollTop=0.0, widths=Dict(),
-        order=[], hidden=["id", "readiness"], sort=[])
+    MetadataTable(; items=nothing, first=1, count=100, columns=String[], filter="", sort="",
+        widths=Dict(), order=String[], hidden=["id", "readiness"], selection=Selection([]))
 
-A view of kind `:metadata`: one table of the metadata of the items of its input `items`, which are
-every item of the workspace unless you give others. It has one row for each item, groups included,
+A view of kind `:metadata`: one table of the metadata of every item of the workspace, or with the input
+`items`, of these items alone. It has one row for each item, groups included,
 and one column for its id, its label, its groups, its tags, each metadata key of the workspace and
 its readiness. A client shows the row of an item that failed as failed. A [`SmartView`](@ref)
 shows the data of items. The output `selection` holds the ids of the items selected in the table,
@@ -66,7 +66,11 @@ as a [`Selection`](@ref), which the table can share with a tree.
 The other fields are the state of the table. A client writes them as a person changes the table,
 and a script can write them too:
 
-- `scrollTop` is how far the table is scrolled, in pixels.
+- `first` and `count` say which part of the table to read: at most `count` items, from the item at the
+  position `first`. A window writes the first item on screen to `first` once a scroll stops.
+- `columns` holds the names of the columns to read, and every column when it is empty.
+- `filter` is a SQL condition on the items, as in a [`TreeView`](@ref), and the table leaves out the items
+  that do not meet it.
 - `widths` gives the width of a column in pixels, by the name of the column. A column without
   an entry has the width that the client chooses.
 - `order` holds the names of the columns in the order in which the table shows them. The columns
@@ -75,29 +79,42 @@ and a script can write them too:
 - `sort` orders the rows: it is the text of a SQL `ORDER BY` over the table `items` of
   `catalog.duckdb`, which has the columns `id`, `label` and one for each metadata key, such as
   `"pulse DESC, label"` (see [`query_items`](@ref)). With `sort=""`, the rows have the order of
-  the input. A client gives this state to its reads of the rows, as the option `sort` of
-  [`read`](@ref read(::Workspace, ::AbstractString)).
+  the input.
+
+`read(workspace, table)` gives `(; first, total, names, cells)`: `cells` is the table of the items from `first` on
+with the columns asked for, `names` holds the names of all the columns, and `total` is the number of all the
+items. A read takes the time of the cells that it gives. An item that is not computed yet has the label and the metadata of its
+latest version that has a result, and an id that the workspace does not have has empty cells.
 
 ```julia
+read(workspace, MetadataTable(; first=1, count=30, columns=["label", "pulse"], sort="pulse DESC, label")).cells
 visualize!(workspace, MetadataTable(; selection=selection(tree), hidden=["id", "groups"]); id="metadata")
 write!(workspace, "view/metadata/state/order", ["label", "device"])
 write!(workspace, "view/metadata/state/sort", "pulse DESC, label")
 ```
 """
-struct MetadataTable <: AbstractView
-    items::ViewInput
-    selection::SelectionOutput{AbstractDataItem}
-    scrollTop::Float64
-    widths::Dict{String,Float64}
-    order::Vector{String}
-    hidden::Vector{String}
-    sort::String
+Base.@kwdef struct MetadataTable <: AbstractView
+    items::Union{Nothing,ViewInput} = nothing
+    selection::SelectionOutput{AbstractDataItem} = SelectionOutput{AbstractDataItem}()
+    first::Int = 1
+    count::Int = 100
+    columns::Vector{String} = String[]
+    filter::String = ""
+    sort::String = ""
+    widths::Dict{String,Float64} = Dict{String,Float64}()
+    order::Vector{String} = String[]
+    hidden::Vector{String} = ["id", "readiness"]
 end
-MetadataTable(; items=AllItems(), selection=SelectionOutput{AbstractDataItem}(), scrollTop::Real=0.0,
-    widths::AbstractDict=Dict{String,Float64}(), order::Vector{String}=String[], hidden::Vector{String}=["id", "readiness"],
-    sort::AbstractString="") =
-    MetadataTable(items, selection, scrollTop, widths, order, hidden, sort)
 DataBrowserAPI.kind(::Type{MetadataTable}) = :metadata
+function read(workspace::Workspace, table::MetadataTable)
+    (; first, count, filter, sort) = table
+    version, given = published(workspace), table.items === nothing ? nothing : items(workspace, table.items)
+    ## The items of an input have an order of their own, which no query has to find.
+    found = given === nothing || !isempty(strip(sort)) || !isempty(strip(filter)) ?
+        page(workspace; first, count, filter, sort, given, shelf="all") : (; total=length(given), id=given[span(first, count, length(given))])
+    names = item_columns(version)
+    return (; first, found.total, names=String.(names), cells=TablePart(workspace, version, found.id, isempty(table.columns) ? names : Symbol.(table.columns)))
+end
 
 """
     SmartView(; items=FixedItems([]), selection=Selection([]), views=Dict(), expanded=String[])
@@ -210,26 +227,16 @@ end
 StructureView(; items=FixedItems(String[]), expanded::Vector{String}=String[]) = StructureView(items, expanded)
 DataBrowserAPI.kind(::Type{StructureView}) = :structure
 
-# The ids in the rows `rows` of `input`, and the number of all its rows, in the order of `sort`, the
-# text of a SQL `ORDER BY`, or of the input when `sort` is empty. A read of `AllItems`, and a sorted
-# read, query `catalog.duckdb`, once it holds what the workspace published last.
-# TODO(scale): a sorted read of an input other than `AllItems` copies its ids to DuckDB.
-function item_rows(workspace::Workspace, input::ViewInput, rows, sort::AbstractString)
-    given = input isa AllItems ? nothing : items(workspace, input)
-    given === nothing || !isempty(strip(sort)) ||
-        return length(given), given[within(rows, length(given))]
-    return sorted_items(written_table(workspace), sort, rows === nothing ? nothing : max(first(rows), 1):last(rows); ids=given)
-end
+# The names of the columns of the items of `version`. The metadata keys that the columns of the items take for
+# their own names are left out, as `ItemTable` does.
+const OWN_COLUMNS = (:id, :label, :groups, :tags, :readiness)
+item_columns(version::Version)::Vector{Symbol} =
+    Symbol[:id, :label, :groups, :tags, sort!([key for key in keys(version.metadata) if !(key in OWN_COLUMNS) && key !== :data])..., :readiness]
 
-# The cells of the items `ids` in `version`, in the columns `names` of the input of a view: `id`,
-# `label`, `groups`, `tags`, a metadata key or `readiness`, and every column for `nothing`. An id
+# The cells of the items `ids` in `version`, in the columns `names` (see `item_columns`). An id
 # that the workspace does not have has empty cells. Each cell is read alone, so the part takes the
 # time of its cells, whatever the number of items and of metadata keys.
-function TablePart(workspace::Workspace, version::Version, ids::Vector{String}, names)
-    own = (:id, :label, :groups, :tags, :readiness)
-    ## The metadata keys that the columns of the items take for their own names are left out, as `ItemTable` does.
-    names = names === nothing ? [:id, :label, :groups, :tags, sort!([key for key in keys(version.metadata) if !(key in own) && key !== :data])..., :readiness] :
-        Symbol.(names)
+function TablePart(workspace::Workspace, version::Version, ids::Vector{String}, names::Vector{Symbol})
     idkeys = IdKey[idkey(version, x) for x in ids]
     tagged = (@atomic workspace.shared).tags
     function cells(name)
@@ -247,7 +254,7 @@ function TablePart(workspace::Workspace, version::Version, ids::Vector{String}, 
 end
 
 # The part of a view that a field of the type `T` belongs to, as addresses name it.
-role(::Type{<:ViewInput}) = "input"
+role(::Type{<:Union{Nothing,ViewInput}}) = "input"
 role(::Type{<:Union{ViewOutput,SelectionOutput}}) = "output"
 role(::Type) = "state"
 
@@ -257,24 +264,21 @@ function located(views::Views, address::AbstractString)
     parts = split(address, '/')
     view = length(parts) == 4 && parts[1] == "view" ? get(views.views, parts[2], nothing) : nothing
     name = view === nothing ? :none : Symbol(parts[4])
-    view !== nothing && hasfield(typeof(view), name) && role(fieldtype(typeof(view), name)) == parts[3] ||
+    view !== nothing && hasfield(typeof(view), name) && role(fieldtype(typeof(view), name)) == parts[3] && getfield(view, name) !== nothing ||
         error("The workspace has no value at the address '$address'")
     return view, name
 end
 
-# The id of the view at `address`, such as "view/metadata1", or `nothing`. The caller holds the lock of
-# the views.
-function viewed(views::Views, address::AbstractString)
+# The id of the view at `address`, such as "view/metadata1", or `nothing`. With `part`, the id of the view
+# whose label or content is at `address`, such as "view/metadata1/label". The caller holds the lock of the views.
+function viewed(views::Views, address::AbstractString, part::Union{Nothing,String}=nothing)
     parts = split(address, '/')
-    return length(parts) == 2 && parts[1] == "view" && haskey(views.views, parts[2]) ? String(parts[2]) : nothing
+    return length(parts) == (part === nothing ? 2 : 3) && parts[1] == "view" && (part === nothing || parts[3] == part) &&
+        haskey(views.views, parts[2]) ? String(parts[2]) : nothing
 end
 
-# The id of the view whose label is at `address`, such as "view/metadata1/label", or `nothing`. The
-# caller holds the lock of the views.
-function labeled(views::Views, address::AbstractString)
-    parts = split(address, '/')
-    return length(parts) == 3 && parts[1] == "view" && parts[3] == "label" && haskey(views.views, parts[2]) ? String(parts[2]) : nothing
-end
+# Give `address` a new revision. The caller holds the lock of the views.
+raise!(views::Views, address::AbstractString)::Int = views.revisions[address] = get(views.revisions, address, 0) + 1
 
 """
     ViewHandle
@@ -352,15 +356,16 @@ function visualize!(workspace::Workspace, view::AbstractView; id::Union{Nothing,
         for (name, T) in zip(fieldnames(typeof(view)), fieldtypes(typeof(view)))
             address = "view/$id/$(role(T))/$name"
             ## An input counts as changed, for the subscribers of a view that `view` replaces.
-            role(T) == "input" && (views.revisions[address] = get(views.revisions, address, 0) + 1)
+            role(T) == "input" && raise!(views, address)
             role(T) == "state" || continue
             declared = before !== nothing && hasfield(typeof(before), name) && !isequal(getfield(before, name), getfield(view, name))
             haskey(views.values, address) && views.values[address] isa T && !declared && continue
             views.values[address] = getfield(view, name)
-            views.revisions[address] = get(views.revisions, address, 0) + 1
+            raise!(views, address)
         end
-        views.revisions["view/$id"] = get(views.revisions, "view/$id", 0) + 1
-        views.revisions["views"] = get(views.revisions, "views", 0) + 1
+        raise!(views, "view/$id")
+        raise!(views, "view/$id/content")
+        raise!(views, "views")
         views.unsaved = true
     end
     stated!(workspace, id, view)
@@ -433,7 +438,7 @@ function unvisualize!(workspace::Workspace, id::AbstractString)::Dict{String,Any
             address = "view/$id/$(role(T))/$name"
             delete!(views.values, address)
         end
-        views.revisions["views"] = get(views.revisions, "views", 0) + 1
+        raise!(views, "views")
         views.unsaved = true
         removed
     end
@@ -474,7 +479,7 @@ The revision of the value at `address`: a number that increases each time the va
 - `views` counts the views added and removed, and the labels written.
 - `viewtypes` counts the methods defined in the Julia process, at the next change of the
   workspace.
-- `layout`, an output, a state or a label counts its writes. An output that holds a selection
+- `layout`, `config`, an output, a state or a label counts its writes. An output that holds a selection
   counts the changes of the selection, whichever view or script makes them.
 - `status`, `types`, `errors`, `inbox`, `failed` and `grouptypes` count the changes
   of the workspace: a read, a `process` or a batch of source items.
@@ -488,8 +493,8 @@ function revision(workspace::Workspace, address::AbstractString)::Int
     views = workspace.views
     @lock views.lock begin
         ## An address without a value throws here.
-        address in ("views", "viewtypes", "layout", "status", "types", "errors", "inbox", "failed", "tags", "metadata", "grouptypes", "timeline") ||
-            labeled(views, address) !== nothing || viewed(views, address) !== nothing || located(views, address)
+        address in ("views", "viewtypes", "layout", "config", "status", "types", "errors", "inbox", "failed", "tags", "metadata", "grouptypes", "timeline") ||
+            viewed(views, address, "label") !== nothing || viewed(views, address, "content") !== nothing || viewed(views, address) !== nothing || located(views, address)
         return get(views.revisions, address, 0)
     end
 end
@@ -509,9 +514,9 @@ that the call does not wait for the computations of the workspace. `f` should th
 quickly: for work that takes long, such as drawing a figure, start a task with `Threads.@spawn`.
 
 ```julia
-subscription = subscribe(workspace, "view/metadata1/input/items") do revision
-    found = read(workspace, "view/metadata1/input/items"; rows=1:30)
-    # draw found.table
+subscription = subscribe(workspace, "view/metadata1/content") do revision
+    (; content) = read(workspace, "view/metadata1/content"; first=1, count=30)
+    # draw content.cells
 end
 close(subscription)
 ```
@@ -520,13 +525,13 @@ function subscribe(f, workspace::Workspace, address::AbstractString)::Subscripti
     views = workspace.views
     ## An address without a value throws here.
     revision(workspace, address)
-    subscription = Subscription(f, address, -1, false, false)
+    subscription = Subscription(f, address, -1, false, false, views.event)
     @lock views.lock push!(get!(() -> Subscription[], views.subscriptions, address), subscription)
     notify(views.event)
     return subscription
 end
 
-Base.close(subscription::Subscription)::Nothing = (@atomic subscription.closed = true; nothing)
+Base.close(subscription::Subscription)::Nothing = (@atomic subscription.closed = true; notify(subscription.event); nothing)
 
 """
     request(target, address, name, arguments)
@@ -598,8 +603,7 @@ function tell!(views::Views, workspace::Workspace)::Nothing
         ## of the `Computed` inputs, and `subscribed` the `Computed` inputs that a function
         ## subscribes to.
         origin(input) = input isa Link ? get(views.revisions, "view/$(input.view)/output/$(input.output)", 0) :
-            input isa Computed ? get(views.computed, input, nothing) :
-            input isa AllItems ? nothing : items(workspace, input)
+            input isa Computed ? get(views.computed, input, nothing) : items(workspace, input)
         declared, taken, subscribed = @lock views.lock begin
             declared = [("view/$x/input/$name", input, origin(input))
                 for (x, view) in views.views for name in fieldnames(typeof(view))
@@ -614,10 +618,9 @@ function tell!(views::Views, workspace::Workspace)::Nothing
         for (input, from) in every
             before = get(followed, input, nothing)
             if before === nothing || before.from !== from
-                followed[input] = (; from, ids=input isa AllItems ? nothing :
-                    Set{String}(input isa Union{Link,Computed} ? items(workspace, input) : from))
+                followed[input] = (; from, ids=Set{String}(input isa Union{Link,Computed} ? items(workspace, input) : from))
                 before === nothing || push!(moved, input)
-            elseif before.ids === nothing ? !isempty(changed) : any(in(before.ids), changed)
+            elseif any(in(before.ids), changed)
                 push!(moved, input)
             end
         end
@@ -650,7 +653,7 @@ function tell!(views::Views, workspace::Workspace)::Nothing
             for input in asked
                 try
                     found = intern_evaluated!(workspace, input.computation)
-                    request!(catalog, found, VIEWED_ITEM)
+                    request!(catalog, found, INTERACTIVE)
                 catch error
                     @error "The computation of an input could not be added to the workspace" input exception = (error, catch_backtrace())
                 end
@@ -705,14 +708,19 @@ function tell!(views::Views, workspace::Workspace)::Nothing
             end
             ## A view type that a package or a script defines is a new method of `kind`.
             views.revisions["viewtypes"] = Int(Base.get_world_counter())
-            ## A tree also shows the members of its groups, so any change of the items moves it.
             for (address, input, _) in declared
-                (input in moved || !isempty(changed) && get(views.views, split(address, '/')[2], nothing) isa TreeView) &&
-                    (views.revisions[address] = get(views.revisions, address, 0) + 1)
+                input in moved && raise!(views, address)
             end
+            ## The content of a view follows its inputs, or every item when the view has none.
+            ## TODO: it does not follow the code of the method `read` of the view.
+            for (x, view) in views.views
+                given = [input for name in fieldnames(typeof(view)) for input in (getfield(view, name),) if input isa ViewInput]
+                (isempty(given) ? !isempty(changed) : any(in(moved), given)) && raise!(views, "view/$x/content")
+            end
+            closed = Set{String}()
             for (address, subscriptions) in views.subscriptions
                 filter!(subscription -> !(@atomic subscription.closed), subscriptions)
-                isempty(subscriptions) && continue
+                isempty(subscriptions) && (push!(closed, address); continue)
                 latest = get(views.revisions, address, 0)
                 for subscription in subscriptions
                     (subscription.running || subscription.sent >= latest) && continue
@@ -730,6 +738,16 @@ function tell!(views::Views, workspace::Workspace)::Nothing
                 end
             end
             filter!(found -> !isempty(found.second), views.subscriptions)
+            ## An input shows the data of an item until the last window of its view closes, the view
+            ## leaves, or the input holds the item no more.
+            inputs = Dict{String,ViewInput}(address => input for (address, input, _) in declared)
+            for (address, shown) in collect(views.shown)
+                startswith(address, "view/") || continue
+                input = address in closed ? nothing : get(inputs, address, nothing)
+                input === nothing || input in moved || continue
+                shows!(workspace, address, input === nothing ? Set{IdKey}() : filter(n -> version.columns.id[n] in followed[input].ids, shown))
+            end
+            filter!(kept -> any(((address, shown),) -> startswith(address, "view/") && kept.key in shown, views.shown), views.loaded)
         end
     end
 end
@@ -847,14 +865,20 @@ it asks for the item ahead of background work, as `processed` does, a task then 
 `materialize_items`, and `address` gets a new revision when the item is there, so that its
 subscribers read again. An item that failed gives its [`Failure`](@ref) in place of the item.
 
-The workspace keeps the 16 items that the reads loaded last, so the reads that follow take the
-time of the part that they read.
+The workspace keeps the 16 items that the reads loaded last, while a view shows them, so the reads
+that follow take the time of the part that they read.
 
 TODO: bound the kept items by their size in bytes.
 """
 function loaded(workspace::Workspace, address::AbstractString, id::AbstractString)
     views = workspace.views
     haskey(workspace, id) || error("The workspace has no item with the id '$id'")
+    ## The address shows the item from now on, so its data stays in the cache once it is there.
+    n = workspace.catalog.ids[id]
+    @lock views.lock begin
+        shown = get(Set{IdKey}, views.shown, address)
+        n in shown || shows!(workspace, address, union(shown, (n,)))
+    end
     processed(workspace, [id]) || return nothing
     c = cell(workspace, id, :version, NO_COMPUTATION)
     readiness(workspace.catalog, c) == FAILED && return Some(Failure(last(get(workspace.catalog.errors, c, "" => ""))))
@@ -865,7 +889,7 @@ function loaded(workspace::Workspace, address::AbstractString, id::AbstractStrin
             ## An earlier version of the item leaves, and so does the item loaded longest ago.
             filter!(kept -> kept.id != id, views.loaded)
             length(views.loaded) >= 16 && pop!(views.loaded)
-            kept = (; id=String(id), at, result=Ref{Any}(nothing), waiting=Set([String(address)]))
+            kept = (; id=String(id), key=n, at, result=Ref{Any}(nothing), waiting=Set([String(address)]))
             pushfirst!(views.loaded, kept)
             ## Closing waits for the task, which reads the stores.
             track_task!(workspace, Threads.@spawn begin
@@ -934,7 +958,7 @@ function subitems(workspace::Workspace, x::AbstractString)
         push!(found, (; id=catalog.ids[m], indices=catalog.value_parentindices[v]))
         catalog.state[catalog.maker[v]] in (MISSING, STALE) && push!(stale, catalog.maker[v])
     end
-    isempty(stale) || post!(() -> foreach(c -> request!(catalog, c, VIEWED_ITEM), stale), workspace)
+    isempty(stale) || post!(() -> foreach(c -> request!(catalog, c, INTERACTIVE), stale), workspace)
     return (; kind=:subitems, subitems=found)
 end
 
@@ -955,12 +979,13 @@ whether a later value is on its way.
 | any other output, or a state | what was written last, or `missing` for an output that was never written | the kind of that value |
 | `views` | the views of the workspace | `:views` |
 | `layout` | what was written last, as JSON text, or `missing` before the first write | `:text` |
-| `status` | the [`workspace_status`](@ref) of the workspace, with its workers and the bytes of its Julia heap, as JSON text | `:text` |
+| `config` | the settings of the project (see [`ProjectConfig`](@ref)), as JSON text | `:text` |
+| `status` | the [`workspace_status`](@ref) of the workspace, with its workers and the bytes of its Julia heap and of its cache, as JSON text | `:text` |
 | `types` | one row for each type of value that a computation of the pipeline takes | `:table` |
 | `errors` | one row for each computation that failed | `:table` |
 | `timeline` | one row for each second of the last 10 minutes: what the engine did in it (see [`Window`](@ref)) | `:table` |
 | `tags` | one row for each tag, with its `name`, `color` as `"#rrggbb"` and `priority`, the highest priority first | `:table` |
-| `metadata` | one row for each metadata key, with whether its values have a `range`, as numbers and dates do | `:table` |
+| `metadata` | one row for each metadata key, with whether its values are numbers (`number`) and whether they have a `range`, as numbers and dates do | `:table` |
 | `grouptypes` | one row for each kind of the groups of the workspace, sorted by `label`: the `kind` that the state `groupby` of a [`TreeView`](@ref) names, its `label` in the browser, and `groupby`, whether the project groups by it | `:table` |
 
 **The kinds of value.** The kind comes from the type of the value. Every range counts from 1, and
@@ -1008,22 +1033,23 @@ one row for each item in the range `rows` and one column for each name in `colum
 the number of items of the input. The columns are those of an [`ItemTable`](@ref), `id`, `label`,
 `groups`, `tags` and one for each metadata key of the workspace, and the column `readiness`, which
 holds `"CURRENT"`, `"WORKING"`, `"UNPROCESSED"`, `"OUTDATED"` or `"FAILED"` (see [`readiness`](@ref)).
-A read gives only the cells of the rows and the columns asked for. The option `sort` gives the rows
-in the order of a SQL `ORDER BY` over the table `items` of `catalog.duckdb`, which has the
-columns `id`, `label` and one for each metadata key (see [`query_items`](@ref)); rows that tie keep
-the order of the input. A sorted read waits until `catalog.duckdb` holds the items as the
-workspace published them last, and a `sort` that DuckDB cannot run, such as one that names a
-column that the table does not have, throws an `ArgumentError`:
-
-```julia
-read(workspace, "view/metadata/input/items"; rows=1:30, columns=["label", "pulse"], sort="pulse DESC, label")
-```
+A read gives only the cells of the rows and the columns asked for, in the order of the input.
 
 This table is one way to show the items; the items
 themselves are reached by their ids. `read` never waits for an item: an item that is not computed
 yet shows the label and metadata of its latest version that has a result, and an id that the
-workspace does not have shows empty cells. The input of a [`TreeView`](@ref) gives the lines of
-the tree in the same form.
+workspace does not have shows empty cells.
+
+**The content of a view.** The address `view/<id>/content` gives what the view shows, with the kind `:content`:
+`content` is what [`read(workspace, view)`](@ref read(::Any, ::AbstractView)) returns for the type of the view. `asked` gives
+values to the states of the view, for this read alone, and each other state has the value written last:
+
+```julia
+read(workspace, "view/metadata/content"; first=1, count=30, columns=["label", "pulse"], sort="pulse DESC, label").content.cells
+```
+
+The address gets a new revision when an item of an input of the view changes, or when any item of the workspace changes for a
+view without inputs, and when a state of the view is written.
 
 **The data of an item.** With `path=[id, "data"]`, `read` gives the [`data`](@ref) of the latest
 version of the item with the id `id`, which is the result of the project's `read` or of the last
@@ -1081,9 +1107,10 @@ message, after the line that names the call; and `message`, the whole message, w
 of a range of rows takes the time of these rows, after a change of the errors orders them again.
 
 **The inbox and the failed reads.** The address `inbox` gives the source items whose read has
-given no result yet, and the address `failed` those whose read failed, as lines of the kind
-`:items`, with the columns of the lines of a [`TreeView`](@ref), in the order of the source. A
-tree shows neither (see [`TreeView`](@ref)). A read takes the time of its rows, and after a change
+given no result yet, and the address `failed` those whose read failed, as a reply of the kind
+`:items`, with the columns of the items of a [`TreeView`](@ref), in the order of the source. A read takes `first`
+and `count`, as a `TreeView` does. A tree shows the source items of neither, unless its state `failed` says
+so. A read takes the time of the items that it gives, and after a change
 of the list, of the length of the list.
 
 **The views.** A reply of the kind `:views` holds `table`, with one row for each view in the order
@@ -1113,10 +1140,9 @@ the value, with these exceptions:
   field, and a cast of a table to an array takes only the time of its columns;
 - `text/plain` shows an array or a dictionary cut to one screen, as the REPL does, and any other
   representation takes the time of the whole value;
-- the first read of items with a `sort`, and the first after another `sort`, sorts every item of
-  the input. When items joined or left the input since the last read, a read with the same `sort`
-  goes once through the ids of the input and sorts the items that joined. The workspace keeps the
-  last order of each view;
+- the first read of the content of a view that lists items, and the first after another `sort`, sorts every item.
+  The workspace keeps the last order of each view, also when it closes, and moves only
+  the items that change. A view with items of its own sorts them again after a change;
 - the first read of the data of an item reads the whole item from its store.
 """
 function read(workspace::Workspace, address::AbstractString; path=(), rows=nothing, columns=nothing, asked...)
@@ -1131,8 +1157,8 @@ function read(workspace::Workspace, address::AbstractString; path=(), rows=nothi
     if address == "views"
         declared = @lock views.lock [x => views.views[x] for x in views.order]
         total, declared = length(declared), listed(declared)
-        addresses(x, view, asked) = Dict(String(name) => "view/$x/$asked/$name"
-            for (name, T) in zip(fieldnames(typeof(view)), fieldtypes(typeof(view))) if role(T) == asked)
+        addresses(x, view, asked) = Dict{String,String}(String(name) => "view/$x/$asked/$name"
+            for (name, T) in zip(fieldnames(typeof(view)), fieldtypes(typeof(view))) if role(T) == asked && getfield(view, name) !== nothing)
         labels = @lock views.lock String[get(views.values, "view/$x/label", x) for (x, _) in declared]
         table = (id=String[x for (x, _) in declared], label=labels, kind=String[String(kind(view)) for (_, view) in declared],
             inputs=[addresses(x, view, "input") for (x, view) in declared],
@@ -1161,10 +1187,15 @@ function read(workspace::Workspace, address::AbstractString; path=(), rows=nothi
     elseif address == "layout"
         value = @lock views.lock get(views.values, address, missing)
         found = part(value === missing ? missing : JSON.json(value); asked...)
-    elseif (x = @lock views.lock labeled(views, address)) !== nothing
+    elseif address == "config"
+        found = part(JSON.json(settings(workspace.config)); asked...)
+    elseif (x = @lock views.lock viewed(views, address, "label")) !== nothing
         found = part(@lock(views.lock, get(views.values, address, x)); asked...)
     elseif (x = @lock views.lock viewed(views, address)) !== nothing
         found = (; kind=:view, view=@lock(views.lock, stored(workspace, x)))
+    elseif (x = @lock views.lock viewed(views, address, "content")) !== nothing
+        state = (; (found for found in pairs((; rows, columns)) if found.second !== nothing)..., asked...)
+        found = (; kind=:content, content=contents(workspace, x, state))
     elseif address == "status"
         ## The errors are counted, not listed: the address `errors` lists them.
         version = @atomic workspace.items.version
@@ -1175,7 +1206,8 @@ function read(workspace::Workspace, address::AbstractString; path=(), rows=nothi
         found = part(JSON.json((; label, busy, finding=!sources_listed(workspace),
             version.counts.sources, version.counts.read, version.counts.items, completed, total,
             errors=length(version.errors), workers=length(workspace.workers),
-            working=count(worker -> (@atomic worker.started) != 0, workspace.workers), heap=Base.gc_live_bytes())); asked...)
+            working=count(worker -> (@atomic worker.started) != 0, workspace.workers), heap=Base.gc_live_bytes(),
+            cache=workspace.stores.cache_values.bytes[])); asked...)
     elseif address == "types"
         ## The types of one name, as the stages of a registration of DataBrowserRecipes, share a row.
         types = Pair{String,TypeCounts}[]
@@ -1216,8 +1248,9 @@ function read(workspace::Workspace, address::AbstractString; path=(), rows=nothi
         cells = NamedTuple{fieldnames(Window)}(Tuple([getfield(x, name) for x in recorded] for name in fieldnames(Window)))
         found = part(cells, Val(:table); rows, columns)
     elseif address in ("inbox", "failed")
-        total, table = shelf_lines(workspace, Symbol(address), rows)
-        found = (; kind=:items, table, total)
+        ## The source items whose read has given no result yet, or whose read failed, in the order of the source.
+        shown = page(workspace; shelf=address, id="/$address", asked...)
+        found = (; kind=:items, table=tree_items(workspace, shown, something(columns, ())), shown.total)
     elseif address == "tags"
         ## The tags of the workspace, with the highest priority first.
         sorted = sort((@atomic workspace.shared).tags.catalog; by=tag -> -tag.priority)
@@ -1238,7 +1271,7 @@ function read(workspace::Workspace, address::AbstractString; path=(), rows=nothi
         cells = published(workspace).metadata
         names = sort!(collect(keys(cells)))
         ranged(T) = T <: Real || !(T <: AbstractString) && isconcretetype(T) && hasmethod(tryparse, Tuple{Type{T},String}) && hasmethod(isless, Tuple{T,T})
-        found = part((; key=String.(names), range=Bool[ranged(nonmissingtype(eltype(cells[name]))) for name in names]); rows, columns)
+        found = part((; key=String.(names), number=Bool[nonmissingtype(eltype(cells[name])) <: Real for name in names], range=Bool[ranged(nonmissingtype(eltype(cells[name]))) for name in names]); rows, columns)
     else
         view, name = @lock views.lock located(views, address)
         input = getfield(view, name)
@@ -1256,21 +1289,74 @@ function read(workspace::Workspace, address::AbstractString; path=(), rows=nothi
             item = loaded(workspace, address, first(path))
             working |= item === nothing
             found = item === nothing ? part(missing) : part(something(item); path=path[2:end], rows, columns, asked...)
-        elseif view isa TreeView
-            total, table = lines(workspace, view, split(address, '/')[2], rows; group=get(asked, :group, nothing))
-            found = (; kind=:items, table, total)
         else
-            version = published(workspace)
-            total, ids = item_rows(workspace, input, rows, get(asked, :sort, ""))
-            found = (; kind=:items, table=TablePart(workspace, version, ids, columns), total)
+            version, ids = published(workspace), items(workspace, input)
+            found = (; kind=:items, table=TablePart(workspace, version, ids[within(rows, length(ids))],
+                columns === nothing ? item_columns(version) : Symbol.(columns)), total=length(ids))
         end
     end
-    ## The lines of a tree and the views are named tuples of columns, of which the part asked for
-    ## goes in a `TablePart`.
-    found.kind in (:items, :views) && !(found.table isa TablePart) &&
+    ## The views are a named tuple of columns, of which the part asked for goes in a `TablePart`.
+    found.kind === :views &&
         (found = merge(found, (; table=TablePart(found.table, columns === nothing ? collect(Symbol, keys(found.table)) : Symbol.(columns)))))
     return merge(found, (; revision=at, working))
 end
+
+"""
+    read(workspace, view::AbstractView)
+    read(view::ViewHandle; state...)
+
+Read the items of `workspace` through `view`, and return what the view shows, its *content*. For example,
+a [`TreeView`](@ref) gives a part of its items as a table, and a [`MetadataTable`](@ref) the cells of some of them:
+
+```julia
+read(workspace, TreeView(; first=101, count=50, sort="pulse DESC"))    # a view that no window shows
+tree = visualize!(workspace, TreeView(); id="tree")
+read(tree; first=101, count=50)                                        # with the sort and the filter of the window
+```
+
+The states of `view` say what to read, so `read` takes no other arguments. With the [`ViewHandle`](@ref) of a view of the
+workspace, each state has the value written last, and `state` gives others for this read alone. A window reads the same
+content at the address `view/<id>/content`, and gives its states in the same way.
+
+A type of view of your own that shows items gets a method of `read`:
+
+```julia
+@kwdef struct Newest <: AbstractView
+    count::Int = 10
+end
+Base.read(workspace, view::Newest) = last(items(workspace), view.count)
+```
+"""
+read(workspace, view::AbstractView) = error("A view of the type $(typeof(view)) has no content: `read(workspace, view)` has no method for it") # no type for `workspace`, so that the methods above are more specific
+read(view::ViewHandle; state...) = contents(view.workspace, view.id, (; state...))
+
+# The content of the view `x` of `workspace`, with the values `given` in place of those of its states. The
+# method `read` of the view gets a copy with these values. A method defined after this task started can be called too.
+function contents(workspace::Workspace, x::AbstractString, given::NamedTuple)
+    views = workspace.views
+    view = @lock views.lock begin
+        declared = get(() -> error("The workspace has no view '$x'"), views.views, x)
+        T = typeof(declared)
+        states = [name for (name, F) in zip(fieldnames(T), fieldtypes(T)) if role(F) == "state"]
+        for name in keys(given)
+            name in states || throw(ArgumentError("The view '$x' has no state '$name': its states are $(join(states, ", "))"))
+        end
+        T((if !(name in states)
+            getfield(declared, name)
+        elseif haskey(given, name)
+            try
+                taken_state(F, given[name])
+            catch error
+                throw(ArgumentError("The state '$name' of the view '$x' takes a value of the type $F, not $(repr(given[name])): $(sprint(showerror, error))"))
+            end
+        else
+            ## A copy, as a later write can change the same vector.
+            copy_state(views.values["view/$x/state/$name"])
+        end for (name, F) in zip(fieldnames(T), fieldtypes(T)))...)
+    end
+    return with(() -> Base.invokelatest(read, workspace, view), READ_VIEW => String(x))
+end
+copy_state(x) = x isa Union{AbstractVector,AbstractDict} ? copy(x) : x
 
 # The name of the type `T` that a computation of the pipeline takes, as `types` shows it: the
 # `label` of an item type, which DataBrowserRecipes makes the name of a registration, such as
@@ -1405,7 +1491,7 @@ function assign_selection!(workspace::Workspace, x::String, parts::Dict{String,T
     ## highlight it.
     for (parent, indices) in parts
         sub = "$x/$parent"
-        request!(workspace.catalog, assign!(workspace, sub, Computation(SubItem, sub, Latest(parent), indices)), VIEWED_ITEM)
+        request!(workspace.catalog, assign!(workspace, sub, Computation(SubItem, sub, Latest(parent), indices)), INTERACTIVE)
     end
     return assign_selection!(workspace, x, String["$x/$parent" for parent in keys(parts)])
 end
@@ -1427,7 +1513,7 @@ function reselected!(workspace::Workspace, x::AbstractString)::Nothing
     @lock views.lock for (id, view) in views.views, found in selections(id, view)
         found.id == x || found.type === SubItem && x in selected(workspace, found.id) || continue
         for address in ("view/$id/output/$(found.name)", "view/$id")
-            views.revisions[address] = get(views.revisions, address, 0) + 1
+            raise!(views, address)
         end
         views.unsaved = true
     end
@@ -1564,8 +1650,14 @@ workspace keeps it as it is, gives it revisions and subscribers as it does for a
 ```julia
 write!(workspace, "layout", Dict("split" => "row", "windows" => ["metadata1", "plot1"]))
 ```
+
+    write!(workspace, "config", settings)
+
+Change the `settings` of the project, a dictionary such as `Dict("cache_memory_limit" => "2 GB")`, as
+a client does. A script sets them at `workspace.config` (see [`ProjectConfig`](@ref)).
 """
 function write!(workspace::Workspace, address::AbstractString, value)::Nothing
+    address == "config" && return foreach(((name, x),) -> setproperty!(workspace.config, Symbol(name), x), pairs(value))
     views = workspace.views
     ## The bookkeeper changes a selection, and gives its outputs their revisions. The value is
     ## checked first.
@@ -1579,21 +1671,21 @@ function write!(workspace::Workspace, address::AbstractString, value)::Nothing
     @lock views.lock begin
         if address == "layout"
             views.values[address] = value
-        elseif labeled(views, address) !== nothing
+        elseif viewed(views, address, "label") !== nothing
             ## The label is part of the table `views`, which so has a new revision too.
             isempty(value) ? delete!(views.values, address) : (views.values[address] = String(value))
-            views.revisions["views"] = get(views.revisions, "views", 0) + 1
+            raise!(views, "views")
         else
             view, name = located(views, address)
-            T = fieldtype(typeof(view), name)
-            T <: ViewInput && error("'$address' is an input, which takes its value from $(getfield(view, name))")
-            views.values[address] = T === ViewOutput || value isa T ? value : StructUtils.make(T, value, ViewStyle())
-            T === ViewOutput || (stated = view)
+            T, part = fieldtype(typeof(view), name), split(address, '/')[3]
+            part == "input" && error("'$address' is an input, which takes its value from $(getfield(view, name))")
+            views.values[address] = T === ViewOutput ? value : taken_state(T, value)
+            T === ViewOutput || (stated = view; raise!(views, "view/$(split(address, '/')[2])/content"))
         end
-        views.revisions[address] = get(views.revisions, address, 0) + 1
+        raise!(views, address)
         ## The view as a whole changes with each of its values.
         address == "layout" || let whole = "view/" * split(address, '/')[2]
-            views.revisions[whole] = get(views.revisions, whole, 0) + 1
+            raise!(views, whole)
         end
         views.unsaved = true
     end
@@ -1602,6 +1694,28 @@ function write!(workspace::Workspace, address::AbstractString, value)::Nothing
     notify(views.changed)
     return nothing
 end
+
+# Follow a change of the config of the project: the cache takes its new limit at once, the clients
+# read the settings again, and `databrowser.toml` keeps them.
+function apply_config!(workspace::Workspace)::Nothing
+    views = workspace.views
+    @atomic workspace.cache_limit = byte_count(workspace.config.cache_memory_limit)
+    limits = write_limits(workspace.config)
+    for store in @lock(workspace.stores.lock, collect(values(workspace.stores.by_type)))
+        store isa DataBrowserCache.DuckDBStore && DataBrowserCache.set_write_limits!(store, limits)
+    end
+    @lock views.lock begin
+        raise!(views, "config")
+        views.unsaved = true
+    end
+    notify(views.event)
+    notify(views.changed)
+    wake_bookkeeper!(workspace)
+    return nothing
+end
+
+# `value`, as a client or a script gives it, as the type `T` of a state.
+taken_state(T::Type, value) = value isa T ? value : StructUtils.make(T, value, ViewStyle())
 
 """
     stated!(workspace, id, view)
@@ -1617,7 +1731,8 @@ stated!(::Workspace, ::AbstractString, ::AbstractView)::Nothing = nothing
 #
 # The views live in `databrowser.toml`, the file of the settings of the workspace, in the folder of
 # the workspace, next to `tags.txt`. The file has one table for each project, by its name. That
-# table keeps the ids of the views in their order, the layout as JSON text, and one table for each view: its
+# table keeps the ids of the views in their order, the layout as JSON text, the config of
+# the project (see `Config.jl`), and one table for each view: its
 # label, when it has one, the view as it was declared, with the name of its type and of the type of each input, then the value
 # written last to each output and each state, and the revision of each address. A value that was
 # never written has no key. For a project named `wafers`:
@@ -1628,6 +1743,9 @@ stated!(::Workspace, ::AbstractString, ::AbstractView)::Nothing = nothing
 #
 # layout = '{"split":"row","windows":["metadata1"]}'
 #
+# [wafers.config]
+# cache_memory_limit = "2 GB"
+#
 # [wafers.revisions]
 # layout = 1
 # views = 1
@@ -1637,21 +1755,21 @@ stated!(::Workspace, ::AbstractString, ::AbstractView)::Nothing = nothing
 #
 # [wafers.views.metadata1.view]
 # type = "DataBrowserCore.Workspace.MetadataTable"
-# scrollTop = 0.0
-# items = {type = "DataBrowserCore.Workspace.AllItems"}
+# first = 1
+# count = 100
 # selection = {id = "", start = ""}
 #
 # [wafers.views.metadata1.output]        # without a catalog, which otherwise keeps the selection
 # selection = ["w1"]
 #
 # [wafers.views.metadata1.state]
-# scrollTop = 240.0
+# first = 12
 #
 # [wafers.views.metadata1.revisions]
 # label = 1
 # view = 5
 # output = {selection = 1}
-# state = {scrollTop = 2}
+# state = {first = 2}
 # ```
 #
 # A workspace reads the file when it opens. `visualize!` and `write!` only mark the views as
@@ -1727,7 +1845,7 @@ function rebuilt(kept)
 end
 
 # The view that `entry` keeps, in the form that `stored(views, x)` gives, with the value of each of
-# its states and outputs and of its label, by the end of its address, such as "state/scrollTop" or
+# its states and outputs and of its label, by the end of its address, such as "state/first" or
 # "label"; `nothing` when the type of the view is not defined. The code decides which views can exist, and
 # `entry` gives their settings. A setting that cannot be read, such as a field that `entry` lacks, a
 # value of another type or an input whose type was renamed, takes the value that the keyword
@@ -1759,11 +1877,13 @@ function restored(views::Views, entry::AbstractDict, whose::AbstractString)
         @warn "The setting '$name' of $whose is left out: the type $T has no such field"
         views.unsaved = true
     end
-    for name in setdiff(String.(names), keys(declared))
+    for (name, F) in zip(names, fieldtypes(T))
+        ## The file leaves out a field that holds `nothing`.
+        (haskey(declared, String(name)) || Nothing <: F) && continue
         @warn "The setting '$name' of $whose takes its default: it is not given"
         views.unsaved = true
     end
-    view = T((haskey(declared, String(name)) ? setting(name, F, declared[String(name)], getfield(defaults, name)) : getfield(defaults, name)
+    view = T((haskey(declared, String(name)) ? setting(name, F, declared[String(name)], getfield(defaults, name)) : Nothing <: F ? nothing : getfield(defaults, name)
         for (name, F) in zip(names, fieldtypes(T)))...)
     ## Each state takes the type of its field again, and the value of its field when it was never
     ## written.
@@ -1784,7 +1904,7 @@ end
 # the file keeps it as it is until a view with its id replaces it.
 function Views(project::AbstractProject, folder::String)
     views = Views(ReentrantLock(), Dict{String,AbstractView}(), String[], Dict{String,Any}(), Dict{String,Int}(),
-        Dict{String,Vector{Subscription}}(), Dict{Computed,Any}(), Any[], Pair{String,Any}[], false, nothing => ComputationKey[], Base.Event(true), Base.Event(true), false)
+        Dict{String,Vector{Subscription}}(), Dict{Computed,Any}(), Any[], Dict{String,Set{IdKey}}(), Pair{String,Any}[], false, nothing => ComputationKey[], Base.Event(true), Base.Event(true), false)
     path = joinpath(folder, SETTINGS_FILENAME)
     table = isfile(path) ? get(TOML.parsefile(path), project_name(project), nothing) : nothing
     table === nothing && return views
@@ -1851,8 +1971,9 @@ function save(views::Views, workspace::Workspace)::Nothing
             entries[x] = stored(workspace, x; selections=workspace.catalog_file === nothing)
         end
         table = Dict{String,Any}("order" => [views.order; first.(views.lost)], "views" => entries,
-            "revisions" => Dict{String,Any}(address => views.revisions[address] for address in ("views", "layout") if haskey(views.revisions, address)))
+            "revisions" => Dict{String,Any}(address => views.revisions[address] for address in ("views", "layout", "config") if haskey(views.revisions, address)))
         haskey(views.values, "layout") && (table["layout"] = JSON.json(views.values["layout"]))
+        table["config"] = settings(workspace.config)
         table
     end
     path = joinpath(workspace.folder, SETTINGS_FILENAME)

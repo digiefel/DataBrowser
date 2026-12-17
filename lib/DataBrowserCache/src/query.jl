@@ -2,16 +2,17 @@
 One row of the table `items` of an [`ItemDatabase`](@ref), with its rows in the other tables: the
 id, label, type, state and error of an item, where the tree views show it, its position in the
 order in which the items came to the workspace, the kind of its value, whether that value is a
-group and whether the project groups by its kind, the ids of its groups and of the items that its
-computation read, and its metadata. `error` is `missing` unless the item failed, and `kind` unless
-the value is an item.
+group and whether the project groups by its kind, the ids of its groups, each with whether it is one
+of the nearest, the kinds of the nearest groups, the ids of the items that its computation read, and
+its metadata. `error` is `missing` unless the item failed, `kind` unless the value is an item, and
+`group_kinds` unless the item is in a group whose value has a kind.
 """
 const ItemRow = @NamedTuple{id::String, label::String, type::String, state::String, error::Union{Missing,String},
     shelf::String, position::Int, kind::Union{Missing,String}, group::Bool, groupby::Bool,
-    groups::Vector{String}, inputs::Vector{String}, metadata::Vector{Pair{Symbol,Any}}}
+    groups::Vector{Pair{String,Bool}}, group_kinds::Union{Missing,String}, inputs::Vector{String}, metadata::Vector{Pair{Symbol,Any}}}
 
 """
-    ItemDatabase(path, schema, stamp)
+    ItemDatabase(path, schema, stamp=UInt64(0), before=typemax(Int))
 
 The tables of the items of one workspace, under the schema `schema` of the DuckDB file at `path`,
 or in memory when `path` is `nothing`, for [`query_items`](@ref) and for any DuckDB tool:
@@ -23,18 +24,28 @@ or in memory when `path` is `nothing`, for [`query_items`](@ref) and for any Duc
   result yet, `failed` for one whose read failed, and `assigned` for an item that a script or a
   view assigns; `position`, its position in the order in which the items came to the workspace;
   `kind`, the label of the type of its value, such as `Folder`; `group`, whether its value is a
-  group; and `groupby`, whether the project groups by its kind;
-- `members`: one row for each member of each group, with the columns `group_id` and `member_id`;
+  group; `groupby`, whether the project groups by its kind; and `group_kinds`, the kinds of its
+  nearest groups, one on each line of the text, after `+` when the project groups by the kind and
+  after `-` when it does not;
+- `members`: one row for each member of each group, with the columns `group_id` and `member_id`, and
+  `nearest`, which is false when another group of the member is in the group too, as the group of a
+  source that holds the folder of a file, and the file;
 - `inputs`: one row for each item that the computation of an item read, with the columns `id` and
   `input_id`;
-- `tags`: one row for each tag of each item, with the columns `id` and `tag`.
+- `tags`: one row for each tag of each item, with the columns `id` and `tag`;
+- `recent`: one row for each item that a recent transaction wrote, with its `id`, its `position` and the
+  `generation` of the transaction, a number that grows from each to the next;
+- `written`: one row, with the `generation` of the last transaction, or -1 before the first, and
+  `since`, where `recent` has every item that a later transaction wrote; and the stamp of the tables.
 
 A metadata value is in its column as `StructUtils.lower` gives it, and `missing` is SQL `NULL`. A
 metadata name whose values have several types, such as an `Int` and a `String`, is a column of text;
 an `Int` and a `Float64` give a column of `DOUBLE`.
 
-Opening keeps the tables when the last session closed them with `close(table, stamp)`, and
-`table.kept` is then `true`; otherwise it empties them, as it does for tables of an earlier format. [`edit!`](@ref) replaces rows.
+Opening keeps the tables that have the stamp `stamp` and a last generation under `before`, and
+`table.kept` is then `true`. It empties any other, as those of an earlier format, and gives them
+another random `table.stamp`. `table.generation` and `table.since` are those that opening found.
+[`edit!`](@ref) replaces rows.
 """
 mutable struct ItemDatabase
     ## `edit!` writes through `writer`, and queries read through `reader` under `reading`: DuckDB
@@ -47,16 +58,24 @@ mutable struct ItemDatabase
     ## next opening.
     const columns::Dict{Symbol,String}
     const kept::Bool
+    const stamp::UInt64
+    const generation::Int
+    const since::Int
+    ## The number of the rows of `recent`.
+    recent::Int
 end
 
-const STATES_COLUMNS = "id VARCHAR, type VARCHAR, state VARCHAR, error VARCHAR, shelf VARCHAR, position BIGINT, kind VARCHAR, \"group\" BOOLEAN, groupby BOOLEAN"
+const STATES_COLUMNS = "id VARCHAR, type VARCHAR, state VARCHAR, error VARCHAR, shelf VARCHAR, position BIGINT, kind VARCHAR, \"group\" BOOLEAN, groupby BOOLEAN, group_kinds VARCHAR"
+const MEMBERS_COLUMNS = "group_id VARCHAR, member_id VARCHAR, nearest BOOLEAN"
 
-# The format of the tables: a session saves it with its stamp, so that opening empties tables of
+# The format of the tables, which they save with their stamp, so that opening empties tables of
 # another format. Change it with the columns of the tables.
-const TABLES_FORMAT = UInt64(3)
+const TABLES_FORMAT = UInt64(5)
 
-function ItemDatabase(path::Union{Nothing,AbstractString}, schema::AbstractString, stamp::UInt64)
-    stamp = stamp == 0 ? stamp : stamp ⊻ TABLES_FORMAT
+# The table `recent` loses its older rows when it has more than this.
+const RECENT_ROWS = 100_000
+
+function ItemDatabase(path::Union{Nothing,AbstractString}, schema::AbstractString, stamp::UInt64=UInt64(0), before::Int=typemax(Int))
     database = path === nothing ? DuckDB.DB() : DuckDB.DB(path)
     writer, reader = DBInterface.connect(database), DBInterface.connect(database)
     ## As for a store (see `open_duckdb_store`): DuckDB runs queries on threads of its own, which
@@ -65,14 +84,13 @@ function ItemDatabase(path::Union{Nothing,AbstractString}, schema::AbstractStrin
     _run(writer, "SET threads = $(min(4, Sys.CPU_THREADS))")
     _run(writer, _memory_limit_sql(256))
     quoted = _quote_identifier(schema)
-    ## The stamp that the last `close` saved, which opening deletes: a session that ends in any
-    ## other way leaves none, and the next opening empties the tables.
     found = only(_execute_on_duckdb_threads(writer,
-        "SELECT count(*) AS n FROM information_schema.tables WHERE table_schema = ? AND table_name = 'closed'", (String(schema),))).n
-    kept = stamp != 0 && found == 1 && any(row -> row.stamp == stamp, _execute_on_duckdb_threads(writer, "SELECT stamp FROM $quoted.closed"))
-    columns = Dict{Symbol,String}()
+        "SELECT count(*) AS n FROM information_schema.tables WHERE table_schema = ? AND table_name = 'written'", (String(schema),))).n
+    last = found == 0 ? nothing : only(_execute_on_duckdb_threads(writer, "SELECT generation, since, stamp FROM $quoted.written"))
+    kept = last !== nothing && last.stamp == stamp ⊻ TABLES_FORMAT && 0 <= last.generation < before
+    columns, recent = Dict{Symbol,String}(), 0
     if kept
-        _run(writer, "DELETE FROM $quoted.closed")
+        recent = only(_execute_on_duckdb_threads(writer, "SELECT count(*) AS n FROM $quoted.recent")).n
         for row in _execute_on_duckdb_threads(writer, "SELECT name, sql FROM $quoted.metadata_columns")
             columns[Symbol(String(row.name))] = String(row.sql)
         end
@@ -81,27 +99,30 @@ function ItemDatabase(path::Union{Nothing,AbstractString}, schema::AbstractStrin
         _run(writer, "CREATE SCHEMA $quoted")
         _run(writer, "CREATE TABLE $quoted.items (id VARCHAR, label VARCHAR)")
         _run(writer, "CREATE TABLE $quoted.states ($STATES_COLUMNS)")
-        _run(writer, "CREATE TABLE $quoted.members (group_id VARCHAR, member_id VARCHAR)")
+        _run(writer, "CREATE TABLE $quoted.members ($MEMBERS_COLUMNS)")
         _run(writer, "CREATE TABLE $quoted.inputs (id VARCHAR, input_id VARCHAR)")
         _run(writer, "CREATE TABLE $quoted.tags (id VARCHAR, tag VARCHAR)")
         _run(writer, "CREATE TABLE $quoted.metadata_columns (name VARCHAR, sql VARCHAR)")
-        _run(writer, "CREATE TABLE $quoted.closed (stamp UBIGINT)")
+        _run(writer, "CREATE TABLE $quoted.recent (generation BIGINT, id VARCHAR, position BIGINT)")
+        stamp = rand(UInt64)
+        _run(writer, "CREATE TABLE $quoted.written AS SELECT -1::BIGINT AS generation, -1::BIGINT AS since, $(stamp ⊻ TABLES_FORMAT)::UBIGINT AS stamp")
     end
     ## A query names the tables without their schema.
     foreach(connection -> _run(connection, "USE $quoted"), (writer, reader))
-    return ItemDatabase(database, writer, reader, ReentrantLock(), columns, kept)
+    return ItemDatabase(database, writer, reader, ReentrantLock(), columns, kept, stamp, kept ? last.generation : -1, kept ? last.since : -1, recent)
 end
 
 """
-    edit!(table::ItemDatabase, rows)
+    edit!(table::ItemDatabase, rows; generation, kept=typemax(Int))
 
-Replace the rows of `table`, one for each pair `id => row` of `rows`, in one transaction: the rows of
+Replace the rows of `table`, one for each pair `id => row` of `rows`, in one transaction, the number
+`generation`, higher than those before: the rows of
 the item `id` in the tables `items`, `states`, `members` and `inputs` give way to `row`, an
 [`ItemRow`](@ref), or to nothing when `row` is `nothing`. A metadata name or type that the table did
 not have changes its columns first. The metadata of each row then holds the saved forms of its
-values.
+values. The table `recent` keeps the rows of every generation after `kept`, and may lose the others.
 """
-function edit!(table::ItemDatabase, rows::AbstractVector{<:Pair{String,<:Union{Nothing,ItemRow}}})::Nothing
+function edit!(table::ItemDatabase, rows::AbstractVector{<:Pair{String,<:Union{Nothing,ItemRow}}}; generation::Int, kept::Int=typemax(Int))::Nothing
     connection = table.writer
     ## The saved form of each metadata value takes its place in the row, `missing` for a value that
     ## `StructUtils` cannot lower; then the columns that a new name or type changes: two numeric
@@ -120,6 +141,8 @@ function edit!(table::ItemDatabase, rows::AbstractVector{<:Pair{String,<:Union{N
             _run(connection, known === nothing ? "ALTER TABLE items ADD COLUMN $column $wider" : "ALTER TABLE items ALTER $column TYPE $wider")
             _run(connection, "DELETE FROM metadata_columns WHERE name = ?", (String(name),))
             _run(connection, "INSERT INTO metadata_columns VALUES (?, ?)", (String(name), wider))
+            ## A column of another type sorts every item in another way.
+            known === nothing || _run(connection, "UPDATE written SET since = $generation")
         end
         table.columns[name] = wider
     end
@@ -129,7 +152,7 @@ function edit!(table::ItemDatabase, rows::AbstractVector{<:Pair{String,<:Union{N
     nested(sql) = occursin(r"\[|STRUCT|MAP", sql)
     columns = [(_quote_identifier(String(name)), name, sql) for (name, sql) in table.columns]
     _run(connection, "CREATE OR REPLACE TEMP TABLE edited (id VARCHAR)")
-    _run(connection, "CREATE OR REPLACE TEMP TABLE staged_members (group_id VARCHAR, member_id VARCHAR)")
+    _run(connection, "CREATE OR REPLACE TEMP TABLE staged_members ($MEMBERS_COLUMNS)")
     _run(connection, "CREATE OR REPLACE TEMP TABLE staged_inputs (id VARCHAR, input_id VARCHAR)")
     _run(connection, "CREATE OR REPLACE TEMP TABLE staged_states ($STATES_COLUMNS)")
     _run(connection, "CREATE OR REPLACE TEMP TABLE staged_items (id VARCHAR, label VARCHAR" *
@@ -140,12 +163,12 @@ function edit!(table::ItemDatabase, rows::AbstractVector{<:Pair{String,<:Union{N
             DuckDB.end_row(appender)
         end
     end
-    ## The pairs of ids of `members` and `inputs`: a group and its member, an item and its input.
-    for (staged, pairs) in (("staged_members", row -> (group => row.id for group in row.groups)), ("staged_inputs", row -> (row.id => input for input in row.inputs)))
+    ## The rows of `members` and `inputs`: a group and its member, an item and its input.
+    for (staged, found) in (("staged_members", row -> ((group, row.id, nearest) for (group, nearest) in row.groups)),
+            ("staged_inputs", row -> ((row.id, input) for input in row.inputs)))
         _append_table!(connection, staged) do appender
-            for (_, row) in rows, (a, b) in (row === nothing ? () : pairs(row))
-                DuckDB.append(appender, a)
-                DuckDB.append(appender, b)
+            for (_, row) in rows, cells in (row === nothing ? () : found(row))
+                foreach(x -> DuckDB.append(appender, x), cells)
                 DuckDB.end_row(appender)
             end
         end
@@ -153,7 +176,7 @@ function edit!(table::ItemDatabase, rows::AbstractVector{<:Pair{String,<:Union{N
     _append_table!(connection, "staged_states") do appender
         for (_, row) in rows
             row === nothing && continue
-            foreach(x -> DuckDB.append(appender, x), (row.id, row.type, row.state, row.error, row.shelf, row.position, row.kind, row.group, row.groupby))
+            foreach(x -> DuckDB.append(appender, x), (row.id, row.type, row.state, row.error, row.shelf, row.position, row.kind, row.group, row.groupby, row.group_kinds))
             DuckDB.end_row(appender)
         end
     end
@@ -170,7 +193,17 @@ function edit!(table::ItemDatabase, rows::AbstractVector{<:Pair{String,<:Union{N
             DuckDB.end_row(appender)
         end
     end
+    removed, recent = count(row -> last(row) === nothing, rows), table.recent + length(rows)
     _transaction(connection) do
+        _run(connection, "INSERT INTO recent SELECT $generation, id, position FROM staged_states")
+        removed == 0 || _run(connection, "INSERT INTO recent SELECT $generation, id, position FROM states WHERE id IN (SELECT id FROM edited EXCEPT SELECT id FROM staged_states)")
+        _run(connection, "UPDATE written SET generation = $generation")
+        if recent > RECENT_ROWS
+            through = min(kept, generation - 1)
+            _run(connection, "DELETE FROM recent WHERE generation <= $through")
+            _run(connection, "UPDATE written SET since = greatest(since, $through)")
+            recent = only(_execute_on_duckdb_threads(connection, "SELECT count(*) AS n FROM recent")).n
+        end
         _run(connection, "DELETE FROM items WHERE id IN (SELECT id FROM edited)")
         _run(connection, "DELETE FROM states WHERE id IN (SELECT id FROM edited)")
         _run(connection, "DELETE FROM members WHERE member_id IN (SELECT id FROM edited)")
@@ -181,6 +214,7 @@ function edit!(table::ItemDatabase, rows::AbstractVector{<:Pair{String,<:Union{N
         _run(connection, "INSERT INTO members SELECT * FROM staged_members")
         _run(connection, "INSERT INTO inputs SELECT * FROM staged_inputs")
     end
+    table.recent = recent
     return nothing
 end
 
@@ -216,74 +250,36 @@ query_items(table::ItemDatabase, predicate::AbstractString)::Vector{String} = @l
     String[String(x.id) for x in _execute_on_duckdb_threads(table.reader, "SELECT id FROM items WHERE $(predicate)")]
 end
 
-# The condition on `states` of the items that `AllItems` gives.
-const LISTED = "shelf IN ('tree', 'failed')"
-
-"""
-    sorted_items(table::ItemDatabase, sort, rows; ids=nothing) -> (total, ids)
-
-The ids of the items of `table` in the order of `sort`, the text of a SQL `ORDER BY` over the
-columns of the table `items`, such as `"pulse DESC, label"`, and their number, `total`. Without
-`ids`, the items are those that the tree views show, with the failed reads (the column `shelf`
-of `states`), and items that tie keep the order in which they came to the workspace. With `ids`, they are these ids, which
-keep their order when they tie, and an id that the table does not have sorts as a row of missing
-values. `rows`, a range of positions in the order or `nothing` for all, chooses the ids returned.
-
-A `sort` that is not a valid `ORDER BY`, such as one that names a column that the table does not
-have, throws an `ArgumentError` with the message of DuckDB.
-"""
-function sorted_items(table::ItemDatabase, sort::AbstractString, rows::Union{Nothing,AbstractUnitRange}; ids=nothing)
-    page = rows === nothing ? "" : " LIMIT $(length(rows)) OFFSET $(first(rows) - 1)"
-    sort = isempty(strip(sort)) ? "" : "$sort, "
-    ## The columns of the other tables have names that start with `_`, so that the names in `sort`
-    ## are those of `items`.
-    @lock table.reading begin
-        connection = table.reader
-        if ids === nothing
-            total = only(_execute_on_duckdb_threads(connection, "SELECT count(*) AS n FROM states WHERE $LISTED")).n
-            sql = "SELECT id AS _found FROM items JOIN (SELECT id AS _id, position AS _position FROM states WHERE $LISTED) ON _id = items.id " *
-                "ORDER BY $(sort)_position$page"
-        else
-            _run(connection, "CREATE OR REPLACE TEMP TABLE _given (_id VARCHAR, _position BIGINT)")
-            _append_table!(connection, "_given") do appender
-                for (n, x) in enumerate(ids)
-                    DuckDB.append(appender, x)
-                    DuckDB.append(appender, n)
-                    DuckDB.end_row(appender)
-                end
-            end
-            total = length(ids)
-            sql = "SELECT _id AS _found FROM _given LEFT JOIN items ON items.id = _id ORDER BY $(sort)_position$page"
-        end
-        found = try
-            String[String(row._found) for row in _execute_on_duckdb_threads(connection, sql)]
-        catch error
-            error isa ErrorException || rethrow()
-            throw(ArgumentError("The sort \"$sort\" cannot order the items: $(sprint(showerror, error))"))
-        end
-        return Int(total), found
-    end
-end
-
 """
     read_tables(f, table::ItemDatabase)
 
 Call `f(run, stage)` with the reader of `table`, in one transaction, so that every query of `f`
-sees the same commit; when `f` throws, nothing that it made stays. `run(sql, parameters=())` runs a statement and gives its rows as a named
-tuple of columns, and `stage(name, ids)` fills a temporary table `name` with the columns `_id`
-and `_position`, the ids `ids` and their positions in it. Temporary tables stay with the reader
+sees the same commit; when `f` throws, nothing that it made stays. `run(sql, parameters=())` runs a
+statement and gives its rows as a named tuple of columns, and `stage(name, columns)` fills a temporary table `name` with `columns`, a
+named tuple of vectors of text or of integers. Temporary tables stay with the reader
 until a later call replaces them, so a later call of `f` can read what an earlier one made.
 """
 function read_tables(f, table::ItemDatabase)
     @lock table.reading begin
         connection = table.reader
-        run(sql, parameters=()) = Tables.columntable(_execute_on_duckdb_threads(connection, sql, parameters))
-        function stage(name, ids)
-            _run(connection, "CREATE OR REPLACE TEMP TABLE $name (_id VARCHAR, _position BIGINT)")
+        ## DuckDB crashes Julia when a closed connection runs a query.
+        isopen(connection) || error("The tables of the items are closed, as their workspace is")
+        ## Close each result at once: until then DuckDB keeps the memory of its statement, which counts
+        ## towards the memory limit of the next ones.
+        function run(sql, parameters=())
+            result = _execute_on_duckdb_threads(connection, sql, parameters)
+            try
+                return Tables.columntable(result)
+            finally
+                DBInterface.close!(result)
+            end
+        end
+        function stage(name, columns)
+            sql = (string(column, eltype(cells) <: Integer ? " BIGINT" : " VARCHAR") for (column, cells) in pairs(columns))
+            _run(connection, "CREATE OR REPLACE TEMP TABLE $name ($(join(sql, ", ")))")
             _append_table!(connection, name) do appender
-                for (n, x) in enumerate(ids)
-                    DuckDB.append(appender, x)
-                    DuckDB.append(appender, n)
+                for row in zip(columns...)
+                    foreach(x -> DuckDB.append(appender, x), row)
                     DuckDB.end_row(appender)
                 end
             end
@@ -310,13 +306,11 @@ the last checkpoint.
 checkpoint!(table::ItemDatabase)::Nothing = _run(table.writer, "CHECKPOINT")
 
 """
-    close(table::ItemDatabase, stamp)
+    close(table::ItemDatabase)
 
-Close the file of `table`, after saving `stamp`, unless it is 0: the next opening with the same
-stamp keeps the tables.
+Close the file of `table`.
 """
-function Base.close(table::ItemDatabase, stamp::UInt64)::Nothing
-    stamp == 0 || _run(table.writer, "INSERT INTO closed VALUES (?)", (stamp ⊻ TABLES_FORMAT,))
+function Base.close(table::ItemDatabase)::Nothing
     DBInterface.close!(table.writer)
     @lock table.reading DBInterface.close!(table.reader)
     DBInterface.close!(table.database)

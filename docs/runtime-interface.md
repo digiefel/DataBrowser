@@ -32,7 +32,7 @@ variable `DATABROWSER_SOCKETS`. For a client that you start by hand, it is
 so does the end of the Julia process. If Julia crashes, the next `serve` of the project replaces
 the socket. A project that is already served cannot be served again.
 
-Every value has an *address*, a string such as `views` or `view/metadata/input/items`, and a
+Every value has an *address*, a string such as `views` or `view/metadata/content`, and a
 *revision*, a number that increases each time the value changes;
 [Addresses and revisions](views.md#Addresses-and-revisions) lists them.
 
@@ -64,7 +64,7 @@ the project, where the hash is the one in the paths of the sockets.
 A value travels as bytes in the reply to a read, also a large array.
 TODO: the router reads a stored array in place, from a file that the host and the client both
 map. No store has such a file today: a `DuckDBStore` keeps values inside `values.duckdb`, as
-compressed columns, and a `MemoryStore` has no file.
+compressed columns, and a `MemoryCache` has no file.
 
 ## Messages
 
@@ -216,17 +216,18 @@ Here the subitem holds the rows 3 to 5 and both columns, after a write of
 | `views` | `views` | one row for each view, with the columns `id`; `label`, the name that a client shows for the view; `kind`; `inputs`, `outputs` and `state`, each the JSON text of an object from the name of a field to its address; `follows`, the same from the name of each input that follows a selection to the id of that selection; and `selects`, the same from the name of each output that holds a selection to an object with its `id` and with `of`, what it holds: `items`, or `parts` of their data |
 | `viewtypes` | `table` | one row for each view type that `view.add` can add, sorted by kind, with the columns `type`, the name of the type with its modules, such as `DataBrowserPlots.PlotView`, and `kind`. It lists the view types of the code loaded in the host, so a type that a script defines joins it; it gets a new revision when a method is defined |
 | `layout` | `text` | the layout as JSON text; a scalar null before the first write |
+| `config` | `text` | the settings of the project as JSON text, such as `{"cache_memory_limit":"1 GB","store_write_interval":"0.5 s"}`; a `write` takes the settings to change |
 | `status` | `text` | how far the workspace has got, as the JSON text of an object: `label`, the word of `workspace_status`; `busy`; `finding`, true while the source lists its source items; `sources` and `read`, the source items found and read; `items`; `completed` and `total`, the calls done and asked for; `errors`, the number of failures; `workers` and `working`, the workers and those with a job now; `heap`, the bytes in use in the Julia heap of the host |
 | `types` | `table` | one row for each type of value that a computation takes: a read takes a source item, a call of `process` takes an item. The columns are `type`, the name of the type: for an item type, its `label`, and types of one name share a row; `read` and `reads`, the reads done (current or failed) and all of them; `processed` and `processes`, the same for the calls of `process`; `failed`; and `seconds` and `jobs`, the time of the jobs of this session and their number |
 | `errors` | `table` | one row for each computation that failed, ordered by `id`, the item that it gives or the source item that it reads; the other columns are `call`, `read`, `process` or `evaluate`; `summary`, the error: the second line of the message, after the line that names the call, as in `Failed to read a.csv from DirectorySource("data")`; and `message`, with the stack trace |
 | `timeline` | `table` | one row for each second of the last 10 minutes, oldest first: what the engine did in it. `time` is the end of the second, counted from the opening of the workspace; `reads` and `processes` count the reads and the calls of `process` that ended; `workers` is the number of workers that ran a job, on average; `bookkeeper` the seconds of work of the bookkeeper, and `pass` its longest pass; `gc` the seconds of the garbage collector; `queued`, `given` and `unwritten` the longest queues: computations ready to run, jobs at the workers, and results that wait for their stores; `gap` the longest time in which work remained and the items were not published. The other columns are described in `Timeline.jl` |
-| `inbox` | `items` | one row for each source item whose read has given no result yet, in the order of the source, with the columns of the lines of a tree view |
+| `inbox` | `items` | one row for each source item whose read has given no result yet, in the order of the source, with the columns of the items of a tree view; the read takes `first` and `count` |
 | `failed` | `items` | one row for each source item whose read failed, in the same form |
 | `tags` | `table` | one row for each tag, the highest priority first, with the columns `name`, `color`, as `"#rrggbb"`, and `priority` |
-| `metadata` | `table` | one row for each metadata key, in alphabetical order, with the columns `key` and `range`, whether Julia reads its values from text and compares them, as numbers and dates |
+| `metadata` | `table` | one row for each metadata key, in alphabetical order, with the columns `key`; `number`, whether its values are numbers; and `range`, whether Julia reads them from text and compares them, as numbers and dates |
 | a view, such as `view/metadata` | `view` | `view`, the view as `databrowser.toml` keeps it: an object with the view as it was declared under `view`, with the name of its type under `type`; its `label`; and the value written to each output and state, under `output` and `state`. It gets a new revision when a value of the view is written |
-| an input, such as `view/metadata/input/items` | `items` | one row for each item, with the columns `id`, `label`, `groups`, `tags`, one for each metadata key of the workspace, and `readiness`. With `sort`, the text of a SQL `ORDER BY` over the columns `id`, `label` and the metadata keys, such as `"pulse DESC, label"`, the rows come in that order |
-| the input of a tree view | `items` | one row for each line of the tree, with the columns `id`, `label`, `depth`, `group`, `expanded`, `count`, `readiness`, `passes` and `color`; a read with `group`, the id of a group, gives one line for each of its members; the source items of `inbox` show in no tree, and those of `failed` only as the state `failed` of the view says |
+| an input, such as `view/metadata/input/items` | `items` | one row for each item, with the columns `id`, `label`, `groups`, `tags`, one for each metadata key of the workspace, and `readiness` |
+| the content of a view, such as `view/tree/content` | `content` | `content`, what the view shows, and `tables`, the names of the fields of `content` that are tables, each an Arrow IPC stream. See [The content of a view](#The-content-of-a-view) |
 | an input with a `path` | the kind of the value that the path reaches | an item, its data, its metadata, or its subitems, as the kind `subitems` |
 | an input with a `path` that starts with the id of an item that failed | `failure` | `message`, the text of the error |
 | an output that holds a selection | `array` or `structure` | the ids of the selected items, as an array, or for parts, one field for each item with the indices of its part; empty when nothing is selected |
@@ -239,21 +240,42 @@ For example, the row of a tree view with the id `tree` in a read of `views` hold
     id        tree
     label     tree
     kind      tree
-    inputs    {"items":"view/tree/input/items"}
+    inputs    {}
     outputs   {"selection":"view/tree/output/selection"}
-    state     {"expanded":"view/tree/state/expanded","failed":"view/tree/state/failed","scrollTop":"view/tree/state/scrollTop","sort":"view/tree/state/sort","filter":"view/tree/state/filter","tags":"view/tree/state/tags","conditions":"view/tree/state/conditions","collapsed":"view/tree/state/collapsed"}
+    state     {"expanded":"view/tree/state/expanded","failed":"view/tree/state/failed","first":"view/tree/state/first","count":"view/tree/state/count","columns":"view/tree/state/columns","group":"view/tree/state/group","groupby":"view/tree/state/groupby","sort":"view/tree/state/sort","filter":"view/tree/state/filter","collapsed":"view/tree/state/collapsed"}
     follows   {}
     selects   {"selection":{"id":"view/tree/output/selection","of":"items"}}
 ```
+
+### The content of a view
+
+A read of `view/<id>/content` gives what the view shows, as `read(workspace, view)` returns it in Julia (see
+[Reading what a view shows](views.md#Reading-what-a-view-shows)). The request can give values to the states of the view, such as
+the part on screen, for this read alone. Each other state, such as the sort, has the value written last:
+
+```text
+    {"op":"read","request":9,"address":"view/tree/content","first":101,"count":50}   ─▶
+                              ◀─ {"op":"read","request":9,"address":"view/tree/content","kind":"content",
+                                  "content":{"first":101,"total":4210,"items":<Arrow IPC stream>},"tables":["items"],...}
+```
+
+| `kind` of the view | The content |
+| --- | --- |
+| `tree` | `first`; `total`, the number of items that the tree shows; and the table `items`, one row for each item from `first` on, with the columns `id`, `label`, `depth`, `group`, `expanded`, `count`, `readiness`, `passes` and `color`. With `group`, the id of a group, the items are its members |
+| `metadata` | `first`; `total`, the number of items; `names`, the names of all the columns; and the table `cells`, one row for each item from `first` on, with the columns asked for in `columns` |
+
+The read fails when the view has no state of a name in the request. The address gets a new revision when the items of
+an input of the view change, or any item for a view without inputs, and when a state of the view is written.
 
 ### Writing
 
 A `write` gives a new value, with a new revision, to an output, to a state, to the label of a view or to `layout`. An empty label gives the view its id again. The
 host sends no reply, and the subscribers of the address get the new revision. `value` is any JSON
 value. A state takes it made into the type of its field in Julia, such as a number for
-`scrollTop`, or the text of a SQL `ORDER BY` for the state `sort`, such as `"pulse DESC, label"`. A
+`first`, or the text of a SQL `ORDER BY` for the state `sort`, such as `"pulse DESC, label"`, and a SQL condition for the state `filter`, such as
+`"pulse >= 2 AND contains(wafer, 'w1')"`. A
 list of pairs in Julia is a list of lists of two values in JSON, and a struct is an object with a member for each
-field, as `{"key":"pulse","text":"","from":"2","to":"5","show":"only"}` for a `MetadataCondition`.
+field.
 A write to an input fails, because an input takes its value from its declaration.
 
 A write to an output that holds a selection changes the selection, and with it every view that
@@ -509,14 +531,14 @@ whose kind has no renderer shows the name of its kind in its window.
 ### The metadata table renderer
 
 `DataBrowserLive/src/metadata.ts` draws the kind `metadata`, which is declared in Julia with the
-input `items`, the output `selection`, and states such as `scrollTop`, `order` and `sort`. The
+input `items`, the output `selection`, and states such as `first`, `order` and `sort`. The
 renderer holds only the rows and the columns on screen, so a table of any size costs the same.
 It uses each part of the view in one place:
 
 ```text
-    view.inputs.items ─────── rt.subscribe ────────▶ draw, at each new revision
-                              rt.read, the rows on screen
-    view.state.scrollTop ──── rt.read, once ───────▶ where to start
+    view.content ──────────── rt.subscribe ────────▶ draw, at each new revision
+                              content, the items on screen
+    view.state.first ──────── rt.read, once ───────▶ where to start
     each other state ──────── rt.subscribe, ───────▶ which columns to show, where, how wide,
                               rt.read                and sorted by which ones
     view.outputs.selection ── rt.subscribe, ───────▶ which rows to mark as selected
@@ -532,18 +554,18 @@ and only the columns on screen:
 
 ```ts
 const first = Math.floor(top / ROW_HEIGHT)
-const batch = await rt.read(view.inputs.items, {
-  rows: [first, first + Math.ceil(el.clientHeight / ROW_HEIGHT) + 1],
-  sort,
+const found = await content(rt, view.content, {
+  first: first + 1, // the states count the items from 1
+  count: Math.ceil(el.clientHeight / ROW_HEIGHT) + 1,
   columns: [...new Set(['id', ...placed.map(column => column.name)])],
 })
 ```
 
-The renderer learns the names of all the columns from a read of no rows, `{ rows: [0, 0] }`,
-at each new revision of the input. A field of `batch.table` with the metadata key `json` tells
-the renderer to read its cells as JSON. `batch.total` gives the height of the whole table,
+The function `content` of `runtime.ts` reads the content of a view. The renderer learns the names of all the columns
+from `names`, in a read of no items, `{ count: 0 }`, at each new revision of the content. A field of `found.cells` with
+the metadata key `json` tells the renderer to read its cells as JSON. `found.total` gives the height of the whole table,
 which the scroll bar needs, although the element holds only the read rows. The renderer calls
-`draw` after each new revision of `view.inputs.items`, after a scroll, and after a change of the
+`draw` after each new revision of `view.content`, after a scroll, and after a change of the
 size of the element.
 
 A click on a row writes the ids of the selected items to the output, with
@@ -561,8 +583,8 @@ rt.subscribe(view.outputs.selection, async () => {
 The renderer follows each state in the same way. For
 example, when a person moves a column, the renderer writes the new order with
 `rt.write(view.state.order, order)`: the workspace keeps it, and every window of the view shows
-it. The host sorts the rows, so after a click on the name of a column, the renderer writes the state
-`sort` and reads the rows on screen again, with the new `sort`.
+it. The host sorts the items, so after a click on the name of a column, the renderer writes the state
+`sort`, which gives the content a new revision, and reads the items on screen again.
 
 When a window closes, the client ends the subscriptions that its renderer made through `rt`.
 

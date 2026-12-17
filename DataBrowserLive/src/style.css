@@ -427,6 +427,22 @@ db-status .status-timeline .pause {
   vector-effect: non-scaling-stroke;
 }
 
+/* The limit of the cache, a field in a line of text. */
+db-status .status-cache input {
+  width: 7ch;
+  margin: 0;
+  padding: 0 4px;
+  background: none;
+  border: 1px solid var(--line);
+  border-radius: 4px;
+  color: inherit;
+  font: inherit;
+}
+
+db-status .status-cache input.invalid {
+  border-color: light-dark(#d1343f, #f0616d);
+}
+
 db-status .status-activity progress {
   width: 100%;
   height: 6px;

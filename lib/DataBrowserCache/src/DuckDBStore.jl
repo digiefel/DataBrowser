@@ -41,7 +41,15 @@ function _remove_cache_files!(path::AbstractString)::Nothing
     return nothing
 end
 
-_weight(data)::Int = Tables.istable(data) ? _payload_rows(data) : 1
+# About the bytes that a change takes in memory: the bytes of its numbers, strings and arrays of
+# numbers, which take far less time to add up than `Base.summarysize`, about 20 µs for a small `Dict`.
+_weight(row)::Int = isbits(row) ? sizeof(row) : Base.summarysize(row)
+_weight(row::Union{String,Array})::Int = isbitstype(eltype(row)) ? sizeof(row) + 32 : Base.summarysize(row)
+_weight(row::Union{Tuple,NamedTuple})::Int = sum(_weight, row; init=0)
+## A value of any other type counts as 64 bytes, which spares a dynamic dispatch for each entry.
+_weight(row::AbstractDict)::Int = sum(row; init=0) do (_, value)
+    64 + (value isa String || value isa Array{Float64} || value isa Array{Int} ? sizeof(value) : 64)
+end
 # Encoding helpers
 
 """The bytes of `value`, as Julia's `Serialization` writes it."""
@@ -219,6 +227,7 @@ struct StoredShell
     type_hex::String
 end
 StoredShell(row)::StoredShell = StoredShell(String(row.type), UInt64(row.revision), String(row.id), String(row.type_hex))
+_weight(row::StoredShell)::Int = 40 + _weight(row.type) + _weight(row.id) + _weight(row.type_hex)
 
 """
 The keys of values that the file may hold from an earlier session, without the store knowing where:
@@ -229,9 +238,8 @@ replaces a value that it never read.
 mutable struct ForgottenKeys <: AbstractDatabaseStore{StoredKey,Nothing}
     const writer::Writer
     @atomic buffers::Buffers{StoredKey,Nothing}
-    const weight_limit::Nothing
     function ForgottenKeys(writer::Writer)
-        store = new(writer, Buffers{StoredKey,Nothing}(), nothing)
+        store = new(writer, Buffers{StoredKey,Nothing}())
         _register!(writer, store)
         return store
     end
@@ -416,15 +424,11 @@ function open_duckdb_store(path::String)
     forgotten = ForgottenKeys(writer)
     shell_rows = RowStore{StoredKey,StoredShell}(writer, "stored_item_types", ("type", "revision"))
     metadata_rows = WideRowStore{StoredKey}(writer, "stored_item_metadata", ("type", "revision"))
-    ## As for serialized values below, one write of parts takes at most a sixteenth of the memory
-    ## limit of DuckDB.
-    part_rows = WideRowStore{PartKey}(writer, "stored_value_parts", ("type", "revision", "part");
-        weight_limit=CACHE_MEMORY_LIMIT_MIB[] * 2^20 ÷ 16)
-    ## DuckDB holds the serialized values of a write in memory until the write ends: one write takes
-    ## at most a sixteenth of the memory limit of DuckDB.
-    serialized_rows = RowStore{StoredKey,SerializedRow}(writer, "stored_values", ("type", "revision");
-        weight_limit=CACHE_MEMORY_LIMIT_MIB[] * 2^20 ÷ 16)
-    tables = TabularFamilyStore(writer; weight_limit=CACHE_BUFFER_ROW_LIMIT)
+    part_rows = WideRowStore{PartKey}(writer, "stored_value_parts", ("type", "revision", "part"))
+    ## DuckDB holds the values of a write in memory until the write ends, within the bytes of the
+    ## write limits.
+    serialized_rows = RowStore{StoredKey,SerializedRow}(writer, "stored_values", ("type", "revision"))
+    tables = TabularFamilyStore(writer)
     ## In a file without values, every key is new and needs no lookup.
     all_known = only(_execute_on_duckdb_threads(serialized, "SELECT " * join(("NOT EXISTS (SELECT 1 FROM $table)"
         for table in ("stored_values", "stored_value_parts", "stored_item_types", "item_data")), " AND ") * " AS all_known")).all_known
@@ -801,4 +805,10 @@ function Base.close(store::DuckDBStore)
     DBInterface.close!(store.serialized)
     DBInterface.close!(store.database)
     return nothing
+end
+
+function set_write_limits!(store::DuckDBStore, limits::WriteLimits)::WriteLimits
+    @atomic store.writer.limits = limits
+    wake!(store.writer.wakeup)
+    return limits
 end

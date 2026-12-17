@@ -99,19 +99,19 @@ fn reaches_the_julia_host() {
 
     // A part of a table: one row and one column.
     let part = Value::Map(vec![("rows".into(), Value::Array(vec![0.into(), 1.into()])), ("columns".into(), Value::Array(vec!["id".into()]))]);
-    let rows = read(&router, "view/table/input/rows", part).unwrap();
+    let rows = read(&router, "view/table/input/items", part).unwrap();
     assert!(field(&rows, "total").as_u64() >= Some(1));
 
     // A read that fails gives the message of the host.
-    assert!(read(&router, "view/missing/input/rows", Value::Nil).is_err());
+    assert!(read(&router, "view/missing/input/items", Value::Nil).is_err());
 
     // A subscriber gets the revision at once, and a later one after a write. A second subscriber
     // of the same address starts from the revision that the router knows.
-    let address = "view/table/state/scrollTop";
+    let address = "view/table/state/first";
     let (sender, revisions) = mpsc::channel();
     let first = router.subscribe(address, { let sender = sender.clone(); move |revision| sender.send(revision).unwrap() }).unwrap();
     let before = revisions.recv_timeout(WAIT).unwrap();
-    router.write(address, 240.0.into()).unwrap();
+    router.write(address, 12.into()).unwrap();
     let after = revisions.recv_timeout(WAIT).unwrap();
     assert!(after > before);
     let (again, known) = mpsc::channel();

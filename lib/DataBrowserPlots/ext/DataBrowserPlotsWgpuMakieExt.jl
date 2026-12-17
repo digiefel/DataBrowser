@@ -21,7 +21,7 @@ module DataBrowserPlotsWgpuMakieExt
 import DataBrowserCore, DataBrowserPlots, WgpuMakie
 using DataBrowserCore: subscribe, write!
 using DataBrowserCore.CodeRevisions: code_revision
-using DataBrowserCore.Workspace: CODE_CHANGED, label, processed, revision
+using DataBrowserCore.Workspace: CODE_CHANGED, label, processed, revision, shows!
 using DataBrowserPlots: fitting
 using DataBrowserPlots.Grafico: Graphic, takes_input
 using WgpuMakie: Makie
@@ -233,6 +233,8 @@ function open!(windows::PlotWindows, id::String, view::AbstractString, size::Tup
         has_data = chosen isa Graphic && !takes_input(chosen)
         ids = has_data ? String[] : read(workspace, inputs["items"]; columns=[:id]).table.id
         found = fitting(workspace, ids, chosen, found)
+        ## The data of the items of the plot stays in the cache while the window shows them.
+        shows!(workspace, "plot/$id", found.plot === nothing ? String[] : [found.drawn; found.waiting])
         ## A client offers these labels as the values of the state `plot`.
         found.labels == read(workspace, state["plots"]).values || write!(workspace, state["plots"], found.labels)
         isempty(found.asking) || processed(workspace, found.asking)
@@ -308,6 +310,8 @@ function open!(windows::PlotWindows, id::String, view::AbstractString, size::Tup
             end
         end
         clear!()
+        ## A window opened again under the same id shows its own items.
+        @lock(windows.lock, haskey(windows.windows, id)) || shows!(workspace, "plot/$id", String[])
     end)
     woken = [subscribe(_ -> notify(window.wake), workspace, address) for address in (inputs["items"], state["plot"])]
     ## The window can close before it has its subscriptions.

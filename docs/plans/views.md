@@ -151,10 +151,8 @@ Base.@kwdef struct TreeView <: AbstractView
 end
 ```
 
-Its `read` returns `(; first, total, items)`, where `items` has the same columns as a read of the
-tree today. To find the items, it uses the order that the tree keeps (see [4.4](#44-how-core-answers-a-page)).
-A script can also read a tree that no window shows. A tree shows all items of the workspace, so it needs no input, and `AllItems` goes away.
-Core's `read` no longer needs a special case for the tree.
+Its `read` returns `(; first, total, items)`, as today. To find the items, it uses the order that the tree keeps (see [4.4](#44-how-core-answers-a-page)).
+A script can also read a tree that no window shows. A tree shows all items of the workspace, so it needs no input.
 
 `MetadataTable` works the same way. It returns `(; first, total, names, cells)`, and its fields
 include `first`, `count`, `columns`, `filter`, `search` and `sort`. Its field
@@ -438,12 +436,20 @@ content in section 5 always covers the whole signal, so panning never reads it a
 
 ## 4. Filtering and sorting
 
-### 4.1 One form for code and the window
+### 4.1 One form for every client
 
-Today, a script can filter with a Julia function, as in `filter(f, workspace)`, and a tree has three
-state fields for filters: `filter`, `tags` and `conditions`. In a condition, the limits of a range
-are text. We want a person and a script to edit the same filter, so a filter becomes a list of
-*conditions*. A condition is a key and a Julia function that takes the value of that key:
+A view's `filter` and `sort` are SQL text over the columns of the items: `id`, `label` and one
+column for each metadata key, with the tables of tags, members and states beside them (see
+[4.4](#44-how-core-answers-a-page)). Text is the one form that every client can send, whatever its
+language, and agents write SQL well. Views pass the text through to Core and never build it.
+
+```julia
+write!(tree; filter="pulse >= 2 AND contains(wafer, 'w1')", sort="pulse DESC, label")
+```
+
+Not everyone knows SQL, so each client translates from what its users write. A Julia client, the
+REPL included, writes a filter as a list of *conditions*, each a key and a Julia function that
+takes the value of that key, and Core's Julia API translates the list into SQL:
 
 ```julia
 write!(tree; filter=[
@@ -453,35 +459,20 @@ write!(tree; filter=[
     :date  => >=(Date(2026, 11, 5)),    # after `using Dates`
     promising,                          # a named function of the whole item
 ])
-write!(tree; sort="pulse DESC, label")
-# largest pulse first, then by label
 ```
 
 Nothing in this syntax is new. Julia already gives `>=(2)`, the function `x -> x >= 2`, as an object
 with the fields `f` (`>=`) and `x` (`2`). In the same way, `contains("w1")` holds the function
 `contains` and the text `"w1"`, and `∋("check")` asks whether a list contains `"check"`. A `!`
-before any of them gives its opposite. Because these objects hold ordinary values, a window can show
-each condition as a key, an operation and a value, and edit every one of them. DataFrames.jl uses
-the same `key => function` pairs in `filter` and `subset`.
+before any of them gives its opposite. Because these objects hold ordinary values, the translation
+reads each condition as a key, an operation and a value. DataFrames.jl uses the same
+`key => function` pairs in `filter` and `subset`.
 
-A key is `:id`, `:label`, `:groups`, `:tags` or a metadata key. The window offers `==`, `!=`, `<`,
-`<=`, `>`, `>=`, `in`, `contains`, `startswith`, `endswith`, `∋` and `ismissing`. A condition in code
-can also use any named function. `promising` is such a function of the project or the script, and
-gets the same item as the function that `filter(f, workspace)` takes today.
-
-`sort` is the text of a SQL `ORDER BY` over the columns of the items: `id`, `label` and one column
-for each metadata key (see [4.4](#44-how-core-answers-a-page)).
-
-The field type of a filter is a new name for a list. Core uses the name to change saved values and
-messages back into conditions, and any workspace view can use it:
-
-```julia
-const Conditions = Vector{Union{Function,Pair{Symbol,<:Function}}}
-```
-
-`search` is what the person types in the search field of the tree: words as today, such as
-`"run, -old"`. It stays a text of its own, because it looks for words in the label and in the kind
-of the item, the label of its type, and a person types it quickly.
+A key is `:id`, `:label`, `:groups`, `:tags` or a metadata key. The operations are `==`, `!=`, `<`,
+`<=`, `>`, `>=`, `in`, `contains`, `startswith`, `endswith`, `∋` and `ismissing`. A named function
+such as `promising`, of the project or the script, takes the whole item; Core registers it with
+DuckDB as a scalar function, so the SQL calls it. A sort can call such a function too, as in
+`ORDER BY roman(label)`. A client's filter builder and its search field write SQL in the same way.
 
 ### 4.2 The rules
 
@@ -556,7 +547,7 @@ read(workspace, MetadataTable(; items=selection(tree), first=1, count=40, sort="
   `"pulse DESC, label"`. Any `ORDER BY` that DuckDB accepts is a valid sort. Items that tie keep the
   order in which they came to the workspace. A `sort` that DuckDB rejects throws an `ArgumentError`
   with DuckDB's message.
-- `filter` and `search` keep the items that meet them (see [4.1](#41-one-form-for-code-and-the-window)
+- `filter` and `search` keep the items that meet them (see [4.1](#41-one-form-for-every-client)
   and [4.2](#42-the-rules)). A group that holds an item that meets them stays on the page too, so
   that a tree can open it.
 - `group` gives the members of one group instead of the first level.
@@ -565,8 +556,16 @@ The `read` of a view writes no SQL other than its `sort`, opens no table and hol
 
 #### The order that each view keeps
 
-Each view keeps the order of its items: Core sorts and filters them once, in DuckDB, and each later
-`read` of the view takes from that order. Core sorts them again after the items or the view change.
+Each view instance keeps the order of its items: Core sorts and filters them once, in DuckDB, and
+each later `read` of the view takes its page from that order without sorting again. Core sorts them
+again after the sort, the filter or the items of the view change, and when one item changes, Core
+moves it to its new place without sorting the rest.
+
+The state of a view, such as its `sort`, `filter`, `groupby` and `expanded`, is what the person
+chose: it is small, and `databrowser.toml` keeps it. The order follows from that state and the
+workspace, and its size follows the number of items, so `catalog.lmdb` keeps it under the id of the
+view instance, written periodically with the rest of the file. A reopen therefore does not sort
+again, and a lost order costs one sort.
 
 ```text
   read(workspace, view)        Core                                 catalog.duckdb
@@ -606,9 +605,8 @@ that the stores of values use (`Writer`, `RowStore` and `WideRowStore` in `cache
   memory pressure that keeps the queue bounded.
 - The writer writes the batches of all the tables of the file in one transaction, so that a query
   never sees an item in `states` without its memberships.
-- TODO: today both files save the stamp that keeps them in step when the workspace closes (see
-  [catalog.md](catalog.md)). Under the rule that nothing is saved at close, the writers save it
-  with their writes instead.
+- Each write also adds the items that it changed to the table `recent`. After a killed Julia, the next
+  session finds there what `catalog.lmdb` lacks (see [catalog.md](catalog.md)).
 
 #### Steps
 
@@ -955,8 +953,8 @@ its `mime`, as in `view.read({ mime: 'image/svg+xml' })`.
 | a Makie figure | an object whose `show(el, { limits, zoomed })` draws it, applies `limits`, and calls `zoomed(limits)` after a zoom or pan |
 
 Any other value, such as a function, gives an error that says which field has it. These rules use
-MessagePack, which the messages use today, so content has no need for Arrow. Tables at other
-addresses, such as `timeline`, still use Arrow. Other clients can change content into types of
+MessagePack, which the messages use today, so content has no need for Arrow. Today the tables in the content of a tree and of a
+metadata table are Arrow, as are the tables at other addresses, such as `timeline`. Other clients can change content into types of
 their own language, and a Julia client gets the content itself.
 
 ### 7.3 Makie and other clients
@@ -1017,7 +1015,7 @@ If the view is still the default, the write saves it under the name of that type
 
 The first step adds one new view and leaves every existing view as it is. It builds:
 
-1. the address for content, in Core, and a task for each read, in the host;
+1. a task for each read, in the host (Core already has the address for content);
 2. `view.state`, `view.write`, `view.select`, `view.subscribe` and the mod object, in DBLive, for
    this view;
 3. `items(workspace, view.selection)`, `groups(workspace, id)` and `members(workspace, id)`;

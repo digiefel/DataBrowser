@@ -138,7 +138,7 @@ function upsert_source_item!(workspace::Workspace, opened::OpenSource, source_it
         mark_stale!(workspace, c)
     end
     catalog.fingerprint[x] = at
-    want!(catalog, c, SOURCES_FIRST)
+    want!(catalog, c, 0x02)
     ## Before its read has a result, a source item has the label that the source gives it.
     catalog.versions.latest[x] == c && catalog.value[x] == NO_ITEM && (catalog.label[x] = label(source_item); push!(workspace.changed, x))
     return nothing
@@ -165,7 +165,7 @@ function read_source!(workspace::Workspace, opened::OpenSource, ids::Vector{Stri
     ## ids are not written again, so that `catalog.lmdb` does not save them again. The list that the
     ## catalog has already keeps its fingerprint.
     at = catalog.fingerprint[x]
-    if ids !== catalog.source_item[x]
+    if ids !== catalog.source_item[x] || at == 0
         isequal(catalog.source_item[x], ids) || (catalog.source_item[x] = ids)
         catalog.fingerprint[x] = stable_hash(join(ids, '\n'))
     end
@@ -175,7 +175,7 @@ function read_source!(workspace::Workspace, opened::OpenSource, ids::Vector{Stri
     ## the source items show under the group of the source as soon as they arrive.
     ## TODO: the group of the source made by the workspace, with the groups design, replaces this.
     delete!(catalog.queue, catalog.read[x])
-    want!(catalog, catalog.read[x], SOURCES_FIRST)
+    want!(catalog, catalog.read[x], 0x02)
     return nothing
 end
 
@@ -233,6 +233,10 @@ function upsert_batch!(workspace::Workspace, opened::OpenSource, upserts::Abstra
         read_source!(workspace, other, setdiff(something(catalog.source_item[other.idkey], String[]), ids))
     end
     foreach(source_item -> upsert_source_item!(workspace, opened, source_item), taken)
+    ## The list of the source misses its new source items until `apply!` ends the batch, and
+    ## `catalog.lmdb` can save them before: without a fingerprint, the next session completes the list
+    ## (see `watch!`).
+    opened.added && (catalog.fingerprint[opened.idkey] = 0)
     return String[id(x) for x in taken]
 end
 
@@ -404,7 +408,7 @@ the last one, or `isequal` to it, and keeps its revision.
 """
 function set_outputs!(workspace::Workspace, c::ComputationKey, outs::Vector{Out}; same::Bool=false)::Nothing
     catalog = workspace.catalog
-    haskey(catalog.errors, c) && (catalog.errors = Base.delete(catalog.errors, c); mark!(catalog.written.computations, c))
+    haskey(catalog.errors, c) && (catalog.errors = Base.delete(catalog.errors, c); push!(catalog.written.notes, c))
     set_state!(workspace, c, COMPUTED)
     same || (catalog.result[c] = catalog.revision[c])
     replace_outputs!(workspace, c, outs; follow=true)
@@ -879,7 +883,7 @@ function update_conflicts!(workspace::Workspace, c::ComputationKey)::Bool
     end
     changed = found === nothing ? haskey(catalog.conflicts, c) : get(catalog.conflicts, c, nothing) != found
     found === nothing ? delete!(catalog.conflicts, c) : (catalog.conflicts[c] = found)
-    mark!(catalog.written.computations, c)
+    (changed || haskey(catalog.errors, c) || found !== nothing) && push!(catalog.written.notes, c)
     ## A computation without a result keeps the message of its failure.
     if catalog.outputs[c] >= 0 && found !== nothing
         catalog.errors = Base.PersistentDict(catalog.errors, c => subject(workspace, c) => failed_call(workspace, c) * "\n" * join(messages, "\n"))
@@ -944,7 +948,11 @@ function sync_item_row!(workspace::Workspace, x::IdKey)::Nothing
     item = catalog.source_item[x]
     catalog.label[x] = v != NO_ITEM ? catalog.value_label[v] : item isa AbstractDataSource ? label(item) :
         item isa Type ? catalog.label[x] : catalog.ids[x]
-    catalog.type[x] = v == NO_ITEM ? Any : catalog.value_type[v]
+    type = v == NO_ITEM ? Any : catalog.value_type[v]
+    ## The rows of the members of a group hold its kind (see `placement`).
+    haskey(catalog.members, x) && group_kind(workspace, type) != group_kind(workspace, catalog.type[x]) &&
+        append!(workspace.changed, catalog.members[x])
+    catalog.type[x] = type
     source = version == NO_COMPUTATION ? NO_ID : catalog.origin[last(catalog.versions[x])]
     source == catalog.source[x] || (catalog.source[x] = source; push!(catalog.joins, x))
     push!(workspace.changed, x)
@@ -1158,6 +1166,8 @@ function set_group_membership!(workspace::Workspace, x::IdKey, group::IdKey, hol
     if holds != (group in catalog.groups[x])
         holds ? push!(catalog.groups, x, group) : delete!(catalog.groups, x, group)
         push!(workspace.changed, x)
+        ## The nearest groups of the members of `x` can change too (see `placement`).
+        append!(workspace.changed, get(catalog.members, x, ()))
     end
     for version in collect(catalog.versions[x])
         holds ? sync_member_call!(workspace, x, version, group) : delete_pipeline_tree!(workspace, find_call(catalog, MEMBER, x, version, group))
@@ -1184,7 +1194,7 @@ takes is [`eager`](@ref).
 function upsert_process_call!(workspace::Workspace, kind::UInt8, x::IdKey, c::ComputationKey, argument::ItemKey, group::IdKey=NO_ID, group_value::ItemKey=NO_ITEM)::Nothing
     catalog = workspace.catalog
     found = find_call(catalog, kind, x, c, group)
-    wanted = catalog.value_eager[argument] ? BACKGROUND_ITEM : 0x00
+    wanted = catalog.value_eager[argument] ? 0x01 : 0x00
     if found != NO_COMPUTATION
         catalog.want[found] == wanted || want!(catalog, found, wanted)
         ## A group process takes the members that its group has now, and a member process reads
@@ -1378,7 +1388,8 @@ function set_group_call_members!(workspace::Workspace, c::ComputationKey, on::Bo
         taken.edge == NO_EDGE || remove_edge!(catalog, taken.edge)
     end
     delete!(catalog.group_members, c)
-    mark!(catalog.written.computations, c)
+    ## The pair with no item holds `T` and the revision (see `encode_taken`).
+    push!(catalog.written.taken, (c, NO_ID))
     on || return nothing
     ## The revision sums a term for each value taken, so it does not depend on the order in which
     ## the members join.
@@ -1423,7 +1434,7 @@ when it changes, the group process is stale.
 function sync_group_call_member!(workspace::Workspace, group::ComputationKey, x::IdKey, change::Int=0)::Nothing
     catalog = workspace.catalog
     taken = catalog.group_members[group]
-    mark!(catalog.written.computations, group)
+    push!(catalog.written.taken, (group, NO_ID))
     runs(other) = catalog.state[other] == ERRORED || catalog.state[other] in (MISSING, STALE) && (catalog.running[other] || catalog.priority[other] > 0)
     ## A group without a version to take stands for its members.
     stands(found, count) = count > 0 && found == NO_COMPUTATION

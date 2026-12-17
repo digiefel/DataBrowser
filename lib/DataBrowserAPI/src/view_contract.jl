@@ -9,8 +9,8 @@ table: a struct whose fields give its inputs, its outputs and its state.
 - A field of type [`SelectionOutput`](@ref) is an *output* that holds what is selected in the view.
 - A field of type [`ViewOutput`](@ref) is an output that holds any other value that the view
   writes, such as the range that a person draws in a plot.
-- Every other field is *state*, a value that the workspace keeps for the view, such as how far a
-  table is scrolled. The field holds the first value of the state.
+- Every other field is *state*, a value that the workspace keeps for the view, such as the
+  sort of a table. The field holds the first value of the state.
 
 [`kind`](@ref) names the kind of the view, and a client draws each view of a kind that it has a
 renderer for. A view of a list of items with one input, one output and one state:
@@ -19,7 +19,7 @@ renderer for. A view of a list of items with one input, one output and one state
 struct ItemList <: AbstractView
     items::ViewInput
     selection::SelectionOutput{AbstractDataItem}
-    scrollTop::Float64
+    sort::String
 end
 DataBrowserAPI.kind(::Type{ItemList}) = :list
 ```

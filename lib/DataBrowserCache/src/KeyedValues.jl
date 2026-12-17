@@ -34,20 +34,6 @@ KeyedValues{K,R}() where {K,R} = KeyedValues{K,R}([Root(EMPTY) for _ in 1:ROOTS]
 # The root of the trie that holds the keys with the hash `h`.
 root(values::KeyedValues, h::UInt64)::Root = values.roots[(h & (ROOTS - 1)) + 1]
 
-"""
-Values in memory under keys of type `K`, as [`KeyedValues`](@ref), which keep the machine's memory
-safe: after each garbage collection that leaves more than [`memory_limit`](@ref) bytes alive in the
-process, `append!` removes the least recently used quarter of the values, keeping the newest.
-Nothing measures the values. A value removed stays alive for the code that still holds it.
-"""
-struct RecentValues{K,R}
-    values::KeyedValues{K,R}
-    ## The number of garbage collections when `append!` last looked at the memory of the process.
-    collections::Threads.Atomic{Int}
-end
-
-RecentValues{K,R}() where {K,R} = RecentValues{K,R}(KeyedValues{K,R}(), Threads.Atomic{Int}(0))
-
 # A value with its key, and the time of its last use, which a read changes in place.
 mutable struct Entry{K,R}
     const key::K
@@ -226,7 +212,7 @@ function update!(change, values::KeyedValues{K,R}, key::K)::Tuple{Union{Nothing,
         previous = found === nothing ? nothing : found.value::R
         new = change(previous)::Union{Nothing,R}
         changed = new === nothing ? (found === nothing ? node : removed(node, h, key)) :
-            inserted(node, Entry{K,R}(key, new, h, 0))
+            inserted(node, Entry{K,R}(key, new, h, Int(time_ns())))
         changed === node && return (previous, new)
         node, done = @atomicreplace trie.node node => changed
         done && return (previous, new)
@@ -249,48 +235,3 @@ Base.length(values::KeyedValues) = (n = Ref(0); each_entry(_ -> n[] += 1, values
 
 Base.Dict(values::KeyedValues{K,R}) where {K,R} =
     (dict = Dict{K,R}(); each_entry(entry -> dict[entry.key] = entry.value, values); dict)
-
-function Base.append!(store::RecentValues{K,R}, key::K, value::R)::Nothing where {K,R}
-    store.values[key] = value
-    ## The live bytes of the process change only at a garbage collection, so the values that this
-    ## removes count once, by the task that first sees the collection.
-    collections = Int(Base.gc_num().pause)
-    seen = store.collections[]
-    (collections == seen || Threads.atomic_cas!(store.collections, seen, collections) != seen) && return nothing
-    Base.gc_live_bytes() > memory_limit() || return nothing
-    ## The quarter of the values used least recently, but never the one just written, from the
-    ## values as they are now.
-    uses = Int[]
-    each_entry(entry -> push!(uses, @atomic entry.use), store.values)
-    removed_count = min(length(uses) ÷ 4 + 1, length(uses) - 1)
-    removed_count > 0 || return nothing
-    last_use = partialsort!(uses, removed_count)
-    each_entry(store.values) do entry
-        ## A value read since keeps its place.
-        (@atomic entry.use) <= last_use && delete_if!(store.values, entry.key, entry.value)
-    end
-    return nothing
-end
-
-Base.delete!(store::RecentValues{K}, key::K) where {K} = delete!(store.values, key)
-
-"""
-`Some` copy of the value under `key` (see `safe_copy`), or `nothing` when the store has no value
-under `key`. The value becomes the most recently used.
-"""
-function read_hit(store::RecentValues{K,R}, key::K)::Union{Nothing,Some} where {K,R}
-    found = entry(store.values, key)
-    found === nothing && return nothing
-    @atomic found.use = Int(time_ns())
-    return Some(safe_copy(found.value))
-end
-
-Base.haskey(store::RecentValues{K}, key::K) where {K} = haskey(store.values, key)
-
-"""The size in bytes of the value under `key`, measured now, or 0 when there is none."""
-function DataBrowserAPI.stored_size(store::RecentValues{K}, key::K)::Int where {K}
-    found = entry(store.values, key)
-    return found === nothing ? 0 : Base.summarysize(found.value)
-end
-
-Base.length(store::RecentValues) = length(store.values)

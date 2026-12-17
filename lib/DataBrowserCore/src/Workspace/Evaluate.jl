@@ -36,29 +36,26 @@
 # A store keeps each value under its revision. The same revision means the same value, in any
 # workspace and session: workspaces can share a store, and a store can keep its values from one
 # session to the next. `storage(project, T)` chooses the store for values of type `T`: items, or any
-# other Julia value. By default, each type has its own `MemoryStore`, which removes the least
-# recently used values first when the process holds too much memory, and loses them when Julia exits.
-# A project made with DataBrowserRecipes keeps its values in one `DuckDBStore`, so they stay from one
-# session to the next, except most items that `read` gives. A project can
-# choose another store:
+# other Julia value. By default, a type has no store: its values go to the cache of the workspace,
+# where they stay while something still has to take them (see [`Consumers.jl`](Consumers.md)), and the
+# computation runs again when something needs its value later. A project made with
+# DataBrowserRecipes keeps what `process` gives in one `DuckDBStore`, from one session to the next. A
+# project can choose another store:
 #
 # ```julia
 # DataBrowserAPI.storage(::MyProject, ::Type{MyFit}) = DuckDBStore(joinpath(@__DIR__, "results.duckdb"))
 # ```
 #
-# A store of `nothing` keeps no values of that type: the computation runs again when something needs
-# its value. When `storage` throws, as when another Julia process has the file of a `DuckDBStore`
-# open, the workspace warns and keeps the values of that type in a `MemoryStore`. A value that its
+# When `storage` throws, as when another Julia process has the file of a `DuckDBStore`
+# open, the workspace warns and keeps the values of that type in a `MemoryCache` until it closes. A value that its
 # store cannot read counts as lost. A store receives each value as the project's code returned it,
 # and gives copies, so that a reader that changes its copy never changes the stored value. Five
 # kinds of results never go to a store: `nothing`; an `ItemTable`, which reads the workspace each time
 # something takes an item from it; a `Selection`, which holds only ids; a `SubItem`, and the results
 # of `view` and `pick`, which are made again from their parent when needed.
 #
-# The catalog also holds each new value in memory until the jobs that take it have started, so that
-# the `process` of a value takes it as the project's code returned it, without a copy from its
-# store. A computed computation whose store lost its value runs again when something needs the value
-# (see [`recompute_unstored!`](@ref)).
+# Every job takes its values from their stores. A computed computation whose store lost its value runs
+# again when something needs the value (see [`recompute_unstored!`](@ref)).
 
 # ## Revisions and code
 
@@ -436,7 +433,7 @@ end
 The value that a function receives for an argument that [`prepare_argument`](@ref) gave: for a
 `Stored`, the result of a computation or one of its values, from the stores, or
 computed again with [`recompute_unstored!`](@ref) when a store lost it. For a vector of `Stored`,
-the values of one type are read together.
+the values of one type are read together, and a computation whose values were lost runs once.
 """
 function fetch_argument(workspace::Workspace, x::Stored)
     ## Most arguments are one value: it is read without grouping by type.
@@ -453,10 +450,15 @@ function fetch_argument(workspace::Workspace, x::Stored)
     result = recompute_unstored!(workspace, x.computation)
     return x.id == "" ? result : pick(result, x.id)
 end
-fetch_argument(workspace::Workspace, xs::Vector{Stored}) =
-    Any[found !== nothing ? something(found) : let result = recompute_unstored!(workspace, x.computation)
-        x.id == "" ? result : pick(result, x.id)
-    end for (found, x) in zip(read_stored(workspace, xs), xs)]
+function fetch_argument(workspace::Workspace, xs::Vector{Stored})
+    ## One computation can give many of the values, as the read of a source item that gives many items: it runs
+    ## once for all those that their stores lost.
+    computed = Dict{ComputationKey,Any}()
+    return Any[found !== nothing ? something(found) :
+        let result = get!(() -> recompute_unstored!(workspace, x.computation), computed, x.computation)
+            x.id == "" ? result : pick(result, x.id)
+        end for (found, x) in zip(read_stored(workspace, xs), xs)]
+end
 function fetch_argument(workspace::Workspace, x::Reported)
     ## Most arguments are one source item: it is read without grouping by type and source.
     place = workspace.stores[x.type]
@@ -535,38 +537,90 @@ end
 """
     recompute_unstored!(workspace, c)
 
-Compute the result of the computation `c` again, when its store lost it, and keep it in its stores.
+Compute the result of the computation `c` again, when it left its store or the cache, and keep it in
+its stores, or in the cache while something else takes it.
 The computation stays computed: it ran before with the same revision. Its last execution is this
 one.
+
+A job of a worker makes the result itself, and waits when another task makes it already. For a view or a
+script, a worker makes it, in an `INTERACTIVE` job. A part of an item, as `view` gives it,
+is made at once, as it takes no time.
 """
 function recompute_unstored!(workspace::Workspace, c::ComputationKey)
-    job, at, places = onbookkeeper(workspace) do
+    here = any(worker -> worker.task === current_task(), workspace.workers)
+    remake = onbookkeeper(workspace) do
         catalog = workspace.catalog
-        ## The values of the result, by their ids, as the computation gave them.
-        Job(workspace, c, catalog.kind[c], nothing), catalog.result[c],
-            Dict(catalog.ids[catalog.idkey[v]] => (catalog.value_type[v], catalog.value_revision[v]) for v in values_of(catalog, c))
+        at = catalog.result[c]
+        found = get!(workspace.remaking, (c, at)) do
+            places = Dict{String,Tuple{Type,UInt64}}(catalog.ids[catalog.idkey[v]] => (catalog.value_type[v], catalog.value_revision[v]) for v in values_of(catalog, c))
+            new = Remake(Job(workspace, c, catalog.kind[c], nothing, at), places, false, Base.Event(), Base.Event(), 0, nothing)
+            here |= new.job.f in (view, pick, SubItem)
+            here && return new
+            push!(workspace.prepared, Job(c, REMAKE, new, Any[], (;), nothing, at, at))
+            workspace.running += 1
+            catalog.queue.rush = true
+            return new
+        end
+        found.takers += 1
+        return found
     end
-    arguments = Any[fetch_argument(workspace, x) for x in job.arguments]
-    started = time_ns()
-    output = Base.invokelatest(job.f, arguments...; job.settings...)
-    execution = ComputationExecution((time_ns() - started) / 1.0e9, now(), true)
-    ## A later run of the computation may have given another result meanwhile: this one is not kept.
-    onbookkeeper(() -> workspace.catalog.result[c] == at && (workspace.catalog.execution[c] = execution; true), workspace) || return output
-    ## The result of `evaluate` is one value, also a vector; a `read` or a `process` gives its items.
-    for x in (job.kind != EVALUATE && output isa AbstractVector ? output : (output,))
-        type, revision = job.kind == EVALUATE ? (typeof(x), at) : get(places, id(x), (Nothing, UInt64(0)))
-        place = workspace.stores[type]
-        place === nothing || write(place, revision, x)
+    here || wait(remake.turn)
+    ## The workspace that closes wakes the tasks that wait, and no worker makes the result any more.
+    if (@atomicreplace remake.claimed false => true).success
+        make_again!(workspace, remake)
+    else
+        wait(remake.done)
     end
-    return output
+    remake.result isa Some || throw(remake.result)
+    output = something(remake.result)
+    return remake.takers == 1 ? output : safe_copy(output)
+end
+
+# Make the result of `remake`, claimed by this task, and give it to the tasks that wait.
+function make_again!(workspace::Workspace, remake::Remake)::Nothing
+    job, at = remake.job, remake.job.revision
+    c = job.computation
+    try
+        arguments = Any[fetch_argument(workspace, x) for x in job.arguments]
+        started = time_ns()
+        output = Base.invokelatest(job.f, arguments...; job.settings...)
+        execution = ComputationExecution((time_ns() - started) / 1.0e9, now(), true)
+        ## A later run of the computation may have given another result meanwhile: this one is not kept.
+        ## The cache keeps it only for another consumer.
+        current, cached = onbookkeeper(workspace) do
+            catalog = workspace.catalog
+            catalog.result[c] == at || return (false, false)
+            catalog.execution[c] = execution
+            (true, kept(catalog, c) || consumed(catalog, c))
+        end
+        ## The result of `evaluate` is one value, also a vector; a `read` or a `process` gives its items.
+        current && for x in (job.kind != EVALUATE && output isa AbstractVector ? output : (output,))
+            type, revision = job.kind == EVALUATE ? (typeof(x), at) : get(remake.places, id(x), (Nothing, UInt64(0)))
+            place = workspace.stores[type]
+            place === nothing || place === workspace.stores.cache_values && !cached || write(place, revision, x)
+        end
+        ## The last consumer can be done before the write.
+        cached && post!(() -> push!(workspace.catalog.released, c), workspace)
+        remake.result = Some(output)
+    catch error
+        remake.result = error
+    end
+    ## No task takes it from now on, so `takers` stays what it is.
+    try
+        onbookkeeper(() -> delete!(workspace.remaking, (c, at)), workspace)
+    finally
+        notify(remake.done)
+        notify(remake.turn)
+    end
+    return nothing
 end
 
 """
     stores[type] -> Union{Nothing,AbstractStore}
 
 The store that the project chooses for values of `type`, asked once for each type. It is `nothing`
-for the types of values that never go to a store, `Nothing`, `ItemTable`, `Selection` and
-`SubItem`, and when `storage` gives `nothing`. When `storage` throws, it is a `MemoryStore`, with a warning.
+for the types of values that are made each time something takes them, `Nothing`, `ItemTable`,
+`Selection` and `SubItem`, and the cache of the workspace when `storage` gives `nothing`. When `storage` throws, it is a `MemoryCache`, with a warning.
 
 A store file written by an older version of DataBrowser is handled as an old cache file: while the
 cache rebuilds, its file is deleted and the store starts over; otherwise, the values stay in
@@ -578,7 +632,7 @@ function Base.getindex(stores::Stores, type::Type)::Union{Nothing,AbstractStore}
     found = @lock stores.lock get(stores.by_type, type, missing)
     found === missing || return found
     return @lock stores.lock get!(stores.by_type, type) do
-        try
+        place = try
             try
                 Base.invokelatest(DataBrowserAPI.storage, stores.project, type)
             catch error
@@ -595,8 +649,10 @@ function Base.getindex(stores::Stores, type::Type)::Union{Nothing,AbstractStore}
                 @warn("The store of a result type cannot be used: its results are kept in memory", type,
                     exception=(error, catch_backtrace()), maxlog=1)
             end
-            DataBrowserCache.MemoryStore()
+            MemoryCache()
         end
+        place isa DataBrowserCache.DuckDBStore && DataBrowserCache.set_write_limits!(place, write_limits(stores.config))
+        something(place, stores.cache_values)
     end
 end
 
@@ -606,7 +662,8 @@ function Base.close(stores::Stores)::Nothing
     return nothing
 end
 
-# Delete the value of type `type` and revision `at` from its store, in the background (see `flush!`).
+# Delete the value of type `type` and revision `at` from its store or the cache, in the background (see
+# `flush!`), since a job that started with the value may still read it.
 # TODO: a deletion can reach the store after a worker wrote a value with the same revision again,
 # when a computation gives a result it gave before; the value is then computed again when needed.
 function forget!(workspace::Workspace, type::Type, at::UInt64)::Nothing
@@ -698,7 +755,7 @@ function check_code!(workspace::Workspace)::Nothing
         if !isempty(moved)
             @lock workspace.trees foreach(T -> delete!(workspace.trees[].hooked, T), moved)
             for x in eachkey(IdKey, length(catalog.ids))
-                catalog.type[x] in moved && push!(workspace.changed, x)
+                catalog.type[x] in moved && append!(push!(workspace.changed, x), get(catalog.members, x, ()))
             end
         end
         isempty(changed) && return nothing
@@ -755,9 +812,8 @@ function confirm_code!(workspace::Workspace)::Nothing
             stable_hash(describe_code!(workspace, key[2]).revision.hash) != revision && push!(described, key)
             continue
         end
-        listed = coded_computations(catalog_file, key)
-        at = findfirst(c -> key in code_lists(catalog, c; values=false), listed)
-        at === nothing || stable_hash(code!(workspace, listed[at]).revision.hash) == revision || push!(changed, key)
+        c = coded_computations(c -> key in code_lists(catalog, c; values=false), catalog_file, key; first=true)
+        isempty(c) || stable_hash(code!(workspace, only(c)).revision.hash) == revision || push!(changed, key)
     end
     isempty(described) || push!(described, FAILED_LIST)
     for key in [changed; described], c in coded_computations(catalog_file, key)
@@ -877,6 +933,7 @@ function intern_evaluated!(workspace::Workspace, value::Computation)::Computatio
     c == NO_COMPUTATION || return c
     c = alloc_computation!(workspace, EVALUATE, NO_ID)
     catalog.computation[c], catalog.evaluated[b] = b, c
+    push!(catalog.written.notes, c)
     foreach(input -> add_edge!(catalog, input, c), input_keys(workspace, b.args))
     foreach(x -> x isa ItemKey && (catalog.uses[x] += 1), b.args)
     return c
@@ -964,13 +1021,19 @@ function evaluate(workspace::Workspace, value::Computation)
     while true
         c = onbookkeeper(workspace) do
             c = intern_evaluated!(workspace, value)
-            request!(catalog, c, VIEWED_ITEM)
+            ## The result stays in the cache until `evaluate` has it.
+            hold!(workspace, c)
+            request!(catalog, c, INTERACTIVE)
             c
         end
-        waited(() -> !asked(catalog, c) || done(catalog, c), workspace)
-        state, message, stored = onbookkeeper(() -> (catalog.state[c], last(get(catalog.errors, c, "" => "")), Stored(workspace, c)), workspace)
-        state == ERRORED && error(message)
-        state == COMPUTED && return fetch_argument(workspace, stored)
+        try
+            waited(() -> !asked(catalog, c) || done(catalog, c), workspace)
+            state, message, stored = onbookkeeper(() -> (catalog.state[c], last(get(catalog.errors, c, "" => "")), Stored(workspace, c)), workspace)
+            state == ERRORED && error(message)
+            state == COMPUTED && return fetch_argument(workspace, stored)
+        finally
+            post!(() -> release!(workspace, c), workspace)
+        end
     end
 end
 
@@ -1002,7 +1065,7 @@ when something needs it.
 function Base.setindex!(workspace::Workspace, sub::SubItem, x::AbstractString)::Workspace
     value = Computation(SubItem, String(x), Latest(parent(sub)), sub.indices)
     onbookkeeper(workspace) do
-        request!(workspace.catalog, assign!(workspace, String(x), value), VIEWED_ITEM)
+        request!(workspace.catalog, assign!(workspace, String(x), value), INTERACTIVE)
         reselected!(workspace, x)
     end
     return workspace
@@ -1164,18 +1227,25 @@ The data and the metadata of each delivered value belong together: when a value 
 loaded, it is loaded again.
 """
 function materialize_items(workspace::Workspace, ids::AbstractVector{<:AbstractString})::Vector{AbstractDataItem}
-    while true
-        wait_processed(workspace, ids)
-        at = revision(workspace, ids)
-        stored = onbookkeeper(workspace) do
-            catalog = workspace.catalog
-            [let v = catalog.value[catalog.ids[x]]
-                v == NO_ITEM && error("The workspace has no value with the id \"$x\"")
-                Stored(workspace, catalog.maker[v], v)
-            end for x in ids]
+    ## The data stays in the cache until the call has it.
+    idkeys = IdKey[n for x in ids for n in (workspace.catalog.ids[x],) if !isnone(n)]
+    post!(() -> foreach(n -> hold!(workspace, n), idkeys), workspace)
+    try
+        while true
+            wait_processed(workspace, ids)
+            at = revision(workspace, ids)
+            stored = onbookkeeper(workspace) do
+                catalog = workspace.catalog
+                [let v = catalog.value[catalog.ids[x]]
+                    v == NO_ITEM && error("The workspace has no value with the id \"$x\"")
+                    Stored(workspace, catalog.maker[v], v)
+                end for x in ids]
+            end
+            delivered = Vector{AbstractDataItem}(fetch_argument(workspace, stored))
+            revision(workspace, ids) == at && return delivered
         end
-        delivered = Vector{AbstractDataItem}(fetch_argument(workspace, stored))
-        revision(workspace, ids) == at && return delivered
+    finally
+        post!(() -> foreach(n -> release!(workspace, n), idkeys), workspace)
     end
 end
 
@@ -1206,7 +1276,7 @@ function request_items!(workspace::Workspace, ids)::Bool
         catalog.state[c] == ERRORED && error(last(catalog.errors[c]))
         haskey(catalog.lost, c) && throw(LostSourceItem(catalog.lost[c]))
         done(catalog, c) && continue
-        request!(catalog, c, VIEWED_ITEM)
+        request!(catalog, c, INTERACTIVE)
         waiting = true
     end
     return waiting

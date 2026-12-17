@@ -339,7 +339,7 @@ registration.
 The type API models `AbstractDataSource`, `AbstractDataSourceItem`, and `AbstractDataItem` values
 directly so concrete item types survive materialization, processing, and visualization via multiple
 dispatch. Each item type defines `id` and `data`, while `label` defaults to the id, `metadata` to
-an empty dictionary, and `storage` to an in-memory store.
+an empty dictionary, and `storage` to a cache in memory.
 
 `DataBrowserRecipes` reads common sources and builds processed items without needing custom item
 types, ending its role once items are processed. Downstream analysis, comparisons, and figures use
