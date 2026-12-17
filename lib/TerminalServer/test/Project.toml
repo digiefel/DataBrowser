@@ -6,5 +6,5 @@ TerminalServer = "8c7953ca-b84a-4a67-86a3-ff7458e7db4f"
 Test = "8dfed614-e22c-5e08-85e1-65c5234f0b40"
 
 [sources]
-LibGhostty = {path = "/home/user/libghostty.jl"}
+LibGhostty = {url = "https://github.com/digiefel/LibGhostty.jl", rev = "v0.1.0"}
 TerminalServer = {path = ".."}
