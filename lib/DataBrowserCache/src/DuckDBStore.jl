@@ -712,6 +712,8 @@ function Base.delete!(store::DuckDBStore, ::Type{T}, key::Integer) where {T}
 end
 
 function prepare!(store::DuckDBStore, key::UInt64, deleted::Deleted)::Nothing
+    ## A later write of the key, which can reach the ring before this deletion, replaced it.
+    waiting(store.queue, key, deleted) || return nothing
     delete!(store, stored_key(deleted.type, key))
     done!(store.queue, key, deleted)
     return nothing
