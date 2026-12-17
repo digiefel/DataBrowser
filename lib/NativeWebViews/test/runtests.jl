@@ -49,7 +49,7 @@ printed and the seconds from start to exit.
 """
 function run_window(folder::String, script::String; timeout = 60)
     project = dirname(@__DIR__)
-    command = `$(Base.julia_cmd()) --startup-file=no --project=$project -m NativeWebViews --folder $folder --script $script --title Test`
+    command = `$(Base.julia_cmd()) --startup-file=no --threads=2 --project=$project -m NativeWebViews --folder $folder --script $script --title Test`
     output = Pipe()
     started = time()
     process = run(pipeline(command; stdout=output, stderr), wait=false)
@@ -98,6 +98,34 @@ if Sys.isapple() || Sys.iswindows() || (Sys.islinux() && (haskey(ENV, "DISPLAY")
             @test !any(startswith("error"), lines)
             # WebKitGTK has no WebGPU in the builds of Linux distributions yet.
             Sys.islinux() || @test "gpu true" in lines
+        end
+    end
+
+    @testset "several windows" begin
+        mktempdir() do parent
+            # Each window's page has a folder of its own, and says which one it is.
+            for name in ("a", "b")
+                folder = mkpath(joinpath(parent, name))
+                write(joinpath(folder, "index.html"), """<!DOCTYPE html><script type="module">
+                    $POST('$name ' + (await (await fetch('./name.txt')).text()));
+                    </script>""")
+                write(joinpath(folder, "name.txt"), "served from $name")
+            end
+            project = dirname(@__DIR__)
+            command = `$(Base.julia_cmd()) --startup-file=no --threads=2 --project=$project $(joinpath(@__DIR__, "several_windows.jl")) $parent`
+            output = Pipe()
+            process = run(pipeline(command; stdout=output, stderr), wait=false)
+            close(output.in)
+            reader = @async readlines(output)
+            if timedwait(() -> process_exited(process), 60) == :timed_out
+                kill(process)
+                error("The windows did not quit within 60 seconds. They printed:\n" * join(fetch(reader), "\n"))
+            end
+            lines = fetch(reader)
+            @test success(process)
+            @test "1 message a served from a" in lines
+            @test "2 message b served from b" in lines
+            @test "1 closed" in lines
         end
     end
 end

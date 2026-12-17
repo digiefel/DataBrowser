@@ -44,17 +44,40 @@ end
 """The host name at which WebView2 serves the files of the page."""
 const HOST = "$SCHEME.localhost"
 
-const OPTIONS = Ref{Options}()
-const WINDOW = Ref{Ptr{Cvoid}}(C_NULL)
-const CONTROLLER = Ref{Ptr{Cvoid}}(C_NULL)
-const ENVIRONMENT = Ref{Ptr{Cvoid}}(C_NULL)
-
 """
     wide(text::String) -> Vector{UInt16}
 
 `text` in UTF-16 with a closing zero, as Windows' functions take strings.
 """
 wide(text::String) = push!(transcode(UInt16, text), 0x0000)
+
+"""
+    NativeWindow
+
+A window that is open: its handle, the WebView2 controller of its web view once WebView2 has made it,
+the page that it shows, and the COM objects through which WebView2 calls back for it. Only the main
+thread uses them.
+"""
+mutable struct NativeWindow
+    const handle::Ptr{Cvoid}
+    controller::Ptr{Cvoid}
+    const options::Options
+    const controller_handler::Ptr{Cvoid}
+    const message_handler::Ptr{Cvoid}
+    const resource_handler::Ptr{Cvoid}
+end
+const WINDOWS = Dict{Int,NativeWindow}()
+
+# The WebView2 environment, which every web view of the process shares. WebView2 makes it
+# asynchronously; windows that open before it is ready get their web view when it is.
+const ENVIRONMENT = Ref{Ptr{Cvoid}}(C_NULL)
+const ENVIRONMENT_STARTED = Ref(false)
+const LIBRARY = Ref("")
+const INSTANCE = Ref{Ptr{Cvoid}}(C_NULL)
+const CLASS_NAME = wide("NativeWebViews")
+# A window that is never shown and only receives the requests of the tasks.
+const MESSAGE_WINDOW = Ref{Ptr{Cvoid}}(C_NULL)
+const WM_APP = 0x8000
 
 """
     from_wide(text::Ptr{UInt16}) -> String
@@ -135,36 +158,68 @@ const TRACE = Ref(false)
 """
     quit_application()
 
-End the message loop, so that [`run_application`](@ref) returns.
+End the message loop, so that [`event_loop`](@ref) returns.
 """
 quit_application() = ccall((:PostQuitMessage, "user32"), Cvoid, (Cint,), 0)
 
-# Fit the web view to the inside of the window.
-function fit_webview()
-    CONTROLLER[] == C_NULL && return nothing
-    bounds = Ref(RECT(0, 0, 0, 0))
-    ccall((:GetClientRect, "user32"), Cint, (Ptr{Cvoid}, Ref{RECT}), WINDOW[], bounds)
-    ccall(method(CONTROLLER[], 6), HRESULT, (Ptr{Cvoid}, RECT), CONTROLLER[], bounds[])  # put_Bounds
+"""
+    wake_main_thread()
+
+Make the message loop run the requests of the tasks: post the message `WM_APP` to the window that
+receives them. Any thread may post a message.
+"""
+function wake_main_thread()
+    ccall((:PostMessageW, "user32"), Cint, (Ptr{Cvoid}, UInt32, UInt, Int), MESSAGE_WINDOW[], WM_APP, 0, 0)
     return nothing
 end
 
-function window_procedure(window::Ptr{Cvoid}, message::UInt32, wparam::UInt, lparam::Int)::Int
-    if message == 0x0005  # WM_SIZE
-        fit_webview()
-    elseif message == 0x0002  # WM_DESTROY
-        quit_application()
+# The number of the window whose handle is `handle`, or whose COM object for WebView2 is `handler`, or 0.
+function window_of(handle::Ptr{Cvoid})::Int
+    for (window, native) in WINDOWS
+        handle in (native.handle, native.controller_handler, native.message_handler, native.resource_handler) && return window
     end
-    return ccall((:DefWindowProcW, "user32"), Int, (Ptr{Cvoid}, UInt32, UInt, Int), window, message, wparam, lparam)
+    return 0
+end
+
+# Fit the web view of `native` to the inside of its window.
+function fit_webview(native::NativeWindow)
+    native.controller == C_NULL && return nothing
+    bounds = Ref(RECT(0, 0, 0, 0))
+    ccall((:GetClientRect, "user32"), Cint, (Ptr{Cvoid}, Ref{RECT}), native.handle, bounds)
+    ccall(method(native.controller, 6), HRESULT, (Ptr{Cvoid}, RECT), native.controller, bounds[])  # put_Bounds
+    return nothing
+end
+
+function window_procedure(handle::Ptr{Cvoid}, message::UInt32, wparam::UInt, lparam::Int)::Int
+    if message == WM_APP && handle == MESSAGE_WINDOW[]
+        run_commands()
+        return 0
+    elseif message == 0x0005  # WM_SIZE
+        window = window_of(handle)
+        window == 0 || fit_webview(WINDOWS[window])
+    elseif message == 0x0002  # WM_DESTROY
+        window = window_of(handle)
+        if window != 0
+            native = pop!(WINDOWS, window)
+            if native.controller != C_NULL
+                ccall(method(native.controller, 24), HRESULT, (Ptr{Cvoid},), native.controller)  # Close
+                ccall(method(native.controller, 2), UInt32, (Ptr{Cvoid},), native.controller)  # Release
+            end
+            window_closed(window)
+        end
+    end
+    return ccall((:DefWindowProcW, "user32"), Int, (Ptr{Cvoid}, UInt32, UInt, Int), handle, message, wparam, lparam)
 end
 
 function received_web_message(handler::Ptr{Cvoid}, sender::Ptr{Cvoid}, arguments::Ptr{Cvoid})::HRESULT
     trace("received a message")
+    window = window_of(handler)
     text = Ref{Ptr{UInt16}}(C_NULL)
     ccall(method(arguments, 5), HRESULT, (Ptr{Cvoid}, Ref{Ptr{UInt16}}), arguments, text)  # TryGetWebMessageAsString
     if text[] != C_NULL
         message = from_wide(text[])
         ccall((:CoTaskMemFree, "ole32"), Cvoid, (Ptr{UInt16},), text[])
-        received_message(message)
+        window == 0 || received_message(window, message)
     end
     return 0
 end
@@ -204,7 +259,8 @@ function requested_web_resource(handler::Ptr{Cvoid}, sender::Ptr{Cvoid}, argumen
     ccall((:CoTaskMemFree, "ole32"), Cvoid, (Ptr{UInt16},), uri[])
     ccall(method(request[], 2), UInt32, (Ptr{Cvoid},), request[])  # Release
 
-    file = page_file(OPTIONS[].folder, request_path(address))
+    window = window_of(handler)
+    file = window == 0 ? nothing : page_file(WINDOWS[window].options.folder, request_path(address))
     status, bytes, type = file === nothing ? (404, UInt8[], "text/plain") : (200, read(file), mime_type(file))
     stream = ccall((:SHCreateMemStream, "shlwapi"), Ptr{Cvoid}, (Ptr{UInt8}, UInt32), bytes, length(bytes))
     response = Ref{Ptr{Cvoid}}(C_NULL)
@@ -222,12 +278,18 @@ function created_controller(handler::Ptr{Cvoid}, result::HRESULT, controller::Pt
     trace("created the controller: HRESULT " * string(result))
     if result != 0 || controller == C_NULL
         print_line(2, "Failed to create the WebView2 controller: HRESULT " * string(result))
-        quit_application()
         return 0
     end
+    window = window_of(handler)
+    if window == 0
+        ## The window closed before its web view was ready.
+        ccall(method(controller, 24), HRESULT, (Ptr{Cvoid},), controller)  # Close
+        return 0
+    end
+    native = WINDOWS[window]
     ccall(method(controller, 1), UInt32, (Ptr{Cvoid},), controller)  # AddRef: the program keeps it
-    CONTROLLER[] = controller
-    options = OPTIONS[]
+    native.controller = controller
+    options = native.options
     webview = Ref{Ptr{Cvoid}}(C_NULL)
     ccall(method(controller, 25), HRESULT, (Ptr{Cvoid}, Ref{Ptr{Cvoid}}), controller, webview)  # get_CoreWebView2
 
@@ -240,7 +302,7 @@ function created_controller(handler::Ptr{Cvoid}, result::HRESULT, controller::Pt
           webview[], wide(page_script(options, "window.chrome.webview.postMessage(text)")), C_NULL)
     token = Ref{Int64}(0)
     ccall(method(webview[], 34), HRESULT, (Ptr{Cvoid}, Ptr{Cvoid}, Ref{Int64}),  # add_WebMessageReceived
-          webview[], com_object(IID_WEB_MESSAGE_RECEIVED, @cfunction(received_web_message, HRESULT, (Ptr{Cvoid}, Ptr{Cvoid}, Ptr{Cvoid}))), token)
+          webview[], native.message_handler, token)
 
     url = options.url
     if !isempty(options.folder)
@@ -249,28 +311,87 @@ function created_controller(handler::Ptr{Cvoid}, result::HRESULT, controller::Pt
         ccall(method(webview[], 57), HRESULT, (Ptr{Cvoid}, Ptr{UInt16}, Cint),  # AddWebResourceRequestedFilter
               webview[], wide("https://" * HOST * "/*"), 0)
         ccall(method(webview[], 55), HRESULT, (Ptr{Cvoid}, Ptr{Cvoid}, Ref{Int64}),  # add_WebResourceRequested
-              webview[], com_object(IID_WEB_RESOURCE_REQUESTED,
-                                    @cfunction(requested_web_resource, HRESULT, (Ptr{Cvoid}, Ptr{Cvoid}, Ptr{Cvoid}))), token)
+              webview[], native.resource_handler, token)
         url = "https://" * HOST * "/index.html"
     end
-    fit_webview()
+    fit_webview(native)
     navigated = ccall(method(webview[], 5), HRESULT, (Ptr{Cvoid}, Ptr{UInt16}), webview[], wide(url))  # Navigate
     trace("navigated to " * url * ": HRESULT " * string(navigated))
     return 0
+end
+
+# Ask WebView2 for the web view of `native`; `created_controller` receives it.
+function create_controller(native::NativeWindow)
+    ccall(method(ENVIRONMENT[], 3), HRESULT, (Ptr{Cvoid}, Ptr{Cvoid}, Ptr{Cvoid}),  # CreateCoreWebView2Controller
+          ENVIRONMENT[], native.handle, native.controller_handler)
+    return nothing
 end
 
 function created_environment(handler::Ptr{Cvoid}, result::HRESULT, environment::Ptr{Cvoid})::HRESULT
     trace("created the environment: HRESULT " * string(result))
     if result != 0 || environment == C_NULL
         print_line(2, "Failed to start WebView2: HRESULT " * string(result))
-        quit_application()
         return 0
     end
     ccall(method(environment, 1), UInt32, (Ptr{Cvoid},), environment)  # AddRef: the program keeps it
     ENVIRONMENT[] = environment
-    ccall(method(environment, 3), HRESULT, (Ptr{Cvoid}, Ptr{Cvoid}, Ptr{Cvoid}),  # CreateCoreWebView2Controller
-          environment, WINDOW[], com_object(IID_CONTROLLER_COMPLETED, @cfunction(created_controller, HRESULT, (Ptr{Cvoid}, HRESULT, Ptr{Cvoid}))))
+    for native in values(WINDOWS)
+        create_controller(native)
+    end
     return 0
+end
+
+# Start WebView2's environment, once for the process.
+function start_environment()
+    ENVIRONMENT_STARTED[] && return nothing
+    ENVIRONMENT_STARTED[] = true
+    # WebView2 keeps its profile, such as its cache, in this folder.
+    data = joinpath(get(ENV, "LOCALAPPDATA", tempdir()), "NativeWebViews")
+    handle = ccall((:LoadLibraryW, "kernel32"), Ptr{Cvoid}, (Ptr{UInt16},), wide(LIBRARY[]))
+    create = ccall((:GetProcAddress, "kernel32"), Ptr{Cvoid}, (Ptr{Cvoid}, Cstring), handle,
+                   "CreateWebViewEnvironmentWithOptionsInternal")
+    trace("library handle " * string(UInt(handle)) * ", function " * string(UInt(create)))
+    # Arguments: check for a running instance, runtime type 0 (installed), the profile folder, no
+    # options, and the handler that receives the environment.
+    started = ccall(create, HRESULT, (Bool, Cint, Ptr{UInt16}, Ptr{Cvoid}, Ptr{Cvoid}), true, 0, wide(data), C_NULL,
+          com_object(IID_ENVIRONMENT_COMPLETED, @cfunction(created_environment, HRESULT, (Ptr{Cvoid}, HRESULT, Ptr{Cvoid}))))
+    trace("started the environment: HRESULT " * string(started))
+    return nothing
+end
+
+"""
+    open_native_window(window::Int, options::Options)
+
+Open the window numbered `window`, with a web view that shows the page of `options` once WebView2
+has made it.
+"""
+function open_native_window(window::Int, options::Options)
+    default = Int32(-2147483648)  # CW_USEDEFAULT
+    handle = ccall((:CreateWindowExW, "user32"), Ptr{Cvoid},
+                   (UInt32, Ptr{UInt16}, Ptr{UInt16}, UInt32, Int32, Int32, Int32, Int32,
+                    Ptr{Cvoid}, Ptr{Cvoid}, Ptr{Cvoid}, Ptr{Cvoid}),
+                   0, CLASS_NAME, wide(options.title), 0x00CF0000, default, default,
+                   round(Int32, options.width), round(Int32, options.height), C_NULL, C_NULL, INSTANCE[], C_NULL)
+    # Each window has COM objects of its own, so that a callback of WebView2 finds its window.
+    native = NativeWindow(handle, C_NULL, options,
+        com_object(IID_CONTROLLER_COMPLETED, @cfunction(created_controller, HRESULT, (Ptr{Cvoid}, HRESULT, Ptr{Cvoid}))),
+        com_object(IID_WEB_MESSAGE_RECEIVED, @cfunction(received_web_message, HRESULT, (Ptr{Cvoid}, Ptr{Cvoid}, Ptr{Cvoid}))),
+        com_object(IID_WEB_RESOURCE_REQUESTED, @cfunction(requested_web_resource, HRESULT, (Ptr{Cvoid}, Ptr{Cvoid}, Ptr{Cvoid}))))
+    WINDOWS[window] = native
+    ccall((:ShowWindow, "user32"), Cint, (Ptr{Cvoid}, Cint), handle, 5)
+    ENVIRONMENT[] == C_NULL ? start_environment() : create_controller(native)
+    return nothing
+end
+
+"""
+    close_native_window(window::Int)
+
+Close the window numbered `window`, if it is open.
+"""
+function close_native_window(window::Int)
+    native = get(WINDOWS, window, nothing)
+    native === nothing || ccall((:DestroyWindow, "user32"), Cint, (Ptr{Cvoid},), native.handle)
+    return nothing
 end
 
 """
@@ -299,56 +420,50 @@ function webview2_library()::String
 end
 
 """
-    run_application(options::Options)
+    start_application(name::String) -> Bool
 
-Open the window of `options` and run Windows' message loop on the main thread until the window
-closes or the page sends `"quit"`.
+Find WebView2, prepare COM and the class of the program's windows, and open the window that
+receives the requests of the tasks. Return `false` when WebView2 is not installed. `name` is unused:
+Windows shows the title of each window.
 """
-function run_application(options::Options)
-    OPTIONS[] = options
+function start_application(name::String)::Bool
     TRACE[] = haskey(ENV, "NATIVEWEBVIEWS_TRACE")
     library = webview2_library()
     trace("WebView2 library: " * library)
     if isempty(library) || !isfile(library)
         print_line(2, "WebView2 is not installed: get it from https://developer.microsoft.com/microsoft-edge/webview2/")
-        return nothing
+        return false
     end
+    LIBRARY[] = library
     initialized = ccall((:CoInitializeEx, "ole32"), HRESULT, (Ptr{Cvoid}, UInt32), C_NULL, 0x2)  # apartment-threaded
     trace("initialized COM: HRESULT " * string(initialized))
     # Per-monitor DPI awareness: the window is sharp on every screen.
     ccall((:SetProcessDpiAwarenessContext, "user32"), Cint, (Ptr{Cvoid},), reinterpret(Ptr{Cvoid}, -4))
 
-    instance = ccall((:GetModuleHandleW, "kernel32"), Ptr{Cvoid}, (Ptr{UInt16},), C_NULL)
-    class_name = wide("NativeWebViews")
+    INSTANCE[] = ccall((:GetModuleHandleW, "kernel32"), Ptr{Cvoid}, (Ptr{UInt16},), C_NULL)
     cursor = ccall((:LoadCursorW, "user32"), Ptr{Cvoid}, (Ptr{Cvoid}, Ptr{Cvoid}), C_NULL, Ptr{Cvoid}(32512))
     procedure = @cfunction(window_procedure, Int, (Ptr{Cvoid}, UInt32, UInt, Int))
-    GC.@preserve class_name begin
-        class = WNDCLASSEXW(sizeof(WNDCLASSEXW), 0, procedure, 0, 0, instance, C_NULL, cursor, C_NULL,
-                            C_NULL, pointer(class_name), C_NULL)
-        ccall((:RegisterClassExW, "user32"), UInt16, (Ref{WNDCLASSEXW},), class)
-    end
-    default = Int32(-2147483648)  # CW_USEDEFAULT
-    WINDOW[] = ccall((:CreateWindowExW, "user32"), Ptr{Cvoid},
-                     (UInt32, Ptr{UInt16}, Ptr{UInt16}, UInt32, Int32, Int32, Int32, Int32,
-                      Ptr{Cvoid}, Ptr{Cvoid}, Ptr{Cvoid}, Ptr{Cvoid}),
-                     0, class_name, wide(options.title), 0x00CF0000, default, default,
-                     round(Int32, options.width), round(Int32, options.height), C_NULL, C_NULL, instance, C_NULL)
-    ccall((:ShowWindow, "user32"), Cint, (Ptr{Cvoid}, Cint), WINDOW[], 5)
+    class = WNDCLASSEXW(sizeof(WNDCLASSEXW), 0, procedure, 0, 0, INSTANCE[], C_NULL, cursor, C_NULL,
+                        C_NULL, pointer(CLASS_NAME), C_NULL)
+    ccall((:RegisterClassExW, "user32"), UInt16, (Ref{WNDCLASSEXW},), class)
+    # The parent HWND_MESSAGE makes a window that only receives messages.
+    MESSAGE_WINDOW[] = ccall((:CreateWindowExW, "user32"), Ptr{Cvoid},
+                             (UInt32, Ptr{UInt16}, Ptr{UInt16}, UInt32, Int32, Int32, Int32, Int32,
+                              Ptr{Cvoid}, Ptr{Cvoid}, Ptr{Cvoid}, Ptr{Cvoid}),
+                             0, CLASS_NAME, C_NULL, 0, 0, 0, 0, 0, reinterpret(Ptr{Cvoid}, -3), C_NULL, INSTANCE[], C_NULL)
+    return true
+end
 
-    # WebView2 keeps its profile, such as its cache, in this folder.
-    data = joinpath(get(ENV, "LOCALAPPDATA", tempdir()), "NativeWebViews")
-    handle = ccall((:LoadLibraryW, "kernel32"), Ptr{Cvoid}, (Ptr{UInt16},), wide(library))
-    create = ccall((:GetProcAddress, "kernel32"), Ptr{Cvoid}, (Ptr{Cvoid}, Cstring), handle,
-                   "CreateWebViewEnvironmentWithOptionsInternal")
-    # Arguments: check for a running instance, runtime type 0 (installed), the profile folder, no
-    # options, and the handler that receives the environment.
-    trace("window " * string(UInt(WINDOW[])) * ", library handle " * string(UInt(handle)) * ", function " * string(UInt(create)))
-    started = ccall(create, HRESULT, (Bool, Cint, Ptr{UInt16}, Ptr{Cvoid}, Ptr{Cvoid}), true, 0, wide(data), C_NULL,
-          com_object(IID_ENVIRONMENT_COMPLETED, @cfunction(created_environment, HRESULT, (Ptr{Cvoid}, HRESULT, Ptr{Cvoid}))))
+"""
+    event_loop()
 
-    trace("started the environment: HRESULT " * string(started))
+Run Windows' message loop on the main thread until [`quit_application`](@ref). While Windows waits
+for a message, the thread is marked safe for garbage collection, so that the collector need not wait
+for it.
+"""
+function event_loop()
     message = zeros(UInt8, 64)  # Windows' MSG
-    while ccall((:GetMessageW, "user32"), Cint, (Ptr{UInt8}, Ptr{Cvoid}, UInt32, UInt32), message, C_NULL, 0, 0) > 0
+    while (@ccall gc_safe=true "user32".GetMessageW(message::Ptr{UInt8}, C_NULL::Ptr{Cvoid}, 0::UInt32, 0::UInt32)::Cint) > 0
         ccall((:TranslateMessage, "user32"), Cint, (Ptr{UInt8},), message)
         ccall((:DispatchMessageW, "user32"), Int, (Ptr{UInt8},), message)
     end

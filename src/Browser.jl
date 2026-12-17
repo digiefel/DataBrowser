@@ -32,7 +32,7 @@ end
 function window_command(server)::Cmd
     project = joinpath(pkgdir(@__MODULE__), "lib", "NativeWebViews")
     script = "window.databrowser = 'ws://127.0.0.1:$(port(server))'"
-    return `$(Base.julia_cmd()) --startup-file=no --project=$project -m NativeWebViews --folder $(page()) --script $script --title DataBrowser`
+    return `$(Base.julia_cmd()) --startup-file=no --threads=2 --project=$project -m NativeWebViews --folder $(page()) --script $script --title DataBrowser`
 end
 
 """

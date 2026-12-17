@@ -1,23 +1,39 @@
 """
     NativeWebViews
 
-A program that opens a native window with the system's web view and shows a web page in it, as
-Tauri does for Rust. DataBrowser starts it as a process of its own, for the page of DataBrowserLive:
+Native windows with the system's web view, each showing a web page, as Tauri does for Rust. The
+web view is the one that the system provides: WebKit's `WKWebView` on macOS, WebKitGTK on Linux and
+WebView2, from Microsoft Edge, on Windows.
+
+A program calls [`run`](@ref) on its main thread. `run` gives the main thread to the system's event
+loop, the endless loop in which macOS, GTK and Windows hand every window, menu and input event to
+the windows. The rest of the program runs in tasks on other threads: it opens and closes windows
+with [`open_window`](@ref) and [`close_window`](@ref), and takes what happens in the windows from
+[`EVENTS`](@ref).
 
 ```text
-julia -m NativeWebViews --folder DataBrowserLive/dist --script "window.databrowser = 'ws://127.0.0.1:PORT'"
+ main thread                                  other threads (tasks)
++------------------------------------------+  +----------------------------------+
+| system event loop                        |  | open_window(options) -> 1        |
+|   runs the requests of the tasks  <------+--+ close_window(1), quit()          |
+|   calls back on page messages and closes |  |                                  |
+|      Event(1, :message, "hello") --------+--+-> take!(EVENTS)                  |
++------------------------------------------+  +----------------------------------+
 ```
 
-The window needs a process of its own because macOS, GTK and Windows take every window, menu and
-input event on one thread of a process, the *main thread*, which runs an endless loop that hands events to
-the windows. A window inside a Julia program would stop responding whenever the program holds that
-thread: while it compiles, collects garbage or runs a long computation. In its own process the
-window only runs that loop, and the page runs in the web view's own processes, so a busy Julia
-program delays only its replies to the page.
+The main thread runs no task while the event loop runs, so the program needs at least two
+threads: `julia --threads=2`, or `--jl-option threads=2` when `juliac` compiles it. Julia's garbage
+collector stops every thread, so a program that keeps little memory, such as this one, pauses for
+a millisecond or less.
+
+The package is also a program that opens one window:
+
+```text
+julia --threads=2 -m NativeWebViews --folder DataBrowserLive/dist --script "window.databrowser = 'ws://127.0.0.1:PORT'"
+```
 
 The program uses only foreign function calls with fixed types, so `juliac --trim` can compile it to a
-small binary. The web view is the one that the system provides: WebKit's `WKWebView` on macOS,
-WebKitGTK on Linux and WebView2, from Microsoft Edge, on Windows.
+small binary.
 """
 module NativeWebViews
 
@@ -62,6 +78,102 @@ page_script(options::Options, post::String) =
     "window.nativeWebViews = { postMessage: (text) => " * post * " };\n" * options.script
 
 """
+    Event
+
+Something that happened in the window numbered `window`: `kind` is `:message` when its page sent
+the message `text` with `window.nativeWebViews.postMessage(text)`, and `:closed` when the window
+closed, by the user or by [`close_window`](@ref).
+"""
+struct Event
+    window::Int
+    kind::Symbol
+    text::String
+end
+
+"""
+The events of every window, in the order they happened. The event loop puts them in; the tasks of
+the program take them out.
+"""
+const EVENTS = Channel{Event}(Inf)
+
+# A request of a task to the main thread: open the window `window` with `options`, close it, or
+# end the event loop.
+struct Command
+    kind::Symbol
+    window::Int
+    options::Options
+end
+
+# The requests that wait for the main thread. The callbacks of the event loop run Julia code on the
+# main thread inside the system's own functions, where a task must never wait; a spin lock never
+# waits as a task does.
+const COMMANDS = Command[]
+const COMMANDS_LOCK = Threads.SpinLock()
+const LAST_WINDOW = Threads.Atomic{Int}(0)
+
+"""
+    open_window(options::Options) -> Int
+
+Open a window that shows the page of `options`, and return its number, which its events carry.
+Any thread may call it; the window opens on the main thread.
+"""
+function open_window(options::Options)::Int
+    window = Threads.atomic_add!(LAST_WINDOW, 1) + 1
+    post(Command(:open, window, options))
+    return window
+end
+
+"""
+    close_window(window::Int)
+
+Close the window numbered `window`, as the user does with its close button. Its event `:closed`
+follows.
+"""
+close_window(window::Int) = post(Command(:close, window, Options()))
+
+"""
+    quit()
+
+End the event loop, so that [`run`](@ref) returns. The windows close with the process.
+"""
+quit() = post(Command(:quit, 0, Options()))
+
+function post(command::Command)
+    lock(COMMANDS_LOCK)
+    try
+        push!(COMMANDS, command)
+    finally
+        unlock(COMMANDS_LOCK)
+    end
+    wake_main_thread()
+    return nothing
+end
+
+# Run the requests that wait, on the main thread.
+function run_commands()
+    lock(COMMANDS_LOCK)
+    commands = try
+        splice!(COMMANDS, 1:length(COMMANDS))
+    finally
+        unlock(COMMANDS_LOCK)
+    end
+    for command in commands
+        if command.kind === :open
+            open_native_window(command.window, command.options)
+        elseif command.kind === :close
+            close_native_window(command.window)
+        elseif command.kind === :quit
+            quit_application()
+        end
+    end
+    return nothing
+end
+
+# Called by the event loop on the main thread: the page of `window` sent `text`, or `window` closed.
+received_message(window::Int, text::String) = put!(EVENTS, Event(window, :message, text))
+window_closed(window::Int) = put!(EVENTS, Event(window, :closed, ""))
+
+"""
     print_line(output::Int, text::String)
 
 Write `text` and a line break to standard output (`output` 1) or standard error (`output` 2)
@@ -83,19 +195,44 @@ function print_line(output::Int, text::String)
     return nothing
 end
 
-"""
-    received_message(text::String)
+# `juliac --trim` compiles only the code that it sees called, and it does not follow a function
+# through `Task`, so the body of a task would be missing from a trimmed program. A call to the
+# body that never runs shows the compiler the call.
+const SEE_CALL = Ref(false)
 
-Print a message of the page on a line of standard output, where the Julia host reads it. The message
-`"quit"` ends the program.
 """
-function received_message(text::String)
-    if text == "quit"
-        quit_application()
-    else
-        print_line(1, text)
+    run_task(body) -> Task
+
+Run the function `body`, which takes no argument, in a task of its own on a thread of the default
+thread pool, as `Threads.@spawn` does, in a way that `juliac --trim` can compile.
+"""
+function run_task(body::F)::Task where {F}
+    SEE_CALL[] && body()
+    task = Task(body)
+    task.sticky = false
+    Threads._spawn_set_thrpool(task, :default)
+    schedule(task)
+    return task
+end
+
+"""
+    run_windows(start; name = "NativeWebViews") -> Bool
+
+Prepare the system's windows, call `start()`, then run the system's event loop on the main thread
+until [`quit`](@ref). `name` is the name of the program in the menu bar of macOS. `start` runs on the main thread and must return at once: it starts the tasks of
+the program, and may open the first window. Return `false` without calling `start` when the program
+cannot have windows: on Linux without a display, on Windows without WebView2, or with a single
+thread, where no task would ever run.
+"""
+function run_windows(start::F; name::String = "NativeWebViews")::Bool where {F}
+    if Threads.maxthreadid() < 2
+        print_line(2, "NativeWebViews needs a second thread: start Julia with --threads=2.")
+        return false
     end
-    return nothing
+    start_application(name) || return false
+    start()
+    event_loop()
+    return true
 end
 
 @static if Sys.isapple()
@@ -107,7 +244,7 @@ elseif Sys.iswindows()
 end
 
 const USAGE = """
-usage: julia -m NativeWebViews (--folder FOLDER | --url URL) [--script JAVASCRIPT] [--title TITLE]
+usage: julia --threads=2 -m NativeWebViews (--folder FOLDER | --url URL) [--script JAVASCRIPT] [--title TITLE]
 
 Opens a window with the system web view. The page sends a message with
 window.nativeWebViews.postMessage(text): the program prints each message on a line of standard
@@ -142,6 +279,18 @@ function parse_options(args::Vector{String})::Union{Options, Nothing}
     return Options(; url, folder, script, title)
 end
 
+# Print the messages of the window's page, and end the program when it sends "quit" or closes.
+function print_messages()
+    while true
+        event = take!(EVENTS)
+        if event.kind === :closed || event.text == "quit"
+            quit()
+            return nothing
+        end
+        print_line(1, event.text)
+    end
+end
+
 function (@main)(args::Vector{String})::Cint
     options = parse_options(args)
     if options === nothing
@@ -149,8 +298,12 @@ function (@main)(args::Vector{String})::Cint
         return 2
     end
     @static if Sys.isapple() || Sys.islinux() || Sys.iswindows()
-        run_application(options)
-        return 0
+        opened = run_windows(@noinline () -> begin
+            open_window(options)
+            run_task(print_messages)
+            return nothing
+        end)
+        return opened ? 0 : 1
     else
         print_line(2, "NativeWebViews does not run on this system yet.")
         return 1

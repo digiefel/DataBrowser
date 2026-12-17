@@ -8,26 +8,54 @@ struct CGRect
     height::Float64
 end
 
-const OPTIONS = Ref{Options}()
 const APPLICATION = Ref{id}(nil)
 const APP_DELEGATE_CLASS = Ref{id}(nil)
+const WINDOW_DELEGATE_CLASS = Ref{id}(nil)
 const SCHEME_HANDLER_CLASS = Ref{id}(nil)
 const MESSAGE_HANDLER_CLASS = Ref{id}(nil)
+
+# The windows that are open, by number. Each window has a delegate, a handler of its page's files and
+# a handler of its page's messages of its own, whose pointers lead back to the window. Only the main
+# thread uses them.
+struct NativeWindow
+    window::id
+    delegate::id
+    scheme_handler::id
+    message_handler::id
+    folder::String
+end
+const WINDOWS = Dict{Int,NativeWindow}()
+
+# The number of the window whose delegate, scheme handler or message handler is `object`, or 0.
+function window_of(object::id)::Int
+    for (window, native) in WINDOWS
+        object in (native.delegate, native.scheme_handler, native.message_handler) && return window
+    end
+    return 0
+end
 
 # Methods of the classes that this program defines. Each one takes the object and the selector
 # first, as every Objective-C method does.
 
-# Close the program with its last window.
-should_terminate_after_last_window_closed(self::id, cmd::Ptr{Cvoid}, application::id)::Bool = true
+# The program decides when to end, so it keeps running after its last window closes.
+should_terminate_after_last_window_closed(self::id, cmd::Ptr{Cvoid}, application::id)::Bool = false
 
 function did_finish_launching(self::id, cmd::Ptr{Cvoid}, notification::id)::Cvoid
-    open_window(OPTIONS[])
     @msg Cvoid APPLICATION[] "activateIgnoringOtherApps:" true::Bool
     return nothing
 end
 
+function window_will_close(self::id, cmd::Ptr{Cvoid}, notification::id)::Cvoid
+    window = window_of(self)
+    window == 0 && return nothing
+    delete!(WINDOWS, window)
+    window_closed(window)
+    return nothing
+end
+
 function received_script_message(self::id, cmd::Ptr{Cvoid}, controller::id, message::id)::Cvoid
-    received_message(julia_string(@msg id message "body"))
+    window = window_of(self)
+    window == 0 || received_message(window, julia_string(@msg id message "body"))
     return nothing
 end
 
@@ -38,11 +66,35 @@ End the program: AppKit closes the windows and exits the process.
 """
 quit_application() = @msg Cvoid APPLICATION[] "terminate:" nil::id
 
+const LIBSYSTEM = "/usr/lib/libSystem.B.dylib"
+
+# Run the requests of the tasks; Grand Central Dispatch calls it on the main thread.
+function dispatched_run_commands(context::Ptr{Cvoid})::Cvoid
+    pool = ccall((:objc_autoreleasePoolPush, LIBOBJC), Ptr{Cvoid}, ())
+    run_commands()
+    ccall((:objc_autoreleasePoolPop, LIBOBJC), Cvoid, (Ptr{Cvoid},), pool)
+    return nothing
+end
+
+"""
+    wake_main_thread()
+
+Make AppKit's event loop run the requests of the tasks, through the main queue of Grand Central
+Dispatch, which any thread may use.
+"""
+function wake_main_thread()
+    ccall((:dispatch_async_f, LIBSYSTEM), Cvoid, (Ptr{Cvoid}, Ptr{Cvoid}, Ptr{Cvoid}),
+          cglobal((:_dispatch_main_q, LIBSYSTEM)), C_NULL,
+          @cfunction(dispatched_run_commands, Cvoid, (Ptr{Cvoid},)))
+    return nothing
+end
+
 # Answer a request of the web view for a file of the page.
 function start_url_scheme_task(self::id, cmd::Ptr{Cvoid}, webview::id, task::id)::Cvoid
     pool = ccall((:objc_autoreleasePoolPush, LIBOBJC), Ptr{Cvoid}, ())
     url = @msg id (@msg id task "request") "URL"
-    file = page_file(OPTIONS[].folder, julia_string(@msg id url "path"))
+    window = window_of(self)
+    file = window == 0 ? nothing : page_file(WINDOWS[window].folder, julia_string(@msg id url "path"))
     status, bytes, type = file === nothing ? (404, UInt8[], "text/plain") : (200, read(file), mime_type(file))
     headers = nsdictionary(["Content-Type" => type, "Content-Length" => string(length(bytes)),
                             "Cache-Control" => "no-store"])
@@ -73,8 +125,9 @@ end
 """
     define_classes()
 
-Define the three classes that receive calls from AppKit and WebKit: the delegate of the
-application, the handler of `nativewebviews://` requests and the handler of the page's messages.
+Define the four classes that receive calls from AppKit and WebKit: the delegates of the
+application and of a window, the handler of `nativewebviews://` requests and the handler of the
+page's messages.
 """
 function define_classes()
     APP_DELEGATE_CLASS[] = define_class("NativeWebViewsAppDelegate", "NSObject", "NSApplicationDelegate", [
@@ -82,6 +135,9 @@ function define_classes()
          @cfunction(should_terminate_after_last_window_closed, Bool, (id, Ptr{Cvoid}, id)), "B@:@"),
         ("applicationDidFinishLaunching:",
          @cfunction(did_finish_launching, Cvoid, (id, Ptr{Cvoid}, id)), "v@:@"),
+    ])
+    WINDOW_DELEGATE_CLASS[] = define_class("NativeWebViewsWindowDelegate", "NSObject", "NSWindowDelegate", [
+        ("windowWillClose:", @cfunction(window_will_close, Cvoid, (id, Ptr{Cvoid}, id)), "v@:@"),
     ])
     SCHEME_HANDLER_CLASS[] = define_class("NativeWebViewsSchemeHandler", "NSObject", "WKURLSchemeHandler", [
         ("webView:startURLSchemeTask:",
@@ -146,22 +202,23 @@ function main_menu(title::String)::id
 end
 
 """
-    open_window(options::Options) -> id
+    open_native_window(window::Int, options::Options)
 
-Open a window with a web view that shows the page of `options`, and return the `NSWindow`.
+Open the window numbered `window`, with a web view that shows the page of `options`.
 """
-function open_window(options::Options)::id
+function open_native_window(window::Int, options::Options)
     configuration = new_object(objc_class("WKWebViewConfiguration"))
+    scheme_handler = new_object(SCHEME_HANDLER_CLASS[])
     if !isempty(options.folder)
-        handler = new_object(SCHEME_HANDLER_CLASS[])
-        @msg Cvoid configuration "setURLSchemeHandler:forURLScheme:" handler::id nsstring(SCHEME)::id
+        @msg Cvoid configuration "setURLSchemeHandler:forURLScheme:" scheme_handler::id nsstring(SCHEME)::id
     end
+    message_handler = new_object(MESSAGE_HANDLER_CLASS[])
     controller = @msg id configuration "userContentController"
     # Injection time 0 is the start of the document, before the page's own scripts.
     source = page_script(options, WEBKIT_POST)
     script = @msg id (@msg id objc_class("WKUserScript") "alloc") "initWithSource:injectionTime:forMainFrameOnly:" nsstring(source)::id 0::Int true::Bool
     @msg Cvoid controller "addUserScript:" script::id
-    @msg Cvoid controller "addScriptMessageHandler:name:" new_object(MESSAGE_HANDLER_CLASS[])::id nsstring(MESSAGE_HANDLER_NAME)::id
+    @msg Cvoid controller "addScriptMessageHandler:name:" message_handler::id nsstring(MESSAGE_HANDLER_NAME)::id
     # Web Inspector, opened with the context menu or from Safari's Develop menu.
     preferences = @msg id configuration "preferences"
     yes = @msg id objc_class("NSNumber") "numberWithBool:" true::Bool
@@ -173,37 +230,63 @@ function open_window(options::Options)::id
         @msg Cvoid webview "setInspectable:" true::Bool
     end
     # The style is titled, closable, miniaturizable and resizable; the backing is buffered.
-    window = @msg id (@msg id objc_class("NSWindow") "alloc") "initWithContentRect:styleMask:backing:defer:" frame::CGRect UInt(1 | 2 | 4 | 8)::UInt UInt(2)::UInt false::Bool
-    @msg Cvoid window "setTitle:" nsstring(options.title)::id
-    @msg Cvoid window "setContentView:" webview::id
-    @msg Cvoid window "center"
+    native = @msg id (@msg id objc_class("NSWindow") "alloc") "initWithContentRect:styleMask:backing:defer:" frame::CGRect UInt(1 | 2 | 4 | 8)::UInt UInt(2)::UInt false::Bool
+    # The program keeps no reference to a closed window, so AppKit may release it when it closes.
+    delegate = new_object(WINDOW_DELEGATE_CLASS[])
+    @msg Cvoid native "setDelegate:" delegate::id
+    @msg Cvoid native "setTitle:" nsstring(options.title)::id
+    @msg Cvoid native "setContentView:" webview::id
+    @msg Cvoid native "center"
+    WINDOWS[window] = NativeWindow(native, delegate, scheme_handler, message_handler, options.folder)
 
     url = isempty(options.folder) ? options.url : SCHEME * "://localhost/index.html"
     request = @msg id objc_class("NSURLRequest") "requestWithURL:" (@msg id objc_class("NSURL") "URLWithString:" nsstring(url)::id)::id
     @msg id webview "loadRequest:" request::id
-    @msg Cvoid window "makeKeyAndOrderFront:" nil::id
-    return window
+    @msg Cvoid native "makeKeyAndOrderFront:" nil::id
+    @msg Cvoid APPLICATION[] "activateIgnoringOtherApps:" true::Bool
+    return nothing
 end
 
 """
-    run_application(options::Options)
+    close_native_window(window::Int)
 
-Start the application, open the window of `options`, and run the event loop on the main thread
-until the window closes or the page sends `"quit"`; then the process exits.
+Close the window numbered `window`, if it is open.
 """
-function run_application(options::Options)
+function close_native_window(window::Int)
+    native = get(WINDOWS, window, nothing)
+    native === nothing || @msg Cvoid native.window "close"
+    return nothing
+end
+
+"""
+    start_application(name::String) -> Bool
+
+Load AppKit and WebKit, define the classes of the program and prepare the application, with a Dock
+icon and a menu bar whose first menu has the items "Hide `name`" and "Quit `name`".
+"""
+function start_application(name::String)::Bool
     load_framework("AppKit")
     load_framework("WebKit")
-    OPTIONS[] = options
-    pool = ccall((:objc_autoreleasePoolPush, LIBOBJC), Ptr{Cvoid}, ())
     define_classes()
     application = @msg id objc_class("NSApplication") "sharedApplication"
     APPLICATION[] = application
     # A program outside an .app bundle gets no Dock icon and no menu bar unless it asks for them.
     @msg Bool application "setActivationPolicy:" 0::Int
-    @msg Cvoid application "setMainMenu:" main_menu(options.title)::id
+    @msg Cvoid application "setMainMenu:" main_menu(name)::id
     @msg Cvoid application "setDelegate:" new_object(APP_DELEGATE_CLASS[])::id
-    @msg Cvoid application "run"
-    ccall((:objc_autoreleasePoolPop, LIBOBJC), Cvoid, (Ptr{Cvoid},), pool)
+    return true
+end
+
+"""
+    event_loop()
+
+Run AppKit's event loop on the main thread until [`quit_application`](@ref) ends the process. While
+AppKit waits for events, the thread is marked safe for garbage collection, so that the collector need not
+wait for it.
+"""
+function event_loop()
+    application = APPLICATION[]
+    run = selector("run")
+    @ccall gc_safe=true LIBOBJC.objc_msgSend(application::id, run::Ptr{Cvoid})::Cvoid
     return nothing
 end

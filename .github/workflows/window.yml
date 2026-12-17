@@ -37,5 +37,16 @@ jobs:
         run: |
           julia --startup-file=no --project=juliac -e 'using Pkg; Pkg.add("JuliaC")'
           julia --startup-file=no --project=juliac -e 'using JuliaC; JuliaC.main(ARGS)' -- \
-            --output-exe dbwindow --trim=safe --experimental --bundle bundle lib/NativeWebViews
+            --output-exe nativewebviews --trim=safe --experimental --jl-option threads=2 --bundle bundle lib/NativeWebViews
           ls -l bundle/bin
+      - name: Run the compiled program
+        shell: bash
+        env:
+          NATIVEWEBVIEWS_TRACE: "1"
+        run: |
+          mkdir page
+          echo "<!DOCTYPE html><script>window.nativeWebViews.postMessage('hello ' + window.x); window.nativeWebViews.postMessage('quit');</script>" > page/index.html
+          command="bundle/bin/nativewebviews --folder page --script window.x=5"
+          if [ "$RUNNER_OS" = Linux ]; then output=$(timeout 60 xvfb-run -a $command); else output=$($command); fi
+          echo "$output"
+          [ "$output" = "hello 5" ]
