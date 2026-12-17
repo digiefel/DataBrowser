@@ -98,12 +98,12 @@ export function toggleStatus(rt: Runtime, selectItem: (id: string) => void, erro
   // from 0 to its largest value on screen, or to `top`. Pauses mark the seconds in which work
   // remained and the items were not published for half a second.
   const drawTimeline = async () => {
-    const columns = ['reads', 'processes', 'workers', 'bookkeeper', 'gc', 'unwritten', 'queued', 'gap', 'given']
+    const columns = ['reads', 'processes', 'workers', 'bookkeeper', 'gc', 'queued', 'gap', 'given']
     const reply = await rt.read('timeline', { columns }).catch(() => null)
     if (reply?.kind !== 'table') return
     const column = (name: string) => Array.from(reply.table.getChild(name)?.toArray() ?? [], Number).slice(-TIMELINE_SECONDS)
-    const gap = column('gap'), given = column('given'), unwritten = column('unwritten'), queued = column('queued')
-    const paused = gap.map((g, i): number => (g >= 0.5 && given[i] + unwritten[i] + queued[i] > 0 ? 1 : 0))
+    const gap = column('gap'), given = column('given'), queued = column('queued')
+    const paused = gap.map((g, i): number => (g >= 0.5 && given[i] + queued[i] > 0 ? 1 : 0))
     const percent = (x: number) => `${Math.round(100 * x)}%`
     const measures: [string, number[], (x: number) => string, number?][] = [
       ['Reads', column('reads'), x => `${count(x)}/s`],
@@ -111,7 +111,6 @@ export function toggleStatus(rt: Runtime, selectItem: (id: string) => void, erro
       ['Workers', column('workers'), x => `${x.toFixed(1)} busy`, status.workers],
       ['Bookkeeper', column('bookkeeper'), percent, 1],
       ['GC', column('gc'), percent, 1],
-      ['Unwritten', unwritten, count],
       ['Queued', queued, count],
     ]
     const points = (values: number[], top: number) => values.map((v, i) => `${i},${(1 - v / top).toFixed(3)}`).join(' ')

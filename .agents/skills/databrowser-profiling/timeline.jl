@@ -46,7 +46,6 @@ function causes(w, workers)
     w.gc >= 0.1 && push!(found, (w.gc, @sprintf("GC %.2f s in %d collections (%d full), threads stopping %.2f s", w.gc, w.collections, w.full, w.safepoint)))
     w.pass >= 0.1 && push!(found, (w.pass, @sprintf("bookkeeper busy %.2f s, longest pass %.2f s", w.bookkeeper, w.pass)))
     w.compile >= 0.1 && push!(found, (w.compile, @sprintf("compiler %.2f s", w.compile)))
-    w.held > 0 && push!(found, (1.0, @sprintf("store backpressure: up to %d results wait for their stores, %d passes held jobs back", w.unwritten, w.held)))
     w.store >= 0.5 && push!(found, (w.store, @sprintf("store writes %.2f s", w.store)))
     w.job >= 0.5 && push!(found, (w.job, @sprintf("a job of %.1f s ended", w.job)))
     w.workers < 0.5workers && w.queued == 0 && push!(found, (0.5, @sprintf("workers idle (%.1f of %d busy), nothing ready to run", w.workers, workers)))
@@ -58,7 +57,7 @@ end
 # Consecutive seconds as one span: times and counts add up, the longest times and queues are the
 # maximum, and the busy workers the mean.
 function span(ws)
-    adds = (:reads, :processes, :bookkeeper, :store, :written, :held, :gc, :collections, :full, :safepoint, :compile, :allocated)
+    adds = (:reads, :processes, :bookkeeper, :store, :written, :gc, :collections, :full, :safepoint, :compile, :allocated)
     means = (:workers, :heap)
     merged(name) = name === :time ? ws[end].time : name in adds ? sum(w -> w[name], ws) :
         name in means ? sum(w -> w[name], ws) / length(ws) : maximum(w -> w[name], ws)
@@ -74,7 +73,7 @@ function spans(selected)
 end
 
 # A pause: work remained, and the items were not published for half a second, or nothing ended.
-working(w) = w.queued + w.given + w.unwritten > 0
+working(w) = w.queued + w.given > 0
 paused(w) = working(w) && (w.gap >= 0.5 || w.reads + w.processes == 0)
 
 """Print `windows` as a chart of `chart_rows` rows, then each pause and each drop of the reads."""
@@ -91,15 +90,15 @@ function print_timeline(windows, chart_rows=40)
     step = max(1, cld(length(windows), chart_rows))
     groups = [windows[i:min(i + step - 1, end)] for i in 1:step:length(windows)]
     top = maximum(g -> sum(w -> w.reads, g) / length(g), groups)
-    println("   time  reads/s  proc/s  workers  bookkeeper  GC  store  queued  given  unwritten  held  longest: pass  gap  job")
+    println("   time  reads/s  proc/s  workers  bookkeeper  GC  store  queued  given  longest: pass  gap  job")
     for g in groups
         n = length(g)
         reads = sum(w -> w.reads, g) / n
         bar = top > 0 ? repeat('█', round(Int, 20reads / top)) : ""
-        @printf("%6.0fs  %7.1f  %6.1f  %7.1f  %9.0f%%  %2.0f%%  %4.0f%%  %6d  %5d  %9d  %4d  %12.2fs %4.1fs %4.1fs  %s\n",
+        @printf("%6.0fs  %7.1f  %6.1f  %7.1f  %9.0f%%  %2.0f%%  %4.0f%%  %6d  %5d  %12.2fs %4.1fs %4.1fs  %s\n",
             g[end].time, reads, sum(w -> w.processes, g) / n, sum(w -> w.workers, g) / n,
             100sum(w -> w.bookkeeper, g) / n, 100sum(w -> w.gc, g) / n, 100sum(w -> w.store, g) / n,
-            maximum(w -> w.queued, g), maximum(w -> w.given, g), maximum(w -> w.unwritten, g), sum(w -> w.held, g),
+            maximum(w -> w.queued, g), maximum(w -> w.given, g),
             maximum(w -> w.pass, g), maximum(w -> w.gap, g), maximum(w -> w.job, g), bar)
     end
 

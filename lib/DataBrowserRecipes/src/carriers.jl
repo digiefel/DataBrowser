@@ -3,9 +3,10 @@ The types of the values of a registered project: its items and its groups.
 
 The kind of a registration is a type parameter of its items, `K` in `RegisteredDataItem{K}`. So each
 `process` method selects the callbacks of its registration by dispatch, and Julia compiles the call
-for the types of one registration. `RegisteredDataItem{:trace,:made,DataFrame}` is a concrete type,
-as the item type of a project written with its own types is. A second parameter, `S`, says how far a
-value got, so that each `process` method takes it once.
+for the types of one registration. `RegisteredDataItem{:trace,:processed,1,DataFrame}` is a concrete
+type, as the item type of a project written with its own types is. Two more parameters say how far a
+value got, so that each `process` method takes it once: `S` is `:read` for what `read` gives and
+`:processed` for what `process` gives, and the stage `N` counts the `process` calls that led to it.
 """
 
 """
@@ -14,20 +15,22 @@ The item type of a registered project: one item of a registration, made by its c
 It holds the id, the data and the metadata. `K` is the kind of the registration, such as `:trace`.
 The label of the item comes from the `label` callback of the registration, or is its id without
 one. Its collection is the lowest collection that the `collection` callback names, and its id is
-the metadata `collection` of the item. `S` says how far the item got, so
-that each `process` takes it once: `:read` for the item that `read` and `expand` give when the
-registration also has a `process` or `analyze` callback, `:made` once these ran, or from the start
-without them, and `:collected` for its later version, with the new data and metadata that its
-collection gives it. The member `process` of a collection takes only `:made` items.
+the metadata `collection` of the item. `S` and `N` say how far the item got:
+
+- `RegisteredDataItem{K,:read,0}` is the item that `read` and `expand` give.
+- `RegisteredDataItem{K,:processed,1}` is the item after the `process` and `analyze` callbacks of its
+  registration, when it has any.
+- One stage more is the item with the new data and metadata that its collection gives it. The member
+  `process` of a collection takes the item after the callbacks of its registration.
 """
-struct RegisteredDataItem{K,S,D} <: AbstractDataItem
+struct RegisteredDataItem{K,S,N,D} <: AbstractDataItem
     id::String
     data::D
     metadata::Dict{Symbol,Any}
 end
 
-RegisteredDataItem{K,S}(id::AbstractString, data::D, metadata::Dict{Symbol,Any}) where {K,S,D} =
-    RegisteredDataItem{K,S,D}(String(id), data, metadata)
+RegisteredDataItem{K,S,N}(id::AbstractString, data::D, metadata::Dict{Symbol,Any}) where {K,S,N,D} =
+    RegisteredDataItem{K,S,N,D}(String(id), data, metadata)
 
 id(item::RegisteredDataItem)::String = item.id
 label(::Type{<:RegisteredDataItem{K}}) where {K} = K
@@ -38,11 +41,10 @@ groups(item::RegisteredDataItem) = haskey(item.metadata, :collection) ? (string(
 
 """
 Rebuild a value of a registered project from the data and the metadata kept in the cache. The kind
-of the registration and the state `S` are parameters of the type, so the cache keeps them with the
-type.
+of the registration, `S` and `N` are parameters of the type, so the cache keeps them with the type.
 """
-reconstruct(::Type{<:RegisteredDataItem{K,S}}, id::AbstractString, data, metadata::Dict) where {K,S} =
-    RegisteredDataItem{K,S}(String(id), data, metadata_dict(metadata))
+reconstruct(::Type{<:RegisteredDataItem{K,S,N}}, id::AbstractString, data, metadata::Dict) where {K,S,N} =
+    RegisteredDataItem{K,S,N}(String(id), data, metadata_dict(metadata))
 
 """
 The group of a source item. A source item with members, such as a folder, lists the source items
@@ -76,12 +78,13 @@ value for an item, the one above wins. The data of the collection holds both, as
 `(data = ..., member_metadata = ...)`, or is `nothing` while both are empty. The collection has no
 metadata of its own.
 
-`S` says how far the collection got, so that each `process` takes it once: `:made` for the
-collection that `read` gives, when its level has callbacks;
-`:processed` once its own group `process` ran them, or from the start for a level without
-callbacks; and `:collected` once the collection above it gave it its values.
+`S` and `N` say how far the collection got, as for [`RegisteredDataItem`](@ref):
+`NamedCollection{Level,:read,0}` is the collection that `read` gives,
+`NamedCollection{Level,:processed,1}` the collection after its group `process` ran the callbacks of
+its level, when it has any, and one stage more the collection with the values of the collection
+above it.
 """
-struct NamedCollection{Level,S} <: AbstractGroup
+struct NamedCollection{Level,S,N} <: AbstractGroup
     id::String
     name::String
     group::String
@@ -89,8 +92,8 @@ struct NamedCollection{Level,S} <: AbstractGroup
     member_metadata::Dict{String,Dict{Symbol,Any}}
 end
 
-NamedCollection{Level,S}(id::AbstractString, name::AbstractString, group::AbstractString) where {Level,S} =
-    NamedCollection{Level,S}(String(id), String(name), String(group), Dict{String,Any}(), Dict{String,Dict{Symbol,Any}}())
+NamedCollection{Level,S,N}(id::AbstractString, name::AbstractString, group::AbstractString) where {Level,S,N} =
+    NamedCollection{Level,S,N}(String(id), String(name), String(group), Dict{String,Any}(), Dict{String,Dict{Symbol,Any}}())
 
 id(collection::NamedCollection)::String = collection.id
 label(collection::NamedCollection)::String = collection.name
@@ -106,9 +109,9 @@ Rebuild a collection from its id and its data. Its name is the value of the last
 the source for a collection at the top level. So a store keeps only the results of the callbacks of
 a collection, and nothing for a collection without any.
 """
-function reconstruct(::Type{NamedCollection{L,S}}, id::AbstractString, data, ::Dict) where {L,S}
+function reconstruct(::Type{NamedCollection{L,S,N}}, id::AbstractString, data, ::Dict) where {L,S,N}
     at = findlast("/$L:", id)
     name, group = id[nextind(id, last(at)):end], id[1:prevind(id, first(at))]
-    data === nothing && return NamedCollection{L,S}(id, name, group)
-    return NamedCollection{L,S}(String(id), String(name), group, data.data, data.member_metadata)
+    data === nothing && return NamedCollection{L,S,N}(id, name, group)
+    return NamedCollection{L,S,N}(String(id), String(name), group, data.data, data.member_metadata)
 end

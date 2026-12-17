@@ -122,12 +122,12 @@ each project opened in that folder.
         │         the bookkeeper        │ ◀─────────────────▶ │ catalog.lmdb │
         │  sole writer of the catalog   │   and on opening    └──────────────┘
         └───┬───────────▲───────────┬───┘
-       jobs │      outs │           │ writes              published Version & Columns
+       jobs │      outs │           │ deletions           published Version & Columns
      (ring) │    & done │           ▼                     (read with atomic loads)
-            ▼   (rings) │ write_to_stores! task ──▶ stores            │
-        worker 1 … worker n   (MemoryStore, DuckDBStore)              ▼
-        run read, process,                                   scripts, filter(f, ws),
-        and evaluate                                         views, DataBrowserLive
+            ▼   (rings) │ delete_from_stores! task            │
+        worker 1 … worker n ──────▶ stores                     ▼
+        run read, process,   (MemoryStore, DuckDBStore)  scripts, filter(f, ws),
+        and evaluate, write the values                   views, DataBrowserLive
 ```
 
 `open_workspace(project)` locks the project, opens its sources and loads its catalog. The lock is a
@@ -135,7 +135,7 @@ each project opened in that folder.
 second `open_workspace` therefore throws before it reads the catalog, in any process, and the
 operating system releases the lock when a process ends in any way. Each source has its own watcher
 task, complete batches and error, kept in an `OpenSource`, so one failed source leaves the others
-running. `close_workspace!` finishes in-flight worker jobs and store writes, writes the last changes
+running. `close_workspace!` finishes in-flight worker jobs and store deletions, writes the last changes
 to `catalog.lmdb`, closes the stores and the sources, and releases the lock; an `atexit` hook closes
 any workspace still open when Julia exits. Inside `DataBrowserCore.Workspace`, `modify_workspace!`
 asks for `sources(project)` again and replaces the catalog, and `rebuild_cache!` rebuilds the
@@ -171,30 +171,29 @@ metadata. For one file `"a.csv"`, five steps lead from discovery to a client rea
 3. **Worker execution (`work!`, `run_job!`).** A worker pops the job and calls
    `read(project, source, file)` in the latest Julia world age. For each `AbstractDataItem`
    returned — say `RawTrace("a.csv", ...)` — the worker calls `id(x)`, `label(project, x)`,
-   `members(x)` (if `x` is a group), `metadata(x)`, and `eager(project, x)`, pushes an `Out`
+   `members(x)` (if `x` is a group), `metadata(x)`, and `eager(project, x)`, writes `x` to the
+   store of its type under the revision `value_revision(id, job.revision)`, pushes an `Out`
    description onto its `outs` queue, pushes a `Done` record onto its `done` queue, and wakes the
    bookkeeper.
 4. **Applying `read` and adding `process` (`apply_done!`, `set_outputs!`, `sync_process_calls!`).**
    The bookkeeper pops `Done` and `Out`, writes `catalog.revision[1] = job.revision`, marks
    computation `1` `COMPUTED`, allocates `ItemKey(1)` in the `values` table, writes the item's
-   metadata into `catalog.metadata[ItemKey(1)]`, retains the live `RawTrace` in `catalog.held[1]`,
-   and queues a store write. Next, `sync_process_calls!` checks whether any project `process`
+   metadata into `catalog.metadata[ItemKey(1)]`, and gives it the revision under which the worker
+   wrote `RawTrace` to its store. Next, `sync_process_calls!` checks whether any project `process`
    method accepts `RawTrace`. When `process(project, ::RawTrace)` exists, `upsert_process_call!`
    adds computation `2` in state `MISSING` taking `ItemKey(1)` and links computation `1` to `2` in
    the edge table. Entry `1` in `items` now points its latest computation to `2` while keeping
    `ItemKey(1)` as its latest available value, so trees and tables immediately display `RawTrace`'s
    label and metadata with readiness `UNPROCESSED` (or `WORKING` when `RawTrace` is `eager`).
-   Meanwhile, a `write_to_stores!` task hands `RawTrace` to its store in the background.
 5. **On-demand `process` and reading data (`workspace[ids]`, `materialize_items`, `loaded`).** When a
    script evaluates `workspace["a.csv"]` or a client reads `"a.csv"`'s data in a
    view, the workspace raises computation `2` to top priority (`VIEWED_ITEM`), ahead of remaining
-   source reads and background processing. The bookkeeper builds computation `2`'s job using the
-   live `RawTrace` directly from `catalog.held[1]` (or reading a copy from its store if `held[1]`
-   was already released). A worker runs `process(project, raw_trace)` and returns
+   source reads and background processing. The bookkeeper builds computation `2`'s job with a
+   `Stored` for `ItemKey(1)`, and the worker reads a copy of `RawTrace` from its store. It runs `process(project, raw_trace)` and returns
    `CleanTrace("a.csv", ...)`. Because `CleanTrace` carries the id `"a.csv"` of the `RawTrace` it
-   took, it becomes a later *version* of `"a.csv"`: the bookkeeper stores it at `ItemKey(2)`,
-   points `items` entry `1` to `ItemKey(2)` with readiness `CURRENT`, releases `catalog.held[1]`
-   once stored, and wakes the caller, which receives a deep copy of `CleanTrace`.
+   took, it becomes a later *version* of `"a.csv"`: the bookkeeper describes it at `ItemKey(2)`,
+   points `items` entry `1` to `ItemKey(2)` with readiness `CURRENT`, and wakes the caller, which
+   reads a copy of `CleanTrace` from its store.
 
 ## The catalog and the tasks of the engine
 
@@ -220,7 +219,7 @@ keys, converting back to string ids only at public boundaries:
 | Table | Columns and auxiliary maps | What they hold |
 | --- | --- | --- |
 | `items` | `ids`, `versions`, `value`, `label`, `type`, `source` | `IdTable` mapping string ids and id keys; `VersionTable` holding `latest` (`ComputationKey` of the deepest version, `0` when absent), `older` (shallower versions ordered deepest-first), and `items_count`; `ItemKey` of the deepest version that already has a result (`0` before any version finishes); label, Julia type, and id key of the origin source item. |
-| | `read`, `source_item`, `fingerprint`, `owner` | For a source item (or a source), its `READ` computation key, the `AbstractDataSourceItem` (or, for the source, the vector of the ids of its source items), the `UInt64` hash of its fingerprint, and the id key of its source (for a source, its own key). |
+| | `read`, `source_item`, `fingerprint`, `owner` | For a source item (or a source), its `READ` computation key, the type of its `AbstractDataSourceItem` (or, for the source, the vector of the ids of its source items), the `UInt64` hash of its fingerprint, and the id key of its source (for a source, its own key). |
 | | `claims`, `groups`, `parents`, `group_calls`, `members`, `subitems` | Head `ItemKey` of values claiming this id; groups containing this item, groups naming this id in `members(g)`, group computations reading this id, and the id keys of the members of a group; the `ItemKey`s of the values that are parts of its data (`SubItem`s), a new vector at each change so that views read it without the bookkeeper. |
 | `computations` | `kind`, `target`, `input`, `argument`, `group`, `group_value`, `depth`, `origin`, `height` | Call kind (`READ`, `PROCESS`, `GROUP`, `MEMBER`, `EVALUATE`, `ASSIGNED` for an item that `workspace[id] = …` gives); target id key; upstream computation and input `ItemKey`; group id key and group `ItemKey` (for `MEMBER`); chain depth (`0` for `READ`, `-1` for `EVALUATE`); id key of the origin source item; topological `height` strictly above every input computation's height. |
 | | `state`, `running`, `again`, `waiting`, `changed`, `priority`, `want`, `request`, `changes` | Current `State`; whether a worker runs it; whether it turned stale mid-run; count of pending input edges (`waiting`); whether what it reads may have changed since its last run (`changed`); effective, wanted, and requested priority (`0..3`); count of staleness transitions. |
@@ -229,7 +228,7 @@ keys, converting back to string ids only at public boundaries:
 | | `conflicts`, `group_members`, `evaluated`, `computation`, `errors`, `queue` | Conflicting id keys; `GroupCallMembers` state for `GROUP` calls; `Computation` structs for `EVALUATE` calls; `PersistentDict` of error messages; `PriorityQueue` of ready computations. |
 | `edges` | `first_input`, `first_reader`, `edge_input`, `edge_reader`, `next_input`, `prev_input`, `next_reader`, `prev_reader`, `weak`, `pending` | Doubly-linked input and reader edge lists per computation; whether an edge is *weak* (from a member version to a `GROUP` process) and whether its reader currently waits for it (`pending`). |
 | `values` | `idkey`, `maker`, `value_type`, `type_number`, `value_label`, `value_members`, `value_eager`, `value_parent`, `value_parentindices`, `value_revision` | Id key (`0` for `EVALUATE`); producing computation; Julia type and index into `process_methods`; display label; group member ids (or `nothing`); `eager` flag; for a `SubItem`, the id key of its parent and its `parentindices` as sorted ranges per dimension, described once by the worker; `UInt64` store key. |
-| | `held`, `next_value`, `next_claim`, `uses` | Live value kept in memory while unwritten or awaited by downstream `process` calls; next `ItemKey` of the same computation; next `ItemKey` claiming the same id; count of `EVALUATE` computations referencing this `ItemKey`. |
+| | `next_value`, `next_claim`, `uses` | Next `ItemKey` of the same computation; next `ItemKey` claiming the same id; count of `EVALUATE` computations referencing this `ItemKey`. |
 | | `metadata` | `MetadataColumns` wrapping `Dict{Symbol,Column}` with one `Column` per metadata key, indexed by `ItemKey` (`missing` where an item lacks that key). |
 
 When a pipeline computation, edge, or value leaves the workspace — for instance after a source item
@@ -243,8 +242,8 @@ The fields of `Catalog` come in three parts. The *facts* are what nothing else g
 kind, target and revision of each computation, the input and reader of each edge, and the id key,
 maker, type and metadata of each value. The *indexes* are what the bookkeeper builds from the facts
 to find things fast, such as `versions`, `claims`, `memberships`, `depth`, `height` and the linked
-lists of the edges. The *session state* is what runs, waits or is held in memory, such as `queue`,
-`priority`, `waiting` and `held`, and a new session starts it from nothing. `catalog.lmdb` saves the
+lists of the edges. The *session state* is what runs and what waits, such as `queue`,
+`priority` and `waiting`, and a new session starts it from nothing. `catalog.lmdb` saves the
 facts and most of the indexes, so that opening runs no computation and builds only a few indexes again.
 
 ### Who writes what
@@ -388,7 +387,7 @@ other)` returns `false` in constant time whenever `height[c] <= height[other]`:
   itself a group, in which case `sync_group_call_member!` expands it into its own members
   recursively so a top-level group reaches nested items at any depth. Workers receive the `members`
   argument as a `Members{T}` vector (`Evaluate.jl`), which loads at most `MEMBER_BATCH` (256) items
-  at a time from `catalog.held` or their stores so a group `process` holds in memory only what its
+  at a time from their stores so a group `process` holds in memory only what its
   own code retains.
 - **Member `process` (`MEMBER`).** For each group holding item `x` and each version `v` of `x`,
   `sync_member_call!` checks whether `process` accepts `(project, v, g_latest)`, where `g_latest`
@@ -435,13 +434,20 @@ When a workspace reopens, the source reports every source item again, and nearly
 unchanged. Until its first complete batch, `watch!` compares each source item on its own thread
 with the table `listed` of `catalog.lmdb`, which holds the owner and the fingerprint of each item by
 its key. The bookkeeper gets only the source items that are new or changed, and at the end those
-that left. The unchanged ones go to `opened.unchanged` batch by batch, where a read that has to run
-again finds its source item, as after an edit to `read` during the session. An id that this listing
-removed or gave to the bookkeeper is not compared again, since the file may not have its change
-yet. When the first complete batch ends, or the source stops before it, the bookkeeper wants the
-reads of the unchanged source items, so that they run again in the background once they turn
-stale, and runs those that are stale already, as after code that changed while the workspace was
-closed.
+that left. An unchanged source item counts as reported, and its read keeps the result that it has.
+An id that this listing removed or gave to the bookkeeper is not compared again, since the file may
+not have its change yet. When the first complete batch ends, or the source stops before it, the
+bookkeeper wants the reads of the unchanged source items, so that they run again once they turn
+stale, as after an edit to `read`, and runs those that are stale already, as after code that changed
+while the workspace was closed.
+
+The catalog keeps no source item, only its type, which picks the method of `read`. Before the
+bookkeeper gets a new or changed source item, `watch!` writes it to the store of its type, which the
+project chooses with `storage`, under its *revision*: the hash of its id and of its fingerprint. A
+read takes a `Reported`, which the worker turns into the source item: from that store, or else from
+the source, with `read(source, ids)`, for many ids at once. When neither gives it, as for a stream
+whose project keeps no store of its source items, the read stays stale until the source reports the
+source item again.
 
 The bookkeeper shares the interactive thread with the tasks that answer windows, so `watch!` gives
 it a large batch in slices of at most `SLICE_NS` (1 ms), and windows get answers between them. Also,
@@ -560,7 +566,7 @@ changes) to avoid repeated method lookups:
             │          and settle!(ws, c, false) wakes downstream readers in propagate!
             │
             ├── yes, and only description_revision(c) changed (id, label, members, metadata, eager)
-            │     └──▶ DESCRIBE job: worker loads previous value from catalog.held or store
+            │     └──▶ DESCRIBE job: worker loads previous value from its store
             │          (re-calling f only if lost) and re-runs id, label, members, metadata, eager
             │
             └── no
@@ -654,19 +660,18 @@ and clears its outputs; `settle!` then wakes downstream readers in `propagate!`:
   `PROCESS`, `GROUP`, or `MEMBER` call is `ERRORED`, any shallower `COMPUTED` version of that id
   continues supplying `label`, `valuetype`, and `metadata` while `readiness` reports `FAILED` and
   `workspace[ids]` throws the error.
-- **Store write failures.** If a store's `write(place, at, value)` throws synchronously inside the
-  workspace's `write_to_stores!` task, `finish_store_writes!` marks the computation `ERRORED` with
-  `saved=false` (`catalog.revision[c] = 0`) so the next session runs it again. By contrast,
+- **Store write failures.** If a store's `write(place, at, value)` throws in the worker that runs
+  the job, the job fails, and `apply_done!` marks the computation `ERRORED` with `saved=false`
+  (`catalog.revision[c] = 0`) so the next session runs it again. By contrast,
   `DuckDBStore`'s `write` only enqueues onto its internal `WriteQueue`; if `prepare!` later fails
   to encode an item (for example, metadata that `StructUtils` cannot round-trip into a DuckDB
   column) or the database `Writer` fails on disk, `DuckDBStore` logs `@error` and drops that entry
   from the store while the computation remains `COMPUTED` in the catalog, recomputing via
-  `recompute_unstored!` only if a reader later requests the value after `catalog.held` has released
-  it.
+  `recompute_unstored!` only if a reader later requests the value.
 
 | Page | Contents |
 | --- | --- |
-| [`Engine.jl`](code/lib/DataBrowserCore/src/Workspace/Engine.md) | Bookkeeper loop, worker loop, ring queues, job revocation, edges, `propagate!`, `demand!`, `decide!`, `prepare_job!`, `apply_done!`, `fail_computation!`, and `write_to_stores!` tasks |
+| [`Engine.jl`](code/lib/DataBrowserCore/src/Workspace/Engine.md) | Bookkeeper loop, worker loop, ring queues, job revocation, edges, `propagate!`, `demand!`, `decide!`, `prepare_job!`, `apply_done!`, `fail_computation!`, and the `delete_from_stores!` task |
 | [`Tables.jl`](code/lib/DataBrowserCore/src/Workspace/Tables.md) | `Column`, `Links`, `Chain`, `IdTable`, `MetadataColumns`, `VersionTable`, `PriorityQueue`, `Stores`, `ComputationKey`, `ItemKey`, `State`, `Readiness`, `Job`, `Done`, `Out`, and `Catalog` |
 | [`Pipeline.jl`](code/lib/DataBrowserCore/src/Workspace/Pipeline.md) | Source items, `SourceGroup`, versions, group member resolution, conflict detection, and metadata columns |
 | [`Evaluate.jl`](code/lib/DataBrowserCore/src/Workspace/Evaluate.md) | Revisions, `reuse_if_unchanged!`, `DESCRIBE` jobs, `Stored`, `Members`, `recompute_unstored!`, stores, `check_code!`, and `evaluate` |
@@ -684,7 +689,7 @@ A workspace separates the catalog, computed values, tags, and view settings acro
 | The catalog (`Catalog`) | Saved after each pass to `<folder>/catalog.lmdb`, in LMDB databases of their own for each `project_name`; skipped with `open_workspace(...; cache=false)` | Restored for the same project when `cache=true` (and `rebuild=false`) |
 | Selections (`workspace[id] = …` and view outputs) | The `selections` database of `catalog.lmdb`; in `databrowser.toml` with `cache=false` | Kept, also by `rebuild=true` and a new catalog version |
 | `MemoryStore` (default `storage(project, T)`) | `RecentValues` dictionary in Julia RAM | Lost; computations re-execute on demand when results are read |
-| `DuckDBStore` (`DataBrowserRecipes` default) | `<folder>/<project name>.values.duckdb` (or project-chosen path) | Kept on disk (even when `open_workspace` receives `cache=false`, since `workspace.stores[T]` calls `storage(project, T)` unconditionally) |
+| `DuckDBStore` (`DataBrowserRecipes`, for what `process` gives) | `<folder>/<project name>.values.duckdb` (or project-chosen path) | Kept on disk (even when `open_workspace` receives `cache=false`, since `workspace.stores[T]` calls `storage(project, T)` unconditionally) |
 | Tags (`tags.txt`) | `<folder>/tags.txt`, one section per `project_name` | Written immediately by `tag!` and `untag!` |
 | Views and window layout (`databrowser.toml`) | `<folder>/databrowser.toml`, one section per `project_name` | Written ~1 s after `visualize!` or `write!`, and on close |
 
@@ -692,14 +697,16 @@ A workspace separates the catalog, computed values, tags, and view settings acro
 default is `dirname(Base.active_project())` at that moment. `define_project` of DataBrowserRecipes
 keeps the folder of the environment that is active when it is called.
 
-### Live retention (`held`), stores, and recomputing lost values
+### Stores, and recomputing lost values
 
-When a pipeline computation produces an item, `hold_value!` stores the item under its
-`value_revision` (`hash(hash(id), result[c])`) in `workspace.stores[typeof(item)]`, so a vector
-returned by `read` or `process` stores each element individually in the store of that element's
-type; when a later run produces a different `value_revision` under the same `ItemKey`, `forget!`
-queues a `delete!` of the old revision. An `EVALUATE` computation stores its single result whole
-under `result[c]`. Five kinds of results skip stores altogether: `nothing` (`Nothing`), `ItemTable`
+When a pipeline computation produces an item, the worker that ran its job writes the item to
+`workspace.stores[typeof(item)]` under its `value_revision(id, result)`, before it gives the job
+back, so a vector returned by `read` or `process` stores each element individually in the store of
+that element's type. When the job gives a result `isequal` to the last one, the values keep the
+revision of the last result, and the worker writes only the groups again, whose members `isequal`
+leaves out. When a later run gives a different `value_revision` under the same `ItemKey`, `forget!`
+queues a `delete!` of the old revision, which a `delete_from_stores!` task runs in the background.
+An `EVALUATE` computation stores its single result whole under `result[c]`. Five kinds of results skip stores altogether: `nothing` (`Nothing`), `ItemTable`
 (which queries workspace tables on demand), a `Selection` and a `SubItem` (rebuilt on demand from
 their `ASSIGNED` computation), and `EVALUATE` calls whose function is `Base.view` or
 `DataBrowserCore.pick` (rebuilt on demand from their input item). When `storage(project, T)`
@@ -707,24 +714,27 @@ returns `nothing`, values of type `T` stay unstored; when `storage` throws, `wor
 warns and falls back to a `MemoryStore` (unless `rebuild=true` catches a `ProjectCacheSchemaError`,
 in which case it deletes the outdated DuckDB file and retries `storage`).
 
-To keep store I/O off the critical path, `hold_value!` puts every new value into `catalog.held[v]`
-and appends a `Write` to `workspace.writes`. At the end of `pass!`, `flush!` spawns at most one
-background `write_to_stores!` task at a time to drain `workspace.writes`, and `finish_store_writes!`
-posts a callback back to the bookkeeper when the batch finishes. `release_held!(workspace, v)`
-clears `catalog.held[v]` only after both conditions hold: the `write_to_stores!` task has handed the
-value to its store, and zero queued or wanted pipeline `process` calls are still waiting to take `v`
-as their argument. Downstream `process` jobs therefore receive freshly computed upstream items
-directly from `catalog.held[v]`.
+The engine keeps no value of its own: every job that takes a value reads it from its store, as a
+`Stored`. A value that its store lost, or whose type has no store, is computed again when needed.
 
-`DataBrowserCache` provides two `AbstractStore` implementations, both returning deep copies on
-`read` so caller mutations leave stored values intact:
+`DataBrowserCache` provides two `AbstractStore` implementations. Once a value goes into a store, it
+never changes: both stores pass each value through `safe_copy` when `write` takes it and when `read`
+gives it out. `safe_copy` gives the value itself when its type holds nothing that can change
+(numbers, strings, symbols and immutable structs of them), since Julia treats changing such a value
+as undefined behavior. Otherwise it copies the value by following the types of its fields, with code
+compiled once for each type: arrays element by element, a `Dict` value by value, and a struct field
+by field. A type whose values refer to themselves defines its own method of `safe_copy`. So no computation, and no script, can change a value that another one
+receives. `test_native_storage.jl` checks this for both stores, and `test_computations.jl` for a
+chain of computations whose functions change what they take and what they return.
 
-- **`MemoryStore` (`MemoryStore.jl`).** Wraps `RecentValues{Tuple{Type,UInt64},Any}`, an
-  `OrderedDict` ordered from least to most recently accessed. `write` inserts the live object
-  synchronously under `RecentValues.lock` in constant time regardless of value size. Whenever a
-  garbage collection has occurred since the last `append!` and `Base.gc_live_bytes()` exceeds
-  `memory_limit()` (Julia's `--heap-size-hint`, or half of physical RAM without one), `append!`
-  evicts the oldest quarter of entries (`min(length ÷ 4 + 1, length - 1)`).
+- **`MemoryStore` (`MemoryStore.jl`).** Wraps `RecentValues{Tuple{Type,UInt64},Any}`, which no task ever waits
+  for: 4,096 tries, chosen by the hash of the key, that never change once built. A write builds a new
+  path to its value and swaps the root of its trie with one compare-and-swap, and a read follows the
+  root it loads. Each entry keeps the time of its last use. `write`
+  keeps a safe copy without measuring it. Whenever a garbage collection has occurred since the last `append!` and
+  `Base.gc_live_bytes()` exceeds `memory_limit()` (Julia's `--heap-size-hint`, or half of physical
+  RAM without one), `append!` evicts the least recently used quarter of entries
+  (`min(length ÷ 4 + 1, length - 1)`).
 - **`DuckDBStore` (`DuckDBStore.jl`, `cache_buffer.jl`).** Persists values in a DuckDB database
   keyed by two plain columns, `type` (`VARCHAR`, holding `string(T)`) and `revision` (`UBIGINT`,
   holding the `UInt64` revision). Beyond its queues and DuckDB's page buffer, it keeps in memory
@@ -752,8 +762,7 @@ directly from `catalog.held[v]`.
   earlier versions of the items that `prune!` named, and runs `CHECKPOINT` to fold the write-ahead
   log into the database file.
 
-When `fetch_argument` reads a `Stored` reference whose value is absent from both `catalog.held` and
-its store — after `MemoryStore` eviction, after restarting with a `MemoryStore`, when `storage`
+When `fetch_argument` reads a `Stored` reference whose value is absent from its store — after `MemoryStore` eviction, after restarting with a `MemoryStore`, when `storage`
 returns `nothing`, or when `DuckDBStore` drops or fails to deserialize an entry —
 `recompute_unstored!(workspace, c)` recomputes it in the caller's own task: it calls `onbookkeeper`
 once to build `Job(workspace, c, ...)` together with `c`'s current result revision `at` and output
@@ -766,8 +775,8 @@ the meantime, it records `ComputationExecution` and writes the fresh output back
 
 During `close_workspace!`, `stop_workers!` signals workers to stop while the bookkeeper continues
 running `pass!(workspace; dispatch=false)` until every worker finishes its active job, every inbox
-callback runs, and every `write_to_stores!` task drains — ensuring jobs finishing at shutdown keep
-their results and store refusals are recorded before the bookkeeper sets `workspace.failure` to
+callback runs, and every `delete_from_stores!` task drains — ensuring jobs finishing at shutdown keep
+their results before the bookkeeper sets `workspace.failure` to
 reject new `post!` calls. Next, when `cache=true`, `close_catalog!` (`Catalog.jl`) writes the
 changes that no batch held yet, and closes `catalog.lmdb`.
 
@@ -778,7 +787,7 @@ writer task, which commits them in one LMDB transaction (`write_batch!`); while 
 hands a batch at most every `WRITE_INTERVAL` (1 s). So a session that ends in any way, even when
 Julia is killed, loses only its last batch, whose computations run again. If a batch cannot be
 encoded or written, the workspace warns and stops saving, and the next session reads the last batch
-that was written. The session state of the catalog (`held`, `process_methods`, `code`, `signatures`, `codes`,
+that was written. The session state of the catalog (`process_methods`, `code`, `signatures`, `codes`,
 `execution`, running, wait, priority, queue, and propagation worklists) are never saved.
 
 Each project keeps its own databases in `catalog.lmdb` (`items`, `computations`,
@@ -921,8 +930,8 @@ sequenceDiagram
   until each item's `versions.latest` computation is `COMPUTED` (throwing `KeyError` if an id is unknown, and the error if
   `ERRORED`, and looping if a finished `process` call added a deeper `process` call). Accessing
   `data(table)[i]` or iterating `data(table)` calls `materialize_items`, which runs
-  `wait_processed`, reads `Stored` descriptors on the bookkeeper, fetches deep copies from
-  `catalog.held` or the stores in a single batched `read` call per item type, and retries if the
+  `wait_processed`, reads `Stored` descriptors on the bookkeeper, fetches copies from the
+  stores in a single batched `read` call per item type, and retries if the
   items' revisions changed during loading. Property paths such as `data(table).V` build lazy
   `ItemData` wrappers that extract table column or struct field `V` when indexed, and
   `unnest(device = table.device, V = data(table).V)` broadcasts per-item scalars across
@@ -945,7 +954,7 @@ sequenceDiagram
   so the inputs that hold it get a new revision. A read of `[id, "subitems"]` gives them to a
   client, and requests the subitems that are stale ([selections](plans/selections.md#Highlighting-the-subitems-of-an-item)).
 - **Waiting for idle (`wait_workspace_idle!`).** Blocks until a bookkeeper pass completes with zero
-  running jobs, zero queued computations, zero pending or active store `write_to_stores!` tasks,
+  running jobs, zero queued computations, zero pending or active `delete_from_stores!` tasks,
   and no running source scan, throwing on timeout.
 
 ### Standalone computations (`evaluate`)
@@ -1056,20 +1065,22 @@ size, and nanosecond modification time). Extending `DataBrowserAPI` generics (`i
 type API: `define_project(name; sources)`, `register_item!`, `register_collection!`, and `register_csv!`
 generate standard `read`, `process`, and `label` methods on `Project{Name}` (`methods.jl`). `read` runs
 the `detect`, `read` and `expand` callbacks. When an item registration includes `process` or
-`analyze` callbacks, `read` gives `RegisteredDataItem{kind,:read}` items, and these callbacks run
-inside `process` (scheduled at `VIEWED_ITEM` priority, or `BACKGROUND_ITEM` for an `eager` item)
-to produce `RegisteredDataItem{kind,:made}` items. A registered project has two hierarchies of
+`analyze` callbacks, these callbacks run inside `process` (scheduled at `VIEWED_ITEM` priority, or
+`BACKGROUND_ITEM` for an `eager` item) on the `RegisteredDataItem{kind,:read,0}` items that `read`
+gives, and produce `RegisteredDataItem{kind,:processed,1}` items. The stage, the last of these
+parameters, counts the `process` calls that led to a value. What `process` gives goes to the
+`DuckDBStore` of the project, and what `read` gives to the default `MemoryStore`. A registered project has two hierarchies of
 groups side by side: the source items and the collections. The read of a source item with members, such as a folder, gives a `SourceItemGroup` that lists the
 source items in it; the read of a source item that `expand` turns into several items also gives a
 `SourceItemGroup`, with the id of the source item, that lists these items; and the read of the whole
 source gives the `SourceGroup` of the source items at the top, which no other source item holds. A
-`collection` callback makes each read also give the item's chain of `NamedCollection{level,state}`
+`collection` callback makes each read also give the item's chain of `NamedCollection{level,:read,0}`
 groups, each naming the one above it with `groups`, the top one naming the group of the source. The
 ids of these groups start with the id of the source, as `measurements/wafer:W1/device:A`, so each
 source has its own.
 Collection callbacks also define a group `process` per collection level that computes updated
-member data and metadata, and member `process` methods that pass those results down into
-`RegisteredDataItem{kind,:collected}` items. `DataBrowserAPI.groupby` makes a tree view group by the
+member data and metadata, and member `process` methods that pass those results down, one stage
+later, into the items and the collections below. `DataBrowserAPI.groupby` makes a tree view group by the
 collections at first. `DataBrowserAPI.project_name(project)` defaults to a
 project type's name and returns `project.name` for `DataBrowserRecipes.Project`, naming its
 databases in `catalog.lmdb` and its sections in `tags.txt` and `databrowser.toml`.

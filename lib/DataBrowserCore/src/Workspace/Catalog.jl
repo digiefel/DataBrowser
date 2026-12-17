@@ -296,7 +296,7 @@ function encode_item(io::IO, catalog_file::CatalogFile, catalog::Catalog, x::IdK
     item = catalog.source_item[x]
     write(io, item === nothing ? 0x00 : item isa Vector{String} ? 0x01 : 0x02)
     item isa Vector{String} && encode(io, catalog_file, Vector{String}, item)
-    item isa Union{Type,AbstractDataSourceItem} && encode(io, catalog_file, Type, source_item_type(item))
+    item isa Type && encode(io, catalog_file, Type, item)
     ## The three lists have different types: `map` over the tuple compiles the code for each, in order.
     map(links -> encode(io, catalog_file, Vector{eltype(links.first)}, links[x]), (catalog.versions.links, catalog.parents, catalog.groups))
     r = catalog.shared[x]

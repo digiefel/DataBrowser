@@ -627,7 +627,7 @@ function _rebuilt(shell::StoredShell, data, given)
     try
         ## A copy of the metadata, so that a reader that changes the item never changes the store.
         return DataBrowserAPI.reconstruct(_deserialize_type(shell.type_hex), shell.id, data,
-            Base.invokelatest(deepcopy, given))
+            safe_copy(given))
     catch
         ## Written by another Julia or package version: compute it again.
         return nothing

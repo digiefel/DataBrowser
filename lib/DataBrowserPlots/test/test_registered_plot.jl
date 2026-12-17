@@ -43,6 +43,8 @@ DataBrowserAPI.read(::PlotTestProject, ::PlotTestSource, file::PlotTestFile) = f
         end)
     workspace = open_workspace(project; cache=false)
     try
+        ## The ids of the traces exist once the source has reported them.
+        DataBrowserCore.Workspace.wait_workspace_idle!(workspace)
         plot = only(DataBrowserPlots.registered_plots(project, :PlotTestTrace))
         drawn = Grafico.figure(plot, workspace, ["b", "a"])
         axis = only(filter(c -> c isa Axis, drawn.content))

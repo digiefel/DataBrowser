@@ -364,7 +364,7 @@ end
 """
 The DuckDB column type that holds the saved form `saved`, or `nothing` when a part of it has no
 type: an empty vector or dictionary, a vector or dictionary that holds values of different column
-types, or a field that is `nothing`.
+types, a struct without fields, or a field that is `nothing`.
 """
 function _saved_sql(saved)::Union{Nothing,String}
     saved isa Bool && return "BOOLEAN"
@@ -386,7 +386,7 @@ function _saved_sql(saved)::Union{Nothing,String}
     end
     if saved isa NamedTuple
         fields = map(_saved_sql, values(saved))
-        any(isnothing, fields) && return nothing
+        (isempty(fields) || any(isnothing, fields)) && return nothing
         return "STRUCT(" * join(["$(_quote_identifier(String(name))) $field" for (name, field) in zip(keys(saved), fields)], ", ") * ")"
     end
     return nothing
@@ -770,24 +770,7 @@ function _flush_to_db!(
     return nothing
 end
 
-# Values in memory, the least recently used removed first
-
-"""
-Values in memory under keys of type `K`, which keep the machine's memory safe: after each garbage
-collection that leaves more than [`memory_limit`](@ref) bytes alive in the process, `append!` removes
-the least recently used quarter of the values, keeping the newest. Nothing measures the values, so
-writing, reading and removing a value take the same time for any number and size of values. A value
-removed stays alive for the code that still holds it.
-"""
-mutable struct RecentValues{K,R}
-    lock::ReentrantLock
-    ## The least recently used first.
-    entries::OrderedDict{K,R}
-    ## The number of garbage collections when `append!` last looked at the memory of the process.
-    collections::Int
-end
-
-RecentValues{K,R}() where {K,R} = RecentValues{K,R}(ReentrantLock(), OrderedDict{K,R}(), 0)
+# The memory that stores may use
 
 """
     memory_limit() -> Int
@@ -800,52 +783,59 @@ function memory_limit()::Int
     return hint > 0 ? hint : Int(Sys.total_memory() ÷ 2)
 end
 
-function Base.append!(store::RecentValues{K,R}, key::K, value::R)::Nothing where {K,R}
-    @lock store.lock begin
-        delete!(store.entries, key)
-        store.entries[key] = value
-        ## The live bytes of the process change only at a garbage collection, so the values that this
-        ## removes count once.
-        collections = Int(Base.gc_num().pause)
-        collections == store.collections && return nothing
-        store.collections = collections
-        Base.gc_live_bytes() > memory_limit() || return nothing
-        for _ in 1:min(length(store.entries) ÷ 4 + 1, length(store.entries) - 1)
-            popfirst!(store.entries)
-        end
-    end
-    return nothing
-end
-
-function Base.delete!(store::RecentValues{K}, key::K)::Nothing where {K}
-    @lock store.lock delete!(store.entries, key)
-    return nothing
-end
-
 """
-`Some` copy of the value under `key`, which the caller may change, or `nothing` when the store has
-no value under `key`. The value becomes the most recently used.
+    safe_copy(value)
+
+A copy of `value` that no later change of `value` reaches, and whose changes don't reach `value`.
+Every store passes each value through `safe_copy` when it takes it and when it gives it out, so a
+value that went into a store never changes.
+
+`safe_copy` follows the types of the fields, and the code for each type is compiled once. A value
+that holds nothing that can change, such as a number, a string or an immutable struct of them, is
+its own safe copy: Julia treats changing it, through `unsafe_*` functions, pointers or `ccall`, as
+undefined behavior. An array copies its elements, a `Dict` its values, and a struct each of its
+fields. Two fields that hold the same array get one copy each. So a type whose values refer to
+themselves, or that holds handles to memory outside Julia, defines its own method of `safe_copy`.
 """
-function read_hit(store::RecentValues{K,R}, key::K)::Union{Nothing,Some} where {K,R}
-    found = lock(store.lock) do
-        found = pop!(store.entries, key, nothing)
-        found === nothing && return nothing
-        ## The value read becomes the most recently used.
-        store.entries[key] = found
-        return Some(found)
+safe_copy(value::T) where {T} = unchangeable(T) ? value : copy_fields(value)
+safe_copy(value::Union{Tuple,NamedTuple}) = unchangeable(typeof(value)) ? value : map(safe_copy, value)
+safe_copy(value::Union{Array{T},Memory{T}}) where {T} = unchangeable(T) ? copy(value) : copy_elements(value)
+function safe_copy(value::Dict{K,V}) where {K,V}
+    ## A key that can change has a hash that the copy may not keep: the copy hashes its keys again.
+    unchangeable(K) || return Dict{K,V}(safe_copy(k) => safe_copy(v) for (k, v) in value)
+    copied = copy(value)
+    unchangeable(V) || map!(safe_copy, values(copied))
+    return copied
+end
+## Other dictionaries, such as `IdDict`, hash their keys by identity: `deepcopy` builds them again.
+safe_copy(value::AbstractDict) = deepcopy(value)
+
+# A copy of an array whose elements can change, with an unassigned element left unassigned.
+function copy_elements(value::Union{Array,Memory})
+    copied = similar(value)
+    for i in eachindex(value)
+        isassigned(value, i) && (copied[i] = safe_copy(value[i]))
     end
-    ## `deepcopy` of a value of any type is a dynamic call: a `deepcopy` method of a package loaded later then
-    ## does not invalidate the compiled code here.
-    return found === nothing ? nothing : Some(Base.invokelatest(deepcopy, something(found)))
+    return copied
 end
 
-Base.haskey(store::RecentValues{K}, key::K) where {K} = @lock store.lock haskey(store.entries, key)
-
-"""The size in bytes of the value under `key`, measured now, or 0 when there is none."""
-function DataBrowserAPI.stored_size(store::RecentValues{K}, key::K)::Int where {K}
-    found = @lock store.lock get(store.entries, key, nothing)
-    return found === nothing ? 0 : Base.summarysize(found)
+# A struct with a safe copy of each of its fields, built without its constructors, as `deepcopy`
+# builds it. A struct with a field that has no value yet goes to `deepcopy`.
+@generated function copy_fields(value::T) where {T}
+    count = fieldcount(T)
+    count == 0 && return :(deepcopy(value))
+    defined = foldl((a, b) -> :($a && $b), [:(isdefined(value, $i)) for i in 1:count])
+    return quote
+        $defined || return deepcopy(value)
+        $(Expr(:new, T, [:(safe_copy(getfield(value, $i))) for i in 1:count]...))
+    end
 end
+
+# Whether a value of type `T` holds nothing that can change: numbers, strings, symbols, and immutable
+# structs of them.
+unchangeable(::Type{<:Union{Number,AbstractChar,String,Symbol,Nothing,Missing}}) = true
+## The answer depends only on `T`, so the compiler computes it once for each `T` it knows.
+Base.@assume_effects :foldable unchangeable(T::Type) = isconcretetype(T) && !ismutabletype(T) && all(unchangeable, fieldtypes(T))
 
 # The queue of the values given to `write`
 
@@ -886,6 +876,7 @@ function start!(queue::WriteQueue, store)::Nothing
 end
 
 function Base.put!(queue::WriteQueue, key::UInt64, value)::Nothing
+    value = safe_copy(value)
     @lock queue.lock queue.pending[(typeof(value), key)] = value
     put!(queue.inbox, (key, value))
     return nothing
@@ -898,7 +889,7 @@ waiting(queue::WriteQueue, key::UInt64, value)::Bool =
 """`Some` copy of the value of type `T` that waits under `key`, or `nothing` when none waits."""
 function read_hit(queue::WriteQueue, ::Type{T}, key::UInt64)::Union{Nothing,Some} where {T}
     found = @lock queue.lock get(queue.pending, (T, key), nothing)
-    return found === nothing ? nothing : Some(Base.invokelatest(deepcopy, found))
+    return found === nothing ? nothing : Some(safe_copy(found))
 end
 
 Base.haskey(queue::WriteQueue, ::Type{T}, key::UInt64) where {T} =
@@ -1400,10 +1391,10 @@ function _pending_tabular_body(
 )::Tuple{Bool,Any}
     queued = _read_mutation(store.queued, location)
     ## A payload that waits to be written is handed out as a copy, as one read from the database is new.
-    queued[1] && return (true, queued[2] === nothing ? nothing : Base.invokelatest(deepcopy, queued[2].body))
+    queued[1] && return (true, queued[2] === nothing ? nothing : safe_copy(queued[2].body))
     writing = _read_mutation(store.writing, location)
     return writing[1] ?
-        (true, writing[2] === nothing ? nothing : Base.invokelatest(deepcopy, writing[2].body)) :
+        (true, writing[2] === nothing ? nothing : safe_copy(writing[2].body)) :
         (false, nothing)
 end
 

@@ -156,7 +156,7 @@ end
         ## The data of an item: a table and numbers.
         register_item!(project, :sweep; read=_ -> (data=DataFrame(V=[0.0, 0.5], I=[1.0, missing]), vstart=0.0, vend=0.5))
         item = @invokelatest read(project, RecipeSource(), RecipeFile("sweep.dat"))
-        C = DataBrowserRecipes.NamedCollection{:device,:processed}
+        C = DataBrowserRecipes.NamedCollection{:device,:processed,1}
         empty, full = C("wafer:W1/device:A", "A", "wafer:W1"), C("wafer:W1/device:B", "B", "wafer:W1")
         full.data["a.dat"], full.data["b.dat"] = [1, 2], (x=[3.0],)
         full.member_metadata["a.dat"] = Dict{Symbol,Any}(:count => 2, :name => "a")

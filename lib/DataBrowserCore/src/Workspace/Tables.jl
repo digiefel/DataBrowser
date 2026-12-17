@@ -734,10 +734,11 @@ Ring{T}(capacity::Int, empty::T) where {T} = (@assert ispow2(capacity);
 
 """
 One job that the bookkeeper gives a worker: the computation `computation`, its kind, and the call
-to make, `f(arguments...; settings...)`, with each argument that the workspace holds as a value or
-as a [`Stored`](@ref) to read from the stores. `previous` is the last result of the computation as a
-`Stored`, for the `isequal` cutoff, or `nothing`. A job of kind `DESCRIBE` only describes the
-values of `previous` again.
+to make, `f(arguments...; settings...)`, with each argument as a [`Stored`](@ref) to read from the
+stores. `previous` is the last result of the computation as a `Stored`, for the `isequal` cutoff, or
+`nothing`. A job of kind `DESCRIBE` only describes the values of `previous` again. `revision` is the
+revision of the result the job gives, and `result` the revision of the result the computation has
+now, under which its values stay when the job gives a result `isequal` to it.
 """
 struct Job
     computation::ComputationKey
@@ -747,8 +748,9 @@ struct Job
     settings::Any
     previous::Any
     revision::UInt64
+    result::UInt64
 end
-const NO_JOB = Job(NO_COMPUTATION, 0x00, nothing, (), (;), nothing, 0)
+const NO_JOB = Job(NO_COMPUTATION, 0x00, nothing, (), (;), nothing, 0, 0)
 
 # A job that only describes values again: their labels, ids, members, metadata and `eager`.
 const DESCRIBE = 0x06
@@ -830,20 +832,6 @@ end
 const NO_DONE = Done(NO_JOB, false, 0, nothing, nothing, nothing, false, nothing)
 
 """
-A result that goes to its store, or leaves it when `value` is `nothing`: the store, the type of
-the value, its revision `at`, under which the store keeps it, the computation that gave it and the
-key of the value, 0 when it leaves.
-"""
-struct Write
-    place::AbstractStore
-    type::Type
-    at::UInt64
-    value::Any
-    computation::ComputationKey
-    key::ItemKey
-end
-
-"""
 One worker task, with the jobs that the bookkeeper gives it and the jobs it gives back, each in a
 [`Ring`](@ref), and the values of these jobs in `outs`. The worker sleeps on `wake` while it has no
 job. `started` is the `time_ns` at the start of its current job, 0 between jobs, and `busy` the
@@ -881,7 +869,7 @@ The fields come in three parts:
 - the *facts*, which nothing else gives, and which `catalog.lmdb` saves;
 - the *indexes*, which the bookkeeper builds from the facts so that it finds things fast, and which
   `catalog.lmdb` saves too, so that opening builds almost nothing again (see `Catalog.jl`);
-- the *session state*: what runs, what waits and what is held in memory, which a new session starts
+- the *session state*: what runs and what waits, which a new session starts
   again from nothing.
 """
 mutable struct Catalog
@@ -889,8 +877,8 @@ mutable struct Catalog
     ## The key of each id, and the id of each key. An id keeps its key until the workspace
     ## closes. Only the id of each key is a fact: the key of each id is an index.
     const ids::IdTable
-    ## For each id key: for a source item, its type (in a new session, until the source gives it
-    ## again), and for a source, the ids of its source items; the `stable_hash` of the fingerprint
+    ## For each id key: for a source item, its type, as the store of that type keeps the source
+    ## item (see `Reported`), and for a source, the ids of its source items; the `stable_hash` of the fingerprint
     ## of a source item; and the id key of the source that gives a source item, which is its own
     ## key for a source, and 0 for any other id.
     const source_item::Column{Any,IdKey}
@@ -1070,8 +1058,6 @@ mutable struct Catalog
     const execution::Column{Union{Nothing,ComputationExecution},ComputationKey}
     ## For each edge, whether its reader waits for it.
     const pending::Column{Bool,EdgeKey}
-    ## For each value, the value itself while a job may take it.
-    const held::Column{Any,ItemKey}
 
     ## What the methods of `process` say about each type of value; the code of each signature; the
     ## signature, and the code, of the read or the process of each kind, type number and, for a

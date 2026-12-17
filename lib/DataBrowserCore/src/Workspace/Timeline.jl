@@ -35,16 +35,12 @@ mutable struct Counters
     @atomic written::Int
     ## The nanoseconds that the bookkeeper took to encode the changes for the catalog.
     @atomic catalog::UInt64
-    ## The passes that gave the workers no job other than the viewed ones, because too many
-    ## results waited for their stores (see `UNWRITTEN`).
-    @atomic held::Int
-    ## The longest queues: computations ready to run, jobs given to the workers and not given back,
-    ## and results that wait for their stores.
+    ## The longest queues: computations ready to run, and jobs given to the workers and not given
+    ## back.
     @atomic queued::Int
     @atomic given::Int
-    @atomic unwritten::Int
 end
-Counters() = Counters(0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0)
+Counters() = Counters(0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0)
 
 """
 One window of the timeline. `time` is the end of the window, in seconds since the workspace opened.
@@ -55,9 +51,9 @@ two publishes of the items while work remained, `store` the time of the writes t
 `catalog` the time that the bookkeeper took to encode the changes for the catalog.
 `gc` is the time of the garbage collector in `collections` collections, of which `full` were full;
 `safepoint` is the time that the threads took to stop for it. `compile` is the time of the
-compiler, and `late` how late the task that records the timeline woke up, at most. `queued`,
-`given` and `unwritten` are the longest queues (see [`Counters`](@ref)), `held` the passes that held
-back the jobs, `written` the results written, and `allocated` and `heap` megabytes.
+compiler, and `late` how late the task that records the timeline woke up, at most. `queued`
+and `given` are the longest queues (see [`Counters`](@ref)), `written` the values written to the
+stores, and `allocated` and `heap` megabytes.
 """
 struct Window
     time::Float64
@@ -71,10 +67,8 @@ struct Window
     store::Float64
     written::Int
     catalog::Float64
-    held::Int
     queued::Int
     given::Int
-    unwritten::Int
     gc::Float64
     collections::Int
     full::Int
@@ -118,7 +112,7 @@ function record!(timeline::Timeline, workspace)::Nothing
     try
         opened = start = time_ns()
         gc, compile, allocated = Base.gc_num(), sum(Base.cumulative_compile_time_ns()), Base.gc_bytes()
-        reads, processes, bookkeeper, store, written, catalog, held = 0, 0, UInt64(0), UInt64(0), 0, UInt64(0), 0
+        reads, processes, bookkeeper, store, written, catalog = 0, 0, UInt64(0), UInt64(0), 0, UInt64(0)
         busy = sum(worker -> worker_busy(worker, start), workspace.workers; init=UInt64(0))
         late = 0.0
         while true
@@ -138,21 +132,21 @@ function record!(timeline::Timeline, workspace)::Nothing
             new_gc, new_compile, new_allocated = Base.gc_num(), sum(Base.cumulative_compile_time_ns()), Base.gc_bytes()
             new_reads, new_processes = (@atomic counters.reads), (@atomic counters.processes)
             new_bookkeeper, new_store = (@atomic counters.bookkeeper), (@atomic counters.store)
-            new_written, new_catalog, new_held = (@atomic counters.written), (@atomic counters.catalog), (@atomic counters.held)
+            new_written, new_catalog = (@atomic counters.written), (@atomic counters.catalog)
             new_busy = sum(worker -> worker_busy(worker, now), workspace.workers; init=UInt64(0))
             window = Window((now - opened) / 1e9,
                 new_reads - reads, new_processes - processes,
                 (new_bookkeeper - bookkeeper) / 1e9, (@atomicswap counters.pass = 0) / 1e9,
                 max(0, Int(new_busy) - Int(busy)) / 1e9 / max(seconds, 1e-3), (@atomicswap counters.job = 0) / 1e9,
                 (@atomicswap counters.gap = 0) / 1e9, (new_store - store) / 1e9,
-                new_written - written, (new_catalog - catalog) / 1e9, new_held - held,
-                (@atomicswap counters.queued = 0), (@atomicswap counters.given = 0), (@atomicswap counters.unwritten = 0),
+                new_written - written, (new_catalog - catalog) / 1e9,
+                (@atomicswap counters.queued = 0), (@atomicswap counters.given = 0),
                 (new_gc.total_time - gc.total_time) / 1e9, new_gc.pause - gc.pause, new_gc.full_sweep - gc.full_sweep,
                 (new_gc.total_time_to_safepoint - gc.total_time_to_safepoint) / 1e9,
                 (new_compile - compile) / 1e9, late, (new_allocated - allocated) / 2^20, Base.gc_live_bytes() / 2^20)
             start, late, gc, compile, allocated = now, 0.0, new_gc, new_compile, new_allocated
-            reads, processes, bookkeeper, store, written, catalog, held, busy =
-                new_reads, new_processes, new_bookkeeper, new_store, new_written, new_catalog, new_held, new_busy
+            reads, processes, bookkeeper, store, written, catalog, busy =
+                new_reads, new_processes, new_bookkeeper, new_store, new_written, new_catalog, new_busy
             @lock timeline.lock begin
                 length(timeline.windows) < WINDOWS ? push!(timeline.windows, window) :
                     (timeline.windows[timeline.count % WINDOWS + 1] = window)

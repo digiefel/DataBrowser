@@ -174,7 +174,7 @@ The methods fall in three groups, each with its own fix:
 - **Package code for package types**, such as the server's replies: the precompile workload in
   `src/Precompile.jl` does not run that code yet. Extend the workload with the operation.
 - **Package code for types that the project shapes**, the share that `compiles.jl` reports, such as
-  `prepare!(::DuckDBStore, ::UInt64, ::NamedCollection{:site,:processed})`: it compiles again for
+  `prepare!(::DuckDBStore, ::UInt64, ::NamedCollection{:site,:processed,1})`: it compiles again for
   each project and kind, and no workload can cover it.
 - **The project's own code** and the packages it calls, which compile once per session.
 
