@@ -1502,6 +1502,14 @@ function learn_locations!(store::TabularFamilyStore, found::AbstractVector{Tuple
     return nothing
 end
 
+# Remove the locations that `learn_locations!` added from `found`, unless an append replaced them.
+function forget_locations!(store::TabularFamilyStore, found::AbstractVector{Tuple{StoredKey,Tuple{UInt16,UInt32},String,Int}})::Nothing
+    for (key, location, container, rows) in found
+        delete_if!(store.places, key, PayloadPlace(location, container, rows))
+    end
+    return nothing
+end
+
 function Base.haskey(store::TabularFamilyStore, payload_key::StoredKey)::Bool
     _require_open(store)
     return haskey(store.places, payload_key)

@@ -486,13 +486,18 @@ function learn!(store::DuckDBStore, keys::AbstractVector{StoredKey})::Nothing
             end
         end
     end
+    ## The places of the data go in first: once a key is learned, the task of the queue may delete
+    ## it, and only a place that it finds lets it delete the data rows too.
     locations = read_locations(store.tables, unknown)
+    learn_locations!(store.tables, locations)
     items, serialized = Set(items), Set(serialized)
     learned = Set{StoredKey}(key for key in unknown
         if insert_new!(store.keys, key, Held(key in items, key in serialized, get(parts, key, 0), 0)))
-    ## The task of the queue may write or delete a learned key from now on: the place of its data
-    ## then stays as that task left it.
-    learn_locations!(store.tables, filter(found -> first(found) in learned, locations))
+    ## A key that a write or a deletion made known meanwhile left the file by its key (see
+    ## `ForgottenKeys`), data rows included: the place read from the file goes too, unless a write
+    ## set a new one. Another read may have learned the key too, and then it keeps its place.
+    from_file(found::Held) = found.write == 0 && found != NOT_HELD
+    forget_locations!(store.tables, filter(found -> !(first(found) in learned) && !from_file(held(store, first(found))), locations))
     return nothing
 end
 

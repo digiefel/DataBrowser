@@ -343,3 +343,34 @@ end
         close(store)
     end
 end
+
+@testset "a DuckDB store deletes the data of a value that it deletes while a read looks the value up" begin
+    mktempdir() do dir
+        path = joinpath(dir, "values.duckdb")
+        store = DuckDBStore(path)
+        for k in 1:2000
+            write(store, k, table("a$k", [Float64(k)]))
+        end
+        close(store)
+        # One task looks up all values in the file at once. As soon as the store knows the middle
+        # one, another task deletes it and every value before it. Each value has one row of data.
+        store = DuckDBStore(path)
+        middle = DataBrowserCache.stored_key(TableItem, 1000)
+        @sync begin
+            Threads.@spawn read(store, TableItem, collect(1:2000))
+            Threads.@spawn begin
+                while !DataBrowserCache.known(store, middle) yield() end
+                for k in 1000:-1:1
+                    delete!(store, TableItem, k)
+                end
+            end
+        end
+        close(store)
+        database = DataBrowserCache.DuckDB.DB(path)
+        tables = [row.table_name for row in DataBrowserCache.DBInterface.execute(database,
+            "SELECT table_name FROM information_schema.tables WHERE table_name LIKE 'payload%' AND table_name <> 'payload_schemas'")]
+        @test sum(table -> only(DataBrowserCache.DBInterface.execute(database, "SELECT count(*) AS n FROM \"$table\"")).n,
+            tables; init=0) == 1000
+        close(database)
+    end
+end
