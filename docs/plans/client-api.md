@@ -89,16 +89,10 @@ A client follows the values of views with `subscribe`, and reads the part that i
 - **Priority for what is on screen.** A client declares which items it shows, and DBCore runs
   their work ahead of background work, as proposed in [runtime and clients](runtime-and-clients.md).
   Today only `workspace[ids]` and `evaluate` give work a higher priority.
-- **Conditions and orders as data**, for clients in other languages that cannot send a Julia
-  function.
 - **Status details**: counts of queued jobs and pending cache writes, plus memory usage.
 
 ## Open questions
 
-- **Cross-protocol conditions and orders.** Today every filter takes a Julia function, while
-  the state `sort` of a tree view already expresses an order as data. Because DBCore stores only data, metadata
-  conditions (comparisons and boolean combinations) could cross the protocol as small expression
-  trees evaluated by DBCore on changed items, while arbitrary Julia functions passed to `select` run either in the client or in the Julia host.
 - **Uncached reads without waiting on the bookkeeper.** How does a client read a computation's
   result when its store lacks that value? Today `computed!` asks the bookkeeper via `onbookkeeper`
   to build a `Job` from the tables, runs the function in the caller's own task, and calls

@@ -113,6 +113,35 @@ sees nothing else. In a table, say what one row is and fill in a few rows.
 
 To guide the user through code or changes, use the `code-walk` skill.
 
+## Documentation
+
+DataBrowser documents its code by literate programming: the explanation of how the code works lives
+in the Julia files, as comments, docstrings and diagrams, and `docs/make.jl` turns each file into a
+page of the site with Documenter and Literate.jl. Every detail of the code goes there, next to the
+code it describes: constants, intervals, field names, databases, the steps of a function.
+
+The markdown files give what a code file can't: context, motivation, and diagrams of how the parts
+fit. Each file has its own level of detail, and a sentence below that level moves to the code:
+
+- `docs/vision.md` says what DataBrowser is for and where it goes. It changes rarely.
+- `docs/ARCHITECTURE.md` gives a bird's-eye view: the parts, why each exists, how they connect, and
+  what each guarantees. It may point to packages, never to a code page, and it holds no constants,
+  field names or step-by-step accounts of a function. "The workspace saves the catalog while it
+  runs, so a killed Julia loses only its last results" belongs there; "the writer commits at most
+  once a second" belongs in the code.
+- `docs/plans/` holds only work that is not done yet, and a plan is the only kind of new markdown
+  file. When a part of a plan is built, it leaves the plan: its detail goes into the docstrings and
+  comments of the code, vision and ARCHITECTURE change their wording toward the new design, and
+  when nothing is left, the plan file is deleted. So never write built behaviour into a plan, and
+  never mark a step of a plan as done. A topic that already has a plan gets a change to that plan.
+- This file is the introduction for agents, and repeats the essentials.
+
+Describe the design as it is, and leave its history to git: never write "previously X, now Y". When
+two documents, a document and the code, or a document and a decision of the user disagree, fix the
+document; the disagreement is a fix to make, never a question to ask. Before committing a change to
+the documentation, reread every changed sentence and check that it sits at the level of its file.
+The skill `docs-fresh-review` holds a copy of this section, so change both together.
+
 ## Commands
 
 ```bash

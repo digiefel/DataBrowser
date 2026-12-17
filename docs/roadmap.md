@@ -205,7 +205,7 @@ workloads, completed disk writes, cache reads and process memory measurements.
   `catalog.lmdb` when they are shown. The check for source items and code that changed while the workspace
   was closed runs after the open, in the background, and only the computations that take them run
   again.
-  Delayed; the [catalog plan](plans/catalog.md) has the steps.
+  Delayed; the [catalog plan](plans/catalog.md) has the work that is left.
 - [ ] One status model: `scan.state`, `cache_state` and `cache.operation` collapse into one enum and
   one `busy` derivation, and `source_scan_running` and `cache_work_running` become one function.
 
@@ -545,7 +545,7 @@ Views are declared in Julia and drawn by the renderers of each client. [Views](v
 - [x] `serve(workspace)` offers the runtime interface on a Unix domain socket.
 - [x] What a view selects is an item: a `Selection` of the selected items, or of one `SubItem` for
   each item whose part is selected, which other views follow or share
-  ([selections](plans/selections.md)). The catalog keeps it.
+  ([ARCHITECTURE](ARCHITECTURE.md#Selections-and-waiting-for-work)). The catalog keeps it.
 - [x] Show the data of items with a view type for each way to show it (`TableView`, `ImageView`,
   `TextView`, `PageView` and `StructureView`), which casts other data where it can, and with
   `SmartView`, which chooses among them.
@@ -664,7 +664,7 @@ payload they are given rather than learning special pipeline logic.
 
 ## 0.15.0 — Project configuration
 
-Consolidate the existing project-local state into `dbproject.toml`. Entry code remains responsible
+Consolidate the existing project-local state into `databrowser.toml`. Entry code remains responsible
 for starting the project: Julia or Python code loads or creates the config, defines the project, and
 opens the workspace. Reopening means rerunning the same entry code.
 
@@ -678,7 +678,7 @@ opens the workspace. Reopening means rerunning the same entry code.
 - [ ] Define the TOML schema for sources, cache settings, extension state, and reopening analysis
   tabs. Analysis definitions belong in ordinary tab files; the layout of a client is separate
   presentation state. The exact loading/persistence contract is open ([plans/tabs.md](plans/tabs.md)).
-- [ ] Only clients and commands write `dbproject.toml`; entry code reads it. A setting is set in
+- [ ] Only clients and commands write `databrowser.toml`; entry code reads it. A setting is set in
   code or in the file, never in both, so rerunning entry code never undoes changes made in a client.
 - [x] Keep the settings of a project in a `ProjectConfig` at `workspace.config`, saved in
   `databrowser.toml` and shown in the Status window. Its first setting is `cache_memory_limit`.
@@ -741,7 +741,7 @@ and the command line.
 - [ ] Pipeline results are inspectable through the API and a client using the project's own operation
   vocabulary.
 - [ ] Julia, client, Python, and CLI callers share the same application capabilities.
-- [ ] Entry code can create or reopen `dbproject.toml`, its project state, tags, notes, cache, and
+- [ ] Entry code can create or reopen `databrowser.toml`, its project state, tags, notes, cache, and
   saved views.
 - [ ] Installation, documentation, examples, diagnostics, and realistic performance checks support
   normal use of the application.
