@@ -1,7 +1,8 @@
 # Test the desktop window, NativeWebViews, on macOS, Linux and Windows: open a window with the
 # system's web view on each, and compile the program with `juliac --trim=safe`, which fails if any
 # function call is dynamic. Then compile the program DataBrowserLive, which holds the windows and the
-# terminals, the same way, and start it without a display.
+# terminals, the same way, and start it without a display. Last, test the terminals alone, run by
+# Julia and compiled.
 name: window
 
 on:
@@ -81,3 +82,29 @@ jobs:
           address=$(bundle/bin/databrowser-live --folder terminals --idle-seconds 5 | head -n 1)
           echo "$address"
           case "$address" in ws://*) ;; *) exit 1 ;; esac
+
+  terminals:
+    strategy:
+      fail-fast: false
+      matrix:
+        runner: [macos-latest, ubuntu-24.04, windows-latest]
+    runs-on: ${{ matrix.runner }}
+    defaults:
+      run:
+        shell: bash
+    steps:
+      - uses: actions/checkout@v4
+      - uses: julia-actions/setup-julia@v2
+        with:
+          version: "1.13"
+      - name: Test TerminalServer
+        run: julia --startup-file=no --project=lib/TerminalServer -e 'using Pkg; Pkg.test()'
+      - name: Compile TerminalServer with juliac --trim=safe and test the compiled program
+        run: |
+          julia --startup-file=no --project=lib/TerminalServer -e 'using Pkg; Pkg.instantiate()'
+          julia --startup-file=no --project=juliac -e 'using Pkg; Pkg.add("JuliaC")'
+          julia --startup-file=no --project=juliac -e 'using JuliaC; JuliaC.main(ARGS)' -- \
+            --output-exe terminal-server --trim=safe --experimental --jl-option threads=2 --bundle bundle lib/TerminalServer
+          program="$PWD/bundle/bin/terminal-server"
+          if [ "$RUNNER_OS" = Windows ]; then program="$(cygpath -w "$program.exe")"; fi
+          TERMINAL_SERVER_PROGRAM="$program" julia --startup-file=no --project=lib/TerminalServer -e 'using Pkg; Pkg.test()'

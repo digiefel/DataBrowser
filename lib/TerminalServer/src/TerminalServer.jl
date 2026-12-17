@@ -14,8 +14,9 @@ processes keep running, because the terminal server is the process that holds th
                                         folder given with --folder
 ```
 
-DataBrowser starts it for each project, with the folder `databrowser.terminals/<hash>` in the
-folder of the project:
+On Windows, a pseudo console of Windows (ConPTY) takes the place of each PTY, and a terminal runs
+PowerShell when its request names no command. Alone, the server runs as a program, with a folder for
+the output:
 
 ```text
 julia -m TerminalServer --folder FOLDER [--idle-seconds 60]
@@ -98,7 +99,7 @@ mutable struct Terminal
     exit::Union{Exit,Nothing}
     resizes::Int
     const output::Output
-    process::Union{PTYProcess,Nothing}
+    process::Union{TerminalProcess,Nothing}
     # TODO: the queue has no limit, so it grows while a process reads nothing.
     input::Channel{Vector{UInt8}}
 end
@@ -249,14 +250,12 @@ Start a process for `terminal` on a new PTY, and save its output as it arrives.
 """
 function launch(server::Server, terminal::Terminal)
     process = spawn(terminal.command, terminal.args, terminal.folder, terminal.env, terminal.rows, terminal.columns)
-    master = Reseau.IOPoll.FD(Reseau.SocketOps.SocketFD(process.master))
-    Reseau.IOPoll.register!(master)
     input = Channel{Vector{UInt8}}(Inf)
     terminal.process, terminal.input = process, input
     terminal.starts += 1
     terminal.exit = nothing
-    run_task(@noinline () -> write_input(master, input))
-    run_task(@noinline () -> save_output(server, terminal, process, master, input, terminal.starts))
+    run_task(@noinline () -> send_input(process, input))
+    run_task(@noinline () -> save_output(server, terminal, process, input, terminal.starts))
     ## A page that subscribed before the terminal started learns that it has values now.
     for part in ("status", "size", "output")
         notify(server, "terminal/" * terminal.id * "/" * part)
@@ -266,10 +265,10 @@ end
 
 # Write the bytes of `input` to the PTY until `input` closes, at the exit of the process, or a
 # write fails.
-function write_input(master::Reseau.IOPoll.FD, input::Channel{Vector{UInt8}})
+function send_input(process::TerminalProcess, input::Channel{Vector{UInt8}})
     try
         while true
-            Reseau.IOPoll.write!(master, take!(input))
+            write_input(process, take!(input))
         end
     catch
     end
@@ -279,16 +278,10 @@ end
 # Append the output of `process` to disk, then wait for its exit. The status therefore changes to
 # exited after the whole output is saved, which is when the last process that has the PTY open
 # closes it.
-function save_output(server::Server, terminal::Terminal, process::PTYProcess, master::Reseau.IOPoll.FD,
-                     input::Channel{Vector{UInt8}}, starts::Int)
+function save_output(server::Server, terminal::Terminal, process::TerminalProcess, input::Channel{Vector{UInt8}}, starts::Int)
     bytes = Vector{UInt8}(undef, 64 << 10)
     while true
-        count = try
-            Reseau.IOPoll.read!(master, bytes)
-        catch
-            ## Linux gives the error EIO once the process side of the PTY closes.
-            0
-        end
+        count = read_output!(process, bytes)
         count == 0 && break
         @lock server.lock append!(terminal.output, view(bytes, 1:count))
         notify(server, "terminal/" * terminal.id * "/output")
@@ -301,7 +294,7 @@ function save_output(server::Server, terminal::Terminal, process::PTYProcess, ma
         Reseau.IOPoll.sleep(0.05)
         exit = exited(process)
     end
-    close(master)
+    close_terminal(process)
     @lock server.lock begin
         ## A terminal that started another process since then keeps the state of that one.
         terminal.starts == starts || return nothing
@@ -327,7 +320,7 @@ function start(server::Server, id::String, arguments::Value)::Value
     @lock server.lock begin
         old = get(server.terminals, id, nothing)
         old !== nothing && old.process !== nothing && return describe(old)
-        command = setting(arguments, "command", get(ENV, "SHELL", "sh"))
+        command = setting(arguments, "command", default_shell())
         args = String[text(argument) for argument in field(arguments, "args").items]
         folder = setting(arguments, "folder", pwd())
         variables = field(arguments, "env")

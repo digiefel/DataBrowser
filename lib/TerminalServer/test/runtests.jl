@@ -57,6 +57,16 @@ function next(page::Page, id; timeout=10)
 end
 ask(page::Page, id, message) = (send(page, merge(message, Dict("id" => id))); next(page, id))
 
+# What the test types into a shell, and what the shell then prints. Windows runs cmd.exe on a pseudo
+# console; macOS and Linux run sh on a PTY.
+const SHELL = Sys.iswindows() ? "cmd.exe" : "sh"
+const ECHO = Sys.iswindows() ? "echo hello & exit 3\r\n" : "echo hel''lo; exit 3\n"
+const SIZE = Sys.iswindows() ? "mode con\r\n" : "stty size\n"
+# A pseudo console draws runs of spaces as moves of the cursor, `ESC [ n C`.
+const GAP = raw"(?:\s|\e\[\d*C)+"
+shows_hello(text) = Sys.iswindows() ? occursin(r"(?<!echo )hello\b", text) : occursin("hello\r\n", text)
+shows_size(text) = Sys.iswindows() ? occursin(Regex("Lines:" * GAP * "33"), text) && occursin(Regex("Columns:" * GAP * "77"), text) : occursin("33 77", text)
+
 @testset "terminals over a WebSocket" begin
     mktempdir() do folder
         ## A trimmed build of the program is tested when TERMINAL_SERVER_PROGRAM gives its path.
@@ -75,17 +85,17 @@ ask(page::Page, id, message) = (send(page, merge(message, Dict("id" => id))); ne
         send(page, Dict("op" => "subscribe", "id" => 2, "address" => "terminal/a/output"))
         @test next(page, 2)["revision"] == 0
         started = ask(page, 3, Dict("op" => "request", "address" => "terminal/a", "name" => "terminal.start",
-                                    "arguments" => Dict("command" => "sh", "rows" => 10, "columns" => 40)))
+                                    "arguments" => Dict("command" => SHELL, "rows" => 10, "columns" => 40)))
         @test started["result"]["status"]["state"] == "running"
-        send(page, Dict("op" => "write", "address" => "terminal/a/input", "value" => "echo hel''lo; exit 3\n"))
+        send(page, Dict("op" => "write", "address" => "terminal/a/input", "value" => ECHO))
         ## The output grows until the shell has printed the line.
         text = ""
         for _ in 1:200
             text = String(ask(page, 4, Dict("op" => "read", "address" => "terminal/a/output", "part" => Dict("range" => [0, 100000])))["bytes"])
-            occursin("hello\r\n", text) && break
+            shows_hello(text) && break
             sleep(0.05)
         end
-        @test occursin("hello\r\n", text)
+        @test shows_hello(text)
         status = nothing
         for _ in 1:100
             status = ask(page, 5, Dict("op" => "read", "address" => "terminal/a/status"))
@@ -94,14 +104,14 @@ ask(page::Page, id, message) = (send(page, merge(message, Dict("id" => id))); ne
         end
         @test [field["value"] for field in status["fields"]] == ["exited", 3]
 
-        ## The size of the PTY is what the page writes, and the process sees it.
+        ## The size of the terminal is what the page writes, and the process sees it.
         ask(page, 6, Dict("op" => "request", "address" => "terminal/b", "name" => "terminal.start",
-                          "arguments" => Dict("command" => "sh", "rows" => 10, "columns" => 40)))
+                          "arguments" => Dict("command" => SHELL, "rows" => 10, "columns" => 40)))
         send(page, Dict("op" => "write", "address" => "terminal/b/size", "value" => Dict("rows" => 33, "columns" => 77)))
-        send(page, Dict("op" => "write", "address" => "terminal/b/input", "value" => "stty size\n"))
+        send(page, Dict("op" => "write", "address" => "terminal/b/input", "value" => SIZE))
         found = false
         for _ in 1:200
-            found = occursin("33 77", String(ask(page, 7, Dict("op" => "read", "address" => "terminal/b/output", "part" => Dict("range" => [0, 100000])))["bytes"]))
+            found = shows_size(String(ask(page, 7, Dict("op" => "read", "address" => "terminal/b/output", "part" => Dict("range" => [0, 100000])))["bytes"]))
             found && break
             sleep(0.05)
         end
