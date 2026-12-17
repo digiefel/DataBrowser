@@ -203,7 +203,9 @@ effects, and is inspectable so agents can discover available actions.
 
 **View.** A *view* shows a part of the workspace: its state, its inputs and outputs, or the code
 that runs it. A view is declared in Julia with its kind, its inputs, its outputs and its persisted
-state, and it stays in the workspace whether or not it is on screen. A *renderer* draws one kind of
+state, and it stays in the workspace whether or not it is on screen. A *view instance* is one copy
+of a view in the workspace, with its own id and its own state: splitting a window makes a new
+instance. A *renderer* draws one kind of
 view, and each client shows the kinds of view it has a renderer for; a *window* is a view shown on
 screen. [Views](views.md) describes the views built today, and the
 [embeddable visualization plan](plans/DataBrowser%20embeddable%20visualization%20plan.md) describes where views, renderers and clients are going. Registered plot APIs such as

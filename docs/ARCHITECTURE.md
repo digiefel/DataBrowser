@@ -1016,7 +1016,7 @@ sequenceDiagram
   `INTERACTIVE`; the worker that makes it describes its `parent` and `parentindices`, which
   `set_parent!` keeps in the `subitems` of the parent, and the parent goes to `workspace.changed`,
   so the inputs that hold it get a new revision. A read of `[id, "subitems"]` gives them to a
-  client, and requests the subitems that are stale ([selections](plans/selections.md#Highlighting-the-subitems-of-an-item)).
+  client, and requests the subitems that are stale.
 - **Waiting for idle (`wait_workspace_idle!`).** Blocks until a bookkeeper pass completes with zero
   running jobs, zero queued computations, zero pending or active `delete_from_stores!` tasks,
   and no running source scan, throwing on timeout.

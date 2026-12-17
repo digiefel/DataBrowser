@@ -171,6 +171,11 @@ The subitem has no id yet: its id is `""` until the workspace gives it one, with
 same kind of item for plots, through [`label`](@ref) of its type. It belongs to no group of its
 parent: [`groups`](@ref) gives no ids. A `process` method takes the subitems of one item type with
 a signature such as `process(project::MyProject, sub::SubItem{<:MyMeasurement})`.
+
+Once assigned, the subitem follows each new version of its parent with the same indices: positions
+select the same positions in the new data, and an index by value, such as a range of x, the same
+values. When the data has no `view` method for the indices, or the indices no longer fit, as row 250
+of a table that now has 200 rows, the subitem fails as any computation fails, and shows the error.
 """
 Base.view(item::AbstractDataItem, indices...) = SubItem("", item, indices)
 
