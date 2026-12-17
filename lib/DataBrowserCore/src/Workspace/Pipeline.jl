@@ -215,7 +215,7 @@ function upsert_batch!(workspace::Workspace, opened::OpenSource, upserts::Abstra
         catalog.owner[x] == opened.idkey && return true
         opened.added = true
         catalog.owner[x] == NO_ID && return true
-        catalog.source_item[x] isa Type && (push!(moved, x); return true)
+        reported_item(workspace, x) isa Type && (push!(moved, x); return true)
         ## TODO: once the other source removes its source item, this one stays unread until its
         ## source reports it again.
         push!(opened.conflicts, x.index)
@@ -903,19 +903,34 @@ end
 # is only its type until the source gives it again.
 source_item_type(item) = item isa Type ? item : typeof(item)
 
+# The source item of `x` that its source reported in this session, or its type until then. The
+# catalog holds the source items that the bookkeeper applied, and its source those that its first
+# complete batch reported unchanged (see `watch!`).
+# TODO: a source that cannot report its source items again, as a stream, needs them saved in a
+# store, as any value, so that their reads can run again in a later session.
+function reported_item(workspace::Workspace, x::IdKey)
+    item = workspace.catalog.source_item[x]
+    item isa Type || return item
+    for opened in workspace.sources
+        found = get(opened.unchanged, x.index, nothing)
+        found === nothing || return found
+    end
+    return item
+end
+
 # Whether the read of `x` can run: its source item, or each of the source, came from the source in
 # this session.
-function given(catalog::Catalog, x::IdKey)::Bool
-    item = catalog.source_item[x]
+function given(workspace::Workspace, x::IdKey)::Bool
+    item = reported_item(workspace, x)
     item isa Vector{String} || return !(item isa Type)
-    return !any(y -> catalog.source_item[catalog.ids[y]] isa Type, item)
+    return !any(y -> reported_item(workspace, workspace.catalog.ids[y]) isa Type, item)
 end
 
 # What the read of `x` takes: its source item, or for the source, the vector of its source items.
 function read_item(workspace::Workspace, x::IdKey)
-    item = workspace.catalog.source_item[x]
+    item = reported_item(workspace, x)
     item isa Vector{String} || return item
-    return AbstractDataSourceItem[workspace.catalog.source_item[workspace.catalog.ids[y]] for y in item]
+    return AbstractDataSourceItem[reported_item(workspace, workspace.catalog.ids[y]) for y in item]
 end
 
 # the keys of the ids of which `c` gives a version: those of its values that are in no conflict

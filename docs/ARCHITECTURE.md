@@ -431,12 +431,22 @@ stores, and update any `GROUP` calls that read them. Each source item in `upsert
 `fingerprint(s)` changed, and `read_source!` gives the read of the whole source the new list of
 source items.
 
+When a workspace reopens, the source reports every source item again, and nearly all of them are
+unchanged. Until its first complete batch, `watch!` compares each source item on its own thread
+with the table `listed` of `catalog.lmdb`, which holds the owner and the fingerprint of each item by
+its key. The bookkeeper gets only the source items that are new or changed, and at the end those
+that left. The unchanged ones go to `opened.unchanged` batch by batch, where a read that has to run
+again finds its source item, as after an edit to `read` during the session. An id that this listing
+removed or gave to the bookkeeper is not compared again, since the file may not have its change
+yet. When the first complete batch ends, or the source stops before it, the bookkeeper wants the
+reads of the unchanged source items, so that they run again in the background once they turn
+stale, and runs those that are stale already, as after code that changed while the workspace was
+closed.
+
 The bookkeeper shares the interactive thread with the tasks that answer windows, so `watch!` gives
-it a large batch in slices of at most `SLICE_NS` (1 ms), and windows get answers between them. This
-matters most when a workspace of a million items reopens: the source reports every source item
-again, and the bookkeeper compares each one with the catalog. Also, the list of source items of the
-whole source is built again only when a source item left the source or is new to it, since
-comparing a million ids takes a large part of a second.
+it a large batch in slices of at most `SLICE_NS` (1 ms), and windows get answers between them. Also,
+the list of source items of the whole source is built again only when a source item left the source
+or is new to it, since comparing a million ids takes a large part of a second.
 
 ## Priorities, revisions, staleness, and failures
 
@@ -772,8 +782,10 @@ that was written. The session state of the catalog (`held`, `process_methods`, `
 `execution`, running, wait, priority, queue, and propagation worklists) are never saved.
 
 Each project keeps its own databases in `catalog.lmdb` (`items`, `computations`,
-`edges`, `values`, `members`, `taken`, `types`, `info`, and `selections`), named by a hash of
-`project_name(project)`. An entry holds the cells of one item, computation, edge
+`edges`, `values`, `members`, `taken`, `types`, `info`, `selections`, `ids`, `coded` and `listed`),
+named by a hash of `project_name(project)`. `listed` repeats the owner and the fingerprint of each
+item, so that a listing of a source can be compared with them without reading the entries of the
+items (see [Source updates](#source-updates)). An entry holds the cells of one item, computation, edge
 or value under its key, with types named by a number of the file (`types`), metadata values
 in the form that `StructUtils.lower` gives them, and the call of an `EVALUATE` or `ASSIGNED`
 computation as its function's name and its arguments. An `EVALUATE` computation whose call cannot

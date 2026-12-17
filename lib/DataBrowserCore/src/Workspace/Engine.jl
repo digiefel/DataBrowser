@@ -980,7 +980,7 @@ function prepare_job!(workspace::Workspace, c::ComputationKey, reports::Vector{A
     catalog = workspace.catalog
     (catalog.state[c] in (MISSING, STALE) && !catalog.running[c] && catalog.waiting[c] == 0) || return NO_JOB
     ## A read waits for its source item, which `upsert_source_item!` asks for again.
-    catalog.kind[c] == READ && !given(catalog, catalog.target[c]) && return NO_JOB
+    catalog.kind[c] == READ && !given(workspace, catalog.target[c]) && return NO_JOB
     job = try
         build_job(workspace, c)
     catch
