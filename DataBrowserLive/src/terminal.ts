@@ -1,5 +1,5 @@
 // A terminal belongs to the client: the command `terminal.new` gives it an id, and a window of the
-// layout shows it as `terminal/<id>`. Its process runs in the program DataBrowserLive, which owns the
+// layout shows it as `terminal/<id>`. Its process runs in the desktop app DataBrowserLive, which owns the
 // addresses that start with `terminal/` followed by the id of the terminal:
 //
 //     terminal/<id>/status ──▶ start the shell of the user when the server does not hold the terminal
@@ -222,11 +222,11 @@ export default renderer('terminal', async (el, rt, view) => {
   }
   rt.subscribe(`${address}/size`, sized)
 
-  // Start the shell of the user in the folder of the workspace, or the REPL. A terminal or a REPL that runs stays as it is.
+  // Start the shell of the user in the folder of the workspace, or the REPL. The output goes to the folder that the window names, where the next session finds it. A terminal or a REPL that runs stays as it is.
   const start = async () => {
     const started = address.startsWith('repl/')
       ? rt.request(address, 'repl.start', fit())
-      : rt.request(address, 'terminal.start', { command: '', args: [], folder: window.databrowserFolder ?? '', env: {}, limit: LIMIT, ...fit() })
+      : rt.request(address, 'terminal.start', { command: '', args: [], folder: window.databrowserFolder ?? '', outputs: window.databrowserTerminalOutputs ?? '', env: {}, limit: LIMIT, ...fit() })
     await started.catch(error => (status.textContent = error.message))
   }
   // The server holds no terminal after it starts, so the terminal starts again, and prints after its old output.

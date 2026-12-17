@@ -265,8 +265,9 @@ function answer(workspace, repls::REPLs, windows, socket)::Nothing
     sending = errormonitor(Threads.@spawn :interactive try
         send_answers(socket, answers)
     catch error
-        ## The client left, or the connection ended.
-        error isa Union{InvalidStateException,HTTP.WebSockets.WebSocketError,Base.IOError,EOFError} || rethrow()
+        ## The client left, or the connection ended; Reseau reports a closed socket as a
+        ## SystemError, such as "write: Broken pipe".
+        error isa Union{InvalidStateException,HTTP.WebSockets.WebSocketError,Base.IOError,EOFError,SystemError} || rethrow()
     end)
     ## Each Arrow stream of a read is written into the same buffer as the one before, so that an
     ## answer allocates little beyond its bytes.
@@ -318,7 +319,7 @@ function answer(workspace, repls::REPLs, windows, socket)::Nothing
             end
         end
     catch error
-        error isa Union{HTTP.WebSockets.WebSocketError,Base.IOError,EOFError} || rethrow()
+        error isa Union{HTTP.WebSockets.WebSocketError,Base.IOError,EOFError,SystemError} || rethrow()
     finally
         foreach(close, values(subscriptions))
         close(answers)

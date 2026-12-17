@@ -69,10 +69,10 @@ jobs:
         working-directory: DataBrowserLive
       - name: Compile the program with juliac --trim=safe
         run: |
-          julia --startup-file=no --project=DataBrowserLive/program -e 'using Pkg; Pkg.instantiate()'
+          julia --startup-file=no --project=DataBrowserLive/desktop -e 'using Pkg; Pkg.instantiate()'
           julia --startup-file=no --project=juliac -e 'using Pkg; Pkg.add("JuliaC")'
           julia --startup-file=no --project=juliac -e 'using JuliaC; JuliaC.main(ARGS)' -- \
-            --output-exe databrowser-live --trim=safe --experimental --jl-option threads=2 --bundle bundle DataBrowserLive/program
+            --output-exe databrowser-live --trim=safe --experimental --jl-option threads=2 --bundle bundle DataBrowserLive/desktop
       - run: |
           cp -r DataBrowserLive/dist bundle/page
           tar -czf databrowser-live-${{ matrix.platform }}.tar.gz -C bundle .

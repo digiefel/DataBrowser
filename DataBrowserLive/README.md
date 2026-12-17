@@ -1,7 +1,7 @@
 # DataBrowserLive
 
 DataBrowserLive is the desktop client of DataBrowser: a web page that shows the views of a
-workspace, in a window of the program DataBrowserLive. It connects to a running host through the runtime interface and keeps no
+workspace, in a window of the desktop app DataBrowserLive. It connects to a running host through the runtime interface and keeps no
 data of its own. The design is in
 [the embeddable visualization plan](../docs/plans/DataBrowser%20embeddable%20visualization%20plan.md).
 
@@ -13,7 +13,7 @@ data of its own. The design is in
 | `src/layout.ts` | The layout as a value: a tree of splits |
 | `src/commands.ts` | Commands, key bindings and the command palette |
 | `src/picker.ts` | The picker: a list that filters as the user types |
-| `src/runtime.ts` | The runtime client: `subscribe`, `read`, `write` and `request`, over a WebSocket to the Julia host, and the addresses under `terminal/` over a WebSocket to the program |
+| `src/runtime.ts` | The runtime client: `subscribe`, `read`, `write` and `request`, over a WebSocket to the Julia host, and the addresses under `terminal/` over a WebSocket to the desktop app |
 | `src/renderer.ts` | The renderers of this client, one for each kind of view |
 | `src/metadata.ts` | The renderer of the kind `metadata`: the metadata of the items as one table |
 | `src/table.ts` | What every table draws with: its cells, its header and its rows |
@@ -26,7 +26,7 @@ data of its own. The design is in
 | `src/terminal.ts` | The renderer of the kind `terminal`: it starts the process, draws what the process prints, and sends it the keys |
 | `src/ghostty.ts` | The terminal emulator: the program that turns the bytes printed by a process into a screen of cells with colors. It is libghostty-vt, the emulator of the terminal Ghostty, compiled to WebAssembly |
 | `fetch-ghostty-vt.mjs` | Downloads `src/ghostty-vt.wasm`, the release 1.0.1 of libghostty-vt, at `npm install`, and checks its SHA-256 |
-| `program/` | The program DataBrowserLive, written in Julia and compiled with `juliac --trim`: it opens the windows, each with the system's web view (package `lib/NativeWebViews`), and runs the processes of the terminals and keeps their output (package `lib/TerminalServer`) |
+| `desktop/` | The desktop app DataBrowserLive, written in Julia and compiled with `juliac --trim`: it opens the windows, each with the system's web view (package `lib/NativeWebViews`), and runs the processes of the terminals and keeps their output (package `lib/TerminalServer`) |
 | `test/` | A check of the shell and the renderers against the Julia host |
 
 ## Windows
@@ -193,8 +193,8 @@ Linux and for Windows, each time the version in `Project.toml` is raised. The ex
 julia --project=examples --threads=auto examples/live.jl    # from the repository
 ```
 
-To work on the client, build the page, and make `open_browser` show your build and run the program
-from its source in `program/`. The setting takes effect when Julia starts again:
+To work on the client, build the page, and make `open_browser` show your build and run the desktop app
+from its source in `desktop/`. The setting takes effect when Julia starts again:
 
 ```bash
 npm install
@@ -209,9 +209,9 @@ Julia host read the same messages.
 Two processes take part when `open_browser(workspace)` runs:
 
 ```text
-   Julia session (the host)                         program DataBrowserLive
-   ┌──────────────────────────┐   starts, or finds  ┌──────────────────────────────┐
-   │ workspace, project code  │ ──────────────────▶ │ windows: one web view each   │
+   Julia process (the host)                         desktop app DataBrowserLive
+   ┌──────────────────────────┐   starts as a child ┌──────────────────────────────┐
+   │ workspaces, project code │ ──────────────────▶ │ windows: one web view each   │
    │ serve(workspace):        │   window.open       │ terminals: shells on PTYs    │
    │   WebSocket on 127.0.0.1 │                     │ WebSocket on 127.0.0.1       │
    └────────────▲─────────────┘                     └──────────────▲───────────────┘
@@ -219,11 +219,14 @@ Two processes take part when `open_browser(workspace)` runs:
                 └──────────── web page (shell, renderers) ─────────┘
 ```
 
-The host starts the program the first time a workspace opens a window, and later windows find the
-running one. The program leaves the session of the host, so the shells of the terminals keep running
-when Julia exits. The program keeps the output of the terminals in the folder
-`databrowser/terminals` of the first Julia depot, where `program.log` also collects what it prints
-as an error. When the program has no display, as on a server, it opens no window and serves the
+The first `open_browser` of a Julia process starts its desktop app, and every later window of that
+Julia process, for the same project or another, opens in the same desktop app. Another Julia process
+starts a desktop app of its own, so two Julia processes, or two versions of DataBrowser, share
+nothing. The windows belong to the Julia process that opened them: when it ends, its windows close.
+After the last window closes, the desktop app ends, and the shells of its terminals with it. Each
+terminal keeps its output in the folder `databrowser.terminals` of its workspace, so the next
+session shows the old output above the new shell. Errors of the desktop app go to the standard error
+of Julia. When the desktop app has no display, as on a server, it opens no window and serves the
 terminals alone.
 
 A window that shows a terminal reads the last 1 MiB of its output, then the bytes that the process
@@ -233,8 +236,9 @@ and without Alt, as Ctrl+C and Ctrl+Z, also on Linux and Windows, where Ctrl+Z u
 
 `terminal.new` opens a new terminal, which runs the shell of the user in the folder of the
 workspace. Closing the last window of a terminal stops it, and a shell that exits, as after Ctrl+D,
-closes the windows that show it, also when it exits while the app is closed. The layout names the window of a
-terminal `terminal/<id>`.
+closes the windows that show it. When the desktop app ends, the layout keeps the windows of its
+terminals, and the next session starts a new shell in each, below its old output. The layout names
+the window of a terminal `terminal/<id>`.
 
 `repl.new` opens a new REPL of the workspace: the Julia REPL, which the Julia host runs in the
 process of the workspace. Its window is a terminal window, named `repl/<id>` in the layout, and
@@ -245,13 +249,14 @@ closing its last window stops the REPL.
 ```bash
 npm test                                          # the shell and the renderers
 node test/check-terminal.mjs pictures             # the terminal alone, with pictures in the folder `pictures`
-julia --project=program -e 'using Pkg; Pkg.test()'    # the program DataBrowserLive
+julia --project=desktop/test -e 'using Pkg; Pkg.instantiate()'    # once
+julia --project=desktop/test desktop/test/runtests.jl              # the desktop app; under xvfb-run on Linux without a display
 ```
 
 The checks start the Julia host `test/host.jl` on a temporary folder. `npm test` checks
 the types, then drives the page in headless Chromium. `test/check-host.mjs` checks the shell, the
 tree, the table, the plot and the value, and `test/check-terminal.mjs` checks the terminal against
-the program DataBrowserLive, which `test/program.mjs` starts without a window: typing, a new size,
+the desktop app DataBrowserLive, which `test/desktop.mjs` starts without a window: typing, a new size,
 50 MB of output and a page that loads again.
 The plots need the web viewer of WgpuMakie, which `julia --project=.. copy-viewer.jl` copies.
 The first run needs the browser of Playwright: `npx playwright install chromium`.

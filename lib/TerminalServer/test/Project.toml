@@ -1,0 +1,8 @@
+[deps]
+HTTP = "cd3eb016-35fb-5094-929b-558a96fad6f3"
+MsgPack = "99f44e22-a591-53d1-9472-aa23ef4bd671"
+TerminalServer = "8c7953ca-b84a-4a67-86a3-ff7458e7db4f"
+Test = "8dfed614-e22c-5e08-85e1-65c5234f0b40"
+
+[sources]
+TerminalServer = {path = ".."}

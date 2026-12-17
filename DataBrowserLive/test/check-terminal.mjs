@@ -1,5 +1,5 @@
-// Checks a terminal against the Julia host and the program DataBrowserLive: starts `host.jl` and
-// the program, which holds the terminals. The check opens a terminal with Alt+T in headless
+// Checks a terminal against the Julia host and the desktop app DataBrowserLive: starts `host.jl` and
+// the desktop app, which holds the terminals. The check opens a terminal with Alt+T in headless
 // Chromium, types into it, floods it with output, and reloads the page.
 // Run with `npm test`. With a folder as argument, the check saves pictures of the terminal there.
 
@@ -12,7 +12,7 @@ import { join } from 'node:path'
 import { createInterface } from 'node:readline'
 import { strict as assert } from 'node:assert'
 import { fileURLToPath } from 'node:url'
-import { startProgram } from './program.mjs'
+import { startProgram } from './desktop.mjs'
 
 const root = fileURLToPath(new URL('../..', import.meta.url))
 const pictures = process.argv[2]

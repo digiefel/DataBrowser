@@ -23,7 +23,7 @@ at a port that the operating system picks: `DataBrowser.port(server)` gives it.
                                    write, request
 ```
 
-`open_browser` asks the program DataBrowserLive for a window, and gives its page the address of the
+`open_browser` asks the desktop app DataBrowserLive for a window, and gives its page the address of the
 WebSocket in the variable `window.databrowser`. A page that
 another site serves cannot connect: the host accepts a connection only from the window, from a page
 of a server on the same computer, such as the development server of DataBrowserLive, and from a
@@ -33,23 +33,23 @@ Every value has an *address*, a string such as `views` or `view/metadata/content
 *revision*, a number that increases each time the value changes;
 [Addresses and revisions](views.md#Addresses-and-revisions) lists them.
 
-The *program DataBrowserLive* holds every window of DataBrowserLive on the computer and the
-*terminal server*, which runs the processes of the terminals and keeps their output. The program
-runs in a process of its own and speaks the runtime interface on a WebSocket of its own, which the
-page connects to directly; its address is in `window.databrowserTerminals`. The page therefore
-sends every address that starts with `terminal/` to the program, and every other address to the
-host:
+The *desktop app DataBrowserLive* holds every window that one Julia process opens, and the
+*terminal server*, which runs the processes of the terminals and keeps their output. The Julia
+process starts it as a child process, and it ends when the last of those windows closes. It speaks
+the runtime interface on a WebSocket of its own, which the page connects to directly; its address is
+in `window.databrowserTerminals`. The page therefore sends every address that starts with
+`terminal/` to the desktop app, and every other address to the host:
 
 ```text
     page of DataBrowserLive ── window.databrowser ──────────▶ the Julia host
-                            ── window.databrowserTerminals ─▶ the program DataBrowserLive
+                            ── window.databrowserTerminals ─▶ the desktop app DataBrowserLive
                                                               terminal/..., window/
 ```
 
-So the terminals keep working while the host is busy, and the shells keep running when the host
-ends. [Terminals](#Terminals) describes the addresses of the terminals, and [Windows](#Windows) those
-of the windows. The program keeps the output of the terminals in the folder `databrowser/terminals`
-of the first Julia depot.
+So the terminals keep working while the host is busy. [Terminals](#Terminals) describes the
+addresses of the terminals, and [Windows](#Windows) those of the windows. The terminals of a
+workspace keep their output in its folder `databrowser.terminals`, which the page gives in
+`window.databrowserTerminalOutputs`.
 
 A value travels as bytes in the answer to a read, also a large array.
 TODO: the host reads a stored array in place, from a file that the host and the client both
@@ -303,7 +303,7 @@ The host answers with the `result`, or with an error.
                                                       ◀─ 4: {"result":{...}}
 ```
 
-The program DataBrowserLive has the requests that [Terminals](#Terminals) and [Windows](#Windows)
+The desktop app DataBrowserLive has the requests that [Terminals](#Terminals) and [Windows](#Windows)
 list, and the Julia host those
 that [Adding and removing views](#Adding-and-removing-views), [REPLs](#REPLs) and
 [Plot windows](#Plot-windows) list.
@@ -343,7 +343,7 @@ The requests of the terminal server:
 
 | Request | At the address | What the server does |
 | --- | --- | --- |
-| `terminal.start` | `terminal/x` | starts the process of the terminal `x`, from the arguments `command`, `args`, `folder`, `env`, `rows`, `columns` and `limit`; a terminal that runs stays as it is |
+| `terminal.start` | `terminal/x` | starts the process of the terminal `x`, from the arguments `command`, `args`, `folder`, `env`, `rows`, `columns`, `limit` and `outputs`, the folder of its output files; a terminal that runs stays as it is |
 | `terminal.stop` | `terminal/x` | stops the process, and deletes the output |
 | `terminal.list` | `terminal/` | gives the terminals that it holds |
 | `server.stop` | `terminal/` | stops every process and ends; the output stays |
@@ -355,11 +355,12 @@ The docstring of the package `TerminalServer` describes the server and its files
 
 ### Windows
 
-The program DataBrowserLive owns the address `window/`. A read gives the numbers of the windows that
-are open, as the kind `array`, and the revision goes up each time a window opens or closes, so a
-host learns when the user closes its window.
+The desktop app DataBrowserLive owns the address `window/`. A read gives the numbers of the windows
+that are open, as the kind `array`, and the revision goes up each time a window opens or closes, so
+a host learns when the user closes its window. A window belongs to the connection that opened it,
+and closes when that connection closes.
 
-| Request | At the address | What the program does |
+| Request | At the address | What the desktop app does |
 | --- | --- | --- |
 | `window.open` | `window/` | opens a window on the page of the folder `folder`, or of the address `url`, with the title `title`, and runs the JavaScript `script` in the page before the page's own scripts; the result is the number of the window |
 | `window.close` | `window/` | closes the window numbered `window` |

@@ -13,11 +13,3 @@ TerminalServer = {path = "../../lib/TerminalServer"}
 
 [compat]
 julia = "1.13"
-
-[extras]
-HTTP = "cd3eb016-35fb-5094-929b-558a96fad6f3"
-MsgPack = "99f44e22-a591-53d1-9472-aa23ef4bd671"
-Test = "8dfdc1ca-b1e6-5c2e-ab3e-7c0aa8ae6e1d"
-
-[targets]
-test = ["HTTP", "MsgPack", "Test"]

@@ -7,7 +7,7 @@ name: window
 
 on:
   push:
-    paths: ["lib/NativeWebViews/**", "lib/TerminalServer/**", "DataBrowserLive/program/**", ".github/workflows/window.yml"]
+    paths: ["lib/NativeWebViews/**", "lib/TerminalServer/**", "DataBrowserLive/desktop/**", ".github/workflows/window.yml"]
   workflow_dispatch:
 
 jobs:
@@ -69,10 +69,10 @@ jobs:
           version: "1.13"
       - name: Compile DataBrowserLive with juliac --trim=safe
         run: |
-          julia --startup-file=no --project=DataBrowserLive/program -e 'using Pkg; Pkg.instantiate()'
+          julia --startup-file=no --project=DataBrowserLive/desktop -e 'using Pkg; Pkg.instantiate()'
           julia --startup-file=no --project=juliac -e 'using Pkg; Pkg.add("JuliaC")'
           julia --startup-file=no --project=juliac -e 'using JuliaC; JuliaC.main(ARGS)' -- \
-            --output-exe databrowser-live --trim=safe --experimental --jl-option threads=2 --bundle bundle DataBrowserLive/program
+            --output-exe databrowser-live --trim=safe --experimental --jl-option threads=2 --bundle bundle DataBrowserLive/desktop
           ls -l bundle/bin
       - name: Start the compiled program without a display
         # The program prints the address of its WebSocket, then ends when no client connects
@@ -98,7 +98,9 @@ jobs:
         with:
           version: "1.13"
       - name: Test TerminalServer
-        run: julia --startup-file=no --project=lib/TerminalServer -e 'using Pkg; Pkg.test()'
+        run: |
+          julia --startup-file=no --project=lib/TerminalServer/test -e 'using Pkg; Pkg.instantiate()'
+          julia --startup-file=no --project=lib/TerminalServer/test lib/TerminalServer/test/runtests.jl
       - name: Compile TerminalServer with juliac --trim=safe and test the compiled program
         run: |
           julia --startup-file=no --project=lib/TerminalServer -e 'using Pkg; Pkg.instantiate()'
@@ -107,4 +109,4 @@ jobs:
             --output-exe terminal-server --trim=safe --experimental --jl-option threads=2 --bundle bundle lib/TerminalServer
           program="$PWD/bundle/bin/terminal-server"
           if [ "$RUNNER_OS" = Windows ]; then program="$(cygpath -w "$program.exe")"; fi
-          TERMINAL_SERVER_PROGRAM="$program" julia --startup-file=no --project=lib/TerminalServer -e 'using Pkg; Pkg.test()'
+          TERMINAL_SERVER_PROGRAM="$program" julia --startup-file=no --project=lib/TerminalServer/test lib/TerminalServer/test/runtests.jl

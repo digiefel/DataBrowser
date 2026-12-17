@@ -39,14 +39,15 @@ const fresh = () => crypto.randomUUID().slice(0, 8)
 /** A change of the windows, as undo and redo take it: the layout before and after it, and the focused window in each. */
 type Step = { before: Layout | undefined; after: Layout | undefined; focused: [string, string] }
 
-// The window of the program DataBrowserLive gives its page two addresses: the Julia host's, for
-// the workspace, and the program's own, for the terminals, as well as the folder of the workspace,
-// where terminals start.
+// The window of the desktop app DataBrowserLive gives its page two addresses: the Julia host's, for
+// the workspace, and the desktop app's own, for the terminals. It also gives the folder of the
+// workspace, where terminals start, and the folder where terminals keep their output.
 declare global {
   interface Window {
     databrowser?: string
     databrowserTerminals?: string
     databrowserFolder?: string
+    databrowserTerminalOutputs?: string
   }
 }
 if (!window.databrowser) throw new Error('The page needs the address of a Julia host in window.databrowser')

@@ -108,7 +108,7 @@ Users and agents, but agents especially, build on a small, fixed set of verbs: d
 
 The desktop client's shell and its own renderers are web components: the web has the most expressive ecosystem, and hot reloading is ordinary there.
 
-The program DataBrowserLive hosts them: a Julia program compiled with `juliac --trim`, which opens windows with the operating system's web view and runs the processes of the terminals. The Julia host starts it. The plot view's renderer is written in Rust with wgpu. The same code runs natively and in WebAssembly, where it draws with WebGPU. Electron is not used.
+The desktop app DataBrowserLive hosts them: a Julia program compiled with `juliac --trim`, which opens windows with the operating system's web view and runs the processes of the terminals. Each Julia host starts its own. The plot view's renderer is written in Rust with wgpu. The same code runs natively and in WebAssembly, where it draws with WebGPU. Electron is not used.
 
 ## Export
 

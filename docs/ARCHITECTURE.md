@@ -22,8 +22,8 @@ package inside it. A dotted arrow from A to B means A calls generic functions wh
 defines. A double arrow joins two programs communicating over a WebSocket. Edge labels name key types
 and functions, `@timed_dbg` marks instrumentation hooks for `DataBrowserProfiling`, and 🦆 marks
 DuckDB. Grafico and WgpuMakie live in repositories of their own, which the `[sources]` of
-`Project.toml` name. The programs written in Rust and TypeScript, DataBrowserLive and the viewers of
-WgpuMakie, come prebuilt: GitHub Actions builds them for each version of their package, and Pkg
+`Project.toml` name. DataBrowserLive and the viewers of WgpuMakie, programs written in Julia, Rust and TypeScript, come
+prebuilt: GitHub Actions builds them for each version of their package, and Pkg
 installs them as artifacts, files that a package lists in its `Artifacts.toml`.
 
 ```mermaid
@@ -1140,8 +1140,8 @@ through the *runtime interface*, a MessagePack and Arrow IPC protocol
 ```
 
 `DataBrowserLive` is the desktop client: a web page in TypeScript, which `open_browser` shows in a
-window of the program DataBrowserLive, a Julia program that holds every window and terminal of the
-computer and shows each page in the system's web view. Its *shell* manages
+window of the desktop app DataBrowserLive, a compiled Julia program that holds the windows and
+terminals of one Julia process and shows each page in the system's web view. Its *shell* manages
 tiling *windows* (screen panes that each display one view), the *layout* (saved in the workspace at
 address `layout`), commands, and key bindings, while each *renderer* draws one view kind (such as
 `:tree`, `:plot` or `:table`), or a terminal, which the client runs itself. The host gives each plot

@@ -7,4 +7,6 @@ test/*
 
 docs/build/
 docs/generated/
-DataBrowserLive/program/Manifest.toml
+DataBrowserLive/desktop/Manifest.toml
+lib/*/test/Manifest.toml
+DataBrowserLive/desktop/test/Manifest.toml

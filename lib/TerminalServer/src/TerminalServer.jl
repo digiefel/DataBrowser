@@ -128,11 +128,19 @@ and [`busy`](@ref).
 struct NoWindows end
 
 """
-    window_request(windows, name::String, arguments::Value) -> Value
+    window_request(windows, connection::Connection, name::String, arguments::Value) -> Value
 
-Answer the request `name` at the address `window/`, such as `window.open`, and give its result.
+Answer the request `name` that `connection` sent at the address `window/`, such as `window.open`,
+and give its result.
 """
-window_request(::NoWindows, name::String, arguments::Value)::Value = error("unknown request " * name)
+window_request(::NoWindows, ::Connection, name::String, arguments::Value)::Value = error("unknown request " * name)
+
+"""
+    connection_closed(windows, connection::Connection)
+
+Called when `connection` has closed, so that `windows` can close the windows that it opened.
+"""
+connection_closed(::NoWindows, ::Connection) = nothing
 
 """
     busy(windows) -> Bool
@@ -327,9 +335,12 @@ function start(server::Server, id::String, arguments::Value)::Value
         env = Dict{String,String}(key => text(value) for (key, value) in zip(variables.keys, variables.items))
         rows, columns = setting(arguments, "rows", 24), setting(arguments, "columns", 80)
         limit = setting(arguments, "limit", 1 << 30)
+        ## The output goes to the folder that the request names, such as a folder of the project,
+        ## where it is still there when the terminal starts again in a later session.
+        outputs = setting(arguments, "outputs", server.folder)
         terminal = if old === nothing
             Terminal(id, command, args, folder, env, rows, columns, 0, nothing, 0,
-                     Output(joinpath(server.folder, id * ".output"), limit), nothing, Channel{Vector{UInt8}}(0))
+                     Output(joinpath(outputs, id * ".output"), limit), nothing, Channel{Vector{UInt8}}(0))
         else
             old.command, old.args, old.folder, old.env, old.rows, old.columns = command, args, folder, env, rows, columns
             old.output.limit = limit
@@ -413,8 +424,8 @@ function write_value(server::Server, address::String, value::Value)
     return nothing
 end
 
-# Do what `name` asks at `address`, and give the result.
-function request(server::Server, address::String, name::String, arguments::Value)::Value
+# Do what `name` asks at `address` for `connection`, and give the result.
+function request(server::Server, connection::Connection, address::String, name::String, arguments::Value)::Value
     id = startswith(address, "terminal/") ? String(chopprefix(address, "terminal/")) : ""
     named = !isempty(id) && !occursin('/', id)
     if name == "terminal.start"
@@ -430,7 +441,7 @@ function request(server::Server, address::String, name::String, arguments::Value
         server.stopping = true
         return Value()
     elseif address == "window/"
-        result = window_request(server.windows, name, arguments)
+        result = window_request(server.windows, connection, name, arguments)
         notify(server, "window/")
         return result
     end
@@ -464,7 +475,7 @@ function handle(server::Server, connection::Connection, bytes::Vector{UInt8})
         elseif op == "write"
             write_value(server, address, field(message, "value"))
         elseif op == "request"
-            result = request(server, address, text(field(message, "name")), field(message, "arguments"))
+            result = request(server, connection, address, text(field(message, "name")), field(message, "arguments"))
             answer!(connection, id, map_value("result" => result))
         else
             error("unknown op " * op)
@@ -577,7 +588,8 @@ function serve(server::Server, socket::TCP.Conn)
     catch
         ## The page left.
     finally
-        @lock server.lock filter!(!=(connection), server.connections)
+        @lock server.lock filter!(other -> other !== connection, server.connections)
+        connection_closed(server.windows, connection)
         close(connection.answers)
         close(socket)
     end
