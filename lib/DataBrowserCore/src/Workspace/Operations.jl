@@ -213,15 +213,16 @@ function stop!(workspace::Workspace)::Nothing
     close(fetch(items.table))
     try
         ## A workspace that closes before it finished opening has not read all its values, so the
-        ## stores keep every value.
-        if workspace.cache.persistent && workspace.pending_sources === nothing
+        ## stores keep every value; its catalog closes all the same, with its stamp.
+        opened = workspace.pending_sources === nothing
+        if workspace.cache.persistent
             ## A session that closes deletes each value that it replaced, so only a session that ended
             ## in another way, such as a killed Julia, leaves earlier versions of values in the
             ## stores. After such a session, the
             ## stores delete those versions now, which takes the time of every value.
             ## TODO: a session with `cache=false` can leave earlier versions too.
             catalog, live = workspace.catalog, Dict{Type,Set{UInt64}}()
-            if workspace.catalog_file !== nothing && !workspace.catalog_file.closed
+            if opened && workspace.catalog_file !== nothing && !workspace.catalog_file.closed
                 for v in eachkey(ItemKey, catalog.values)
                     catalog.value_revision[v] == 0 || push!(get!(Set{UInt64}, live, catalog.value_type[v]), catalog.value_revision[v])
                 end
@@ -231,7 +232,10 @@ function stop!(workspace::Workspace)::Nothing
         end
         close(workspace.stores)
     finally
-        foreach(opened -> close_source!(opened.source), workspace.sources)
+        ## The sources of a workspace whose opening failed are still in `pending_sources`.
+        sources = AbstractDataSource[opened.source for opened in workspace.sources]
+        workspace.pending_sources === nothing || append!(sources, workspace.pending_sources)
+        foreach(close_source!, unique!(objectid, sources))
     end
     return nothing
 end
