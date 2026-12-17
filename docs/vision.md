@@ -301,7 +301,10 @@ DataBrowserCore    → API, Annotations, Cache : the workspace and its commands
                    needing heavy dependencies (audio, say) live in extension packages
 DataBrowserPlots   → API, Core, Grafico : plot registration, high-level plot APIs and the plot view.
                    Registering a plot needs no Makie backend
-Grafico            (+ NonlinearSolve) : the grammar of `@plot` and the least-squares solver of `fit`
+Grafico            (+ NonlinearSolve) : the grammar of `@plot` and the least-squares solver of `fit`,
+                   in a repository of its own
+WgpuMakie          the Makie backend that draws with wgpu, in a window or, compiled to WebAssembly,
+                   in a page of DataBrowserLive; in a repository of its own
 DataBrowserCLI     → API, Core : a command-line frontend over the same commands (may come later)
 DataBrowser        → the packages above : umbrella / install target for projects of the recipes
                    dialect; exports that dialect, opening a workspace and the browser, and plot

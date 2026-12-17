@@ -15,7 +15,7 @@
 //
 // The toolbar and the editor panel of the viewer take part of the window, and the figure the rest.
 
-import { openViewer } from '../../lib/WgpuMakie/web/viewer.js'
+import { openViewer } from '../viewer/viewer.js'
 import { commands } from './commands'
 import { pick } from './picker'
 import { renderer } from './renderer'

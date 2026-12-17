@@ -21,14 +21,16 @@ A solid arrow from A to B means A depends on B to build, and an arrow to a box a
 package inside it. A dotted arrow from A to B means A calls generic functions whose methods B
 defines. A double arrow joins two programs communicating over a socket. Edge labels name key types
 and functions, `@timed_dbg` marks instrumentation hooks for `DataBrowserProfiling`, and 🦆 marks
-DuckDB.
+DuckDB. Grafico and WgpuMakie live in repositories of their own, which the `[sources]` of
+`Project.toml` name.
 
 ```mermaid
 flowchart TB
     live["<b>DataBrowserLive</b><br/>desktop client, in TypeScript and Tauri<br/>windows, commands, renderers"]
     db["<b>DataBrowser</b><br/>install target<br/>re-exports the public API<br/>serve: the runtime interface"]
     prof["<b>DataBrowserProfiling</b><br/>internal tooling"]
-    grafico["<b>Grafico</b><br/>the grammar of @plot<br/>least-squares solver of fit"]
+    grafico["<b>Grafico</b>, own repository<br/>the grammar of @plot<br/>least-squares solver of fit"]
+    wgpu["<b>WgpuMakie</b>, own repository<br/>Makie backend drawn with wgpu<br/>viewer for windows and web pages"]
 
     subgraph projects["Project code"]
         recipes["<b>DataBrowserRecipes</b><br/>user-friendly register_*! API"]
@@ -53,6 +55,8 @@ flowchart TB
     db --> plots
     db --> host
     db --> contracts
+    db --> wgpu
+    live -->|"web viewer"| wgpu
     plots -->|"ItemTable<br/>Computation<br/>evaluate"| core
     plots --> grafico
     plots --> api
