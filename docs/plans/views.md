@@ -1073,19 +1073,32 @@ These smaller variants of the proposed model were also considered:
 
    So the plot is a workspace view, and DataBrowserPlots repeats for it what Core does for the
    other views. The open question is how a view asks for the data and the metadata of several
-   items, and only the parts it uses, while Core does the waiting and the loading. A second question
-   joins it: the host draws a plot with Makie and sends it, while the client draws a table itself, so
-   zoom, hover and the plot editor run on different sides.
+   items, and only the parts it uses, while Core does the waiting and the loading.
+2. **Who draws a view, the host or the client.** Today the two draw differently:
 
-2. **Zoom and scrolling between items.** In this proposal, all values of the same type in a
+   ```text
+   plot:   Julia host: data ──▶ Makie figure ──▶ WgpuMakie messages ──▶ client: viewer draws them
+           zoom, hover, plot editor: in the viewer, and each zoom or edit goes back to the host
+   table:  Julia host: data ──▶ client: renderer in TypeScript draws the rows
+           scrolling: in the client, which reads the next rows from the host
+   ```
+
+   A view drawn by the host is one Julia function, but every interaction that changes it waits for
+   the host, and each window needs a figure of its own in the host (the addresses `plot/<id>`). A
+   view drawn by the client answers at once, but its author writes it in the client's language, for
+   each client, and the host has to send it its values in a form that client reads. Neither fits
+   every view: an I–V plot with fits wants Julia, a table of a million rows wants to scroll in the
+   client. The open question is how one view contract covers both, and how an author chooses
+   without writing a view twice.
+3. **Zoom and scrolling between items.** In this proposal, all values of the same type in a
    `SmartView` share them. They stay as they are when another item is selected, which helps to
    compare similar signals or images. The other choice is to save them for each item. Each one then
    opens where the person left it, but the settings file grows with each item viewed.
-3. **Conditions that are turned off.** Today, a condition with `show="show"` stays saved but
+4. **Conditions that are turned off.** Today, a condition with `show="show"` stays saved but
    changes nothing. In this proposal, the filter holds only conditions that apply, and a window keeps the
    ones that are turned off until it closes. To keep them after reopening, they need a second list
    in the state, which scripts can also change.
-4. **What a client sends to filter and sort a view.** This proposal has the client send the lists of
+5. **What a client sends to filter and sort a view.** This proposal has the client send the lists of
    [4.2](#42-the-rules), and Core writes the SQL for `catalog.duckdb`. The other choice is that a
    client such as DBLive builds the SQL itself from what the person picks in its sort and filter
    builder. Core then needs to give clients the names of its tables and columns.
