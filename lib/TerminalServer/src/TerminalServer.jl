@@ -85,7 +85,8 @@ end
 
 The settings and the state of one terminal. `starts` counts the processes that it started,
 `exit` says how the last one ended, or is `nothing` while it runs, and `resizes` counts the
-changes of size. `input` holds the bytes that wait for the process to read them.
+changes of size. `input` holds the bytes that wait for the process to read them. `current` is the
+folder that the process was last seen in, or "" before the server knows it.
 """
 mutable struct Terminal
     const id::String
@@ -102,7 +103,65 @@ mutable struct Terminal
     process::Union{TerminalProcess,Nothing}
     # TODO: the queue has no limit, so it grows while a process reads nothing.
     input::Channel{Vector{UInt8}}
+    current::String
 end
+
+# The file in the output folder of a terminal that keeps the folder its process was last seen in,
+# so that the terminal starts there again in a later session.
+current_file(terminal::Terminal) = joinpath(terminal.output.folder, "folder")
+
+# Note that the process of `terminal` is in `folder`, and save it when it changed.
+function moved!(terminal::Terminal, folder::String)
+    (isempty(folder) || folder == terminal.current || terminal.output.removed) && return nothing
+    terminal.current = folder
+    write(current_file(terminal), folder)
+    return nothing
+end
+
+# The folder that the last OSC 7 sequence in `bytes` names, or "". Shells send it at each prompt as
+# `ESC ] 7 ; file://host/path`, ended by BEL or by `ESC \`, with the path in percent-encoding.
+function osc7_folder(bytes::AbstractVector{UInt8})::String
+    marker = codeunits("\e]7;file://")
+    found = ""
+    i = 1
+    while true
+        range = findnext(marker, bytes, i)
+        range === nothing && return found
+        start = findnext(==(UInt8('/')), bytes, last(range) + 1)
+        start === nothing && return found
+        stop = start
+        while stop <= length(bytes) && bytes[stop] != 0x07 && bytes[stop] != 0x1b
+            stop += 1
+        end
+        stop > length(bytes) && return found
+        path = percent_decoded(view(bytes, start:stop-1))
+        ## A Windows path arrives as /C:/Users/....
+        @static if Sys.iswindows()
+            length(path) >= 3 && path[3] == ':' && (path = replace(path[2:end], '/' => '\\'))
+        end
+        found = path
+        i = stop
+    end
+end
+
+function percent_decoded(bytes::AbstractVector{UInt8})::String
+    decoded = UInt8[]
+    i = 1
+    while i <= length(bytes)
+        if bytes[i] == UInt8('%') && i + 2 <= length(bytes)
+            value = tryparse(UInt8, String(bytes[i+1:i+2]); base=16)
+            if value !== nothing
+                push!(decoded, value)
+                i += 3
+                continue
+            end
+        end
+        push!(decoded, bytes[i])
+        i += 1
+    end
+    return String(decoded)
+end
+
 
 """The revision of the status: each start and each exit adds one."""
 status_revision(terminal::Terminal) = 2 * terminal.starts - (terminal.exit === nothing ? 1 : 0)
@@ -291,7 +350,10 @@ function save_output(server::Server, terminal::Terminal, process::TerminalProces
     while true
         count = read_output!(process, bytes)
         count == 0 && break
-        @lock server.lock append!(terminal.output, view(bytes, 1:count))
+        @lock server.lock begin
+            append!(terminal.output, view(bytes, 1:count))
+            moved!(terminal, osc7_folder(view(bytes, 1:count)))
+        end
         notify(server, "terminal/" * terminal.id * "/output")
     end
     exit = exited(process)
@@ -328,8 +390,11 @@ function start(server::Server, id::String, arguments::Value)::Value
     @lock server.lock begin
         old = get(server.terminals, id, nothing)
         old !== nothing && old.process !== nothing && return describe(old)
-        command = setting(arguments, "command", default_shell())
+        command = setting(arguments, "command", "")
         args = String[text(argument) for argument in field(arguments, "args").items]
+        if isempty(command)
+            command, args = default_shell(), default_arguments()
+        end
         folder = setting(arguments, "folder", pwd())
         variables = field(arguments, "env")
         env = Dict{String,String}(key => text(value) for (key, value) in zip(variables.keys, variables.items))
@@ -339,8 +404,16 @@ function start(server::Server, id::String, arguments::Value)::Value
         ## where it is still there when the terminal starts again in a later session.
         outputs = setting(arguments, "outputs", server.folder)
         terminal = if old === nothing
+            output = Output(joinpath(outputs, id * ".output"), limit)
+            ## A terminal of an earlier session starts again in the folder its process was last in,
+            ## below its old output. The old output may end inside a program such as vim: leave the
+            ## alternate screen and reset the modes and colors before the new process prints.
+            saved = joinpath(output.folder, "folder")
+            current = isfile(saved) ? read(saved, String) : ""
+            isdir(current) && (folder = current)
+            output.stop > 0 && append!(output, codeunits("\e[?1049l\e[!p\e[0m\r\n"))
             Terminal(id, command, args, folder, env, rows, columns, 0, nothing, 0,
-                     Output(joinpath(outputs, id * ".output"), limit), nothing, Channel{Vector{UInt8}}(0))
+                     output, nothing, Channel{Vector{UInt8}}(0), current)
         else
             old.command, old.args, old.folder, old.env, old.rows, old.columns = command, args, folder, env, rows, columns
             old.output.limit = limit
@@ -620,12 +693,32 @@ function running(folder::String)::String
     end
 end
 
+# Ask the operating system for the folder of the process of each running terminal, every 2 seconds,
+# so that a terminal starts in its last folder in a later session even when its shell sends no
+# OSC 7.
+function follow_folders(server::Server)
+    while !server.stopping
+        Reseau.IOPoll.sleep(2.0)
+        update_folders(server)
+    end
+    return nothing
+end
+
+function update_folders(server::Server)
+    @lock server.lock for terminal in values(server.terminals)
+        process = terminal.process
+        process === nothing || moved!(terminal, current_folder(process))
+    end
+    return nothing
+end
+
 """
     stop_server(server::Server)
 
 Stop every process. The output of each terminal stays in the folder.
 """
 function stop_server(server::Server)
+    update_folders(server)
     @lock server.lock for terminal in values(server.terminals)
         process = terminal.process
         process === nothing || hang_up(process)
@@ -648,6 +741,7 @@ function start_server(folder::String, windows::W)::Tuple{Server{W},Int} where {W
     write(port_file(folder), string(port))
     server = Server(folder, Dict{String,Terminal}(), Connection[], ReentrantLock(), windows, false)
     run_task(@noinline () -> accept_pages(server, listener))
+    run_task(@noinline () -> follow_folders(server))
     return server, port
 end
 

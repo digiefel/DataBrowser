@@ -35,7 +35,6 @@ module DataBrowser
 
 using PrecompileTools
 using Artifacts: @artifact_str
-using Preferences: @load_preference, @set_preferences!
 using SHA: sha1
 
 using DataBrowserAPI

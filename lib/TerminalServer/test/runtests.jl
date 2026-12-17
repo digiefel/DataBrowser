@@ -130,3 +130,56 @@ shows_size(text) = Sys.iswindows() ? occursin(Regex("Lines:" * GAP * "33"), text
         @test !isfile(joinpath(folder, "server.port"))
     end
 end
+
+# The text of the output of terminal `id` so far.
+output_text(page, id, number) = String(ask(page, number, Dict("op" => "read", "address" => "terminal/$id/output", "part" => Dict("range" => [0, 1000000])))["bytes"])
+
+@testset "a terminal starts again in its last folder" begin
+    mktempdir() do folder
+        outputs = joinpath(folder, "outputs")
+        target = mkpath(joinpath(folder, "target"))
+        command = haskey(ENV, "TERMINAL_SERVER_PROGRAM") ? `$(ENV["TERMINAL_SERVER_PROGRAM"])` :
+                  `$(Base.julia_cmd()) --startup-file=no --project=$(dirname(@__DIR__)) -m TerminalServer`
+        program = `$command --folder $(joinpath(folder, "server")) --idle-seconds 30`
+        ## On Windows the default shell, PowerShell, reports its folder with OSC 7; on macOS and Linux
+        ## the server asks the operating system.
+        shell = Sys.iswindows() ? "" : "sh"
+        arguments = Dict("command" => shell, "folder" => folder, "outputs" => outputs, "rows" => 10, "columns" => 60)
+
+        server = open(program)
+        page = Page(readline(server))
+        ask(page, 1, Dict("op" => "request", "address" => "terminal/r", "name" => "terminal.start", "arguments" => arguments))
+        send(page, Dict("op" => "write", "address" => "terminal/r/input", "value" => "echo before\r"))
+        send(page, Dict("op" => "write", "address" => "terminal/r/input", "value" => "cd \"$target\"\r"))
+        saved = joinpath(outputs, "r.output", "folder")
+        found = false
+        for _ in 1:300
+            found = isfile(saved) && samefile(read(saved, String), target)
+            found && break
+            sleep(0.05)
+        end
+        @test found
+        ask(page, 2, Dict("op" => "request", "address" => "terminal/", "name" => "server.stop", "arguments" => Dict()))
+        wait(server)
+
+        ## The next session starts the terminal in the saved folder, below its old output.
+        server = open(program)
+        page = Page(readline(server))
+        started = ask(page, 3, Dict("op" => "request", "address" => "terminal/r", "name" => "terminal.start", "arguments" => arguments))
+        @test samefile(started["result"]["folder"], target)
+        @test occursin("before", output_text(page, "r", 4))
+        ask(page, 5, Dict("op" => "request", "address" => "terminal/", "name" => "server.stop", "arguments" => Dict()))
+        wait(server)
+    end
+end
+
+@testset "the folder in an OSC 7 sequence" begin
+    folder(text) = TerminalServer.osc7_folder(Vector{UInt8}(text))
+    if Sys.iswindows()
+        @test folder("\e]7;file:///C:/Users/a%20b\a") == "C:\\Users\\a b"
+    else
+        @test folder("x\e]7;file://host/tmp/a%20b\aY\e]7;file:///home/u\e\\") == "/home/u"
+        @test folder("x\e]7;file://host/tmp/a%20b\a") == "/tmp/a b"
+    end
+    @test folder("no sequence") == ""
+end

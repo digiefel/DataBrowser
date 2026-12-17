@@ -291,5 +291,20 @@ end
 # The type of a terminal's process on this system.
 const TerminalProcess = ConsoleProcess
 
-# The shell that a terminal runs when its request names no command.
+# The shell that a terminal runs when its request names no command: PowerShell, whose prompt also
+# sends the current folder as an OSC 7 sequence, after the user's profile has set the prompt.
 default_shell()::String = "powershell.exe"
+default_arguments()::Vector{String} = String["-NoLogo", "-NoExit", "-Command", raw"""
+    $databrowserPrompt = $function:prompt
+    function prompt {
+        $folder = $executionContext.SessionState.Path.CurrentLocation.ProviderPath -replace '\\', '/'
+        "$([char]27)]7;file:///$folder$([char]7)" + (& $databrowserPrompt)
+    }"""]
+
+"""
+    current_folder(process::ConsoleProcess) -> String
+
+The folder that `process` is in. Windows does not tell it, so the server learns it from the OSC 7
+sequences that the process prints, and this gives "".
+"""
+current_folder(process::ConsoleProcess)::String = ""

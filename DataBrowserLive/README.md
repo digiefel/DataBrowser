@@ -193,13 +193,13 @@ Linux and for Windows, each time the version in `Project.toml` is raised. The ex
 julia --project=examples --threads=auto examples/live.jl    # from the repository
 ```
 
-To work on the client, build the page, and make `open_browser` show your build and run the desktop app
-from its source in `desktop/`. The setting takes effect when Julia starts again:
+When DataBrowser runs from a checkout of this repository, as in the example above, `open_browser`
+shows the page built in `dist` and runs the desktop app from its source in `desktop/`, so build the
+page first, and again after each change:
 
 ```bash
 npm install
 npm run build
-julia --project=.. -e 'using DataBrowser; DataBrowser.use_local_build!()'
 ```
 
 The build copies the web viewer of WgpuMakie, which draws the plots, with `copy-viewer.jl`. The

@@ -170,5 +170,29 @@ close_terminal(process::PTYProcess) = (close(process.fd); nothing)
 # The type of a terminal's process on this system.
 const TerminalProcess = PTYProcess
 
-# The shell that a terminal runs when its request names no command: the user's login shell.
+# The shell that a terminal runs when its request names no command: the user's login shell, with no
+# arguments.
 default_shell()::String = get(ENV, "SHELL", "sh")
+default_arguments()::Vector{String} = String[]
+
+"""
+    current_folder(process::PTYProcess) -> String
+
+The folder that `process` is in, as the operating system tells it, or "" when it cannot.
+"""
+function current_folder(process::PTYProcess)::String
+    @static if Sys.isapple()
+        ## proc_pidinfo with PROC_PIDVNODEPATHINFO gives two vnode_info_path structures, of 152 bytes
+        ## of vnode_info then 1024 bytes of path each: the current folder, then the root folder.
+        info = zeros(UInt8, 2352)
+        count = ccall(:proc_pidinfo, Cint, (Cint, Cint, UInt64, Ptr{UInt8}, Cint), process.pid, 9, 0, info, length(info))
+        count == length(info) || return ""
+        return GC.@preserve info unsafe_string(pointer(info) + 152)
+    else
+        return try
+            readlink("/proc/" * string(process.pid) * "/cwd")
+        catch
+            ""
+        end
+    end
+end
