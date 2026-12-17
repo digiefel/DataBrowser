@@ -229,14 +229,16 @@ function open!(windows::PlotWindows, id::String, view::AbstractString, size::Tup
         screen === nothing || close(screen)
     end
 
-    ## The revision of the content of the view, of the file of its plot and of the code of its plot
+    ## The revision of the content of the view, the file of its plot and the code of its plot
     ## when the window last read the view, and after the changes that the window itself made. The
     ## window reads the view again when one of them is another. The code of the plot is that of
     ## the functions it calls, so a new method elsewhere, such as in the plot editor, changes nothing.
     content = "view/$view/content"
     read_at = nothing
     plot = nothing
-    stamp() = (revision(workspace, content), isempty(followed) ? 0 : revision(workspace, "file/$followed"),
+    ## The text of the file stands for its revision, which follows a write only once the folder
+    ## monitor has seen it.
+    stamp() = (revision(workspace, content), isempty(followed) ? UInt(0) : hash(read(workspace, "file/$followed").text),
         plot === nothing ? UInt(0) : code_revision(Any[plot]).hash)
     ## Whether the plot editor is open. It stays open in the next figure, such as for other items,
     ## and opens by itself on a plot that has no lines yet.
