@@ -57,7 +57,7 @@ function run_window(folder::String, script::String; timeout = 60)
     reader = @async readlines(output)
     if timedwait(() -> process_exited(process), timeout) == :timed_out
         kill(process)
-        error("The window did not quit within $timeout seconds")
+        error("The window did not quit within $timeout seconds. It printed:\n" * join(fetch(reader), "\n"))
     end
     return fetch(reader), time() - started
 end

@@ -27,6 +27,8 @@ jobs:
           version: "1.13"
       - name: Test
         shell: bash
+        env:
+          DATABROWSER_WINDOW_TRACE: "1"
         run: |
           command="julia --startup-file=no --project=lib/DataBrowserWindow lib/DataBrowserWindow/test/runtests.jl"
           if [ "$RUNNER_OS" = Linux ]; then xvfb-run -a $command; else $command; fi

@@ -49,8 +49,6 @@ const HOST = "$SCHEME.localhost"
 const OPTIONS = Ref{Options}()
 const WINDOW = Ref{Ptr{Cvoid}}(C_NULL)
 const CONTROLLER = Ref{Ptr{Cvoid}}(C_NULL)
-"""The memory of the COM objects that this program makes, kept for the life of the process."""
-const COM_OBJECTS = Vector{Vector{Ptr{Cvoid}}}()
 
 """
     wide(text::String) -> Vector{UInt16}
@@ -79,29 +77,60 @@ The function pointer at `position` of the vtable of the COM object `object`, cou
 """
 method(object::Ptr{Cvoid}, position::Int) = unsafe_load(unsafe_load(Ptr{Ptr{Ptr{Cvoid}}}(object)), position + 1)
 
+const IID_IUNKNOWN = GUID(0x00000000, 0x0000, 0x0000, (0xC0, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x46))
+const IID_ENVIRONMENT_COMPLETED = GUID(0x4E8A3389, 0xC9D8, 0x4BD2, (0xB6, 0xB5, 0x12, 0x4F, 0xEE, 0x6C, 0xC1, 0x4D))
+const IID_CONTROLLER_COMPLETED = GUID(0x6C4819F3, 0xC9B7, 0x4260, (0x81, 0x27, 0xC9, 0xF5, 0xBD, 0xE7, 0xF6, 0x8C))
+const IID_WEB_MESSAGE_RECEIVED = GUID(0x57213F19, 0x00E6, 0x49FA, (0x8E, 0x07, 0x89, 0x8E, 0xA0, 0x1E, 0xCB, 0xD2))
+
+"""A COM object of this program: its vtable, then the identifier of the one interface it has."""
+struct ComObject
+    vtable::Ptr{Ptr{Cvoid}}
+    interface::GUID
+end
+
 # The three methods that every COM object has. The objects of this program live as long as the
-# process, so they count no references, and every interface asked for is the object itself.
-function query_interface(object::Ptr{Cvoid}, interface::Ptr{GUID}, result::Ptr{Ptr{Cvoid}})::HRESULT
-    unsafe_store!(result, object)
-    return 0
+# process, so they count no references. An object gives itself for IUnknown and for its own
+# interface, and refuses every other one with E_NOINTERFACE.
+function query_interface(object::Ptr{ComObject}, interface::Ptr{GUID}, result::Ptr{Ptr{Cvoid}})::HRESULT
+    asked = unsafe_load(interface)
+    if asked == IID_IUNKNOWN || asked == unsafe_load(object).interface
+        unsafe_store!(result, Ptr{Cvoid}(object))
+        return 0
+    end
+    unsafe_store!(result, C_NULL)
+    return reinterpret(Int32, 0x80004002)
 end
 add_reference(object::Ptr{Cvoid})::UInt32 = 1
 release(object::Ptr{Cvoid})::UInt32 = 1
 
-"""
-    com_object(invoke::Ptr{Cvoid}) -> Ptr{Cvoid}
+const COM_VTABLES = Vector{Vector{Ptr{Cvoid}}}()
+const COM_OBJECTS = Vector{Vector{ComObject}}()
 
-A COM object with one method beyond the first three, `Invoke`, as every WebView2 handler has.
 """
-function com_object(invoke::Ptr{Cvoid})::Ptr{Cvoid}
-    vtable = Ptr{Cvoid}[@cfunction(query_interface, HRESULT, (Ptr{Cvoid}, Ptr{GUID}, Ptr{Ptr{Cvoid}})),
+    com_object(interface::GUID, invoke::Ptr{Cvoid}) -> Ptr{Cvoid}
+
+A COM object with the interface `interface`, which has one method beyond the first three,
+`Invoke`, as every WebView2 handler has.
+"""
+function com_object(interface::GUID, invoke::Ptr{Cvoid})::Ptr{Cvoid}
+    vtable = Ptr{Cvoid}[@cfunction(query_interface, HRESULT, (Ptr{ComObject}, Ptr{GUID}, Ptr{Ptr{Cvoid}})),
                         @cfunction(add_reference, UInt32, (Ptr{Cvoid},)),
                         @cfunction(release, UInt32, (Ptr{Cvoid},)),
                         invoke]
-    object = Ptr{Cvoid}[pointer(vtable)]
-    push!(COM_OBJECTS, vtable, object)
-    return pointer(object)
+    object = [ComObject(pointer(vtable), interface)]
+    push!(COM_VTABLES, vtable)
+    push!(COM_OBJECTS, object)
+    return Ptr{Cvoid}(pointer(object))
 end
+
+"""
+    trace(text::String)
+
+Print a step of the start of WebView2 on standard error, when the environment variable
+`DATABROWSER_WINDOW_TRACE` is set.
+"""
+trace(text::String) = TRACE[] && println(Core.stderr, "DataBrowserWindow: ", text)
+const TRACE = Ref(false)
 
 """
     quit_application()
@@ -129,6 +158,7 @@ function window_procedure(window::Ptr{Cvoid}, message::UInt32, wparam::UInt, lpa
 end
 
 function received_web_message(handler::Ptr{Cvoid}, sender::Ptr{Cvoid}, arguments::Ptr{Cvoid})::HRESULT
+    trace("received a message")
     text = Ref{Ptr{UInt16}}(C_NULL)
     ccall(method(arguments, 5), HRESULT, (Ptr{Cvoid}, Ref{Ptr{UInt16}}), arguments, text)  # TryGetWebMessageAsString
     if text[] != C_NULL
@@ -140,6 +170,7 @@ function received_web_message(handler::Ptr{Cvoid}, sender::Ptr{Cvoid}, arguments
 end
 
 function created_controller(handler::Ptr{Cvoid}, result::HRESULT, controller::Ptr{Cvoid})::HRESULT
+    trace("created the controller: HRESULT " * string(result))
     if result != 0 || controller == C_NULL
         println(Core.stderr, "Failed to create the WebView2 controller: HRESULT ", result)
         quit_application()
@@ -160,7 +191,7 @@ function created_controller(handler::Ptr{Cvoid}, result::HRESULT, controller::Pt
           webview[], wide(page_script(options, "window.chrome.webview.postMessage(text)")), C_NULL)
     token = Ref{Int64}(0)
     ccall(method(webview[], 34), HRESULT, (Ptr{Cvoid}, Ptr{Cvoid}, Ref{Int64}),  # add_WebMessageReceived
-          webview[], com_object(@cfunction(received_web_message, HRESULT, (Ptr{Cvoid}, Ptr{Cvoid}, Ptr{Cvoid}))), token)
+          webview[], com_object(IID_WEB_MESSAGE_RECEIVED, @cfunction(received_web_message, HRESULT, (Ptr{Cvoid}, Ptr{Cvoid}, Ptr{Cvoid}))), token)
 
     url = options.url
     if !isempty(options.folder)
@@ -172,18 +203,20 @@ function created_controller(handler::Ptr{Cvoid}, result::HRESULT, controller::Pt
         url = "https://" * HOST * "/index.html"
     end
     fit_webview()
-    ccall(method(webview[], 5), HRESULT, (Ptr{Cvoid}, Ptr{UInt16}), webview[], wide(url))  # Navigate
+    navigated = ccall(method(webview[], 5), HRESULT, (Ptr{Cvoid}, Ptr{UInt16}), webview[], wide(url))  # Navigate
+    trace("navigated to " * url * ": HRESULT " * string(navigated))
     return 0
 end
 
 function created_environment(handler::Ptr{Cvoid}, result::HRESULT, environment::Ptr{Cvoid})::HRESULT
+    trace("created the environment: HRESULT " * string(result))
     if result != 0 || environment == C_NULL
         println(Core.stderr, "Failed to start WebView2: HRESULT ", result)
         quit_application()
         return 0
     end
     ccall(method(environment, 3), HRESULT, (Ptr{Cvoid}, Ptr{Cvoid}, Ptr{Cvoid}),  # CreateCoreWebView2Controller
-          environment, WINDOW[], com_object(@cfunction(created_controller, HRESULT, (Ptr{Cvoid}, HRESULT, Ptr{Cvoid}))))
+          environment, WINDOW[], com_object(IID_CONTROLLER_COMPLETED, @cfunction(created_controller, HRESULT, (Ptr{Cvoid}, HRESULT, Ptr{Cvoid}))))
     return 0
 end
 
@@ -220,12 +253,15 @@ closes or the page sends `"quit"`.
 """
 function run_application(options::Options)
     OPTIONS[] = options
+    TRACE[] = haskey(ENV, "DATABROWSER_WINDOW_TRACE")
     library = webview2_library()
+    trace("WebView2 library: " * library)
     if isempty(library) || !isfile(library)
         println(Core.stderr, "WebView2 is not installed: get it from https://developer.microsoft.com/microsoft-edge/webview2/")
         return nothing
     end
-    ccall((:CoInitializeEx, "ole32"), HRESULT, (Ptr{Cvoid}, UInt32), C_NULL, 0x2)  # apartment-threaded
+    initialized = ccall((:CoInitializeEx, "ole32"), HRESULT, (Ptr{Cvoid}, UInt32), C_NULL, 0x2)  # apartment-threaded
+    trace("initialized COM: HRESULT " * string(initialized))
     # Per-monitor DPI awareness: the window is sharp on every screen.
     ccall((:SetProcessDpiAwarenessContext, "user32"), Cint, (Ptr{Cvoid},), reinterpret(Ptr{Cvoid}, -4))
 
@@ -253,9 +289,11 @@ function run_application(options::Options)
                    "CreateWebViewEnvironmentWithOptionsInternal")
     # Arguments: check for a running instance, runtime type 0 (installed), the profile folder, no
     # options, and the handler that receives the environment.
-    ccall(create, HRESULT, (Bool, Cint, Ptr{UInt16}, Ptr{Cvoid}, Ptr{Cvoid}), true, 0, wide(data), C_NULL,
-          com_object(@cfunction(created_environment, HRESULT, (Ptr{Cvoid}, HRESULT, Ptr{Cvoid}))))
+    trace("window " * string(UInt(WINDOW[])) * ", library handle " * string(UInt(handle)) * ", function " * string(UInt(create)))
+    started = ccall(create, HRESULT, (Bool, Cint, Ptr{UInt16}, Ptr{Cvoid}, Ptr{Cvoid}), true, 0, wide(data), C_NULL,
+          com_object(IID_ENVIRONMENT_COMPLETED, @cfunction(created_environment, HRESULT, (Ptr{Cvoid}, HRESULT, Ptr{Cvoid}))))
 
+    trace("started the environment: HRESULT " * string(started))
     message = zeros(UInt8, 64)  # Windows' MSG
     while ccall((:GetMessageW, "user32"), Cint, (Ptr{UInt8}, Ptr{Cvoid}, UInt32, UInt32), message, C_NULL, 0, 0) > 0
         ccall((:TranslateMessage, "user32"), Cint, (Ptr{UInt8},), message)
