@@ -7,6 +7,9 @@
 #                 │                 └─ standard input, output and error of the process
 #                 └─ the bytes that the process prints, and the keys that it reads
 # ```
+#
+# TODO: Windows has no PTY of this kind, so a terminal fails to start there. Use ConPTY, the
+# pseudo console of Windows (CreatePseudoConsole), with a pipe for each direction.
 
 const O_RDWR = Cint(2)
 const O_NOCTTY = Sys.isapple() ? Cint(0x20000) : Cint(0o400)

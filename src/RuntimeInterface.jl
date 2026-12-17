@@ -80,15 +80,6 @@ held(cell) = JSON.json(cell)
 # Whether `held` gives the JSON text of `cell`.
 encoded(cell) = !(cell isa Union{Missing,Real,AbstractString,Symbol,AbstractVector})
 
-# The start of the path of each socket of the project that `workspace` opened, such as
-# `/tmp/databrowser-501/0f3a…`, where 501 is the number of the user. A project has the same sockets
-# each time it opens. The operating system limits the path of a socket to about 100 bytes, so the
-# path holds a hash of the folder and the name of the project, whatever their length.
-function sockets(workspace)::String
-    project = realpath(workspace.folder) * "\n" * DataBrowserAPI.project_name(workspace.project)
-    return "/tmp/databrowser-$(Libc.getuid())/" * bytes2hex(DataBrowserCore.Workspace.sha1(project))[1:16]
-end
-
 # Bytes that MessagePack writes as one binary field: a vector, or the bytes of an `IOBuffer` from its
 # start, which an answer takes with no copy. A `Vector{UInt8}` alone would become a list of numbers.
 struct Binary{T<:Union{Vector{UInt8},IOBuffer}}

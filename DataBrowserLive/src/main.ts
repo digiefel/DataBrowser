@@ -40,15 +40,17 @@ const fresh = () => crypto.randomUUID().slice(0, 8)
 type Step = { before: Layout | undefined; after: Layout | undefined; focused: [string, string] }
 
 // The window of the program DataBrowserLive gives its page two addresses: the Julia host's, for
-// the workspace, and the program's own, for the terminals. A page in a browser reaches the
-// program `databrowser-web`, at its usual port.
+// the workspace, and the program's own, for the terminals, as well as the folder of the workspace,
+// where terminals start.
 declare global {
   interface Window {
     databrowser?: string
     databrowserTerminals?: string
+    databrowserFolder?: string
   }
 }
-const host = connect(window.databrowser ?? `ws://${location.hostname}:1421`)
+if (!window.databrowser) throw new Error('The page needs the address of a Julia host in window.databrowser')
+const host = connect(window.databrowser)
 const rt = window.databrowserTerminals ? route(host, connect(window.databrowserTerminals)) : host
 
 // The drawing of each button: 12 by 12, in the color of the text.

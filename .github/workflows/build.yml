@@ -1,13 +1,13 @@
-# Build the desktop application DataBrowserLive for each platform, and publish it as a release when
-# the version in Project.toml has no tag yet. A push that raises the version starts the run:
+# Build the desktop client DataBrowserLive for each platform: the program DataBrowserLive, compiled
+# with `juliac --trim`, in `bin`, and the page that its windows load, in `page`. Publish them as a
+# release when the version in Project.toml has no tag yet. A push that raises the version starts the run:
 #
 #     version 0.1.1 in Project.toml ──▶ build for each platform ──▶ commit Artifacts.toml
 #                                                                 ──▶ tag v0.1.1 on that commit
 #                                                                 ──▶ release v0.1.1 with the files
 #
 # Pkg downloads the files that Artifacts.toml names when it installs the package. The plots of the
-# application draw with the web viewer of the WgpuMakie that Manifest.toml pins. Run the
-# workflow by hand to try again after a failed run.
+# page draw with the web viewer of the WgpuMakie that Manifest.toml pins. Run the workflow by hand to try again after a failed run.
 name: build
 
 on:
@@ -48,28 +48,34 @@ jobs:
             platform: aarch64-apple-darwin
           - runner: ubuntu-22.04
             platform: x86_64-linux-gnu
+          - runner: windows-latest
+            platform: x86_64-w64-mingw32
     runs-on: ${{ matrix.runner }}
+    defaults:
+      run:
+        shell: bash
     steps:
       - uses: actions/checkout@v4
-      - name: Install the libraries of Tauri on Linux
-        if: runner.os == 'Linux'
-        run: |
-          sudo apt-get update
-          sudo apt-get install -y libwebkit2gtk-4.1-dev libgtk-3-dev librsvg2-dev libayatana-appindicator3-dev
       - uses: julia-actions/setup-julia@v2
         with:
           version: "1.13"
       - uses: actions/setup-node@v4
         with:
           node-version: 24
-      - uses: Swatinem/rust-cache@v2
-        with:
-          workspaces: DataBrowserLive/src-tauri
       - run: npm ci
         working-directory: DataBrowserLive
-      - run: npm run tauri build -- --no-bundle
+      - name: Build the page
+        run: npm run build
         working-directory: DataBrowserLive
-      - run: tar -czf databrowser-live-${{ matrix.platform }}.tar.gz -C DataBrowserLive/src-tauri/target/release databrowser-live terminal-server
+      - name: Compile the program with juliac --trim=safe
+        run: |
+          julia --startup-file=no --project=DataBrowserLive/program -e 'using Pkg; Pkg.instantiate()'
+          julia --startup-file=no --project=juliac -e 'using Pkg; Pkg.add("JuliaC")'
+          julia --startup-file=no --project=juliac -e 'using JuliaC; JuliaC.main(ARGS)' -- \
+            --output-exe databrowser-live --trim=safe --experimental --jl-option threads=2 --bundle bundle DataBrowserLive/program
+      - run: |
+          cp -r DataBrowserLive/dist bundle/page
+          tar -czf databrowser-live-${{ matrix.platform }}.tar.gz -C bundle .
       - uses: actions/upload-artifact@v4
         with:
           name: DataBrowserLive-${{ matrix.platform }}
@@ -103,4 +109,4 @@ jobs:
       - name: Publish the release
         env:
           GH_TOKEN: ${{ github.token }}
-        run: gh release create "$TAG" files/*.tar.gz --verify-tag --prerelease --title "DataBrowser $TAG" --notes "DataBrowser $TAG, with DataBrowserLive."
+        run: gh release create "$TAG" files/*.tar.gz --verify-tag --prerelease --title "DataBrowser $TAG" --notes "DataBrowser $TAG, with the desktop client DataBrowserLive."

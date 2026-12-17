@@ -226,7 +226,7 @@ export default renderer('terminal', async (el, rt, view) => {
   const start = async () => {
     const started = address.startsWith('repl/')
       ? rt.request(address, 'repl.start', fit())
-      : rt.request(address, 'terminal.start', { command: '', args: [], folder: '', env: {}, limit: LIMIT, ...fit() })
+      : rt.request(address, 'terminal.start', { command: '', args: [], folder: window.databrowserFolder ?? '', env: {}, limit: LIMIT, ...fit() })
     await started.catch(error => (status.textContent = error.message))
   }
   // The server holds no terminal after it starts, so the terminal starts again, and prints after its old output.

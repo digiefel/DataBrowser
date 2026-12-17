@@ -23,7 +23,6 @@ MsgPack = "99f44e22-a591-53d1-9472-aa23ef4bd671"
 PrecompileTools = "aea7be01-6a6a-4083-8856-8a6e6704d82a"
 Preferences = "21216c6a-2e73-6563-6e65-726566657250"
 REPL = "3fa0cd96-eef1-5676-8a61-b3b8758bbffb"
-Sockets = "6462fe0b-24de-5631-8697-dd941f90decc"
 WgpuMakie = "7c8e2f1a-4b6d-4e9a-8c3f-1d5e7a9b2c4d"
 
 [sources]
@@ -46,5 +45,4 @@ MsgPack = "1.2.1"
 PrecompileTools = "1.2.1"
 Preferences = "1"
 REPL = "1.11.0"
-Sockets = "1.11.0"
 julia = "1.13"

@@ -8,7 +8,7 @@ DataBrowser is a live environment for scientific work that users and their agent
 
 It is two products with different weights:
 
-1. **The live environment.** DBCore together with the Julia host. The host runs the project's code with the full Julia compiler, so results update as data or code change. It is as heavy as it needs to be, but no more, and that is accepted. Clients connect to it through the client API and stay thin. The CImGui client will be replaced by a Tauri client, built as a reactive data-centered IDE, taking inspiration from Hazel and code views as more than text buffers.
+1. **The live environment.** DBCore together with the Julia host. The host runs the project's code with the full Julia compiler, so results update as data or code change. It is as heavy as it needs to be, but no more, and that is accepted. Clients connect to it through the client API and stay thin. The CImGui client will be replaced by the desktop client DataBrowserLive, built as a reactive data-centered IDE, taking inspiration from Hazel and code views as more than text buffers.
 2. **Exports.** Pieces of the live environment taken out of it, a view, a layout or the whole workspace, keeping as much of it live as its destination allows: connected to a running host, compiled into a WebAssembly kernel that needs no Julia and no server, or frozen.
 
 Views are written once and serve both products.
@@ -34,7 +34,7 @@ The live environment is a tiling window system for scientific work that users an
 
 ### Clients
 
-A client is anything that shows views: the Tauri desktop client, a web page, a document, a terminal, another application. Each client has a shell, small and fixed: a window manager (windows, layouts, focus, detaching; tiling, driven by the keyboard, fully usable with the mouse), commands and key bindings, and the renderers it has. A command is a named function that runs in the host or in the client; keys, the command palette and agents run commands by name.
+A client is anything that shows views: the desktop client DataBrowserLive, a web page, a document, a terminal, another application. Each client has a shell, small and fixed: a window manager (windows, layouts, focus, detaching; tiling, driven by the keyboard, fully usable with the mouse), commands and key bindings, and the renderers it has. A command is a named function that runs in the host or in the client; keys, the command palette and agents run commands by name.
 
 Everything else, every view, command, key binding and layout, is declared in the project and reloaded while the client runs. What DataBrowser ships is declared the same way as what users and agents write. This is the one idea taken from Emacs.
 
@@ -62,7 +62,7 @@ Views never hold references to each other. Their outputs are values in DBCore an
 
 "Data view" and "workspace view" are not two kinds of view. The words say what a view takes as input. A data view, such as the plot view or a table, takes values from a query. A workspace view, such as the tree, a timeline or a file manager, takes a projection of the workspace and outputs the objects selected in it. Every other view follows the same contract:
 
-- A terminal is a view of a process; the Tauri client draws it with libghostty. Its input is what is typed or piped into it; its output is what the process prints.
+- A terminal is a view of a process; the desktop client draws it with libghostty-vt, compiled to WebAssembly. Its input is what is typed or piped into it; its output is what the process prints.
 - A REPL is a terminal running a RemoteREPL.jl client attached to the Julia host, in one module of the workspace.
 - A code view shows code objects, outputs definitions and requests to evaluate them, and draws values and controls over the code, as the Hazel editor does.
 - The plot view is a data view drawn with Makie through Grafico; its own section describes it.
@@ -99,16 +99,16 @@ Users and agents, but agents especially, build on a small, fixed set of verbs: d
 1. The runtime and its host, in Julia. DBCore stays in Julia for now: embeddability will not come from rewriting it first.
 2. The normalization layer: Stores and DBCache turn values into portable, typed data that any view can query.
 3. The runtime interface, the only thing a view talks to.
-4. The Tauri client, the first client: its shell and its renderers.
+4. The desktop client DataBrowserLive, the first client: its shell and its renderers.
 5. The view contract, with hot reloading, and the API.
 6. The first kinds of view: tree, table, plot view, code view, terminal, REPL.
 7. Export, described in the next section.
 
 ### Technology
 
-The Tauri client's shell and its own renderers are web components: the web has the most expressive ecosystem, and hot reloading is ordinary there.
+The desktop client's shell and its own renderers are web components: the web has the most expressive ecosystem, and hot reloading is ordinary there.
 
-Tauri hosts them: a Rust process plus the operating system's webview, with several windows. The Rust side embeds libghostty through its C interface and talks to the Julia host. The plot view's renderer is written in Rust with wgpu. The same code runs natively and in WebAssembly, where it draws with WebGPU. Electron is not used.
+The program DataBrowserLive hosts them: a Julia program compiled with `juliac --trim`, which opens windows with the operating system's web view and runs the processes of the terminals. The Julia host starts it. The plot view's renderer is written in Rust with wgpu. The same code runs natively and in WebAssembly, where it draws with WebGPU. Electron is not used.
 
 ## Export
 
@@ -204,7 +204,7 @@ Embedding is choosing a client and an implementation:
 
 | Where | Renderers | Implementation | What is missing |
 | --- | --- | --- | --- |
-| Tauri client | Web components, Makie | Live | Nothing |
+| Desktop client DataBrowserLive | Web components, Makie | Live | Nothing |
 | Web page, connected | Web components, Makie | Live, over a WebSocket | Terminals |
 | Web page or HTML document, offline | Web components, Makie | Compiled | Evaluation, code, terminals |
 | PDF from Typst or LaTeX | CairoMakie, at export | Frozen | Everything interactive |

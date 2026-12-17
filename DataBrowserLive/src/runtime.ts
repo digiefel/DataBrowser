@@ -1,12 +1,12 @@
-// The runtime client: the runtime interface as renderers use it. Under it is a WebSocket to the
-// router (`src-tauri/router`), which sends each address to the host that owns it and connects
-// again to a host that restarts:
+// The runtime client: the runtime interface as renderers use it. Under it are two WebSockets: one
+// to the Julia host, which owns the workspace, and one to the program DataBrowserLive, which owns
+// the terminals. `route` sends each address to the one that owns it:
 //
-//     renderers ── rt.subscribe, rt.read, ──▶ WebSocket ──▶ router ──▶ hosts
-//                  rt.write, rt.request
+//     renderers ── rt.subscribe, rt.read, ──▶ route ──┬──▶ WebSocket ──▶ Julia host
+//                  rt.write, rt.request               └──▶ WebSocket ──▶ program (terminal/…)
 //
-// `src-tauri/router/src/websocket.rs` describes the messages. A reply is the MessagePack map that
-// the host sent.
+// `docs/runtime-interface.md` describes the messages. A reply is the MessagePack map that the
+// host or the program sent.
 
 import { decode as unpack, encode as pack } from '@msgpack/msgpack'
 import { tableFromIPC, type Table } from 'apache-arrow'
@@ -209,7 +209,7 @@ export function connect(url: string): Runtime {
       }
     },
     read: async (address, part = {}) => decode(await ask({ op: 'read', address, part })),
-    // TODO: a write made while the router or the host is away is lost.
+    // TODO: a write made while the host or the program is away is lost.
     // TODO: keep the capabilities of the `hello` reply, so that a view can disable what the host lacks.
     write: (address, value) => send(pack({ op: 'write', address, value }, { ignoreUndefined: true })),
     request: async (address, name, args = {}) => (await ask({ op: 'request', address, name, arguments: args })).result,

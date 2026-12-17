@@ -68,6 +68,7 @@ const COMMAND = haskey(ENV, "DATABROWSER_LIVE_PROGRAM") ? `$(ENV["DATABROWSER_LI
         window = request(host, 1, "window/", "window.open",
                          Dict("folder" => page, "script" => "window.databrowserTerminals = '$address'", "title" => "Test"))["result"]
         @test window == 1
+        @test ask(host, 6, Dict("op" => "read", "address" => "window/"))["values"] == [1]
         listed = []
         for _ in 1:300
             listed = request(host, 2, "terminal/", "terminal.list")["result"]
@@ -79,6 +80,14 @@ const COMMAND = haskey(ENV, "DATABROWSER_LIVE_PROGRAM") ? `$(ENV["DATABROWSER_LI
 
         # Without windows, terminal processes and connections, the program ends after its idle time.
         request(host, 4, "window/", "window.close", Dict("window" => window))
+        ## The address window/ lists the window until it has closed.
+        closed = false
+        for id in 100:400
+            closed = isempty(ask(host, id, Dict("op" => "read", "address" => "window/"))["values"])
+            closed && break
+            sleep(0.05)
+        end
+        @test closed
         request(host, 5, "terminal/fromthepage", "terminal.stop")
         close(host.socket)
         @test timedwait(() -> process_exited(process), 60) == :ok

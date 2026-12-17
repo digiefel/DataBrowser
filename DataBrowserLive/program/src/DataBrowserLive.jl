@@ -30,7 +30,8 @@ program each time it opens a window. The host then sends the request `window.ope
 `title`. The answer is the number of the window. `window.close` with the field `window` closes it.
 A read of `window/` gives the numbers of the windows that are open, and its revision goes up each
 time a window opens or closes, so the host learns when the user closes its window.
-`FOLDER` keeps the output of the terminals.
+`FOLDER` keeps the output of the terminals. Without a display, the program serves the terminals and
+refuses `window.open`, so a page in a browser can still use them.
 """
 module DataBrowserLive
 
@@ -50,10 +51,13 @@ mutable struct Windows
     const open::Vector{Int}
     const lock::ReentrantLock
     changes::Int
+    # False when the program could not open windows, such as on Linux without a display.
+    available::Bool
 end
 
 function TerminalServer.window_request(windows::Windows, name::String, arguments::Value)::Value
     if name == "window.open"
+        windows.available || error("this program cannot open windows: it has no display")
         options = Options(; url=text(field(arguments, "url")), folder=text(field(arguments, "folder")),
                           script=text(field(arguments, "script")),
                           title=isempty(text(field(arguments, "title"))) ? "DataBrowser" : text(field(arguments, "title")))
@@ -99,14 +103,14 @@ function follow_windows(server::TerminalServer.Server{Windows})
     end
 end
 
-# Serve until the program is idle, then end the event loop of the windows.
-function serve(folder::String, idle::Float64)
-    windows = Windows(Int[], ReentrantLock(), 0)
+# Serve until the program is idle, then end the event loop of the windows, if they have one.
+function serve(folder::String, idle::Float64, available::Bool)
+    windows = Windows(Int[], ReentrantLock(), 0, available)
     server, port = start_server(folder, windows)
     run_task(@noinline () -> follow_windows(server))
     print_line(1, "ws://127.0.0.1:" * string(port))
     wait_until_idle(server, idle)
-    NativeWebViews.quit()
+    available && NativeWebViews.quit()
     return nothing
 end
 
@@ -135,8 +139,11 @@ function (@main)(args::Vector{String})::Cint
         return 0
     end
     detach_from_parent()
-    opened = run_windows(@noinline () -> (run_task(@noinline () -> serve(folder, idle)); nothing); name="DataBrowser")
-    return opened ? 0 : 1
+    opened = run_windows(@noinline () -> (run_task(@noinline () -> serve(folder, idle, true)); nothing); name="DataBrowser")
+    ## Without windows, such as on a machine without a display, the program still serves the
+    ## terminals, for a page in a browser.
+    opened || serve(folder, idle, false)
+    return 0
 end
 
 end

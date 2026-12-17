@@ -29,10 +29,10 @@ function page()::String
     return folder
 end
 
-# The folder where the program DataBrowserLive keeps the output of the terminals of this machine:
-# a scratch space of DataBrowser in the first depot, as Scratch.jl names it.
-terminals_folder()::String =
-    joinpath(first(DEPOT_PATH), "scratchspaces", string(Base.PkgId(@__MODULE__).uuid), "terminals")
+# The folder where the program DataBrowserLive keeps the output of the terminals of this machine,
+# in the first depot. `Pkg.gc` deletes scratch spaces that Scratch.jl did not record, so the folder
+# is outside `scratchspaces`.
+terminals_folder()::String = joinpath(first(DEPOT_PATH), "databrowser", "terminals")
 
 # The command of the program DataBrowserLive, which holds the windows and the terminals of this
 # machine. With `local_build`, Julia runs the program from its source in `DataBrowserLive/program`.
@@ -200,7 +200,9 @@ function open_browser(workspace)::Browser
     server = serve(workspace)
     address = start_program()
     program = ProgramConnection(address)
-    script = "window.databrowser = 'ws://127.0.0.1:$(port(server))'; window.databrowserTerminals = '$address'"
+    ## Terminals start in the folder of the workspace.
+    script = "window.databrowser = 'ws://127.0.0.1:$(port(server))'; window.databrowserTerminals = '$address'; " *
+             "window.databrowserFolder = $(JSON.json(realpath(workspace.folder)))"
     window = request(program, "window/", "window.open",
                      Dict{String,Any}("folder" => page(), "script" => script, "title" => "DataBrowser"))
     browser = Browser(server, program, window)

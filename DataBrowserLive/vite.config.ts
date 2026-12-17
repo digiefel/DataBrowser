@@ -1,6 +1,6 @@
 import { defineConfig } from 'vite'
 
-// Tauri loads the development server from this fixed port (see src-tauri/tauri.conf.json).
+// `npm run dev` serves the page on this fixed port, for a browser that the checks drive.
 export default defineConfig({
   clearScreen: false,
   server: { port: 1420, strictPort: true },

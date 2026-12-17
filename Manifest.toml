@@ -2,7 +2,7 @@
 
 julia_version = "1.13.4"
 manifest_format = "2.1"
-project_hash = "c5d1ef263b61f88ba862d070cd548dec93fdb83a"
+project_hash = "ee8a2a23e2b0f8c542e25d0f09f908b4b752bd0d"
 
 [[deps.ADTypes]]
 deps = ["PrecompileTools"]
@@ -505,7 +505,7 @@ uuid = "9a962f9c-6df0-11e9-0e5d-c546b8b5ee8a"
 version = "1.16.0"
 
 [[deps.DataBrowser]]
-deps = ["Arrow", "Artifacts", "CSV", "DataBrowserAPI", "DataBrowserAnnotations", "DataBrowserCache", "DataBrowserCore", "DataBrowserPlots", "DataBrowserRecipes", "DataBrowserSources", "DataFrames", "Grafico", "HTTP", "JSON", "Logging", "MsgPack", "PrecompileTools", "Preferences", "REPL", "Sockets", "WgpuMakie"]
+deps = ["Arrow", "Artifacts", "CSV", "DataBrowserAPI", "DataBrowserAnnotations", "DataBrowserCache", "DataBrowserCore", "DataBrowserPlots", "DataBrowserRecipes", "DataBrowserSources", "DataFrames", "Grafico", "HTTP", "JSON", "Logging", "MsgPack", "PrecompileTools", "Preferences", "REPL", "WgpuMakie"]
 path = "."
 uuid = "a11ddd67-7e33-4db9-a4a8-4453f6eb9e68"
 version = "0.1.0-alpha.2"

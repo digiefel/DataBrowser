@@ -48,8 +48,8 @@ host:
 
 So the terminals keep working while the host is busy, and the shells keep running when the host
 ends. [Terminals](#Terminals) describes the addresses of the terminals, and [Windows](#Windows) those
-of the windows. The program keeps the output of the terminals in a scratch space of DataBrowser in
-the first Julia depot.
+of the windows. The program keeps the output of the terminals in the folder `databrowser/terminals`
+of the first Julia depot.
 
 A value travels as bytes in the answer to a read, also a large array.
 TODO: the host reads a stored array in place, from a file that the host and the client both
