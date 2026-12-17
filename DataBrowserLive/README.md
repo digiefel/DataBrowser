@@ -189,7 +189,7 @@ and the commands are the table `commands`.
 
 `open_browser(workspace)` in Julia opens the client. Pkg installs the client with DataBrowser, as an
 artifact that the workflow `.github/workflows/build.yml` builds for macOS on Apple silicon and for
-Linux. The example of the repository opens it:
+Linux, each time the version in `Project.toml` is raised. The example of the repository opens it:
 
 ```bash
 julia --project=examples --threads=auto examples/live.jl    # from the repository

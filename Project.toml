@@ -1,6 +1,6 @@
 name = "DataBrowser"
 uuid = "a11ddd67-7e33-4db9-a4a8-4453f6eb9e68"
-version = "0.1.0-alpha.1"
+version = "0.1.0-alpha.2"
 authors = ["Davide Lombardo <dlombardo32@gmail.com>"]
 
 [deps]
@@ -34,7 +34,7 @@ DataBrowserPlots = {path = "lib/DataBrowserPlots"}
 DataBrowserRecipes = {path = "lib/DataBrowserRecipes"}
 DataBrowserSources = {path = "lib/DataBrowserSources"}
 Grafico = {url = "https://github.com/digiefel/Grafico", rev = "main"}
-WgpuMakie = {url = "https://github.com/digiefel/WgpuMakie", rev = "main"}
+WgpuMakie = {url = "https://github.com/digiefel/WgpuMakie", rev = "v0.1.0"}
 
 [compat]
 Arrow = "2.8.1"
