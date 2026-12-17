@@ -36,7 +36,7 @@ The whole model is:
 | find items, or see how items are linked | a `TreeView`, a `GraphView`, or other workspace views |
 | see the data of one or more items, each in its own section | a `SmartView`, which chooses a data view for each value; the user can pick another one for each type of data |
 | see the metadata of all or selected items | a `MetadataTable` |
-| plot items together, from their data and metadata | a `PlotView` |
+| plot items together, from their data and metadata | a `MakieView` or a `GraficoView` |
 | see several items in any other way, such as in one table | a function that combines them, or a workspace view (section 6) |
 | see something in a new way | a view that they or an agent write, which appears when its files are saved |
 
@@ -300,7 +300,7 @@ and section 7 lists the names used in JavaScript. These are all the other new Ju
 | --- | --- |
 | `AbstractDataView`, and a method of it for data | sets apart the two methods of `read`, and gives the default view for a type of data |
 | `GraphView`, `SignalView`, `MeshView` | new types of view; the other view types exist today |
-| the state fields shown above, and `SmartView(view; options...)` | hold what a window asks for; the constructor is like `PlotView(plot; items)` today |
+| the state fields shown above, and `SmartView(view; options...)` | hold what a window asks for; the constructor is like `GraficoView(plot; items)` today |
 | `read(workspace, view)` and `read(view, data)` | new methods of `read`, which the view author defines |
 | `workspace[input]` | a new method that returns the value of an input, for use in a workspace view. Like the function of a `Computed`, it gets the items as an `ItemTable`, or the result of a `Computed` input |
 | `items(workspace, view.selection)` | a new method for a selection, beside the one for an input today |
@@ -734,20 +734,11 @@ values that it keeps by their total size in bytes. Today, it limits their number
 
 ## 6. Plots, and how items and metadata combine
 
-### 6.1 The plot view
+### 6.1 The plot views
 
-`PlotView` is a workspace view. A plot takes several items, uses both their data and their metadata,
-and runs its fits in the workspace, so it needs the workspace. Its Julia part is:
-
-```julia
-Base.@kwdef struct PlotView <: AbstractView
-    items::ViewInput = FixedItems(String[])
-    plot::Union{String,Graphic} = ""            # as today: a label, or a plot made by `@plot`
-    limits::Vector{Vector{Float64}} = []        # for each axis: x from, x to, y from, y to; empty is automatic
-    mime::String = ""                           # with a MIME type, return the bytes of a file instead
-end
-PlotView(plot::Graphic; options...) = PlotView(; plot, options...)
-```
+`MakieView` and `GraficoView` are workspace views. A plot takes several items, uses both their data
+and their metadata, and runs its fits in the workspace, so it needs the workspace. Each view gains
+the state `mime`: with a MIME type, its `read` returns the bytes of a file instead of a figure.
 
 Its `read` does what a plot window does today. It finds the plot from the types of the items, without
 loading their data, calls the existing `Grafico.figure(plot, workspace, ids)`, and applies `limits`
@@ -762,7 +753,7 @@ that can write it, such as CairoMakie for SVG.
   its metadata value `star`.
 - `item_plots`, or `register_plot!` of DataBrowserRecipes, is for a project author who writes plots for one type of item. Their functions
   `setup` and `draw` still get data and metadata. They never become methods of a view, and
-  `PlotView` lists them.
+  `MakieView` lists them.
 
 The figure waits for every item that did not fail, so that it does not fit and draw again after
 each one. Until then, the window keeps its last figure. The client zooms and pans a figure itself and then writes its limits. DBLive reads
@@ -809,7 +800,7 @@ same curve function.
 | each value in its own section | nobody | `SmartView` |
 | one value made from several items, with or without metadata | the person or project author | a function in a `Computed`, shown in a `SmartView` |
 | several items in one drawing, with only what is on screen | view author | a workspace view, which can call the `read` of a data view |
-| a plot of items | the person or project author | `PlotView`, with `@plot` or `register_plot!` |
+| a plot of items | the person or project author | `GraficoView` with `@plot`, or `MakieView` with `register_plot!` |
 
 For example, this function makes one table from data and metadata, where each value of `brightness`
 gets its item's value of `star`. `unnest` and `Computed` exist today:
@@ -960,7 +951,7 @@ their own language, and a Julia client gets the content itself.
 ### 7.3 Makie and other clients
 
 When content has a Makie figure, the host keeps it for that window and sends the messages of
-WgpuMakie, as it does today for a `PlotView`. The viewer of WgpuMakie in DBLive draws the figure and
+WgpuMakie, as it does today for a `MakieView`. The viewer of WgpuMakie in DBLive draws the figure and
 handles zooming and panning itself. Plot windows keep these messages, and only the source of the
 figure changes: a `read`. A view whose content is a figure, or has one under `figure`,
 needs no mod: DBLive shows the figure. A Julia client shows it in its own Makie backend.
@@ -980,7 +971,7 @@ drawing code and needs no changes for a new client.
 | DataBrowserAPI | `AbstractDataView` and its default method | `kind`, `cast` |
 | Core | ordinary `read` methods for its views; the addresses for content and data; reads again when a view's items or code change; `workspace[input]`, and `members`, `groups` and `items` as described above; conditions and sort keys; trees kept by `groupby`; values for views kept up to a total size, and wrapped once as a table if they are one; an end to waits for replaced reads | the special case for `TreeView` in `read`; reading an input by its address; the keywords of `read` that slice values or turn them into others (`rows`, `columns`, `ranges`, `mime` and `as`), and `part`, which does the slicing, where workspace addresses don't use them; `AllItems`; `MetadataCondition`; the tree fields `items`, `tags`, `conditions` and `scrollTop`; the fields `items` and `selection` of `TableView`, and `items` of the other views that show data; `scrollTop` of `MetadataTable`, and `expanded` of `SmartView`, which its `StructureView` keeps instead |
 | the host | each read in its own task, with at most one calculating for each subscription; a limit on reads, and a warning with only one interactive thread; `state`, `replaces`, `known` and `unchanged`; replies to writes; typed arrays and figures in any content | `plot.open` for the id of a view: a plot window now opens for a figure |
-| DataBrowserPlots and Grafico | `PlotView` as a view with a `read` method, its `limits` and `mime`; `results` | the state field `plots` |
+| DataBrowserPlots and Grafico | `MakieView` and `GraficoView` as views with a `read` method, its `limits` and `mime`; `results` | the state field `plots` |
 | DBLive | the mod object; the `mods` folder; `view` with its functions; a picker for data views and one for conditions | `display`, `fits`, `as` and the empty read that tries out each value; the limit of 20 items, because `SmartView` reads them in pages |
 
 The existing functions `visualize!`, `select!`, `selection`, `Link`, `Computed` and selections of

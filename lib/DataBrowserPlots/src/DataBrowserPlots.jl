@@ -1,9 +1,14 @@
 """
-Plots of selected items. A project gives plots for a type of item with [`item_plots`](@ref), and a
-`PlotView` shows them in a workspace.
+Plots of selected items, as views of a workspace. Each view shows a Makie figure:
 
-A plot declaration of [`Grafico`](@ref), which `@plot` writes and `figure` draws, also takes the
-selected items of a workspace as its data, after `using Grafico`.
+```text
+MakieView    items ──▶ a plot that item_plots gives ──────────────────▶ Makie figure ──▶ plot window
+GraficoView  items ──▶ a plot made by @plot ──▶ Grafico.figure ──▶ Makie figure ──▶ plot window
+```
+
+A project gives plots for a type of item with [`item_plots`](@ref). A plot declaration of
+[`Grafico`](@ref), which `@plot` writes and `figure` draws, takes the selected items of a workspace
+as its data.
 """
 module DataBrowserPlots
 
@@ -102,7 +107,7 @@ function Base.which(value::Workspace.Computation{<:Analysis})
     return length(found) == 1 ? only(found) : nothing
 end
 
-export ItemPlot, PlotView
+export ItemPlot, MakieView, GraficoView
 public item_plots
 public read_plot_file, write_plot_file
 

@@ -110,12 +110,12 @@ from the code view and overriding theme/default values are still open interactio
 
 The viewer of WgpuMakie has an editor panel for a figure drawn from a `@plot` plot, in its native
 window and in the plot windows of DataBrowserLive, where the same egui panel runs inside the
-WebAssembly viewer. In DataBrowserLive, the plot picker offers a new plot that draws nothing yet,
-and its editor lists the paths of the selected items, such as `:chip` and `:data.V`. The plot view
-keeps the code of the plot in a file of the project, such as `plots/plot.jl`, which its state
-`file` names. Each edit writes the whole file again, so the plot stays when the selection changes
+WebAssembly viewer. In DataBrowserLive, a new `GraficoView` draws an empty plot with the editor open,
+and its editor lists the paths of the selected items, such as `:chip` and `:data.V`. The view
+keeps the code of the plot in a file of the project, such as `plots/grafico1.jl`, which its state
+`file` names from the first edit on. Each edit writes the whole file again, so the plot stays when the selection changes
 and when the project opens again. A change of the file in a text editor draws the plot again, and
-the button `Code` of the plot window shows the file in a code view, which shows the code only. A
+the button with the name of the file shows the file in a code view, which shows the code only. A
 plot is a value of type `Graphic`, and each change in the panel makes a new plot from the old one
 with an editing function of Grafico, such as `set_visual(plot, 1, :color, :red)`; the figure then
 draws the new plot. The code under the figure is `repr(plot)`, code that makes the plot again. Text

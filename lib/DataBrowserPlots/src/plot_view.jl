@@ -1,22 +1,16 @@
 using DataBrowserAPI: AbstractGroup, AbstractView, FixedItems, ViewInput, label
 
 """
-    PlotView(plot; items=FixedItems([]))
-    PlotView(; items=FixedItems([]), plot="", file="")
+    MakieView(; items=FixedItems([]), plot="")
 
-A view of kind `:plot`: a plot of the items of its input `items`. `plot` is a plot made by `@plot`
-of Grafico, or the label of a plot that [`item_plots`](@ref) gives for the type of those items.
+A view of kind `:makie`: a Makie figure of the items of its input `items`, which a plot that
+[`item_plots`](@ref) gives for the type of those items makes. A [`GraficoView`](@ref) makes its
+figure from a plot made by `@plot` and shows it the same way.
 
-- The state `plot` holds the plot, or the label. While it is empty, the view shows the first plot,
-  by label, that `item_plots` gives for the items. The file `databrowser.toml` keeps a label only, so a script
-  that adds a view with a plot made by `@plot` adds it again at each start.
-- The state `file` holds the path of a Julia file, from the folder of `databrowser.toml`, whose
-  code makes the plot of the view, such as `plots/plot.jl`. While it is not empty, the view shows
-  the plot of that file in place of the state `plot`, and draws again when the file changes. The
-  plot editor of a plot window writes the code of each edited plot there (see [`plot_windows`](@ref)),
-  so `databrowser.toml` keeps the path, and the file the plot.
-- The state `plots` holds the labels of the plots that `item_plots` gives for the items, for a client to offer
-  as the values of `plot`. It is empty until a plot window shows the view (see
+- The state `plot` holds the label of the plot. While it is empty, the view shows the first plot,
+  by label, that `item_plots` gives for the items.
+- The state `plots` holds the labels of the plots that `item_plots` gives for the items, for a
+  client to offer as the values of `plot`. It is empty until a plot window shows the view (see
   [`plot_windows`](@ref)).
 - The state `limits` holds the limits of each axis that the user zoomed or panned, as
   `[xmin, ymin, xmax, ymax]`. Its key is the place of the axis in the grid of the figure: `"1,2"`
@@ -27,50 +21,74 @@ of Grafico, or the label of a plot that [`item_plots`](@ref) gives for the type 
   axis of another group.
 
 ```julia
-visualize!(workspace, PlotView(; items=selection(tree)); id="plot")
+visualize!(workspace, MakieView(; items=selection(tree)); id="plot")
 write!(workspace, "view/plot/state/plot", "X–Y")
 ```
+"""
+struct MakieView <: AbstractView
+    items::ViewInput
+    plot::String
+    plots::Vector{String}
+    limits::Dict{String,Vector{Float64}}
+end
+MakieView(; items=FixedItems(String[]), plot::AbstractString="", limits=Dict{String,Vector{Float64}}()) =
+    MakieView(items, plot, String[], limits)
+DataBrowserAPI.kind(::Type{MakieView}) = :makie
+# The label of the plot that the view draws.
+DataBrowserAPI.label(view::MakieView)::String =
+    !isempty(view.plot) ? view.plot : !isempty(view.plots) ? first(view.plots) : "Plot"
 
-With a plot made by `@plot`, the view draws the items of every type. The plot below shows the
-columns `time` and `brightness` of the data of each item, with a color for each value of the
-metadata `star`. A plot with data of its own, such as `data(table)`, draws that data in place of
-the items:
+"""
+    GraficoView(; items=FixedItems([]), file="")
+    GraficoView(plot::Graphic; items=FixedItems([]))
+
+A view of kind `:grafico`: a plot made by `@plot` of Grafico, drawn with the items of its input
+`items`. `Grafico.figure` turns the plot into a Makie figure, and the view shows that figure as a
+[`MakieView`](@ref) shows its own, with the plot editor of Grafico beside it.
+
+- The state `file` holds the path of a Julia file, from the folder of `databrowser.toml`, whose
+  code makes the plot, such as `plots/grafico1.jl`. The view draws again when the file changes. The
+  plot editor writes the code of each edited plot there (see [`plot_windows`](@ref)). A view
+  without a file gets a new one at the first edit.
+- The state `plot` holds a plot that a script gives, which the view draws while it has no file.
+  `databrowser.toml` keeps no such plot, which can hold functions and data, so a script that adds
+  the view adds it again at each start. A view with neither a file nor a plot draws an empty plot,
+  for the user to build in the plot editor.
+- The state `limits` holds the limits of each axis, as the state `limits` of a `MakieView` does.
+
+The plot below shows the columns `time` and `brightness` of the data of each item, with a color
+for each value of the metadata `star`. A plot with data of its own, such as `data(table)`, draws
+that data in place of the items:
 
 ```julia
 plot = @plot mapping(:data.time, :data.brightness; color = :star) begin
     visual(Scatter; markersize = 4)
 end
-visualize!(workspace, PlotView(plot; items=selection(tree)); id="brightness")
+visualize!(workspace, GraficoView(plot; items=selection(tree)); id="brightness")
 ```
 """
-struct PlotView <: AbstractView
+struct GraficoView <: AbstractView
     items::ViewInput
-    plot::Union{String,Graphic}
-    plots::Vector{String}
-    limits::Dict{String,Vector{Float64}}
+    plot::Union{Nothing,Graphic}
     file::String
+    limits::Dict{String,Vector{Float64}}
 end
-PlotView(; items=FixedItems(String[]), plot::Union{AbstractString,Graphic}="", limits=Dict{String,Vector{Float64}}(), file::AbstractString="") =
-    PlotView(items, plot, String[], limits, file)
-PlotView(plot::Graphic; items=FixedItems(String[])) = PlotView(; items, plot)
-DataBrowserAPI.kind(::Type{PlotView}) = :plot
-# The name of the registered plot that the view draws, or `Plot` for a plot made by `@plot`.
-# TODO: the title of the figure of a plot made by `@plot`.
-function DataBrowserAPI.label(view::PlotView)::String
-    view.plot isa String && !isempty(view.plot) && isempty(view.file) && return view.plot
-    view.plot == "" && isempty(view.file) && !isempty(view.plots) && return first(view.plots)
-    return "Plot"
-end
+GraficoView(; items=FixedItems(String[]), plot::Union{Nothing,Graphic}=nothing, file::AbstractString="", limits=Dict{String,Vector{Float64}}()) =
+    GraficoView(items, plot, file, limits)
+GraficoView(plot::Graphic; items=FixedItems(String[])) = GraficoView(; items, plot)
+DataBrowserAPI.kind(::Type{GraficoView}) = :grafico
+# TODO: the title of the figure.
+DataBrowserAPI.label(::GraficoView)::String = "Plot"
 
 # `databrowser.toml` keeps no plot made by `@plot`, which can hold functions and data: the state
 # `file` keeps the path of the code of a plot instead.
-Workspace.stored(::Graphic) = ""
+Workspace.stored(::Graphic) = nothing
 
 """
     read_plot_file(workspace, file::AbstractString) -> Graphic
 
-The plot that the code of `file` makes, as the state `file` of a [`PlotView`](@ref) names it: a
-path from the folder of `databrowser.toml`, such as `plots/plot.jl`. The code runs as
+The plot that the code of `file` makes, as the state `file` of a [`GraficoView`](@ref) names it: a
+path from the folder of `databrowser.toml`, such as `plots/grafico1.jl`. The code runs as
 `Grafico.evaluate_code` runs it, so it can call the functions of the project.
 """
 read_plot_file(workspace, file::AbstractString)::Graphic = plot_of_code(read(workspace, "file/$file").text, file)
@@ -86,7 +104,7 @@ end
     write_plot_file(workspace, file::AbstractString, plot::Graphic)
 
 Write the code of `plot` to `file`, a path from the folder of `databrowser.toml`, such as
-`plots/plot.jl`. The file holds `repr(plot)`, after a comment that says what writes it, so that
+`plots/grafico1.jl`. The file holds `repr(plot)`, after a comment that says what writes it, so that
 [`read_plot_file`](@ref) gives the plot again.
 
 TODO: the file belongs to the user. Change only the part of the code that an edit changes, and
@@ -97,7 +115,7 @@ write_plot_file(workspace, file::AbstractString, plot::Graphic) = Workspace.writ
 # The text of the file of `plot`.
 plot_code(plot::Graphic)::String = "# The plot editor of DataBrowser writes this file after each edit.\n$(repr(plot))\n"
 
-# A path for the code of a new plot of the view `view`, such as `plots/plot.jl`, which no file has yet.
+# A path for the code of a new plot of the view `view`, such as `plots/grafico1.jl`, which no file has yet.
 function unused_plot_file(workspace, view::AbstractString)::String
     file, n = "plots/$view.jl", 1
     while ispath(joinpath(workspace.folder, file))
@@ -110,13 +128,14 @@ end
 """
     plot_windows(workspace) -> windows
 
-The plot windows of the clients of `workspace`. Each window that shows a [`PlotView`](@ref) has a
-figure of its own, drawn by the plot of the view, and the client draws it with the viewer of
-WgpuMakie. `plot_windows` has a method only after `using WgpuMakie`. `serve` of DataBrowser calls
+The plot windows of the clients of `workspace`. Each window that shows a [`MakieView`](@ref) or a
+[`GraficoView`](@ref) has a Makie figure of its own, made by the plot of the view, and the client
+draws it with the viewer of WgpuMakie. A window of a `GraficoView` also has the plot editor of
+Grafico. `plot_windows` has a method only after `using WgpuMakie`. `serve` of DataBrowser calls
 it, and `close` on the result closes every window.
 
-A window draws a new figure when the items, the state `plot` or the state `file` of its view change,
-when the file changes, and when the code of the plot changes: an edit that Revise loads, a method defined in the REPL, or another
+A window draws a new figure when the items or the plot of its view change, when the file of the
+plot changes, and when the code of the plot changes: an edit that Revise loads, a method defined in the REPL, or another
 `item_plots` method. TODO: a plot with data of its own does not follow the items in that data. The figure looks as the code of the plot and the Makie theme in use give it.
 
 The window first finds the plot from the types of the items, which the workspace knows without
@@ -128,7 +147,7 @@ interface describes them.
 
 ```julia
 windows = plot_windows(workspace)
-DataBrowserCore.request(windows, "plot/x", "plot.open", Dict("view" => "plot", "width" => 800, "height" => 600))
+DataBrowserCore.request(windows, "plot/x", "plot.open", Dict("view" => "makie1", "width" => 800, "height" => 600))
 read(windows, "plot/x/output").messages
 ```
 """
@@ -137,7 +156,8 @@ function plot_windows end
 """
     fitting(workspace, ids, chosen, before=nothing) -> NamedTuple
 
-What a plot view draws for the items `ids` when its state `plot` holds `chosen`. The answer comes
+What a [`MakieView`](@ref) or a [`GraficoView`](@ref) draws for the items `ids` with the plot
+`chosen`: the label of a plot that [`item_plots`](@ref) gives, or a plot made by `@plot`. The answer comes
 from the table `items` of the workspace alone, which holds the type and the readiness of each
 item: `fitting` computes no item and loads no data. It holds `ids` and `chosen`, and:
 
@@ -156,7 +176,7 @@ item: `fitting` computes no item and loads no data. It holds `ids` and `chosen`,
 An item that is not computed yet has the type of its latest version that has a result, which a
 `process` method can change, so its type is not known: it is in `waiting`, and the view finds
 its plot once it is computed. A group is the exception: it counts with the type that it has now,
-because the `process` of a group takes the data of every member, and a plot view asks for that
+because the `process` of a group takes the data of every member, and a view asks for that
 only when a plot draws the group.
 
 `before` is an earlier answer. When it has the same `ids` and `chosen` and still waits, `fitting`

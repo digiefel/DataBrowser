@@ -64,17 +64,14 @@ const windows_under_test = Ref{Any}()
     try
         DataBrowserCore.Workspace.wait_workspace_idle!(workspace)
         workspace["shown"] = Selection(["a", "b"])
-        visualize!(workspace, PlotView(; items=workspace["shown"]); id="plot")
+        visualize!(workspace, GraficoView(; items=workspace["shown"]); id="plot")
         open_window()
-        @test timedwait(() -> state() == "no plot", 60) === :ok
 
-        ## A new plot is the code of a new file, and has no lines, so its figure opens with the
-        ## editor, which lists the paths of the items: their metadata and the columns of their data.
-        DataBrowserCore.request(windows, "plot/w", "plot.new", Dict())
+        ## A view without a plot draws an empty one, which has no lines, so its figure opens with
+        ## the editor, which lists the paths of the items: their metadata and the columns of their data.
         @test timedwait(() -> state() == "drawn", 60) === :ok
-        @test file() == "plots/plot.jl"
+        @test file() == ""
         @test read(workspace, "view/plot/label").text == "Plot"
-        @test DataBrowserPlots.read_plot_file(workspace, file()) isa Grafico.Graphic
         messages = editor_messages(windows)
         @test any(m -> get(m, "op", "") == "set_editor_visible" && m["visible"], messages)
         snapshot = last(m["state"] for m in messages if get(m, "op", "") == "sync_editor_state")
@@ -85,7 +82,9 @@ const windows_under_test = Ref{Any}()
         editor_command(Dict("cmd" => "set_mapping", "layer_id" => nothing, "role" => "x", "value_expr" => ":data.x"))
         editor_command(Dict("cmd" => "set_mapping", "layer_id" => nothing, "role" => "y", "value_expr" => ":data.y"))
         editor_command(Dict("cmd" => "add_layer", "plottype_expr" => "Scatter"))
-        @test timedwait(() -> occursin("visual(Scatter)", code()), 60) === :ok
+        ## The first edit writes the code to a new file.
+        @test timedwait(() -> file() == "plots/plot.jl" && occursin("visual(Scatter)", code()), 60) === :ok
+        @test DataBrowserPlots.read_plot_file(workspace, file()) isa Grafico.Graphic
         @test occursin("mapping(:data.x, :data.y)", code())
         sleep(1)
         @test state() == "drawn"

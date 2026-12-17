@@ -25,7 +25,7 @@ ItemPlot(label::AbstractString, setup::Function, draw::Function) = ItemPlot(Stri
     item_plots(project, T::Type) -> Vector{ItemPlot}
 
 The plots that draw items of the type `T` in `project`. A project defines a method for each of its
-item types that has plots, and a plot view offers the plots that every type of its items has, by
+item types that has plots, and a [`MakieView`](@ref) offers the plots that every type of its items has, by
 label. The default has none. This example draws one line for each item, with the columns `x` and
 `y` of its data and the metadata `device`:
 

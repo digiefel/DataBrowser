@@ -280,6 +280,7 @@ Grafico.@plot
 Grafico.@invisible
 DataBrowserPlots.ItemPlot
 DataBrowserPlots.item_plots
-DataBrowserPlots.PlotView
+DataBrowserPlots.MakieView
+DataBrowserPlots.GraficoView
 DataBrowserPlots.plot_windows
 ```

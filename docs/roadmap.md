@@ -541,7 +541,7 @@ Views are declared in Julia and drawn by the renderers of each client. [Views](v
   `subscribe`, `read` and `write!`. The workspace keeps the views and their values between
   sessions.
 - [x] The first kinds of view: the metadata table (`MetadataTable`), the tree (`TreeView`) and the plot
-  (`PlotView`).
+  (`MakieView`, `GraficoView`).
 - [x] `serve(workspace)` offers the runtime interface on a Unix domain socket.
 - [x] What a view selects is an item: a `Selection` of the selected items, or of one `SubItem` for
   each item whose part is selected, which other views follow or share

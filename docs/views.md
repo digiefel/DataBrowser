@@ -24,7 +24,7 @@ workspace on a folder of CSV files:
 ```julia
 using DataBrowser                       # the project, the workspace and the browser
 using DataBrowserAPI, DataBrowserCore   # the view types, and the functions that read and write views
-using DataBrowserPlots: PlotView
+using DataBrowserPlots: MakieView, GraficoView
 using CSV
 using DataFrames: DataFrame
 
@@ -106,7 +106,8 @@ DataBrowser provides these view types:
 | --- | --- | --- | --- | --- |
 | `MetadataTable` | `:metadata` | `items` | `selection` | `first`, `count`, `columns`, `filter`, `widths`, `order`, `hidden`, `sort` |
 | `TreeView` | `:tree` | | `selection` | `first`, `count`, `columns`, `group`, `expanded`, `failed`, `groupby`, `sort`, `filter`, `collapsed` |
-| `PlotView` | `:plot` | `items` | | `plot`, `plots`, `limits`, `file` |
+| `MakieView` | `:makie` | `items` | | `plot`, `plots`, `limits` |
+| `GraficoView` | `:grafico` | `items` | | `plot`, `file`, `limits` |
 | `SmartView` | `:smart` | `items` | `selection` | `views`, `expanded` |
 | `TableView` | `:table` | `items` | `selection` | |
 | `ImageView` | `:image` | `items` | | |
@@ -119,12 +120,19 @@ A `MetadataTable` shows one row for each item of the workspace, groups included,
 of the item in the columns. With other `items`, it shows these. A `TreeView` shows items as a tree in which a group holds its members, for the kinds of
 groups that its state `groupby` chooses. A source item whose read has given no result yet shows in
 no tree, but in the list at the address `inbox`; one whose read failed shows in the list at `failed`,
-and in the tree when its state `failed` is `"show"` or `"only"`. A `PlotView` shows a plot of its
-items: one made by `@plot` of Grafico, or one that the project gives for the type of the
-items. Its state `limits` keeps the zoom of each axis, so a new figure of other items, or of the
-same items after the workspace opens again, shows the same part of each axis. Its state `file`
-names a file of the project, such as `plots/plot.jl`, whose code makes the plot; the plot editor
-writes the code of each plot that it changes there. A `CodeView` shows the code of such a file.
+and in the tree when its state `failed` is `"show"` or `"only"`. Two view types show a Makie figure of their items:
+
+```text
+MakieView    items ──▶ a plot that the project gives ─────────────────▶ Makie figure
+GraficoView  items ──▶ a plot made by @plot ──▶ Grafico.figure ──▶ Makie figure
+```
+
+A `MakieView` shows a plot that the project gives for the type of the items, and a `GraficoView`
+a plot made by `@plot` of Grafico, which the user builds in the plot editor. The state `limits`
+of both keeps the zoom of each axis, so a new figure of other items, or of the same items after
+the workspace opens again, shows the same part of each axis. The state `file` of a `GraficoView`
+names a file of the project, such as `plots/grafico1.jl`, whose code makes the plot; the plot editor
+writes the code of the plot there after each edit. A `CodeView` shows the code of such a file.
 
 The other view types show the data of each item, which is a value of any type. A `TableView` shows
 it as a table, or an array as a grid, an `ImageView` as an image, a `TextView` as text, a `PageView`
@@ -142,14 +150,13 @@ selects together with the tree, and the plot shows the selected items:
 ```julia
 tree = visualize!(workspace, TreeView(; selection=Selection(files)); id="tree")
 visualize!(workspace, MetadataTable(; selection=selection(tree)); id="metadata")
-visualize!(workspace, PlotView(; items=selection(tree)); id="plot")
+visualize!(workspace, MakieView(; items=selection(tree)); id="plot")
 ```
 
 `views(workspace)["tree"]` gives the view `tree` again later, such as in the REPL.
 
-This `PlotView` shows the plots that the project gives for the type of the items, with
-`item_plots` or `register_plot!`. A view can also show a plot made by
-`@plot`. The plot below shows the columns `time` and `brightness` of the data of each selected
+This `MakieView` shows the plots that the project gives for the type of the items, with
+`item_plots` or `register_plot!`. A `GraficoView` shows a plot made by `@plot` instead. The plot below shows the columns `time` and `brightness` of the data of each selected
 item, with a color for each value of the metadata `star`:
 
 ```julia
@@ -157,7 +164,7 @@ using Makie, Grafico
 plot = @plot mapping(:data.time, :data.brightness; color = :star) begin
     visual(Scatter; markersize = 4)
 end
-visualize!(workspace, PlotView(plot; items=selection(tree)); id="brightness")
+visualize!(workspace, GraficoView(plot; items=selection(tree)); id="brightness")
 ```
 
 The id names the view from then on, and it cannot hold a `/`. Without `id`, the view gets its kind
@@ -215,14 +222,14 @@ The field of an input says where its items come from. It holds one of these valu
 | `FixedItems(ids)` | the items with the ids `ids` |
 | `Computed(f, args...)` | the items that `f` returns; `f` can also return a value of its own, such as a table (see `Computed` in [the API reference](api.md)) |
 
-`PlotView()` and the view types that show data take no items unless you give them some. `MetadataTable()` shows
+`MakieView()` and the view types that show data take no items unless you give them some. `MetadataTable()` shows
 every item that the sources and `process` give, groups included, unless you give it some items. A `TreeView` has no input: it always
 shows every item. At its first level are the items that are in no group that the tree groups by, and every other item shows
 under its groups. Both leave out the source items whose read has given no result yet, and the items that a
 script or a view assigns, such as a selection.
 
 ```julia
-visualize!(workspace, PlotView(; items=FixedItems(files[1:1])); id="reference")
+visualize!(workspace, MakieView(; items=FixedItems(files[1:1])); id="reference")
 ```
 
 ## Selecting items
@@ -263,7 +270,7 @@ stays until `delete!(workspace, "picked")`:
 ```julia
 workspace["picked"] = Selection(files[1:1])
 visualize!(workspace, TreeView(; selection=workspace["picked"]); id="picking")
-visualize!(workspace, PlotView(; items=workspace["picked"]); id="picked")
+visualize!(workspace, MakieView(; items=workspace["picked"]); id="picked")
 workspace["picked"] = Selection(files)            # both views show the change
 ```
 
@@ -292,7 +299,7 @@ A view that takes `selection(table)` shows the subitems. A `TableView` shows the
 selected rows, a `MetadataTable` shows one row for each subitem, and a plot draws them with the plots registered for their parents:
 
 ```julia
-visualize!(workspace, PlotView(; items=selection(table)); id="part")
+visualize!(workspace, MakieView(; items=selection(table)); id="part")
 ```
 
 Each change of the selected part gives its subitem a new version, so these views update. A subitem
@@ -412,7 +419,7 @@ What `read` returns depends on the address:
 | the label of a view | `:text` | `value`, the label |
 | a view, such as `view/metadata` | `:view` | `view`, the view as `databrowser.toml` keeps it: a dictionary with the view as it was declared under `"view"`, its `"label"`, and the value written to each output and state under `"output"` and `"state"` |
 | `views` | `:views` | `table`, with one row for each view, in the order in which they were added, and the columns `id`, `label`, `kind`, `inputs`, `outputs` and `state`, each a dictionary from the name of a field to its address, `follows`, from the name of each input that follows a selection to the id of that selection, and `selects`, from the name of each output that holds a selection to its `"id"` and to `"of"`, what it holds, `"items"` or `"parts"` |
-| `viewtypes` | `:table` | `table`, with one row for each view type that a client can add, sorted by kind, and the columns `type`, the name of the type with its modules, such as `"DataBrowserPlots.PlotView"`, and `kind` |
+| `viewtypes` | `:table` | `table`, with one row for each view type that a client can add, sorted by kind, and the columns `type`, the name of the type with its modules, such as `"DataBrowserPlots.MakieView"`, and `kind` |
 | `layout` | `:text` | `text`, the layout as JSON text; `missing` before the first write |
 | `config` | `:text` | `text`, the settings of the project as JSON text |
 | `grouptypes` | `:table` | `table`, with one row for each kind of the groups of the workspace, sorted by label, and the columns `kind`, the name that the state `groupby` of a tree takes, `label`, the name that the browser shows, and `groupby`, whether the project groups by it |

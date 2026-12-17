@@ -1,5 +1,5 @@
-# The plot windows of the clients: each window of a client that shows a `PlotView` has a figure of its
-# own here, and the client draws it with the viewer of WgpuMakie. A window has five addresses, under
+# The plot windows of the clients: each window of a client that shows a `MakieView` or a `GraficoView`
+# has a figure of its own here, and the client draws it with the viewer of WgpuMakie. A window has five addresses, under
 # `plot/` and the id of the window:
 #
 #     plot/<id>/status    ──▶ `loading`, `no plot`, `failed` or `drawn`; `absent` without `plot.open`
@@ -8,9 +8,9 @@
 #     plot/<id>/input     ◀── a message of the viewer, such as the axis limits after a zoom
 #     plot/<id>/size      ◀── the size of the window
 #
-# The requests `plot.open` and `plot.close` open and close a window, and `plot.new` gives its view a
-# new plot made by `@plot` that draws nothing yet, for the user to build in the plot editor. The new
-# plot is the code of a new file, such as `plots/plot.jl`, which the state `file` of the view names.
+# The requests `plot.open` and `plot.close` open and close a window. A window of a `GraficoView` that
+# has no plot yet draws an empty one, with the plot editor open, for the user to build. The first
+# edit writes the code to a new file, such as `plots/grafico1.jl`, which the state `file` names.
 #
 # Each message builds on those before it, so the client applies all of them, in order. The host
 # keeps a message until the client confirms it. A new figure starts with messages that draw all of
@@ -28,7 +28,7 @@ using DataBrowserPlots: fitting, reads_items, plot_code, plot_of_code, unused_pl
 using DataBrowserPlots.Grafico: Graphic, PlotLine, takes_input, graphic, mapping
 using WgpuMakie: Makie
 
-# The place of `axis` in the grid of its figure, the key of the state `limits` of a `PlotView`:
+# The place of `axis` in the grid of its figure, the key of the state `limits` of a view:
 # `"1,2"` for `fig[1, 2]`, and `"1,1/2,1"` for the place `[2, 1]` of a layout at `fig[1, 1]`.
 function place(axis::Makie.Axis)
     places = String[]
@@ -184,31 +184,28 @@ function DataBrowserCore.request(windows::PlotWindows, address::AbstractString, 
         open!(windows, id, arguments["view"], size_of(arguments))
     elseif name == "plot.close"
         close!(windows, id)
-    elseif name == "plot.new"
-        window = @lock windows.lock get(windows.windows, id, nothing)
-        window === nothing && error("No plot window '$id': open it with the request `plot.open`")
-        workspace = windows.workspace
-        file = unused_plot_file(workspace, window.view)
-        write!(workspace, "file/$file", plot_code(new_plot()))
-        write!(workspace, window.state["file"], file)
     else
         error("A plot window has no request '$name'")
     end
     return nothing
 end
 
-# A plot that maps nothing and has no lines, which draws the items of its view once the user maps
-# their paths in the plot editor, such as `:data.V`. `@plot mapping() begin end` would not do: with
+# The plot of a `GraficoView` that has none yet: it maps nothing and has no lines, and draws the
+# items of its view once the user maps their paths in the plot editor, such as `:data.V`. `@plot mapping() begin end` would not do: with
 # an empty block, `@plot` draws the header as a line, and `mapping()` alone fails to draw.
 new_plot() = Graphic(PlotLine[]; header=mapping())
 
-# Show the plot view `view` in the window `id`. A window that is open starts again with a new figure.
+# Show the view `view`, a `MakieView` or a `GraficoView`, in the window `id`. A window that is open
+# starts again with a new figure.
 function open!(windows::PlotWindows, id::String, view::AbstractString, size::Tuple{Int,Int})
     workspace = windows.workspace
     views = read(workspace, "views").table
     at = findfirst(==(view), views.id)
-    at !== nothing && views.kind[at] == "plot" || error("The workspace has no plot view '$view'")
+    at !== nothing && views.kind[at] in ("makie", "grafico") || error("The workspace has no MakieView or GraficoView '$view'")
     inputs, state = views.inputs[at], views.state[at]
+    grafico = views.kind[at] == "grafico"
+    ## The plot of a `GraficoView` without a file or a plot.
+    blank = new_plot()
 
     ## The numbers of the messages go on from those of the window before, so that a late
     ## confirmation of its messages drops none of the new ones.
@@ -260,11 +257,14 @@ function open!(windows::PlotWindows, id::String, view::AbstractString, size::Tup
         followed, following = file, isempty(file) ? nothing : subscribe(_ -> notify(window.wake), workspace, "file/$file")
     end
     function draw()
-        ## The file of the plot, or else the plot itself, or its label: `read` gives a client only a part of a plot.
-        file = @lock workspace.views.lock workspace.views.values[state["file"]]
+        ## The label of the plot of a `MakieView`. For a `GraficoView`, the plot of its file, or else
+        ## the plot that a script gave it: `read` gives a client only a part of a plot.
+        file = grafico ? @lock(workspace.views.lock, workspace.views.values[state["file"]]) : ""
         follow(file)
-        chosen = if isempty(file)
+        chosen = if !grafico
             @lock workspace.views.lock workspace.views.values[state["plot"]]
+        elseif isempty(file)
+            something(@lock(workspace.views.lock, get(workspace.views.values, state["plot"], nothing)), blank)
         else
             code = read(workspace, "file/$file").text
             if loaded[1] != file || loaded[2] != code
@@ -278,8 +278,8 @@ function open!(windows::PlotWindows, id::String, view::AbstractString, size::Tup
         found = fitting(workspace, ids, chosen, found)
         ## The data of the items of the plot stays in the cache while the window shows them.
         shows!(workspace, "plot/$id", found.plot === nothing ? String[] : [found.drawn; found.waiting])
-        ## A client offers these labels as the values of the state `plot`.
-        found.labels == read(workspace, state["plots"]).values || write!(workspace, state["plots"], found.labels)
+        ## A client offers these labels as the values of the state `plot` of a `MakieView`.
+        grafico || found.labels == read(workspace, state["plots"]).values || write!(workspace, state["plots"], found.labels)
         isempty(found.asking) || processed(workspace, found.asking)
         ## A plot made by `@plot` that reads nothing yet draws even without items, so that the
         ## user can start it in the plot editor.
@@ -383,7 +383,7 @@ function open!(windows::PlotWindows, id::String, view::AbstractString, size::Tup
         ## A window opened again under the same id shows its own items.
         @lock(windows.lock, haskey(windows.windows, id)) || shows!(workspace, "plot/$id", String[])
     end)
-    woken = [subscribe(_ -> notify(window.wake), workspace, address) for address in (inputs["items"], state["plot"], state["file"])]
+    woken = [subscribe(_ -> notify(window.wake), workspace, address) for address in (inputs["items"], state["plot"], (grafico ? (state["file"],) : ())...)]
     ## The window can close before it has its subscriptions.
     closed = @lock windows.lock (append!(window.subscriptions, woken); @atomic window.closed)
     closed && foreach(close, woken)

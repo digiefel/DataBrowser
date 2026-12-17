@@ -38,7 +38,7 @@ close(browser)
 ```
 
 A workspace that has no view gets four: a `TreeView` with the id `tree`, a `MetadataTable` with the
-id `metadata`, a `PlotView` with the id `plot` and a `SmartView` with the id `data`. The tree and
+id `metadata`, a `MakieView` with the id `plot` and a `SmartView` with the id `data`. The tree and
 the table show every item and select together, and the two others show the selected items. `open_browser` then calls
 [`serve`](@ref), which the application connects to.
 
@@ -63,7 +63,7 @@ function open_browser(workspace)::Browser
     if isempty(read(workspace, "views").table.id)
         tree = visualize!(workspace, TreeView(); id="tree")
         visualize!(workspace, MetadataTable(; selection=selection(tree)); id="metadata")
-        visualize!(workspace, PlotView(; items=selection(tree)); id="plot")
+        visualize!(workspace, MakieView(; items=selection(tree)); id="plot")
         visualize!(workspace, SmartView(; items=selection(tree)); id="data")
     end
     server = serve(workspace)
