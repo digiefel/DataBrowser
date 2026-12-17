@@ -14,6 +14,25 @@ define(mod::Module, line::LineNumberNode, f::Symbol, arguments::Vector, body) = 
     Expr(:function, Expr(:call, Expr(:., DataBrowserAPI, QuoteNode(f)), arguments...),
         Expr(:block, line, body)))
 
+# Delete the methods of `process` and `eager` for the project type `P` that take a collection of a
+# level outside `levels`.
+function forget_levels(P::Type, levels::Tuple)::Nothing
+    function gone(m::Method)
+        m.sig isa DataType && length(m.sig.parameters) >= 3 && m.sig.parameters[2] === P || return false
+        taken = Base.unwrap_unionall(m.sig.parameters[3])
+        return taken isa DataType && taken <: NamedCollection &&
+            taken.parameters[1] isa Symbol && !(taken.parameters[1] in levels)
+    end
+    for f in (process, eager)
+        while true
+            found = filter(gone, collect(@invokelatest(methods(f, Tuple{P,Vararg{Any}}))))
+            isempty(found) && break
+            foreach(Base.delete_method, found)
+        end
+    end
+    return nothing
+end
+
 # Delete the method of `f` for exactly the argument types `types`, when there is one; `AbstractVector`
 # in `types` stands for any type of vector. Deleting a method brings back the one that it replaced,
 # so this goes on until none is left.
@@ -51,22 +70,32 @@ Define the methods of the whole project: the `read` of a source item, which asks
 callback of each item registration, in the order of registration, and whose read also gives the
 collections of its items; and for each level of collections, the group `process`, which runs the
 callbacks of the level, the member `process` of the collection above, and `eager`. A level without
-callbacks has no group `process`. A source item with members, such as a folder, gives no item: the
-items of a project are those that its registrations read, and the collections that hold them.
+callbacks has no group `process`, and a level without a registration only the member `process`, which
+is eager.
+The methods of a level that no registration names any more go, as after the script that registered
+it changed. A source item with members, such as a folder, gives no item: the items of a project are
+those that its registrations read, and the collections that hold them.
 """
 function define!(project::Project{N}, mod::Module, line::LineNumberNode) where {N}
     P, C = Project{N}, NamedCollection{<:Any,:processed}
+    registered = Tuple(unique(c.level for c in project.collections))
+    forget_levels(P, registered)
     ## The group `process` takes each item after the `process` and `analyze` callbacks of its registration.
     V = AbstractVector{Union{(r.process === r.analyze === nothing ? RegisteredDataItem{r.kind,:read,0} :
         RegisteredDataItem{r.kind,:processed,1} for r in project.recipes)...}}
     asks = [Expr(:block, r.registered, :($_call($(r.detect), $(CallbackError(:detect, r.kind)), item)::Bool && return $_read(
-        $(Val(r.kind)), $(r.read), $(r.expand), $(r.id), $(r.collection), source, item))) for r in project.recipes]
+        $(Val(r.kind)), $(r.read), $(r.expand), $(r.id), $(r.collection), $registered, source, item))) for r in project.recipes]
     group = :(isempty($members(source, item)) || return $AbstractDataItem[])
     define(mod, line, :read, [:(::$P), :(source::$AbstractDataSource), :(item::$AbstractDataSourceItem)],
         Expr(:block, group, asks..., :(return $AbstractDataItem[])))
     levels = [:(($(QuoteNode(c.level)), $(QuoteNode(c.members)), $(c.process), $(c.analyze)))
         for c in project.collections]
-    for level in unique(c.level for c in project.collections)
+    ## A collection without a registration passes on the values of the collection above as soon as
+    ## that one has them, since the items below may be eager: the merge is cheap.
+    U = NamedCollection{<:Any,:unregistered,0}
+    define(mod, line, :process, [:(::$P), :(member::$U), :(collection::$C)], :($_merged(member, collection)))
+    define(mod, line, :eager, [:(::$P), :(::$U)], true)
+    for level in registered
         L, R, E = NamedCollection{level}, NamedCollection{level,:read,0}, NamedCollection{level,:processed,1}
         callbacks = any(c -> c.level === level && (c.process !== nothing || c.analyze !== nothing), project.collections)
         ## The registrations decide what the group `process` takes, so the one they defined before goes.

@@ -91,9 +91,10 @@ Run the `read` callback of the registration of kind `K` on a source item, and ma
 Without an `expand` callback, the one item has the id of the source item, and the data
 and the metadata of what `read` gave; with one, `expand` and `id` make the items. The metadata of each item also holds the metadata of the
 source item. With a `collection` callback, each item also names its collection, and the collections
-above it come with the items (see [`_collections!`](@ref)), under the group of `source`.
+above it come with the items (see [`_collections!`](@ref)), under the group of `source`. `levels`
+holds the levels that a collection registration names.
 """
-function _read(::Val{K}, read, expand, id_callback, collection, source::AbstractDataSource,
+function _read(::Val{K}, read, expand, id_callback, collection, levels::Tuple, source::AbstractDataSource,
         source_item::AbstractDataSourceItem) where {K}
     data, read_metadata = _data_and_metadata(@timed_dbg "read" _call(read, CallbackError(:read, K), source_item))
     item_metadata = merge(metadata_dict(metadata(source_item)), read_metadata)
@@ -107,7 +108,7 @@ function _read(::Val{K}, read, expand, id_callback, collection, source::Abstract
             for (position, entry) in pairs(entries)]
     end
     collection === nothing && return expand === nothing ? only(items) : items
-    return AbstractDataItem[items; _collections!(items, collection, id(source))]
+    return AbstractDataItem[items; _collections!(items, collection, id(source), levels)]
 end
 
 """
@@ -116,9 +117,10 @@ metadata `collection`, and return the collections that they name, each once, wit
 The id of a collection
 starts with the id `source` of the source and names its levels from the top down, as
 `measurements/wafer:W1/device:A`, so each source has collections of its own. The collections at the
-top level are in the group of the source.
+top level are in the group of the source. A collection of a level that no collection registration
+names, a level outside `levels`, is a `NamedCollection{level,:unregistered,0}`.
 """
-function _collections!(items::AbstractVector, collection, source::String)::Vector{NamedCollection}
+function _collections!(items::AbstractVector, collection, source::String, levels::Tuple)::Vector{NamedCollection}
     found = Dict{String,NamedCollection}()
     for item in items
         path = _call(collection, CallbackError(:collection, label(typeof(item))), item.data, item.metadata)
@@ -128,7 +130,8 @@ function _collections!(items::AbstractVector, collection, source::String)::Vecto
         x = source
         for (level, name) in pairs(path)
             above, x = x, "$x/$level:$name"
-            haskey(found, x) || (found[x] = NamedCollection{level,:read,0}(x, string(name), above))
+            haskey(found, x) || (found[x] = level in levels ?
+                NamedCollection{level,:read,0}(x, string(name), above) : NamedCollection{level,:unregistered,0}(x, string(name), above))
         end
         isempty(path) || (item.metadata[:collection] = x)
     end
