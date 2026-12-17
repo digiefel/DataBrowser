@@ -22,7 +22,7 @@ The whole model is:
    read, process      ┌──▶ workspace view ── read(workspace, view) ──┐
         │             │                                              ├─ content ─▶ renderer ─▶ screen
         ▼             │                                              │                │
-    workspace ────────┴──▶ data view ─────── read(view, data) ───────┘                │
+    workspace ────────┴──▶ data view ─────── read(data, view) ───────┘                │
         ▲                        ▲                                                    │
         └── selections, state ───┴── the state to read with, such as a range ─────────┘
 ```
@@ -55,11 +55,11 @@ workspace reopens.
 | which views to open, with their items and settings | the person, in the app or a script | the window, or `visualize!` |
 
 This is a complete data view, which can also be tried without a workspace, as
-`read(TextView(), "some text")`:
+`read("some text", TextView())`:
 
 ```julia
 struct TextView <: AbstractDataView end
-Base.read(::TextView, text::AbstractString) = text
+Base.read(text::AbstractString, ::TextView) = text
 ```
 
 And this is its renderer in DBLive:
@@ -84,7 +84,7 @@ needs only its Julia code in a client that has a Makie backend (section 7).
 | | Workspace view | Data view |
 | --- | --- | --- |
 | Supertype | `AbstractView` | `AbstractDataView` (new) |
-| The author defines | `Base.read(workspace, view)` | `Base.read(view, data)` |
+| The author defines | `Base.read(workspace, view)` | `Base.read(data, view)` |
 | It can use | all of the workspace | its own fields and one value |
 | A script opens it with | `visualize!(workspace, view)` | `visualize!(workspace, SmartView(view; items))` |
 | Core reads it again when | its fields, its code or its items change (section 3.3) | its state, its code or the value changes |
@@ -93,11 +93,16 @@ The last column is what makes data views easy to write. Their `read` gets a valu
 loaded, so the author never deals with items that are missing, running or failed. The content
 depends only on the arguments, so Core knows when to read it again, and no update can be missed.
 
-A workspace view takes the workspace first, as Core's `read` and `evaluate` do. A data view has no
-workspace, so it takes the view first, which also suits Julia's own `read`. With `read(data, view)`,
-a method for any `data` would be ambiguous with `read(filename::AbstractString, args...)` of Base
-when the data is text. `applicable(read, text, view)` would also be `true` for every view, so Core
-could not use it to find the views that can show a text.
+Both kinds take the view last. A workspace view takes the workspace first, as Core's `read` and
+`evaluate` do, and a data view takes its value in the same place. Base also has
+`read(filename::AbstractString, args...)`, whose `args...` accepts a view. When the author gives the
+data a type, dispatch still chooses the method of the view: `read(text::AbstractString, ::TextView)`
+is more specific than the method of Base. However, a view that shows any value, here called
+`ShowView`, has the method `read(value, ::ShowView)`, and a call with a text is then ambiguous. Its
+author settles it with one more method, `read(text::AbstractString, ::ShowView)`. For the same
+reason, `applicable(read, text, view)` is `true` for every view. To find the views that can show a
+value, Core calls `which(read, Tuple{typeof(value), typeof(view)})` and keeps the view if the method
+it gets has a view type as its last argument.
 
 The value of a data view is what `data(item)` returns, or a value inside it. A project gives its
 data in ordinary types, such as tables, arrays and text, or the types of a data package, such as a
@@ -123,7 +128,7 @@ saves them as it does today. A script can use the same fields to get exactly wha
 
 ```julia
 read(workspace, TreeView(; first=101, count=50))     # 50 items through TreeView, from item 101
-read(SignalView(; from=2e6, to=3e6), signal)         # what a window zoomed to that range needs
+read(signal, SignalView(; from=2e6, to=3e6))         # what a window zoomed to that range needs
 ```
 
 Each state field needs a default, which `Base.@kwdef` gives. The default is also the value in an
@@ -242,7 +247,7 @@ Base.@kwdef struct TableView <: AbstractDataView
     columns::Vector{String} = String[]   # the columns to return; empty returns all
 end
 
-function Base.read(view::TableView, table::Tables.Columns)
+function Base.read(table::Tables.Columns, view::TableView)
     names = isempty(view.columns) ? [String(name) for name in Tables.columnnames(table)] : view.columns
     total = Tables.rowcount(table)
     rows = view.first:min(view.first + view.count - 1, total)
@@ -257,7 +262,7 @@ Base.@kwdef struct ImageView <: AbstractDataView
     pixels::Int = 1024                   # the largest number of pixels to return in each direction
 end
 
-function Base.read(view::ImageView, image::AbstractMatrix{<:Real})
+function Base.read(image::AbstractMatrix{<:Real}, view::ImageView)
     rows = floor(Int, max(view.top, 1)):ceil(Int, min(view.bottom, size(image, 1)))
     columns = floor(Int, max(view.left, 1)):ceil(Int, min(view.right, size(image, 2)))
     step = max(1, cld(max(length(rows), length(columns)), view.pixels))
@@ -272,7 +277,7 @@ Base.@kwdef struct SignalView <: AbstractDataView
 end
 
 # The smallest and the largest value of each piece, so that no peak is lost.
-function Base.read(view::SignalView, signal::AbstractVector{<:Real})
+function Base.read(signal::AbstractVector{<:Real}, view::SignalView)
     positions = floor(Int, max(view.from, 1)):ceil(Int, min(view.to, length(signal)))
     size = max(1, cld(length(positions), view.pieces))   # the number of values in each piece
     found = [extrema(@view signal[piece]) for piece in Iterators.partition(positions, size)]
@@ -282,7 +287,7 @@ end
 using GeometryBasics: Mesh, coordinates, faces
 
 struct MeshView <: AbstractDataView end
-Base.read(::MeshView, mesh::Mesh) =
+Base.read(mesh::Mesh, ::MeshView) =
     (; points=stack(coordinates(mesh)), triangles=stack(convert.(Int32, convert.(Int, face)) for face in faces(mesh)))
 ```
 
@@ -333,7 +338,7 @@ data of the item `run 12`.
                                          at once ──────────────────▶ 4 finds the value,
                                                                        the view and its state
                                                                      5 calls the author's method
-                                                                       read(view, data)
+                                                                       read(data, view)
                                        6 turns the content into
                                          a message ◀─────────────────
  7 keeps the content, and draws ◀──────
@@ -828,8 +833,8 @@ end
 
 function Base.read(workspace, view::SignalsView)
     table = workspace[view.items]
-    signal = SignalView(view.from, view.to, view.pieces)
-    return [(; label, color, read(signal, values)...)
+    signalview = SignalView(view.from, view.to, view.pieces)
+    return [(; label, color, read(values, signalview)...)
         for (label, color, values) in zip(table.label, getproperty(table, view.color), data(table))]
 end
 ```
@@ -1048,7 +1053,7 @@ These smaller variants of the proposed model were also considered:
 | --- | --- |
 | `read(workspace, view; keywords...)` | The view author can't know how large the window is, so the renderer has to choose the values. Julia does not give Core the types of keywords. If a client sends `3`, an author's keyword `from::Float64` throws an error. The same value would also need both a keyword and a state field that saves it. |
 | a separate type for each request | It would hold a second list of the same fields, such as the range of the signal and the saved zoom. |
-| one supertype, with Core telling the two apart by their methods of `read` | It saves one name. But a view with only `read(view, data)` would still need fields for items and selections, and so know about items. |
+| one supertype, with Core telling the two apart by their methods of `read` | It saves one name. But a view with only `read(data, view)` would still need fields for items and selections, and so know about items. |
 | data views that also receive metadata | Section 6.3. |
 | a function that says whether a view can show a value | A method of `read` already says so, and `AbstractDataView(data)` chooses the default. |
 | one copy of state for each window | A view that is shown in two windows should look the same in both. Splitting a window already copies its view, when each should have its own state. |
@@ -1068,7 +1073,7 @@ These smaller variants of the proposed model were also considered:
 
    | | gets | handles by itself |
    | --- | --- | --- |
-   | data view, `read(view, data)` | the data of one item | nothing |
+   | data view, `read(data, view)` | the data of one item | nothing |
    | workspace view, `read(workspace, view)` | the whole workspace | which items are computed, running or failed; asking for the others; loading their data; keeping it in the cache |
 
    This is a fault of the contract. Because neither kind fits, the plot views had to become
