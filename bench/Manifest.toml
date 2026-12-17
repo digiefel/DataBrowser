@@ -576,6 +576,10 @@ deps = ["CSV", "DataBrowserAPI", "DataBrowserCache", "DataBrowserSources", "Data
 path = "../lib/DataBrowserRecipes"
 uuid = "a7c3e5d9-2b4f-4816-9e0d-3f5a7c9b1e24"
 version = "0.1.0"
+weakdeps = ["DataBrowserPlots"]
+
+    [deps.DataBrowserRecipes.extensions]
+    DataBrowserRecipesPlotsExt = "DataBrowserPlots"
 
 [[deps.DataBrowserSources]]
 deps = ["BetterFileWatching", "CancellationTokens", "DataBrowserAPI"]

@@ -1,5 +1,5 @@
 """
-Plots of selected items. A project adds plots for a kind of item with `register_plot!`, and a
+Plots of selected items. A project gives plots for a type of item with [`item_plots`](@ref), and a
 `PlotView` shows them in a workspace.
 
 A plot declaration of [`Grafico`](@ref), which `@plot` writes and `figure` draws, also takes the
@@ -102,9 +102,8 @@ function Base.which(value::Workspace.Computation{<:Analysis})
     return length(found) == 1 ? only(found) : nothing
 end
 
-# TODO: move to DataBrowserRecipes with plots.jl.
-export register_plot!
-export PlotView
+export ItemPlot, PlotView
+public item_plots
 public read_plot_file, write_plot_file
 
 end

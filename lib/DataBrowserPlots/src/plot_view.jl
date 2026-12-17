@@ -5,17 +5,17 @@ using DataBrowserAPI: AbstractGroup, AbstractView, FixedItems, ViewInput, label
     PlotView(; items=FixedItems([]), plot="", file="")
 
 A view of kind `:plot`: a plot of the items of its input `items`. `plot` is a plot made by `@plot`
-of Grafico, or the label of a plot that [`register_plot!`](@ref) added for the type of those items.
+of Grafico, or the label of a plot that [`item_plots`](@ref) gives for the type of those items.
 
 - The state `plot` holds the plot, or the label. While it is empty, the view shows the first plot,
-  by label, registered for the items. The file `databrowser.toml` keeps a label only, so a script
+  by label, that `item_plots` gives for the items. The file `databrowser.toml` keeps a label only, so a script
   that adds a view with a plot made by `@plot` adds it again at each start.
 - The state `file` holds the path of a Julia file, from the folder of `databrowser.toml`, whose
   code makes the plot of the view, such as `plots/plot.jl`. While it is not empty, the view shows
   the plot of that file in place of the state `plot`, and draws again when the file changes. The
   plot editor of a plot window writes the code of each edited plot there (see [`plot_windows`](@ref)),
   so `databrowser.toml` keeps the path, and the file the plot.
-- The state `plots` holds the labels of the plots registered for the items, for a client to offer
+- The state `plots` holds the labels of the plots that `item_plots` gives for the items, for a client to offer
   as the values of `plot`. It is empty until a plot window shows the view (see
   [`plot_windows`](@ref)).
 - The state `limits` holds the limits of each axis that the user zoomed or panned, as
@@ -117,7 +117,7 @@ it, and `close` on the result closes every window.
 
 A window draws a new figure when the items, the state `plot` or the state `file` of its view change,
 when the file changes, and when the code of the plot changes: an edit that Revise loads, a method defined in the REPL, or another
-`register_plot!`. TODO: a plot with data of its own does not follow the items in that data. The figure looks as the code of the plot and the Makie theme in use give it.
+`item_plots` method. TODO: a plot with data of its own does not follow the items in that data. The figure looks as the code of the plot and the Makie theme in use give it.
 
 The window first finds the plot from the types of the items, which the workspace knows without
 their data (see [`fitting`](@ref)), so a selection that no plot draws computes and loads nothing.
@@ -142,10 +142,10 @@ from the table `items` of the workspace alone, which holds the type and the read
 item: `fitting` computes no item and loads no data. It holds `ids` and `chosen`, and:
 
 - `plot`, the plot that draws the items, or `nothing` when none does. When `chosen` is a plot made
-  by `@plot`, it draws the items of every kind. Otherwise `plot` is a registered plot, which draws
-  items of one kind. The kind of an item is the `label` of its type, so items of two kinds have no
-  registered plot. With `chosen` empty, the plot is the first one by label.
-- `labels`, the labels of the plots registered for the kind of the items.
+  by `@plot`, it draws the items of every type. Otherwise `plot` is an [`ItemPlot`](@ref) that
+  [`item_plots`](@ref) gives, by its label, for every type of the items. With `chosen` empty, the
+  plot is the first one by label.
+- `labels`, the labels of the plots that every type of the items has.
 - `drawn`, the ids of the items that the plot draws: those whose latest version has its result.
 - `failed`, the ids of the items whose latest version failed. The plot leaves them out.
 - `waiting`, the ids of the items that are not computed yet. It is empty when no plot draws the
@@ -154,8 +154,8 @@ item: `fitting` computes no item and loads no data. It holds `ids` and `chosen`,
   them with `processed`.
 
 An item that is not computed yet has the type of its latest version that has a result, which a
-`process` method can change, so its kind is not known: it is in `waiting`, and the view finds
-its plot once it is computed. A group is the exception: it counts with the kind that it has now,
+`process` method can change, so its type is not known: it is in `waiting`, and the view finds
+its plot once it is computed. A group is the exception: it counts with the type that it has now,
 because the `process` of a group takes the data of every member, and a plot view asks for that
 only when a plot draws the group.
 
@@ -166,7 +166,7 @@ nanoseconds for each item that it still waits for, as `select` does while it wai
 
 TODO(scale): take the time of the items that changed, as `tell!` does.
 
-TODO: a group whose `process` gives it another kind finds its plot only once another view or a
+TODO: a group whose `process` gives it another type finds its plot only once another view or a
 script asked for the group.
 """
 function fitting(workspace, ids::AbstractVector{<:AbstractString}, chosen::Union{AbstractString,Graphic}, before=nothing)
@@ -174,7 +174,7 @@ function fitting(workspace, ids::AbstractVector{<:AbstractString}, chosen::Union
     columns = version.columns
     again = before !== nothing && !isempty(before.waiting) && before.chosen == chosen && before.ids == ids
     drawn, failed = again ? (before.drawn, before.failed) : (String[], String[])
-    kinds = again ? Set{Symbol}(label(Workspace.cell(version, x, :type, Any)) for x in first(drawn, 1)) : Set{Symbol}()
+    types = again ? before.types : Set{Type}()
     ## `idkeys` holds the id key of each item of `waiting` in the table `items`, so that the next
     ## call finds its cells without looking up its id. The key of an item that left the workspace
     ## gives no version.
@@ -187,21 +187,25 @@ function fitting(workspace, ids::AbstractVector{<:AbstractString}, chosen::Union
             push!(failed, x)
         elseif readiness == Workspace.CURRENT
             ## The items of one type follow each other, mostly.
-            T === last || (push!(kinds, label(T)); last = T)
+            T === last || (push!(types, T); last = T)
             push!(drawn, x)
         else
-            T <: AbstractGroup && T !== last && (push!(kinds, label(T)); last = T)
+            T <: AbstractGroup && T !== last && (push!(types, T); last = T)
             push!(waiting, x)
             push!(idkeys, n)
         end
         readiness in (Workspace.UNPROCESSED, Workspace.OUTDATED) && push!(asking, x)
-        ## Items of two kinds have no registered plot, whatever the other items are.
-        length(kinds) > 1 && chosen isa AbstractString && return (; ids, chosen, plot=nothing, labels=String[], drawn, failed, waiting=String[], idkeys=Workspace.IdKey[], asking=String[])
     end
-    chosen isa Graphic && return (; ids, chosen, plot=chosen, labels=String[], drawn, failed, waiting, idkeys, asking)
-    plots = isempty(kinds) ? RegisteredPlot[] : registered_plots(workspace.project, only(kinds))
+    chosen isa Graphic && return (; ids, chosen, types, plot=chosen, labels=String[], drawn, failed, waiting, idkeys, asking)
+    ## The plots of every type, by label, in the order of the plots of the first type. A method may
+    ## come from a script that ran after this task started.
+    plots = ItemPlot[]
+    for (i, T) in enumerate(types)
+        found = Base.invokelatest(item_plots, workspace.project, T)
+        plots = i == 1 ? sort(found; by=plot -> plot.label) : filter(plot -> any(other -> other.label == plot.label, found), plots)
+    end
     at = findfirst(plot -> isempty(chosen) || plot.label == chosen, plots)
-    ## Items of a kind without a plot are not asked for.
-    isempty(kinds) || at !== nothing || (empty!(waiting); empty!(idkeys); empty!(asking))
-    return (; ids, chosen, plot=at === nothing ? nothing : plots[at], labels=String[plot.label for plot in plots], drawn, failed, waiting, idkeys, asking)
+    ## Items that no plot draws are not asked for.
+    isempty(types) || at !== nothing || (empty!(waiting); empty!(idkeys); empty!(asking))
+    return (; ids, chosen, types, plot=at === nothing ? nothing : plots[at], labels=String[plot.label for plot in plots], drawn, failed, waiting, idkeys, asking)
 end

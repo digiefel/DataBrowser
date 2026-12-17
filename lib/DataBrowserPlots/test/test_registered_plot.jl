@@ -32,20 +32,24 @@ DataBrowserAPI.label(file::PlotTestFile) = file.trace.name
 DataBrowserAPI.fingerprint(::PlotTestFile) = 1
 DataBrowserAPI.read(::PlotTestProject, ::PlotTestSource, file::PlotTestFile) = file.trace
 
-@testset "a registered plot draws the data and the metadata of each item" begin
+# The plot of the traces, through the type API.
+DataBrowserPlots.item_plots(::PlotTestProject, ::Type{PlotTestTrace}) = [ItemPlot("Traces",
+    (data, metadata) -> Figure(),
+    function (data, metadata, figure)
+        axis = Axis(figure[1, 1]; title=join([m[:device] for m in metadata], ", "))
+        foreach(d -> lines!(axis, d.y), data)
+    end)]
+
+@testset "a plot of a type of item draws the data and the metadata of each item" begin
     traces = [PlotTestTrace("a", "D1", [1.0, 2.0]), PlotTestTrace("b", "D2", [3.0, 4.0, 5.0])]
     project = PlotTestProject(PlotTestSource(traces))
-    register_plot!(project, :PlotTestTrace; label="Traces",
-        setup = (data, metadata) -> Figure(),
-        draw = function (data, metadata, figure)
-            axis = Axis(figure[1, 1]; title=join([m[:device] for m in metadata], ", "))
-            foreach(d -> lines!(axis, d.y), data)
-        end)
     workspace = open_workspace(project; cache=false)
     try
         ## The ids of the traces exist once the source has reported them.
         DataBrowserCore.Workspace.wait_workspace_idle!(workspace)
-        plot = only(DataBrowserPlots.registered_plots(project, :PlotTestTrace))
+        found = DataBrowserPlots.fitting(workspace, ["b", "a"], "")
+        @test found.labels == ["Traces"]
+        plot = found.plot
         drawn = Grafico.figure(plot, workspace, ["b", "a"])
         axis = only(filter(c -> c isa Axis, drawn.content))
         @test axis.title[] == "D2, D1"
@@ -53,4 +57,20 @@ DataBrowserAPI.read(::PlotTestProject, ::PlotTestSource, file::PlotTestFile) = f
     finally
         close_workspace!(workspace)
     end
+end
+
+@testset "register_plot! of DataBrowserRecipes gives the plots of a registration" begin
+    import DataBrowserRecipes
+    project = DataBrowserRecipes.define_project("registered plots"; sources=String[])
+    DataBrowserRecipes.register_plot!(project, :iv; label="I–V", setup=(data, metadata) -> Figure(), draw=(data, metadata, figure) -> nothing)
+    DataBrowserRecipes.register_plot!(project, :iv; label="Log", setup=(data, metadata) -> Figure(), draw=(data, metadata, figure) -> nothing)
+    DataBrowserRecipes.register_plot!(project, :cv; label="C–V", setup=(data, metadata) -> Figure(), draw=(data, metadata, figure) -> nothing)
+    ## The items of the registration `iv`, as `read` gives them and after `process`, have the plots of `iv`.
+    for T in (DataBrowserRecipes.RegisteredDataItem{:iv,:read,0}, DataBrowserRecipes.RegisteredDataItem{:iv,:processed,1})
+        @test [plot.label for plot in DataBrowserPlots.item_plots(project, T)] == ["I–V", "Log"]
+    end
+    ## Registering the same kind and label again replaces the plot.
+    draw = (data, metadata, figure) -> 1
+    DataBrowserRecipes.register_plot!(project, :cv; label="C–V", setup=(data, metadata) -> Figure(), draw)
+    @test only(DataBrowserPlots.item_plots(project, DataBrowserRecipes.RegisteredDataItem{:cv,:read,0})).draw === draw
 end

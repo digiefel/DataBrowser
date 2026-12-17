@@ -120,7 +120,7 @@ of the item in the columns. With other `items`, it shows these. A `TreeView` sho
 groups that its state `groupby` chooses. A source item whose read has given no result yet shows in
 no tree, but in the list at the address `inbox`; one whose read failed shows in the list at `failed`,
 and in the tree when its state `failed` is `"show"` or `"only"`. A `PlotView` shows a plot of its
-items: one made by `@plot` of Grafico, or one that `register_plot!` added for the type of the
+items: one made by `@plot` of Grafico, or one that the project gives for the type of the
 items. Its state `limits` keeps the zoom of each axis, so a new figure of other items, or of the
 same items after the workspace opens again, shows the same part of each axis. Its state `file`
 names a file of the project, such as `plots/plot.jl`, whose code makes the plot; the plot editor
@@ -147,7 +147,8 @@ visualize!(workspace, PlotView(; items=selection(tree)); id="plot")
 
 `views(workspace)["tree"]` gives the view `tree` again later, such as in the REPL.
 
-This `PlotView` shows the plots that `register_plot!` added. A view can also show a plot made by
+This `PlotView` shows the plots that the project gives for the type of the items, with
+`item_plots` or `register_plot!`. A view can also show a plot made by
 `@plot`. The plot below shows the columns `time` and `brightness` of the data of each selected
 item, with a color for each value of the metadata `star`:
 

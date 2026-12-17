@@ -264,18 +264,22 @@ DataBrowserRecipes.define_project
 DataBrowserRecipes.register_item!
 DataBrowserRecipes.register_collection!
 DataBrowserRecipes.register_csv!
+DataBrowserRecipes.register_plot!
 ```
 
 ### Plots
 
-`register_plot!` adds a plot drawn with Makie. A plot declaration of Grafico, which `@plot` writes
-and `figure` draws, also takes the selected items of a workspace as its data, after `using Grafico`.
+A project gives the plots of a type of item with a method of `item_plots`, each an `ItemPlot`
+drawn with Makie; `register_plot!` of DataBrowserRecipes defines them for a registration. A plot
+declaration of Grafico, which `@plot` writes and `figure` draws, also takes the selected items of a
+workspace as its data, after `using Grafico`.
 
 ```@docs
 Grafico.figure
 Grafico.@plot
 Grafico.@invisible
-DataBrowserPlots.register_plot!
+DataBrowserPlots.ItemPlot
+DataBrowserPlots.item_plots
 DataBrowserPlots.PlotView
 DataBrowserPlots.plot_windows
 ```

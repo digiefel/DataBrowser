@@ -23,6 +23,7 @@ Tables = "1"
 julia = "1.13"
 
 [extras]
+DataBrowserRecipes = "a7c3e5d9-2b4f-4816-9e0d-3f5a7c9b1e24"
 Makie = "ee78f7c6-11fb-53f2-987a-cfe4a2b5a57a"
 Measurements = "eff96d63-e80a-5855-80a2-b1b0885c5ab7"
 MsgPack = "99f44e22-a591-53d1-9472-aa23ef4bd671"
@@ -30,4 +31,4 @@ Test = "8dfed614-e22c-5e08-85e1-65c5234f0b40"
 WgpuMakie = "7c8e2f1a-4b6d-4e9a-8c3f-1d5e7a9b2c4d"
 
 [targets]
-test = ["Makie", "Measurements", "MsgPack", "Test", "WgpuMakie"]
+test = ["DataBrowserRecipes", "Makie", "Measurements", "MsgPack", "Test", "WgpuMakie"]

@@ -2,12 +2,11 @@
 DataBrowser and all its parts, for a project described with the functions of DataBrowserRecipes.
 `using DataBrowser` exports what such a project script calls:
 
-- `define_project`, `register_item!`, `register_collection!` and `register_csv!` of
-  DataBrowserRecipes, which describe the project;
+- `define_project`, `register_item!`, `register_collection!`, `register_csv!` and `register_plot!`
+  of DataBrowserRecipes, which describe the project and its plots;
 - `open_workspace` and `close_workspace!` of DataBrowserCore, which open the project and close it,
   and [`open_browser`](@ref), which shows a workspace in the desktop application
   DataBrowserLive;
-- `register_plot!` of DataBrowserPlots, which adds a plot for a kind of item;
 - `data` of DataBrowserAPI, the data of an item or of the items of a workspace, as in
   `data(workspace["data/a.csv"])`.
 
@@ -49,12 +48,10 @@ include("RuntimeInterface.jl")
 include("Browser.jl")
 include("Precompile.jl")
 
-# The project
-export define_project, register_item!, register_collection!, register_csv!
+# The project and its plots
+export define_project, register_item!, register_collection!, register_csv!, register_plot!
 # The workspace and the desktop application
 export open_workspace, close_workspace!, open_browser
-# Plots
-export register_plot!
 # The data of items
 using DataBrowserAPI: data
 export data

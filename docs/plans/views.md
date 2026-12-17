@@ -760,7 +760,7 @@ that can write it, such as CairoMakie for SVG.
 - `@plot` is for the person using the app or an agent. It maps data and metadata without any code
   for each project: `@plot mapping(:data.time, :data.brightness; color = :star)` colors each item by
   its metadata value `star`.
-- `register_plot!` is for a project author who writes plots for one type of item. Its functions
+- `item_plots`, or `register_plot!` of DataBrowserRecipes, is for a project author who writes plots for one type of item. Their functions
   `setup` and `draw` still get data and metadata. They never become methods of a view, and
   `PlotView` lists them.
 
