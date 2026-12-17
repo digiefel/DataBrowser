@@ -132,18 +132,15 @@ struct Exit
 end
 
 """
-    wait_exit(process::PTYProcess) -> Exit
+    exited(process::PTYProcess) -> Union{Exit, Nothing}
 
-Wait for the end of `process` without holding a thread, and give how it ended.
+How `process` ended, or `nothing` while it runs. The call never waits.
 """
-function wait_exit(process::PTYProcess)::Exit
+function exited(process::PTYProcess)::Union{Exit,Nothing}
     status = Ref{Cint}(0)
-    while true
-        found = ccall(:waitpid, Cint, (Cint, Ref{Cint}, Cint), process.pid, status, 1)  # WNOHANG
-        found == process.pid && break
-        found == -1 && return Exit(-1, nothing)
-        sleep(0.05)
-    end
+    found = ccall(:waitpid, Cint, (Cint, Ref{Cint}, Cint), process.pid, status, 1)  # WNOHANG
+    found == 0 && return nothing
+    found == -1 && return Exit(-1, nothing)
     signal = status[] & 0x7f
     signal == 0 && return Exit((status[] >> 8) & 0xff, nothing)
     return Exit(nothing, unsafe_string(ccall(:strsignal, Ptr{UInt8}, (Cint,), signal)) * ": " * string(signal))

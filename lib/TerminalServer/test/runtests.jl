@@ -59,7 +59,11 @@ ask(page::Page, id, message) = (send(page, merge(message, Dict("id" => id))); ne
 
 @testset "terminals over a WebSocket" begin
     mktempdir() do folder
-        program = `$(Base.julia_cmd()) --startup-file=no --project=$(dirname(@__DIR__)) -m TerminalServer --folder $folder --idle-seconds 2`
+        ## A trimmed build of the program is tested when TERMINAL_SERVER_PROGRAM gives its path.
+        ## The idle time is longer than a start of Julia, so the server is still there for the second start.
+        command = haskey(ENV, "TERMINAL_SERVER_PROGRAM") ? `$(ENV["TERMINAL_SERVER_PROGRAM"])` :
+                  `$(Base.julia_cmd()) --startup-file=no --project=$(dirname(@__DIR__)) -m TerminalServer`
+        program = `$command --folder $folder --idle-seconds 30`
         server = open(program)
         address = readline(server)
         @test startswith(address, "ws://127.0.0.1:")

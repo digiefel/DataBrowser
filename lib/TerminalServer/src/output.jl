@@ -79,18 +79,21 @@ end
 The kept part of the positions `from` up to, but without, `to`: at most `BLOCK` bytes of it.
 """
 function Base.read(output::Output, from::Int, to::Int)::Vector{UInt8}
-    from = max(from, output.start)
-    to = min(to, output.stop, from + BLOCK)
-    bytes = Vector{UInt8}(undef, max(to - from, 0))
+    first = max(from, output.start)
+    stop = min(to, output.stop, first + BLOCK)
+    bytes = Vector{UInt8}(undef, max(stop - first, 0))
     done = 0
     ## Each block file gives the part of the range that it holds.
     while done < length(bytes)
-        position = from + done
+        position = first + done
         block = position ÷ BLOCK * BLOCK
         count = min(block + BLOCK - position, length(bytes) - done)
-        open(joinpath(output.folder, block_name(block))) do file
+        file = open(joinpath(output.folder, block_name(block)))
+        try
             seek(file, position - block)
-            unsafe_read(file, pointer(bytes, done + 1), count)
+            GC.@preserve bytes unsafe_read(file, pointer(bytes, done + 1), count)
+        finally
+            close(file)
         end
         done += count
     end
