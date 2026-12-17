@@ -193,13 +193,24 @@ Linux and for Windows, each time the version in `Project.toml` is raised. The ex
 julia --project=examples --threads=auto examples/live.jl    # from the repository
 ```
 
-For work on the client, `DataBrowser.use_local_build!()` makes `open_browser` show the page built
-in `dist` and run the desktop app from its source in `desktop/`, after Julia starts again; build the
-page first, and again after each change:
+For work on the client, build it as the workflow does, into a folder with `bin` and `page`:
 
 ```bash
 npm install
 npm run build
+julia --project=desktop -e 'using Pkg; Pkg.instantiate()'
+julia --project=juliac -e 'using Pkg; Pkg.add("JuliaC")'
+julia --project=juliac -e 'using JuliaC; JuliaC.main(ARGS)' -- \
+    --output-exe databrowser-live --trim=safe --experimental --jl-option threads=2 --bundle build desktop
+cp -r dist build/page
+```
+
+Then point the artifact at that folder in `~/.julia/artifacts/Overrides.toml`, as for any artifact
+of any package, and `open_browser` uses it:
+
+```toml
+[a11ddd67-7e33-4db9-a4a8-4453f6eb9e68]
+databrowser_live = "/path/to/DataBrowser/DataBrowserLive/build"
 ```
 
 The build copies the web viewer of WgpuMakie, which draws the plots, with `copy-viewer.jl`. The

@@ -35,7 +35,6 @@ module DataBrowser
 
 using PrecompileTools
 using Artifacts: @artifact_str
-using Preferences: @load_preference, @set_preferences!
 using SHA: sha1
 
 using DataBrowserAPI
@@ -59,7 +58,6 @@ __init__() = (CLOSE_AT_EXIT[] = false; nothing)
 export define_project, register_item!, register_collection!, register_csv!
 # The workspace and its window
 export open_workspace, close_workspace!, open_browser
-public use_local_build!
 # Plots
 export register_plot!
 # The data of items

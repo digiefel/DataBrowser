@@ -4,31 +4,11 @@
 #
 #     version in Project.toml ── GitHub Actions ──▶ release v<version> ──▶ Artifacts.toml ──▶ Pkg
 #
-# With the setting `local_build`, DataBrowser shows the page built in `DataBrowserLive/dist` instead,
-# and runs the desktop app from its source in `DataBrowserLive/desktop`, for work on either.
-
-const LOCAL_BUILD = @load_preference("local_build", false)
-
-"""
-    use_local_build!(on::Bool = true)
-
-Make DataBrowser show the page built in its own folder, `DataBrowserLive/dist`, and run the desktop
-app DataBrowserLive from its source in `DataBrowserLive/desktop`, instead of the ones that Pkg
-installed. Takes effect when Julia starts again. The setting lives in the `LocalPreferences.toml` of
-the active environment.
-"""
-function use_local_build!(on::Bool = true)
-    @set_preferences!("local_build" => on)
-    @info "DataBrowser uses $(on ? "the page and the desktop app in $(pkgdir(@__MODULE__))" : "the page and the desktop app installed by Pkg") after Julia starts again."
-end
+# To try a page or a desktop app built from this repository, point the artifact `databrowser_live`
+# at the folder of that build in the `Overrides.toml` of a Julia depot, as for any artifact.
 
 # The folder of the page: `index.html` and the files that it loads.
-function page()::String
-    LOCAL_BUILD || return joinpath(artifact"databrowser_live", "page")
-    folder = joinpath(pkgdir(@__MODULE__), "DataBrowserLive", "dist")
-    isfile(joinpath(folder, "index.html")) || error("DataBrowser uses the local build, and the page of DataBrowserLive is not built: run `npm install && npm run build` in '$(dirname(folder))'")
-    return folder
-end
+page()::String = joinpath(artifact"databrowser_live", "page")
 
 # The folder where the terminals of a project keep their snapshots, in the first Julia depot, so that
 # nothing appears in the folder of the project. Its name is a hash of the folder of the project and
@@ -41,15 +21,8 @@ function terminal_outputs(workspace)::String
 end
 
 # The command of the desktop app DataBrowserLive, which holds the windows of this Julia process and
-# their terminals. With the setting `local_build`, Julia runs it from its source in
-# `DataBrowserLive/desktop`.
-function desktop_command()::Cmd
-    if LOCAL_BUILD
-        project = joinpath(pkgdir(@__MODULE__), "DataBrowserLive", "desktop")
-        return `$(Base.julia_cmd()) --startup-file=no --threads=2 --project=$project -m DataBrowserLive`
-    end
-    return `$(joinpath(artifact"databrowser_live", "bin", Sys.iswindows() ? "databrowser-live.exe" : "databrowser-live"))`
-end
+# their terminals.
+desktop_command()::Cmd = `$(joinpath(artifact"databrowser_live", "bin", Sys.iswindows() ? "databrowser-live.exe" : "databrowser-live"))`
 
 """
     DesktopApp
