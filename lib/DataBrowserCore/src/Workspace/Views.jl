@@ -479,7 +479,7 @@ The revision of the value at `address`: a number that increases each time the va
 - `views` counts the views added and removed, and the labels written.
 - `viewtypes` counts the methods defined in the Julia process, at the next change of the
   workspace.
-- `layout`, an output, a state or a label counts its writes. An output that holds a selection
+- `layout`, `config`, an output, a state or a label counts its writes. An output that holds a selection
   counts the changes of the selection, whichever view or script makes them.
 - `status`, `types`, `errors`, `inbox`, `failed` and `grouptypes` count the changes
   of the workspace: a read, a `process` or a batch of source items.
@@ -493,7 +493,7 @@ function revision(workspace::Workspace, address::AbstractString)::Int
     views = workspace.views
     @lock views.lock begin
         ## An address without a value throws here.
-        address in ("views", "viewtypes", "layout", "cache_memory_limit", "status", "types", "errors", "inbox", "failed", "tags", "metadata", "grouptypes", "timeline") ||
+        address in ("views", "viewtypes", "layout", "config", "status", "types", "errors", "inbox", "failed", "tags", "metadata", "grouptypes", "timeline") ||
             viewed(views, address, "label") !== nothing || viewed(views, address, "content") !== nothing || viewed(views, address) !== nothing || located(views, address)
         return get(views.revisions, address, 0)
     end
@@ -653,7 +653,7 @@ function tell!(views::Views, workspace::Workspace)::Nothing
             for input in asked
                 try
                     found = intern_evaluated!(workspace, input.computation)
-                    request!(catalog, found, VIEWED_ITEM)
+                    request!(catalog, found, INTERACTIVE)
                 catch error
                     @error "The computation of an input could not be added to the workspace" input exception = (error, catch_backtrace())
                 end
@@ -958,7 +958,7 @@ function subitems(workspace::Workspace, x::AbstractString)
         push!(found, (; id=catalog.ids[m], indices=catalog.value_parentindices[v]))
         catalog.state[catalog.maker[v]] in (MISSING, STALE) && push!(stale, catalog.maker[v])
     end
-    isempty(stale) || post!(() -> foreach(c -> request!(catalog, c, VIEWED_ITEM), stale), workspace)
+    isempty(stale) || post!(() -> foreach(c -> request!(catalog, c, INTERACTIVE), stale), workspace)
     return (; kind=:subitems, subitems=found)
 end
 
@@ -979,7 +979,7 @@ whether a later value is on its way.
 | any other output, or a state | what was written last, or `missing` for an output that was never written | the kind of that value |
 | `views` | the views of the workspace | `:views` |
 | `layout` | what was written last, as JSON text, or `missing` before the first write | `:text` |
-| `cache_memory_limit` | the most memory that the cache may take, such as `"1 GB"` | `:text` |
+| `config` | the settings of the project (see [`ProjectConfig`](@ref)), as JSON text | `:text` |
 | `status` | the [`workspace_status`](@ref) of the workspace, with its workers and the bytes of its Julia heap and of its cache, as JSON text | `:text` |
 | `types` | one row for each type of value that a computation of the pipeline takes | `:table` |
 | `errors` | one row for each computation that failed | `:table` |
@@ -1187,8 +1187,8 @@ function read(workspace::Workspace, address::AbstractString; path=(), rows=nothi
     elseif address == "layout"
         value = @lock views.lock get(views.values, address, missing)
         found = part(value === missing ? missing : JSON.json(value); asked...)
-    elseif address == "cache_memory_limit"
-        found = part(@lock(views.lock, get(views.values, address, CACHE_MEMORY_LIMIT)); asked...)
+    elseif address == "config"
+        found = part(JSON.json(settings(workspace.config)); asked...)
     elseif (x = @lock views.lock viewed(views, address, "label")) !== nothing
         found = part(@lock(views.lock, get(views.values, address, x)); asked...)
     elseif (x = @lock views.lock viewed(views, address)) !== nothing
@@ -1491,7 +1491,7 @@ function assign_selection!(workspace::Workspace, x::String, parts::Dict{String,T
     ## highlight it.
     for (parent, indices) in parts
         sub = "$x/$parent"
-        request!(workspace.catalog, assign!(workspace, sub, Computation(SubItem, sub, Latest(parent), indices)), VIEWED_ITEM)
+        request!(workspace.catalog, assign!(workspace, sub, Computation(SubItem, sub, Latest(parent), indices)), INTERACTIVE)
     end
     return assign_selection!(workspace, x, String["$x/$parent" for parent in keys(parts)])
 end
@@ -1651,19 +1651,13 @@ workspace keeps it as it is, gives it revisions and subscribers as it does for a
 write!(workspace, "layout", Dict("split" => "row", "windows" => ["metadata1", "plot1"]))
 ```
 
-    write!(workspace, "cache_memory_limit", size)
+    write!(workspace, "config", settings)
 
-Let the cache of the workspace take at most `size`, such as `"2 GB"` or `"512 MB"`. The cache holds
-the data that has no store and that something still has to take, such as a view that shows it. When
-that is more than `size`, the workspace drops some of it, and makes it again when needed. The
-default is `"1 GB"`, and `databrowser.toml` keeps the value.
-
-```julia
-write!(workspace, "cache_memory_limit", "2 GB")
-read(workspace, "cache_memory_limit").text    # "2 GB"
-```
+Change the `settings` of the project, a dictionary such as `Dict("cache_memory_limit" => "2 GB")`, as
+a client does. A script sets them at `workspace.config` (see [`ProjectConfig`](@ref)).
 """
 function write!(workspace::Workspace, address::AbstractString, value)::Nothing
+    address == "config" && return foreach(((name, x),) -> setproperty!(workspace.config, Symbol(name), x), pairs(value))
     views = workspace.views
     ## The bookkeeper changes a selection, and gives its outputs their revisions. The value is
     ## checked first.
@@ -1674,10 +1668,8 @@ function write!(workspace::Workspace, address::AbstractString, value)::Nothing
     end
     ## The view whose state `address` is.
     stated = nothing
-    setting = address in ("layout", "cache_memory_limit")
-    address == "cache_memory_limit" && (@atomic workspace.cache_limit = limit_bytes(value))
     @lock views.lock begin
-        if setting
+        if address == "layout"
             views.values[address] = value
         elseif viewed(views, address, "label") !== nothing
             ## The label is part of the table `views`, which so has a new revision too.
@@ -1692,7 +1684,7 @@ function write!(workspace::Workspace, address::AbstractString, value)::Nothing
         end
         raise!(views, address)
         ## The view as a whole changes with each of its values.
-        setting || let whole = "view/" * split(address, '/')[2]
+        address == "layout" || let whole = "view/" * split(address, '/')[2]
             raise!(views, whole)
         end
         views.unsaved = true
@@ -1700,8 +1692,25 @@ function write!(workspace::Workspace, address::AbstractString, value)::Nothing
     stated === nothing || stated!(workspace, split(address, '/')[2], stated)
     notify(views.event)
     notify(views.changed)
-    ## The cache follows a lower limit at once.
-    address == "cache_memory_limit" && wake_bookkeeper!(workspace)
+    return nothing
+end
+
+# Follow a change of the config of the project: the cache takes its new limit at once, the clients
+# read the settings again, and `databrowser.toml` keeps them.
+function apply_config!(workspace::Workspace)::Nothing
+    views = workspace.views
+    @atomic workspace.cache_limit = byte_count(workspace.config.cache_memory_limit)
+    limits = write_limits(workspace.config)
+    for store in @lock(workspace.stores.lock, collect(values(workspace.stores.by_type)))
+        store isa DataBrowserCache.DuckDBStore && DataBrowserCache.set_write_limits!(store, limits)
+    end
+    @lock views.lock begin
+        raise!(views, "config")
+        views.unsaved = true
+    end
+    notify(views.event)
+    notify(views.changed)
+    wake_bookkeeper!(workspace)
     return nothing
 end
 
@@ -1722,8 +1731,8 @@ stated!(::Workspace, ::AbstractString, ::AbstractView)::Nothing = nothing
 #
 # The views live in `databrowser.toml`, the file of the settings of the workspace, in the folder of
 # the workspace, next to `tags.txt`. The file has one table for each project, by its name. That
-# table keeps the ids of the views in their order, the layout as JSON text, the limit of the memory of
-# the cache, and one table for each view: its
+# table keeps the ids of the views in their order, the layout as JSON text, the config of
+# the project (see `Config.jl`), and one table for each view: its
 # label, when it has one, the view as it was declared, with the name of its type and of the type of each input, then the value
 # written last to each output and each state, and the revision of each address. A value that was
 # never written has no key. For a project named `wafers`:
@@ -1733,6 +1742,8 @@ stated!(::Workspace, ::AbstractString, ::AbstractView)::Nothing = nothing
 # order = ["metadata1"]
 #
 # layout = '{"split":"row","windows":["metadata1"]}'
+#
+# [wafers.config]
 # cache_memory_limit = "2 GB"
 #
 # [wafers.revisions]
@@ -1898,15 +1909,6 @@ function Views(project::AbstractProject, folder::String)
     table = isfile(path) ? get(TOML.parsefile(path), project_name(project), nothing) : nothing
     table === nothing && return views
     haskey(table, "layout") && (views.values["layout"] = JSON.parse(table["layout"]))
-    if haskey(table, "cache_memory_limit")
-        limit = table["cache_memory_limit"]
-        try
-            limit_bytes(limit)
-            views.values["cache_memory_limit"] = limit
-        catch error
-            @warn "The limit of the cache in $path is $CACHE_MEMORY_LIMIT: $(sprint(showerror, error))"
-        end
-    end
     merge!(views.revisions, get(table, "revisions", Dict{String,Int}()))
     for x in get(table, "order", String[])
         entry = get(get(table, "views", Dict()), x, Dict{String,Any}())
@@ -1969,9 +1971,9 @@ function save(views::Views, workspace::Workspace)::Nothing
             entries[x] = stored(workspace, x; selections=workspace.catalog_file === nothing)
         end
         table = Dict{String,Any}("order" => [views.order; first.(views.lost)], "views" => entries,
-            "revisions" => Dict{String,Any}(address => views.revisions[address] for address in ("views", "layout", "cache_memory_limit") if haskey(views.revisions, address)))
+            "revisions" => Dict{String,Any}(address => views.revisions[address] for address in ("views", "layout", "config") if haskey(views.revisions, address)))
         haskey(views.values, "layout") && (table["layout"] = JSON.json(views.values["layout"]))
-        haskey(views.values, "cache_memory_limit") && (table["cache_memory_limit"] = views.values["cache_memory_limit"])
+        table["config"] = settings(workspace.config)
         table
     end
     path = joinpath(workspace.folder, SETTINGS_FILENAME)

@@ -21,6 +21,15 @@ function graphic(fig::Makie.Figure)
     return source isa Makie.Observable && source[] isa Graphic ? source : nothing
 end
 
+"""
+    graphic_input(fig::Makie.Figure)
+
+The input that `figure(plot, input)` drew `fig` over, such as the items of a workspace, and
+`nothing` for a figure drawn without one. The plot editor lists the columns of the input with
+[`sample_columns`](@ref).
+"""
+graphic_input(fig::Makie.Figure) = haskey(fig.attributes, :_grafico_input) ? fig.attributes[:_grafico_input][] : nothing
+
 # The roles of the positions of a mapping: `mapping(x, y, z)`.
 const POSITIONAL_ROLES = (:x, :y, :z)
 

@@ -436,7 +436,7 @@ encode_computation(io::IO, catalog_file::CatalogFile, catalog::Catalog, c::Int32
 function decode_computation!(io::IO, catalog_file::CatalogFile, catalog::Catalog, c::ComputationKey)::Nothing
     decode_cells!(io, catalog_file, computation_columns(catalog), c)
     eager, kind = read(io, Bool), catalog.kind[c]
-    p = catalog.state[c] == REMOVED ? 0x00 : kind == READ ? SOURCES_FIRST : eager && kind in (PROCESS, GROUP, MEMBER) ? BACKGROUND_ITEM : 0x00
+    p = catalog.state[c] == REMOVED ? 0x00 : kind == READ ? 0x02 : eager && kind in (PROCESS, GROUP, MEMBER) ? 0x01 : 0x00
     store!(catalog.want, p, c.index)
     store!(catalog.priority, p, c.index)
     return nothing

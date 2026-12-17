@@ -437,6 +437,8 @@ function _reactive_figure(plot,args...;figure_kw=(;),figure=(;),kwargs...)
     compiled = _compile_plot(contents,args...;kwargs...)
     fig = Figure(;figure...,figure_kw...)
     fig.attributes[:_grafico_compilation] = compiled
+    ## The input of `figure(plot, input)`, such as the items of a workspace, for `graphic_input`.
+    isempty(args) || (fig.attributes[:_grafico_input] = first(args))
     _set_figure!(compiled, fig)
     _connect_native_layout!(fig, compiled.specification)
     _render_compilation!(compiled)

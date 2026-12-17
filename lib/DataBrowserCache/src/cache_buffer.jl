@@ -1,5 +1,3 @@
-const CACHE_BUFFER_ROW_LIMIT = 2_000_000
-const CACHE_BUFFER_FLUSH_INTERVAL = 2.0
 const CACHE_DELETE_KEY_BATCH = 1_000
 
 const MB_SEQ_COLUMN = "__mb_seq"
@@ -253,24 +251,22 @@ function _weight end
 # Stores of database tables
 #
 # A store of a database table keeps the changes of its rows in memory, in `queued`. The *writer* of
-# its database file, one task for all the stores of the file, writes them to the tables when 2
-# seconds have passed since its last write, when the weight of a queue reaches its `weight_limit`, or
-# when the file closes. It then takes the queue of every store that has changes, and writes them
+# its database file, one task for all the stores of the file, writes them to the tables when one of
+# its `WriteLimits` is reached, or when the file closes. It then takes the queue of every store that has changes, and writes them
 # store by store. While it writes them, the changes are in `writing`. A read gives the rows of the
 # table with the changes of `writing` and `queued` on top. `RowStore` keeps rows of one struct type,
 # by their key.
 #
-# The weight of a change is what `_weight` gives for its row: the rows of a table, or the bytes of a
-# serialized value. A task that adds a change waits while the queue weighs `weight_limit` or more,
-# so one write to the file holds at most the limit and one more change, and the queue never takes
-# more memory. A store without a limit writes everything that arrived in 2 seconds at once.
+# The weight of a change is what `_weight` gives for its row: about the bytes it takes in memory. A
+# task that adds a change waits while the items or the bytes that wait reach their limit, so one
+# write to the file holds at most the limits and one more change of each task.
 #
 # The writer holds the connection on which every store of the file writes. Every change of a key
 # goes through `queued`, then `writing`, in the order the tasks add them, and the writer writes one
 # batch after the other: a delete and a later append of one key reach the file in that order.
 #
-# No lock guards the queues. A queue keeps its changes in tries that tasks change in place without
-# waiting (see `KeyedValues`). The store names its queues in one `Buffers` value, in an atomic field
+# No lock guards the queues. A queue keeps its changes in a hash table that tasks change in place
+# without waiting (see `KeyedValues`). The store names its queues in one `Buffers` value, in an atomic field
 # that only the writer swaps: it puts a new empty queue in place of the one it takes, then waits
 # until no task is still changing the one it took (see `_change!`).
 
@@ -370,6 +366,26 @@ end
 wake!(wakeup::Wakeup)::Nothing = (lock(() -> notify(wakeup.condition; all=true), wakeup.condition); nothing)
 
 """
+    WriteLimits(; interval=0.5, items=10_000, bytes=64 * 2^20)
+
+When the writer of a `DuckDBStore` writes the changes that wait in memory: `interval` seconds after
+its last write, or as soon as `items` items or `bytes` bytes wait in one of its tables, such as the
+one of data or the one of metadata, whichever comes first. While a table is at a limit, a task that
+adds a change to it waits for the write. Set them with
+[`set_write_limits!`](@ref).
+"""
+struct WriteLimits
+    interval::Float64
+    items::Int
+    bytes::Int
+    function WriteLimits(interval::Real, items::Integer, bytes::Integer)
+        interval > 0 && items > 0 && bytes > 0 || throw(ArgumentError("every write limit must be positive"))
+        return new(Float64(interval), Int(items), Int(bytes))
+    end
+end
+WriteLimits(; interval=0.5, items=10_000, bytes=64 * 2^20) = WriteLimits(interval, items, bytes)
+
+"""
     Writer(database)
 
 The writer of a database file: one task that writes the queued changes of every store of the file,
@@ -384,13 +400,14 @@ mutable struct Writer
     const wakeup::Wakeup
     ## A new vector for each store added.
     @atomic stores::Vector{AbstractDatabaseStore}
+    @atomic limits::WriteLimits
     ## Changed only by the task of the writer.
     last_flush::Float64
     @atomic closing::Bool
     task::Task
     function Writer(database::DuckDB.DB)
         writer = new(database, DBInterface.connect(database), ConnectionPool(database), Wakeup(),
-            AbstractDatabaseStore[], time(), false)
+            AbstractDatabaseStore[], WriteLimits(), time(), false)
         writer.task = Base.Threads.@spawn _write_loop!(writer)
         return writer
     end
@@ -445,17 +462,13 @@ mutable struct RowStore{K,R} <: AbstractDatabaseStore{K,R}
     const key_columns::Tuple{Vararg{Symbol}}
     const quoted_key_columns::Vector{String}
     @atomic buffers::Buffers{K,R}
-    const weight_limit::Union{Nothing,Int}
 end
 
 function RowStore{K,R}(
     writer::Writer,
     table::AbstractString,
-    key_columns::Tuple{Vararg{AbstractString}};
-    weight_limit::Union{Nothing,Int}=nothing,
+    key_columns::Tuple{Vararg{AbstractString}},
 ) where {K,R}
-    weight_limit === nothing || weight_limit > 0 ||
-        throw(ArgumentError("cache buffer row limit must be positive"))
     isempty(key_columns) &&
         throw(ArgumentError("cache buffer requires at least one key column"))
     key_symbols = Tuple(Symbol(String(column)) for column in key_columns)
@@ -468,7 +481,6 @@ function RowStore{K,R}(
         key_symbols,
         quoted_key_columns,
         Buffers{K,R}(),
-        weight_limit,
     )
     _register!(writer, store)
     return store
@@ -642,18 +654,14 @@ mutable struct WideRowStore{K} <: AbstractDatabaseStore{K,Dict{Symbol,Any}}
     const key_columns::Tuple{Vararg{Symbol}}
     const quoted_key_columns::Vector{String}
     @atomic buffers::Buffers{K,Dict{Symbol,Any}}
-    const weight_limit::Union{Nothing,Int}
     @atomic columns::Columns
 end
 
-# A row weighs its bytes in memory.
-_weight(row::Dict{Symbol,Any})::Int = Base.summarysize(row)
 
 function WideRowStore{K}(
     writer::Writer,
     table::AbstractString,
-    key_columns::Tuple{Vararg{AbstractString}};
-    weight_limit::Union{Nothing,Int}=nothing,
+    key_columns::Tuple{Vararg{AbstractString}},
 ) where {K<:Tuple}
     key_symbols = Tuple(Symbol(String(column)) for column in key_columns)
     quoted_table = _quote_identifier(table)
@@ -685,7 +693,6 @@ function WideRowStore{K}(
         key_symbols,
         String[_quote_identifier(String(column)) for column in key_columns],
         Buffers{K,Dict{Symbol,Any}}(),
-        weight_limit,
         Columns(columns, typed, column_order, Symbol[]),
     )
     _register!(writer, store)
@@ -1203,7 +1210,7 @@ struct TabularBodyBatch
     container::String
 end
 
-_weight(batch::TabularBodyBatch)::Int = _payload_rows(batch.body)
+_weight(batch::TabularBodyBatch)::Int = _weight(batch.body)
 
 # The number of tasks that append payload rows during one flush. One task cannot store payloads
 # as fast as several workers produce them.
@@ -1215,7 +1222,6 @@ mutable struct TabularFamilyStore <:
     ## One connection for each task that appends payload rows during a flush.
     const append_connections::Vector{DuckDB.Connection}
     @atomic buffers::Buffers{Tuple{UInt16,UInt32},TabularBodyBatch}
-    const weight_limit::Union{Nothing,Int}
     ## The hex-serialized name of each container type stored so far.
     const container_names::KeyedValues{Type,String}
     ## Where each payload is. An append queues its body before it gives the payload the new place,
@@ -1227,12 +1233,7 @@ mutable struct TabularFamilyStore <:
     @atomic next_seq::UInt32
 end
 
-function TabularFamilyStore(
-    writer::Writer;
-    weight_limit::Union{Nothing,Int}=nothing,
-)::TabularFamilyStore
-    weight_limit === nothing || weight_limit > 0 ||
-        throw(ArgumentError("cache buffer row limit must be positive"))
+function TabularFamilyStore(writer::Writer)::TabularFamilyStore
     read_connection = _take!(writer.readers)
     _run(writer.connection, """
         CREATE TABLE IF NOT EXISTS item_data(
@@ -1276,7 +1277,6 @@ function TabularFamilyStore(
         writer,
         [DBInterface.connect(writer.database) for _ in 1:PAYLOAD_APPEND_TASKS],
         Buffers{Tuple{UInt16,UInt32},TabularBodyBatch}(),
-        weight_limit,
         KeyedValues{Type,String}(),
         KeyedValues{StoredKey,PayloadPlace}(),
         schemas,
@@ -1299,7 +1299,7 @@ function _mutation_weight(
     store::AbstractDatabaseStore{K,R},
     mutation::Union{Nothing,BufferMutation{R}},
 )::Int where {K,R}
-    (store.weight_limit === nothing || mutation === nothing || mutation.row === nothing) && return 0
+    (mutation === nothing || mutation.row === nothing) && return 0
     return _weight(mutation.row)
 end
 
@@ -1321,11 +1321,14 @@ function _change!(change, store::AbstractDatabaseStore)
         finally
             @atomic queue.active -= 1
         end
-        ## The writer is woken only when its wait can end: the queue got its first entry, or reached
-        ## its limit. A queue that got lighter can make room for a task that waits to add a change.
+        ## The writer is woken only when its wait can end: the queue got its first entry, or the
+        ## changes reached a limit. A queue that got smaller can make room for a task that waits to
+        ## add a change.
+        ## Only the change that reaches a limit wakes them for it.
         new_count, new_weight = (@atomic queue.count), (@atomic queue.weight)
-        (count == 0 && new_count > 0 || new_weight < weight ||
-         store.weight_limit !== nothing && new_weight >= store.weight_limit) && wake!(store.writer.wakeup)
+        limits = @atomic store.writer.limits
+        (count == 0 && new_count > 0 || new_count < count || new_weight < weight ||
+         count < limits.items <= new_count || weight < limits.bytes <= new_weight) && wake!(store.writer.wakeup)
         return result
     end
 end
@@ -1342,20 +1345,22 @@ end
     return nothing
 end
 
-# Wait while the queue of `store`, without the change queued for `key`, weighs its limit or more;
-# whether the store still takes changes. A task waits only while the queue is at its limit, which is
-# also when a flush is due: otherwise the task and the writer would wait for each other until the
-# flush interval.
-function _wait_for_room(store::AbstractDatabaseStore, key=nothing)::Bool
+# Whether the queue of `store` holds as many items, one change each, or as many bytes as the limits
+# of its writer allow. Each queue is checked on its own: adding up the counters of every queue, which
+# all workers write at once, doubled the time of a change.
+function _full(store::AbstractDatabaseStore)::Bool
+    queue, limits = (@atomic store.buffers).queued, @atomic store.writer.limits
+    return (@atomic queue.count) >= limits.items || (@atomic queue.weight) >= limits.bytes
+end
+
+# Wait while the queue of `store` is full; whether the store still takes changes. A task waits only
+# while the queue is full, which is also when a write is due: otherwise the task and the writer
+# would wait for each other.
+function _wait_for_room(store::AbstractDatabaseStore, _=nothing)::Bool
     _writable(store) || return false
-    store.weight_limit === nothing && return true
-    function room()
-        ((@atomic store.writer.closing) || istaskfailed(store.writer.task)) && return true
-        queue = (@atomic store.buffers).queued
-        previous = key === nothing ? nothing : get(queue, key, nothing)
-        return (@atomic queue.weight) - _mutation_weight(store, previous) < store.weight_limit
+    _full(store) && wait_until(store.writer.wakeup) do
+        (@atomic store.writer.closing) || istaskfailed(store.writer.task) || !_full(store)
     end
-    wait_until(room, store.writer.wakeup)
     return _writable(store)
 end
 
@@ -1431,18 +1436,7 @@ function Base.append!(
     end
     batch = TabularBodyBatch(payload_key, body, container)
     shape = _payload_shape(body)
-    ## The old place of the payload, whose append leaves the queue, makes room.
-    function room()
-        ((@atomic store.writer.closing) || istaskfailed(store.writer.task)) && return true
-        store.weight_limit === nothing && return true
-        queue = (@atomic store.buffers).queued
-        old_place = get(store.places, payload_key, nothing)
-        old = old_place === nothing ? nothing : get(queue, old_place.location, nothing)
-        return (@atomic queue.weight) - _mutation_weight(store, old) < store.weight_limit
-    end
-    _writable(store) || return false
-    wait_until(room, store.writer.wakeup)
-    _writable(store) || return false
+    _wait_for_room(store) || return false
     storage_id = _storage_id!(store, shape)
     _change!(store) do queue, _
         seq = (@atomic store.next_seq += UInt32(1)) - UInt32(1)
@@ -1498,69 +1492,87 @@ end
 
 _queue_empty(store::AbstractDatabaseStore)::Bool = isempty((@atomic store.buffers).queued)
 
-function _flush_due(store::AbstractDatabaseStore, now::Float64)::Bool
-    queue = (@atomic store.buffers).queued
-    return !isempty(queue) &&
-        ((@atomic store.writer.closing) || store.weight_limit !== nothing && (@atomic queue.weight) >= store.weight_limit ||
-         now - store.writer.last_flush >= CACHE_BUFFER_FLUSH_INTERVAL)
+# Whether `writer` writes now: a change waits, and the file closes, a limit is reached, or the
+# interval has passed since the last write.
+function _flush_due(writer::Writer, now::Float64)::Bool
+    all(_queue_empty, @atomic writer.stores) && return false
+    return (@atomic writer.closing) || any(_full, @atomic writer.stores) ||
+        now - writer.last_flush >= (@atomic writer.limits).interval
 end
+
+"""
+    set_write_limits!(store::DuckDBStore, limits::WriteLimits) -> WriteLimits
+
+Write the changes that wait in memory for the file of `store` by `limits` from now on, for every
+store of the same file.
+"""
+function set_write_limits! end
 
 # Write the changes `taken`, which the writer took from `store`.
 _flush!(store::AbstractDatabaseStore, taken::Queue)::Nothing = _flush_to_db!(store, Dict(taken))
 
 function _write_loop!(writer::Writer)::Nothing
     while true
-        ## Each store with changes gives them to one batch, as soon as one store is due.
-        while !any(store -> _flush_due(store, time()), @atomic writer.stores)
-            stores = @atomic writer.stores
-            idle = all(_queue_empty, stores)
+        ## Each store with changes gives them to one batch.
+        while !_flush_due(writer, time())
+            idle = all(_queue_empty, @atomic writer.stores)
             (@atomic writer.closing) && idle && return nothing
-            ## No queued rows means no flush deadline: the writer sleeps until a change comes.
-            deadline = writer.last_flush + CACHE_BUFFER_FLUSH_INTERVAL
+            ## No queued rows means no flush deadline: the writer sleeps until a change comes. New
+            ## limits give a new deadline.
+            limits = @atomic writer.limits
+            deadline = writer.last_flush + limits.interval
             timer = idle ? nothing : Timer(_ -> wake!(writer.wakeup), max(deadline - time(), 0.0))
             try
                 wait_until(writer.wakeup) do
                     ## A store added meanwhile counts too: its first change wakes the writer.
-                    current = @atomic writer.stores
-                    (@atomic writer.closing) || (idle ? !all(_queue_empty, current) : time() >= deadline) ||
-                        any(store -> _flush_due(store, time()), current)
+                    (@atomic writer.closing) || (@atomic writer.limits) !== limits ||
+                        (idle ? !all(_queue_empty, @atomic writer.stores) : time() >= deadline) ||
+                        _flush_due(writer, time())
                 end
             finally
                 timer === nothing || close(timer)
             end
         end
-        ## Only the writer swaps the buffers of a store.
-        batches = Pair{AbstractDatabaseStore,Queue}[]
-        for store in @atomic writer.stores
-            buffers = @atomic store.buffers
-            isempty(buffers.queued) && continue
-            @atomic store.buffers = typeof(buffers)(typeof(buffers.queued)(), buffers.queued, buffers.flushes + 1)
-            push!(batches, store => buffers.queued)
-        end
-        ## A task that counted itself in a queue before the swap still changes it.
-        for (_, taken) in batches
-            while (@atomic taken.active) > 0
-                yield()
-            end
-        end
-        writer.last_flush = time()
-        ## The tasks that wait for room find it.
-        wake!(writer.wakeup)
-        try
-            for (store, taken) in batches
-                @timed_dbg _flush!(store, taken)
-            end
-        catch error
-            @error "A write to the cache file failed: the file takes no more writes in this session" exception=error
-            ## The tasks that wait for room in the queue find the store failed, and return.
-            wake!(writer.wakeup)
-            rethrow()
-        end
-        for (store, _) in batches
-            buffers = @atomic store.buffers
-            @atomic store.buffers = typeof(buffers)(buffers.queued, nothing, buffers.flushes + 1)
+        write_batch!(writer)
+    end
+end
+
+# Write the changes queued in each store of `writer` as one batch. A function of its own, so that
+# nothing keeps the batch once it is written: while the writer waits for the next changes, the
+# variables of its loop would keep the last batch and every value in it.
+function write_batch!(writer::Writer)::Nothing
+    ## Only the writer swaps the buffers of a store.
+    batches = Pair{AbstractDatabaseStore,Queue}[]
+    for store in @atomic writer.stores
+        buffers = @atomic store.buffers
+        isempty(buffers.queued) && continue
+        @atomic store.buffers = typeof(buffers)(typeof(buffers.queued)(), buffers.queued, buffers.flushes + 1)
+        push!(batches, store => buffers.queued)
+    end
+    ## A task that counted itself in a queue before the swap still changes it.
+    for (_, taken) in batches
+        while (@atomic taken.active) > 0
+            yield()
         end
     end
+    writer.last_flush = time()
+    ## The tasks that wait for room find it.
+    wake!(writer.wakeup)
+    try
+        for (store, taken) in batches
+            @timed_dbg _flush!(store, taken)
+        end
+    catch error
+        @error "A write to the cache file failed: the file takes no more writes in this session" exception=error
+        ## The tasks that wait for room in the queue find the store failed, and return.
+        wake!(writer.wakeup)
+        rethrow()
+    end
+    for (store, _) in batches
+        buffers = @atomic store.buffers
+        @atomic store.buffers = typeof(buffers)(buffers.queued, nothing, buffers.flushes + 1)
+    end
+    return nothing
 end
 
 _read_mutation(::Nothing, key)::Tuple{Bool,Nothing} = (false, nothing)
@@ -1584,8 +1596,8 @@ function _overlay!(
     wanted=Returns(true),
 )::Nothing where {K,R}
     each_entry(queue.changes) do entry
-        key, mutation = entry.key, entry.value
-        wanted(key) || return
+        key, mutation = entry.key, current(entry)
+        (mutation === nothing || !wanted(key)) && return
         if mutation.kind === BUFFER_DELETE
             delete!(rows, key)
         else

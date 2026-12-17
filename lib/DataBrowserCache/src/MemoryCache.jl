@@ -34,9 +34,10 @@ function Base.read(cache::MemoryCache, ::Type{T}, keys::AbstractVector)::Vector{
     found = Vector{Union{Nothing,T}}(nothing, length(keys))
     for (n, key) in enumerate(keys)
         hit = entry(cache.values, (T, UInt64(key)))
-        hit === nothing && continue
+        value = hit === nothing ? nothing : current(hit)
+        value === nothing && continue
         @atomic hit.use = Int(time_ns())
-        found[n] = safe_copy(first(hit.value))::T
+        found[n] = safe_copy(first(value))::T
     end
     return found
 end
@@ -49,8 +50,8 @@ function Base.delete!(cache::MemoryCache, ::Type{T}, key::Integer) where {T}
 end
 
 function DataBrowserAPI.stored_size(cache::MemoryCache, ::Type{T}, key::Integer)::Int where {T}
-    found = entry(cache.values, (T, UInt64(key)))
-    return found === nothing ? 0 : last(found.value)
+    found = get(cache.values, (T, UInt64(key)), nothing)
+    return found === nothing ? 0 : last(found)
 end
 
 """

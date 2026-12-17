@@ -77,11 +77,12 @@ end
             held() = count(result -> cache_info(workspace, result).cached, results)
             try
                 W.wait_workspace_idle!(workspace)
-                @test read(workspace, "cache_memory_limit").text == "1 GB"
+                @test workspace.config.cache_memory_limit == "1 GB"
                 foreach(result -> evaluate(workspace, result), results)
                 @test held() == 20
-                @test_throws ArgumentError W.write!(workspace, "cache_memory_limit", "a lot")
-                W.write!(workspace, "cache_memory_limit", "800 KB")
+                @test_throws ArgumentError workspace.config.cache_memory_limit = "a lot"
+                @test_throws ArgumentError workspace.config.cache_limit = "800 KB"
+                workspace.config.cache_memory_limit = "800 KB"
                 @test timedwait(() -> held() <= 10, 10) === :ok
                 @test all(n -> evaluate(workspace, results[n]) == fill(Float64(n), 10_000), 1:20)
             finally
@@ -89,7 +90,10 @@ end
             end
             workspace = W.open_workspace(CacheProject(false))
             try
-                @test read(workspace, "cache_memory_limit").text == "800 KB"
+                @test workspace.config.cache_memory_limit == "800 KB"
+                # A client changes it at the address `config`.
+                W.write!(workspace, "config", Dict("cache_memory_limit" => "1 MB"))
+                @test workspace.config.cache_memory_limit == "1 MB" && occursin("1 MB", read(workspace, "config").text)
             finally
                 W.close_workspace!(workspace)
             end
@@ -120,20 +124,19 @@ function DataBrowserAPI.process(::LongProject, item::LongItem{:read})
     return LongItem{:processed}(item.name)
 end
 
-@testset "long calls leave a worker free for interactive work" begin
+@testset "a script does not wait for background calls" begin
     workspace = W.open_workspace(LongProject(); cache=false)
     try
         workers = length(workspace.workers)
-        # The first call tells that the calls take long.
-        @test timedwait(() -> LONG_DONE[] >= workers, 60; pollint=0.01) === :ok
-        LONG_MOST[] = 0
+        background = max(1, workers - 1)
+        # The long calls fill every other worker.
+        @test timedwait(() -> LONG_RUNNING[] == min(24, background), 60; pollint=0.01) === :ok
         before = LONG_DONE[]
-        # One after the other, while the long calls run: each waits for no more than one of them.
         @test [evaluate(workspace, Computation(+, n, 1)) for n in 1:5] == 2:6
-        workers > 2 && @test LONG_DONE[] - before <= workers && LONG_DONE[] < 24
+        workers > 1 && @test LONG_DONE[] - before <= background && LONG_DONE[] < 24
         W.wait_workspace_idle!(workspace)
         @test LONG_DONE[] == 24
-        workers > 1 && @test LONG_MOST[] < workers
+        @test LONG_MOST[] <= background
     finally
         W.close_workspace!(workspace)
     end

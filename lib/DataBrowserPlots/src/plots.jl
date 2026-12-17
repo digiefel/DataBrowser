@@ -102,7 +102,13 @@ end
 
 The figure of a plot made by `@plot`, for the items `ids` of `workspace`, with the same waits and
 errors as `workspace[ids]`. A plot with data of its own, such as `data(table)`, draws that
-data in place of the items.
+data in place of the items. A plot that reads nothing yet, such as `@plot mapping() begin end`,
+still takes the items, so that an edit in the plot editor, such as a mapping of `:data.V`, draws
+them in the same figure.
 """
 Grafico.figure(plot::Graphic, workspace::Workspace.Workspace, ids::AbstractVector{<:AbstractString}) =
-    Grafico.takes_input(plot) ? Grafico.figure(plot, workspace[ids]) : Grafico.figure(plot)
+    reads_items(plot) ? Grafico.figure(plot, workspace[ids]) : Grafico.figure(plot)
+
+# Whether a plot made by `@plot` draws the items of a view: when it reads their paths, such as
+# `:data.V`, or has no data of its own.
+reads_items(plot::Graphic) = Grafico.takes_input(plot) || !Grafico.has_data(plot)

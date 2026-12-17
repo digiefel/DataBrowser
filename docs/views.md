@@ -336,6 +336,7 @@ For the view `metadata` of the example:
 | `view/metadata` | the view as `databrowser.toml` keeps it | `visualize!` adds it, or one of its values is written |
 | `viewtypes` | one row for each view type that a client can add | a method is defined, such as by a package that loads |
 | `layout` | the value that a client wrote last | a client writes it |
+| `config` | the settings of the project | a client or a script changes one |
 | `view/metadata/input/items` | the items of the input, one row for each | the input has other items, or one of its items gets a new result, label, tags or metadata |
 | `view/metadata/content` | what the view shows | an input of the view gets a new revision, or one of its states is written; for a view without inputs, any item of the workspace changes |
 | `view/metadata/output/selection` | the ids of the items selected in the table | the selection changes, in this view, another view that shares it, or a script |
@@ -409,6 +410,7 @@ What `read` returns depends on the address:
 | `views` | `:views` | `table`, with one row for each view, in the order in which they were added, and the columns `id`, `label`, `kind`, `inputs`, `outputs` and `state`, each a dictionary from the name of a field to its address, `follows`, from the name of each input that follows a selection to the id of that selection, and `selects`, from the name of each output that holds a selection to its `"id"` and to `"of"`, what it holds, `"items"` or `"parts"` |
 | `viewtypes` | `:table` | `table`, with one row for each view type that a client can add, sorted by kind, and the columns `type`, the name of the type with its modules, such as `"DataBrowserPlots.PlotView"`, and `kind` |
 | `layout` | `:text` | `text`, the layout as JSON text; `missing` before the first write |
+| `config` | `:text` | `text`, the settings of the project as JSON text |
 | `grouptypes` | `:table` | `table`, with one row for each kind of the groups of the workspace, sorted by label, and the columns `kind`, the name that the state `groupby` of a tree takes, `label`, the name that the browser shows, and `groupby`, whether the project groups by it |
 
 The data of an item is a value of any type, and a read gives a part of it in the terms of its

@@ -199,6 +199,14 @@ DataBrowserCore.tag!
 DataBrowserCore.untag!
 ```
 
+### Project config
+
+`workspace.config` holds the settings of the project, which `databrowser.toml` keeps.
+
+```@docs
+DataBrowserCore.ProjectConfig
+```
+
 ### Views
 
 `visualize!` adds a view to a workspace, and `unvisualize!` removes it. `selection` gives what is

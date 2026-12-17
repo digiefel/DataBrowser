@@ -38,11 +38,9 @@ end
         process=(data, meta) -> (x=data.x .* meta[:scale],),
         analyze=(data, _) -> Dict(:total => sum(data.x)))
     values = read(project, RecipeSource(), RecipeFile("trace.dat"))
-    # The file is the group of the items that `expand` gives.
-    group = only(filter(value -> value isa AbstractGroup, values))
-    items = [process(project, item) for item in values if !(item isa AbstractGroup)]
-    @test length(unique(id.(items))) == 2
-    @test id(group) == "trace.dat" && members(group) == ["trace.dat#trace:1", "trace.dat#trace:2"]
+    # The read gives the items that `expand` makes, and no item for the file.
+    @test id.(values) == ["trace.dat#trace:1", "trace.dat#trace:2"]
+    items = [process(project, item) for item in values]
     for item in items
         @test data(item).x == [3, 6]
         @test metadata(item)[:total] == 9
@@ -120,23 +118,14 @@ end
                 tree = read(workspace, "view/tree/content").content.items
                 return Dict(x => depth for (x, depth) in zip(tree.id, tree.depth) if x != "files")
             end
-            ## The tree groups by the collections at first, and shows each item once, under its
-            ## collection; the folders and the files show as items at the first level, and the
-            ## file that failed is a failed read.
+            ## The tree shows the collections, with the items under them: the folder `sub` and the
+            ## files that `expand` splits are no items, and the file that failed is a failed read.
             visualize!(workspace, TreeView(); id="tree")
             write!(workspace, "view/tree/state/expanded",
-                ["files/wafer:W1", "files/wafer:W1/device:a.dat", "files/wafer:W1/device:b.dat", "files/wafer:W1/device:c.one", "files/sub", "files/a.dat"])
-            @test placed() == Dict("files/wafer:W1" => 0, "files/a.dat" => 0, "files/sub" => 0, "files/sub/b.dat" => 0,
+                ["files/wafer:W1", "files/wafer:W1/device:a.dat", "files/wafer:W1/device:b.dat", "files/wafer:W1/device:c.one"])
+            @test placed() == Dict("files/wafer:W1" => 0,
                 "files/wafer:W1/device:a.dat" => 1, "files/a.dat#trace:1" => 2, "files/a.dat#trace:2" => 2,
                 "files/wafer:W1/device:b.dat" => 1, "files/sub/b.dat#trace:3" => 2, "files/wafer:W1/device:c.one" => 1, "files/c.one" => 2)
-            ## Grouped by the folders and the files instead, each item shows under the file that
-            ## holds it, the folder `sub` holds its file, and the collections show as items.
-            write!(workspace, "view/tree/state/groupby", Dict("SourceItemGroup" => true, "wafer" => false, "device" => false))
-            @test placed() == Dict("files/a.dat" => 0, "files/a.dat#trace:1" => 1, "files/a.dat#trace:2" => 1, "files/c.one" => 0, "files/sub" => 0, "files/sub/b.dat" => 1,
-                "files/wafer:W1" => 0, "files/wafer:W1/device:a.dat" => 0, "files/wafer:W1/device:b.dat" => 0, "files/wafer:W1/device:c.one" => 0)
-            write!(workspace, "view/tree/state/expanded", ["files/sub", "files/sub/b.dat"])
-            @test placed() == Dict("files/a.dat" => 0, "files/c.one" => 0, "files/sub" => 0, "files/sub/b.dat" => 1, "files/sub/b.dat#trace:3" => 2,
-                "files/wafer:W1" => 0, "files/wafer:W1/device:a.dat" => 0, "files/wafer:W1/device:b.dat" => 0, "files/wafer:W1/device:c.one" => 0)
             @test read(workspace, "failed").table.id == ["files/bad.dat"] && read(workspace, "inbox").total == 0
             entries = items(workspace[["files/a.dat#trace:1", "files/a.dat#trace:2", "files/sub/b.dat#trace:3"]])
             @test [data(entry).x for entry in entries] == [[3], [4], [4]]

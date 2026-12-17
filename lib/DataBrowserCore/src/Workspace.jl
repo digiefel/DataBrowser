@@ -138,6 +138,7 @@ WorkspaceStatus() =
         :none, "Opening", "Opening the project…", true, nothing,
         WorkspaceCounts(), Pair{String,String}[])
 
+include("Workspace/Config.jl")
 include("Workspace/Tables.jl")
 include("Workspace/Timeline.jl")
 
@@ -253,7 +254,7 @@ function Catalog()
         code=IdDict{Type,Code}(),
         signatures=Dict{Tuple{UInt8,Int32,Int32},Type}(),
         codes=Dict{Tuple{UInt8,Int32,Int32},Code}(),
-        queue=PriorityQueue(VIEWED_ITEM),
+        queue=PriorityQueue(INTERACTIVE),
         marks=ComputationKey[],
         settles=Tuple{ComputationKey,Bool}[],
         lost=Dict{ComputationKey,String}(),
@@ -560,12 +561,12 @@ mutable struct Workspace
     inbox_lock::Threads.SpinLock
     @atomic stopping::Bool
     failure::Union{Nothing,Exception}
-    ## The jobs that the bookkeeper took back from a worker, to give to another.
-    revoked::Vector{Job}
-    ## The results that are made again now, by their computations and revisions, and the jobs of those
-    ## that wait for a worker. Only the bookkeeper uses both.
+    ## The jobs that wait for a worker outside the queue, by their priorities: those that the
+    ## bookkeeper took back from a worker, and those that make a result again.
+    prepared::Vector{Job}
+    ## The results that are made again now, by their computations and revisions. Only the bookkeeper
+    ## uses it.
     remaking::Dict{Tuple{ComputationKey,UInt64},Remake}
-    remakes::Vector{Job}
     ## The id keys of the items whose cells changed since the last publish.
     changed::Vector{IdKey}
     ## Jobs that run now, and jobs that ended since the workspace opened; and as `work_counts` gives
@@ -580,7 +581,9 @@ mutable struct Workspace
     ## The seconds of the jobs that gave values of each type, and their number, which say how long a
     ## value of the type takes to compute again (see `relieve_memory!`).
     computed::IdDict{Type,Tuple{Float64,Int}}
-    ## The bytes that the cache may hold (see `cache_memory_limit`), and whether a task drops values.
+    ## The settings of the project; the bytes that the cache may hold, its `cache_memory_limit`; and
+    ## whether a task drops values.
+    config::ProjectConfig
     @atomic cache_limit::Int
     @atomic dropping::Bool
     ## The store that the project chooses for each result type, and the cache of the types without one.
@@ -636,15 +639,15 @@ function Workspace(
     catalog_file = cache ? open_catalog_file(joinpath(folder, CATALOG_FILENAME), project; rebuild) : nothing
     catalog = catalog_file === nothing ? fresh_catalog(project) : load_catalog(catalog_file, project)
     cache_state = WorkspaceCache(cache, nothing, rebuild ? :rebuild : :update)
-    views = Views(project, folder)
+    views, config = Views(project, folder), ProjectConfig(project, folder)
     ## The milliseconds since 1970: a session takes fewer generations than it lasts milliseconds.
     base = max(round(Int, 1000time()), catalog_file === nothing ? 0 : (@atomic catalog_file.generation) + 1)
     workspace = Workspace(
         project, OpenSource[], folder, locked, catalog,
         Worker[], nothing, false, Base.Event(true), Any[], Threads.SpinLock(), false, nothing, Job[],
-        Dict{Tuple{ComputationKey,UInt64},Remake}(), Job[], IdKey[], 0, 0, (0, 0, 0),
-        Tuple{AbstractStore,Type,UInt64}[], 0, IdDict{Type,Tuple{Float64,Int}}(), limit_bytes(get(views.values, "cache_memory_limit", CACHE_MEMORY_LIMIT)), false,
-        Stores(project, cache_state),
+        Dict{Tuple{ComputationKey,UInt64},Remake}(), IdKey[], 0, 0, (0, 0, 0),
+        Tuple{AbstractStore,Type,UInt64}[], 0, IdDict{Type,Tuple{Float64,Int}}(), config, byte_count(config.cache_memory_limit), false,
+        Stores(project, cache_state, config),
         ## Opening `catalog.duckdb` takes milliseconds, which opening does not wait for.
         Items(catalog, Threads.@spawn(item_table(folder, project, catalog_file, base)), base,
             catalog_file === nothing ? -1 : @atomic catalog_file.generation),
@@ -660,6 +663,7 @@ function Workspace(
         Timeline(),
         opened, Base.Event(),
     )
+    setfield!(config, :changed, () -> apply_config!(workspace))
     return workspace
 end
 
@@ -673,7 +677,7 @@ start the tasks that serve windows and scripts. Until it ends, [`published`](@re
 function finish_opening!(workspace::Workspace)::Nothing
     catalog, catalog_file = workspace.catalog, workspace.catalog_file
     ## The calls of `process` that take an `eager` value run without being asked, as when they were made.
-    foreach(c -> want!(catalog, c, BACKGROUND_ITEM), catalog.eager)
+    foreach(c -> want!(catalog, c, 0x01), catalog.eager)
     empty!(catalog.eager)
     append!(workspace.sources, OpenSource(source, get!(catalog.ids, id(source))) for source in workspace.pending_sources)
     foreach(opened -> catalog.owner[opened.idkey] = opened.idkey, workspace.sources)

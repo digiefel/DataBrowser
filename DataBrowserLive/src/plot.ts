@@ -1,13 +1,17 @@
 // The declaration is in Julia: kind :plot, input items, state plot and plots.
 // The state `plot` holds a plot made by `@plot`, or the label of a registered plot. The state
 // `plots` holds the labels of the registered plots that fit the items, and the command
-// `plot.choose` writes the one that the user picks among them to the state `plot`.
+// `plot.choose` writes the one that the user picks among them to the state `plot`. The picker also
+// offers a new plot made by `@plot`, which the host makes with the request `plot.new`, and which the
+// user builds in the plot editor of the viewer.
 //
 // Each window that shows the view is a plot window of the host, with a figure of its own. The
 // host makes the messages that draw the figure, and the viewer of WgpuMakie draws them:
 //
 //     plot/<id>/output ──▶ viewer ──▶ canvas        plot/<id>/confirmed ◀── the messages applied
-//     plot/<id>/input  ◀── viewer ◀── mouse         plot/<id>/size      ◀── the size of the window
+//     plot/<id>/input  ◀── viewer ◀── mouse         plot/<id>/size      ◀── the size of the figure
+//
+// The toolbar and the editor panel of the viewer take part of the window, and the figure the rest.
 
 import { openViewer } from '../../lib/WgpuMakie/web/viewer.js'
 import { commands } from './commands'
@@ -35,25 +39,33 @@ export default renderer('plot', (el, rt, view) => {
   // The host draws the plot of the state `plot`, or the first plot that fits while the state is empty.
   let plots: string[] = []
   let plot = ''
-  const label = () => (chosen.textContent = (plot ? plots.find(value => value === plot) : plots[0]) ?? 'No plot')
+  let grafico = false // whether the state `plot` holds a plot made by `@plot`
+  const label = () =>
+    (chosen.textContent = grafico ? 'Grafico plot' : ((plot ? plots.find(value => value === plot) : plots[0]) ?? 'No plot'))
   rt.subscribe(view.state.plots, async () => {
     plots = [...(whole(await rt.read(view.state.plots)) ?? [])].map(String)
     label()
   })
   rt.subscribe(view.state.plot, async () => {
     const reply = await rt.read(view.state.plot)
-    // A plot made by `@plot` leaves nothing to choose.
-    chosen.hidden = reply.kind !== 'text'
+    grafico = reply.kind !== 'text'
     plot = reply.kind === 'text' ? reply.text : ''
     label()
   })
+  const NEW = { new: true }
   choosers.set(el, () =>
-    chosen.hidden ||
-    pick('Plot', plots.map(value => ({ label: value, value })), value => rt.write(view.state.plot, value)),
+    pick<string | typeof NEW>(
+      'Plot',
+      [...plots.map(value => ({ label: value, value })), { label: 'New Grafico plot', value: NEW }],
+      value => (value === NEW ? rt.request(address, 'plot.new') : rt.write(view.state.plot, value)),
+    ),
   )
 
   const address = `plot/${crypto.randomUUID()}`
-  const size = () => ({ width: figure.clientWidth, height: figure.clientHeight })
+  // The size of the figure: the part of the window that the viewer leaves to it, or the whole window
+  // before the first viewer opens.
+  let plotted: { width: number; height: number } | undefined
+  const size = () => plotted ?? { width: figure.clientWidth, height: figure.clientHeight }
   // The viewer of the figure on screen, the number of messages that came before that figure, and
   // the number of messages applied.
   let viewer: Awaited<ReturnType<typeof openViewer>> | undefined
@@ -76,7 +88,16 @@ export default renderer('plot', (el, rt, view) => {
     if (reply.start === start) viewer!.receive(reply.messages)
     else {
       const old = viewer
-      viewer = await openViewer(figure, reply.messages, message => rt.write(`${address}/input`, message))
+      viewer = await openViewer(
+        figure,
+        reply.messages,
+        message => rt.write(`${address}/input`, message),
+        // The figure takes the part of the window that the toolbar and the editor panel leave.
+        figureSize => {
+          plotted = figureSize
+          if (opened) rt.write(`${address}/size`, figureSize)
+        },
+      )
       old?.close()
       start = reply.start
     }
@@ -115,7 +136,8 @@ export default renderer('plot', (el, rt, view) => {
       opened = true
       return open()
     }
-    rt.write(`${address}/size`, size())
+    // The viewer tells the size of the figure after the window resized.
+    if (!viewer) rt.write(`${address}/size`, size())
   })
   observer.observe(figure)
 })

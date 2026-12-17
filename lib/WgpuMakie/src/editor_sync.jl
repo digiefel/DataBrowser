@@ -63,9 +63,10 @@ function _editor_module(G::Module)
 end
 function _eval_editor(G::Module, text::AbstractString)
     m = _editor_module(G)
-    ## The name of a keyword, such as `color` in `visual(; color = :red)`, stays a name.
+    ## The name of a keyword, such as `color` in `visual(; color = :red)`, stays a name. The names
+    ## of `m` come from `using` in a later world than this code, so `isdefined` runs in the latest.
     function from_main(e)
-        e isa Symbol && return !isdefined(m, e) && isdefined(Main, e) ? GlobalRef(Main, e) : e
+        e isa Symbol && return !Base.invokelatest(isdefined, m, e) && Base.invokelatest(isdefined, Main, e) ? GlobalRef(Main, e) : e
         (e isa Expr && e.head !== :quote) || return e
         e.head in (:kw, :(=)) && return Expr(e.head, e.args[1], map(from_main, e.args[2:end])...)
         return Expr(e.head, map(from_main, e.args)...)
@@ -165,12 +166,15 @@ function _serialize_insets(G::Module, plot)
     ) for (i, ins) in enumerate(plot.insets)]
 end
 
-# The table of the plot's data: that of the header, or else of its first line with data.
-function _plot_table(G::Module, plot)
+# The table of the plot's data: that of the header, or else of its first line with data, or else the
+# first values of each path of the input that the figure draws, such as `data.V` of the items of a
+# workspace.
+function _plot_table(G::Module, plot, fig)
     for layer in (plot.header, (line.layers.layer for line in plot.lines)...)
         layer isa G.Layer && layer.data isa G.Columns && return layer.data.columns
     end
-    return nothing
+    input = G.graphic_input(fig)
+    return input === nothing ? nothing : G.sample_columns(input)
 end
 
 # Each column of the plot's data with its kind and its first few distinct values, for the
@@ -225,7 +229,7 @@ function _build_editor_snapshot(screen::Screen; error::Union{Nothing, String} = 
         inspector = ins === nothing ? nothing : Dict{String, Any}(
             "show" => ins.show, "title" => ins.title, "fields" => String[string(f) for f in ins.fields],
             "show_coords" => ins.show_coords, "digits" => UInt32(ins.digits), "has_callback" => ins.callback !== nothing)
-        table = _plot_table(G, plot)
+        table = _plot_table(G, plot, screen.figure)
         columns = _editor_columns(G, table)
         return Dict{String, Any}(
             ## The revision changes with each new plot.

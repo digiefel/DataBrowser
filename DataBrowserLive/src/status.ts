@@ -1,6 +1,6 @@
 // The status window: what the workspace does now, its work by type of value, its last two minutes,
 // the host, the limit of its cache, and the errors. It opens above the status bar and reads the
-// addresses `status`, `cache_memory_limit`, `types`, `timeline` and `errors` while it is open. Every read takes the time of the number of types, of the
+// addresses `status`, `config`, `types`, `timeline` and `errors` while it is open. Every read takes the time of the number of types, of the
 // seconds shown and of the errors on screen.
 
 import { whole, type Runtime } from './runtime'
@@ -85,20 +85,20 @@ export function toggleStatus(rt: Runtime, selectItem: (id: string) => void, erro
     $('.status-cache span').textContent = bytes(status.cache)
   }
 
-  // The setting `cache_memory_limit`: a size such as "1 GB", written when the person leaves the field
+  // The setting `cache_memory_limit` of the project config: a size such as "1 GB", written when the person leaves the field
   // or presses Enter. A text that is no size is marked, and Escape gives back the setting.
   const limit = $<HTMLInputElement>('.cache-limit')
   let saved = ''
   const drawLimit = async () => {
-    const text = await rt.read('cache_memory_limit').then(whole, () => null)
-    if (typeof text !== 'string') return
-    saved = text
-    if (document.activeElement !== limit) limit.value = text
+    const config = await rt.read('config').then(whole, () => null)
+    if (typeof config !== 'string') return
+    saved = JSON.parse(config).cache_memory_limit
+    if (document.activeElement !== limit) limit.value = saved
   }
   const valid = () => /^\s*\d+(\.\d+)?\s*(KB|MB|GB)\s*$/i.test(limit.value)
   limit.oninput = () => limit.classList.toggle('invalid', !valid())
   limit.onchange = () => {
-    if (valid()) rt.write('cache_memory_limit', limit.value.trim())
+    if (valid()) rt.write('config', { cache_memory_limit: limit.value.trim() })
   }
   limit.onkeydown = event => {
     event.stopPropagation()
@@ -242,7 +242,7 @@ export function toggleStatus(rt: Runtime, selectItem: (id: string) => void, erro
   // Follow the five addresses while the window is open; a timer keeps the rates current.
   const stops = [
     rt.subscribe('status', drawStatus),
-    rt.subscribe('cache_memory_limit', drawLimit),
+    rt.subscribe('config', drawLimit),
     rt.subscribe('types', drawTypes),
     rt.subscribe('timeline', drawTimeline),
     rt.subscribe('errors', () => {

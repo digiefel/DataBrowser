@@ -30,9 +30,10 @@ end
 
 # One HTML page that shows `fig` with the WebAssembly viewer, with no other file and no server.
 # When the figure is on screen, the page logs a line with the time of each step, in milliseconds
-# since the browser started to load it.
+# since the browser started to load it. `then` is JavaScript that runs after that, with the
+# viewer as `viewer` and the first messages as `first`.
 # WIP: a saved figure would come from `save("x.html", fig)`, which does not exist yet.
-function web_page(fig; size)
+function web_page(fig; size, then = "")
     messages = Vector{UInt8}[]
     screen = WgpuMakie.display_in_client(b -> push!(messages, copy(b)), fig; size)
     n = -1
@@ -77,17 +78,27 @@ function web_page(fig; size)
     // Each message starts with its length, so all of them together are one batch for the viewer.
     const first = [await unpack('messages')]
     times.messages = performance.now()
-    await openViewer(document.getElementById('figure'), first, () => {})
+    // The devices that the viewers ask for, in order.
+    const devices = []
+    const requestDevice = GPUAdapter.prototype.requestDevice
+    GPUAdapter.prototype.requestDevice = async function (...args) {
+      const device = await requestDevice.apply(this, args)
+      devices.push(device)
+      return device
+    }
+    const viewer = await openViewer(document.getElementById('figure'), first, () => {})
     await new Promise(r => requestAnimationFrame(() => requestAnimationFrame(r)))
     times.shown = performance.now()
     console.log('WGPUMAKIE_TIMES ' + JSON.stringify(times))
+    $then
     </script>
     """
 end
 
-# Open `page` in headless Chrome for Testing and give the times that it logs. `cold` first deletes
-# the GPU programs that earlier pages compiled, so the page compiles all of its own.
-function open_page(chrome, page; cold)
+# Open `page` in headless Chrome for Testing and give the numbers of the line that it logs after
+# `marker`. `cold` first deletes the GPU programs that earlier pages compiled, so the page compiles
+# all of its own.
+function open_page(chrome, page; cold, marker = "WGPUMAKIE_TIMES")
     if cold
         cache = joinpath(readchomp(`getconf DARWIN_USER_CACHE_DIR`), "com.google.chrome.for.testing.helper",
             "com.apple.metal")
@@ -100,16 +111,38 @@ function open_page(chrome, page; cold)
         process = run(pipeline(cmd; stdout = devnull, stderr = log); wait = false)
         line = nothing
         for _ in 1:300  # 30 seconds
-            line = findfirst(contains("WGPUMAKIE_TIMES"), readlines(log))
+            line = findfirst(contains(marker), readlines(log))
             line === nothing || break
             sleep(0.1)
         end
         kill(process)
         wait(process)
-        line === nothing && error("The page showed no figure in 30 seconds; see $log")
+        line === nothing && error("The page logged no line '$marker' in 30 seconds; see $log")
         text = readlines(log)[line]
         return Dict(k => parse(Float64, v) for (k, v) in eachmatch(r"\"(\w+)\":([\d.]+)", text))
     end
+end
+
+# A plot window makes a new viewer for each new figure, so a viewer that keeps its graphics memory
+# after `close` until the garbage collector runs fills the memory of the graphics card.
+@testset "Closing a viewer frees its graphics memory" begin
+    Sys.isapple() || error("The test of the web viewer runs only on macOS.")
+    fig = Figure(size = (300, 200))
+    lines!(Axis(fig[1, 1]), 1:10, rand(10))
+    page = joinpath(mktempdir(), "close.html")
+    # The graphics memory of a viewer is in two places: the buffers and textures of its device, and
+    # the drawing buffers of its canvas. A destroyed device is lost with the reason 'destroyed',
+    # which Chrome reports about 1.5 s later; a canvas of 0 by 0 pixels has no drawing buffers.
+    write(page, web_page(fig; size = (300, 200), then = """
+        const canvas = document.querySelector('#figure canvas')
+        viewer.close()
+        const lost = await Promise.race([devices[0].lost, new Promise(r => setTimeout(() => r(null), 10000))])
+        console.log('WGPUMAKIE_CLOSED ' + JSON.stringify({ devices: devices.length, destroyed: lost?.reason === 'destroyed' ? 1 : 0, pixels: canvas.width * canvas.height }))
+        """))
+    closed = open_page(chrome_for_testing(), page; cold = false, marker = "WGPUMAKIE_CLOSED")
+    @test closed["devices"] == 1
+    @test closed["destroyed"] == 1
+    @test closed["pixels"] == 0
 end
 
 @testset "WebAssembly viewer in a web page" begin

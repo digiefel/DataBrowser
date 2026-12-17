@@ -47,23 +47,6 @@ reconstruct(::Type{<:RegisteredDataItem{K,S,N}}, id::AbstractString, data, metad
     RegisteredDataItem{K,S,N}(String(id), data, metadata_dict(metadata))
 
 """
-The group of a source item. A source item with members, such as a folder, lists the source items
-that it holds, as the source gives them, and a source item that the `expand` callback turns into
-several items lists these items. It has the id and the label of the source item.
-"""
-struct SourceItemGroup <: AbstractGroup
-    ## The label comes from the source item when it is needed, so that the `read` that makes the
-    ## group calls no `label` method, and an edit of one does not read the source item again.
-    item::AbstractDataSourceItem
-    members::Vector{String}
-end
-
-id(group::SourceItemGroup)::String = id(group.item)
-label(group::SourceItemGroup)::String = label(group.item)
-members(group::SourceItemGroup)::Vector{String} = group.members
-data(::SourceItemGroup) = nothing
-
-"""
 One collection that a `collection` callback names, as a group. `Level` is the name the callback
 gives the level, such as `:wafer`, and `name` is the value at that level, such as `"W1"`. Its id
 names its levels from the top down, as `wafer:W1/device:A`, and the collection is a member of

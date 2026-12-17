@@ -61,6 +61,5 @@ end
 # other value, is kept in the default store.
 DataBrowserAPI.storage(project::Project, ::Type{<:RegisteredDataItem{<:Any,:processed}}) = DuckDBStore(project.values)
 DataBrowserAPI.storage(project::Project, ::Type{<:NamedCollection{<:Any,:processed}}) = DuckDBStore(project.values)
-# A tree groups the items by their collections at first, and a person can also group them by the
-# folders and the files that hold them.
+# A tree groups the items by their collections.
 DataBrowserAPI.groupby(::Project, ::Type{<:NamedCollection}) = true
