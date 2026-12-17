@@ -23,7 +23,7 @@ defines. A double arrow joins two programs communicating over a socket. Edge lab
 and functions, `@timed_dbg` marks instrumentation hooks for `DataBrowserProfiling`, and 🦆 marks
 DuckDB. Grafico and WgpuMakie live in repositories of their own, which the `[sources]` of
 `Project.toml` name. The programs written in Rust and TypeScript, DataBrowserLive and the viewers of
-WgpuMakie, come prebuilt: GitHub Actions builds them from each commit that changes them, and Pkg
+WgpuMakie, come prebuilt: GitHub Actions builds them for each version of their package, and Pkg
 installs them as artifacts, files that a package lists in its `Artifacts.toml`.
 
 ```mermaid
