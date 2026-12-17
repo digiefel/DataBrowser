@@ -270,7 +270,7 @@ an input of the view change, or any item for a view without inputs, and when a s
 
 ### Writing
 
-A `write` gives a new value, with a new revision, to an output, to a state, to the label of a view or to `layout`. An empty label gives the view its id again. A write to a file of the project, such as `file/plots/plot.jl`, saves the text as the file, and makes its folder when needed. The
+A `write` gives a new value, with a new revision, to an output, to a state, to the label of a view or to `layout`. An empty label gives the view its default name again, such as `Plot`. A write to a file of the project, such as `file/plots/plot.jl`, saves the text as the file, and makes its folder when needed. The
 host sends no reply, and the subscribers of the address get the new revision. `value` is any JSON
 value. A state takes it made into the type of its field in Julia, such as a number for
 `first`, or the text of a SQL `ORDER BY` for the state `sort`, such as `"pulse DESC, label"`, and a SQL condition for the state `filter`, such as

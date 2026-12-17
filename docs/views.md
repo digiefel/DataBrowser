@@ -344,7 +344,7 @@ For the view `metadata` of the example:
 | `view/metadata/content` | what the view shows | an input of the view gets a new revision, or one of its states is written; for a view without inputs, any item of the workspace changes |
 | `view/metadata/output/selection` | the ids of the items selected in the table | the selection changes, in this view, another view that shares it, or a script |
 | `view/metadata/state/first` | the value that the view wrote last, `1` at first | the view writes it |
-| `view/metadata/label` | the label of the view: the one written last, else the one given to `visualize!`, else the id | a client writes it |
+| `view/metadata/label` | the label of the view: the one written last, else the one given to `visualize!`, else the name that `DataBrowserAPI.label` gives for the view, such as `Items` or the name of the plot that a plot view draws | a client writes it, or the default name changes with a state |
 
 A change of a selection also gives a new revision to each input that follows it: in the example,
 a click in the tree gives `view/plot/input/items` a new revision.
