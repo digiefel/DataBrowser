@@ -108,7 +108,11 @@ from the code view and overriding theme/default values are still open interactio
 
 ## What is built
 
-The viewer of WgpuMakie has an editor panel for a figure drawn from a `@plot` plot. A
+The viewer of WgpuMakie has an editor panel for a figure drawn from a `@plot` plot, in its native
+window and in the plot windows of DataBrowserLive, where the same egui panel runs inside the
+WebAssembly viewer. In DataBrowserLive, the plot picker offers a new plot that draws nothing yet,
+and its editor lists the paths of the selected items, such as `:chip` and `:data.V`. The plot view
+keeps each edit in its state `plot`, so the plot stays when the selection changes. A
 plot is a value of type `Graphic`, and each change in the panel makes a new plot from the old one
 with an editing function of Grafico, such as `set_visual(plot, 1, :color, :red)`; the figure then
 draws the new plot. The code under the figure is `repr(plot)`, code that makes the plot again. Text

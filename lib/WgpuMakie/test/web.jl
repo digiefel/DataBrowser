@@ -1,14 +1,11 @@
 # The WebAssembly viewer in a web page: the size of the viewer, and how long a page takes to show a
 # figure in Chrome for Testing, with and without the GPU programs that an earlier page compiled.
 #
-# The test builds the viewer with `web/build.sh`, which needs the Rust tools that the script names,
-# and it needs Chrome for Testing as Playwright installs it: `npx playwright install chromium`.
-# Only on macOS does the test open pages. There it knows the cache of compiled GPU programs (Metal's),
-# so it can empty that cache and measure a cold start. Elsewhere it checks only the size: with no GPU,
-# headless Chrome destroys the WebGPU device right after a page first draws on a canvas, so the page
-# shows nothing, and its times would mean nothing. Run it alone from lib/WgpuMakie:
+# Needs the viewer built by `web/build.sh`, and Chrome for Testing as Playwright installs it:
+# `npx playwright install chromium`. Runs on macOS only, where the cache of compiled GPU programs
+# (Metal's) is known, so the test can empty it for a cold start. Run it from lib/WgpuMakie:
 #
-#     julia --project=. -e 'using Pkg; Pkg.test(test_args = ["web.jl"])'
+#     julia --project=. test/web.jl
 
 using Test, WgpuMakie, Makie, Base64
 
@@ -19,24 +16,24 @@ const MAX_COLD_MS = 500
 const STARTS = 3  # page loads of each kind; the test checks their median
 
 const BUILT = joinpath(pkgdir(WgpuMakie), "crates", "target", "web-module")
-const WASM = joinpath(BUILT, "wgpu_makie_web_bg.wasm")
 const WEB = joinpath(pkgdir(WgpuMakie), "web")
 
-# The newest Chrome for Testing that Playwright installed, in its folder on macOS.
+# The newest Chrome for Testing that Playwright installed.
 function chrome_for_testing()
     dir = joinpath(homedir(), "Library", "Caches", "ms-playwright")
-    builds = filter(b -> occursin(r"^chromium-\d+$", b), isdir(dir) ? readdir(dir) : String[])
+    builds = filter(startswith("chromium-"), isdir(dir) ? readdir(dir) : String[])
     isempty(builds) && error("Chrome for Testing is missing. Install it with `npx playwright install chromium`.")
-    newest = joinpath(dir, argmax(b -> parse(Int, split(b, '-')[2]), builds))
-    return joinpath(newest, "chrome-mac-arm64", "Google Chrome for Testing.app", "Contents", "MacOS",
+    newest = argmax(b -> parse(Int, split(b, '-')[2]), builds)
+    return joinpath(dir, newest, "chrome-mac-arm64", "Google Chrome for Testing.app", "Contents", "MacOS",
         "Google Chrome for Testing")
 end
 
 # One HTML page that shows `fig` with the WebAssembly viewer, with no other file and no server.
 # When the figure is on screen, the page logs a line with the time of each step, in milliseconds
-# since the browser started to load it.
+# since the browser started to load it. `then` is JavaScript that runs after that, with the
+# viewer as `viewer` and the first messages as `first`.
 # WIP: a saved figure would come from `save("x.html", fig)`, which does not exist yet.
-function web_page(fig; size)
+function web_page(fig; size, then = "")
     messages = Vector{UInt8}[]
     screen = WgpuMakie.display_in_client(b -> push!(messages, copy(b)), fig; size)
     n = -1
@@ -58,7 +55,7 @@ function web_page(fig; size)
     <meta charset="utf-8">
     <script>window.pageStart = performance.now()</script>
     <div id="figure" style="width: $(size[1])px; height: $(size[2])px"></div>
-    <script type="text/plain" id="wasm">$(gzip(read(WASM)))</script>
+    <script type="text/plain" id="wasm">$(gzip(read(joinpath(BUILT, "wgpu_makie_web_bg.wasm"))))</script>
     <script type="text/plain" id="messages">$(gzip(reduce(vcat, messages)))</script>
     <script type="module">
     const times = { script: window.pageStart }
@@ -81,17 +78,27 @@ function web_page(fig; size)
     // Each message starts with its length, so all of them together are one batch for the viewer.
     const first = [await unpack('messages')]
     times.messages = performance.now()
-    await openViewer(document.getElementById('figure'), first, () => {})
+    // The devices that the viewers ask for, in order.
+    const devices = []
+    const requestDevice = GPUAdapter.prototype.requestDevice
+    GPUAdapter.prototype.requestDevice = async function (...args) {
+      const device = await requestDevice.apply(this, args)
+      devices.push(device)
+      return device
+    }
+    const viewer = await openViewer(document.getElementById('figure'), first, () => {})
     await new Promise(r => requestAnimationFrame(() => requestAnimationFrame(r)))
     times.shown = performance.now()
     console.log('WGPUMAKIE_TIMES ' + JSON.stringify(times))
+    $then
     </script>
     """
 end
 
-# Open `page` in headless Chrome for Testing and give the times that it logs. `cold` first deletes
-# the GPU programs that earlier pages compiled, so the page compiles all of its own.
-function open_page(chrome, page; cold)
+# Open `page` in headless Chrome for Testing and give the numbers of the line that it logs after
+# `marker`. `cold` first deletes the GPU programs that earlier pages compiled, so the page compiles
+# all of its own.
+function open_page(chrome, page; cold, marker = "WGPUMAKIE_TIMES")
     if cold
         cache = joinpath(readchomp(`getconf DARWIN_USER_CACHE_DIR`), "com.google.chrome.for.testing.helper",
             "com.apple.metal")
@@ -104,52 +111,69 @@ function open_page(chrome, page; cold)
         process = run(pipeline(cmd; stdout = devnull, stderr = log); wait = false)
         line = nothing
         for _ in 1:300  # 30 seconds
-            line = findfirst(contains("WGPUMAKIE_TIMES"), readlines(log))
+            line = findfirst(contains(marker), readlines(log))
             line === nothing || break
             sleep(0.1)
         end
         kill(process)
         wait(process)
-        line === nothing && error("The page showed no figure in 30 seconds; see $log")
+        line === nothing && error("The page logged no line '$marker' in 30 seconds; see $log")
         text = readlines(log)[line]
         return Dict(k => parse(Float64, v) for (k, v) in eachmatch(r"\"(\w+)\":([\d.]+)", text))
     end
 end
 
-@testset "WebAssembly viewer" begin
-    @testset "Size" begin
-        run(`sh $(joinpath(WEB, "build.sh"))`)
-        println("WebAssembly viewer: $(filesize(WASM)) bytes (limit $MAX_WASM_BYTES)")
-        @test filesize(WASM) <= MAX_WASM_BYTES
-        Sys.isapple() ||
-            println("Pages are skipped: off macOS, the test cannot measure a cold start, and without a GPU, Chrome draws nothing.")
-    end
+# A plot window makes a new viewer for each new figure, so a viewer that keeps its graphics memory
+# after `close` until the garbage collector runs fills the memory of the graphics card.
+@testset "Closing a viewer frees its graphics memory" begin
+    Sys.isapple() || error("The test of the web viewer runs only on macOS.")
+    fig = Figure(size = (300, 200))
+    lines!(Axis(fig[1, 1]), 1:10, rand(10))
+    page = joinpath(mktempdir(), "close.html")
+    # The graphics memory of a viewer is in two places: the buffers and textures of its device, and
+    # the drawing buffers of its canvas. A destroyed device is lost with the reason 'destroyed',
+    # which Chrome reports about 1.5 s later; a canvas of 0 by 0 pixels has no drawing buffers.
+    write(page, web_page(fig; size = (300, 200), then = """
+        const canvas = document.querySelector('#figure canvas')
+        viewer.close()
+        const lost = await Promise.race([devices[0].lost, new Promise(r => setTimeout(() => r(null), 10000))])
+        console.log('WGPUMAKIE_CLOSED ' + JSON.stringify({ devices: devices.length, destroyed: lost?.reason === 'destroyed' ? 1 : 0, pixels: canvas.width * canvas.height }))
+        """))
+    closed = open_page(chrome_for_testing(), page; cold = false, marker = "WGPUMAKIE_CLOSED")
+    @test closed["devices"] == 1
+    @test closed["destroyed"] == 1
+    @test closed["pixels"] == 0
+end
 
-    Sys.isapple() && @testset "Times in a web page" begin
-        chrome = chrome_for_testing()
+@testset "WebAssembly viewer in a web page" begin
+    # The test empties Metal's cache, which exists only on macOS.
+    Sys.isapple() || error("The test of the web viewer runs only on macOS.")
+    wasm = joinpath(BUILT, "wgpu_makie_web_bg.wasm")
+    isfile(wasm) || error("The WebAssembly viewer is missing. Build it with `lib/WgpuMakie/web/build.sh`.")
+    chrome = chrome_for_testing()
 
-        x = range(0, 4π, 200)
-        fig = Figure(size = (600, 350))
-        ax = Axis(fig[1, 1], title = "Wave")
-        lines!(ax, x, sin.(x); linewidth = 3)
-        scatter!(ax, [Point2f(0, 0)]; markersize = 15, color = :red)
-        text!(ax, 0.5, 1.2; text = "t = 0.00 s")
-        page = joinpath(mktempdir(), "wave.html")
-        write(page, web_page(fig; size = (600, 350)))
+    x = range(0, 4π, 200)
+    fig = Figure(size = (600, 350))
+    ax = Axis(fig[1, 1], title = "Wave")
+    lines!(ax, x, sin.(x); linewidth = 3)
+    scatter!(ax, [Point2f(0, 0)]; markersize = 15, color = :red)
+    text!(ax, 0.5, 1.2; text = "t = 0.00 s")
+    page = joinpath(mktempdir(), "wave.html")
+    write(page, web_page(fig; size = (600, 350)))
 
-        median(v) = sort(v)[(length(v) + 1) ÷ 2]
-        cold = [open_page(chrome, page; cold = true) for _ in 1:STARTS]
-        cold_ms = median([t["shown"] for t in cold])
-        println("Page shows the figure, cold: $(round.(Int, [t["shown"] for t in cold])) ms, median $(round(Int, cold_ms)) (limit $MAX_COLD_MS)")
-        # The first page after a cold one can still compile some programs, so it does not count.
-        open_page(chrome, page; cold = false)
-        warm = [open_page(chrome, page; cold = false) for _ in 1:STARTS]
-        warm_ms = median([t["shown"] for t in warm])
-        println("Page shows the figure, warm: $(round.(Int, [t["shown"] for t in warm])) ms, median $(round(Int, warm_ms)) (limit $MAX_WARM_MS)")
-        # The steps of the page, in milliseconds since it started to load, from the median warm start.
-        println("Steps of a warm start: ", sort(warm; by = t -> t["shown"])[(STARTS + 1) ÷ 2])
+    cold = [open_page(chrome, page; cold = true) for _ in 1:STARTS]
+    # The first page after a cold one can still compile some programs, so it does not count.
+    open_page(chrome, page; cold = false)
+    warm = [open_page(chrome, page; cold = false) for _ in 1:STARTS]
+    median(v) = sort(v)[(length(v) + 1) ÷ 2]
+    cold_ms = median([t["shown"] for t in cold])
+    warm_ms = median([t["shown"] for t in warm])
 
-        @test warm_ms <= MAX_WARM_MS
-        @test cold_ms <= MAX_COLD_MS
-    end
+    println("""
+        WebAssembly viewer: $(filesize(wasm)) bytes (limit $MAX_WASM_BYTES)
+        Page shows the figure, cold: $(round.(Int, [t["shown"] for t in cold])) ms, median $(round(Int, cold_ms)) (limit $MAX_COLD_MS)
+        Page shows the figure, warm: $(round.(Int, [t["shown"] for t in warm])) ms, median $(round(Int, warm_ms)) (limit $MAX_WARM_MS)""")
+    @test filesize(wasm) <= MAX_WASM_BYTES
+    @test warm_ms <= MAX_WARM_MS
+    @test cold_ms <= MAX_COLD_MS
 end

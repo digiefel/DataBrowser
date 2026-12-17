@@ -21,6 +21,28 @@ include("plot_view.jl")
 
 Grafico.is_item_source(::ItemTable) = true
 
+# The paths that a plot can read from the items, with their first values, for the column picker of
+# the plot editor: the metadata of the items, such as `chip`, and the columns or fields of the data of
+# the first item, such as `data.Voltage_V`. Reads the data of the first item alone.
+function Grafico.sample_columns(items::ItemTable)
+    columns = Pair{Symbol,Any}[name => first(values, 200) for (name, values) in pairs(Tables.columns(items))
+        if !(name in (:id, :groups, :tags))]
+    isempty(items) && return (; columns...)
+    first_data = DataBrowserAPI.data(items)[1]
+    if Tables.istable(first_data)
+        table = Tables.columns(first_data)
+        for name in Tables.columnnames(table)
+            push!(columns, Symbol("data.", name) => first(Tables.getcolumn(table, name), 200))
+        end
+    else
+        for name in propertynames(first_data)
+            value = getproperty(first_data, name)
+            push!(columns, Symbol("data.", name) => value isa AbstractVector ? first(value, 200) : [value])
+        end
+    end
+    return (; columns...)
+end
+
 Grafico.unnest_items(selection::ItemTable; columns...) =
     Workspace.unnest(; columns..., ITEM => collect(eachindex(selection)))
 
