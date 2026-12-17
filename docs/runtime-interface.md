@@ -348,9 +348,10 @@ The requests of the terminal server:
 | `terminal.list` | `terminal/` | gives the terminals that it holds |
 | `server.stop` | `terminal/` | stops every process and ends; the output stays |
 
-The server keeps the output of each terminal in files, and keeps nothing else: after it starts
-again, every terminal is `absent` until a client sends `terminal.start` for it, and the new
-process prints after the last position of the old output.
+The server keeps the output of each terminal in files, with the folder that its process was last
+in, and keeps nothing else: after it starts again, every terminal is `absent` until a client sends
+`terminal.start` for it. The new process then starts in that folder, and prints after the last
+position of the old output.
 The docstring of the package `TerminalServer` describes the server and its files.
 
 ### Windows
