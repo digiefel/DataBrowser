@@ -22,7 +22,9 @@ package inside it. A dotted arrow from A to B means A calls generic functions wh
 defines. A double arrow joins two programs communicating over a socket. Edge labels name key types
 and functions, `@timed_dbg` marks instrumentation hooks for `DataBrowserProfiling`, and 🦆 marks
 DuckDB. Grafico and WgpuMakie live in repositories of their own, which the `[sources]` of
-`Project.toml` name.
+`Project.toml` name. The programs written in Rust and TypeScript, DataBrowserLive and the viewers of
+WgpuMakie, come prebuilt: GitHub Actions builds them from each commit that changes them, and Pkg
+installs them as artifacts, files that a package lists in its `Artifacts.toml`.
 
 ```mermaid
 flowchart TB
