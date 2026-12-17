@@ -66,7 +66,7 @@ using Arrow: Tables
 import HTTP
 import JSON
 import MsgPack
-import Random
+using RuntimeTransport: new_token, allowed, send_in_parts, Parts, receive!
 
 # A cell as an Arrow column can hold it: numbers, strings and lists of them stay, a pair becomes
 # the JSON text of the list of its two values, as `databrowser.toml` holds it, and any other value,
@@ -155,16 +155,6 @@ wire(x::Union{Tuple,AbstractVector}) = Any[wire(entry) for entry in x]
 wire(x::NamedTuple) = Dict{String,Any}(String(name) => wire(value) for (name, value) in pairs(x))
 wire(x::AbstractDict) = Dict{String,Any}(string(key) => wire(value) for (key, value) in x)
 
-# The origins of the pages that may connect: the window of NativeWebViews, a page of a server on
-# this machine, such as the development server of DataBrowserLive, and a client that is no page,
-# which sends no origin. A page of any other site that the user visits in a browser could
-# otherwise drive the workspace and its REPLs.
-function trusted(origin::Union{AbstractString,Nothing})::Bool
-    origin === nothing && return true
-    origin in ("nativewebviews://localhost", "https://nativewebviews.localhost") && return true
-    return occursin(r"^https?://(localhost|127\.0\.0\.1|\[::1\])(:\d+)?$", origin)
-end
-
 """
     RuntimeServer
 
@@ -187,24 +177,13 @@ is the random text that `serve` made. A client must connect to the whole address
 address(server::RuntimeServer)::String =
     "ws://" * HTTP.WebSockets.server_addr(server.websocket) * "/" * server.token
 
-# Whether the path `given` is `/` and `token`, in a time that does not depend on the first
-# character where they differ, so that a program cannot guess the token one character at a time.
-function same_token(given::AbstractString, token::String)::Bool
-    expected = codeunits("/" * token)
-    bytes = codeunits(given)
-    length(bytes) == length(expected) || return false
-    difference = 0x00
-    for i in eachindex(expected)
-        difference |= bytes[i] ⊻ expected[i]
-    end
-    return difference == 0x00
-end
-
-Base.isopen(server::RuntimeServer) = !HTTP.WebSockets._server_shutting_down(server.websocket)
-
 # The servers that are open. When Julia ends, `close_all` closes them.
 const OPEN_SERVERS = Set{RuntimeServer}()
 const OPEN_LOCK = ReentrantLock()
+
+# Whether `close_all` runs when Julia ends. The first `serve` adds the hook, so that it runs before
+# the hooks of the workspaces opened earlier, which close them.
+const CLOSE_AT_EXIT = Threads.Atomic{Bool}(false)
 
 function Base.close(server::RuntimeServer)
     @lock OPEN_LOCK delete!(OPEN_SERVERS, server)
@@ -242,9 +221,9 @@ figure of its own. `close` on the returned server also closes these windows.
 function serve(workspace; port::Integer=0)::RuntimeServer
     windows = DataBrowserPlots.plot_windows(workspace)
     repls = REPLs()
-    token = bytes2hex(rand(Random.RandomDevice(), UInt8, 16))
-    allowed(request, origin) = same_token(request.target, token) && trusted(origin)
-    websocket = HTTP.WebSockets.listen!("127.0.0.1", port; check_origin=allowed) do socket
+    token = new_token()
+    check(request, origin) = allowed(request.target, something(origin, ""), token)
+    websocket = HTTP.WebSockets.listen!("127.0.0.1", port; check_origin=check) do socket
         ## The interactive thread is the one that answers. A task of another thread wakes that
         ## thread for each message, which takes 0.05 to 0.1 ms: ten times the round trip of a
         ## small message.
@@ -254,33 +233,8 @@ function serve(workspace; port::Integer=0)::RuntimeServer
     end
     server = RuntimeServer(websocket, token, repls, windows)
     @lock OPEN_LOCK push!(OPEN_SERVERS, server)
+    Threads.atomic_xchg!(CLOSE_AT_EXIT, true) || atexit(close_all)
     return server
-end
-
-# The size of the parts in which an answer travels.
-const PART = 1 << 20
-
-# Send each answer that `answers` takes to `socket`, in parts that take turns, until `answers` closes.
-function send_answers(socket, answers::Channel{Pair{UInt32,Vector{UInt8}}})::Nothing
-    ## The answers to send, each with the number of its bytes already sent.
-    turns = Tuple{UInt32,Vector{UInt8},Int}[]
-    part = IOBuffer()
-    while true
-        if isempty(turns)
-            id, bytes = take!(answers)
-            push!(turns, (id, bytes, 0))
-        end
-        while isready(answers)
-            id, bytes = take!(answers)
-            push!(turns, (id, bytes, 0))
-        end
-        id, bytes, sent = popfirst!(turns)
-        stop = min(length(bytes), sent + PART)
-        truncate(part, 0)
-        write(part, htol(id), UInt8(stop == length(bytes)), view(bytes, sent+1:stop))
-        HTTP.WebSockets.send(socket, take!(part))
-        stop < length(bytes) && push!(turns, (id, bytes, stop))
-    end
 end
 
 # Answer the messages of one client until it disconnects.
@@ -289,7 +243,7 @@ function answer(workspace, repls::REPLs, windows, socket)::Nothing
     subscriptions = Dict{UInt32,Any}()
     answers = Channel{Pair{UInt32,Vector{UInt8}}}(Inf)
     sending = errormonitor(Threads.@spawn :interactive try
-        send_answers(socket, answers)
+        send_in_parts(part -> HTTP.WebSockets.send(socket, part), answers)
     catch error
         ## The client left, or the connection ended; Reseau reports a closed socket as a
         ## SystemError, such as "write: Broken pipe".

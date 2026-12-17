@@ -77,17 +77,15 @@ function start_desktop_app()::DesktopApp
     startswith(address, "ws://") || error("DataBrowserLive did not start")
     socket = HTTP.WebSockets.open(address)
     connection = DesktopApp(process, address, socket, Dict{UInt32,Channel{Any}}(), ReentrantLock(), Threads.Atomic{UInt32}(0), 0)
-    ## Each answer arrives in parts: the id as 4 little-endian bytes, a byte that is 1 in the last
-    ## part, then the bytes.
+    ## Each answer arrives in parts, which `receive!` of RuntimeTransport puts together.
     errormonitor(Threads.@spawn try
-        parts = Dict{UInt32,Vector{UInt8}}()
+        parts = Parts()
         for part in socket
-            id = ltoh(reinterpret(UInt32, part[1:4])[1])
-            append!(get!(Vector{UInt8}, parts, id), view(part, 6:length(part)))
-            part[5] == 1 || continue
-            answer = MsgPack.unpack(pop!(parts, id))
+            received = receive!(parts, part)
+            received === nothing && continue
+            id, bytes = received
             channel = @lock connection.lock get(connection.answers, id, nothing)
-            channel === nothing || put!(channel, answer)
+            channel === nothing || put!(channel, MsgPack.unpack(bytes))
         end
     finally
         ## The desktop app ended or Julia closed the connection: nothing waits for an answer any more.

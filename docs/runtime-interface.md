@@ -93,7 +93,8 @@ message of its own:
 ```
 
 The answers that wait take turns, one part each, so a small answer does not wait for the end of a
-large one.
+large one. In Julia, the package RuntimeTransport cuts answers into parts and puts them
+together again, and checks the token of each client, for the host and for the desktop app alike.
 
 | Message from the client | What the host does | Answer |
 | --- | --- | --- |

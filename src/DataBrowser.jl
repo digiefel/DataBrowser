@@ -51,7 +51,8 @@ include("RuntimeInterface.jl")
 include("Browser.jl")
 include("Precompile.jl")
 
-__init__() = atexit(close_all)
+# The precompile workload serves a workspace, which sets the flag in the saved image.
+__init__() = (CLOSE_AT_EXIT[] = false; nothing)
 
 # The project
 export define_project, register_item!, register_collection!, register_csv!

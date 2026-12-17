@@ -505,7 +505,7 @@ uuid = "9a962f9c-6df0-11e9-0e5d-c546b8b5ee8a"
 version = "1.16.0"
 
 [[deps.DataBrowser]]
-deps = ["Arrow", "Artifacts", "CSV", "DataBrowserAPI", "DataBrowserAnnotations", "DataBrowserCache", "DataBrowserCore", "DataBrowserPlots", "DataBrowserRecipes", "DataBrowserSources", "DataFrames", "Grafico", "HTTP", "JSON", "Logging", "MsgPack", "PrecompileTools", "REPL", "Random", "SHA", "WgpuMakie"]
+deps = ["Arrow", "Artifacts", "CSV", "DataBrowserAPI", "DataBrowserAnnotations", "DataBrowserCache", "DataBrowserCore", "DataBrowserPlots", "DataBrowserRecipes", "DataBrowserSources", "DataFrames", "Grafico", "HTTP", "JSON", "Logging", "MsgPack", "PrecompileTools", "REPL", "RuntimeTransport", "SHA", "WgpuMakie"]
 path = ".."
 uuid = "a11ddd67-7e33-4db9-a4a8-4453f6eb9e68"
 version = "0.1.0-alpha.2"
@@ -2432,6 +2432,12 @@ git-tree-sha1 = "9bb075002b40849582905394bb3031fb77aa102d"
 registries = "General"
 uuid = "7e49a35a-f44a-4d26-94aa-eba1b4ca6b47"
 version = "0.5.27"
+
+[[deps.RuntimeTransport]]
+deps = ["Random"]
+path = "../lib/RuntimeTransport"
+uuid = "c1f652a6-a0fb-42ef-ae82-a5fc118b253e"
+version = "0.1.0"
 
 [[deps.SHA]]
 uuid = "ea8e919c-243c-51af-8825-aaa63cd721ce"

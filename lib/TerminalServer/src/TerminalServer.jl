@@ -61,8 +61,8 @@ module TerminalServer
 
 import HTTP
 import LibGhostty
-import Random
 import Reseau
+using RuntimeTransport: new_token, allowed, send_in_parts
 using Reseau: TCP
 
 include("msgpack.jl")
@@ -202,7 +202,7 @@ wait to be sent.
 """
 struct Connection
     subscriptions::Dict{UInt32,String}
-    answers::Channel{Tuple{UInt32,Vector{UInt8}}}
+    answers::Channel{Pair{UInt32,Vector{UInt8}}}
 end
 
 """
@@ -270,7 +270,7 @@ end
 
 # Queue the answer `message` for the number `id` of `connection`. A page that left takes nothing.
 function answer!(connection::Connection, id::UInt32, message::Value)
-    isopen(connection.answers) && put!(connection.answers, (id, pack(message)))
+    isopen(connection.answers) && put!(connection.answers, id => pack(message))
     return nothing
 end
 
@@ -658,38 +658,10 @@ function handle(server::Server, connection::Connection, bytes::Vector{UInt8})
     return nothing
 end
 
-# A new random token of 32 hexadecimal digits. Every program of this computer can reach the port of
-# the server, so a client must also give the token as the path of the address, as in
-# `ws://127.0.0.1:40123/<token>`. Only the process that started the server, and the pages that it
-# gives the address to, know the token.
-new_token()::String = bytes2hex(rand(Random.RandomDevice(), UInt8, 16))
-
-# Whether the path `given` is `/` and the token, in a time that does not depend on the first
-# character where they differ, so that a program cannot guess the token one character at a time.
-function same_token(given::AbstractString, token::String)::Bool
-    expected = codeunits("/" * token)
-    bytes = codeunits(given)
-    length(bytes) == length(expected) || return false
-    difference = 0x00
-    for i in eachindex(expected)
-        difference |= bytes[i] ⊻ expected[i]
-    end
-    return difference == 0x00
-end
-
 # The path of an HTTP request, from its first line, such as `GET /<token> HTTP/1.1`, or "".
 function request_path(request::String)::String
     words = split(first(split(request, "\r\n")), ' ')
     return length(words) >= 2 ? String(words[2]) : ""
-end
-
-# The origins of the pages that may connect: the window of NativeWebViews, a page of a server on
-# this machine, and a client that is no page, which sends no origin. A page of any other site that
-# the user visits in a browser could otherwise type into the terminals.
-function trusted(origin::String)::Bool
-    isempty(origin) && return true
-    origin in ("nativewebviews://localhost", "https://nativewebviews.localhost") && return true
-    return occursin(r"^https?://(localhost|127\.0\.0\.1|\[::1\])(:\d+)?$", origin)
 end
 
 # The value of the header `name` of an HTTP request, or "".
@@ -702,38 +674,15 @@ function header(request::String, name::String)::String
     return ""
 end
 
-# The size of the parts in which an answer travels.
-const PART = 1 << 20
-
 # Send each answer of `connection` to `socket`, in parts that take turns, until its queue closes.
-# A part is the id as 4 little-endian bytes, a byte that is 1 in the last part, and up to 1 MB of
-# the answer.
 function send_answers(socket::TCP.Conn, websocket::WS.WSConn, connection::Connection)
-    turns = Tuple{UInt32,Vector{UInt8},Int}[]
     try
-        while true
-            if isempty(turns)
-                id, bytes = take!(connection.answers)
-                push!(turns, (id, bytes, 0))
-            end
-            while isready(connection.answers)
-                id, bytes = take!(connection.answers)
-                push!(turns, (id, bytes, 0))
-            end
-            id, bytes, sent = popfirst!(turns)
-            stop = min(length(bytes), sent + PART)
-            part = Vector{UInt8}(undef, 5 + stop - sent)
-            for i in 1:4
-                part[i] = UInt8((id >> (8 * (i - 1))) & 0xff)
-            end
-            part[5] = stop == length(bytes) ? 0x01 : 0x00
-            copyto!(part, 6, bytes, sent + 1, stop - sent)
+        send_in_parts(connection.answers) do part
             WS.ws_send_frame!(websocket, 0x02, part)
             write(socket, WS.ws_get_outgoing_data!(websocket))
-            stop < length(bytes) && push!(turns, (id, bytes, stop))
         end
     catch
-        ## The queue closed, or the page left.
+        ## The page left.
     end
     return nothing
 end
@@ -744,7 +693,7 @@ end
 Open the WebSocket that a page asks for on `socket`, then answer its messages until it leaves.
 """
 function serve(server::Server, socket::TCP.Conn)
-    connection = Connection(Dict{UInt32,String}(), Channel{Tuple{UInt32,Vector{UInt8}}}(Inf))
+    connection = Connection(Dict{UInt32,String}(), Channel{Pair{UInt32,Vector{UInt8}}}(Inf))
     try
         ## The HTTP request that opens the WebSocket ends with an empty line.
         received = UInt8[]
@@ -756,7 +705,7 @@ function serve(server::Server, socket::TCP.Conn)
         end
         request = String(received[1:last(stop)])
         key = header(request, "sec-websocket-key")
-        if isempty(key) || !same_token(request_path(request), server.token) || !trusted(header(request, "origin"))
+        if isempty(key) || !allowed(request_path(request), header(request, "origin"), server.token)
             write(socket, "HTTP/1.1 403 Forbidden\r\nContent-Length: 0\r\nConnection: close\r\n\r\n")
             return nothing
         end
