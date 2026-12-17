@@ -244,3 +244,23 @@ end
         end
     end
 end
+
+@testset "a tree shows the items that expand makes without a collection" begin
+    mktempdir() do root
+        write(joinpath(root, "a.dat"), "1 2")
+        project = define_project("expanded"; sources=[DirectorySource(root; name="files")])
+        register_item!(project, :trace; read=file -> parse.(Int, split(read(file.filepath, String))),
+            expand=(data, _) -> [(x=[n],) for n in data])
+        workspace = open_workspace(project; cache=false)
+        try
+            wait_workspace_idle!(workspace; timeout=60)
+            visualize!(workspace, TreeView(); id="tree")
+            read(workspace, "view/tree/output")
+            wait_workspace_idle!(workspace; timeout=60)
+            @test Set(read(workspace, "view/tree/output").output.items.id) ⊇ Set(["files/a.dat#trace:1", "files/a.dat#trace:2"])
+        finally
+            close_workspace!(workspace)
+            rm(joinpath(dirname(Base.active_project()), "databrowser.toml"); force=true)
+        end
+    end
+end
