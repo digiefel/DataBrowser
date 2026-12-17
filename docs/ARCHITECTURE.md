@@ -12,14 +12,14 @@ project code changes.
 
 A project also declares *views*, descriptions of tables, trees, and plots that expose
 workspace data. A *client*, a program that draws views on screen, connects to the workspace over a
-socket; `DataBrowserLive` is the desktop client, while scripts and the Julia REPL call workspace
+WebSocket; `DataBrowserLive` is the desktop client, while scripts and the Julia REPL call workspace
 functions directly.
 
 ## Package map
 
 A solid arrow from A to B means A depends on B to build, and an arrow to a box applies to every
 package inside it. A dotted arrow from A to B means A calls generic functions whose methods B
-defines. A double arrow joins two programs communicating over a socket. Edge labels name key types
+defines. A double arrow joins two programs communicating over a WebSocket. Edge labels name key types
 and functions, `@timed_dbg` marks instrumentation hooks for `DataBrowserProfiling`, and 🦆 marks
 DuckDB. Grafico and WgpuMakie live in repositories of their own, which the `[sources]` of
 `Project.toml` name. The programs written in Rust and TypeScript, DataBrowserLive and the viewers of
@@ -28,7 +28,7 @@ installs them as artifacts, files that a package lists in its `Artifacts.toml`.
 
 ```mermaid
 flowchart TB
-    live["<b>DataBrowserLive</b><br/>desktop client, in TypeScript and Tauri<br/>windows, commands, renderers"]
+    live["<b>DataBrowserLive</b><br/>desktop client, a web page in a NativeWebViews window<br/>windows, commands, renderers"]
     db["<b>DataBrowser</b><br/>install target<br/>re-exports the public API<br/>serve: the runtime interface"]
     prof["<b>DataBrowserProfiling</b><br/>internal tooling"]
     grafico["<b>Grafico</b>, own repository<br/>the grammar of @plot<br/>least-squares solver of fit"]
@@ -52,7 +52,7 @@ flowchart TB
         api["<b>DataBrowserAPI</b><br/>project, source, item, group,<br/>store and view interfaces"]
     end
 
-    live <==>|"subscribe, read, write<br/>on a Unix socket"| db
+    live <==>|"subscribe, read, write<br/>on a WebSocket"| db
     db --> recipes
     db --> plots
     db --> host
@@ -1124,22 +1124,23 @@ loaded items in `views.loaded`), and `write!(workspace, address, value)` updates
 state, or `layout`. A background task (`tell!`) wakes on `Version` publishes, `Shared` updates, and
 `write!` calls, advancing only the inputs whose items or linked outputs changed.
 
-`serve(workspace)` in `DataBrowser` exposes `subscribe`, `read`, and `write!` over a Unix domain
-socket through the *runtime interface*, a length-prefixed MessagePack and Arrow IPC protocol
+`serve(workspace)` in `DataBrowser` exposes `subscribe`, `read`, and `write!` over a WebSocket
+through the *runtime interface*, a MessagePack and Arrow IPC protocol
 ([the runtime interface](runtime-interface.md)):
 
 ```text
     project script                the workspace                 serve                  DataBrowserLive
     ──────────────                ─────────────                 ─────                  ───────────────
     visualize!(workspace, view) ▶ views, values, and      ◀───▶ runtime interface ◀──▶ shell: windows, layout,
-    subscribe, read, write!   ◀─▶ revisions of inputs,          on a Unix socket       commands, key bindings
+    subscribe, read, write!   ◀─▶ revisions of inputs,          on a WebSocket         commands, key bindings
                                   outputs, and states                                  renderers: table, tree,
                                        │                                               plot, value, terminal
                                        ▼
                                   databrowser.toml
 ```
 
-`DataBrowserLive` is the desktop client, built with TypeScript and Tauri. Its *shell* manages
+`DataBrowserLive` is the desktop client: a web page in TypeScript, which `open_browser` shows in a
+window of NativeWebViews, a Julia program that opens the system's web view. Its *shell* manages
 tiling *windows* (screen panes that each display one view), the *layout* (saved in the workspace at
 address `layout`), commands, and key bindings, while each *renderer* draws one view kind (such as
 `:tree`, `:plot` or `:table`), or a terminal, which the client runs itself. The host gives each plot
@@ -1149,11 +1150,11 @@ viewer of WgpuMakie, compiled to WebAssembly.
 | Page | Contents |
 | --- | --- |
 | [Views](views.md) | Declaring views, inputs, links, addresses, and `subscribe`, `read`, and `write!` |
-| [The runtime interface](runtime-interface.md) | Socket framing, MessagePack messages, Arrow tables, terminals, and writing renderers |
+| [The runtime interface](runtime-interface.md) | WebSocket messages, MessagePack, Arrow tables, terminals, and writing renderers |
 | [`view_contract.jl`](code/lib/DataBrowserAPI/src/view_contract.md) | `AbstractView`, `ViewInput`, `SelectedItems`, `FixedItems`, `Link`, `Computed`, `SelectionOutput`, and `ViewOutput` |
 | [`Views.jl`](code/lib/DataBrowserCore/src/Workspace/Views.md) | `MetadataTable`, `SmartView` and the other view types that show data, `visualize!`, `tell!`, `loaded`, `read`, `write!`, and `databrowser.toml` |
 | [`Tree.jl`](code/lib/DataBrowserCore/src/Workspace/Tree.md) | `TreeView`, the inbox and the failed reads, and where an item shows in a tree: its nearest groups and their kinds, which the bookkeeper writes to `catalog.duckdb` |
-| [`RuntimeInterface.jl`](code/src/RuntimeInterface.md) | `serve` and Unix-socket client handling |
+| [`RuntimeInterface.jl`](code/src/RuntimeInterface.md) | `serve` and the answers to each WebSocket client |
 
 ## Subpackages
 

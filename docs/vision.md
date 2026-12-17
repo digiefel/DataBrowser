@@ -309,8 +309,8 @@ DataBrowserCLI     → API, Core : a command-line frontend over the same command
 DataBrowser        → the packages above : umbrella / install target for projects of the recipes
                    dialect; exports that dialect, opening a workspace and the browser, and plot
                    registration, and offers a workspace to clients with `serve`,
-                   the runtime interface on a Unix domain socket
-DataBrowserLive    the Tauri desktop client: a window manager, commands and key bindings, and
+                   the runtime interface on a WebSocket
+DataBrowserLive    the desktop client, a web page in a NativeWebViews window: a window manager, commands and key bindings, and
                    renderers that draw the views declared in Julia
 ```
 

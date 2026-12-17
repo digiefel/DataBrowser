@@ -4,8 +4,8 @@ version = "0.1.0-alpha.2"
 authors = ["Davide Lombardo <dlombardo32@gmail.com>"]
 
 [deps]
-Artifacts = "56f22d72-fd6d-98f1-02f0-08ddc0907c33"
 Arrow = "69666777-d1a9-59fb-9406-91d4454c9d45"
+Artifacts = "56f22d72-fd6d-98f1-02f0-08ddc0907c33"
 CSV = "336ed68f-0bac-5ca0-87d4-7b16caf5d00b"
 DataBrowserAPI = "08de5a46-6e49-4091-bc31-d2c451d3c374"
 DataBrowserAnnotations = "f3b8c1a2-4d5e-6f70-8192-a3b4c5d6e7f8"
@@ -16,6 +16,7 @@ DataBrowserRecipes = "a7c3e5d9-2b4f-4816-9e0d-3f5a7c9b1e24"
 DataBrowserSources = "b4e2f8c1-9a3d-4e5f-8b7c-1d2e3f4a5b6c"
 DataFrames = "a93c6f00-e57d-5684-b7b6-d8193f3e46c0"
 Grafico = "8a9b0c1d-2e3f-4a5b-8c9d-0e1f2a3b4c5d"
+HTTP = "cd3eb016-35fb-5094-929b-558a96fad6f3"
 JSON = "682c06a0-de6a-54ab-a142-c8b1cf79cde6"
 Logging = "56ddb016-857b-54e1-b83d-db4d58db5568"
 MsgPack = "99f44e22-a591-53d1-9472-aa23ef4bd671"
@@ -33,16 +34,17 @@ DataBrowserCore = {path = "lib/DataBrowserCore"}
 DataBrowserPlots = {path = "lib/DataBrowserPlots"}
 DataBrowserRecipes = {path = "lib/DataBrowserRecipes"}
 DataBrowserSources = {path = "lib/DataBrowserSources"}
-Grafico = {url = "https://github.com/digiefel/Grafico", rev = "main"}
-WgpuMakie = {url = "https://github.com/digiefel/WgpuMakie", rev = "v0.1.0"}
+Grafico = {rev = "main", url = "https://github.com/digiefel/Grafico"}
+WgpuMakie = {rev = "v0.1.0", url = "https://github.com/digiefel/WgpuMakie"}
 
 [compat]
 Arrow = "2.8.1"
+HTTP = "2.17.1"
 JSON = "1.13.4"
+Logging = "1.11.0"
 MsgPack = "1.2.1"
 PrecompileTools = "1.2.1"
 Preferences = "1"
-Logging = "1.11.0"
 REPL = "1.11.0"
 Sockets = "1.11.0"
 julia = "1.13"

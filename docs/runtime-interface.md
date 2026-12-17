@@ -12,107 +12,93 @@ the protocol through four functions and never builds a message itself.
 
 ## Connecting
 
-`serve(workspace)` offers the runtime interface on a Unix domain socket, a file through which two
-programs on one computer exchange messages. The messages stay in memory. Each project has two
-sockets, with the same paths each time it opens:
+`serve(workspace)` offers the runtime interface on a *WebSocket*, a connection that a web page
+opens to a program with `new WebSocket(url)`, and over which both sides send messages at any
+time. The host listens on the address 127.0.0.1, which only programs of the same computer reach,
+at a port that the operating system picks: `DataBrowser.port(server)` gives it.
 
 ```text
-    /tmp/databrowser-501/0f3a9c…-host.sock        the Julia host
-    /tmp/databrowser-501/0f3a9c…-terminal.sock    the terminal server, which runs the terminals
-                     │   └─ a hash of the folder and the name of the project
-                     └─ the number of the user, which `id -u` prints
+    page of DataBrowserLive ── ws://127.0.0.1:40123 ──▶ the Julia host
+    (renderers)                    subscribe, read,
+                                   write, request
 ```
 
-The operating system limits the path of a socket to about 100 bytes. The hash has 16 characters
-however long the path of the project's folder is, so every path fits.
-
-`open_browser` gives DataBrowserLive the part of the paths before `-host.sock` in the environment
-variable `DATABROWSER_SOCKETS`. For a client that you start by hand, it is
-`DataBrowser.sockets(workspace)`. Any program of the same user can connect. `close` on the server removes the socket of the host, and
-so does the end of the Julia process. If Julia crashes, the next `serve` of the project replaces
-the socket. A project that is already served cannot be served again.
+`open_browser` starts the window of DataBrowserLive, a program of the package NativeWebViews, and
+gives the page the address of the WebSocket in the variable `window.databrowser`. A page that
+another site serves cannot connect: the host accepts a connection only from the window, from a page
+of a server on the same computer, such as the development server of DataBrowserLive, and from a
+program that is no page.
 
 Every value has an *address*, a string such as `views` or `view/metadata/content`, and a
 *revision*, a number that increases each time the value changes;
 [Addresses and revisions](views.md#Addresses-and-revisions) lists them.
 
-A web page cannot connect to this socket. The web page of DataBrowserLive, which draws the views,
-therefore connects over a WebSocket to the *router*, a part of the client written in Rust that
-connects to the socket. The router holds a list of *hosts*, each with the prefix of the addresses
-that it owns, and sends each message to the host with the longest prefix that the address starts
-with. The list has two hosts. The Julia host has the prefix `""`, so it owns every address that no
-other host owns. The *terminal server*, a program that runs the processes of the terminals and
-keeps their output, has the prefix `terminal/`; [Terminals](#Terminals) describes its addresses.
+The *terminal server*, a program that runs the processes of the terminals and keeps their output,
+owns the addresses that start with `terminal/`; [Terminals](#Terminals) describes them. It runs in
+a process of its own, so that the shells keep running when the Julia host restarts. Each project
+has its own terminal server, which keeps the output of the terminals in
+`databrowser.terminals/<hash>` in the folder of the project, where the hash stands for the folder
+and the name of the project.
+TODO: the terminal server speaks the runtime interface over a WebSocket of its own, which the page
+connects to directly; until then, nothing starts it.
 
-```text
-    web page ── subscribe, read, write, ──▶ router ──┬── socket ──▶ the Julia host, prefix ""
-    (renderers)   request                            └── socket ──▶ the terminal server, prefix "terminal/"
-                  WebSocket
-```
-
-The router runs inside the desktop application. For the same page in a browser, it runs in the
-program `databrowser-web`. Both use the crate `DataBrowserLive/src-tauri/router`, where `Router`
-has the same four operations for Rust code, and `src/websocket.rs` describes the messages of the
-WebSocket. The router sends a large reply in parts of 1 MB, and the replies that wait take turns,
-so a small reply does not wait for the end of a large one.
-
-The router starts the terminal server itself, at the first message for an address that starts
-with `terminal/`, and again whenever the server does not answer. Each project has its own terminal
-server, which keeps the output of the terminals in `databrowser.terminals/<hash>` in the folder of
-the project, where the hash is the one in the paths of the sockets.
-
-A value travels as bytes in the reply to a read, also a large array.
-TODO: the router reads a stored array in place, from a file that the host and the client both
+A value travels as bytes in the answer to a read, also a large array.
+TODO: the host reads a stored array in place, from a file that the host and the client both
 map. No store has such a file today: a `DuckDBStore` keeps values inside `values.duckdb`, as
 compressed columns, and a `MemoryCache` has no file.
 
 ## Messages
 
-A message is one *frame*: a length of 4 bytes, little-endian, followed by one MessagePack map of
-that many bytes. The field `op` of the map names the operation. The diagram writes each map as
-JSON.
+Each message of the client is one MessagePack map. The field `op` names the operation, and the
+client gives each subscription, read and request a number `id`, which the answers carry. The
+diagram writes each map as JSON.
 
 ```text
     client                                               host
-    {"op":"hello"}                                    ─▶
-                                                      ◀─ {"op":"hello","capabilities":["subscribe","read","write"]}
-    {"op":"subscribe","address":A}                    ─▶
-                                                      ◀─ {"op":"revision","address":A,"revision":N}
+    {"op":"subscribe","id":1,"address":A}             ─▶
+                                                      ◀─ 1: {"revision":N}
                                                          now, and again at each new revision
-    {"op":"unsubscribe","address":A}                  ─▶
-    {"op":"read","request":R,"address":A,
-     "path":[...],"rows":[first,last],...}            ─▶
-                                                      ◀─ {"op":"read","request":R,"address":A,"kind":K,
-                                                          "revision":N,"working":B,...}
+    {"op":"unsubscribe","id":1}                       ─▶
+    {"op":"read","id":2,"address":A,
+     "part":{"path":[...],"rows":[first,last],...}}   ─▶
+                                                      ◀─ 2: {"kind":K,"revision":N,"working":B,...}
     {"op":"write","address":A,"value":V}              ─▶
-    {"op":"request","request":R,"address":A,
+    {"op":"request","id":3,"address":A,
      "name":NAME,"arguments":{...}}                   ─▶
-                                                      ◀─ {"op":"reply","request":R,"result":...}
-                                                      ◀─ {"op":"error","request":R,"message":"..."}
-                                                         in place of a reply, when a message fails
+                                                      ◀─ 3: {"result":...}
+                                                      ◀─ 3: {"op":"error","message":"..."}
+                                                         in place of an answer, when a message fails
 ```
 
-| Message from the client | What the host does | Reply |
-| --- | --- | --- |
-| `hello` | nothing | `hello`, with the operations that the host has |
-| `subscribe` | follows the value at `address` for this client | `revision`, at once and at each new revision |
-| `unsubscribe` | stops following the value at `address` | none |
-| `read` | reads a part of the value at `address` | `read`, with the kind of the value and the part |
-| `write` | gives the output, the state, the layout or the selection at `address` the value `value` | none |
-| `request` | does what `name` names to what `address` names, with `arguments` | `reply`, with the result |
+Each answer is a MessagePack map too, and travels in *parts* of at most 1 MB, each a WebSocket
+message of its own:
 
-The reply to `hello` lists the operations of the host. The Julia host and the terminal server
-have all four.
+```text
+    ┌──────────────────────┬───────────────────────────┬───────────────────────────────┐
+    │ id: 4 bytes,         │ 1 byte: 1 in the last     │ up to 1 MB of the MessagePack │
+    │ little-endian        │ part of the answer, else 0│ map of the answer             │
+    └──────────────────────┴───────────────────────────┴───────────────────────────────┘
+```
+
+The answers that wait take turns, one part each, so a small answer does not wait for the end of a
+large one.
+
+| Message from the client | What the host does | Answer |
+| --- | --- | --- |
+| `subscribe` | follows the value at `address` for this client | `{revision}`, at once and at each new revision |
+| `unsubscribe` | stops following the value of the subscription `id` | none |
+| `read` | reads the part `part` of the value at `address` | the kind of the value and the part |
+| `write` | gives the output, the state, the layout or the selection at `address` the value `value` | none |
+| `request` | does what `name` names to what `address` names, with `arguments` | `{result}` |
 
 ### Subscribing
 
-After a `subscribe`, the host sends a `revision` message with the current revision of the value,
+After a `subscribe`, the host sends an answer with the current revision of the value,
 and another one each time the value has a new revision. A `revision` message holds the latest
 revision: when the value changes several times before the host sends the message, the client gets
 one message. The client then asks for the value with a read.
 
-A client has one subscription for each address. A second `subscribe` to the same address replaces
-the first, and the host sends the current revision again. When a client disconnects, the host
+A second `subscribe` with the same `id` replaces the first. When a client disconnects, the host
 ends its subscriptions.
 
 ### Reading
@@ -133,10 +119,8 @@ wrote. The reply names the *kind* of the value in `kind`, and the kind says what
 | `views` | the views of the workspace | `rows` and `columns` | `table`, with one row for each view; `total` |
 | `representation` | any value, in a request with `mime` | `mime`, a MIME type | `mime`; `bytes`, what `show` writes for that MIME type |
 
-The request is an open map. Beside `op` and `address`, it holds:
+`part` is an open map. It holds:
 
-- `request`, a number chosen by the client. The reply holds the same number, so a client matches
-  each reply to its read.
 - The fields that name the part, from the table above. A range is `[first, last]`: the entries
   from `first`, counted from 0, up to the entry before `last`. A range `[first, last, step]` takes
   one entry in every `step`, which reads an array at a reduced resolution. Without a range, the
@@ -172,9 +156,9 @@ The data of an item is reached through an input that holds the item, with a `pat
 with the id of the item and the name `data`. The names that follow lead into the data:
 
 ```text
-    {"op":"read","request":7,"address":"view/data/input/items",
-     "path":["map 3","data"],"ranges":[[0,30],[0,8]]}                ─▶
-                                                      ◀─ {"op":"read","request":7,"kind":"array","type":"Matrix{Float64}",
+    {"op":"read","id":7,"address":"view/data/input/items",
+     "part":{"path":["map 3","data"],"ranges":[[0,30],[0,8]]}}       ─▶
+                                                      ◀─ 7: {"kind":"array","type":"Matrix{Float64}",
                                                           "size":[4000,3000],"ranges":[[0,30],[0,8]],"shape":[30,8],
                                                           "values":<binary>,"revision":12,"working":false,...}
 ```
@@ -201,8 +185,8 @@ When the subitems of an item change, every input that holds the item gets a new 
 client reads again:
 
 ```text
-    {"op":"read","request":8,"address":"view/other/input/items","path":["a.csv","subitems"]}   ─▶
-                                ◀─ {"op":"read","request":8,"kind":"subitems","revision":14,"working":false,
+    {"op":"read","id":8,"address":"view/other/input/items","part":{"path":["a.csv","subitems"]}}   ─▶
+                                ◀─ 8: {"kind":"subitems","revision":14,"working":false,
                                     "subitems":[{"id":"view/data/output/selection/a.csv","indices":[[[2,5,1]],[[0,2,1]]]}]}
 ```
 
@@ -255,8 +239,8 @@ A read of `view/<id>/content` gives what the view shows, as `read(workspace, vie
 the part on screen, for this read alone. Each other state, such as the sort, has the value written last:
 
 ```text
-    {"op":"read","request":9,"address":"view/tree/content","first":101,"count":50}   ─▶
-                              ◀─ {"op":"read","request":9,"address":"view/tree/content","kind":"content",
+    {"op":"read","id":9,"address":"view/tree/content","part":{"first":101,"count":50}}   ─▶
+                              ◀─ 9: {"kind":"content",
                                   "content":{"first":101,"total":4210,"items":<Arrow IPC stream>},"tables":["items"],...}
 ```
 
@@ -301,14 +285,13 @@ change of the workspace, and `timeline` each second.
 ### Requesting
 
 A `request` asks a host to do something that is no write of a value. `address` names what the
-request is about, and so which host receives it; `name` names what to do, such as
-`terminal.start`; and `arguments` is a map. The host answers with a `reply` that holds the same
-`request` number and the `result`, or with an error.
+request is about; `name` names what to do, such as `terminal.start`; and `arguments` is a map.
+The host answers with the `result`, or with an error.
 
 ```text
-    {"op":"request","request":4,"address":"terminal/shell",
+    {"op":"request","id":4,"address":"terminal/shell",
      "name":"terminal.start","arguments":{"command":"sh"}}    ─▶
-                                                      ◀─ {"op":"reply","request":4,"result":{...}}
+                                                      ◀─ 4: {"result":{...}}
 ```
 
 The terminal server has the requests that [Terminals](#Terminals) lists, and the Julia host those
@@ -317,9 +300,9 @@ that [Adding and removing views](#Adding-and-removing-views), [REPLs](#REPLs) an
 
 ### Errors
 
-When a message fails, the host sends `{"op":"error","request":R,"message":"..."}` in place of a
-reply. `request` is the request number of a read or of a request, and `null` for every other message. A
-message fails when its address names no value, when the host does not have its `op`, or when the
+When a subscription, a read or a request fails, the host answers its `id` with
+`{"op":"error","message":"..."}`. A write that fails gets that answer for the `id` 0. A message
+fails when its address names no value, when the host does not have its `op`, or when the
 operation itself throws. The connection stays open after an error.
 
 ### Terminals
@@ -372,10 +355,10 @@ A client adds a view to the workspace, as `visualize!` does in Julia, and remove
 | `view.remove` | `view/<id>` | removes the view `id`, with its values | the view as a read of `view/<id>` gave it |
 
 ```text
-    {"op":"request","request":5,"address":"views",
+    {"op":"request","id":5,"address":"views",
      "name":"view.add","arguments":{"type":"DataBrowserPlots.PlotView",
                                    "selection":"view/tree/output/selection"}}  ─▶
-                                                      ◀─ {"op":"reply","request":5,"result":{"id":"plot6"}}
+                                                      ◀─ 5: {"result":{"id":"plot6"}}
 ```
 
 The table `views` then gets a new revision. The new view is saved in `databrowser.toml` as any
@@ -385,12 +368,12 @@ A client copies a view by reading it at `view/<id>` and adding what it read. It 
 that it removed by adding the result of `view.remove` under the old id:
 
 ```text
-    {"op":"request","request":6,"address":"view/plot6","name":"view.remove","arguments":{}}  ─▶
-                ◀─ {"op":"reply","request":6,"result":{"view":{"type":"DataBrowserPlots.PlotView",...},
+    {"op":"request","id":6,"address":"view/plot6","name":"view.remove","arguments":{}}  ─▶
+                ◀─ 6: {"result":{"view":{"type":"DataBrowserPlots.PlotView",...},
                                                         "state":{"plot":"I–V",...},...}}
-    {"op":"request","request":7,"address":"views",
+    {"op":"request","id":7,"address":"views",
      "name":"view.add","arguments":{"view":{"view":{...},"state":{...}},"id":"plot6"}}       ─▶
-                                                      ◀─ {"op":"reply","request":7,"result":{"id":"plot6"}}
+                                                      ◀─ 7: {"result":{"id":"plot6"}}
 ```
 
 ### REPLs
@@ -640,6 +623,6 @@ cells on screen in the ranges of each subitem.
 
 ### Connections that close
 
-The router tries to connect to a host again every 200 ms after a connection closes. On the
+The page tries to connect to the host again every 200 ms after its connection closes. On the
 new connection it subscribes again to every address, so every subscriber is called again, and it
 sends again each read and each request that has no reply yet. A write made while the connection is closed is lost.

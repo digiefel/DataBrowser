@@ -1,29 +1,45 @@
-# The client of the session benchmark: it speaks the runtime interface over the socket, with the
-# messages that DataBrowserLive sends for a tree, a data window and a plot window.
-using DataBrowser: JSON, MsgPack, Arrow, Sockets
+# The client of the session benchmark: it speaks the runtime interface over the WebSocket of the
+# host, with the messages that DataBrowserLive sends for a tree, a data window and a plot window.
+using DataBrowser: JSON, MsgPack, Arrow, HTTP
 
 """
-A connection to a host. `revisions` holds the last revision of each address that it subscribed
-to, and `replies` the replies not taken yet. `changed` is notified at each message.
+A connection to a host, as a page makes it. `revisions` holds the last revision of each address
+that it subscribed to, `replies` the answers not taken yet by the number of their message, and
+`parts` the parts of the answers still arriving. `changed` is notified at each answer.
 """
 struct Client
-    socket::Sockets.PipeEndpoint
+    socket::HTTP.WebSockets.WebSocket
     revisions::Dict{String,Int}
+    subscribed::Dict{Int,String}
     replies::Dict{Int,Dict}
+    parts::Dict{Int,Vector{UInt8}}
     changed::Threads.Condition
-    asked::Ref{Int}
+    count::Ref{Int}
 end
-function Client(path::String)
-    client = Client(Sockets.connect(path), Dict{String,Int}(), Dict{Int,Dict}(), Threads.Condition(), Ref(0))
+function Client(port::Integer)
+    socket = HTTP.WebSockets.open("ws://127.0.0.1:$port")
+    client = Client(socket, Dict{String,Int}(), Dict{Int,String}(), Dict{Int,Dict}(), Dict{Int,Vector{UInt8}}(), Threads.Condition(), Ref(0))
     errormonitor(@async begin
-        while !eof(client.socket)
-            message = MsgPack.unpack(read(client.socket, ltoh(read(client.socket, UInt32))))
-            @lock client.changed begin
-                message["op"] == "revision" && (client.revisions[message["address"]] = message["revision"])
-                number = get(message, "request", nothing)
-                number === nothing || (client.replies[number] = message)
-                notify(client.changed)
+        try
+            for part in socket
+                ## A part: the number of the message as 4 little-endian bytes, a byte that is 1 in
+                ## the last part of an answer, then the bytes.
+                id = Int(ltoh(reinterpret(UInt32, part[1:4])[1]))
+                append!(get!(Vector{UInt8}, client.parts, id), view(part, 6:length(part)))
+                part[5] == 1 || continue
+                answer = MsgPack.unpack(pop!(client.parts, id))
+                @lock client.changed begin
+                    address = get(client.subscribed, id, nothing)
+                    if address === nothing
+                        client.replies[id] = answer
+                    elseif haskey(answer, "revision")
+                        client.revisions[address] = answer["revision"]
+                    end
+                    notify(client.changed)
+                end
             end
+        catch error
+            error isa Union{HTTP.WebSockets.WebSocketError,Base.IOError,EOFError} || rethrow()
         end
         ## The host ended: whoever waits for a reply stops.
         close(client.socket)
@@ -31,12 +47,12 @@ function Client(path::String)
     end)
     return client
 end
-function send(client::Client, message)
-    bytes = MsgPack.pack(message)
-    write(client.socket, htol(UInt32(length(bytes))), bytes)
-end
+send(client::Client, message) = HTTP.WebSockets.send(client.socket, MsgPack.pack(message))
+next_id(client::Client) = @lock client.changed (client.count[] += 1)
 function subscribe(client::Client, address)
-    send(client, Dict("op" => "subscribe", "address" => address))
+    id = next_id(client)
+    @lock client.changed client.subscribed[id] = address
+    send(client, Dict("op" => "subscribe", "id" => id, "address" => address))
     @lock client.changed while !haskey(client.revisions, address)
         wait(client.changed)
     end
@@ -45,20 +61,20 @@ revision(client::Client, address) = @lock client.changed get(client.revisions, a
 write!(client::Client, address, value) = send(client, Dict("op" => "write", "address" => address, "value" => value))
 
 function ask(client::Client, message)
-    number = (client.asked[] += 1)
-    send(client, merge(Dict{String,Any}("request" => number), message))
+    id = next_id(client)
+    send(client, merge(Dict{String,Any}("id" => id), message))
     reply = @lock client.changed begin
-        while !haskey(client.replies, number)
-            isopen(client.socket) || error("The host ended")
+        while !haskey(client.replies, id)
+            HTTP.WebSockets.isclosed(client.socket) && error("The host ended")
             wait(client.changed)
         end
-        pop!(client.replies, number)
+        pop!(client.replies, id)
     end
-    reply["op"] == "error" && error("$(message): $(reply["message"])")
+    get(reply, "op", nothing) == "error" && error("$(message): $(reply["message"])")
     return reply
 end
 Base.read(client::Client, address::String; asked...) =
-    ask(client, merge(Dict{String,Any}("op" => "read", "address" => address), Dict{String,Any}(String(k) => v for (k, v) in asked)))
+    ask(client, Dict{String,Any}("op" => "read", "address" => address, "part" => Dict{String,Any}(String(k) => v for (k, v) in asked)))
 request(client::Client, address, name, arguments) =
     ask(client, Dict{String,Any}("op" => "request", "address" => address, "name" => name, "arguments" => arguments))
 table(reply) = Arrow.Table(reply["table"])

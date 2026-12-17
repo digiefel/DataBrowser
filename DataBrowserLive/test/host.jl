@@ -44,8 +44,8 @@ visualize!(workspace, MetadataTable(; items=selection(tree)); id="table")
 visualize!(workspace, PlotView(; items=selection(tree)); id="plot")
 
 server = serve(workspace)
-# The checks read the start of the paths of the sockets from this line.
-println("Runtime interface at ", DataBrowser.sockets(workspace))
+# The checks read the address of the runtime interface from this line.
+println("Runtime interface at ws://127.0.0.1:", DataBrowser.port(server))
 while !isinteractive() && isopen(server)
     sleep(1)
 end

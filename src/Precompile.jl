@@ -38,7 +38,6 @@ function _precompile_browser(workspace, ids)::Nothing
     precompile(open_browser, (typeof(workspace),))
     first_ids = first(ids, 2)
     messages = Dict{String,Any}[
-        Dict("op" => "hello"),
         (Dict("op" => "subscribe", "address" => address) for address in
             ("views", "layout", "status", "failed", "inbox", "view/tree/content", "view/tree/output/selection",
              "view/tree/state/expanded", "view/metadata/content", "view/data/input/items"))...,
@@ -69,30 +68,31 @@ function _precompile_browser(workspace, ids)::Nothing
             "ranges" => [[0, 0]], "range" => [0, 0], "fields" => [0, 0]) for id in first_ids)...,
         Dict("op" => "read", "address" => "view/data/input/items", "path" => [first(filter(id -> endswith(id, ".csv"), ids)), "subitems"]),
     ]
+    ## A page gives each message a number, and a read the fields that name its part in `part`.
+    for (id, message) in enumerate(messages)
+        message["id"] = id
+        message["op"] == "read" && (message["part"] = Dict{String,Any}(name => pop!(message, name) for name in collect(keys(message)) if !(name in ("op", "id", "address"))))
+    end
+    asked = count(message -> message["op"] == "read", messages)
     server = serve(workspace)
-    socket = Sockets.connect(sockets(workspace) * "-host.sock")
-    ## A server that stops answering ends the workload with an error, rather than precompilation
-    ## waiting for ever.
-    timer = Timer(_ -> close(socket), 60)
-    asked = 0
-    for message in messages
-        message["op"] == "read" && (message["request"] = (asked += 1))
-        bytes = MsgPack.pack(message)
-        write(socket, htol(UInt32(length(bytes))), bytes)
+    HTTP.WebSockets.open("ws://127.0.0.1:$(port(server))") do socket
+        ## A server that stops answering ends the workload with an error, rather than precompilation
+        ## waiting for ever.
+        timer = Timer(_ -> close(socket), 60)
+        foreach(message -> HTTP.WebSockets.send(socket, MsgPack.pack(message)), messages)
+        ## Each read gets one answer: its value or an error. Revisions of the subscriptions come
+        ## between. The fifth byte of a part is 1 in the last part of an answer.
+        reads = Set(message["id"] for message in messages if message["op"] == "read")
+        answered = 0
+        while answered < asked
+            part = HTTP.WebSockets.receive(socket)
+            ltoh(reinterpret(UInt32, part[1:4])[1]) in reads && part[5] == 1 && (answered += 1)
+        end
+        ## The subitem of the selection is made by a job, which compiles once it ends.
+        wait_workspace_idle!(workspace)
+        close(timer)
     end
-    ## Each read gets one reply: its value or an error. Revisions of the subscriptions come between.
-    answered = 0
-    while answered < asked
-        reply = MsgPack.unpack(read(socket, ltoh(read(socket, UInt32))))
-        reply["op"] in ("read", "error") && get(reply, "request", nothing) !== nothing && (answered += 1)
-    end
-    ## The subitem of the selection is made by a job, which compiles once it ends.
-    wait_workspace_idle!(workspace)
     close(server)
-    ## The task of `serve` disconnects its clients last, which ends this read.
-    read(socket)
-    close(timer)
-    close(socket)
     return nothing
 end
 
