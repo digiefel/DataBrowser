@@ -1,0 +1,39 @@
+# Test the desktop window, DataBrowserWindow, on macOS, Linux and Windows: open a window with the
+# system's web view on each, and compile the program with `juliac --trim=safe`, which fails if any
+# function call is dynamic.
+name: window
+
+on:
+  push:
+    paths: ["lib/DataBrowserWindow/**", ".github/workflows/window.yml"]
+  workflow_dispatch:
+
+jobs:
+  test:
+    strategy:
+      fail-fast: false
+      matrix:
+        runner: [macos-latest, ubuntu-24.04, windows-latest]
+    runs-on: ${{ matrix.runner }}
+    steps:
+      - uses: actions/checkout@v4
+      - name: Install WebKitGTK and a virtual display on Linux
+        if: runner.os == 'Linux'
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y libwebkit2gtk-4.1-0 xvfb
+      - uses: julia-actions/setup-julia@v2
+        with:
+          version: "1.13"
+      - name: Test
+        shell: bash
+        run: |
+          command="julia --startup-file=no --project=lib/DataBrowserWindow lib/DataBrowserWindow/test/runtests.jl"
+          if [ "$RUNNER_OS" = Linux ]; then xvfb-run -a $command; else $command; fi
+      - name: Compile with juliac --trim=safe
+        shell: bash
+        run: |
+          julia --startup-file=no --project=juliac -e 'using Pkg; Pkg.add("JuliaC")'
+          julia --startup-file=no --project=juliac -e 'using JuliaC; JuliaC.main(ARGS)' -- \
+            --output-exe dbwindow --trim=safe --experimental --bundle bundle lib/DataBrowserWindow
+          ls -l bundle/bin
