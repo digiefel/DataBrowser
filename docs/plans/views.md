@@ -1071,8 +1071,9 @@ These smaller variants of the proposed model were also considered:
    | data view, `read(view, data)` | the data of one item | nothing |
    | workspace view, `read(workspace, view)` | the whole workspace | which items are computed, running or failed; asking for the others; loading their data; keeping it in the cache |
 
-   So the plot is a workspace view, and DataBrowserPlots repeats for it what Core does for the
-   other views. The open question is how a view asks for the data and the metadata of several
+   This is a fault of the contract. Because neither kind fits, the plot views had to become
+   workspace views, and DataBrowserPlots now copies what Core does for the other views (its
+   `fitting`). The open question is how a view asks for the data and the metadata of several
    items, and only the parts it uses, while Core does the waiting and the loading.
 2. **Who draws a view, the host or the client.** Today the two draw differently:
 
