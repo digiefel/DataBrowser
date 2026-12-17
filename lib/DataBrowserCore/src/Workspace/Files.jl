@@ -53,7 +53,8 @@ function follow_file(workspace::Workspace, address::AbstractString)::Nothing
     errormonitor(Threads.@spawn try
         while true
             name, _ = wait(monitor)
-            changed = "file/" * relpath(joinpath(folder, name), workspace.folder)
+            ## An address separates folders with `/` on every platform, also where `relpath` gives `\`, as on Windows.
+            changed = "file/" * join(splitpath(relpath(joinpath(folder, name), workspace.folder)), "/")
             @lock views.lock haskey(views.subscriptions, changed) && raise!(views, changed)
             notify(views.event)
         end
