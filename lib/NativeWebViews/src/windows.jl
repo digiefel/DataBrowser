@@ -127,9 +127,9 @@ end
     trace(text::String)
 
 Print a step of the start of WebView2 on standard error, when the environment variable
-`DATABROWSER_WINDOW_TRACE` is set.
+`NATIVEWEBVIEWS_TRACE` is set.
 """
-trace(text::String) = TRACE[] && print_line(2, "DataBrowserWindow: " * text)
+trace(text::String) = TRACE[] && print_line(2, "NativeWebViews: " * text)
 const TRACE = Ref(false)
 
 """
@@ -173,7 +173,7 @@ end
     request_path(uri::String) -> String
 
 The path of an address of the page, such as `/assets/main.js` for
-`https://databrowser.localhost/assets/main.js?v=1`, with its escapes such as `%20` decoded.
+`https://nativewebviews.localhost/assets/main.js?v=1`, with its escapes such as `%20` decoded.
 """
 function request_path(uri::String)::String
     rest = uri[length("https://" * HOST) + 1:end]
@@ -306,7 +306,7 @@ closes or the page sends `"quit"`.
 """
 function run_application(options::Options)
     OPTIONS[] = options
-    TRACE[] = haskey(ENV, "DATABROWSER_WINDOW_TRACE")
+    TRACE[] = haskey(ENV, "NATIVEWEBVIEWS_TRACE")
     library = webview2_library()
     trace("WebView2 library: " * library)
     if isempty(library) || !isfile(library)
@@ -319,7 +319,7 @@ function run_application(options::Options)
     ccall((:SetProcessDpiAwarenessContext, "user32"), Cint, (Ptr{Cvoid},), reinterpret(Ptr{Cvoid}, -4))
 
     instance = ccall((:GetModuleHandleW, "kernel32"), Ptr{Cvoid}, (Ptr{UInt16},), C_NULL)
-    class_name = wide("DataBrowserWindow")
+    class_name = wide("NativeWebViews")
     cursor = ccall((:LoadCursorW, "user32"), Ptr{Cvoid}, (Ptr{Cvoid}, Ptr{Cvoid}), C_NULL, Ptr{Cvoid}(32512))
     procedure = @cfunction(window_procedure, Int, (Ptr{Cvoid}, UInt32, UInt, Int))
     GC.@preserve class_name begin
@@ -336,7 +336,7 @@ function run_application(options::Options)
     ccall((:ShowWindow, "user32"), Cint, (Ptr{Cvoid}, Cint), WINDOW[], 5)
 
     # WebView2 keeps its profile, such as its cache, in this folder.
-    data = joinpath(get(ENV, "LOCALAPPDATA", tempdir()), "DataBrowserWindow")
+    data = joinpath(get(ENV, "LOCALAPPDATA", tempdir()), "NativeWebViews")
     handle = ccall((:LoadLibraryW, "kernel32"), Ptr{Cvoid}, (Ptr{UInt16},), wide(library))
     create = ccall((:GetProcAddress, "kernel32"), Ptr{Cvoid}, (Ptr{Cvoid}, Cstring), handle,
                    "CreateWebViewEnvironmentWithOptionsInternal")

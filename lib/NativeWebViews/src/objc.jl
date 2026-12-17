@@ -29,7 +29,7 @@ selector(name::String) = ccall((:sel_registerName, LIBOBJC), Ptr{Cvoid}, (Cstrin
 Call the method `selector:with:` of `receiver`, with each argument written with its C type:
 
 ```julia
-@msg Cvoid window "setTitle:" nsstring("DataBrowser")::id
+@msg Cvoid window "setTitle:" nsstring("A title")::id
 ```
 """
 macro msg(ret, receiver, name, args...)

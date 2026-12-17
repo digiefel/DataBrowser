@@ -74,22 +74,22 @@ end
     define_classes()
 
 Define the three classes that receive calls from AppKit and WebKit: the delegate of the
-application, the handler of `databrowser://` requests and the handler of the page's messages.
+application, the handler of `nativewebviews://` requests and the handler of the page's messages.
 """
 function define_classes()
-    APP_DELEGATE_CLASS[] = define_class("DataBrowserAppDelegate", "NSObject", "NSApplicationDelegate", [
+    APP_DELEGATE_CLASS[] = define_class("NativeWebViewsAppDelegate", "NSObject", "NSApplicationDelegate", [
         ("applicationShouldTerminateAfterLastWindowClosed:",
          @cfunction(should_terminate_after_last_window_closed, Bool, (id, Ptr{Cvoid}, id)), "B@:@"),
         ("applicationDidFinishLaunching:",
          @cfunction(did_finish_launching, Cvoid, (id, Ptr{Cvoid}, id)), "v@:@"),
     ])
-    SCHEME_HANDLER_CLASS[] = define_class("DataBrowserSchemeHandler", "NSObject", "WKURLSchemeHandler", [
+    SCHEME_HANDLER_CLASS[] = define_class("NativeWebViewsSchemeHandler", "NSObject", "WKURLSchemeHandler", [
         ("webView:startURLSchemeTask:",
          @cfunction(start_url_scheme_task, Cvoid, (id, Ptr{Cvoid}, id, id)), "v@:@@"),
         ("webView:stopURLSchemeTask:",
          @cfunction(stop_url_scheme_task, Cvoid, (id, Ptr{Cvoid}, id, id)), "v@:@@"),
     ])
-    MESSAGE_HANDLER_CLASS[] = define_class("DataBrowserMessageHandler", "NSObject", "WKScriptMessageHandler", [
+    MESSAGE_HANDLER_CLASS[] = define_class("NativeWebViewsMessageHandler", "NSObject", "WKScriptMessageHandler", [
         ("userContentController:didReceiveScriptMessage:",
          @cfunction(received_script_message, Cvoid, (id, Ptr{Cvoid}, id, id)), "v@:@@"),
     ])
@@ -121,16 +121,16 @@ function submenu(bar::id, title::String)::id
 end
 
 """
-    main_menu() -> id
+    main_menu(title::String) -> id
 
-The menu bar. Its items also give the window the usual shortcuts: without an Edit menu, Command-C
+The menu bar, whose first menu is named `title`. Its items also give the window the usual shortcuts: without an Edit menu, Command-C
 and Command-V do nothing in a web view.
 """
-function main_menu()::id
+function main_menu(title::String)::id
     bar = new_object(objc_class("NSMenu"))
-    application = submenu(bar, "DataBrowser")
-    menu_item(application, "Hide DataBrowser", "hide:", "h")
-    menu_item(application, "Quit DataBrowser", "terminate:", "q")
+    application = submenu(bar, title)
+    menu_item(application, "Hide " * title, "hide:", "h")
+    menu_item(application, "Quit " * title, "terminate:", "q")
     edit = submenu(bar, "Edit")
     menu_item(edit, "Undo", "undo:", "z")
     menu_item(edit, "Redo", "redo:", "Z")
@@ -201,7 +201,7 @@ function run_application(options::Options)
     APPLICATION[] = application
     # A program outside an .app bundle gets no Dock icon and no menu bar unless it asks for them.
     @msg Bool application "setActivationPolicy:" 0::Int
-    @msg Cvoid application "setMainMenu:" main_menu()::id
+    @msg Cvoid application "setMainMenu:" main_menu(options.title)::id
     @msg Cvoid application "setDelegate:" new_object(APP_DELEGATE_CLASS[])::id
     @msg Cvoid application "run"
     ccall((:objc_autoreleasePoolPop, LIBOBJC), Cvoid, (Ptr{Cvoid},), pool)

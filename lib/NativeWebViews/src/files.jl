@@ -1,4 +1,4 @@
-# The files of the page, served to the web view at `databrowser://localhost/`.
+# The files of the page, served to the web view at `nativewebviews://localhost/`.
 
 """
     page_file(folder::String, path::String) -> Union{String, Nothing}

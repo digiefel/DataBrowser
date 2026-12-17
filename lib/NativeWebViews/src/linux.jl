@@ -145,7 +145,7 @@ function run_application(options::Options)
     # WebKitGTK prints that it takes over signal 10, which Julia uses only to print a profile on
     # request; this program never asks for one.
     if ccall((:gtk_init_check, LIBGTK), Cint, (Ptr{Cvoid}, Ptr{Cvoid}), C_NULL, C_NULL) == 0
-        print_line(2, "Failed to open a display: DataBrowserWindow needs a graphical session.")
+        print_line(2, "Failed to open a display: NativeWebViews needs a graphical session.")
         return nothing
     end
     open_window(options)

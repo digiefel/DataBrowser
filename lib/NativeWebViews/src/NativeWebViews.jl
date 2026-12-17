@@ -1,25 +1,25 @@
 """
-    DataBrowserWindow
+    NativeWebViews
 
-The desktop window of DataBrowserLive: a program that opens a native window with the system web
-view and shows the page in it. The Julia host starts it as a process of its own:
+A program that opens a native window with the system's web view and shows a web page in it, as
+Tauri does for Rust. DataBrowser starts it as a process of its own, for the page of DataBrowserLive:
 
 ```text
-julia -m DataBrowserWindow --folder DataBrowserLive/dist --script "window.databrowser = 'ws://127.0.0.1:PORT'"
+julia -m NativeWebViews --folder DataBrowserLive/dist --script "window.databrowser = 'ws://127.0.0.1:PORT'"
 ```
 
 The window needs a process of its own because macOS, GTK and Windows take every window, menu and
 input event on one thread of a process, the *main thread*, which runs an endless loop that hands events to
-the windows. A window inside the Julia host would stop responding whenever the host holds that
+the windows. A window inside a Julia program would stop responding whenever the program holds that
 thread: while it compiles, collects garbage or runs a long computation. In its own process the
-window only runs that loop, and the page runs in the web view's own processes, so a busy host delays
-only the replies with data.
+window only runs that loop, and the page runs in the web view's own processes, so a busy Julia
+program delays only its replies to the page.
 
 The program uses only foreign function calls with fixed types, so `juliac --trim` can compile it to a
 small binary. The web view is the one that the system provides: WebKit's `WKWebView` on macOS,
 WebKitGTK on Linux and WebView2, from Microsoft Edge, on Windows.
 """
-module DataBrowserWindow
+module NativeWebViews
 
 include("files.jl")
 include("objc.jl")
@@ -28,24 +28,25 @@ include("objc.jl")
     Options
 
 What a window shows. With `folder`, the window serves the files of that folder at
-`databrowser://localhost/` and opens `index.html`; otherwise it opens `url`, such as the address of
+`nativewebviews://localhost/` (on Windows, `https://nativewebviews.localhost/`) and opens `index.html`;
+otherwise it opens `url`, such as the address of
 Vite's development server. `script` runs in the page before the page's own scripts, so it can set
-`window.databrowser`, the address of the runtime interface.
+a global variable that the page reads, such as DataBrowserLive's `window.databrowser`.
 """
 Base.@kwdef struct Options
     url::String = ""
     folder::String = ""
     script::String = ""
-    title::String = "DataBrowser"
+    title::String = "NativeWebViews"
     width::Float64 = 1200
     height::Float64 = 800
 end
 
 """The scheme of the address at which the window serves the files of the page."""
-const SCHEME = "databrowser"
+const SCHEME = "nativewebviews"
 
 """The name of the web view's message handler on macOS and Linux."""
-const MESSAGE_HANDLER_NAME = "databrowserWindow"
+const MESSAGE_HANDLER_NAME = "nativeWebViews"
 
 """How the page sends a message to the program on macOS and Linux, where the web view is WebKit."""
 const WEBKIT_POST = "window.webkit.messageHandlers." * MESSAGE_HANDLER_NAME * ".postMessage(text)"
@@ -54,11 +55,11 @@ const WEBKIT_POST = "window.webkit.messageHandlers." * MESSAGE_HANDLER_NAME * ".
     page_script(options::Options, post::String) -> String
 
 The script that runs in the page before the page's own scripts: it defines
-`window.databrowserWindow.postMessage(text)`, which sends `text` to the program with the web view's
+`window.nativeWebViews.postMessage(text)`, which sends `text` to the program with the web view's
 own function `post`, and then runs the script of `options`.
 """
 page_script(options::Options, post::String) =
-    "window.databrowserWindow = { postMessage: (text) => " * post * " };\n" * options.script
+    "window.nativeWebViews = { postMessage: (text) => " * post * " };\n" * options.script
 
 """
     print_line(output::Int, text::String)
@@ -106,10 +107,10 @@ elseif Sys.iswindows()
 end
 
 const USAGE = """
-usage: julia -m DataBrowserWindow (--folder FOLDER | --url URL) [--script JAVASCRIPT] [--title TITLE]
+usage: julia -m NativeWebViews (--folder FOLDER | --url URL) [--script JAVASCRIPT] [--title TITLE]
 
 Opens a window with the system web view. The page sends a message with
-window.databrowserWindow.postMessage(text): the program prints each message on a line of standard
+window.nativeWebViews.postMessage(text): the program prints each message on a line of standard
 output, and the message "quit" ends the program."""
 
 """
@@ -121,7 +122,7 @@ function parse_options(args::Vector{String})::Union{Options, Nothing}
     url = ""
     folder = ""
     script = ""
-    title = "DataBrowser"
+    title = "NativeWebViews"
     isodd(length(args)) && return nothing
     for i in 1:2:length(args)
         name, value = args[i], args[i + 1]
@@ -151,7 +152,7 @@ function (@main)(args::Vector{String})::Cint
         run_application(options)
         return 0
     else
-        print_line(2, "DataBrowserWindow does not run on this system yet.")
+        print_line(2, "NativeWebViews does not run on this system yet.")
         return 1
     end
 end

@@ -1,8 +1,8 @@
 # Tests of the window program. The tests of files and options run everywhere; the tests that open a
 # window run where a display exists, each in a process of its own, as the Julia host runs the program. The page of
 # each test reports back with messages, which the program prints on standard output.
-using DataBrowserWindow
-using DataBrowserWindow: page_file, mime_type, parse_options, Options
+using NativeWebViews
+using NativeWebViews: page_file, mime_type, parse_options, Options
 using Test
 
 @testset "files of the page" begin
@@ -49,7 +49,7 @@ printed and the seconds from start to exit.
 """
 function run_window(folder::String, script::String; timeout = 60)
     project = dirname(@__DIR__)
-    command = `$(Base.julia_cmd()) --startup-file=no --project=$project -m DataBrowserWindow --folder $folder --script $script --title Test`
+    command = `$(Base.julia_cmd()) --startup-file=no --project=$project -m NativeWebViews --folder $folder --script $script --title Test`
     output = Pipe()
     started = time()
     process = run(pipeline(command; stdout=output, stderr), wait=false)
@@ -62,7 +62,7 @@ function run_window(folder::String, script::String; timeout = 60)
     return fetch(reader), time() - started
 end
 
-const POST = "window.databrowserWindow.postMessage"
+const POST = "window.nativeWebViews.postMessage"
 
 # On Linux the window needs a display; in a headless session, run the tests under `xvfb-run`.
 if Sys.isapple() || Sys.iswindows() || (Sys.islinux() && (haskey(ENV, "DISPLAY") || haskey(ENV, "WAYLAND_DISPLAY")))
