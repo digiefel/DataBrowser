@@ -1,0 +1,117 @@
+using Test
+using TerminalServer
+using TerminalServer: Output, BLOCK, remove!
+import HTTP, MsgPack
+
+@testset "output on disk" begin
+    mktempdir() do folder
+        output = Output(joinpath(folder, "a.output"), 0)
+        append!(output, Vector{UInt8}("hello"))
+        @test read(output, 0, 100) == Vector{UInt8}("hello")
+        @test read(output, 1, 3) == Vector{UInt8}("el")
+        ## Output that crosses a block goes on in a second file, and opens again as it was.
+        append!(output, zeros(UInt8, BLOCK))
+        @test length(readdir(output.folder)) == 2
+        again = Output(output.folder, 0)
+        @test (again.start, again.stop) == (0, BLOCK + 5)
+        @test read(again, BLOCK, BLOCK + 10) == zeros(UInt8, 5)
+        ## A limit drops the oldest block, and positions keep counting.
+        limited = Output(output.folder, 10)
+        append!(limited, Vector{UInt8}("!"))
+        @test limited.start == BLOCK && limited.stop == BLOCK + 6
+        @test read(limited, 0, BLOCK + 1) == [0x00]
+        remove!(limited)
+        @test !isdir(output.folder)
+    end
+end
+
+# A page of the test: it numbers its messages and collects the answers by number.
+struct Page
+    socket::HTTP.WebSockets.WebSocket
+    answers::Channel{Tuple{UInt32,Any}}
+end
+function Page(address::String)
+    socket = HTTP.WebSockets.open(address)
+    answers = Channel{Tuple{UInt32,Any}}(Inf)
+    errormonitor(@async try
+        parts = Dict{UInt32,Vector{UInt8}}()
+        for part in socket
+            id = ltoh(reinterpret(UInt32, part[1:4])[1])
+            append!(get!(Vector{UInt8}, parts, id), view(part, 6:length(part)))
+            part[5] == 1 && put!(answers, (id, MsgPack.unpack(pop!(parts, id))))
+        end
+    catch
+    end)
+    return Page(socket, answers)
+end
+send(page::Page, message) = HTTP.WebSockets.send(page.socket, MsgPack.pack(message))
+# The next answer for `id`, dropping answers for other numbers.
+function next(page::Page, id; timeout=10)
+    stop = time() + timeout
+    while time() < stop
+        isready(page.answers) || (sleep(0.01); continue)
+        (number, answer) = take!(page.answers)
+        number == id && return answer
+    end
+    error("no answer for $id")
+end
+ask(page::Page, id, message) = (send(page, merge(message, Dict("id" => id))); next(page, id))
+
+@testset "terminals over a WebSocket" begin
+    mktempdir() do folder
+        program = `$(Base.julia_cmd()) --startup-file=no --project=$(dirname(@__DIR__)) -m TerminalServer --folder $folder --idle-seconds 2`
+        server = open(program)
+        address = readline(server)
+        @test startswith(address, "ws://127.0.0.1:")
+        ## A second start finds the server that runs.
+        @test readchomp(program) == address
+
+        page = Page(address)
+        @test ask(page, 1, Dict("op" => "read", "address" => "terminal/a/status"))["fields"][1]["value"] == "absent"
+        send(page, Dict("op" => "subscribe", "id" => 2, "address" => "terminal/a/output"))
+        @test next(page, 2)["revision"] == 0
+        started = ask(page, 3, Dict("op" => "request", "address" => "terminal/a", "name" => "terminal.start",
+                                    "arguments" => Dict("command" => "sh", "rows" => 10, "columns" => 40)))
+        @test started["result"]["status"]["state"] == "running"
+        send(page, Dict("op" => "write", "address" => "terminal/a/input", "value" => "echo hel''lo; exit 3\n"))
+        ## The output grows until the shell has printed the line.
+        text = ""
+        for _ in 1:200
+            text = String(ask(page, 4, Dict("op" => "read", "address" => "terminal/a/output", "part" => Dict("range" => [0, 100000])))["bytes"])
+            occursin("hello\r\n", text) && break
+            sleep(0.05)
+        end
+        @test occursin("hello\r\n", text)
+        status = nothing
+        for _ in 1:100
+            status = ask(page, 5, Dict("op" => "read", "address" => "terminal/a/status"))
+            status["fields"][1]["value"] == "exited" && break
+            sleep(0.05)
+        end
+        @test [field["value"] for field in status["fields"]] == ["exited", 3]
+
+        ## The size of the PTY is what the page writes, and the process sees it.
+        ask(page, 6, Dict("op" => "request", "address" => "terminal/b", "name" => "terminal.start",
+                          "arguments" => Dict("command" => "sh", "rows" => 10, "columns" => 40)))
+        send(page, Dict("op" => "write", "address" => "terminal/b/size", "value" => Dict("rows" => 33, "columns" => 77)))
+        send(page, Dict("op" => "write", "address" => "terminal/b/input", "value" => "stty size\n"))
+        found = false
+        for _ in 1:200
+            found = occursin("33 77", String(ask(page, 7, Dict("op" => "read", "address" => "terminal/b/output", "part" => Dict("range" => [0, 100000])))["bytes"]))
+            found && break
+            sleep(0.05)
+        end
+        @test found
+        @test length(ask(page, 8, Dict("op" => "request", "address" => "terminal/", "name" => "terminal.list", "arguments" => Dict()))["result"]) == 2
+        @test ask(page, 9, Dict("op" => "request", "address" => "terminal/b", "name" => "terminal.stop", "arguments" => Dict()))["result"] === nothing
+        @test !isdir(joinpath(folder, "b.output"))
+        @test ask(page, 10, Dict("op" => "read", "address" => "nowhere"))["op"] == "error"
+
+        ## The server ends after `server.stop`, and keeps the output.
+        ask(page, 11, Dict("op" => "request", "address" => "terminal/", "name" => "server.stop", "arguments" => Dict()))
+        wait(server)
+        @test success(server)
+        @test isdir(joinpath(folder, "a.output"))
+        @test !isfile(joinpath(folder, "server.port"))
+    end
+end
