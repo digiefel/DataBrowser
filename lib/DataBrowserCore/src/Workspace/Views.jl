@@ -106,6 +106,7 @@ Base.@kwdef struct MetadataTable <: AbstractView
     hidden::Vector{String} = ["id", "readiness"]
 end
 DataBrowserAPI.kind(::Type{MetadataTable}) = :metadata
+DataBrowserAPI.label(::MetadataTable) = "Items"
 function read(workspace::Workspace, table::MetadataTable)
     (; first, count, filter, sort) = table
     version, given = published(workspace), table.items === nothing ? nothing : items(workspace, table.items)
@@ -145,6 +146,7 @@ end
 SmartView(; items=FixedItems(String[]), selection=SelectionOutput{SubItem}(), views::AbstractDict=Dict{String,String}(),
     expanded::Vector{String}=String[]) = SmartView(items, selection, views, expanded)
 DataBrowserAPI.kind(::Type{SmartView}) = :smart
+DataBrowserAPI.label(::SmartView) = "Data"
 
 """
     TableView(; items=FixedItems([]), selection=Selection([]))
@@ -244,6 +246,7 @@ struct CodeView <: AbstractView
 end
 CodeView(; file::AbstractString="") = CodeView(String(file))
 DataBrowserAPI.kind(::Type{CodeView}) = :code
+DataBrowserAPI.label(view::CodeView) = isempty(view.file) ? "Code" : basename(view.file)
 
 # The names of the columns of the items of `version`. The metadata keys that the columns of the items take for
 # their own names are left out, as `ItemTable` does.
@@ -334,8 +337,9 @@ such as `plot1`, then `plot2`. A view removed since the workspace opened keeps i
 taken, so that undoing the removal in a client brings back the view under its id.
 
 As an item does, a view also has a *label*, the name that a client shows for it, such as in the
-title of its window. The label is `label`, or the id without it. A client renames a view by writing
-its label to the address `view/<id>/label`, and an empty label gives the view its id again.
+title of its window. The label is `label`, or without it the name that `DataBrowserAPI.label` gives
+for the view, such as `"Plot"`, which follows the states of the view. A client renames a view by
+writing its label to the address `view/<id>/label`, and an empty label gives the view that name again.
 
 The workspace holds the view from then on, whether or not a client shows it, and also after it
 closes and opens again. When the workspace already has a view with the id `id`, `view` replaces it,
@@ -1183,7 +1187,7 @@ function read(workspace::Workspace, address::AbstractString; path=(), rows=nothi
         total, declared = length(declared), listed(declared)
         addresses(x, view, asked) = Dict{String,String}(String(name) => "view/$x/$asked/$name"
             for (name, T) in zip(fieldnames(typeof(view)), fieldtypes(typeof(view))) if role(T) == asked && getfield(view, name) !== nothing)
-        labels = @lock views.lock String[get(views.values, "view/$x/label", x) for (x, _) in declared]
+        labels = @lock views.lock String[view_label(views, x) for (x, _) in declared]
         table = (id=String[x for (x, _) in declared], label=labels, kind=String[String(kind(view)) for (_, view) in declared],
             inputs=[addresses(x, view, "input") for (x, view) in declared],
             outputs=[addresses(x, view, "output") for (x, view) in declared],
@@ -1214,7 +1218,7 @@ function read(workspace::Workspace, address::AbstractString; path=(), rows=nothi
     elseif address == "config"
         found = part(JSON.json(settings(workspace.config)); asked...)
     elseif (x = @lock views.lock viewed(views, address, "label")) !== nothing
-        found = part(@lock(views.lock, get(views.values, address, x)); asked...)
+        found = part(@lock(views.lock, view_label(views, x)); asked...)
     elseif (x = @lock views.lock viewed(views, address)) !== nothing
         found = (; kind=:view, view=@lock(views.lock, stored(workspace, x)))
     elseif (x = @lock views.lock viewed(views, address, "content")) !== nothing
@@ -1704,8 +1708,12 @@ function write!(workspace::Workspace, address::AbstractString, value)::Nothing
             view, name = located(views, address)
             T, part = fieldtype(typeof(view), name), split(address, '/')[3]
             part == "input" && error("'$address' is an input, which takes its value from $(getfield(view, name))")
+            x = split(address, '/')[2]
+            named = view_label(views, x)
             views.values[address] = T === ViewOutput ? value : taken_state(T, value)
-            T === ViewOutput || (stated = view; raise!(views, "view/$(split(address, '/')[2])/content"))
+            T === ViewOutput || (stated = view; raise!(views, "view/$x/content"))
+            ## A label that follows the states is part of the table `views` too.
+            view_label(views, x) == named || raise!(views, "views")
         end
         raise!(views, address)
         ## The view as a whole changes with each of its values.
@@ -1737,6 +1745,30 @@ function apply_config!(workspace::Workspace)::Nothing
     notify(views.changed)
     wake_bookkeeper!(workspace)
     return nothing
+end
+
+# The view `x` with the current value of each of its states. Under the lock of `views`.
+function current_view(views::Views, x::AbstractString)::AbstractView
+    declared = views.views[x]
+    T = typeof(declared)
+    return T((role(F) == "state" ? get(views.values, "view/$x/state/$name", getfield(declared, name)) : getfield(declared, name)
+        for (name, F) in zip(fieldnames(T), fieldtypes(T)))...)
+end
+
+# The label of the view `x`: the one written to its address `view/<x>/label`, or the name that
+# `DataBrowserAPI.label` gives for the view with its current states. A method that fails gives the
+# kind of the view. Under the lock of `views`.
+function view_label(views::Views, x::AbstractString)::String
+    written = get(views.values, "view/$x/label", nothing)
+    written === nothing || return written
+    view = current_view(views, x)
+    return try
+        ## The method may come from a script that ran after this task started.
+        String(Base.invokelatest(DataBrowserAPI.label, view))
+    catch error
+        @error "The label of the view '$x' failed: it shows its kind" exception = (error, catch_backtrace())
+        uppercasefirst(String(kind(view)))
+    end
 end
 
 # `value`, as a client or a script gives it, as the type `T` of a state.

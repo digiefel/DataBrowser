@@ -73,6 +73,7 @@ const windows_under_test = Ref{Any}()
         DataBrowserCore.request(windows, "plot/w", "plot.new", Dict())
         @test timedwait(() -> state() == "drawn", 60) === :ok
         @test file() == "plots/plot.jl"
+        @test read(workspace, "view/plot/label").text == "Plot"
         @test DataBrowserPlots.read_plot_file(workspace, file()) isa Grafico.Graphic
         messages = editor_messages(windows)
         @test any(m -> get(m, "op", "") == "set_editor_visible" && m["visible"], messages)

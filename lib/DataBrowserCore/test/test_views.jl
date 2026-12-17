@@ -125,6 +125,18 @@ end
         @test_throws Exception W.write!(workspace, "file/../a.jl", "")
         W.visualize!(workspace, W.CodeView(; file="plots/a.jl"); id="code")
         @test read(workspace, "view/code/state/file").text == "plots/a.jl"
+
+        # A view without a label shows the name that its type gives, which follows its states; a
+        # written label replaces it, and an empty label brings it back.
+        W.visualize!(workspace, W.TreeView(); id="tree")
+        labels() = Dict(zip(read(workspace, "views").table.id, read(workspace, "views").table.label))
+        @test labels()["tree"] == "Tree" && labels()["code"] == "a.jl"
+        W.write!(workspace, "view/code/state/file", "plots/b.jl")
+        @test labels()["code"] == "b.jl"
+        W.write!(workspace, "view/code/label", "Fit code")
+        @test read(workspace, "view/code/label").text == "Fit code"
+        W.write!(workspace, "view/code/label", "")
+        @test read(workspace, "view/code/label").text == "b.jl"
     finally
         W.close_workspace!(workspace)
         rm(joinpath(dirname(Base.active_project()), "databrowser.toml"))
