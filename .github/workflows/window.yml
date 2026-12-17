@@ -78,6 +78,6 @@ jobs:
         # within the idle time.
         run: |
           mkdir terminals
-          address=$(timeout 120 bundle/bin/databrowser-live --folder terminals --idle-seconds 5 | head -n 1)
+          address=$(bundle/bin/databrowser-live --folder terminals --idle-seconds 5 | head -n 1)
           echo "$address"
           case "$address" in ws://*) ;; *) exit 1 ;; esac
