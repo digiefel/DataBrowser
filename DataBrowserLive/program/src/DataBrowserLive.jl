@@ -1,0 +1,116 @@
+"""
+    DataBrowserLive
+
+The program that holds the windows of DataBrowserLive and the terminals that they show. One runs on
+each machine, started by the first Julia host that opens a window, and it ends a minute after its
+last window closed and its last terminal process ended.
+
+```text
+ Julia host (your session)                 DataBrowserLive (this program)
++---------------------------+  WebSocket  +-----------------------------------------+
+| workspace, views, REPL    |<------------+ main thread: event loop of the windows  |
+| serves the page's reads   |  (page)     | other thread: terminals, WebSocket      |
+| asks for window.open ---- +------------>+   window/   open a window              |
++---------------------------+             |   terminal/ shells on PTYs, output kept |
+                                          +-----------------------------------------+
+```
+
+The page in each window opens two WebSockets: one to the host that opened the window, for the
+workspace, and one to this program, for the terminals. A terminal therefore keeps working while the
+host is busy, and its shell keeps running when the host ends; the next window finds it again.
+
+```text
+databrowser-live --folder FOLDER [--idle-seconds 60]
+```
+
+The program prints the address of its WebSocket, such as `ws://127.0.0.1:40123`. When the program
+already runs for `FOLDER`, it prints the address of the one that runs and ends, so a host starts the
+program each time it opens a window. The host then sends the request `window.open` at the address
+`window/`, with the fields of [`NativeWebViews.Options`](@ref): `folder` or `url`, `script` and
+`title`. The answer is the number of the window. `window.close` with the field `window` closes it.
+`FOLDER` keeps the output of the terminals.
+"""
+module DataBrowserLive
+
+import NativeWebViews, TerminalServer
+using NativeWebViews: Options, EVENTS, open_window, close_window, run_windows, run_task, print_line
+using TerminalServer: Value, field, text, integer, start_server, wait_until_idle, running, detach_from_parent
+
+"""
+    Windows
+
+The windows that are open, by number. The requests of pages open and close them on the threads of
+the server, and closes by the user arrive through `NativeWebViews.EVENTS`, so a lock guards them.
+"""
+struct Windows
+    open::Set{Int}
+    lock::ReentrantLock
+end
+
+function TerminalServer.window_request(windows::Windows, name::String, arguments::Value)::Value
+    if name == "window.open"
+        options = Options(; url=text(field(arguments, "url")), folder=text(field(arguments, "folder")),
+                          script=text(field(arguments, "script")),
+                          title=isempty(text(field(arguments, "title"))) ? "DataBrowser" : text(field(arguments, "title")))
+        isempty(options.url) == isempty(options.folder) && error("window.open needs a folder or a url")
+        window = open_window(options)
+        @lock windows.lock push!(windows.open, window)
+        return Value(window)
+    elseif name == "window.close"
+        close_window(integer(field(arguments, "window"), 0))
+        return Value()
+    end
+    error("unknown request " * name)
+end
+
+TerminalServer.busy(windows::Windows) = @lock windows.lock !isempty(windows.open)
+
+# Forget each window that closes. The messages of the pages need no answer.
+function follow_windows(windows::Windows)
+    while true
+        event = take!(EVENTS)
+        event.kind === :closed && @lock windows.lock delete!(windows.open, event.window)
+    end
+end
+
+# Serve until the program is idle, then end the event loop of the windows.
+function serve(folder::String, idle::Float64)
+    windows = Windows(Set{Int}(), ReentrantLock())
+    run_task(@noinline () -> follow_windows(windows))
+    server, port = start_server(folder, windows)
+    print_line(1, "ws://127.0.0.1:" * string(port))
+    wait_until_idle(server, idle)
+    NativeWebViews.quit()
+    return nothing
+end
+
+const USAGE = "usage: databrowser-live --folder FOLDER [--idle-seconds NUMBER]"
+
+# The value that follows `name` in `args`, or "".
+function argument(args::Vector{String}, name::String)::String
+    for i in 1:length(args)-1
+        args[i] == name && return args[i+1]
+    end
+    return ""
+end
+
+function (@main)(args::Vector{String})::Cint
+    given = argument(args, "--folder")
+    if isempty(given)
+        print_line(2, USAGE)
+        return 2
+    end
+    idle = something(tryparse(Float64, argument(args, "--idle-seconds")), 60.0)
+    mkpath(given)
+    folder = realpath(given)
+    address = running(folder)
+    if !isempty(address)
+        print_line(1, address)
+        return 0
+    end
+    detach_from_parent()
+    opened = run_windows(@noinline () -> (run_task(@noinline () -> serve(folder, idle)); nothing); name="DataBrowser")
+    return opened ? 0 : 1
+end
+
+end

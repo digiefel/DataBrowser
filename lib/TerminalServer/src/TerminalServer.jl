@@ -40,6 +40,10 @@ it. A terminal with the id `x` has four addresses:
 A request names its terminal by the address `terminal/<id>`, where the id is any text without a
 `/`: `terminal.start` starts it, `terminal.stop` stops it and deletes its output, `terminal.list`
 at `terminal/` lists the terminals, and `server.stop` at `terminal/` ends the server.
+
+A program that also opens windows, such as DataBrowserLive, runs the server inside itself with
+[`start_server`](@ref) and answers the requests at the address `window/` with its own methods of
+[`window_request`](@ref).
 """
 module TerminalServer
 
@@ -114,16 +118,41 @@ struct Connection
 end
 
 """
-    Server
+    NoWindows
+
+The windows of a terminal server that has none. A program that opens windows, such as
+DataBrowserLive, gives the server its own type instead, with methods of [`window_request`](@ref)
+and [`busy`](@ref).
+"""
+struct NoWindows end
+
+"""
+    window_request(windows, name::String, arguments::Value) -> Value
+
+Answer the request `name` at the address `window/`, such as `window.open`, and give its result.
+"""
+window_request(::NoWindows, name::String, arguments::Value)::Value = error("unknown request " * name)
+
+"""
+    busy(windows) -> Bool
+
+Whether `windows` keeps the server running: true while a window is open.
+"""
+busy(::NoWindows) = false
+
+"""
+    Server{W}
 
 Everything that the server holds. `lock` guards the terminals and the connections, which the
-tasks of the pages and of the processes share.
+tasks of the pages and of the processes share. `windows`, of type `W`, answers the requests at
+`window/`.
 """
-mutable struct Server
+mutable struct Server{W}
     const folder::String
     const terminals::Dict{String,Terminal}
     const connections::Vector{Connection}
     const lock::ReentrantLock
+    const windows::W
     stopping::Bool
 end
 
@@ -390,6 +419,8 @@ function request(server::Server, address::String, name::String, arguments::Value
     elseif name == "server.stop"
         server.stopping = true
         return Value()
+    elseif address == "window/"
+        return window_request(server.windows, name, arguments)
     end
     error("unknown request " * name)
 end
@@ -579,6 +610,52 @@ function stop_server(server::Server)
     return nothing
 end
 
+"""
+    start_server(folder::String, windows) -> (Server, Int)
+
+Start the server of `folder` on a free port of this machine, write the port into the folder, and
+accept pages in a task. Return the server and its port.
+"""
+function start_server(folder::String, windows::W)::Tuple{Server{W},Int} where {W}
+    listener = TCP.listen(TCP.loopback_addr(0))
+    bound = TCP.addr(listener)
+    bound isa TCP.SocketAddrV4 || error("the server listens on no address")
+    port = Int(bound.port)
+    write(port_file(folder), string(port))
+    server = Server(folder, Dict{String,Terminal}(), Connection[], ReentrantLock(), windows, false)
+    run_task(@noinline () -> accept_pages(server, listener))
+    return server, port
+end
+
+"""
+    wait_until_idle(server::Server, idle::Float64)
+
+Return once a page sent `server.stop`, or once no process has run, no page has been connected and no
+window has been open for `idle` seconds; then stop every process.
+"""
+function wait_until_idle(server::Server, idle::Float64)
+    busy_at = time()
+    while true
+        ## Julia's own `sleep` waits on a timer of libuv, which only the main thread runs.
+        Reseau.IOPoll.sleep(0.2)
+        working = @lock server.lock !isempty(server.connections) || any(terminal -> terminal.process !== nothing, values(server.terminals))
+        (working || busy(server.windows)) && (busy_at = time())
+        ## The server ends after the answer to `server.stop`, so that the page does not ask again.
+        if server.stopping || time() - busy_at >= idle
+            Reseau.IOPoll.sleep(0.2)
+            stop_server(server)
+            return nothing
+        end
+    end
+end
+
+"""
+    detach_from_parent()
+
+Leave the session of the process that started this one, so that this process outlives it.
+"""
+detach_from_parent() = (@static Sys.iswindows() ? nothing : ccall(:setsid, Cint, ()); nothing)
+
 const USAGE = "usage: julia -m TerminalServer --folder FOLDER [--idle-seconds NUMBER]"
 
 # The value that follows `name` in `args`, or "".
@@ -603,30 +680,11 @@ function (@main)(args::Vector{String})::Cint
         println(Core.stdout, address)
         return 0
     end
-    ## Leave the session of the process that started the server, so that the server outlives it.
-    ccall(:setsid, Cint, ())
-    listener = TCP.listen(TCP.loopback_addr(0))
-    bound = TCP.addr(listener)
-    bound isa TCP.SocketAddrV4 || error("the server listens on no address")
-    port = Int(bound.port)
-    write(port_file(folder), string(port))
+    detach_from_parent()
+    server, port = start_server(folder, NoWindows())
     println(Core.stdout, "ws://127.0.0.1:" * string(port))
-    server = Server(folder, Dict{String,Terminal}(), Connection[], ReentrantLock(), false)
-    run_task(@noinline () -> accept_pages(server, listener))
-    ## End once a page sent `server.stop`, or no process has run and no page has been connected
-    ## for the idle time.
-    busy_at = time()
-    while true
-        Reseau.IOPoll.sleep(0.2)
-        busy = @lock server.lock !isempty(server.connections) || any(terminal -> terminal.process !== nothing, values(server.terminals))
-        busy && (busy_at = time())
-        ## The server ends after the answer to `server.stop`, so that the page does not ask again.
-        if server.stopping || time() - busy_at >= idle
-            Reseau.IOPoll.sleep(0.2)
-            stop_server(server)
-            return 0
-        end
-    end
+    wait_until_idle(server, idle)
+    return 0
 end
 
 end
