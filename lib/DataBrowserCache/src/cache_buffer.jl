@@ -1146,10 +1146,14 @@ mutable struct WriteQueue
 end
 
 # The deletion of the value of type `type` under a key. Each is its own object, so that `done!` of
-# one deletion keeps a later one.
+# one deletion keeps a later one. A store may skip the deletion when its value is no longer the one
+# that `expected` describes; `nothing` deletes whatever the key holds.
 mutable struct Deleted
     const type::Type
+    const expected::Any
 end
+
+Deleted(type::Type) = Deleted(type, nothing)
 
 pending_type(value) = typeof(value)
 pending_type(deleted::Deleted) = deleted.type

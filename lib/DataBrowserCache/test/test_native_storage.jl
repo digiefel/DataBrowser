@@ -312,3 +312,34 @@ end
         close(store)
     end
 end
+
+@testset "a DuckDB store keeps a value computed again when a slower read found the old copy unreadable" begin
+    mktempdir() do dir
+        path = joinpath(dir, "values.duckdb")
+        store = DuckDBStore(path)
+        for k in 1:100
+            write(store, k, TextItem("old", "old $k", Dict()))
+        end
+        close(store)
+        store = DuckDBStore(path)
+        @test all(k -> haskey(store, TextItem, k), 1:100)
+        old = [DataBrowserCache.held(store, DataBrowserCache.stored_key(TextItem, k)) for k in 1:100]
+        # A worker computes each value again and writes it. A slower read, which found the old copy
+        # unreadable, then deletes what it found.
+        for k in 1:100
+            write(store, k, TextItem("new", "new $k", Dict()))
+            DataBrowserCache.delete_unreadable!(store, TextItem, k, old[k])
+        end
+        @test all(k -> read(store, TextItem, k).text == "new $k", 1:100)
+        close(store)
+        store = DuckDBStore(path)
+        @test all(k -> read(store, TextItem, k).text == "new $k", 1:100)
+        # With no write since, the read deletes the unreadable copy.
+        found = DataBrowserCache.held(store, DataBrowserCache.stored_key(TextItem, 1))
+        DataBrowserCache.delete_unreadable!(store, TextItem, 1, found)
+        close(store)
+        store = DuckDBStore(path)
+        @test !haskey(store, TextItem, 1)
+        close(store)
+    end
+end

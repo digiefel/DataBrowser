@@ -329,15 +329,18 @@ const SerializedRow = @NamedTuple{type::String, revision::UInt64, id::Union{Miss
 """
 What a `DuckDBStore` knows about the value under one key: whether it is an item, whose id and type
 are in `stored_item_types` and whose metadata is in `stored_item_metadata`; whether `stored_values`
-holds it, or its data; and in how many parts `stored_value_parts` holds it, if any.
+holds it, or its data; in how many parts `stored_value_parts` holds it, if any; and which write of
+this session gave it, counted from 1, or 0 for a value that an earlier session wrote. Two writes of
+one key never give the same `Held`, so a deletion that expects one of them skips the other.
 """
 struct Held
     item::Bool
     serialized::Bool
     parts::Int
+    write::UInt64
 end
 
-const NOT_HELD = Held(false, false, 0)
+const NOT_HELD = Held(false, false, 0, 0)
 
 mutable struct DuckDBStore <: DataBrowserAPI.AbstractStore
     const path::String
@@ -363,6 +366,8 @@ mutable struct DuckDBStore <: DataBrowserAPI.AbstractStore
     ## The revisions of the values that the workspace has, by the name of their type, once `prune!`
     ## gave them: closing deletes the earlier versions of their items.
     @atomic live::Union{Nothing,Dict{String,Set{UInt64}}}
+    ## The writes that the task of the queue applied: the last `Held.write`. Only that task changes it.
+    writes::UInt64
 end
 
 # Whether `store` knows all there is to know about the key `stored`.
@@ -433,7 +438,7 @@ function open_duckdb_store(path::String)
     all_known = only(_execute_on_duckdb_threads(serialized, "SELECT " * join(("NOT EXISTS (SELECT 1 FROM $table)"
         for table in ("stored_values", "stored_value_parts", "stored_item_types", "item_data")), " AND ") * " AS all_known")).all_known
     store = DuckDBStore(path, database, serialized, WriteQueue(), writer, serialized_rows, tables, shell_rows,
-        part_rows, metadata_rows, KeyedValues{StoredKey,Held}(), all_known, forgotten, nothing)
+        part_rows, metadata_rows, KeyedValues{StoredKey,Held}(), all_known, forgotten, nothing, 0)
     start!(store.queue, store)
     return store
 end
@@ -484,7 +489,7 @@ function learn!(store::DuckDBStore, keys::AbstractVector{StoredKey})::Nothing
     locations = read_locations(store.tables, unknown)
     items, serialized = Set(items), Set(serialized)
     learned = Set{StoredKey}(key for key in unknown
-        if insert_new!(store.keys, key, Held(key in items, key in serialized, get(parts, key, 0))))
+        if insert_new!(store.keys, key, Held(key in items, key in serialized, get(parts, key, 0), 0)))
     ## The task of the queue may write or delete a learned key from now on: the place of its data
     ## then stays as that task left it.
     learn_locations!(store.tables, filter(found -> first(found) in learned, locations))
@@ -535,7 +540,8 @@ function prepare!(store::DuckDBStore, key::UInt64, value)::Nothing
                 append!(store.serialized_rows, stored, SerializedRow((stored...,
                     value isa DataBrowserAPI.AbstractDataItem ? String(id(value)) : missing, bytes)))
             end
-            store.keys[stored] = Held(item, !table && parts === nothing, parts === nothing ? 0 : length(parts))
+            store.writes += 1
+            store.keys[stored] = Held(item, !table && parts === nothing, parts === nothing ? 0 : length(parts), store.writes)
         end
         done!(store.queue, key, value)
         ## `maxlog` limits the messages of each `_id`, so each type gives one warning.
@@ -613,8 +619,7 @@ function Base.read(store::DuckDBStore, ::Type{T}, keys::AbstractVector)::Vector{
             haskey(found, stored[position]) || continue
             if found[stored[position]] isa Unreadable
                 ## Unless a write replaced the value since this read looked at what the store knows.
-                held(store, stored[position]) == known_keys[stored[position]] &&
-                    delete!(store, T, keys[position])
+                delete_unreadable!(store, T, keys[position], known_keys[stored[position]])
                 continue
             end
             data = found[stored[position]]
@@ -711,10 +716,23 @@ function Base.delete!(store::DuckDBStore, ::Type{T}, key::Integer) where {T}
     return store
 end
 
+# Delete the value of type `T` under `key`, which a read found unreadable when the store knew it as
+# `found`. When another worker computed the value again meanwhile, its write waits in the queue or
+# changed what the store knows, and the deletion is skipped, so the new value stays.
+function delete_unreadable!(store::DuckDBStore, ::Type{T}, key::Integer, found::Held)::Nothing where {T}
+    deleted = Deleted(T, found)
+    ## A write that waits keeps its place: this deletion must not replace it in `pending`.
+    insert_new!(store.queue.pending, PendingKey(T, UInt64(key)), deleted) || return nothing
+    put!(store.queue.inbox, (UInt64(key), deleted))
+    return nothing
+end
+
 function prepare!(store::DuckDBStore, key::UInt64, deleted::Deleted)::Nothing
     ## A later write of the key, which can reach the ring before this deletion, replaced it.
     waiting(store.queue, key, deleted) || return nothing
-    delete!(store, stored_key(deleted.type, key))
+    stored = stored_key(deleted.type, key)
+    expected = deleted.expected
+    (expected === nothing || held(store, stored) == expected) && delete!(store, stored)
     done!(store.queue, key, deleted)
     return nothing
 end
