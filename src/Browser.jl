@@ -1,7 +1,31 @@
-# The DataBrowserLive application of a development checkout: the program that `npm run tauri build`
-# makes in the folder `DataBrowserLive` of the repository.
-# TODO: find a packaged application, such as one installed in `/Applications` or an artifact.
-const APPLICATION = joinpath(pkgdir(@__MODULE__), "DataBrowserLive", "src-tauri", "target", "release", "databrowser-live")
+# The desktop application DataBrowserLive. Pkg installs it as an artifact, which the workflow `build`
+# of the repository builds for each version:
+#
+#     version in Project.toml ── GitHub Actions ──▶ release v<version> ──▶ Artifacts.toml ──▶ Pkg
+#
+# With the setting `local_build`, DataBrowser runs the application built in its own folder instead,
+# for work on DataBrowserLive.
+const LOCAL_BUILD = @load_preference("local_build", false)
+
+"""
+    use_local_build!(on::Bool = true)
+
+Make [`open_browser`](@ref) run the DataBrowserLive application built in the folder `DataBrowserLive`
+of DataBrowser, instead of the one that Pkg installed. Takes effect when Julia starts again. The
+setting lives in the `LocalPreferences.toml` of the active environment.
+"""
+function use_local_build!(on::Bool = true)
+    @set_preferences!("local_build" => on)
+    @info "open_browser runs the $(on ? "application built in $(joinpath(pkgdir(@__MODULE__), "DataBrowserLive"))" : "application installed by Pkg") after Julia starts again."
+end
+
+# The program of the application.
+function application()
+    LOCAL_BUILD || return joinpath(artifact"databrowser_live", "databrowser-live")
+    path = joinpath(pkgdir(@__MODULE__), "DataBrowserLive", "src-tauri", "target", "release", "databrowser-live")
+    isfile(path) || error("The local build of DataBrowserLive is missing: run `npm install && npm run tauri build -- --no-bundle` in '$(dirname(dirname(dirname(dirname(path)))))'")
+    return path
+end
 
 """
     Browser
@@ -46,20 +70,13 @@ the table show every item and select together, and the two others show the selec
 application does the same, and so does the end of the Julia process. The views stay in the
 workspace, so the next `open_browser` shows them as they were.
 
-The application is the program `DataBrowserLive/src-tauri/target/release/databrowser-live` of
-the repository of DataBrowser. Build it once, and again after a change in the folder
-`DataBrowserLive`:
+Pkg installs the application with DataBrowser, for macOS on Apple silicon and for Linux on x86-64.
+`DataBrowser.use_local_build!()` runs your own build instead.
 
-```bash
-cd DataBrowserLive
-npm install
-npm run tauri build -- --no-bundle
-```
-
-`open_browser` throws when the application is not built, and when the project is already served.
+`open_browser` throws when the project is already served.
 """
 function open_browser(workspace)::Browser
-    isfile(APPLICATION) || error("DataBrowserLive is not built: run `npm install && npm run tauri build -- --no-bundle` in '$(joinpath(pkgdir(@__MODULE__), "DataBrowserLive"))'")
+    program = application()
     if isempty(read(workspace, "views").table.id)
         tree = visualize!(workspace, TreeView(); id="tree")
         visualize!(workspace, MetadataTable(; selection=selection(tree)); id="metadata")
@@ -69,7 +86,7 @@ function open_browser(workspace)::Browser
     server = serve(workspace)
     ## The application reads the folder of the project and the start of the paths of its sockets
     ## from these variables. What it prints as an error shows in the REPL.
-    command = addenv(`$APPLICATION`, "DATABROWSER_WORKSPACE" => workspace.folder, "DATABROWSER_SOCKETS" => sockets(workspace))
+    command = addenv(`$program`, "DATABROWSER_WORKSPACE" => workspace.folder, "DATABROWSER_SOCKETS" => sockets(workspace))
     browser = Browser(server, run(pipeline(command; stderr); wait=false))
     ## A closed window leaves no server behind, so the workspace can be shown again.
     errormonitor(Threads.@spawn begin

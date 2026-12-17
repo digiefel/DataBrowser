@@ -17,7 +17,7 @@ data of its own. The design is in
 | `src/renderer.ts` | The renderers of this client, one for each kind of view |
 | `src/metadata.ts` | The renderer of the kind `metadata`: the metadata of the items as one table |
 | `src/table.ts` | What every table draws with: its cells, its header and its rows |
-| `src/plot.ts` | The renderer of the kind `plot`: it opens a plot window of the host, and draws its messages with the viewer of WgpuMakie, `lib/WgpuMakie/web/viewer.js` |
+| `src/plot.ts` | The renderer of the kind `plot`: it opens a plot window of the host, and draws its messages with the web viewer of WgpuMakie, which `copy-viewer.jl` copies into `viewer/` |
 | `src/code.ts` | The renderer of the kind `code`: the code of a file of the project, with the number of each line, again each time the file changes |
 | `src/data.ts` | What every view that shows the data of items shares, and the list of displays, the ways to show one value |
 | `src/rows.ts` | The rows that a person selects in a table of data, and the cells that subitems hold |
@@ -187,23 +187,26 @@ and the commands are the table `commands`.
 
 ## Run
 
-`open_browser(workspace)` in Julia opens the client, once it is built. The example of the
-repository does so:
+`open_browser(workspace)` in Julia opens the client. Pkg installs the client with DataBrowser, as an
+artifact that the workflow `.github/workflows/build.yml` builds for macOS on Apple silicon and for
+Linux, each time the version in `Project.toml` is raised. The example of the repository opens it:
 
 ```bash
 julia --project=examples --threads=auto examples/live.jl    # from the repository
 ```
 
-Build the client once, and again after a change in this folder:
+To work on the client, build it, and make `open_browser` run your build, which takes effect when
+Julia starts again:
 
 ```bash
 npm install
 npm run tauri build -- --no-bundle
+julia --project=.. -e 'using DataBrowser; DataBrowser.use_local_build!()'
 ```
 
-The second command also builds the viewer of the plots, which needs the target
-`wasm32-unknown-unknown` of Rust (`rustup target add wasm32-unknown-unknown`), and
-`wasm-bindgen-cli` at the version of `wasm-bindgen` in `lib/WgpuMakie/crates/Cargo.lock`.
+The build copies the web viewer of WgpuMakie, which draws the plots, with `copy-viewer.jl`. The
+viewer comes from the WgpuMakie of the Julia environment of DataBrowser, so the viewer and the
+Julia host read the same messages.
 
 ### While you change the client
 
@@ -230,7 +233,7 @@ The client also runs as a page in a browser that supports WebGPU, which draws th
 program `databrowser-web` takes the place of the desktop application:
 
 ```bash
-sh ../lib/WgpuMakie/web/build.sh
+julia --project=.. copy-viewer.jl
 (cd src-tauri && cargo build -p databrowser-router -p terminal-server)
 DATABROWSER_WORKSPACE=FOLDER DATABROWSER_SOCKETS=SOCKETS src-tauri/target/debug/databrowser-web
 npm run dev    # in another terminal; then open http://localhost:1420
@@ -274,7 +277,7 @@ the types, then drives the page in headless Chromium, with the router of `databr
 `test/check-host.mjs` checks the shell, the tree, the table, the plot and the value, and
 `test/check-terminal.mjs` checks the terminal against the terminal server: typing, a new size,
 50 MB of output, a page that loads again, and a terminal server that starts again.
-The plots need the viewer of WgpuMakie, which `sh ../lib/WgpuMakie/web/build.sh` builds.
+The plots need the web viewer of WgpuMakie, which `julia --project=.. copy-viewer.jl` copies.
 The first run needs the browser of Playwright: `npx playwright install chromium`. `cargo test`
 checks the router on the socket of the host, with a second host that owns a prefix.
 

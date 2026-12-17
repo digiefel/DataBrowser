@@ -39,5 +39,5 @@ DataBrowserPlots = {path = "../lib/DataBrowserPlots"}
 DataBrowserProfiling = {path = "../lib/DataBrowserProfiling"}
 DataBrowserRecipes = {path = "../lib/DataBrowserRecipes"}
 DataBrowserSources = {path = "../lib/DataBrowserSources"}
-Grafico = {path = "../lib/Grafico"}
+Grafico = {url = "https://github.com/digiefel/Grafico", rev = "main"}
 SmoothData = {rev = "main", url = "https://github.com/dgfl-gh/SmoothData"}

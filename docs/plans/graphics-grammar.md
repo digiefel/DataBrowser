@@ -214,7 +214,7 @@ drawn at 10⁻¹⁰; a column mapped as the half-length of `Errorbars` is a widt
 
 A *mark* is a drawing built from Grafico's shapes, such as `CircleMark`, `Segment` and
 `TextMark`: `+` puts marks on top of each other, and `T`, `U` and `R` move, scale and rotate them
-([Grafico README](../../lib/Grafico/README.md#graphic-marks)). Marks are the one way to draw on a
+([Grafico README](https://github.com/digiefel/Grafico#graphic-marks)). Marks are the one way to draw on a
 figure. A figure annotation is a mark drawn once, a glyph is a mark drawn once for each row of
 data, and an inset is a whole plot placed as a mark.
 
@@ -264,7 +264,7 @@ in a corner of the panel or a band from its edge never changes them.
 
 ### Animation
 
-The place of a mark can be an `Observable`, so the [motion grammar](../../lib/Grafico/README.md#composed-motion)
+The place of a mark can be an `Observable`, so the [motion grammar](https://github.com/digiefel/Grafico#composed-motion)
 moves it with `to`. Once annotations are marks, a label slides along a curve, an arrow
 grows and a region fades in with the same `to`, and no kind of annotation needs code of its own
 for animation.

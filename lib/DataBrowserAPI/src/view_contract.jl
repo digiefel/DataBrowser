@@ -39,6 +39,16 @@ function kind end
 kind(view::AbstractView)::Symbol = kind(typeof(view))
 
 """
+    label(view::AbstractView) -> String
+
+The name that a client shows for `view` until a person names it, such as in the title of its
+window. `view` holds the current value of each state, so the name can follow what the view
+shows, as a plot view shows the name of its plot. The default is the kind of the view as a word,
+such as `"Plot"` for the kind `:plot`. A view type defines a method for a better name.
+"""
+label(view::AbstractView)::String = uppercasefirst(String(kind(view)))
+
+"""
 Supertype for where the value of an input of a view comes from: [`SelectedItems`](@ref),
 [`FixedItems`](@ref), [`Link`](@ref) or [`Computed`](@ref). The value of an input is a list of
 items, or for a `Computed`, the result of its function, which is any Julia value.

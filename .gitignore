@@ -7,4 +7,3 @@ test/*
 
 docs/build/
 docs/generated/
-lib/WgpuMakie/crates/target/

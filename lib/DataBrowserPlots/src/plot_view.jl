@@ -54,6 +54,13 @@ PlotView(; items=FixedItems(String[]), plot::Union{AbstractString,Graphic}="", l
     PlotView(items, plot, String[], limits, file)
 PlotView(plot::Graphic; items=FixedItems(String[])) = PlotView(; items, plot)
 DataBrowserAPI.kind(::Type{PlotView}) = :plot
+# The name of the registered plot that the view draws, or `Plot` for a plot made by `@plot`.
+# TODO: the title of the figure of a plot made by `@plot`.
+function DataBrowserAPI.label(view::PlotView)::String
+    view.plot isa String && !isempty(view.plot) && isempty(view.file) && return view.plot
+    view.plot == "" && isempty(view.file) && !isempty(view.plots) && return first(view.plots)
+    return "Plot"
+end
 
 # `databrowser.toml` keeps no plot made by `@plot`, which can hold functions and data: the state
 # `file` keeps the path of the code of a plot instead.

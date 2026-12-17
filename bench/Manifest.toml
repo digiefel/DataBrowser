@@ -2,7 +2,7 @@
 
 julia_version = "1.13.4"
 manifest_format = "2.1"
-project_hash = "4237f1bc7c4d3c5623b61d6a7ad70441639c288b"
+project_hash = "5c14e96a42888cf09f6b40ca10ffeb9bd68e4aaf"
 
 [[deps.ADTypes]]
 deps = ["PrecompileTools"]
@@ -523,10 +523,10 @@ uuid = "9a962f9c-6df0-11e9-0e5d-c546b8b5ee8a"
 version = "1.16.0"
 
 [[deps.DataBrowser]]
-deps = ["Arrow", "CSV", "DataBrowserAPI", "DataBrowserAnnotations", "DataBrowserCache", "DataBrowserCore", "DataBrowserPlots", "DataBrowserRecipes", "DataBrowserSources", "DataFrames", "Grafico", "JSON", "Logging", "MsgPack", "PrecompileTools", "REPL", "Sockets", "WgpuMakie"]
+deps = ["Arrow", "Artifacts", "CSV", "DataBrowserAPI", "DataBrowserAnnotations", "DataBrowserCache", "DataBrowserCore", "DataBrowserPlots", "DataBrowserRecipes", "DataBrowserSources", "DataFrames", "Grafico", "JSON", "Logging", "MsgPack", "PrecompileTools", "Preferences", "REPL", "Sockets", "WgpuMakie"]
 path = ".."
 uuid = "a11ddd67-7e33-4db9-a4a8-4453f6eb9e68"
-version = "0.1.0-alpha.1"
+version = "0.1.0-alpha.2"
 
 [[deps.DataBrowserAPI]]
 deps = ["CancellationTokens", "Dates"]
@@ -1139,15 +1139,15 @@ version = "2.90.1+0"
 
 [[deps.Grafico]]
 deps = ["Accessors", "Colors", "DataAPI", "Dates", "Dictionaries", "FileIO", "ForwardDiff", "GLM", "GeoInterface", "GeometryBasics", "GridLayoutBase", "Isoband", "KernelDensity", "LinearAlgebra", "Loess", "Makie", "Measurements", "NaturalSort", "NonlinearSolve", "PlotUtils", "PolygonOps", "PooledArrays", "PrecompileTools", "Statistics", "StatsBase", "StructArrays", "Tables"]
-path = "../lib/Grafico"
+git-tree-sha1 = "dd8e9d9d9e9c200f8d401e166296e44c8315742d"
+repo-rev = "main"
+repo-url = "https://github.com/digiefel/Grafico"
 uuid = "8a9b0c1d-2e3f-4a5b-8c9d-0e1f2a3b4c5d"
 version = "0.1.0"
+weakdeps = ["CairoMakie"]
 
     [deps.Grafico.extensions]
     GraficoCairoMakieExt = "CairoMakie"
-
-    [deps.Grafico.weakdeps]
-    CairoMakie = "13f3f980-e62b-5c42-98c6-ff1f3baf88f0"
 
 [[deps.Graphics]]
 deps = ["Colors", "LinearAlgebra", "NaNMath"]
@@ -3034,8 +3034,10 @@ uuid = "e3aaa7dc-3e4b-44e0-be63-ffb868ccd7c1"
 version = "0.1.3"
 
 [[deps.WgpuMakie]]
-deps = ["Colors", "ComputePipeline", "FileIO", "FixedPointNumbers", "FreeTypeAbstraction", "GeometryBasics", "LinearAlgebra", "Makie", "MsgPack", "Observables", "PNGFiles", "PrecompileTools", "ShaderAbstractions", "Sockets"]
-path = "../lib/WgpuMakie"
+deps = ["Artifacts", "Colors", "ComputePipeline", "FileIO", "FixedPointNumbers", "FreeTypeAbstraction", "GeometryBasics", "LinearAlgebra", "Makie", "MsgPack", "Observables", "PNGFiles", "PrecompileTools", "Preferences", "ShaderAbstractions", "Sockets"]
+git-tree-sha1 = "6e0d2c55bd755aa52f496879dabc96f756d6c205"
+repo-rev = "v0.1.0"
+repo-url = "https://github.com/digiefel/WgpuMakie"
 uuid = "7c8e2f1a-4b6d-4e9a-8c3f-1d5e7a9b2c4d"
 version = "0.1.0"
 

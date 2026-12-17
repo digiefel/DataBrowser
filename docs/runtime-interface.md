@@ -270,7 +270,7 @@ an input of the view change, or any item for a view without inputs, and when a s
 
 ### Writing
 
-A `write` gives a new value, with a new revision, to an output, to a state, to the label of a view or to `layout`. An empty label gives the view its id again. A write to a file of the project, such as `file/plots/plot.jl`, saves the text as the file, and makes its folder when needed. The
+A `write` gives a new value, with a new revision, to an output, to a state, to the label of a view or to `layout`. An empty label gives the view its default name again, such as `Plot`. A write to a file of the project, such as `file/plots/plot.jl`, saves the text as the file, and makes its folder when needed. The
 host sends no reply, and the subscribers of the address get the new revision. `value` is any JSON
 value. A state takes it made into the type of its field in Julia, such as a number for
 `first`, or the text of a SQL `ORDER BY` for the state `sort`, such as `"pulse DESC, label"`, and a SQL condition for the state `filter`, such as
@@ -479,7 +479,7 @@ The `state` of a status is one of these:
 `failed` lists the items that failed, each as its label and the first line of its error. The list
 holds 100 items at most, and `failures` is the number of all the items that failed.
 
-`openViewer` in `lib/WgpuMakie/web/viewer.js` is the viewer for a web page: it draws the messages
+`openViewer` in `web/viewer.js` of WgpuMakie is the viewer for a web page: it draws the messages
 on a canvas, and turns the mouse into messages for the input. At each frame, it draws with the size
 of its element and the pixels of the screen. A drag with the left button zooms to
 a rectangle, a drag with the right button pans, and the wheel zooms. The viewer also draws the

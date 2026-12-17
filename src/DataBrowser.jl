@@ -34,6 +34,8 @@ The plot windows are drawn with WgpuMakie whichever backend is active.
 module DataBrowser
 
 using PrecompileTools
+using Artifacts: @artifact_str
+using Preferences: @load_preference, @set_preferences!
 
 using DataBrowserAPI
 using DataBrowserRecipes
