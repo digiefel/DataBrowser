@@ -35,7 +35,7 @@ flowchart TB
         userpkg["⋯<br/>any user-authored<br/>project package"]
     end
 
-    plots["<b>DataBrowserPlots</b><br/>plot declarations and registration<br/>PlotView"]
+    plots["<b>DataBrowserPlots</b><br/>Makie figures of items<br/>MakieView, GraficoView"]
 
     subgraph host["Julia host"]
         core["<b>DataBrowserCore</b><br/>workspace, engine: bookkeeper and workers,<br/>catalog, views"]
@@ -1136,7 +1136,7 @@ socket through the *runtime interface*, a length-prefixed MessagePack and Arrow 
 `DataBrowserLive` is the desktop client, built with TypeScript and Tauri. Its *shell* manages
 tiling *windows* (screen panes that each display one view), the *layout* (saved in the workspace at
 address `layout`), commands, and key bindings, while each *renderer* draws one view kind (such as
-`:tree`, `:plot` or `:table`), or a terminal, which the client runs itself. The host gives each plot
+`:tree`, `:makie` or `:table`), or a terminal, which the client runs itself. The host gives each plot
 window a figure, and sends it as the messages of WgpuMakie. The plot renderer draws them with the
 viewer of WgpuMakie, compiled to WebAssembly.
 

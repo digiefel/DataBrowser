@@ -556,7 +556,7 @@ uuid = "d1e2f3a4-b5c6-7d8e-9f0a-1b2c3d4e5f6a"
 version = "0.1.0"
 
 [[deps.DataBrowserPlots]]
-deps = ["DataBrowserAPI", "DataBrowserCore", "Grafico", "PrecompileTools", "Tables"]
+deps = ["DataBrowserAPI", "DataBrowserCore", "Grafico", "Makie", "PrecompileTools", "Tables"]
 path = "../lib/DataBrowserPlots"
 uuid = "e2f3a4b5-c6d7-8e9f-0a1b-2c3d4e5f6a7b"
 version = "0.1.0"
@@ -576,6 +576,10 @@ deps = ["CSV", "DataBrowserAPI", "DataBrowserCache", "DataBrowserSources", "Data
 path = "../lib/DataBrowserRecipes"
 uuid = "a7c3e5d9-2b4f-4816-9e0d-3f5a7c9b1e24"
 version = "0.1.0"
+weakdeps = ["DataBrowserPlots"]
+
+    [deps.DataBrowserRecipes.extensions]
+    DataBrowserRecipesPlotsExt = "DataBrowserPlots"
 
 [[deps.DataBrowserSources]]
 deps = ["BetterFileWatching", "CancellationTokens", "DataBrowserAPI"]

@@ -14,7 +14,7 @@ A script adds a plot and places its window:
 plot = @plot mapping(:data.time, :data.brightness; color = :star) begin
     visual(Scatter; markersize = 4)
 end
-visualize!(workspace, PlotView(plot); id="time", label="Brightness")
+visualize!(workspace, GraficoView(plot); id="time", label="Brightness")
 write!(workspace, "layout", (; id="w-time", view="time"))
 open_browser(workspace)
 ```
@@ -31,7 +31,7 @@ and tables. It keeps a named function by its name, such as `Base.sum`. A plot ma
 hold functions without a name and data, so the file keeps it as an empty text:
 
 ```text
-script ── PlotView(plot) ──▶ workspace ──▶ databrowser.toml
+script ── GraficoView(plot) ──▶ workspace ──▶ databrowser.toml
                               the plot       plot = ""
 ```
 

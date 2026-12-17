@@ -106,6 +106,7 @@ Base.@kwdef struct MetadataTable <: AbstractView
     hidden::Vector{String} = ["id", "readiness"]
 end
 DataBrowserAPI.kind(::Type{MetadataTable}) = :metadata
+DataBrowserAPI.label(::MetadataTable) = "Items"
 function read(workspace::Workspace, table::MetadataTable)
     (; first, count, filter, sort) = table
     version, given = published(workspace), table.items === nothing ? nothing : items(workspace, table.items)
@@ -145,6 +146,7 @@ end
 SmartView(; items=FixedItems(String[]), selection=SelectionOutput{SubItem}(), views::AbstractDict=Dict{String,String}(),
     expanded::Vector{String}=String[]) = SmartView(items, selection, views, expanded)
 DataBrowserAPI.kind(::Type{SmartView}) = :smart
+DataBrowserAPI.label(::SmartView) = "Data"
 
 """
     TableView(; items=FixedItems([]), selection=Selection([]))
@@ -160,7 +162,7 @@ the id of each item: `{"a.csv": [[3, 4, 5], ":"]}` (see [`write!`](@ref)).
 
 ```julia
 table = visualize!(workspace, TableView(; items=selection(tree)); id="table")
-visualize!(workspace, PlotView(; items=selection(table)); id="part")    # plots the selected rows
+visualize!(workspace, MakieView(; items=selection(table)); id="part")    # plots the selected rows
 ```
 """
 struct TableView <: AbstractView
@@ -244,6 +246,7 @@ struct CodeView <: AbstractView
 end
 CodeView(; file::AbstractString="") = CodeView(String(file))
 DataBrowserAPI.kind(::Type{CodeView}) = :code
+DataBrowserAPI.label(view::CodeView) = isempty(view.file) ? "Code" : basename(view.file)
 
 # The names of the columns of the items of `version`. The metadata keys that the columns of the items take for
 # their own names are left out, as `ItemTable` does.
@@ -329,12 +332,14 @@ views(workspace::Workspace)::Dict{String,ViewHandle} =
 
 Add `view` to `workspace` under `id`, and return the view of the workspace. The id names the view in
 the addresses of its values, such as `view/<id>/input/items`, and cannot hold a `/`. Without `id`,
-the view gets its kind and a number, such as `metadata1`, which is an id that no view of the workspace
-has.
+the view gets its kind and the smallest number that gives an id that no view of the workspace has,
+such as `plot1`, then `plot2`. A view removed since the workspace opened keeps its id from being
+taken, so that undoing the removal in a client brings back the view under its id.
 
 As an item does, a view also has a *label*, the name that a client shows for it, such as in the
-title of its window. The label is `label`, or the id without it. A client renames a view by writing
-its label to the address `view/<id>/label`, and an empty label gives the view its id again.
+title of its window. The label is `label`, or without it the name that `DataBrowserAPI.label` gives
+for the view, such as `"Plot"`, which follows the states of the view. A client renames a view by
+writing its label to the address `view/<id>/label`, and an empty label gives the view that name again.
 
 The workspace holds the view from then on, whether or not a client shows it, and also after it
 closes and opens again. When the workspace already has a view with the id `id`, `view` replaces it,
@@ -353,8 +358,9 @@ function visualize!(workspace::Workspace, view::AbstractView; id::Union{Nothing,
     id === nothing || !occursin('/', id) || error("The id of a view cannot hold a '/': '$id'")
     @lock views.lock begin
         ## A view without an id takes none whose selection another view still uses.
-        taken = union(keys(views.views), first.(views.lost), (split(x, '/')[2] for x in used_selections(views) if startswith(x, "view/")))
-        id === nothing && (id = first(x for x in ("$(kind(view))$n" for n in Iterators.countfrom(length(views.order) + 1)) if !(x in taken)))
+        taken = union(keys(views.views), first.(views.lost), views.removed, (split(x, '/')[2] for x in used_selections(views) if startswith(x, "view/")))
+        id === nothing && (id = first(x for x in ("$(kind(view))$n" for n in Iterators.countfrom(1)) if !(x in taken)))
+        delete!(views.removed, id)
         for found in selections(id, view), (x, other) in views.views, shared in selections(x, other)
             x != id && found.id == shared.id && found.type !== shared.type &&
                 error("The views '$id' and '$x' cannot share a selection: one selects items, and the other selects parts of their data")
@@ -437,7 +443,7 @@ of the view stays while another view shares or follows it, and otherwise leaves 
 Removing a view gives the address `views` a new revision.
 
 ```julia
-visualize!(workspace, PlotView(); id="second")
+visualize!(workspace, MakieView(); id="second")
 removed = unvisualize!(workspace, "second")
 visualize!(workspace, removed; id="second")    # back, with its values
 ```
@@ -449,6 +455,7 @@ function unvisualize!(workspace::Workspace, id::AbstractString)::Dict{String,Any
         view === nothing && error("The workspace has no view with the id '$id'")
         removed = stored(workspace, id)
         delete!(views.views, id)
+        push!(views.removed, id)
         filter!(!=(id), views.order)
         delete!(views.values, "view/$id/label")
         ## The revisions stay, so that a view added later under the same id counts on from them.
@@ -1176,11 +1183,13 @@ function read(workspace::Workspace, address::AbstractString; path=(), rows=nothi
     at, working = revision(workspace, address), false
     listed(values) = values[within(rows, length(values))]
     if address == "views"
-        declared = @lock views.lock [x => views.views[x] for x in views.order]
-        total, declared = length(declared), listed(declared)
+        total, declared, from = @lock views.lock let declared = [x => views.views[x] for x in views.order]
+            shown = listed(declared)
+            length(declared), shown, [label_from(views, x) for (x, _) in shown]
+        end
         addresses(x, view, asked) = Dict{String,String}(String(name) => "view/$x/$asked/$name"
             for (name, T) in zip(fieldnames(typeof(view)), fieldtypes(typeof(view))) if role(T) == asked && getfield(view, name) !== nothing)
-        labels = @lock views.lock String[get(views.values, "view/$x/label", x) for (x, _) in declared]
+        labels = String[view_label(found, x) for ((x, _), found) in zip(declared, from)]
         table = (id=String[x for (x, _) in declared], label=labels, kind=String[String(kind(view)) for (_, view) in declared],
             inputs=[addresses(x, view, "input") for (x, view) in declared],
             outputs=[addresses(x, view, "output") for (x, view) in declared],
@@ -1211,7 +1220,7 @@ function read(workspace::Workspace, address::AbstractString; path=(), rows=nothi
     elseif address == "config"
         found = part(JSON.json(settings(workspace.config)); asked...)
     elseif (x = @lock views.lock viewed(views, address, "label")) !== nothing
-        found = part(@lock(views.lock, get(views.values, address, x)); asked...)
+        found = part(view_label(@lock(views.lock, label_from(views, x)), x); asked...)
     elseif (x = @lock views.lock viewed(views, address)) !== nothing
         found = (; kind=:view, view=@lock(views.lock, stored(workspace, x)))
     elseif (x = @lock views.lock viewed(views, address, "content")) !== nothing
@@ -1584,7 +1593,7 @@ it, as its own selection:
 
 ```julia
 tree = visualize!(workspace, TreeView(); id="tree")
-visualize!(workspace, PlotView(; items=selection(tree)); id="plot")                 # shows what is selected in the tree
+visualize!(workspace, MakieView(; items=selection(tree)); id="plot")                 # shows what is selected in the tree
 visualize!(workspace, MetadataTable(; selection=selection(tree)); id="metadata")    # selects together with the tree
 ```
 
@@ -1688,8 +1697,9 @@ function write!(workspace::Workspace, address::AbstractString, value)::Nothing
         members = picked(found.type, value)
         return post!(() -> assign_selection!(workspace, found.id, members), workspace)
     end
-    ## The view whose state `address` is.
-    stated = nothing
+    ## The view whose state `address` is, and for a state, what gave its label before and after
+    ## the write: a label can follow the states.
+    stated = relabeled = nothing
     @lock views.lock begin
         if address == "layout"
             views.values[address] = value
@@ -1701,8 +1711,10 @@ function write!(workspace::Workspace, address::AbstractString, value)::Nothing
             view, name = located(views, address)
             T, part = fieldtype(typeof(view), name), split(address, '/')[3]
             part == "input" && error("'$address' is an input, which takes its value from $(getfield(view, name))")
+            x = split(address, '/')[2]
+            before = label_from(views, x)
             views.values[address] = T === ViewOutput ? value : taken_state(T, value)
-            T === ViewOutput || (stated = view; raise!(views, "view/$(split(address, '/')[2])/content"))
+            T === ViewOutput || (stated = view; relabeled = (x, before, label_from(views, x)); raise!(views, "view/$x/content"))
         end
         raise!(views, address)
         ## The view as a whole changes with each of its values.
@@ -1710,6 +1722,11 @@ function write!(workspace::Workspace, address::AbstractString, value)::Nothing
             raise!(views, whole)
         end
         views.unsaved = true
+    end
+    ## The table `views` holds the label, so a changed label gives it a new revision.
+    if relabeled !== nothing
+        x, before, after = relabeled
+        view_label(before, x) == view_label(after, x) || @lock views.lock raise!(views, "views")
     end
     stated === nothing || stated!(workspace, split(address, '/')[2], stated)
     notify(views.event)
@@ -1734,6 +1751,36 @@ function apply_config!(workspace::Workspace)::Nothing
     notify(views.changed)
     wake_bookkeeper!(workspace)
     return nothing
+end
+
+# The view `x` with the current value of each of its states. Under the lock of `views`.
+function current_view(views::Views, x::AbstractString)::AbstractView
+    declared = views.views[x]
+    T = typeof(declared)
+    return T((role(F) == "state" ? get(views.values, "view/$x/state/$name", getfield(declared, name)) : getfield(declared, name)
+        for (name, F) in zip(fieldnames(T), fieldtypes(T)))...)
+end
+
+# What the label of the view `x` comes from: the label written to its address `view/<x>/label`, or
+# else the view with its current states, which `DataBrowserAPI.label` names. Under the lock of
+# `views`.
+function label_from(views::Views, x::AbstractString)::Union{String,AbstractView}
+    written = get(views.values, "view/$x/label", nothing)
+    return written === nothing ? current_view(views, x) : written
+end
+
+# The label of the view `x`, from what `label_from` gave. `DataBrowserAPI.label` is code of a
+# project or a script, which can be slow or wait for the workspace, so it runs outside the lock of
+# `views`. A method that fails gives the kind of the view.
+view_label(written::String, ::AbstractString)::String = written
+function view_label(view::AbstractView, x::AbstractString)::String
+    return try
+        ## The method may come from a script that ran after this task started.
+        String(Base.invokelatest(DataBrowserAPI.label, view))
+    catch error
+        @error "The label of the view '$x' failed: it shows its kind" exception = (error, catch_backtrace())
+        uppercasefirst(String(kind(view)))
+    end
 end
 
 # `value`, as a client or a script gives it, as the type `T` of a state.
@@ -1824,7 +1871,8 @@ qualified(x)::String = join((fullname(parentmodule(x))..., nameof(x)), '.')
 # strings as they are, a symbol as its text, a function as its name, a list element by element,
 # a pair as a list of its two values, and a dictionary as a table. Any other value is a table of its fields with the name of its type
 # under `type`, such as "DataBrowserAPI.Link", so that `rebuilt` finds the type of an input. A
-# field, a key or an element that holds `nothing` is left out.
+# field, a key or an element that `stored` gives as `nothing` is left out, so a type whose values
+# the file keeps nowhere defines `stored` to give `nothing`.
 function stored(value)
     ## The type of a computation holds the type of its function, which has no fields: the file
     ## keeps the name of the function, so the function of a `Computed` has a name.
@@ -1835,10 +1883,11 @@ function stored(value)
     lowered isa Union{Nothing,Missing,Real,AbstractString} && return lowered
     lowered isa Function && return qualified(lowered)
     lowered isa Pair && return Any[stored(lowered.first), stored(lowered.second)]
-    lowered isa Union{AbstractVector,Tuple} && return Any[stored(x) for x in lowered if x !== nothing && x !== missing]
+    kept(x) = x !== nothing && x !== missing
+    lowered isa Union{AbstractVector,Tuple} && return Any[x for x in (stored(x) for x in lowered) if kept(x)]
     fields = lowered isa Union{AbstractDict,NamedTuple} ? pairs(lowered) :
         merge(StructUtils.make(Dict{String,Any}, lowered), Dict("type" => qualified(typeof(lowered))))
-    return Dict{String,Any}(string(key) => stored(field) for (key, field) in fields if field !== nothing && field !== missing)
+    return Dict{String,Any}(key => x for (key, x) in ((string(key), stored(field)) for (key, field) in fields) if kept(x))
 end
 
 # The field of a view that holds a selection has a type of its own, so its table needs no `type`.
@@ -1926,7 +1975,7 @@ end
 # the file keeps it as it is until a view with its id replaces it.
 function Views(project::AbstractProject, folder::String)
     views = Views(ReentrantLock(), Dict{String,AbstractView}(), String[], Dict{String,Any}(), Dict{String,Int}(),
-        Dict{String,Vector{Subscription}}(), Dict{Computed,Any}(), Any[], Dict{String,Set{IdKey}}(), Pair{String,Any}[], false, nothing => ComputationKey[], Base.Event(true), Base.Event(true), false, Dict{String,FileWatching.FolderMonitor}())
+        Dict{String,Vector{Subscription}}(), Dict{Computed,Any}(), Any[], Dict{String,Set{IdKey}}(), Pair{String,Any}[], Set{String}(), false, nothing => ComputationKey[], Base.Event(true), Base.Event(true), false, Dict{String,FileWatching.FolderMonitor}())
     path = joinpath(folder, SETTINGS_FILENAME)
     table = isfile(path) ? get(TOML.parsefile(path), project_name(project), nothing) : nothing
     table === nothing && return views

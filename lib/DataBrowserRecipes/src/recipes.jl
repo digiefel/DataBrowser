@@ -20,6 +20,17 @@ struct ItemRecipe
 end
 
 """
+One plot that `register_plot!` added: the `kind` of the items it draws, its `label`, and its
+`setup` and `draw` callbacks.
+"""
+struct PlotRecipe
+    kind::Symbol
+    label::String
+    setup::Function
+    draw::Function
+end
+
+"""
 The callbacks that run in every collection of one level, over the items below it of one kind, or of
 every kind when `members` is `nothing`.
 """
@@ -33,7 +44,8 @@ end
 
 """
 A project made of registrations: the `read` and `process` methods of its type run the callbacks
-given to `register_item!` and `register_collection!`. Plots are registered with `DataBrowserPlots`.
+given to `register_item!` and `register_collection!`, and `plots` holds the plots of
+`register_plot!`, which DataBrowserPlots shows once it is loaded.
 
 `recipes` keeps the order of registration, in which `read` asks the `detect` callbacks: the first
 that accepts a source item wins.
@@ -54,6 +66,7 @@ mutable struct Project{Name} <: AbstractProject
     sources::Vector{AbstractDataSource}
     recipes::Vector{ItemRecipe}
     collections::Vector{CollectionRecipe}
+    plots::Vector{PlotRecipe}
     values::String
 end
 

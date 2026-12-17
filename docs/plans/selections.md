@@ -308,7 +308,7 @@ value, which leaves `subitems`.
 
 An input that follows a selection, such as `selection(value)`, takes the members of its group: the
 selected items, or the subitems. A view can also share the selection of another view
-([Selecting items](../views.md#Selecting-items)). `PlotView` looks for the plots of the kind of its items, and a
+([Selecting items](../views.md#Selecting-items)). `MakieView` looks for the plots of the kind of its items, and a
 subitem has the kind of its parent, so the plot of `a.csv` draws its subitem with the selected rows.
 This is built.
 

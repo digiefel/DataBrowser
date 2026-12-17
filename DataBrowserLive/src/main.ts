@@ -399,9 +399,9 @@ class DBTiling extends HTMLElement {
         const view = this.layout && leaves(this.layout).find(leaf => leaf.id === this.focused)?.view
         if (!view) return
         this.windows.get(this.focused)?.rename(label => {
-          // The window shows the label of a view at once; the table `views` brings it back shortly after.
+          // The window shows a new label at once; the table `views` brings it, or the default name for an empty label, shortly after.
           if (!terminal(view)) {
-            this.labels.set(view, label || view)
+            if (label) this.labels.set(view, label)
             this.render()
             return rt.write(`view/${view}/label`, label)
           }

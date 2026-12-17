@@ -214,7 +214,7 @@ Here the subitem holds the rows 3 to 5 and both columns, after a write of
 | Address | `kind` | The value |
 | --- | --- | --- |
 | `views` | `views` | one row for each view, with the columns `id`; `label`, the name that a client shows for the view; `kind`; `inputs`, `outputs` and `state`, each the JSON text of an object from the name of a field to its address; `follows`, the same from the name of each input that follows a selection to the id of that selection; and `selects`, the same from the name of each output that holds a selection to an object with its `id` and with `of`, what it holds: `items`, or `parts` of their data |
-| `viewtypes` | `table` | one row for each view type that `view.add` can add, sorted by kind, with the columns `type`, the name of the type with its modules, such as `DataBrowserPlots.PlotView`, and `kind`. It lists the view types of the code loaded in the host, so a type that a script defines joins it; it gets a new revision when a method is defined |
+| `viewtypes` | `table` | one row for each view type that `view.add` can add, sorted by kind, with the columns `type`, the name of the type with its modules, such as `DataBrowserPlots.MakieView`, and `kind`. It lists the view types of the code loaded in the host, so a type that a script defines joins it; it gets a new revision when a method is defined |
 | `layout` | `text` | the layout as JSON text; a scalar null before the first write |
 | `config` | `text` | the settings of the project as JSON text, such as `{"cache_memory_limit":"1 GB","store_write_interval":"0.5 s"}`; a `write` takes the settings to change |
 | `status` | `text` | how far the workspace has got, as the JSON text of an object: `label`, the word of `workspace_status`; `busy`; `finding`, true while the source lists its source items; `sources` and `read`, the source items found and read; `items`; `completed` and `total`, the calls done and asked for; `errors`, the number of failures; `workers` and `working`, the workers and those with a job now; `heap`, the bytes in use in the Julia heap of the host |
@@ -270,7 +270,7 @@ an input of the view change, or any item for a view without inputs, and when a s
 
 ### Writing
 
-A `write` gives a new value, with a new revision, to an output, to a state, to the label of a view or to `layout`. An empty label gives the view its id again. A write to a file of the project, such as `file/plots/plot.jl`, saves the text as the file, and makes its folder when needed. The
+A `write` gives a new value, with a new revision, to an output, to a state, to the label of a view or to `layout`. An empty label gives the view its default name again, such as `Plot`. A write to a file of the project, such as `file/plots/plot.jl`, saves the text as the file, and makes its folder when needed. The
 host sends no reply, and the subscribers of the address get the new revision. `value` is any JSON
 value. A state takes it made into the type of its field in Julia, such as a number for
 `first`, or the text of a SQL `ORDER BY` for the state `sort`, such as `"pulse DESC, label"`, and a SQL condition for the state `filter`, such as
@@ -373,7 +373,7 @@ A client adds a view to the workspace, as `visualize!` does in Julia, and remove
 
 ```text
     {"op":"request","request":5,"address":"views",
-     "name":"view.add","arguments":{"type":"DataBrowserPlots.PlotView",
+     "name":"view.add","arguments":{"type":"DataBrowserPlots.MakieView",
                                    "selection":"view/tree/output/selection"}}  ─▶
                                                       ◀─ {"op":"reply","request":5,"result":{"id":"plot6"}}
 ```
@@ -386,7 +386,7 @@ that it removed by adding the result of `view.remove` under the old id:
 
 ```text
     {"op":"request","request":6,"address":"view/plot6","name":"view.remove","arguments":{}}  ─▶
-                ◀─ {"op":"reply","request":6,"result":{"view":{"type":"DataBrowserPlots.PlotView",...},
+                ◀─ {"op":"reply","request":6,"result":{"view":{"type":"DataBrowserPlots.MakieView",...},
                                                         "state":{"plot":"I–V",...},...}}
     {"op":"request","request":7,"address":"views",
      "name":"view.add","arguments":{"view":{"view":{...},"state":{...}},"id":"plot6"}}       ─▶
@@ -411,7 +411,7 @@ the status of a REPL is `exited`, and `repl.start` starts it again, printing aft
 ### Plot windows
 
 The Julia host also owns the addresses that start with `plot/`. A *plot window* is a window of a
-client that shows a `PlotView`, and the host keeps a figure for each one, so each window has its
+client that shows a `MakieView` or a `GraficoView`, and the host keeps a figure for each one, so each window has its
 own size and zoom. WgpuMakie turns the figure into messages, and the client draws it by giving
 these messages to the viewer of WgpuMakie. A plot window with the id `x` has five addresses:
 
@@ -430,9 +430,8 @@ The requests for a plot window:
 
 | `name` | `address` | What the host does |
 | --- | --- | --- |
-| `plot.open` | `plot/x` | opens the window `x` for the plot view `view`, with the size `width` and `height`; a window that is open starts again with a new figure |
+| `plot.open` | `plot/x` | opens the window `x` for the view `view`, a `MakieView` or a `GraficoView`, with the size `width` and `height`; a window that is open starts again with a new figure |
 | `plot.close` | `plot/x` | closes the window, and deletes its figure and messages |
-| `plot.new` | `plot/x` | gives the view of the window a new plot made by `@plot` that draws nothing yet, for the plot editor: the code of a new file, such as `plots/plot.jl`, which the state `file` of the view names |
 
 Each message builds on those before it, so the viewer needs all of them, in order. The host keeps
 a message until the client confirms it, so a client that lost its connection can read the message

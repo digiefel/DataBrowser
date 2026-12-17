@@ -7,7 +7,7 @@
 # code in the REPL.
 using DataBrowser
 # The functions that a client of the workspace calls, beside those of a project script.
-using DataBrowser: wait_workspace_idle!, Selection, select!, selection, visualize!, TreeView, MetadataTable, PlotView, serve
+using DataBrowser: wait_workspace_idle!, Selection, select!, selection, visualize!, TreeView, MetadataTable, MakieView, serve
 using CSV
 using DataFrames: DataFrame
 using Makie
@@ -41,7 +41,7 @@ files = sort(filter(x -> endswith(x.id, ".csv"), workspace).id)
 # in it.
 tree = visualize!(workspace, TreeView(; selection=Selection(files)); id="tree")
 visualize!(workspace, MetadataTable(; items=selection(tree)); id="table")
-visualize!(workspace, PlotView(; items=selection(tree)); id="plot")
+visualize!(workspace, MakieView(; items=selection(tree)); id="plot")
 
 server = serve(workspace)
 # The checks read the start of the paths of the sockets from this line.
