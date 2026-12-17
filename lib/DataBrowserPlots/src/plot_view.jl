@@ -93,6 +93,19 @@ write_plot_file(workspace, file::AbstractString, plot::Graphic) = Workspace.writ
 # The text of the file of `plot`.
 plot_code(plot::Graphic)::String = "# The plot editor of DataBrowser writes this file after each edit.\n$(repr(plot))\n"
 
+# The text of the file of `plot`, or `nothing` when that code gives another plot. `repr` prints a
+# table or a function without a name, made outside the block, as a comment, such as
+# `data(#= table with columns x, y =#)`, and a local variable of a script by a name that `Main` lacks.
+function faithful_code(plot::Graphic)::Union{Nothing,String}
+    code = plot_code(plot)
+    again = try
+        Grafico.evaluate_code(code)
+    catch
+        return nothing
+    end
+    return again isa Graphic && repr(again) == repr(plot) ? code : nothing
+end
+
 # A path for the code of a new plot of the view `view`, such as `plots/plot.jl`, which no file has yet.
 function unused_plot_file(workspace, view::AbstractString)::String
     file, n = "plots/$view.jl", 1

@@ -123,3 +123,10 @@ const windows_under_test = Ref{Any}()
         close_workspace!(workspace)
     end
 end
+
+@testset "only a plot that its code gives again is saved as a file" begin
+    @test DataBrowserPlots.faithful_code(@plot mapping(:data.V, :data.I) * visual(Lines)) isa String
+    # A table made outside `@plot` prints as a comment, so its code gives another plot.
+    table = (; x=[1, 2], y=[3, 4])
+    @test DataBrowserPlots.faithful_code(@plot data(table) * mapping(:x, :y) * visual(Lines)) === nothing
+end

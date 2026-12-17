@@ -24,7 +24,7 @@ import DataBrowserCore, DataBrowserPlots, WgpuMakie
 using DataBrowserCore: subscribe, write!
 using DataBrowserCore.CodeRevisions: code_revision
 using DataBrowserCore.Workspace: CODE_CHANGED, label, processed, revision, shows!
-using DataBrowserPlots: fitting, reads_items, plot_code, plot_of_code, unused_plot_file
+using DataBrowserPlots: fitting, reads_items, plot_code, faithful_code, plot_of_code, unused_plot_file
 using DataBrowserPlots.Grafico: Graphic, PlotLine, takes_input, graphic, mapping
 using WgpuMakie: Makie
 
@@ -345,9 +345,18 @@ function open!(windows::PlotWindows, id::String, view::AbstractString, size::Tup
             Makie.on(source) do plot
                 edited = plot
                 saved = @lock workspace.views.lock workspace.views.values[state["file"]]
+                code = faithful_code(plot)
+                if code === nothing
+                    ## A file would give another plot to a second window or after a reopen, so the
+                    ## view keeps the plot in memory, in its state `plot`, as before its first edit.
+                    @warn "The plot of view '$view' uses values that its code cannot show, such as a table made outside `@plot`: it is kept until the workspace closes, and not saved to a file"
+                    loaded = ("", "", nothing)
+                    write!(workspace, state["plot"], plot)
+                    isempty(saved) || write!(workspace, state["file"], "")
+                    return
+                end
                 file = isempty(saved) ? unused_plot_file(workspace, view) : saved
                 ## The window reads the file again after the write, and finds the plot of the edit.
-                code = plot_code(plot)
                 loaded = (file, code, plot)
                 write!(workspace, "file/$file", code)
                 isempty(saved) && write!(workspace, state["file"], file)
