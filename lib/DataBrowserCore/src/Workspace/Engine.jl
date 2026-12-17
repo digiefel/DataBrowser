@@ -327,8 +327,12 @@ function run_job!(workspace::Workspace, worker::Worker, job::Job)::Done
     given = output isa AbstractVector ? output : (output,)
     ## The values keep the revision of the last result when the job gives one `isequal` to it (see
     ## `set_outputs!`). A job that describes the values of `previous` writes nothing, and a result
-    ## `isequal` to the last one writes only its groups again, since `isequal` leaves members out.
+    ## `isequal` to the last one writes only its groups again, since `isequal` leaves members out,
+    ## and each value whose metadata or groups differ from those of its last version, since a
+    ## project's `isequal` may compare only the data.
     at = job.kind == DESCRIBE || same ? job.result : job.revision
+    last_versions = same ? Dict(String(id(v)) => v for v in (something(previous) isa AbstractVector ?
+        something(previous) : (something(previous),)) if v isa AbstractDataItem) : nothing
     writes = !(job.kind == DESCRIBE && previous !== nothing)
     ## The value whose version a `process` takes, for the end of the chain of its id.
     taken = job.kind in (PROCESS, GROUP, MEMBER) ? arguments[2] : nothing
@@ -363,7 +367,7 @@ function run_job!(workspace::Workspace, worker::Worker, job::Job)::Done
                 metadata_dict(metadata(x))::Dict{Symbol,Any}, eager(workspace.project, x)::Bool, within, indices)
             ## The value goes to its store before the bookkeeper learns of it, so every job that
             ## takes it reads it there.
-            if writes && (!same || x isa AbstractGroup)
+            if writes && (!same || x isa AbstractGroup || described_otherwise(get(last_versions, value_id, nothing), out))
                 refused = store_value!(workspace, x, value_revision(value_id, at))
                 refused === nothing || return Done(job, true, count, more, StoreRefused, refused, false, execution)
             end
@@ -381,6 +385,12 @@ function run_job!(workspace::Workspace, worker::Worker, job::Job)::Done
     end
     return Done(job, false, count, more, typeof(output), nothing, same, execution)
 end
+
+# Whether the last version `last` of a value has other metadata or other groups than the value
+# that `out` describes, or there is no last version.
+described_otherwise(::Nothing, ::Out)::Bool = true
+described_otherwise(last::AbstractDataItem, out::Out)::Bool =
+    !isequal(metadata_dict(metadata(last)), out.metadata) || !isequal(distinct_ids(groups(last)), out.groups)
 
 # The `result` of a `Done` whose job failed because a store refused one of its values: the
 # computation fails until the workspace opens again.

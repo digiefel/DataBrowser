@@ -245,6 +245,42 @@ DataBrowserAPI.read(::LateProject, source::EngineSource, item::EngineSourceItem)
     end
 end
 
+# An item whose `isequal` compares only its data, as a project may define it.
+struct DataOnlyItem <: AbstractDataItem
+    key::String
+    data::Any
+    meta::Dict
+end
+DataBrowserAPI.id(i::DataOnlyItem) = i.key
+DataBrowserAPI.data(i::DataOnlyItem) = i.data
+DataBrowserAPI.metadata(i::DataOnlyItem) = i.meta
+DataBrowserAPI.reconstruct(::Type{DataOnlyItem}, key::AbstractString, data, meta::Dict) = DataOnlyItem(key, data, meta)
+Base.isequal(a::DataOnlyItem, b::DataOnlyItem) = a.key == b.key && isequal(a.data, b.data)
+Base.hash(i::DataOnlyItem, h::UInt) = hash(i.data, hash(i.key, h))
+struct DataOnlyProject <: AbstractProject end
+DataBrowserAPI.project_name(::DataOnlyProject) = "data only"
+DataBrowserAPI.sources(::DataOnlyProject) = [EngineSource("engine", 1, false)]
+DataBrowserAPI.eager(::DataOnlyProject, ::AbstractDataItem) = true
+DataBrowserAPI.storage(::DataOnlyProject, ::Type{DataOnlyItem}) = MemoryCache()
+DataBrowserAPI.read(::DataOnlyProject, source::EngineSource, item::EngineSourceItem) =
+    DataBrowserAPI.read(TypedProject(), source, item)
+
+@testset "a result isequal to the last one, with other metadata, replaces the value in its store" begin
+    @eval DataBrowserAPI.process(::DataOnlyProject, i::EngineItem{:read}) = DataOnlyItem("only", i.data, Dict(:phase => 1))
+    ws = W.open_workspace(DataOnlyProject(); cache=false)
+    try
+        settled(ws)
+        @test metadata(only(W.materialize_items(ws, ["only"])))[:phase] == 1
+        # Changed code gives a result with the same data and other metadata.
+        @eval DataBrowserAPI.process(::DataOnlyProject, i::EngineItem{:read}) = DataOnlyItem("only", i.data, Dict(:phase => 2))
+        @test timedwait(() -> get(W.metadata(ws, "only"), :phase, 0) == 2, 10) === :ok
+        settled(ws)
+        @test metadata(only(W.materialize_items(ws, ["only"])))[:phase] == 2
+    finally
+        W.close_workspace!(ws)
+    end
+end
+
 @testset "a process method changed for another project leaves the results current" begin
     calls = Threads.Atomic{Int}(0)
     project = ObservedProject(() -> Threads.atomic_add!(calls, 1), true)
