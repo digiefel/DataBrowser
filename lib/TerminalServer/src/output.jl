@@ -101,11 +101,6 @@ function Base.read(output::Output, from::Int, to::Int)::Vector{UInt8}
 end
 
 """
-    remove!(output::Output)
-
-Delete the output from disk.
-"""
-"""
     close(output::Output)
 
 Close the file that `output` appends to. Windows deletes no file that is open, so close an output
@@ -117,6 +112,11 @@ function Base.close(output::Output)
     return nothing
 end
 
+"""
+    remove!(output::Output)
+
+Delete the output from disk.
+"""
 function remove!(output::Output)
     output.removed = true
     output.last === nothing || close(output.last)
