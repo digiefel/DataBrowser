@@ -1,0 +1,13 @@
+name = "DataBrowserWindow"
+uuid = "9bb7072c-5e95-45a8-a421-ce3c06448f33"
+version = "0.1.0"
+authors = ["Davide Lombardo <dlombardo32@gmail.com>"]
+
+[compat]
+julia = "1.12"
+
+[extras]
+Test = "8dfdc1ca-b1e6-5c2e-ab3e-7c0aa8ae6e1d"
+
+[targets]
+test = ["Test"]
