@@ -264,7 +264,8 @@ function open!(windows::PlotWindows, id::String, view::AbstractString, size::Tup
         chosen = if !grafico
             @lock workspace.views.lock workspace.views.values[state["plot"]]
         elseif isempty(file)
-            something(@lock(workspace.views.lock, get(workspace.views.values, state["plot"], nothing)), blank)
+            ## A view without a plot has no address for it.
+            something(@lock(workspace.views.lock, get(workspace.views.values, get(state, "plot", ""), nothing)), blank)
         else
             code = read(workspace, "file/$file").text
             if loaded[1] != file || loaded[2] != code
@@ -383,7 +384,7 @@ function open!(windows::PlotWindows, id::String, view::AbstractString, size::Tup
         ## A window opened again under the same id shows its own items.
         @lock(windows.lock, haskey(windows.windows, id)) || shows!(workspace, "plot/$id", String[])
     end)
-    woken = [subscribe(_ -> notify(window.wake), workspace, address) for address in (inputs["items"], state["plot"], (grafico ? (state["file"],) : ())...)]
+    woken = [subscribe(_ -> notify(window.wake), workspace, address) for address in (inputs["items"], (state[name] for name in ("plot", "file") if haskey(state, name))...)]
     ## The window can close before it has its subscriptions.
     closed = @lock windows.lock (append!(window.subscriptions, woken); @atomic window.closed)
     closed && foreach(close, woken)
