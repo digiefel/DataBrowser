@@ -2,7 +2,7 @@
 
 julia_version = "1.13.4"
 manifest_format = "2.1"
-project_hash = "470e89c5cef6be024ede8dd6a6f171aa5d66edef"
+project_hash = "1193f4545eb42a24022791f79669a52b3fb628b1"
 
 [[deps.ADTypes]]
 deps = ["PrecompileTools"]
@@ -532,7 +532,7 @@ weakdeps = ["DataFrames"]
     DataBrowserCacheDataFramesExt = "DataFrames"
 
 [[deps.DataBrowserCore]]
-deps = ["CancellationTokens", "DataBrowserAPI", "DataBrowserAnnotations", "DataBrowserCache", "Dates", "InteractiveUtils", "JSON", "LMDB", "PrettyTables", "Printf", "Revise", "SHA", "StructArrays", "StructUtils", "TOML", "Tables"]
+deps = ["CancellationTokens", "DataBrowserAPI", "DataBrowserAnnotations", "DataBrowserCache", "Dates", "FileWatching", "InteractiveUtils", "JSON", "LMDB", "PrecompileTools", "PrettyTables", "Printf", "Revise", "SHA", "StructArrays", "StructUtils", "TOML", "Tables"]
 path = "../lib/DataBrowserCore"
 uuid = "d1e2f3a4-b5c6-7d8e-9f0a-1b2c3d4e5f6a"
 version = "0.1.0"
@@ -1117,7 +1117,9 @@ version = "2.90.1+0"
 
 [[deps.Grafico]]
 deps = ["Accessors", "Colors", "DataAPI", "Dates", "Dictionaries", "FileIO", "ForwardDiff", "GLM", "GeoInterface", "GeometryBasics", "GridLayoutBase", "Isoband", "KernelDensity", "LinearAlgebra", "Loess", "Makie", "Measurements", "NaturalSort", "NonlinearSolve", "PlotUtils", "PolygonOps", "PooledArrays", "PrecompileTools", "Statistics", "StatsBase", "StructArrays", "Tables"]
-path = "../lib/Grafico"
+git-tree-sha1 = "dd8e9d9d9e9c200f8d401e166296e44c8315742d"
+repo-rev = "main"
+repo-url = "https://github.com/digiefel/Grafico"
 uuid = "8a9b0c1d-2e3f-4a5b-8c9d-0e1f2a3b4c5d"
 version = "0.1.0"
 
@@ -2949,7 +2951,9 @@ version = "0.1.3"
 
 [[deps.WgpuMakie]]
 deps = ["Colors", "ComputePipeline", "FileIO", "FixedPointNumbers", "FreeTypeAbstraction", "GeometryBasics", "LinearAlgebra", "Makie", "MsgPack", "Observables", "PNGFiles", "PrecompileTools", "ShaderAbstractions", "Sockets"]
-path = "../lib/WgpuMakie"
+git-tree-sha1 = "916c6caf3a6f46c488dc18c0329a5586819fc3f6"
+repo-rev = "main"
+repo-url = "https://github.com/digiefel/WgpuMakie"
 uuid = "7c8e2f1a-4b6d-4e9a-8c3f-1d5e7a9b2c4d"
 version = "0.1.0"
 

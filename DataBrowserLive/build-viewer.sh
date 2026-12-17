@@ -9,7 +9,7 @@
 set -eu
 LIVE="$(cd "$(dirname "$0")" && pwd)"
 if [ -z "${WGPU_MAKIE:-}" ]; then
-  WGPU_MAKIE="$(julia --startup-file=no --project="$LIVE/.." -e '
+  WGPU_MAKIE="$(JULIA_PKG_PRECOMPILE_AUTO=0 julia --startup-file=no --project="$LIVE/.." -e '
     using Pkg
     Pkg.instantiate(; io = devnull)
     print(dirname(dirname(Base.locate_package(Base.identify_package("WgpuMakie")))))')"
