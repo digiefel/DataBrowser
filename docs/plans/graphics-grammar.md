@@ -313,8 +313,8 @@ Only marks can be combined and animated. The work, in order:
 
 Grafico exports `figure`, `@plot`, `@invisible`, `fit` and `aggregate`, and its declaration
 implementation supports the shared-header path and named `fit` and `aggregate` results.
-DataBrowserPlots exports `register_plot!` and `PlotView`, which draw Grafico plots of the selected
-items of a workspace. See the [Grafico README](../../lib/Grafico/README.md), the
+DataBrowserPlots exports `register_plot!`, which adds plots for a kind of item, and `PlotView`,
+which draws the Grafico plots of the items selected in a workspace. See the [Grafico README](../../lib/Grafico/README.md), the
 [declaration implementation](../../lib/Grafico/src/declaration.jl) and the
 [roadmap](../roadmap.md#0110--views-and-the-desktop-client).
 
