@@ -1,4 +1,5 @@
 lib/*/Manifest.toml
+lib/*/*/Manifest.toml
 
 test/*
 !test/fixtures/
