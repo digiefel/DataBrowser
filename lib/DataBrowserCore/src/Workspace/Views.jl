@@ -519,7 +519,7 @@ function revision(workspace::Workspace, address::AbstractString)::Int
     @lock views.lock begin
         ## An address without a value throws here.
         address in ("views", "viewtypes", "layout", "config", "status", "types", "errors", "inbox", "failed", "tags", "metadata", "grouptypes", "timeline") ||
-            file_address(address) !== nothing || viewed(views, address, "label") !== nothing || viewed(views, address, "content") !== nothing || viewed(views, address) !== nothing || located(views, address)
+            file_address(address) !== nothing || folder_address(address) !== nothing || viewed(views, address, "label") !== nothing || viewed(views, address, "content") !== nothing || viewed(views, address) !== nothing || located(views, address)
         return get(views.revisions, address, 0)
     end
 end
@@ -552,7 +552,7 @@ function subscribe(f, workspace::Workspace, address::AbstractString)::Subscripti
     revision(workspace, address)
     subscription = Subscription(f, address, -1, false, false, views.event)
     @lock views.lock push!(get!(() -> Subscription[], views.subscriptions, address), subscription)
-    file_address(address) === nothing || follow_file(workspace, address)
+    (file_address(address) === nothing && folder_address(address) === nothing) || follow_file(workspace, address)
     notify(views.event)
     return subscription
 end
@@ -1176,6 +1176,8 @@ function read(workspace::Workspace, address::AbstractString; path=(), rows=nothi
     ## A file of the project needs nothing of the workspace.
     file = file_address(address)
     file === nothing || return read_file(workspace, file, revision(workspace, file); asked...)
+    folder = folder_address(address)
+    folder === nothing || return read_folder(workspace, folder, revision(workspace, folder); asked...)
     ## Until the bookkeeper has finished opening, the outputs of the views are not restored yet. The
     ## status never waits.
     address == "status" || published(workspace)

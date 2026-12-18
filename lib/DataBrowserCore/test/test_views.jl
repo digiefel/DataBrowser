@@ -134,6 +134,23 @@ end
         @test_throws Exception W.write!(workspace, "file/plots/", "")
         @test read(joinpath(workspace.folder, "plots", "a.jl"), String) == "3 + 3\n"
 
+        # An address that ends in `/` lists the files of a folder, and gets a new revision when one
+        # appears or changes. A folder that does not exist has no files.
+        @test read(workspace, "file/mods/").values == String[]
+        W.write!(workspace, "file/plots/b.jl", "")
+        mkpath(joinpath(workspace.folder, "plots", "folder"))
+        write(joinpath(workspace.folder, "plots", ".hidden"), "")
+        @test read(workspace, "file/plots/").values == ["a.jl", "b.jl"]
+        @test read(workspace, "file/plots//./").values == ["a.jl", "b.jl"]
+        subscription = W.subscribe(revision -> put!(revisions, revision), workspace, "file/plots/")
+        first = take!(revisions)
+        write(joinpath(workspace.folder, "plots", "c.jl"), "")
+        @test timedwait(() -> isready(revisions), 10) === :ok
+        @test take!(revisions) > first
+        @test read(workspace, "file/plots/").values == ["a.jl", "b.jl", "c.jl"]
+        close(subscription)
+        @test_throws Exception read(workspace, "file/../")
+
         # A path that leaves the folder of the project names no file, also through a symbolic link.
         # A view shows the code of a file.
         @test_throws Exception read(workspace, "file/../a.jl")
