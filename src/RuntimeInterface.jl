@@ -311,6 +311,9 @@ end
 # `type`, which `viewtypes` lists, as `linked` makes it with the selection whose id is `selection`,
 # or the view `view` as `databrowser.toml` keeps it, under the id `id` when given; it gives the id
 # of the view. `view.remove` at `view/<id>` removes the view `id`, and gives it as `databrowser.toml` kept it.
+# `viewtype.describe` at `viewtypes` adds the view type that a client describes, as `describe_view!`
+# adds it, with `type`, its name, `kind`, which is the name when not given, and `state`, the starting
+# value of each state by its name.
 function request(workspace, address::AbstractString, name::AbstractString, arguments)
     if name == "view.add" && address == "views" && haskey(arguments, "view")
         ## The type may come from a script that ran after this task started.
@@ -319,8 +322,13 @@ function request(workspace, address::AbstractString, name::AbstractString, argum
         type = arguments["type"]
         type in read(workspace, "viewtypes").table.type || error("The workspace has no view type '$type' to add")
         ## The type may come from a script that ran after this task started.
-        view = Base.invokelatest(() -> DataBrowserCore.Workspace.linked(workspace, DataBrowserCore.Workspace.named(type), get(arguments, "selection", nothing)))
+        view = Base.invokelatest(() -> DataBrowserCore.Workspace.linked(workspace, DataBrowserCore.Workspace.default_view(workspace, type), get(arguments, "selection", nothing)))
         return (; id=DataBrowserAPI.id(visualize!(workspace, view)))
+    elseif name == "viewtype.describe" && address == "viewtypes"
+        states = get(arguments, "state", Dict{String,Any}())
+        describe_view!(workspace, arguments["type"], Symbol(get(arguments, "kind", arguments["type"])),
+                       Pair{Symbol,Any}[Symbol(name) => states[name] for name in sort!(collect(keys(states)))])
+        return (; type=arguments["type"])
     elseif name == "view.remove" && startswith(address, "view/") && count('/', address) == 1
         return unvisualize!(workspace, chopprefix(address, "view/"))
     end

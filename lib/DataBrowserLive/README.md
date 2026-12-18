@@ -307,17 +307,26 @@ next to `databrowser.toml`. DataBrowserLive picks it up while it runs, with no b
 Each time you save the file, the open windows of that type draw again with the new code. If you
 delete the file, they go back to how DataBrowserLive draws them.
 
-A mod for a type that DataBrowser already has, such as `MetadataTable`, needs nothing else. A mod
-for a new type of view also needs that type in Julia, such as `Note` below, because the workspace
-keeps each view as a value of a Julia type: its fields hold what the view keeps, such as the text of
-a note, which the workspace saves in `databrowser.toml`.
+A mod can also make a new type of view. Each view keeps some values, its *states*, such as the text
+of a note: the windows of the view share them, and the workspace saves them in `databrowser.toml`.
+The new type is declared in one of two places:
+
+- in the mod, which lists the states with their starting values, as `note.js` below does with
+  `state: { text: '' }`. DataBrowserLive tells the Julia host about the type when it loads the mod,
+  and the command "Open view" then offers "Note";
+- in Julia, as a struct whose fields are the states, as `views.jl` below does for `Counter`. Only
+  this way can the view also compute something in Julia, with a method of `read`.
+
+Either way, the workspace keeps, shares and saves the views of the type in the same way. A view whose
+type is not declared yet, such as a note while DataBrowserLive has not loaded `note.js`, stays in
+`databrowser.toml` and comes back once its type is declared.
 
 ```text
 project folder
 ├── databrowser.toml
-├── views.jl              struct Note <: AbstractView; text::String end
+├── views.jl              struct Counter <: AbstractView; count::Int end
 └── mods/
-    ├── note.js           a module:   export default { view: 'Note', render(el, rt, view) }
+    ├── note.js           a module:   export default { view: 'Note', state: { text: '' }, render(el, rt, view) }
     ├── counter.html      a page:     <meta name="databrowser-view" content="Counter">
     └── typst/            a folder:   the page index.html, and the files that it loads
         ├── index.html                <meta name="databrowser-view" content="Typst"> <script src="editor.js">
@@ -326,14 +335,17 @@ project folder
 
 A mod takes one of three forms.
 
-A *module* is a JavaScript file that exports one object, `{ view, render }`. `view` is the name of
-the Julia type, such as `'Note'` or `'Main.Note'`. DataBrowserLive calls `render(el, rt, view)` to
+A *module* is a JavaScript file that exports one object, `{ view, state, render }`. `view` is the
+name of the type, such as `'Note'`, or for a Julia type also its full name, such as
+`'Main.Counter'`. `state`, which a mod for a Julia type leaves out, gives the starting value of each
+state. DataBrowserLive calls `render(el, rt, view)` to
 draw a view in the element `el`, as it calls its own renderers, which [Add a renderer](#add-a-renderer)
 describes. The module runs inside the web client, so it can use its styles. It can import other
 modules only by their full address, such as `https://esm.sh/d3`.
 
 A *page* is an HTML file. Its line `<meta name="databrowser-view" content="Counter">` says which type
-it draws. DataBrowserLive shows the page in a frame of the window, and the page can reach the
+it draws, and for a new type, a line such as `<meta name="databrowser-state" content='{"text": ""}'>`
+gives the starting value of each state. DataBrowserLive shows the page in a frame of the window, and the page can reach the
 workspace only through the object `databrowser`, which DataBrowserLive adds before the page's own
 scripts run:
 
@@ -376,15 +388,16 @@ either counts in both, because both windows read and write the same `count` in t
 
 To try the example, build the web client of this branch and point the artifact at it, as
 [Run](#run) shows, since the released DataBrowserLive has no mods yet. Then, from the folder of the
-repository, open the example. Revise loads the view types of `examples/mods/views.jl`:
+repository, open the example. Revise loads the view type `Counter` from `examples/mods/views.jl`:
 
 ```bash
 julia --project=bench --threads=auto -i examples/mods/notes.jl
 ```
 
-The window shows one note in two windows, and a counter. Change `mods/note.js`, `mods/counter.html`
-or `views.jl` while it is open, and save: the windows of that type draw again. If a mod names a type
-that Julia does not have yet, it waits until Revise loads the type.
+The window shows one counter in two windows. "Open view" then offers "Note", which `mods/note.js`
+declares. Change `mods/note.js`, `mods/counter.html` or `views.jl` while it is open, and save: the
+windows of that type draw again. If a mod names a Julia type that does not exist yet, it waits until
+Revise loads the type.
 
 ## Add a renderer
 

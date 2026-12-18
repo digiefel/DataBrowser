@@ -9,8 +9,11 @@
 // A mod that is a folder is an HTML mod, the page `index.html` in it. The page loads the other files
 // of the folder by their paths, such as `<script src="x.js">`, from the address `/mods/typst/` at
 // which the window serves the folder.
-// A mod is for one view type of the host, by the name of the Julia type, and replaces the renderer
-// that DataBrowserLive has for the kind of that type. A mod for a type that the host does not have
+// A mod is for one view type of the host, by its name, and replaces the renderer that
+// DataBrowserLive has for the kind of that type. A mod that gives the starting value of each state of
+// its views, as `state` of a JavaScript mod or `<meta name="databrowser-state">` of an HTML mod,
+// describes a view type of its own to the host, with the request `viewtype.describe`, each time it
+// loads. A mod for a type that the host does not have
 // yet waits for it: the host lists its view types again when Revise loads a new one.
 //
 // A JavaScript mod exports one object, `{ view, render }`, where `render(el, rt, view)` draws as a
@@ -39,13 +42,18 @@ function use(kind: string, draw: Renderer | undefined) {
   window.dispatchEvent(new CustomEvent(RENDERER_CHANGED, { detail: kind }))
 }
 
+// What a mod gives: the name of its view type, its renderer, and, for a mod that describes its view
+// type itself, the starting value of each state of its views, by name.
+type Loaded = { type: string; draw: Renderer; state?: Record<string, unknown> }
+
 // The renderer that a JavaScript mod gives, and the name of its view type.
-async function moduleMod(source: string): Promise<{ type: string; draw: Renderer }> {
+async function moduleMod(source: string): Promise<Loaded> {
   const url = URL.createObjectURL(new Blob([source], { type: 'text/javascript' }))
   try {
     const { default: mod } = await import(/* @vite-ignore */ url)
     if (typeof mod?.view !== 'string' || typeof mod?.render !== 'function') throw new Error('a mod exports { view, render }')
-    return { type: mod.view, draw: (el, rt, view) => mod.render(el, rt, view) }
+    if (mod.state !== undefined && (typeof mod.state !== 'object' || mod.state === null)) throw new Error('the state of a mod is an object')
+    return { type: mod.view, state: mod.state, draw: (el, rt, view) => mod.render(el, rt, view) }
   } finally {
     URL.revokeObjectURL(url)
   }
@@ -53,11 +61,14 @@ async function moduleMod(source: string): Promise<{ type: string; draw: Renderer
 
 // The renderer that an HTML mod gives, and the name of its view type. The page of a mod that is a
 // folder finds its other files at `base`, the address at which the window serves that folder.
-function pageMod(source: string, base?: string): { type: string; draw: Renderer } {
-  const type = new DOMParser().parseFromString(source, 'text/html').querySelector('meta[name="databrowser-view"]')?.getAttribute('content')
+function pageMod(source: string, base?: string): Loaded {
+  const head = new DOMParser().parseFromString(source, 'text/html')
+  const type = head.querySelector('meta[name="databrowser-view"]')?.getAttribute('content')
   if (!type) throw new Error('an HTML mod names its view type in <meta name="databrowser-view" content="...">')
+  const described = head.querySelector('meta[name="databrowser-state"]')?.getAttribute('content')
+  const state = described ? JSON.parse(described) : undefined
   const page = base ? `<base href="${base}">` + source : source
-  return { type, draw: (el, rt, view) => frame(el, rt, view, page) }
+  return { type, state, draw: (el, rt, view) => frame(el, rt, view, page) }
 }
 
 // Follow each file in the folder at `folder`, such as `file/mods/typst/`, and in its folders, and call
@@ -166,6 +177,12 @@ window.databrowser = (() => {
 })()
 `.replace(/<\/script/gi, '<\\/script')
 
+// `loaded`, after the host has the view type that it describes, when it gives the states of its views.
+async function described(rt: Runtime, loaded: Loaded): Promise<Loaded> {
+  if (loaded.state) await rt.request('viewtypes', 'viewtype.describe', { type: loaded.type, state: loaded.state })
+  return loaded
+}
+
 /**
  * Load the mods of the project, and follow the folder `mods`: a new or saved mod loads, and a mod
  * that goes away gives its kind back to the renderer that comes with DataBrowserLive.
@@ -219,7 +236,7 @@ export function loadMods(rt: Runtime) {
           const reply = await rt.read(`file/mods/${name}index.html`).catch(() => undefined)
           if (reply?.kind !== 'text' || !reply.text) return console.error(`The mod mods/${name} has no index.html`)
           try {
-            Object.assign(mod, pageMod(reply.text, new URL(`mods/${name}`, document.baseURI).href))
+            Object.assign(mod, await described(rt, pageMod(reply.text, new URL(`mods/${name}`, document.baseURI).href)))
           } catch (error) {
             return console.error(`The mod mods/${name} failed to load:`, error)
           }
@@ -232,7 +249,7 @@ export function loadMods(rt: Runtime) {
         const reply = await rt.read(`file/mods/${name}`)
         if (reply.kind !== 'text' || !reply.text) return
         try {
-          Object.assign(mod, name.endsWith('.js') ? await moduleMod(reply.text) : pageMod(reply.text))
+          Object.assign(mod, await described(rt, name.endsWith('.js') ? await moduleMod(reply.text) : pageMod(reply.text)))
         } catch (error) {
           console.error(`The mod mods/${name} failed to load:`, error)
           return

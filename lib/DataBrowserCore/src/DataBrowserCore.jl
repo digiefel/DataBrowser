@@ -42,6 +42,8 @@ using .Workspace:
     views,
     visualize!,
     unvisualize!,
+    ClientView,
+    describe_view!,
     subscribe,
     request,
     write!
@@ -81,6 +83,8 @@ export Computation,
     views,
     visualize!,
     unvisualize!,
+    ClientView,
+    describe_view!,
     subscribe,
     write!
 

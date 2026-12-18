@@ -279,13 +279,46 @@ role(::Type{<:Union{Nothing,ViewInput}}) = "input"
 role(::Type{<:Union{ViewOutput,SelectionOutput}}) = "output"
 role(::Type) = "state"
 
+"""
+    ClientView(type, kind, states)
+
+A view of a view type that a client describes, with no Julia type behind it, such as a mod of
+DataBrowserLive that keeps a file name: `ClientView("Typst", :Typst, [:file => ""])`. `type` is the
+name that the client gives the type, `kind` the kind of its views, and `states` the name and the
+starting value of each state. The workspace keeps such a view as it keeps a view of a Julia type:
+each state has its address `view/<id>/state/<name>`, the windows of the view share it, and
+`databrowser.toml` saves it. A client describes the type with [`describe_view!`](@ref). The view has
+no content of its own: its client draws it from its states.
+"""
+struct ClientView <: AbstractView
+    type::String
+    kind::Symbol
+    states::Vector{Pair{Symbol,Any}}
+end
+DataBrowserAPI.kind(view::ClientView) = view.kind
+DataBrowserAPI.label(view::ClientView) = view.type
+
+# The fields of `view`: the name, the type and the value of each of its inputs, outputs and states.
+# A view of a Julia type has the fields of the type, and a `ClientView` has one state of the type
+# `Any` for each state that its client gave.
+view_fields(view::AbstractView) = [(name, F, getfield(view, name)) for (name, F) in zip(fieldnames(typeof(view)), fieldtypes(typeof(view)))]
+view_fields(view::ClientView) = [(name, Any, value) for (name, value) in view.states]
+
+# `view` with `values` in place of the values of its fields, in the order of `view_fields`.
+with_fields(view::AbstractView, values) = typeof(view)(values...)
+with_fields(view::ClientView, values) = ClientView(view.type, view.kind, [name => value for ((name, _), value) in zip(view.states, values)])
+
+# The field `name` of `view`, as `view_fields` gives it, or `nothing` when `view` has no such field.
+view_field(view::AbstractView, name::Symbol) = (found = findfirst(field -> field[1] === name, view_fields(view))) === nothing ? nothing : view_fields(view)[found]
+
 # The view and the name of the field at `address`, such as "view/metadata1/input/items". The caller
 # holds the lock of the views.
 function located(views::Views, address::AbstractString)
     parts = split(address, '/')
     view = length(parts) == 4 && parts[1] == "view" ? get(views.views, parts[2], nothing) : nothing
     name = view === nothing ? :none : Symbol(parts[4])
-    view !== nothing && hasfield(typeof(view), name) && role(fieldtype(typeof(view), name)) == parts[3] && getfield(view, name) !== nothing ||
+    field = view === nothing ? nothing : view_field(view, name)
+    field !== nothing && role(field[2]) == parts[3] && field[3] !== nothing ||
         error("The workspace has no value at the address '$address'")
     return view, name
 end
@@ -367,9 +400,9 @@ function visualize!(workspace::Workspace, view::AbstractView; id::Union{Nothing,
         end
         haskey(views.views, id) || push!(views.order, id)
         before = get(views.views, id, nothing)
-        for (name, output) in ((name, getfield(view, name)) for name in fieldnames(typeof(view)))
+        for (name, _, output) in view_fields(view)
             output isa SelectionOutput && !isempty(output.members) || continue
-            earlier = before !== nothing && hasfield(typeof(before), name) ? getfield(before, name) : nothing
+            earlier = before === nothing ? nothing : something(view_field(before, name), (nothing, nothing, nothing))[3]
             earlier isa SelectionOutput && earlier.start == output.start || push!(starts, "view/$id/output/$name" => output.members)
         end
         views.views[id] = view
@@ -377,14 +410,15 @@ function visualize!(workspace::Workspace, view::AbstractView; id::Union{Nothing,
         label === nothing || isempty(label) || get!(views.values, "view/$id/label", String(label))
         ## Each state starts with the value of its field. A state that has a value of its type
         ## already keeps it, unless the view before was declared with another value.
-        for (name, T) in zip(fieldnames(typeof(view)), fieldtypes(typeof(view)))
+        for (name, T, value) in view_fields(view)
             address = "view/$id/$(role(T))/$name"
             ## An input counts as changed, for the subscribers of a view that `view` replaces.
             role(T) == "input" && raise!(views, address)
             role(T) == "state" || continue
-            declared = before !== nothing && hasfield(typeof(before), name) && !isequal(getfield(before, name), getfield(view, name))
+            earlier = before === nothing ? nothing : view_field(before, name)
+            declared = earlier !== nothing && !isequal(earlier[3], value)
             haskey(views.values, address) && views.values[address] isa T && !declared && continue
-            views.values[address] = getfield(view, name)
+            views.values[address] = value
             raise!(views, address)
         end
         raise!(views, "view/$id")
@@ -459,7 +493,7 @@ function unvisualize!(workspace::Workspace, id::AbstractString)::Dict{String,Any
         filter!(!=(id), views.order)
         delete!(views.values, "view/$id/label")
         ## The revisions stay, so that a view added later under the same id counts on from them.
-        for (name, T) in zip(fieldnames(typeof(view)), fieldtypes(typeof(view)))
+        for (name, T, _) in view_fields(view)
             address = "view/$id/$(role(T))/$name"
             delete!(views.values, address)
         end
@@ -472,6 +506,35 @@ function unvisualize!(workspace::Workspace, id::AbstractString)::Dict{String,Any
     notify(views.event)
     notify(views.changed)
     return removed
+end
+
+"""
+    describe_view!(workspace, type, kind, states) -> Nothing
+
+Add the view type that a client describes, such as a mod of DataBrowserLive: its name `type`, the
+kind of its views, and the name and starting value of each state, as in
+`describe_view!(workspace, "Typst", :Typst, [:file => ""])`. From then on its views are
+[`ClientView`](@ref)s, which the workspace keeps, shares between windows and saves as it does the
+views of a Julia type: `viewtypes` lists the type, and the request `view.add` adds a view of it.
+
+A description of a type that the workspace has already replaces it. Each view of the type then
+takes the new states, and keeps the value of each state that the description before gave the same
+starting value, as when a script calls `visualize!` again with a changed view. A view that
+`databrowser.toml` keeps comes back when the description of its type arrives.
+"""
+function describe_view!(workspace::Workspace, type::AbstractString, kind::Symbol, states::AbstractVector{<:Pair{Symbol}})::Nothing
+    views, described = workspace.views, ClientView(String(type), kind, Pair{Symbol,Any}[states...])
+    existing, kept = @lock views.lock begin
+        views.described[described.type] = described
+        views.descriptions += 1
+        views.revisions["viewtypes"] = Int(Base.get_world_counter()) + views.descriptions
+        [x for (x, view) in views.views if view isa ClientView && view.type == described.type],
+        [x => entry for (x, entry) in views.lost if get(get(entry, "view", Dict()), "described", nothing) == described.type]
+    end
+    foreach(x -> visualize!(workspace, described; id=x), existing)
+    foreach(((x, entry),) -> visualize!(workspace, entry; id=x), kept)
+    notify(views.event)
+    return nothing
 end
 
 """
@@ -632,8 +695,7 @@ function tell!(views::Views, workspace::Workspace)::Nothing
             input isa Computed ? get(views.computed, input, nothing) : items(workspace, input)
         declared, taken, subscribed = @lock views.lock begin
             declared = [("view/$x/input/$name", input, origin(input))
-                for (x, view) in views.views for name in fieldnames(typeof(view))
-                for input in (getfield(view, name),) if input isa ViewInput]
+                for (x, view) in views.views for (name, _, input) in view_fields(view) if input isa ViewInput]
             taken = Dict{ViewInput,Any}(x => origin(x) for (_, input, _) in declared if input isa Computed for x in view_inputs(input))
             subscribed = unique!(Computed[input for (address, input, _) in declared if input isa Computed &&
                 any(subscription -> !(@atomic subscription.closed), get(views.subscriptions, address, ()))])
@@ -733,14 +795,14 @@ function tell!(views::Views, workspace::Workspace)::Nothing
                 views.revisions[address] = generation(workspace)
             end
             ## A view type that a package or a script defines is a new method of `kind`.
-            views.revisions["viewtypes"] = Int(Base.get_world_counter())
+            views.revisions["viewtypes"] = Int(Base.get_world_counter()) + views.descriptions
             for (address, input, _) in declared
                 input in moved && raise!(views, address)
             end
             ## The content of a view follows its inputs, or every item when the view has none.
             ## TODO: it does not follow the code of the method `read` of the view.
             for (x, view) in views.views
-                given = [input for name in fieldnames(typeof(view)) for input in (getfield(view, name),) if input isa ViewInput]
+                given = [input for (_, _, input) in view_fields(view) if input isa ViewInput]
                 (isempty(given) ? !isempty(changed) : any(in(moved), given)) && raise!(views, "view/$x/content")
             end
             closed = Set{String}()
@@ -1189,14 +1251,14 @@ function read(workspace::Workspace, address::AbstractString; path=(), rows=nothi
         declared = @lock views.lock [x => views.views[x] for x in views.order]
         total, declared = length(declared), listed(declared)
         addresses(x, view, asked) = Dict{String,String}(String(name) => "view/$x/$asked/$name"
-            for (name, T) in zip(fieldnames(typeof(view)), fieldtypes(typeof(view))) if role(T) == asked && getfield(view, name) !== nothing)
+            for (name, T, value) in view_fields(view) if role(T) == asked && value !== nothing)
         labels = @lock views.lock String[view_label(views, x) for (x, _) in declared]
         table = (id=String[x for (x, _) in declared], label=labels, kind=String[String(kind(view)) for (_, view) in declared],
             inputs=[addresses(x, view, "input") for (x, view) in declared],
             outputs=[addresses(x, view, "output") for (x, view) in declared],
             state=[addresses(x, view, "state") for (x, view) in declared],
-            follows=[Dict{String,String}(String(name) => input.id for name in fieldnames(typeof(view))
-                for input in (getfield(view, name),) if input isa SelectedItems) for (_, view) in declared],
+            follows=[Dict{String,String}(String(name) => input.id for (name, _, input) in view_fields(view)
+                if input isa SelectedItems) for (_, view) in declared],
             selects=[Dict{String,Any}(String(found.name) => Dict("id" => found.id, "of" => found.type === SubItem ? "parts" : "items")
                 for found in selections(x, view)) for (x, view) in declared])
         found = (; kind=:views, table, total)
@@ -1214,6 +1276,9 @@ function read(workspace::Workspace, address::AbstractString; path=(), rows=nothi
             end
             sort!(types)
         end
+        ## The view types that clients described follow, by their names.
+        described = @lock views.lock sort!([String(view.kind) => name for (name, view) in views.described])
+        types = [types; described]
         found = part((; type=last.(types), kind=first.(types)); rows, columns)
     elseif address == "layout"
         value = @lock views.lock get(views.values, address, missing)
@@ -1305,7 +1370,7 @@ function read(workspace::Workspace, address::AbstractString; path=(), rows=nothi
         found = part((; key=String.(names), number=Bool[nonmissingtype(eltype(cells[name])) <: Real for name in names], range=Bool[ranged(nonmissingtype(eltype(cells[name]))) for name in names]); rows, columns)
     else
         view, name = @lock views.lock located(views, address)
-        input = getfield(view, name)
+        input = view_field(view, name)[3]
         computed = input isa Computed ? (@lock views.lock get(views.computed, input, nothing)) : nothing
         working = input isa Computed && (computed === nothing || computed.working)
         computed === nothing || isempty(computed.failure) || error(computed.failure)
@@ -1367,13 +1432,12 @@ function contents(workspace::Workspace, x::AbstractString, given::NamedTuple)
     views = workspace.views
     view = @lock views.lock begin
         declared = get(() -> error("The workspace has no view '$x'"), views.views, x)
-        T = typeof(declared)
-        states = [name for (name, F) in zip(fieldnames(T), fieldtypes(T)) if role(F) == "state"]
+        states = [name for (name, F, _) in view_fields(declared) if role(F) == "state"]
         for name in keys(given)
             name in states || throw(ArgumentError("The view '$x' has no state '$name': its states are $(join(states, ", "))"))
         end
-        T((if !(name in states)
-            getfield(declared, name)
+        with_fields(declared, [if !(name in states)
+            value
         elseif haskey(given, name)
             try
                 taken_state(F, given[name])
@@ -1383,7 +1447,7 @@ function contents(workspace::Workspace, x::AbstractString, given::NamedTuple)
         else
             ## A copy, as a later write can change the same vector.
             copy_state(views.values["view/$x/state/$name"])
-        end for (name, F) in zip(fieldnames(T), fieldtypes(T)))...)
+        end for (name, F, value) in view_fields(declared)])
     end
     return with(() -> Base.invokelatest(read, workspace, view), READ_VIEW => String(x))
 end
@@ -1435,7 +1499,7 @@ type_name(workspace::Workspace, T::Type)::String = T <: AbstractDataItem ? Strin
 # its selection, and `type`, what it selects.
 selections(x::AbstractString, view::AbstractView) =
     [(; name, id=isempty(found.id) ? "view/$x/output/$name" : found.id, type=selected_type(found))
-     for name in fieldnames(typeof(view)) for found in (getfield(view, name),) if found isa SelectionOutput]
+     for (name, _, found) in view_fields(view) if found isa SelectionOutput]
 selected_type(::SelectionOutput{T}) where {T} = T
 
 # The selection of the output at `address`, as `selections` gives it, or `nothing` when the output
@@ -1450,13 +1514,21 @@ end
 # A view of the type `T` with its defaults, for a client that adds it beside views that use the
 # selection with the id `x`. Each input that has no items by default follows the selection. When
 # the selection holds items, each output for items shares it.
-function linked(workspace::Workspace, ::Type{T}, x::Union{Nothing,AbstractString})::T where {T<:AbstractView}
-    view, views = T(), workspace.views
+linked(workspace::Workspace, ::Type{T}, x::Union{Nothing,AbstractString}) where {T<:AbstractView} = linked(workspace, T(), x)
+
+# A view of the view type that `viewtypes` lists as `type`, with its defaults: a `ClientView` of a type
+# that a client described, or else the view that the keyword constructor of the Julia type makes.
+function default_view(workspace::Workspace, type::AbstractString)::AbstractView
+    described = @lock workspace.views.lock get(workspace.views.described, type, nothing)
+    return described === nothing ? named(type)() : described
+end
+function linked(workspace::Workspace, view::AbstractView, x::Union{Nothing,AbstractString})
+    views = workspace.views
     x === nothing && return view
     parts = @lock views.lock any(found.id == x && found.type === SubItem for (id, other) in views.views for found in selections(id, other))
-    return T((field isa FixedItems && isempty(field.ids) ? SelectedItems(x) :
+    return with_fields(view, [field isa FixedItems && isempty(field.ids) ? SelectedItems(x) :
         field isa SelectionOutput{AbstractDataItem} && !parts ? SelectionOutput{AbstractDataItem}(x, String[], "") : field
-        for field in (getfield(view, name) for name in fieldnames(T)))...)
+        for (_, _, field) in view_fields(view)])
 end
 
 # The ids of the selections that the views use, as their own or a shared one, or as an input.
@@ -1464,8 +1536,7 @@ function used_selections(views::Views)::Set{String}
     used = Set{String}()
     for (x, view) in views.views
         union!(used, (found.id for found in selections(x, view)))
-        for name in fieldnames(typeof(view))
-            input = getfield(view, name)
+        for (_, _, input) in view_fields(view)
             input isa ViewInput && union!(used, (found.id for found in view_inputs(input) if found isa SelectedItems))
         end
     end
@@ -1710,8 +1781,9 @@ function write!(workspace::Workspace, address::AbstractString, value)::Nothing
             raise!(views, "views")
         else
             view, name = located(views, address)
-            T, part = fieldtype(typeof(view), name), split(address, '/')[3]
-            part == "input" && error("'$address' is an input, which takes its value from $(getfield(view, name))")
+            _, T, given = view_field(view, name)
+            part = split(address, '/')[3]
+            part == "input" && error("'$address' is an input, which takes its value from $given")
             x = split(address, '/')[2]
             named = view_label(views, x)
             views.values[address] = T === ViewOutput ? value : taken_state(T, value)
@@ -1754,9 +1826,8 @@ end
 # The view `x` with the current value of each of its states. Under the lock of `views`.
 function current_view(views::Views, x::AbstractString)::AbstractView
     declared = views.views[x]
-    T = typeof(declared)
-    return T((role(F) == "state" ? get(views.values, "view/$x/state/$name", getfield(declared, name)) : getfield(declared, name)
-        for (name, F) in zip(fieldnames(T), fieldtypes(T)))...)
+    return with_fields(declared, [role(F) == "state" ? get(views.values, "view/$x/state/$name", value) : value
+        for (name, F, value) in view_fields(declared)])
 end
 
 # The label of the view `x`: the one written to its address `view/<x>/label`, or the name that
@@ -1881,6 +1952,7 @@ function stored(value)
 end
 
 # The field of a view that holds a selection has a type of its own, so its table needs no `type`.
+stored(view::ClientView) = Dict{String,Any}("described" => view.type)
 stored(output::SelectionOutput) = Dict{String,Any}("id" => output.id, "start" => output.start)
 
 # The type or the function with the name `name`, such as "DataBrowserAPI.Link", searched in the
@@ -1914,6 +1986,7 @@ end
 # from. After such a repair, the views are marked as changed, so the workspace writes the file again.
 function restored(views::Views, entry::AbstractDict, whose::AbstractString)
     declared = get(entry, "view", Dict{String,Any}())
+    haskey(declared, "described") && return restored_described(views, entry, declared["described"])
     T = try
         named(declared["type"])
     catch
@@ -1960,12 +2033,27 @@ function restored(views::Views, entry::AbstractDict, whose::AbstractString)
     return view, values
 end
 
+# A view of the type that a client described under the name `type`, from what `entry` keeps, as
+# `restored` gives it, or `nothing` while no client has described that type. A state that `entry`
+# does not keep takes its starting value.
+function restored_described(views::Views, entry::AbstractDict, type::AbstractString)
+    view = get(views.described, type, nothing)
+    view === nothing && return nothing
+    values, written = Dict{String,Any}(), get(entry, "state", Dict())
+    for (name, value) in view.states
+        values["state/$name"] = get(written, String(name), value)
+    end
+    haskey(entry, "label") && (values["label"] = entry["label"])
+    return view, values
+end
+
 # The views of `project` in the `databrowser.toml` of `folder`, with their values and revisions.
 # A view whose type is not defined, such as one of a package that is not loaded yet, is not shown:
 # the file keeps it as it is until a view with its id replaces it.
 function Views(project::AbstractProject, folder::String)
     views = Views(ReentrantLock(), Dict{String,AbstractView}(), String[], Dict{String,Any}(), Dict{String,Int}(),
-        Dict{String,Vector{Subscription}}(), Dict{Computed,Any}(), Any[], Dict{String,Set{IdKey}}(), Pair{String,Any}[], Set{String}(), false, nothing => ComputationKey[], Base.Event(true), Base.Event(true), false, Dict{String,FileWatching.FolderMonitor}())
+        Dict{String,Vector{Subscription}}(), Dict{Computed,Any}(), Any[], Dict{String,Set{IdKey}}(), Pair{String,Any}[], Set{String}(), false, nothing => ComputationKey[], Base.Event(true), Base.Event(true), false, Dict{String,FileWatching.FolderMonitor}(),
+        Dict{String,AbstractView}(), 0)
     path = joinpath(folder, SETTINGS_FILENAME)
     table = isfile(path) ? get(TOML.parsefile(path), project_name(project), nothing) : nothing
     table === nothing && return views
@@ -2010,7 +2098,7 @@ function stored(workspace::Workspace, x::AbstractString; selections::Bool=true):
     haskey(views.values, "view/$x/label") && (entry["label"] = views.values["view/$x/label"])
     haskey(views.revisions, "view/$x") && (entry["revisions"]["view"] = views.revisions["view/$x"])
     haskey(views.revisions, "view/$x/label") && (entry["revisions"]["label"] = views.revisions["view/$x/label"])
-    for (name, T) in zip(fieldnames(typeof(view)), fieldtypes(typeof(view)))
+    for (name, T, _) in view_fields(view)
         part, address = role(T), "view/$x/$(role(T))/$name"
         haskey(views.revisions, address) && (get!(Dict{String,Any}, entry["revisions"], part)[String(name)] = views.revisions[address])
         T <: SelectionOutput && !selections && continue

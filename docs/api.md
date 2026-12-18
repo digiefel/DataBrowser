@@ -216,6 +216,8 @@ values of the inputs, outputs and state of a view by their addresses, as [Views]
 ```@docs
 DataBrowserCore.visualize!
 DataBrowserCore.unvisualize!
+DataBrowserCore.describe_view!
+DataBrowserCore.ClientView
 DataBrowserCore.views
 DataBrowserCore.ViewHandle
 DataBrowserCore.selection(::DataBrowserCore.ViewHandle)

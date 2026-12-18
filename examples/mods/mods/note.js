@@ -1,7 +1,9 @@
-// The mod of the view type `Note`: a text field that shows the state `text` of the view, and writes
-// each change of it. The windows of one note follow each other's changes.
+// The mod of the view type `Note`, which the mod describes itself: its views keep one state, `text`,
+// which starts empty. The mod draws a text field that shows `text`, and writes each change of it. The
+// windows of one note follow each other's changes.
 export default {
   view: 'Note',
+  state: { text: '' },
   render(el, rt, view) {
     const field = document.createElement('textarea')
     field.placeholder = 'Write a note'

@@ -101,7 +101,9 @@ A client shows a `NoteView` once it has a renderer for the kind `note`;
 [the runtime interface](runtime-interface.md#Writing-a-renderer) describes how to write one. In
 DataBrowserLive, a project gives that renderer as a *mod*, a file in the project's folder `mods` that
 names the view type it draws, and DataBrowserLive loads it again each time the file is saved. A mod
-can also replace the renderer of a view type that DataBrowser provides. The
+can also replace the renderer of a view type that DataBrowser provides, or declare a view type with
+no Julia code: it gives the starting value of each state, and the workspace keeps such views as
+[`ClientView`](@ref)s. The
 [README of DataBrowserLive](../lib/DataBrowserLive/README.md#mods) describes its two forms.
 
 DataBrowser provides these view types:

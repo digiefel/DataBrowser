@@ -2,11 +2,12 @@
 #
 #     julia --project=bench --threads=auto -i examples/mods/notes.jl
 #
-# The view types `Note` and `Counter` are in `views.jl`, and their mods are in the folder `mods`,
-# next to the `databrowser.toml` of this project: `mods/note.js` draws a note as a module in the web
-# client of DataBrowserLive, and `mods/counter.html` draws a counter as a whole page in a frame. Save a
-# change to any of the three files while the window is open, and the windows of that view type draw
-# again with it. Two windows of one view show the same state.
+# The mods are in the folder `mods`, next to the `databrowser.toml` of this project. `mods/counter.html`
+# draws a counter, whose view type `Counter` is in `views.jl`, as a whole page in a frame. `mods/note.js`
+# draws a note as a module in the web client of DataBrowserLive, and describes the view type `Note`
+# itself, with no Julia code: the command "Open view" offers "Note" once DataBrowserLive has loaded
+# the mod. Save a change to any of the three files while the window is open, and the windows of that
+# view type draw again with it. Two windows of one view show the same state.
 using DataBrowser, DataBrowserAPI, Revise
 using DataBrowser: visualize!, write!
 
@@ -20,11 +21,8 @@ DataBrowserAPI.project_folder(::ModsProject) = @__DIR__
 
 workspace = open_workspace(ModsProject(); cache=false)
 if isempty(read(workspace, "views").table.id)
-    visualize!(workspace, Note(); id="note")
     visualize!(workspace, Counter(); id="counter")
-    window(view) = (; id="w-$view", view)
-    split(direction, ratio, first, second) = (; split=direction, ratio, first, second)
-    write!(workspace, "layout", split("right", 0.5, split("down", 0.5, window("note"), (; id="w-note2", view="note")), window("counter")))
+    write!(workspace, "layout", (; split="right", ratio=0.5, first=(; id="w-counter", view="counter"), second=(; id="w-counter2", view="counter")))
 end
 
 browser = open_browser(workspace)
