@@ -12,9 +12,10 @@ revision, and computes it again when an argument or the code of `f` changes. Cal
 `read` and `process` are computations, and so is `evaluate(workspace, Computation(f, args...))`
 from a script. This page makes the computation the one way in which Core works out any value:
 
-- Every computation can have an *address*, such as `computation/together`, which clients read and
-  follow as they follow the addresses of views today. An input of a view names an address, so the
-  wrapper `Computed` goes away.
+- Every computation that a view or a client uses has an *address*, `computation/<key>`, which
+  clients read and follow as they follow the addresses of views today. An input of a view holds a
+  list of ids or a computation, such as the one that gives what the tree has selected, so the four
+  types of input of today go away.
 - A view is a Julia struct, with a method of `read` that returns what a window needs to draw. This
   page calls what the method returns the *content* of the view. The content is the result of a
   computation that Core keeps and computes again, as it does for `process`.
@@ -119,10 +120,10 @@ mesh. Data views have methods for those types. An item with a struct of its own 
 
 A field keeps the meaning it has today:
 
-- In a workspace view, a field of type `ViewInput` is an *input*, which says which items the view is
-  about, and a `SelectionOutput` field holds what is selected in the view. A field can also be a
-  `ViewOutput`, as today. An input is the selection of another view, a fixed list of ids, a `Link`
-  to an output, as today, or the address of a computation (section 3).
+- In a workspace view, an *input* is a field that says which items the view is about. It holds
+  either a list of ids or a `Computation` whose result is the items (section 3.1). A
+  `SelectionOutput` field holds what is selected in the view, and a field can also be a
+  `ViewOutput`, as today.
 - Every other field is *state*, such as the sort order or the range on screen. All fields of a data
   view are state. `SmartView` holds the items and the selection for its data views.
 
@@ -183,7 +184,7 @@ chose:
 
 ```julia
 Base.@kwdef struct SmartView <: AbstractView
-    items::ViewInput = FixedItems(String[])
+    items::Union{Vector{String},Computation} = String[]
     selection::SelectionOutput{SubItem} = SelectionOutput{SubItem}()
     views::Dict{String,AbstractDataView} = Dict{String,AbstractDataView}()   # by the name of a type of data
     first::Int = 1                   # the first item to show
@@ -305,32 +306,35 @@ so panning never loads them again. Views share those values, so a view must not 
 
 ## 3. Computations, and one request from the client to Julia and back
 
-### 3.1 An address for each computation
+### 3.1 An input is a computation
 
-Today, a script gives a view a computation of its own only as an input, `Computed(f, args...)`, and
-its result has only the address of that input, such as `view/table1/input/items`. A computation
+Today, an input field of a view holds one of four types, and Core has separate code for each:
+`FixedItems(ids)`, `SelectedItems` for the selection of another view, `Link` for another output of
+another view, and `Computed(f, args...)` for the result of a function. Only the result of a
+`Computed` has an address, the one of the input, such as `view/table1/input/items`. A computation
 that a script runs with `evaluate` has no address at all, so no client can read or follow it.
 
-In this proposal, a script adds a computation to the workspace under an id, as `visualize!` adds a
-view:
+In this proposal, an input field holds a list of ids or a `Computation`, and the four types go away.
+`selection(tree)` returns the computation whose result is what the tree has selected, and
+`output(plot, :brush)` the one whose result is the output `brush` of the view `plot`. Either can be
+an input of its own, or an argument of another computation:
 
 ```julia
 together(table) = unnest(; star = table.star, brightness = data(table).brightness)
-stars = compute!(workspace, Computation(together, selection(tree)); id="together")
-visualize!(workspace, SmartView(TableView(); items=stars))
+visualize!(workspace, SmartView(TableView(); items=Computation(together, selection(tree))))
+visualize!(workspace, MetadataTable(; items=selection(tree)))
 ```
 
-`compute!` returns an input that refers to the address `computation/together`, as `selection(tree)`
-refers to the selection of the tree. The arguments of the computation are what `Computed` takes
-today: values, other computations and inputs, such as a selection or a `Link`. Any number of views
-can take the same computation as input, and a client reads and follows `computation/together` as
-it follows any other address: `read` gives the last result that is ready, with `working=true` while
-a newer one is computed. The address `computations` lists the computations that were added, as
-`views` lists the views.
+Core gives each computation the address `computation/<key>`, where the key is the one that the
+catalog gives each computation today. Two views that take the same function with the same arguments
+take the same computation, so Core computes it once. A client reads and follows the address as it
+follows any other: `read` gives the last result that is ready, with `working=true` while a newer one
+is computed. The address `computations` lists the computations that views or clients use.
 
-Core computes an added computation while a window or a script asks for its result, as it computes
-a call of `process` today. Its store keeps the result, and `databrowser.toml` saves the computation,
-with its function by name, so that it returns when the workspace reopens. This is the
+Core computes such a computation while a window or a script asks for its result, as it computes a
+call of `process` today. Its store keeps the result, and `databrowser.toml` saves the computation
+with the view that takes it, with its function by name, so that it returns when the workspace
+reopens. This is the
 "free-standing computation" of the [embeddable visualization plan](DataBrowser%20embeddable%20visualization%20plan.md): a node whose inputs are other
 computations, single items or whole collections.
 
@@ -367,9 +371,12 @@ functions of a filter are called by name in the same way (section 4.1):
 
 ```json
 {"op": "request", "id": 3, "address": "computations", "name": "computation.add",
- "arguments": {"id": "together", "function": "Main.together",
-               "args": [{"input": "view/tree/output/selection"}]}}
+ "arguments": {"function": "Main.together",
+               "args": [{"address": "view/tree/output/selection"}]}}
 ```
+
+The reply is the address of the computation, `computation/<key>`, which the client can then give to
+an input of a view.
 
 Some host functions take a description of the work as text or as plain values, which a client can
 build from what a person picks. The sort and the filter of a view are such descriptions: SQL text,
@@ -683,7 +690,7 @@ and runs its fits in the workspace, so it needs the workspace. Its Julia part is
 
 ```julia
 Base.@kwdef struct PlotView <: AbstractView
-    items::ViewInput = FixedItems(String[])
+    items::Union{Vector{String},Computation} = String[]
     plot::Union{String,Graphic} = ""            # as today: a label, or a plot made by `@plot`
     limits::Vector{Vector{Float64}} = []        # for each axis: x from, x to, y from, y to; empty is automatic
     mime::String = ""                           # with a MIME type, return the bytes of a file instead
@@ -758,7 +765,7 @@ each value of `brightness` gets its item's value of `star`:
 
 ```julia
 together(table) = unnest(; star = table.star, brightness = data(table).brightness)
-stars = compute!(workspace, Computation(together, selection(tree)); id="together")
+stars = Computation(together, selection(tree))
 visualize!(workspace, SmartView(TableView(); items=stars))
 ```
 
@@ -771,7 +778,7 @@ screen, and shows each item in the color of its metadata:
 
 ```julia
 Base.@kwdef struct SignalsView <: AbstractView
-    items::ViewInput = FixedItems(String[])
+    items::Union{Vector{String},Computation} = String[]
     color::Symbol = :label                      # the metadata key, or the column, of the colors
     from::Float64 = 1
     to::Float64 = Inf
@@ -939,13 +946,13 @@ DBLive. Signing in to the site happens in the web view, whose profile keeps it.
 
 | Where | Change | Deleted |
 | --- | --- | --- |
-| DataBrowserAPI | `AbstractDataView` and its default method; `compute!` | `kind`, `cast`, `Computed` |
-| Core | ordinary `read` methods for its data views; the content of each view as a computation that Core keeps; addresses for added computations, the address `computations` and the request `computation.add`; the address for data; `workspace[input]`, and `members`, `groups` and `items` as described above; conditions in Julia, `search`, and named functions in SQL; values for views kept up to a total size, and wrapped once as a table if they are one; an end to waits for replaced reads | reading an input by its address; the keywords of `read` that slice values or turn them into others (`rows`, `columns`, `ranges`, `mime` and `as`), and `part`, which does the slicing, where workspace addresses don't use them; the input of a `Computed`; the fields `items` and `selection` of `TableView`, and `items` of the other views that show data; `expanded` of `SmartView`, which its `StructureView` keeps instead |
+| DataBrowserAPI | `AbstractDataView` and its default method; `output(view, name)` | `kind`, `cast`, `ViewInput`, `FixedItems`, `SelectedItems`, `Link`, `Computed` |
+| Core | ordinary `read` methods for its data views; the content of each view as a computation that Core keeps; the address `computation/<key>` of each computation that a view or a client uses, the address `computations` and the request `computation.add`; the address for data; `workspace[input]`, and `members`, `groups` and `items` as described above; conditions in Julia, `search`, and named functions in SQL; values for views kept up to a total size, and wrapped once as a table if they are one; an end to waits for replaced reads | reading an input by its address; the keywords of `read` that slice values or turn them into others (`rows`, `columns`, `ranges`, `mime` and `as`), and `part`, which does the slicing, where workspace addresses don't use them; the separate code for each type of input; the fields `items` and `selection` of `TableView`, and `items` of the other views that show data; `expanded` of `SmartView`, which its `StructureView` keeps instead |
 | the host | `state`, `replaces`, `known` and `unchanged`; replies to writes; typed arrays and figures in any content | `plot.open` for the id of a view: a plot window now opens for a figure |
 | DataBrowserPlots and Grafico | `PlotView` as a view with a `read` method, its `limits` and `mime`; `results` | the state field `plots` |
 | DBLive | `view` with its functions, for module and page mods; `export` and `commands` of a mod; extensions for other web apps; a picker for data views and one for conditions | `display`, `fits`, `as` and the empty read that tries out each value; the limit of 20 items, because `SmartView` reads them in pages |
 
-The existing functions `visualize!`, `select!`, `selection`, `Link` and selections of
+The existing functions `visualize!`, `select!`, `selection` and selections of
 parts of data still work as they do today. `SmartView` still highlights selected data, through the
 existing read of subitems at its data address, and sends the indices that the person selects. In a
 `SmartView`, the id of a section is the id of its item, or empty when a computation gives a single
@@ -989,8 +996,8 @@ be seen beside the tree in `examples/planets.jl`. A click on a star in the tree 
 the graph, and a click in the graph selects an item in the tree. An edit to either file shows up
 without a restart.
 
-After that, each step replaces part of today's code: computations with addresses in place of
-`Computed`, then conditions in Julia and `search`, then `SmartView` and the data views with the
+After that, each step replaces part of today's code: computations as inputs, in place of the four
+types of input, then conditions in Julia and `search`, then `SmartView` and the data views with the
 signal, and finally plots and their results.
 
 ## 9. Other models
