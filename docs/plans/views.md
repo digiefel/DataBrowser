@@ -855,10 +855,8 @@ window.
 ### 7.1 A mod in DBLive
 
 Core knows structs, methods of `read` and state. Any client can use them, and each client has its
-own renderers. DBLive loads the *mods* of a project, the renderers in its folder `mods`, while it
-runs: a module, or a page in a frame that reaches the workspace through a bridge. The README of
-DataBrowserLive describes both forms. The renderers that come with DBLive are to take the form of a
-module mod too.
+own renderers, and a project adds its own to DBLive as mods. The renderers that come with DBLive are
+to take the form of a mod too.
 
 Core has no mods. Its part is the Julia code: a package or script defines the struct and the method,
 and Revise loads each change. A mod connects drawing code to those Julia functions: a call of
@@ -866,8 +864,7 @@ and Revise loads each change. A mod connects drawing code to those Julia functio
 workspace is open. If Core also had mods, it would need its own way to load code, beside the one
 that Julia already has.
 
-A module mod exports `{ view, render }` today, where `render(el, rt, view)` gets the runtime and the
-addresses of the view. The object gets these changes:
+The object that a mod exports gets these keys:
 
 | Key | Required? | What it is, and why it is there |
 | --- | --- | --- |

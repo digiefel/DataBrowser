@@ -98,7 +98,11 @@ in the field. When a view was saved before its type got a
 new field, the workspace gives that field the value of `NoteView()` as it opens the view again.
 
 A client shows a `NoteView` once it has a renderer for the kind `note`;
-[the runtime interface](runtime-interface.md#Writing-a-renderer) describes how to write one.
+[the runtime interface](runtime-interface.md#Writing-a-renderer) describes how to write one. In
+DataBrowserLive, a project gives that renderer as a *mod*, a file in the project's folder `mods` that
+names the view type it draws, and DataBrowserLive loads it again each time the file is saved. A mod
+can also replace the renderer of a view type that DataBrowser provides. The
+[README of DataBrowserLive](../lib/DataBrowserLive/README.md#mods) describes its two forms.
 
 DataBrowser provides these view types:
 
