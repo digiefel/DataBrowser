@@ -1,7 +1,7 @@
 # Put the web viewer of WgpuMakie, which draws the plots, into the folder `viewer`: `viewer.js`,
 # `pixels.js` and, in `module`, the WebAssembly module. `src/plot.ts` and `src/terminal.ts` import it.
 #
-#     julia --project=../bench copy-viewer.jl
+#     julia --project=../../../bench copy-viewer.jl
 #
 # The viewer comes from the WgpuMakie of the given Julia environment, so it reads the messages of
 # the same version of WgpuMakie as the Julia host:

@@ -602,7 +602,7 @@ browser = open_browser(workspace)
 To start a client yourself, such as the page in a browser, call `DataBrowser.serve(workspace)` in
 place of `open_browser`, and connect the client to the address that `DataBrowser.address(server)` gives, such as
 `ws://127.0.0.1:40123/3f9c…`. [The runtime interface](runtime-interface.md) describes how a client connects, and
-`DataBrowserLive/README.md` shows how to start one.
+`lib/DataBrowserLive/README.md` shows how to start one.
 
 The client shows each view in a *window*, a part of the screen with a title bar, and a view lives
 as long as a window shows it. A view that a script adds with `visualize!` gets a window, and
@@ -613,7 +613,7 @@ window with a new one: choosing `plot` adds a plot view. The client offers each 
 that a view type of the workspace declares and that the client has a renderer for, so a view type
 that a script defines while the client runs joins the list. The client keeps the arrangement of
 its windows at the address `layout`, so the arrangement is the same after a restart.
-`DataBrowserLive/README.md` lists the commands and the keys of the client.
+`lib/DataBrowserLive/README.md` lists the commands and the keys of the client.
 
 A window can also show a *terminal*, a shell of the user that starts in the folder of the
 workspace. The command `terminal.new` (Alt+T) opens one in a new window, and closing its last

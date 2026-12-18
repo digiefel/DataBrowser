@@ -10,7 +10,7 @@ LibGhostty = "08e2f1e5-3231-41f2-9243-f84e401e8d8b"
 Reseau = "802f3686-a58f-41ce-bb0c-3c43c75bba36"
 
 [sources]
-RuntimeTransport = {path = "../RuntimeTransport"}
+RuntimeTransport = {path = "../../RuntimeTransport"}
 LibGhostty = {rev = "v0.1.0", url = "https://github.com/digiefel/LibGhostty.jl"}
 
 [compat]

@@ -1,7 +1,4 @@
 node_modules/
 viewer/
 dist/
-src-tauri/target/
-src-tauri/gen/
 src/ghostty-vt.wasm
-build/

@@ -1,14 +1,14 @@
-# The page of DataBrowserLive, which shows a workspace in a window of the desktop app DataBrowserLive.
-# Pkg installs the page and the desktop app as an artifact, which the workflow `build` of the
+# The web client of DataBrowserLive, which shows a workspace in a window of the desktop app DataBrowserLive.
+# Pkg installs the web client and the desktop app as an artifact, which the workflow `build` of the
 # repository builds for each version:
 #
 #     version in Project.toml ── GitHub Actions ──▶ release v<version> ──▶ Artifacts.toml ──▶ Pkg
 #
-# To try a page or a desktop app built from this repository, point the artifact `databrowser_live`
+# To try a web client or a desktop app built from this repository, point the artifact `databrowser_live`
 # at the folder of that build in the `Overrides.toml` of a Julia depot, as for any artifact.
 
-# The folder of the page: `index.html` and the files that it loads.
-page()::String = joinpath(artifact"databrowser_live", "page")
+# The folder of the web client, which each window loads: `index.html` and the files that it loads.
+web_client()::String = joinpath(artifact"databrowser_live", "page")
 
 # The folder where the terminals of a project keep their snapshots, in the first Julia depot, so that
 # nothing appears in the folder of the project. Its name is a hash of the folder of the project and
@@ -235,7 +235,7 @@ close(browser)
 A workspace that has no view gets four: a `TreeView` with the id `tree`, a `MetadataTable` with the
 id `metadata`, a `PlotView` with the id `plot` and a `SmartView` with the id `data`. The tree and
 the table show every item and select together, and the two others show the selected items. `open_browser` then calls
-[`serve`](@ref), which the page connects to.
+[`serve`](@ref), which the web client connects to.
 
 `close` on the returned `Browser` closes the window and ends the server. Closing the window
 ends the server too, and the end of the Julia process closes the window. After the last window of
@@ -243,9 +243,8 @@ this Julia process closes, the desktop app ends, and the processes of its termin
 output of each terminal stays in a folder of the first Julia depot, `databrowser/terminals`, and the
 views stay in the workspace, so the next `open_browser` shows them as they were.
 
-Pkg installs the page and the desktop app with DataBrowser. When DataBrowser runs from a checkout of
-its repository, `open_browser` shows the page built in `DataBrowserLive/dist` and runs the desktop
-app from its source.
+Pkg installs the desktop app and its web client with DataBrowser, as the artifact `databrowser_live`
+(`lib/DataBrowserLive/README.md` says how to point it at a local build).
 """
 function open_browser(workspace)::Browser
     if isempty(read(workspace, "views").table.id)
@@ -262,7 +261,7 @@ function open_browser(workspace)::Browser
         script = "window.databrowser = '$(address(server))'; window.databrowserTerminals = '$(app.address)'; " *
                  "window.databrowserFolder = $(JSON.json(folder)); " *
                  "window.databrowserTerminalOutputs = $(JSON.json(terminal_outputs(workspace)))"
-        request(app, "window/", "window.open", Dict{String,Any}("folder" => page(), "script" => script, "title" => "DataBrowser"))
+        request(app, "window/", "window.open", Dict{String,Any}("folder" => web_client(), "script" => script, "title" => "DataBrowser"))
     catch
         release(app)
         close(server)

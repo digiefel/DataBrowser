@@ -63,22 +63,22 @@ jobs:
         with:
           node-version: 24
       - run: npm ci
-        working-directory: DataBrowserLive
+        working-directory: lib/DataBrowserLive/web
       # The page gets the viewer of the WgpuMakie that users install, from the environment of the
       # package, in place of the development environment that `npm run build` uses.
       - name: Build the page
         run: |
-          julia --startup-file=no --project=.. copy-viewer.jl
+          julia --startup-file=no --project=../../.. copy-viewer.jl
           npm run build --ignore-scripts
-        working-directory: DataBrowserLive
+        working-directory: lib/DataBrowserLive/web
       - name: Compile the program with juliac --trim=safe
         run: |
-          julia --startup-file=no --project=DataBrowserLive/desktop -e 'using Pkg; Pkg.instantiate()'
+          julia --startup-file=no --project=lib/DataBrowserLive -e 'using Pkg; Pkg.instantiate()'
           julia --startup-file=no --project=juliac -e 'using Pkg; Pkg.add("JuliaC")'
           julia --startup-file=no --project=juliac -e 'using JuliaC; JuliaC.main(ARGS)' -- \
-            --output-exe databrowser-live --trim=safe --experimental --jl-option threads=2 --bundle bundle DataBrowserLive/desktop
+            --output-exe databrowser-live --trim=safe --experimental --jl-option threads=2 --bundle bundle lib/DataBrowserLive
       - run: |
-          cp -r DataBrowserLive/dist bundle/page
+          cp -r lib/DataBrowserLive/web/dist bundle/page
           tar -czf databrowser-live-${{ matrix.platform }}.tar.gz -C bundle .
       - uses: actions/upload-artifact@v4
         with:
