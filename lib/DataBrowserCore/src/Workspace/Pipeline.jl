@@ -126,12 +126,19 @@ function upsert_source_item!(workspace::Workspace, opened::OpenSource, source_it
     x = get!(catalog.ids, id(source_item))
     at = stable_hash(repr(fingerprint(source_item)))
     push!(opened.reported, x.index)
+    push!(opened.seen, x.index)
     ## The catalog keeps the type of the source item; `watch!` wrote the source item to its store.
     catalog.source_item[x] = typeof(source_item)
     catalog.owner[x] == opened.idkey || (catalog.owner[x] = opened.idkey)
-    ## The computations that lost this source item can run again: its store has it now.
-    isempty(catalog.lost) || filter!(((_, lost),) -> lost != id(source_item), catalog.lost)
     c = catalog.read[x]
+    ## The computations that lost this source item can run again: its store has it now. The read
+    ## runs with the want below; any other, such as a process whose input left its store, runs again
+    ## here, since no new version of its input comes when the fingerprint is the same.
+    isempty(catalog.lost) || for (lost, lost_id) in collect(catalog.lost)
+        lost_id == id(source_item) || continue
+        delete!(catalog.lost, lost)
+        lost == c || run_again!(workspace, lost)
+    end
     if c == NO_COMPUTATION
         c = add_read!(workspace, x)
     elseif catalog.fingerprint[x] != at
@@ -218,8 +225,9 @@ function upsert_batch!(workspace::Workspace, opened::OpenSource, upserts::Abstra
         catalog.owner[x] == opened.idkey && return true
         opened.added = true
         catalog.owner[x] == NO_ID && return true
-        ## The source that has the id did not report it in this session.
-        any(other -> other.idkey == catalog.owner[x] && x.index in other.reported, workspace.sources) || (push!(moved, x); return true)
+        ## The source that has the id did not report it in this session. A complete batch empties
+        ## `reported`, so `seen` keeps what each source reported since it opened.
+        any(other -> other.idkey == catalog.owner[x] && x.index in other.seen, workspace.sources) || (push!(moved, x); return true)
         ## TODO: once the other source removes its source item, this one stays unread until its
         ## source reports it again.
         push!(opened.conflicts, x.index)
@@ -265,9 +273,11 @@ function apply!(workspace::Workspace, opened::OpenSource, changes::SourceChanges
         !isnone(x) && catalog.owner[x] == opened.idkey
     end
     foreach(x -> remove_source_item!(workspace, x), removals)
+    foreach(x -> delete!(opened.seen, catalog.ids[x].index), removals)
     upserts = upsert_batch!(workspace, opened, changes.upserts)
     if changes.complete
         foreach(x -> remove_source_item!(workspace, x), gone)
+        foreach(x -> isnone(catalog.ids[x]) || delete!(opened.seen, catalog.ids[x].index), gone)
         intersect!(opened.conflicts, opened.reported)
         empty!(opened.reported)
         opened.listed = true

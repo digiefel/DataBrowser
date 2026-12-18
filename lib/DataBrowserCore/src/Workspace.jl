@@ -272,7 +272,7 @@ function Catalog()
         lists=Tuple{UInt8,Int32,Int32}[],
         written=(; items, computations, edges, values, notes=Set{ComputationKey}(), members=Set{Tuple{IdKey,IdKey}}(),
             taken=Set{Tuple{ComputationKey,IdKey}}(), coded=Set{Tuple{Tuple{UInt8,Int32,Int32},ComputationKey}}(),
-            selections=Set{IdKey}()),
+            selections=Set{IdKey}(), sources=String[]),
     )
     return Catalog((fields[name] for name in fieldnames(Catalog))...)
 end
@@ -520,7 +520,8 @@ Trees() = Trees(Dict{String,ViewOrder}(), Dict{Type,Bool}(), false, nothing, 0, 
 
 A source of the project while the project is open: the source as `open_source` gave it, and the
 key of its id; the id keys of the source items that it reported since its last complete batch
-(see `SourceChanges`), and those that are not read, because another source has their ids; whether
+(see `SourceChanges`), those that it reported in this session and still has, and those that are
+not read, because another source has their ids; whether
 it reported a source item that its list lacks, since the last batch; whether it sent a complete
 batch yet, or stopped; its error,
 the last failure that it reported until its next batch, which says whether it has source items that
@@ -531,6 +532,7 @@ mutable struct OpenSource
     const idkey::IdKey
     ## TODO(typed keys): the id keys as integers, which a `BitSet` holds.
     const reported::BitSet
+    const seen::BitSet
     const conflicts::BitSet
     added::Bool
     listed::Bool
@@ -538,7 +540,7 @@ mutable struct OpenSource
     const gives_again::Bool
 end
 OpenSource(source::AbstractDataSource, idkey::IdKey) =
-    OpenSource(source, idkey, BitSet(), BitSet(), false, false, "", Base.invokelatest(which, read, Tuple{typeof(source),Vector{String}}) !==
+    OpenSource(source, idkey, BitSet(), BitSet(), BitSet(), false, false, "", Base.invokelatest(which, read, Tuple{typeof(source),Vector{String}}) !==
         which(read, Tuple{AbstractDataSource,Vector{String}}))
 
 """
@@ -690,8 +692,11 @@ function finish_opening!(workspace::Workspace)::Nothing
     ## The source items of the sources that the project no longer has leave. Finding them reads
     ## the owner of every item, so it happens only when a source that the catalog saved at the last
     ## opening left, in batches between the other work of the bookkeeper.
-    left = catalog_file === nothing ? Int32[] : setdiff(saved_sources!(catalog_file, workspace.sources), (opened.idkey.index for opened in workspace.sources))
+    left = catalog_file === nothing ? Int32[] : setdiff(saved_sources(catalog_file), (opened.idkey.index for opened in workspace.sources))
     next = Int32(isempty(left) ? length(catalog.ids) + 1 : 1)
+    ## The catalog saves the new list of sources in the same batch as the last removal of an item of
+    ## a source that left, so that a session that ends before removes the rest at the next opening.
+    save_sources!() = push!(empty!(catalog.written.sources), join((opened.idkey.index for opened in workspace.sources), ','))
     function leave_batch()
         stop = time_ns() + SLICE_NS
         while next <= length(catalog.ids) && time_ns() < stop
@@ -700,10 +705,10 @@ function finish_opening!(workspace::Workspace)::Nothing
                 remove_source_item!(workspace, catalog.ids[x])
             next += Int32(1)
         end
-        next <= length(catalog.ids) && post!(leave_batch, workspace)
+        next <= length(catalog.ids) ? post!(leave_batch, workspace) : save_sources!()
         return nothing
     end
-    isempty(left) || post!(leave_batch, workspace)
+    isempty(left) ? save_sources!() : post!(leave_batch, workspace)
     ## Each view that `databrowser.toml` kept follows its states.
     foreach(id -> stated!(workspace, id, workspace.views.views[id]), workspace.views.order)
     catalog_file === nothing || restore_selections!(workspace)

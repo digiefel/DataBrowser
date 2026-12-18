@@ -245,6 +245,42 @@ DataBrowserAPI.read(::LateProject, source::EngineSource, item::EngineSourceItem)
     end
 end
 
+# An item whose `isequal` compares only its data, as a project may define it.
+struct DataOnlyItem <: AbstractDataItem
+    key::String
+    data::Any
+    meta::Dict
+end
+DataBrowserAPI.id(i::DataOnlyItem) = i.key
+DataBrowserAPI.data(i::DataOnlyItem) = i.data
+DataBrowserAPI.metadata(i::DataOnlyItem) = i.meta
+DataBrowserAPI.reconstruct(::Type{DataOnlyItem}, key::AbstractString, data, meta::Dict) = DataOnlyItem(key, data, meta)
+Base.isequal(a::DataOnlyItem, b::DataOnlyItem) = a.key == b.key && isequal(a.data, b.data)
+Base.hash(i::DataOnlyItem, h::UInt) = hash(i.data, hash(i.key, h))
+struct DataOnlyProject <: AbstractProject end
+DataBrowserAPI.project_name(::DataOnlyProject) = "data only"
+DataBrowserAPI.sources(::DataOnlyProject) = [EngineSource("engine", 1, false)]
+DataBrowserAPI.eager(::DataOnlyProject, ::AbstractDataItem) = true
+DataBrowserAPI.storage(::DataOnlyProject, ::Type{DataOnlyItem}) = MemoryCache()
+DataBrowserAPI.read(::DataOnlyProject, source::EngineSource, item::EngineSourceItem) =
+    DataBrowserAPI.read(TypedProject(), source, item)
+
+@testset "a result isequal to the last one, with other metadata, replaces the value in its store" begin
+    @eval DataBrowserAPI.process(::DataOnlyProject, i::EngineItem{:read}) = DataOnlyItem("only", i.data, Dict(:phase => 1))
+    ws = W.open_workspace(DataOnlyProject(); cache=false)
+    try
+        settled(ws)
+        @test metadata(only(W.materialize_items(ws, ["only"])))[:phase] == 1
+        # Changed code gives a result with the same data and other metadata.
+        @eval DataBrowserAPI.process(::DataOnlyProject, i::EngineItem{:read}) = DataOnlyItem("only", i.data, Dict(:phase => 2))
+        @test timedwait(() -> get(W.metadata(ws, "only"), :phase, 0) == 2, 10) === :ok
+        settled(ws)
+        @test metadata(only(W.materialize_items(ws, ["only"])))[:phase] == 2
+    finally
+        W.close_workspace!(ws)
+    end
+end
+
 @testset "a process method changed for another project leaves the results current" begin
     calls = Threads.Atomic{Int}(0)
     project = ObservedProject(() -> Threads.atomic_add!(calls, 1), true)
@@ -694,6 +730,185 @@ DataBrowserAPI.eager(::StreamProject, ::EngineItem) = true
                 @test timedwait(() -> istaskdone(request), 20) === :ok
                 @test fetch(request) isa Exception
                 @test occursin("source item \"source\"", sprint(showerror, fetch(request)))
+            finally
+                W.close_workspace!(ws)
+            end
+        finally
+            Base.set_active_project(ENVIRONMENT)
+        end
+    end
+end
+
+# A stream whose source items have ids of their own, and which reports them when the test calls
+# `STREAM_REPORT[]`, such as a new source item in place of a lost one.
+struct NamedStreamItem <: AbstractDataSourceItem
+    name::String
+end
+struct NamedStream <: AbstractDataSource end
+struct NamedStreamProject <: AbstractProject end
+const STREAM_REPORT = Ref{Any}(nothing)
+DataBrowserAPI.id(::NamedStream) = "named stream"
+DataBrowserAPI.label(::NamedStream) = "named stream"
+DataBrowserAPI.id(s::NamedStreamItem) = s.name
+DataBrowserAPI.label(s::NamedStreamItem) = s.name
+DataBrowserAPI.fingerprint(s::NamedStreamItem) = s.name
+DataBrowserAPI.sources(::NamedStreamProject) = [NamedStream()]
+DataBrowserAPI.watch_source(::NamedStream, on_change; cancel_token) = (STREAM_REPORT[] = on_change; nothing)
+DataBrowserAPI.read(::NamedStreamProject, ::NamedStream, s::NamedStreamItem) = EngineItem("$(s.name)/read", (x=[1],), Dict())
+DataBrowserAPI.process(::NamedStreamProject, i::EngineItem{:read}) = EngineItem{:processed}(replace(i.key, "read" => "processed"), (x=i.data.x .* 2,), Dict())
+DataBrowserAPI.eager(::NamedStreamProject, ::EngineItem) = true
+
+@testset "a source item that leaves takes its lost read with it" begin
+    mktempdir() do depot
+        Base.set_active_project(joinpath(depot, "Project.toml"))
+        try
+            report(items...; removed=String[]) = STREAM_REPORT[](DataBrowserAPI.SourceChanges(NamedStreamItem[items...], removed))
+            ws = W.open_workspace(NamedStreamProject())
+            try
+                @test timedwait(() -> STREAM_REPORT[] !== nothing, 20) === :ok
+                report(NamedStreamItem("a"))
+                settled(ws)
+                @test data(only(W.materialize_items(ws, ["a/processed"]))).x == [2]
+            finally
+                W.close_workspace!(ws)
+            end
+            # In a new session the values of "a" are gone with the memory, and the stream does not
+            # report "a" again. A change of `read` runs the read of "a" again, which ends with
+            # `LostSourceItem`, so its request fails. Then "a" leaves and "b" comes.
+            STREAM_REPORT[] = nothing
+            @eval DataBrowserAPI.read(::NamedStreamProject, ::NamedStream, s::NamedStreamItem) = EngineItem("$(s.name)/read", (x=[1 + 0],), Dict())
+            ws = W.open_workspace(NamedStreamProject())
+            try
+                @test timedwait(() -> STREAM_REPORT[] !== nothing, 20) === :ok
+                settled(ws)
+                @test_throws Exception W.materialize_items(ws, ["a/processed"])
+                # The computations of "a" leave, and the next computation that takes the key of its
+                # read, such as the read of a new source item, does not count as lost.
+                report(; removed=["a"])
+                settled(ws)
+                @test isempty(ws.catalog.lost)
+                report(NamedStreamItem("b"))
+                settled(ws)
+                @test data(only(W.materialize_items(ws, ["b/processed"]))).x == [2]
+            finally
+                W.close_workspace!(ws)
+            end
+        finally
+            Base.set_active_project(ENVIRONMENT)
+        end
+    end
+end
+
+@testset "a process whose input is lost runs again when the source reports the source item again" begin
+    mktempdir() do depot
+        Base.set_active_project(joinpath(depot, "Project.toml"))
+        try
+            report(items...) = STREAM_REPORT[](DataBrowserAPI.SourceChanges(NamedStreamItem[items...]))
+            STREAM_REPORT[] = nothing
+            ws = W.open_workspace(NamedStreamProject())
+            try
+                @test timedwait(() -> STREAM_REPORT[] !== nothing, 20) === :ok
+                report(NamedStreamItem("a"))
+                settled(ws)
+            finally
+                W.close_workspace!(ws)
+            end
+            # In a new session the values of "a" are gone with the memory. A change of `process`
+            # runs it again: it needs the value of the read, whose source item is lost too.
+            STREAM_REPORT[] = nothing
+            @eval DataBrowserAPI.process(::NamedStreamProject, i::EngineItem{:read}) =
+                EngineItem{:processed}(replace(i.key, "read" => "processed"), (x=i.data.x .* 3,), Dict())
+            ws = W.open_workspace(NamedStreamProject())
+            try
+                @test timedwait(() -> STREAM_REPORT[] !== nothing, 20) === :ok
+                settled(ws)
+                @test !isempty(ws.catalog.lost)
+                # The stream reports "a" again, as it was: the process runs again on its own.
+                report(NamedStreamItem("a"))
+                settled(ws)
+                @test isempty(ws.catalog.lost)
+                @test sum(ws.catalog.counts[:, Int(W.STALE) + 1]) == 0
+                @test data(only(W.materialize_items(ws, ["a/processed"]))).x == [3]
+            finally
+                W.close_workspace!(ws)
+            end
+        finally
+            Base.set_active_project(ENVIRONMENT)
+        end
+    end
+end
+
+# Two sources that the test makes report source items, each with its function in `PAIR_REPORT`.
+struct PairSource <: AbstractDataSource
+    name::String
+end
+struct PairProject <: AbstractProject end
+const PAIR_REPORT = Dict{String,Any}()
+# The sources start watching on several threads at once.
+const PAIR_LOCK = ReentrantLock()
+DataBrowserAPI.id(s::PairSource) = s.name
+DataBrowserAPI.label(s::PairSource) = s.name
+DataBrowserAPI.sources(::PairProject) = [PairSource("A"), PairSource("B")]
+# Each source watches until the workspace closes, as a folder does.
+function DataBrowserAPI.watch_source(s::PairSource, on_change; cancel_token)
+    @lock PAIR_LOCK PAIR_REPORT[s.name] = on_change
+    while !W.is_cancellation_requested(cancel_token)
+        sleep(0.02)
+    end
+end
+DataBrowserAPI.read(::PairProject, s::PairSource, x::NamedStreamItem) = EngineItem("$(x.name)/read", (source=s.name,), Dict())
+
+@testset "a source item that a second source reports stays with the first, also after its complete batch" begin
+    mktempdir() do depot
+        Base.set_active_project(joinpath(depot, "Project.toml"))
+        try
+            empty!(PAIR_REPORT)
+            ws = W.open_workspace(PairProject())
+            try
+                @test timedwait(() -> @lock(PAIR_LOCK, length(PAIR_REPORT)) == 2, 20) === :ok
+                # A sends its whole list, as a folder does, then B reports the same id. Each report
+                # returns once the workspace has taken it.
+                PAIR_REPORT["A"](DataBrowserAPI.SourceChanges([NamedStreamItem("x")]; complete=true))
+                PAIR_REPORT["B"](DataBrowserAPI.SourceChanges([NamedStreamItem("x")]; complete=true))
+                settled(ws)
+                @test data(only(W.materialize_items(ws, ["x/read"]))).source == "A"
+            finally
+                W.close_workspace!(ws)
+            end
+        finally
+            Base.set_active_project(ENVIRONMENT)
+        end
+    end
+end
+
+@testset "a reopened source that reports an id another source took in this session shows the conflict" begin
+    mktempdir() do depot
+        Base.set_active_project(joinpath(depot, "Project.toml"))
+        try
+            reported() = timedwait(() -> @lock(PAIR_LOCK, length(PAIR_REPORT)) == 2, 20)
+            report(source, items...) = PAIR_REPORT[source](DataBrowserAPI.SourceChanges(NamedStreamItem[items...]; complete=true))
+            empty!(PAIR_REPORT)
+            ws = W.open_workspace(PairProject())
+            try
+                @test reported() === :ok
+                report("A", NamedStreamItem("x"))
+                report("B")
+                settled(ws)
+            finally
+                W.close_workspace!(ws)
+            end
+            # In the next session, B reports "x" first and takes it. Then A reports "x" as it was
+            # when the catalog was saved, before catalog.lmdb has the change.
+            empty!(PAIR_REPORT)
+            ws = W.open_workspace(PairProject())
+            try
+                @test reported() === :ok
+                report("B", NamedStreamItem("x"))
+                report("A", NamedStreamItem("x"))
+                settled(ws)
+                # The source A shows the conflict, and B keeps the item.
+                @test occursin("another source has their ids", only(o.error for o in ws.sources if id(o.source) == "A"))
+                @test data(only(W.materialize_items(ws, ["x/read"]))).source == "B"
             finally
                 W.close_workspace!(ws)
             end
