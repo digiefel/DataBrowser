@@ -1,0 +1,3 @@
+[submodule "lib/WgpuMakie"]
+	path = lib/WgpuMakie
+	url = https://github.com/digiefel/WgpuMakie

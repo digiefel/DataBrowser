@@ -243,9 +243,10 @@ function open!(windows::PlotWindows, id::String, view::AbstractString, size::Tup
     drawn = nothing
     ## The plot that the last edit in the plot editor drew in the figure.
     edited = nothing
-    ## Whether the plot editor is open. It stays open in the next figure, such as for other items,
-    ## and opens by itself on a plot that has no lines yet.
+    ## Whether the plot editor is open. The next figure, such as for other items, keeps it as the
+    ## user left it. It opens by itself once for each plot that has no lines yet, such as a new one.
     editing = false
+    opened_for = nothing
     ## The last answer of `fitting`, which the next one starts from, and the size of the figure.
     found, shown = nothing, size
     ## The file of the plot, its code and the plot that the code made, so that the code runs again
@@ -338,7 +339,11 @@ function open!(windows::PlotWindows, id::String, view::AbstractString, size::Tup
         ## the file of the state `file`, so that a new figure, such as for other items, draws it too.
         ## A plot without a file, such as one that a script gave, gets a new file at its first edit.
         source = graphic(figure)
-        (editing || chosen isa Graphic && isempty(chosen.lines)) && WgpuMakie.set_editor!(screen, true)
+        if chosen isa Graphic && isempty(chosen.lines) && chosen !== opened_for
+            editing, opened_for = true, chosen
+        end
+        ## The viewer keeps its panels from the figure before, so it gets the state either way.
+        WgpuMakie.set_editor!(screen, editing)
         Makie.on(visible -> editing = visible, screen.editor_visible)
         if source !== nothing
             edited = source[]

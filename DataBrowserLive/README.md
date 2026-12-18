@@ -213,9 +213,16 @@ of any package, and `open_browser` uses it:
 databrowser_live = "/path/to/DataBrowser/DataBrowserLive/build"
 ```
 
-The build copies the web viewer of WgpuMakie, which draws the plots, with `copy-viewer.jl`. The
-viewer comes from the WgpuMakie of the Julia environment of DataBrowser, so the viewer and the
-Julia host read the same messages.
+Before it builds, `npm run build` puts the web viewer of WgpuMakie, which draws the plots, into the
+page with `copy-viewer.jl`. The viewer comes from the WgpuMakie of the development environment
+`bench`, which is the git submodule `lib/WgpuMakie`, so the viewer and a Julia host in that
+environment read the same messages. The script compiles the viewer from the submodule's Rust code.
+To try a branch of WgpuMakie, check it out in the submodule and build the page again:
+
+```bash
+git -C ../lib/WgpuMakie fetch origin <branch> && git -C ../lib/WgpuMakie checkout FETCH_HEAD
+npm run build
+```
 
 Two processes take part when `open_browser(workspace)` runs:
 
@@ -272,7 +279,7 @@ the types, then drives the page in headless Chromium. `test/check-host.mjs` chec
 tree, the table, the plot and the value, and `test/check-terminal.mjs` checks the terminal against
 the desktop app DataBrowserLive, which `test/desktop.mjs` starts without a window: typing, a new size,
 50 MB of output and a page that loads again.
-The plots need the web viewer of WgpuMakie, which `julia --project=.. copy-viewer.jl` copies.
+The plots need the web viewer of WgpuMakie, which `julia --project=../bench copy-viewer.jl` copies.
 The first run needs the browser of Playwright: `npx playwright install chromium`.
 
 ## Add a renderer
