@@ -120,9 +120,29 @@ end
         @test read(workspace, "file/plots/a.jl").text == "2 + 2\n"
         close(subscription)
 
-        # A path that leaves the folder of the project names no file. A view shows the code of a file.
+        # An address in another form names the same file, and its subscriber hears of a change.
+        subscription = W.subscribe(revision -> put!(revisions, revision), workspace, "file/plots//./a.jl")
+        first = take!(revisions)
+        write(joinpath(workspace.folder, "plots", "a.jl"), "3 + 3\n")
+        @test timedwait(() -> isready(revisions), 10) === :ok
+        @test take!(revisions) > first
+        @test read(workspace, "file/plots/./a.jl").text == "3 + 3\n"
+        close(subscription)
+
+        # A write to a folder leaves the folder and its files as they are.
+        @test_throws Exception W.write!(workspace, "file/plots", "")
+        @test_throws Exception W.write!(workspace, "file/plots/", "")
+        @test read(joinpath(workspace.folder, "plots", "a.jl"), String) == "3 + 3\n"
+
+        # A path that leaves the folder of the project names no file, also through a symbolic link.
+        # A view shows the code of a file.
         @test_throws Exception read(workspace, "file/../a.jl")
         @test_throws Exception W.write!(workspace, "file/../a.jl", "")
+        outside = mktempdir()
+        symlink(outside, joinpath(workspace.folder, "plots", "outside"))
+        @test_throws Exception W.write!(workspace, "file/plots/outside/a.jl", "")
+        @test_throws Exception read(workspace, "file/plots/outside/a.jl")
+        @test isempty(readdir(outside))
         W.visualize!(workspace, W.CodeView(; file="plots/a.jl"); id="code")
         @test read(workspace, "view/code/state/file").text == "plots/a.jl"
 

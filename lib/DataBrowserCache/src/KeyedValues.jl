@@ -39,10 +39,12 @@ mutable struct Table
     ## The table that the entries move to once this one is three quarters full.
     @atomic next::Union{Nothing,Table}
     ## Whether the move of each slot is done (1) or not (0), the slots whose move a task took on,
-    ## and the slots whose move is done.
+    ## the slots whose move is done, and the slots that tasks went over again once every part was
+    ## taken on (see `help_move!`).
     @atomic moving::Union{Nothing,AtomicMemory{UInt8}}
     @atomic claimed::Int
     @atomic moved::Int
+    @atomic swept::Int
 end
 
 function Table(size::Int)::Table
@@ -50,7 +52,7 @@ function Table(size::Int)::Table
     for i in 1:size
         @atomic :monotonic slots[i] = FREE
     end
-    return Table(slots, 0, nothing, nothing, 0, 0)
+    return Table(slots, 0, nothing, nothing, 0, 0, 0)
 end
 
 """
@@ -144,10 +146,14 @@ end
 function help_move!(values::KeyedValues, table::Table)::Nothing
     size = length(table.slots)
     first = (@atomic table.claimed += MOVE_SLOTS) - MOVE_SLOTS
-    ## Once every part was taken on and slots still wait, a task moves every slot not yet done,
-    ## so that a task that stopped half way holds back no other.
-    range = first < size ? ((first + 1):min(first + MOVE_SLOTS, size)) :
-        (@atomic table.moved) < size ? (1:size) : (1:0)
+    ## Once every part was taken on and slots still wait, each call goes over the next part again,
+    ## in turn, and moves the slots not yet done, so that a task that stopped half way holds back no
+    ## other, and no call goes over more than one part.
+    if first >= size
+        (@atomic table.moved) < size || return nothing
+        first = mod((@atomic table.swept += MOVE_SLOTS) - MOVE_SLOTS, size)
+    end
+    range = (first + 1):min(first + MOVE_SLOTS, size)
     for i in range
         move_slot!(values, table, i)
         GC.safepoint()

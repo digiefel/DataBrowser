@@ -65,7 +65,8 @@ metadata of its own.
 `NamedCollection{Level,:read,0}` is the collection that `read` gives,
 `NamedCollection{Level,:processed,1}` the collection after its group `process` ran the callbacks of
 its level, when it has any, and one stage more the collection with the values of the collection
-above it.
+above it. `read` gives a collection of a level that no collection registration names as
+`NamedCollection{Level,:unregistered,0}`, which only takes the values of the collection above it.
 """
 struct NamedCollection{Level,S,N} <: AbstractGroup
     id::String

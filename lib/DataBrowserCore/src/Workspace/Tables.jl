@@ -1171,11 +1171,12 @@ mutable struct Catalog
     ## The keys of each table written since `catalog.lmdb` last saved them, the computations whose
     ## conflicts, error or call changed (see `encode_note`), the pairs of a group
     ## and a member, and of a group process and an item that it takes, the pairs of a code key and
-    ## a computation whose list may have changed (see `code_lists`), and the items whose assigned
-    ## computation changed (see `Catalog.jl`).
+    ## a computation whose list may have changed (see `code_lists`), the items whose assigned
+    ## computation changed (see `Catalog.jl`), and the new list of the sources, when it changed.
     const written::@NamedTuple{items::Changes, computations::Changes, edges::Changes, values::Changes,
         notes::Set{ComputationKey}, members::Set{Tuple{IdKey,IdKey}}, taken::Set{Tuple{ComputationKey,IdKey}},
-        coded::Set{Tuple{Tuple{UInt8,Int32,Int32},ComputationKey}}, selections::Set{IdKey}}
+        coded::Set{Tuple{Tuple{UInt8,Int32,Int32},ComputationKey}}, selections::Set{IdKey},
+        sources::Vector{String}}
 end
 
 """
@@ -1210,6 +1211,8 @@ struct Batch
     ## The key, the owner and the fingerprint of each item of `entries` (see `listed` of `CatalogFile`).
     listed::Vector{Tuple{Int32,Int32,UInt64}}
     types::Vector{Pair{UInt32,String}}
+    ## The keys of the sources of the workspace, separated by commas, when they changed.
+    sources::Vector{String}
     counts::Bytes
     ## The new entry of `unwritten`: its generation, then the keys of its items, or nothing; and the
     ## entries that leave.
@@ -1218,7 +1221,7 @@ struct Batch
 end
 Batch() = Batch(Bytes(), ntuple(_ -> Tuple{Int32,Int}[], 4), Tuple{Int32,Int}[], ntuple(_ -> Tuple{UInt64,Int}[], 2), Tuple{String,Int}[],
     Tuple{Tuple{UInt8,Int32,Int32},ComputationKey,Bool}[], Tuple{String,Int32}[], Tuple{Int32,Int32,UInt64}[],
-    Pair{UInt32,String}[], Bytes(), Int[], UInt32[])
+    Pair{UInt32,String}[], String[], Bytes(), Int[], UInt32[])
 
 """
 The open file `catalog.lmdb` of a workspace (see [`Catalog.jl`](Catalog.md)): its LMDB environment

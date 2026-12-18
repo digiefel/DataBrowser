@@ -679,6 +679,8 @@ function take_batch!(catalog_file::CatalogFile, catalog::Catalog)::Batch
         push!(batch.selections, (catalog.ids[n], stop))
     end
     empty!(written.selections)
+    append!(empty!(batch.sources), written.sources)
+    empty!(written.sources)
     empty!(batch.ids)
     foreach(x -> push!(batch.ids, (catalog.ids[x], x.index)), catalog.ids.added)
     empty!(catalog.ids.added)
@@ -757,6 +759,7 @@ function write_batch!(catalog_file::CatalogFile, batch::Batch)::Nothing
                 LMDB.put!(txn, catalog_file.selections, x, value)
                 start = stop
             end
+            foreach(sources -> LMDB.put!(txn, catalog_file.info, "sources", sources), batch.sources)
             foreach(((x, n),) -> LMDB.put!(txn, catalog_file.ids, x, Ref(n)), batch.ids)
             foreach(((x, owner, fingerprint),) -> LMDB.put!(txn, catalog_file.listed, Ref(UInt32(x)), Ref(listed_entry(owner, fingerprint))), batch.listed)
             bytes = Vector{UInt8}(undef, 13)
@@ -1107,13 +1110,11 @@ function restore_selections!(workspace::Workspace)::Nothing
     return nothing
 end
 
-# The id keys of the sources that `catalog_file` saved at the last opening, after saving those of
-# `sources` in their place.
-function saved_sources!(catalog_file::CatalogFile, sources)::Vector{Int32}
+# The id keys of the sources that `catalog_file` saved last: the sources of the last session, once
+# it removed the items of each source that left (see `finish_opening!`).
+function saved_sources(catalog_file::CatalogFile)::Vector{Int32}
     saved = @lock WRITE_LOCK transaction(catalog_file.env) do txn
-        found = LMDB.get(txn, catalog_file.info, "sources", Vector{UInt8}, nothing)
-        LMDB.put!(txn, catalog_file.info, "sources", join((opened.idkey.index for opened in sources), ','))
-        found
+        LMDB.get(txn, catalog_file.info, "sources", Vector{UInt8}, nothing)
     end
     ## A catalog that saved no sources may hold the items of any source.
     saved === nothing && return Int32[-1]
