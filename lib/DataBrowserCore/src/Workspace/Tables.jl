@@ -773,6 +773,8 @@ stores. `previous` is the last result of the computation as a `Stored`, for the 
 revision of the result the job gives, and `result` the revision of the result the computation has
 now, under which its values stay when the job gives a result `isequal` to it.
 """
+# TODO(alloc): each job allocates its vector `arguments`. A buffer of arguments that each worker
+# reuses, filled when the worker takes the job, would remove this allocation from every job.
 struct Job
     computation::ComputationKey
     kind::UInt8
