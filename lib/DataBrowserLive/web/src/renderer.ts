@@ -20,7 +20,10 @@ export type View = {
   selects: Record<string, { id: string; of: 'items' | 'parts' }>
 }
 
-/** Draws one view into `el`, and reaches the workspace only through `rt`. */
+/**
+ * Draws one view into `el`, and reaches the workspace only through `rt`. It may return a function,
+ * which the window calls when it draws the view again or closes, after it ended the subscriptions of `rt`.
+ */
 export type Renderer = (el: HTMLElement, rt: Runtime, view: View) => unknown
 
 /**

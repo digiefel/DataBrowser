@@ -20,6 +20,7 @@ import './smart'
 import './terminal'
 import { connect, route, whole, type Runtime } from './runtime'
 import { renderers, type View } from './renderer'
+import { loadMods, RENDERER_CHANGED } from './mods'
 import { commands, keyOf, run } from './commands'
 import { pick } from './picker'
 import { toggleStatus } from './status'
@@ -53,6 +54,12 @@ declare global {
 if (!window.databrowser) throw new Error('The page needs the address of a Julia host in window.databrowser')
 const host = connect(window.databrowser)
 const rt = window.databrowserTerminals ? route(host, connect(window.databrowserTerminals)) : host
+loadMods(rt)
+// A window whose kind has a new renderer, such as a mod saved again, draws its view again.
+window.addEventListener(RENDERER_CHANGED, event => {
+  const kind = (event as CustomEvent<string>).detail
+  for (const window of document.querySelectorAll<DBWindow>('db-window')) if (window.view?.kind === kind) window.redraw()
+})
 
 // The drawing of each button: 12 by 12, in the color of the text.
 const icon = (path: string) => `<svg viewBox="0 0 12 12" width="12" height="12" fill="none" stroke="currentColor">${path}</svg>`
@@ -67,6 +74,8 @@ const buttons = Object.entries({
 class DBWindow extends HTMLElement {
   stops: (() => void)[] = []
   declared = ''
+  id = ''
+  view: View | undefined
   // The title that the program of a terminal sets.
   programTitle = ''
 
@@ -109,6 +118,8 @@ class DBWindow extends HTMLElement {
     const declared = JSON.stringify(view ?? id)
     if (declared === this.declared) return
     this.declared = declared
+    this.id = id
+    this.view = view
     for (const stop of this.stops.splice(0)) stop()
 
     const title = document.createElement('header')
@@ -132,7 +143,14 @@ class DBWindow extends HTMLElement {
       this.stops.push(stop)
       return stop
     }
-    draw(body, { subscribe, read: rt.read, write: rt.write, request: rt.request }, view)
+    const done = draw(body, { subscribe, read: rt.read, write: rt.write, request: rt.request }, view)
+    if (typeof done === 'function') this.stops.push(done as () => void)
+  }
+
+  // Draw the view again with the renderer of its kind, which changed.
+  redraw() {
+    this.declared = ''
+    this.show(this.id, this.view)
   }
 
   // Stop drawing, and leave the screen.

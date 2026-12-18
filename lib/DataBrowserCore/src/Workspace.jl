@@ -421,6 +421,11 @@ mutable struct Views
     ## Under `lock`: for each folder with a file that a function subscribes to, what follows the
     ## changes of its files; see `Files.jl`.
     const monitors::Dict{String,FileWatching.FolderMonitor}
+    ## Under `lock`: the view types that clients described, each as a `ClientView` with the starting
+    ## value of each state, by its name; and how many descriptions came since the workspace opened,
+    ## which counts in the revision of `viewtypes`. See `describe_view!`.
+    const described::Dict{String,AbstractView}
+    descriptions::Int
 end
 
 # One list of ids as a tree view shows it, at one place of the tree: the first level

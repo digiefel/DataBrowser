@@ -1,0 +1,18 @@
+<!doctype html>
+<!-- The mod of the view type `Counter`: a page in a frame, which reaches the workspace through
+     `databrowser`. The button counts the state `count` of the view up. -->
+<meta name="databrowser-view" content="Counter" />
+<style>
+  body { margin: 0; height: 100vh; display: grid; place-items: center; font: 14px system-ui, sans-serif; }
+  button { font: inherit; padding: 6px 14px; }
+</style>
+<p><span id="count">…</span> <button id="up">Count</button></p>
+<script>
+  const { view, read, write, subscribe } = databrowser
+  let count = 0
+  subscribe(view.state.count, async () => {
+    count = (await read(view.state.count)).value
+    document.getElementById('count').textContent = count
+  })
+  document.getElementById('up').onclick = () => write(view.state.count, count + 1)
+</script>

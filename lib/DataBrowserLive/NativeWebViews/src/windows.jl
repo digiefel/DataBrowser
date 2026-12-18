@@ -260,14 +260,14 @@ function requested_web_resource(handler::Ptr{Cvoid}, sender::Ptr{Cvoid}, argumen
     ccall(method(request[], 2), UInt32, (Ptr{Cvoid},), request[])  # Release
 
     window = window_of(handler)
-    file = window == 0 ? nothing : page_file(WINDOWS[window].options.folder, request_path(address))
+    file = window == 0 ? nothing : served_file(WINDOWS[window].options, request_path(address))
     status, bytes, type = file === nothing ? (404, UInt8[], "text/plain") : (200, read(file), mime_type(file))
     stream = ccall((:SHCreateMemStream, "shlwapi"), Ptr{Cvoid}, (Ptr{UInt8}, UInt32), bytes, length(bytes))
     response = Ref{Ptr{Cvoid}}(C_NULL)
     ccall(method(ENVIRONMENT[], 4), HRESULT,  # CreateWebResourceResponse
           (Ptr{Cvoid}, Ptr{Cvoid}, Cint, Ptr{UInt16}, Ptr{UInt16}, Ref{Ptr{Cvoid}}),
           ENVIRONMENT[], stream, status, wide(status == 200 ? "OK" : "Not Found"),
-          wide("Content-Type: " * type * "\r\nCache-Control: no-store"), response)
+          wide("Content-Type: " * type * "\r\nCache-Control: no-store\r\nAccess-Control-Allow-Origin: *"), response)
     ccall(method(arguments, 5), HRESULT, (Ptr{Cvoid}, Ptr{Cvoid}), arguments, response[])  # put_Response
     ccall(method(response[], 2), UInt32, (Ptr{Cvoid},), response[])  # Release
     ccall(method(stream, 2), UInt32, (Ptr{Cvoid},), stream)  # Release

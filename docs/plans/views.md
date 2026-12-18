@@ -6,25 +6,37 @@ that a client can show, such as a tree, a table or a plot. A *client* is a progr
 such as DataBrowserLive (DBLive below), and a *renderer* is the part of a client that draws one type
 of view.
 
-The whole model is:
+Core already runs one kind of work: a *computation*, `Computation(f, args...)`, which calls the
+function `f` with the values of its arguments on a worker. The workspace keeps the result with a
+revision, and computes it again when an argument or the code of `f` changes. Calls of the project's
+`read` and `process` are computations, and so is `evaluate(workspace, Computation(f, args...))`
+from a script. This page makes the computation the one way in which Core works out any value:
 
+- Every computation that a view or a client uses has an *address*, `computation/<key>`, which
+  clients read and follow as they follow the addresses of views today. An input of a view holds a
+  list of ids or a computation, such as the one that gives what the tree has selected, so the four
+  types of input of today go away.
 - A view is a Julia struct, with a method of `read` that returns what a window needs to draw. This
-  page calls what the method returns the *content* of the view.
+  page calls what the method returns the *content* of the view. The content is the result of a
+  computation that Core keeps and computes again, as it does for `process`.
 - A *workspace view* reads the workspace. A *data view* reads one value, such as a table, an image or
   a signal, and the workspace view `SmartView` shows data views for the items that a person selects.
 - A renderer keeps the content that it has, draws from it at each frame, and asks for other content
   by giving other values for the fields of the struct. DataBrowser does the rest: loading, waiting,
   updates, errors, code changes and saving.
+- A client can add a computation of its own from functions that the host already has, such as the
+  text of a sort, or a function of the project by its name.
 
 ```text
-   project author            view author                         view author or client author
-   ──────────────            ───────────                         ────────────────────────────
-   read, process      ┌──▶ workspace view ── read(workspace, view) ──┐
-        │             │                                              ├─ content ─▶ renderer ─▶ screen
-        ▼             │                                              │                │
-    workspace ────────┴──▶ data view ─────── read(data, view) ───────┘                │
-        ▲                        ▲                                                    │
-        └── selections, state ───┴── the state to read with, such as a range ─────────┘
+   project author        view author                       view author or client author
+   ──────────────        ───────────                       ────────────────────────────
+   read, process    ┌─▶ workspace view ─ read(workspace, view) ─┐
+        │           │                                           ├─▶ content ─▶ renderer
+        ▼           │                                           │                │
+    workspace ──────┼─▶ data view ────── read(view, data) ──────┘                │
+        ▲           │                                                            │
+        │           └── computations that a script or a client adds              │
+        └── selections, state, the state to read with, such as a range ──────────┘
 ```
 
 ## 1. What a person can do, and what a view author writes
@@ -87,7 +99,7 @@ needs only its Julia code in a client that has a Makie backend (section 7).
 | The author defines | `Base.read(workspace, view)` | `Base.read(view, data)` |
 | It can use | all of the workspace | its own fields and one value |
 | A script opens it with | `visualize!(workspace, view)` | `visualize!(workspace, SmartView(view; items))` |
-| Core reads it again when | its fields, its code or its items change (section 3.3) | its state, its code or the value changes |
+| Core computes its content again when | its fields, its code or its items change (section 3.6) | its state, its code or the value changes |
 
 The last column is what makes data views easy to write. Their `read` gets a value that is already
 loaded, so the author never deals with items that are missing, running or failed. The content
@@ -108,8 +120,9 @@ mesh. Data views have methods for those types. An item with a struct of its own 
 
 A field keeps the meaning it has today:
 
-- In a workspace view, a field of type `ViewInput` is an *input*, which says which items the view is
-  about, and a `SelectionOutput` field holds what is selected in the view. A field can also be a
+- In a workspace view, an *input* is a field that says which items the view is about. It holds
+  either a list of ids or a `Computation` whose result is the items (section 3.1). A
+  `SelectionOutput` field holds what is selected in the view, and a field can also be a
   `ViewOutput`, as today.
 - Every other field is *state*, such as the sort order or the range on screen. All fields of a data
   view are state. `SmartView` holds the items and the selection for its data views.
@@ -132,32 +145,10 @@ to each one by its name, such as `SignalView`. So the method of `kind` goes away
 
 ### 2.3 Workspace views
 
-The tree becomes an ordinary workspace view. The comments say what its new fields do:
-
-```julia
-Base.@kwdef struct TreeView <: AbstractView
-    selection::SelectionOutput{AbstractDataItem} = SelectionOutput{AbstractDataItem}()
-    first::Int = 1                                # the position of the first item to return
-    count::Int = 100                              # the largest number of items to return
-    columns::Vector{String} = String[]            # the columns to return; empty returns all
-    group::String = ""                            # show only the members of this group
-    groupby::Dict{String,Bool} = Dict{String,Bool}()
-    expanded::Vector{String} = String[]
-    collapsed::Vector{String} = String[]
-    failed::String = "hide"
-    filter::Conditions = []                       # section 4
-    search::String = ""                           # words, as `filter` holds today: "run, -old"
-    sort::String = "label"                        # a SQL ORDER BY, section 4
-end
-```
-
-Its `read` returns `(; first, total, items)`, as today. To find the items, it uses the order that the tree keeps (see [4.4](#44-how-core-answers-a-page)).
-A script can also read a tree that no window shows. A tree shows all items of the workspace, so it needs no input.
-
-`MetadataTable` works the same way. It returns `(; first, total, names, cells)`, and its fields
-include `first`, `count`, `columns`, `filter`, `search` and `sort`. Its field
-`items::Union{Nothing,ViewInput}` is `nothing` for the whole workspace, and an input for selected
-items only.
+The tree and the table of metadata are workspace views today: `TreeView` and `MetadataTable` have a
+method of `read` that returns one page of their items, with `first`, `count`, `sort` and `filter`
+as state, as their docstrings describe. Section 4 adds conditions written in Julia and a field
+`search` to both.
 
 A graph shows how the selected items are linked, so it uses the groups and members of each item.
 Here is the whole Julia part of the view:
@@ -193,7 +184,7 @@ chose:
 
 ```julia
 Base.@kwdef struct SmartView <: AbstractView
-    items::ViewInput = FixedItems(String[])
+    items::Union{Vector{String},Computation} = String[]
     selection::SelectionOutput{SubItem} = SelectionOutput{SubItem}()
     views::Dict{String,AbstractDataView} = Dict{String,AbstractDataView}()   # by the name of a type of data
     first::Int = 1                   # the first item to show
@@ -293,8 +284,8 @@ contract works for any data.
 
 ### 2.5 New names
 
-The rest of this page also defines `Conditions`, `SortKeys`, the keywords of `items`, and `results`,
-and section 7 lists the names used in JavaScript. These are all the other new Julia names:
+The rest of this page also defines the conditions of a filter, `results`, and the names of
+computations (section 3), and section 7 lists the names used in JavaScript. These are all the other new Julia names:
 
 | New name | Why it is needed |
 | --- | --- |
@@ -302,20 +293,101 @@ and section 7 lists the names used in JavaScript. These are all the other new Ju
 | `GraphView`, `SignalView`, `MeshView` | new types of view; the other view types exist today |
 | the state fields shown above, and `SmartView(view; options...)` | hold what a window asks for; the constructor is like `PlotView(plot; items)` today |
 | `read(workspace, view)` and `read(view, data)` | new methods of `read`, which the view author defines |
-| `workspace[input]` | a new method that returns the value of an input, for use in a workspace view. Like the function of a `Computed`, it gets the items as an `ItemTable`, or the result of a `Computed` input |
+| `workspace[input]` | a new method that returns the value of an input, for use in a workspace view: the items as an `ItemTable`, or the result of the computation that the input names |
 | `items(workspace, view.selection)` | a new method for a selection, beside the one for an input today |
 | `members(workspace, id)` | a new method, which returns the ids of the members of a group from Core's tables, without loading data. `groups(workspace, id)` exists today, but is internal; it becomes public |
 | `read(tree; state...)`, `write!(tree; state...)`, `subscribe(f, tree)` | new methods for the `ViewHandle` that `visualize!` returns, here called `tree`, so that a script or a Julia client needs no addresses |
-| `"view/<id>/content"` and `"view/<id>/data/<item id>"` | the addresses of the content of a view, and of one value in a `SmartView` |
+| `"view/<id>/data/<item id>"` | the address of the content for one value in a `SmartView`. The address `"view/<id>/content"` exists today. |
 
 `workspace[input]` waits for its items, as `workspace[ids]` does. It leaves out items that failed,
 so that one failed item does not hide the others, and Core sends the names of the failed items and
 their errors to the window. Inside `read`, `data(table)` uses the values that Core keeps for views,
 so panning never loads them again. Views share those values, so a view must not change them.
 
-## 3. One request, from the client to Julia and back
+## 3. Computations, and one request from the client to Julia and back
 
-### 3.1 The path of a request
+### 3.1 An input is a computation
+
+Today, an input field of a view holds one of four types, and Core has separate code for each:
+`FixedItems(ids)`, `SelectedItems` for the selection of another view, `Link` for another output of
+another view, and `Computed(f, args...)` for the result of a function. Only the result of a
+`Computed` has an address, the one of the input, such as `view/table1/input/items`. A computation
+that a script runs with `evaluate` has no address at all, so no client can read or follow it.
+
+In this proposal, an input field holds a list of ids or a `Computation`, and the four types go away.
+`selection(tree)` returns the computation whose result is what the tree has selected, and
+`output(plot, :brush)` the one whose result is the output `brush` of the view `plot`. Either can be
+an input of its own, or an argument of another computation:
+
+```julia
+together(table) = unnest(; star = table.star, brightness = data(table).brightness)
+visualize!(workspace, SmartView(TableView(); items=Computation(together, selection(tree))))
+visualize!(workspace, MetadataTable(; items=selection(tree)))
+```
+
+Core gives each computation the address `computation/<key>`, where the key is the one that the
+catalog gives each computation today. Two views that take the same function with the same arguments
+take the same computation, so Core computes it once. A client reads and follows the address as it
+follows any other: `read` gives the last result that is ready, with `working=true` while a newer one
+is computed. The address `computations` lists the computations that views or clients use.
+
+Core computes such a computation while a window or a script asks for its result, as it computes a
+call of `process` today. Its store keeps the result, and `databrowser.toml` saves the computation
+with the view that takes it, with its function by name, so that it returns when the workspace
+reopens. This is the
+"free-standing computation" of the [embeddable visualization plan](DataBrowser%20embeddable%20visualization%20plan.md): a node whose inputs are other
+computations, single items or whole collections.
+
+### 3.2 The content of a view is a computation
+
+Today, Core calls `read(workspace, view)` each time a client reads `view/<id>/content`, and keeps
+nothing. Two windows of one view each cause a call, and
+a new revision of the address says only that something that the view depends on has changed.
+
+In this proposal, the content of a view is the result of a computation of `read`, with the view as
+its argument and, for a workspace view, the workspace. Its address stays `view/<id>/content`. When a
+request gives values for some state fields, Core makes a copy of the view with those values, which
+is another computation. So two windows that ask for the same values share one result. As with any
+other computation:
+
+- Core keeps the content and its revision. A request that already has that revision gets the reply
+  `unchanged` (section 3.4).
+- Core computes it again when its inputs, its state or the code of `read` change. Core already
+  compares the code that each computation uses, so an edit to `read` computes only the affected
+  views again.
+- What a window shows has the highest priority, `INTERACTIVE`, which today goes to the values that a
+  person selects.
+- Core keeps a content while a subscription follows it, and drops it afterwards, as the cache
+  drops a value when no computation needs it any longer.
+
+The name `read` suited a function that Core called at each request. Once the content is a computation
+that Core keeps, the function may need another name (section 10).
+
+### 3.3 Computations that a client adds
+
+A client in another language cannot send a Julia function. It adds a computation by naming a
+function that the host already has, with arguments that any language can write (section 7.2). Named
+functions of a filter are called by name in the same way (section 4.1):
+
+```json
+{"op": "request", "id": 3, "address": "computations", "name": "computation.add",
+ "arguments": {"function": "Main.together",
+               "args": [{"address": "view/tree/output/selection"}]}}
+```
+
+The reply is the address of the computation, `computation/<key>`, which the client can then give to
+an input of a view.
+
+Some host functions take a description of the work as text or as plain values, which a client can
+build from what a person picks. The sort and the filter of a view are such descriptions: SQL text,
+from which Core makes the order that the view keeps today. A Grafico mapping, such as
+`mapping(:data.time, :data.brightness; color = :star)`, is another one. Core turns the description
+into a computation in the host, so the client needs no Julia code.
+
+A client cannot yet add a function written in its own language. Section 10 describes how Core could
+run one.
+
+### 3.4 The path of a request
 
 In this example, a person pans a signal in the `SmartView` with the id `data`. The signal is the
 data of the item `run 12`.
@@ -328,12 +400,13 @@ data of the item `run 12`.
    and draws the next frame from
    the content that it already has
  2 the renderer asks for a range
-   around the screen ────────────────▶ 3 starts a task for the read
+   around the screen ────────────────▶ 3 passes the read to Core
                                          and takes the next message
                                          at once ──────────────────▶ 4 finds the value,
-                                                                       the view and its state
-                                                                     5 calls the author's method
-                                                                       read(view, data)
+                                                                       the view and its state,
+                                                                       and the computation
+                                                                     5 a worker calls the author's
+                                                                       method read(view, data)
                                        6 turns the content into
                                          a message ◀─────────────────
  7 keeps the content, and draws ◀──────
@@ -352,104 +425,101 @@ data of the item `run 12`.
    ```
 
    `state` holds the values chosen by the renderer. `replaces` names the read that this one makes
-   out of date. `known` is a key for the content that the renderer already has (step 4). These three
-   fields are new.
-3. The host starts a task for each read, so a slow read never holds up later messages. For each
-   subscription, at most one read calculates while the newest one waits for it, and Core ignores
-   all reads in between (section 3.2).
+   out of date. `known` is the revision of the content that the renderer already has (step 4).
+   These three fields are new.
+3. The host passes the read to Core and takes the next message at once, so a slow read never holds
+   up later messages. For each subscription, at most one content is computed while the newest
+   request waits for it, and Core ignores all requests in between (section 3.5).
 4. Core finds the item's data in the values that it keeps. If the data isn't there yet, Core asks
    the workspace for it ahead of background work, replies `working`, and raises the address's
    revision when the data arrives, as today. Core then finds the data view for the value. It makes a
    copy of the view with the values in `state`, using `StructUtils.make`, which already does this
    for a state write. A number therefore becomes the type of its field: MessagePack gives the integer
    `3` as a `UInt8`, and a field of type `Float64` gets `3.0`. A wrong name or value gives an error
-   that names the field and its type. From the copy, the code that `read` uses and the version of
-   the data, Core makes a key. If it matches `known`, Core replies `unchanged` and calls nothing.
-5. Core calls the author's method.
+   that names the field and its type. The copy and the value are the arguments of the computation of
+   the content (section 3.2). If Core keeps its result, and its revision matches `known`, Core
+   replies `unchanged` and calls nothing.
+5. A worker calls the author's method, with the priority `INTERACTIVE`, and Core keeps the result.
 6. The host sends the content, the name of the view type, the saved state and the key. Section 7.2
    says how each Julia type reaches JavaScript.
 7. DBLive keeps the content and calls the renderer's drawing function at the next frame.
 
-For a workspace view, the address ends with `content`, step 4 does not load any data, and Core calls
-`read(workspace, view)`. Scripts and Julia clients follow the same path through
+For a workspace view, the address ends with `content`, step 4 does not load any data, and the worker
+calls `read(workspace, view)`. Scripts and Julia clients follow the same path through
 `read(tree; first=101, count=50)`, without messages. `read(workspace, address; path, state)` does
 the same with an address. Its existing keyword `path` still opens a value inside the data, such as
 a field of a struct.
 
-### 3.2 Where a read runs
+### 3.5 Where content is computed
 
-If reads used the threads of the project, a window could wait for a call of `process` that takes 100
-seconds. If they used only the thread that handles messages, a slow view could hold up every
-window. Reads therefore run on Julia's interactive threads, and one of those threads always stays
-free for messages and for the bookkeeper. At most `nthreads(:interactive) - 1` reads calculate at a
-time. `julia --threads=auto,4` gives four interactive threads, so three reads can run together. These
-threads mostly wait, so they take little time from the project. Today's single interactive thread
-still works, but a slow read then holds up messages, though never drawing in DBLive. `serve` warns
-when there is only one interactive thread. Loading data from a store for a view also moves to these
-threads.
+The workers compute content, as they compute every other computation. Today, when Julia has two or
+more threads for project code, the first worker takes only `INTERACTIVE` jobs, and the others take
+them before background work as soon as they finish their current job. So a window never waits for a
+call of `process` that takes 100 seconds, and a slow view holds up neither the messages nor the
+bookkeeper, which run on Julia's interactive thread. Loading data from a store for a view also
+moves to the workers.
 
-A read that waits in `workspace[input]`, `workspace[ids]` or `evaluate` gives its place to another
-read. When a newer read replaces it, Core ends the wait. It does this with the cancellation tokens
-that Core already uses. A read that is already calculating finishes, and Core drops its content. If
-a view needs a long calculation, its author uses
-`evaluate(workspace, Computation(f, args...))`. That runs on a worker, and the workspace keeps the
-result. The function `f` itself must not call `evaluate`, because each such call holds a worker while
-it waits. When every worker waits in this way, none is left to compute the results, and they wait
-forever. This can happen today.
+A content that waits in `workspace[input]` or `workspace[ids]` gives its worker to another job, as
+a job does today while its inputs are computed. When a newer request replaces it, Core ends the
+wait, with the cancellation tokens that Core already uses. A content that is already being computed
+finishes, and Core drops it if no subscription follows it any longer.
 
-### 3.3 When Core reads a view again
+If a view needs a long calculation, its author makes it a computation of its own, which the content
+takes as an input. The function of a computation must not call `evaluate`, because each such call
+holds a worker while it waits. When every worker waits in this way, none is left to compute the
+results, and they wait forever. This can happen today, and `PlotView` does it, because its fits call
+`evaluate` (section 10).
 
-Core raises the revision of an address as follows, and DBLive then sends the request again for each
-subscription:
+### 3.6 When Core computes content again
+
+A content is out of date after the changes below. Core then raises the revision of its address,
+and DBLive sends the request again for each subscription:
 
 | Address | Its revision goes up after a change of |
 | --- | --- |
 | `"view/<id>/data/<item id>"` | the value, the view used for it, its saved state or its code |
-| `"view/<id>/content"`, with inputs | the items of an input, the fields of the view or its code |
+| `"view/<id>/content"`, with inputs | the items of an input, the result of a computation that is an input, the fields of the view or its code |
 | `"view/<id>/content"`, without inputs | any item or tag in the workspace, or the fields of the view or its code |
 
 Nothing needs to be declared for this. The inputs of a view say what it depends on, and a view
 without inputs depends on the whole workspace. For that reason, `GraphView` has a selection and no
 input: it also shows the groups and members of the selected items. An input whose value is `nothing`,
 as in `MetadataTable`, counts as no input. While items are being computed, Core publishes changes at
-most every 0.05 seconds, as today. A slow view is read less often, because the newest read waits for
-the one that is running.
+most every 0.05 seconds, as today. A slow view is computed less often, because the newest request
+waits for the content that is being computed.
 
 A subscription ignores writes to the state fields that it sets itself. For example, the coarse
 content in section 5 always covers the whole signal, so panning never reads it again.
 
-### 3.4 What happens in each case
+### 3.7 What happens in each case
 
 | Case | What happens |
 | --- | --- |
-| a click | DBLive marks the item at once and writes the selection. Each view that uses the selection gets a new revision. If the plot takes a second to draw, it uses one of the three read threads, and the tree still answers. |
+| a click | DBLive marks the item at once and writes the selection. Each view that uses the selection gets a new revision. If the plot takes a second to draw, it takes one worker, and the tree still answers from another one. |
 | a pan | Section 5: the renderer draws from the content that it has. |
 | a new result | Only the views that show the item, or have no input, read again. The last drawing stays until then. |
 | an error in `read` or in the renderer | The window keeps its last drawing and shows the error, and the Julia log gets the full message. The next change reads or draws again. |
-| an edit to `read` | Revise loads it. Core compares the code that each `read` uses, as it does for `process`, and reads only the affected views again. |
+| an edit to `read` | Revise loads it. Core computes again only the contents whose code changed, as it does for `process` (section 3.2). |
 | an edit to the fields | Core makes each open view again from its saved form. New fields take their defaults, and removed ones are dropped, as when a workspace reopens today. |
 | an edit to a renderer | DBLive loads the file again and calls `render` with the same state and the same content. |
 | a save and reopen | The state, inputs and selections return from `databrowser.toml`. Until a type is defined, its saved view stays in the file, and it opens when the type is defined. |
 | a script | `write!(tree; search="run")` changes every window of the view, and `read(tree)` returns the content. |
 | a lost connection | Drawing goes on. After reconnecting, DBLive sends its subscriptions and reads again, as today. |
-| a million items | `read` returns the items on screen. Core updates the order and the filters only for the items that change (section 4.3). |
+| a million items | `read` returns the items on screen. Core updates the order and the filters only for the items that change, as it does today for the tree. |
 
 ## 4. Filtering and sorting
 
-### 4.1 One form for every client
+Today, the `filter` and the `sort` of a `TreeView` and of a `MetadataTable` are SQL text over the
+columns of the items: `id`, `label` and one column for each metadata key, with the tables of tags,
+members and states beside them. Core keeps the order of each view, and a client builds the SQL from
+what a person picks in its filter and sort builder. Text is the one form that every client can
+send, whatever its language, and agents write SQL well. What follows adds two things to it.
 
-A view's `filter` and `sort` are SQL text over the columns of the items: `id`, `label` and one
-column for each metadata key, with the tables of tags, members and states beside them (see
-[4.4](#44-how-core-answers-a-page)). Text is the one form that every client can send, whatever its
-language, and agents write SQL well. Views pass the text through to Core and never build it.
+### 4.1 Conditions written in Julia
 
-```julia
-write!(tree; filter="pulse >= 2 AND contains(wafer, 'w1')", sort="pulse DESC, label")
-```
-
-Not everyone knows SQL, so each client translates from what its users write. A Julia client, the
-REPL included, writes a filter as a list of *conditions*, each a key and a Julia function that
-takes the value of that key, and Core's Julia API translates the list into SQL:
+Not everyone knows SQL. A Julia client, the REPL included, can write a filter as a list of
+*conditions*, each a key and a Julia function that takes the value of that key. Core's Julia API
+translates the list into the SQL of the state `filter`:
 
 ```julia
 write!(tree; filter=[
@@ -459,6 +529,7 @@ write!(tree; filter=[
     :date  => >=(Date(2026, 11, 5)),    # after `using Dates`
     promising,                          # a named function of the whole item
 ])
+read(workspace, "view/tree/state/filter")   # "pulse >= 2 AND contains(wafer, 'w1') AND …"
 ```
 
 Nothing in this syntax is new. Julia already gives `>=(2)`, the function `x -> x >= 2`, as an object
@@ -470,159 +541,37 @@ reads each condition as a key, an operation and a value. DataFrames.jl uses the 
 
 A key is `:id`, `:label`, `:groups`, `:tags` or a metadata key. The operations are `==`, `!=`, `<`,
 `<=`, `>`, `>=`, `in`, `contains`, `startswith`, `endswith`, `∋` and `ismissing`. A named function
-such as `promising`, of the project or the script, takes the whole item; Core registers it with
-DuckDB as a scalar function, so the SQL calls it. A sort can call such a function too, as in
-`ORDER BY roman(label)`. A client's filter builder and its search field write SQL in the same way.
+such as `promising`, of the project or the script, takes the whole item. Core registers it with
+DuckDB as a scalar function, so that the SQL of any client can call it by its name, and a sort can
+call one too, as in `ORDER BY roman(label)`. The function must have a name, so that the saved SQL
+can call it after a reopen.
 
-### 4.2 The rules
+The translation keeps these rules:
 
 - An item needs to meet every condition. `in` gives a choice of values, such as
   `:wafer => in(["w1", "w2"])`, and a named function can hold any other rule.
 - An item without the key meets no condition except `ismissing`. `!` keeps exactly the items that
   the condition without `!` leaves out. So `:wafer => !contains("w1")` also keeps items without
-  `wafer`, as hiding them does today. `:pulse => !ismissing` keeps only items with `pulse`.
+  `wafer`, which plain SQL `NOT contains(wafer, 'w1')` would hide. `:pulse => !ismissing` keeps only
+  items with `pulse`.
 - `<`, `<=`, `>` and `>=` compare numbers with numbers, dates with dates and text with text. Any
-  other pair, such as `"n/a"` and `2`, doesn't meet the condition. If any other function fails for
-  an item, Core leaves that item out, as `filter(f, workspace)` does today, and the window shows the
+  other pair, such as `"n/a"` and `2`, doesn't meet the condition. If a named function fails for an
+  item, Core leaves that item out, as `filter(f, workspace)` does today, and the window shows the
   first error.
-- In a tree, a group that meets the conditions without `!` also shows its members, and a group that
-  holds a matching item shows above it. A condition with `!` hides items everywhere in the tree.
-  These rules are the same as today's `only` and `hide`.
 
-Saved views and messages use lists and text, which any language can read and write:
-
-| Julia | In a message, and in `databrowser.toml` |
-| --- | --- |
-| `:pulse => >=(2)` | `["pulse", ">=", 2]` |
-| `:wafer => !contains("w1")` | `["wafer", "!contains", "w1"]` |
-| `:wafer => contains(r"w1"i)`, which ignores case | `["wafer", "contains", {"type": "Regex", "pattern": "w1", "flags": "i"}]` |
-| `:date => >=(Date(2026, 11, 5))` | `["date", ">=", {"type": "Dates.Date", "value": "2026-11-05"}]` |
-| `:pulse => !ismissing` | `["pulse", "!ismissing"]` |
-| `promising`, defined in `Main` | `{"function": "Main.promising"}` |
-| `sort="pulse DESC, label"` | `"pulse DESC, label"` |
-
-Functions of Base use their short names, and other functions include their module. As with a
-`Computed` today, a function must have a name to be saved. Core still uses one without a name for
-the current session and warns that it cannot be saved. The window shows a function of the whole item
-by its name. A person can add, remove or negate it there, and change what it does in its code.
-
-### 4.3 The cost, and the same filters in other views
-
-Any workspace view gets a page of its items from `read(workspace, view)`, with its filter and its
-sort as state:
-
-```julia
-read(workspace, MetadataTable(; first=1, count=40, sort="pulse DESC, label", filter=[:wafer => contains("w1")]))
-```
-
-[4.4](#44-how-core-answers-a-page) describes how Core answers it at 10 million items.
-
-On one thread, with the values of a million items in plain vectors, a comparison of numbers took
-15–19 ms, `contains("w1")` took 30 ms, and the form that ignores case took 53 ms. Sorting a million
-texts in plain order took 0.35 s. These times don't include looking up metadata in Core's tables,
-the order for numbers in labels, the groups of a tree, or the first compilation of a new type of
-condition. While Core does this for the first time, the window shows the last order.
-
-### 4.4 How Core answers a page
-
-Every workspace view gets the items it shows from Core: a table of metadata, the inbox, the failed
-reads, a tree, and any view that a project or a script adds. A sort is the text of a SQL `ORDER BY`
-over the columns of the items, and Core answers every view with one call that gives a page of its
-items, fast at 10 million items.
-
-#### What a view does
-
-A view gets one page of its items from `read(workspace, view)`, as [2.2](#22-the-fields-of-a-view)
-describes. The page and the order are state fields of the view:
-
-```julia
-read(workspace, TreeView(; first=101, count=50, sort="pulse DESC, label"))
-read(workspace, TreeView(; group="w1", first=1, count=50, sort="label"))     # the members of w1
-read(workspace, MetadataTable(; items=selection(tree), first=1, count=40, sort="label"))
-```
-
-- `first` and `count` pick the page, and `read` also returns `total`.
-- `sort` is the text of a SQL `ORDER BY` over the columns of the table `items` of
-  `catalog.duckdb`: `id`, `label` and one column for each metadata key, such as
-  `"pulse DESC, label"`. Any `ORDER BY` that DuckDB accepts is a valid sort. Items that tie keep the
-  order in which they came to the workspace. A `sort` that DuckDB rejects throws an `ArgumentError`
-  with DuckDB's message.
-- `filter` and `search` keep the items that meet them (see [4.1](#41-one-form-for-every-client)
-  and [4.2](#42-the-rules)). A group that holds an item that meets them stays on the page too, so
-  that a tree can open it.
-- `group` gives the members of one group instead of the first level.
-
-The `read` of a view writes no SQL other than its `sort`, opens no table and holds no transaction.
-
-#### The order that each view keeps
-
-Each view instance keeps the order of its items: Core sorts and filters them once, in DuckDB, and
-each later `read` of the view takes its page from that order without sorting again. Core sorts them
-again after the sort, the filter or the items of the view change, and when one item changes, Core
-moves it to its new place without sorting the rest.
-
-The state of a view, such as its `sort`, `filter`, `groupby` and `expanded`, is what the person
-chose: it is small, and `databrowser.toml` keeps it. The order follows from that state and the
-workspace, and its size follows the number of items, so `catalog.lmdb` keeps it under the id of the
-view instance, written periodically with the rest of the file. A reopen therefore does not sort
-again, and a lost order costs one sort.
-
-```text
-  read(workspace, view)        Core                                 catalog.duckdb
-  ─────────────────────────    ─────────────────────────────────    ──────────────────────
-  the view, with its       ──▶ the order of this view: made     ──▶ items, states,
-  sort and its filter          once, then read from                 members, tags
-                          ◀──  what the view shows             ◀──
-```
-
-#### What Core does
-
-Core keeps nothing per item in memory to answer a view, and does nothing per item when a workspace
-opens:
-
-- The data is on disk, in `catalog.duckdb`, and Core reads it by query, for the rows on screen.
-- DuckDB sorts and filters. The time of a page follows the size of the page and of the list it
-  comes from, not a pass in Julia over every item.
-- Core saves nothing at close. Whatever must be kept is written while the workspace runs, by a
-  periodic task.
-
-#### How `catalog.duckdb` is written
-
-The bookkeeper puts each changed row on the bounded write queue of DataBrowserCache, the same one
-that the stores of values use (`Writer`, `RowStore` and `WideRowStore` in `cache_buffer.jl`):
-
-```text
-  bookkeeper ──▶ queue of each table ──▶ writer ──▶ catalog.duckdb
-                 (items, states,          every 2 s, or when a queue
-                  members, tags)          reaches its weight limit;
-                                          the appender writes the rows
-```
-
-- `items` is a `WideRowStore`, which adds a column when a new metadata key appears; `states` is a
-  `RowStore` keyed by id; `members` is a `RowStore` keyed by group and member, so that a changed
-  membership deletes the old pair and appends the new one.
-- When a queue reaches its weight limit, the bookkeeper waits for the writer. This wait is the
-  memory pressure that keeps the queue bounded.
-- The writer writes the batches of all the tables of the file in one transaction, so that a query
-  never sees an item in `states` without its memberships.
-- Each write also adds the items that it changed to the table `recent`. After a killed Julia, the next
-  session finds there what `catalog.lmdb` lacks (see [catalog.md](catalog.md)).
-
-#### Steps
-
-1. Writes of `catalog.duckdb` go through the write queue, with one transaction per write.
-2. `read(workspace, view)` of every view takes from the order that the view keeps, and the views
-   drop their own queries.
-
-### 4.5 Other forms
+These forms were also considered:
 
 | Form | Why it isn't used |
 | --- | --- |
 | only plain functions, such as `x -> x.pulse >= 2` | A window can't show or edit their parts, a file can't save functions without names, and a client in another language can't write them. Named functions still hold any other rule. |
-| a struct for conditions, such as today's `MetadataCondition` | It repeats comparisons that Julia already has, and each new one needs new Julia code and window controls. |
-| an expression or a macro, such as `:(pulse >= 2)` | Every client would need to parse Julia, and Core would need to find each name in the right module and compile the code. Grafico has an internal type `Formula`, which the macro `@plot` makes from expressions in a plot, but it has nothing for filters. Grafico has no `@formula`. |
-| text such as `"pulse >= 2"` | It needs a new language and its rules for names, dates and missing values. |
-| SQL | Users would need to know how Core stores values, and a project could not use its own functions. Open: whether a client such as DBLive sends SQL that it builds, or the lists above, is not decided yet (see [10](#10-choices-to-make)). |
+| a struct for conditions, with a field for the key, the operation and the value | It repeats comparisons that Julia already has, and each new one needs new Julia code and window controls. |
+| an expression or a macro, such as `:(pulse >= 2)` | Every client would need to parse Julia, and Core would need to find each name in the right module and compile the code. |
+
+### 4.2 Search
+
+A field `search` holds words, such as `"run, -old"`: the view keeps the items whose label or
+metadata contains `run`, and hides those that contain `old`. Core turns the words into SQL and adds
+them to the filter, so that a client needs no builder for a quick search.
 
 ## 5. Data views and panning
 
@@ -741,7 +690,7 @@ and runs its fits in the workspace, so it needs the workspace. Its Julia part is
 
 ```julia
 Base.@kwdef struct PlotView <: AbstractView
-    items::ViewInput = FixedItems(String[])
+    items::Union{Vector{String},Computation} = String[]
     plot::Union{String,Graphic} = ""            # as today: a label, or a plot made by `@plot`
     limits::Vector{Vector{Float64}} = []        # for each axis: x from, x to, y from, y to; empty is automatic
     mime::String = ""                           # with a MIME type, return the bytes of a file instead
@@ -796,8 +745,8 @@ Its code is the first part of Grafico's `resolve(plot, input)`, which already ru
 it draws. In a check, calling this code for a plot that was already computed, and then drawing the
 plot, added no computations.
 
-A workspace view can call `results(plot, workspace[view.items])` in its `read`. A `Computed` must not
-call it, because a fit calls `evaluate` (section 3.2). To use a value from a fit of one item in a
+A workspace view can call `results(plot, workspace[view.items])` in its `read`, with the limit of
+section 3.5. The function of a computation must not call it, because a fit calls `evaluate`. To use a value from a fit of one item in a
 filter, a sort or another plot's color, the project calculates it in `analyze` of `register_item!`.
 The value is then metadata, which all of them can use, and both the project and the plot can use the
 same curve function.
@@ -807,28 +756,29 @@ same curve function.
 | What to see | Who writes it | How |
 | --- | --- | --- |
 | each value in its own section | nobody | `SmartView` |
-| one value made from several items, with or without metadata | the person or project author | a function in a `Computed`, shown in a `SmartView` |
+| one value made from several items, with or without metadata | the person or project author | a computation (section 3.1), shown in a `SmartView` |
 | several items in one drawing, with only what is on screen | view author | a workspace view, which can call the `read` of a data view |
 | a plot of items | the person or project author | `PlotView`, with `@plot` or `register_plot!` |
 
-For example, this function makes one table from data and metadata, where each value of `brightness`
-gets its item's value of `star`. `unnest` and `Computed` exist today:
+For example, the function `together` of section 3.1 makes one table from data and metadata, where
+each value of `brightness` gets its item's value of `star`:
 
 ```julia
 together(table) = unnest(; star = table.star, brightness = data(table).brightness)
-visualize!(workspace, SmartView(TableView(); items=Computed(together, selection(tree))))
+stars = Computation(together, selection(tree))
+visualize!(workspace, SmartView(TableView(); items=stars))
 ```
 
 `together` runs on a worker. The workspace updates and keeps its result, which has no metadata of
-its own when it reaches `TableView`. With `SmartView(; items=Computed(together, selection(tree)))`,
-a person can choose any view for the table.
+its own when it reaches `TableView`. With `SmartView(; items=stars)`, a person can choose any view
+for the table, and a plot or a script can use the same result.
 
 With long signals, such a function would copy every value. The view below returns only what is on
 screen, and shows each item in the color of its metadata:
 
 ```julia
 Base.@kwdef struct SignalsView <: AbstractView
-    items::ViewInput = FixedItems(String[])
+    items::Union{Vector{String},Computation} = String[]
     color::Symbol = :label                      # the metadata key, or the column, of the colors
     from::Float64 = 1
     to::Float64 = Inf
@@ -854,24 +804,22 @@ window.
 
 ### 7.1 A mod in DBLive
 
-Core knows structs, methods of `read` and state. Any client can use them, and each client has its
-own renderers. DBLive calls its renderers *mods*. A mod is a JavaScript file that DBLive loads again
-when it is saved. The renderers that come with DBLive take the same form. A project keeps its mods
-in the folder `mods`, next to its `databrowser.toml`. If a project's mod is for the same type as a
-built-in one, DBLive uses the project's mod.
+Core knows view types, methods of `read`, state and computations. Any client can use them, and each
+client has its own renderers, and a project adds its own to DBLive as mods. Today a client can also
+declare a view type that has no Julia code, as `docs/views.md` describes. The renderers that come with DBLive are
+to take the form of a mod too.
 
 Core has no mods. Its part is the Julia code: a package or script defines the struct and the method,
 and Revise loads each change. A mod connects drawing code to those Julia functions: a call of
-`view.subscribe` in JavaScript leads to a call of `read` in Julia, and both can change while the
-workspace is open. If Core also had mods, it would need its own way to load code, beside the one
+`view.subscribe` in JavaScript leads to the computation of `read` in Julia, and both can change while
+the workspace is open. If Core also had mods, it would need its own way to load code, beside the one
 that Julia already has.
 
-A mod exports one object. All of its keys are new:
+The object that a mod exports gets these keys:
 
 | Key | Required? | What it is, and why it is there |
 | --- | --- | --- |
-| `view` | yes | the name of the Julia type that the mod draws, which links the two; a mod with two types gives a list |
-| `render(el, view)` | yes | draws the view in the element `el`. DBLive calls it once for each window, or for each value in a `SmartView`. |
+| `render(el, view)` | yes | draws the view in the element `el`, with the object `view` below in place of `rt` and the addresses. DBLive calls it once for each window, or for each value in a `SmartView`. A page mod gets the same object as `databrowser.view`, through its bridge. |
 | `export(view)` | no | returns a `Blob` to save as a file. Without it, DBLive saves a screenshot. JavaScript allows this name for a function in an object, although a function declaration can't use it. |
 | `commands` | no | commands for the palette and for keys, by name. Each has a `title`, and a function `run(view)` that gets the view of the active window. Today's commands have the same form, but `run` gets no view. |
 
@@ -971,22 +919,43 @@ as lines. Python or another language uses the same addresses and messages. If a 
 renderer for a view, it says so, unless the content is a figure that it can show. Core stores no
 drawing code and needs no changes for a new client.
 
+### 7.4 Other web apps in a view
+
+A view can also show a web application that runs elsewhere, such as an editor of Typst documents
+or Overleaf, in a frame. The application knows nothing of DataBrowser, so an *extension* takes part
+for it: a script that DBLive adds to the application's pages, as a browser extension does. The
+extension reaches the workspace through the same bridge as a page mod:
+
+```text
+DBLive window
+└─ frame: https://www.overleaf.com/project/…        the application, as its site serves it
+     └─ extension (mods/overleaf.js)                 added by DBLive to each page of the site
+          ├─ reads results of other views: a figure as SVG, a table
+          └─ puts them into the document, or sends the document back to the workspace
+```
+
+A page in a browser can add no script to the pages of another site. The desktop app can, because
+NativeWebViews owns its web views: WKWebView on macOS, WebView2 on Windows and WebKitGTK on Linux
+each let the program that owns them add a script to every page and frame. To check: that each one
+runs the script in a frame of another site, and that a message can pass between that frame and
+DBLive. Signing in to the site happens in the web view, whose profile keeps it.
+
 ## 8. What changes, and the first step
 
 ### 8.1 By package
 
 | Where | Change | Deleted |
 | --- | --- | --- |
-| DataBrowserAPI | `AbstractDataView` and its default method | `kind`, `cast` |
-| Core | ordinary `read` methods for its views; the addresses for content and data; reads again when a view's items or code change; `workspace[input]`, and `members`, `groups` and `items` as described above; conditions and sort keys; trees kept by `groupby`; values for views kept up to a total size, and wrapped once as a table if they are one; an end to waits for replaced reads | the special case for `TreeView` in `read`; reading an input by its address; the keywords of `read` that slice values or turn them into others (`rows`, `columns`, `ranges`, `mime` and `as`), and `part`, which does the slicing, where workspace addresses don't use them; `AllItems`; `MetadataCondition`; the tree fields `items`, `tags`, `conditions` and `scrollTop`; the fields `items` and `selection` of `TableView`, and `items` of the other views that show data; `scrollTop` of `MetadataTable`, and `expanded` of `SmartView`, which its `StructureView` keeps instead |
-| the host | each read in its own task, with at most one calculating for each subscription; a limit on reads, and a warning with only one interactive thread; `state`, `replaces`, `known` and `unchanged`; replies to writes; typed arrays and figures in any content | `plot.open` for the id of a view: a plot window now opens for a figure |
+| DataBrowserAPI | `AbstractDataView` and its default method; `output(view, name)` | `kind`, `cast`, `ViewInput`, `FixedItems`, `SelectedItems`, `Link`, `Computed` |
+| Core | ordinary `read` methods for its data views; the content of each view as a computation that Core keeps; the address `computation/<key>` of each computation that a view or a client uses, the address `computations` and the request `computation.add`; the address for data; `workspace[input]`, and `members`, `groups` and `items` as described above; conditions in Julia, `search`, and named functions in SQL; values for views kept up to a total size, and wrapped once as a table if they are one; an end to waits for replaced reads | reading an input by its address; the keywords of `read` that slice values or turn them into others (`rows`, `columns`, `ranges`, `mime` and `as`), and `part`, which does the slicing, where workspace addresses don't use them; the separate code for each type of input; the fields `items` and `selection` of `TableView`, and `items` of the other views that show data; `expanded` of `SmartView`, which its `StructureView` keeps instead |
+| the host | `state`, `replaces`, `known` and `unchanged`; replies to writes; typed arrays and figures in any content | `plot.open` for the id of a view: a plot window now opens for a figure |
 | DataBrowserPlots and Grafico | `PlotView` as a view with a `read` method, its `limits` and `mime`; `results` | the state field `plots` |
-| DBLive | the mod object; the `mods` folder; `view` with its functions; a picker for data views and one for conditions | `display`, `fits`, `as` and the empty read that tries out each value; the limit of 20 items, because `SmartView` reads them in pages |
+| DBLive | `view` with its functions, for module and page mods; `export` and `commands` of a mod; extensions for other web apps; a picker for data views and one for conditions | `display`, `fits`, `as` and the empty read that tries out each value; the limit of 20 items, because `SmartView` reads them in pages |
 
-The existing functions `visualize!`, `select!`, `selection`, `Link`, `Computed` and selections of
+The existing functions `visualize!`, `select!`, `selection` and selections of
 parts of data still work as they do today. `SmartView` still highlights selected data, through the
 existing read of subitems at its data address, and sends the indices that the person selects. In a
-`SmartView`, the id of a section is the id of its item, or empty when a `Computed` gives a single
+`SmartView`, the id of a section is the id of its item, or empty when a computation gives a single
 value. `write!(workspace, "view/<id>", state)` changes several state fields at once, and
 `write!(workspace, "view/<id>/data/<item id>", state)` changes the view saved for that type of data.
 If the view is still the default, the write saves it under the name of that type. In
@@ -1000,24 +969,25 @@ If the view is still the default, the write saves it under the name of that type
 - A new type of view needs code in Julia and in each client that shows it, except for Makie figures.
 - While its data loads, a view has no content. The coarse content covers places that the renderer
   has not read yet, so it can have less detail there for a moment.
-- The app should be started with `--threads=auto,4`. With three slow views running, a fourth waits
-  for one of them, but never for `process`.
+- Content waits for a free worker. With two or more threads for project code, the first worker
+  takes only what windows and scripts ask for, so a window never waits for `process`. With one
+  thread, a window waits for the job that runs.
+- Core keeps the content of each subscription in memory, which counts toward the limit of the
+  cache.
 - A view without inputs may read up to 20 times per second while the workspace is computing. A
   workspace view needs to limit its content, as the `count` fields do.
 - In a `SmartView`, all values of one type share one zoom and other state. Core makes a copy of a
   table stored by row, so that it can read it by column.
 - Every item in a plot must be ready, or have failed, before it is drawn. A saved plot made by
   `@plot` returns only when its script adds it again, as today.
-- A change to the tree's filter has the cost given in section 4.3. A condition that is turned off
-  leaves the filter (section 10).
+- A condition written in Julia that is turned off leaves the filter (section 10).
 
 ### 8.3 The first step
 
 The first step adds one new view and leaves every existing view as it is. It builds:
 
-1. a task for each read, in the host (Core already has the address for content);
-2. `view.state`, `view.write`, `view.select`, `view.subscribe` and the mod object, in DBLive, for
-   this view;
+1. the content of a view as a computation that Core keeps, at the address that it has today;
+2. `view.state`, `view.write`, `view.select` and `view.subscribe`, in DBLive, for this view;
 3. `items(workspace, view.selection)`, `groups(workspace, id)` and `members(workspace, id)`;
 4. `GraphView` and the mod of section 7.1.
 
@@ -1026,8 +996,9 @@ be seen beside the tree in `examples/planets.jl`. A click on a star in the tree 
 the graph, and a click in the graph selects an item in the tree. An edit to either file shows up
 without a restart.
 
-After that, each step replaces part of today's code: the tree, then conditions and sorting in every
-view, then `SmartView` and the data views with the signal, and finally plots and their results.
+After that, each step replaces part of today's code: computations as inputs, in place of the four
+types of input, then conditions in Julia and `search`, then `SmartView` and the data views with the
+signal, and finally plots and their results.
 
 ## 9. Other models
 
@@ -1056,6 +1027,7 @@ These smaller variants of the proposed model were also considered:
 | Choice | Why it isn't used |
 | --- | --- |
 | `read(workspace, view; keywords...)` | The view author can't know how large the window is, so the renderer has to choose the values. Julia does not give Core the types of keywords. If a client sends `3`, an author's keyword `from::Float64` throws an error. The same value would also need both a keyword and a state field that saves it. |
+| content that Core works out at each request and does not keep, as today | Each window and each request calls `read` again, a revision says only that something changed, and the work has no priority among the other computations. |
 | a separate type for each request | It would hold a second list of the same fields, such as the range of the signal and the saved zoom. |
 | one supertype, with Core telling the two apart by their methods of `read` | It saves one name. But a view with only `read(view, data)` would still need fields for items and selections, and so know about items. |
 | data views that also receive metadata | Section 6.3. |
@@ -1073,11 +1045,25 @@ These smaller variants of the proposed model were also considered:
    `SmartView` share them. They stay as they are when another item is selected, which helps to
    compare similar signals or images. The other choice is to save them for each item. Each one then
    opens where the person left it, but the settings file grows with each item viewed.
-3. **Conditions that are turned off.** Today, a condition with `show="show"` stays saved but
-   changes nothing. In this proposal, the filter holds only conditions that apply, and a window keeps the
-   ones that are turned off until it closes. To keep them after reopening, they need a second list
-   in the state, which scripts can also change.
-4. **What a client sends to filter and sort a view.** This proposal has the client send the lists of
-   [4.2](#42-the-rules), and Core writes the SQL for `catalog.duckdb`. The other choice is that a
-   client such as DBLive builds the SQL itself from what the person picks in its sort and filter
-   builder. Core then needs to give clients the names of its tables and columns.
+3. **Conditions that are turned off.** The state `filter` holds the SQL of the conditions that
+   apply, and a window keeps the ones that are turned off until it closes. To keep them after
+   reopening, they need a second list in the state, which scripts can also change.
+4. **A content that waits for other computations.** The `read` of `PlotView` calls
+   `Grafico.figure`, whose fits call `evaluate`, so the worker that computes the content waits while
+   it holds its place (section 3.5). One choice is that a computation that calls `evaluate` gives
+   its worker to another job while it waits, as a Julia task can. The other is that Grafico returns
+   the computations of its fits first, so that Core computes them before it computes the content,
+   which then only reads their results.
+5. **Functions that a client writes in its own language.** Today a client can only name functions
+   that the host has (section 3.3). Core could also run a function that a client sends as a
+   WebAssembly module, a compiled program that any language can produce and that runs the same on
+   every system. Such a module reads and writes only its own block of memory. Core can put the
+   values of the arguments into that block when it loads them, so that they are not copied again
+   for each call. But the module sees only bytes, so it can read arrays of numbers and tables stored
+   by column, as Arrow stores them, and not Julia values that hold references, such as a `Dict`. A
+   compiled export ([embeddable visualization plan](DataBrowser%20embeddable%20visualization%20plan.md)) needs a runtime of the same kind for Julia
+   functions compiled with WasmTarget, so the two could share it. To decide: whether Core runs
+   such modules at all, and with which runtime.
+6. **The name of `read`.** Once the content of a view is a computation (section 3.2), the function
+   that a view author writes may need another name. The code of Core has a TODO for this, in
+   `Workspace/Views.jl`.

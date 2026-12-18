@@ -134,6 +134,23 @@ end
         @test_throws Exception W.write!(workspace, "file/plots/", "")
         @test read(joinpath(workspace.folder, "plots", "a.jl"), String) == "3 + 3\n"
 
+        # An address that ends in `/` lists the files and folders of a folder, and gets a new revision when one
+        # appears or changes. A folder that does not exist has no files.
+        @test read(workspace, "file/mods/").values == String[]
+        W.write!(workspace, "file/plots/b.jl", "")
+        mkpath(joinpath(workspace.folder, "plots", "folder"))
+        write(joinpath(workspace.folder, "plots", ".hidden"), "")
+        @test read(workspace, "file/plots/").values == ["a.jl", "b.jl", "folder/"]
+        @test read(workspace, "file/plots//./").values == ["a.jl", "b.jl", "folder/"]
+        subscription = W.subscribe(revision -> put!(revisions, revision), workspace, "file/plots/")
+        first = take!(revisions)
+        write(joinpath(workspace.folder, "plots", "c.jl"), "")
+        @test timedwait(() -> isready(revisions), 10) === :ok
+        @test take!(revisions) > first
+        @test read(workspace, "file/plots/").values == ["a.jl", "b.jl", "c.jl", "folder/"]
+        close(subscription)
+        @test_throws Exception read(workspace, "file/../")
+
         # A path that leaves the folder of the project names no file, also through a symbolic link.
         # A view shows the code of a file.
         @test_throws Exception read(workspace, "file/../a.jl")
@@ -279,6 +296,51 @@ end
         # A view declared again under its id keeps the values.
         W.visualize!(workspace, W.MetadataTable(); id="table")
         @test read(workspace, "view/table/state/first").value == 120
+    finally
+        W.close_workspace!(workspace)
+        Base.set_active_project(ENVIRONMENT)
+    end
+end
+
+struct NotesProject <: AbstractProject
+    folder::String
+end
+DataBrowserAPI.project_name(::NotesProject) = "notes"
+DataBrowserAPI.project_folder(project::NotesProject) = project.folder
+DataBrowserAPI.sources(::NotesProject) = AbstractDataSource[]
+
+@testset "views: a view type that a client describes" begin
+    folder = mktempdir()
+    workspace = W.open_workspace(NotesProject(folder); cache=false)
+    try
+        # A client describes the type, the list of view types shows it, and a view of it keeps its
+        # states as a view of a Julia type does.
+        W.describe_view!(workspace, "Typst", :Typst, [:file => "", :zoom => 1.0])
+        types = read(workspace, "viewtypes").table
+        @test "Typst" in types.type && types.kind[findfirst(==("Typst"), types.type)] == "Typst"
+        W.visualize!(workspace, W.default_view(workspace, "Typst"); id="paper")
+        listed = read(workspace, "views").table
+        @test listed.kind == ["Typst"] && listed.label == ["Typst"]
+        @test listed.state[1] == Dict("file" => "view/paper/state/file", "zoom" => "view/paper/state/zoom")
+        @test read(workspace, "view/paper/state/file").text == ""
+        W.write!(workspace, "view/paper/state/file", "paper.typ")
+        @test read(workspace, "view/paper/state/file").text == "paper.typ"
+        # A new description keeps the value of a state whose starting value stays the same, and
+        # gives the new state its starting value.
+        W.describe_view!(workspace, "Typst", :Typst, [:file => "", :zoom => 2.0, :page => 1])
+        @test read(workspace, "view/paper/state/file").text == "paper.typ"
+        @test read(workspace, "view/paper/state/zoom").value == 2.0
+        @test read(workspace, "view/paper/state/page").value == 1
+    finally
+        W.close_workspace!(workspace)
+    end
+    # The file keeps the view, which comes back with its values once the type is described again.
+    workspace = W.open_workspace(NotesProject(folder); cache=false)
+    try
+        @test isempty(read(workspace, "views").table.id)
+        W.describe_view!(workspace, "Typst", :Typst, [:file => "", :zoom => 2.0, :page => 1])
+        @test read(workspace, "views").table.id == ["paper"]
+        @test read(workspace, "view/paper/state/file").text == "paper.typ"
     finally
         W.close_workspace!(workspace)
         Base.set_active_project(ENVIRONMENT)

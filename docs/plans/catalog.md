@@ -85,13 +85,6 @@ Step 2 adds two keys: an id gives its id key, and a kind of computation and a ty
 code revision and the keys of their computations. The writer changes each entry in place, so the
 file always holds the current state.
 
-### The order of a view
-
-Each view orders what it shows with its state `sort`, the text of a SQL `ORDER BY` over the columns
-of the table `items` of `catalog.duckdb`. `catalog.lmdb` keeps this order under the id of the view, so
-that neither a page nor a reopen sorts the items again:
-[views.md, section 4.4](views.md#44-how-core-answers-a-page).
-
 ### What the catalog keeps in memory
 
 The catalog keeps in memory the pages that something read since the workspace opened, each with the

@@ -261,7 +261,9 @@ function open_browser(workspace)::Browser
         script = "window.databrowser = '$(address(server))'; window.databrowserTerminals = '$(app.address)'; " *
                  "window.databrowserFolder = $(JSON.json(folder)); " *
                  "window.databrowserTerminalOutputs = $(JSON.json(terminal_outputs(workspace)))"
-        request(app, "window/", "window.open", Dict{String,Any}("folder" => web_client(), "script" => script, "title" => "DataBrowser"))
+        ## The window serves the mods of the project at `/mods/`, so that a mod can be a folder of files.
+        request(app, "window/", "window.open", Dict{String,Any}("folder" => web_client(), "mods" => joinpath(folder, "mods"),
+                                                               "script" => script, "title" => "DataBrowser"))
     catch
         release(app)
         close(server)

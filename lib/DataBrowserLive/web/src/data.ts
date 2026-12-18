@@ -66,7 +66,7 @@ export const fitting = (probe: Reply): string => [...displays].reverse().find(([
 /** Add the display of `kind`, and draw every view of that kind with it. A value inside another one shows with the display that fits it. */
 export function display(kind: string, added: Display) {
   displays.set(kind, added)
-  renderer(kind, (el, rt, view) => dataView(el, rt, view, (probe, inside) => (inside ? fitting(probe) : kind)))
+  renderer(kind, (el, rt, view) => void dataView(el, rt, view, (probe, inside) => (inside ? fitting(probe) : kind)))
 }
 
 /** An element with a class and a text. */

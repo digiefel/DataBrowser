@@ -9,7 +9,7 @@
     "prebuild": "julia --startup-file=no --project=../../../bench copy-viewer.jl",
     "build": "tsc --noEmit && vite build",
     "postinstall": "node fetch-ghostty-vt.mjs",
-    "test": "tsc --noEmit && node test/check-host.mjs && node test/check-terminal.mjs"
+    "test": "tsc --noEmit && node test/check-host.mjs && node test/check-mods.mjs && node test/check-terminal.mjs"
   },
   "dependencies": {
     "@msgpack/msgpack": "3.1.3",

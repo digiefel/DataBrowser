@@ -12,12 +12,12 @@ const LIBSOUP = "libsoup-3.0.so.0"
 """A GTK or GLib object: a pointer."""
 const GObject = Ptr{Cvoid}
 
-# The windows that are open, by number, each with the web view in it and the folder of its page.
+# The windows that are open, by number, each with the web view in it and what it shows.
 # Only the main thread uses them.
 struct NativeWindow
     window::GObject
     webview::GObject
-    folder::String
+    options::Options
 end
 const WINDOWS = Dict{Int,NativeWindow}()
 
@@ -57,20 +57,20 @@ function received_script_message(manager::GObject, result::GObject, data::Ptr{Cv
     return nothing
 end
 
-# The folder of the page in the web view `webview`, or "" for a window that has closed.
-function page_folder(webview::GObject)::String
+# What the web view `webview` shows, or `nothing` for a window that has closed.
+function page_options(webview::GObject)::Union{Options, Nothing}
     for native in values(WINDOWS)
-        native.webview == webview && return native.folder
+        native.webview == webview && return native.options
     end
-    return ""
+    return nothing
 end
 
 # Answer a request of a web view for a file of its page.
 function received_scheme_request(request::GObject, data::Ptr{Cvoid})::Cvoid
     path = unsafe_string(ccall((:webkit_uri_scheme_request_get_path, LIBWEBKIT), Cstring, (GObject,), request))
     webview = ccall((:webkit_uri_scheme_request_get_web_view, LIBWEBKIT), GObject, (GObject,), request)
-    folder = page_folder(webview)
-    file = isempty(folder) ? nothing : page_file(folder, path)
+    options = page_options(webview)
+    file = options === nothing ? nothing : served_file(options, path)
     status, bytes, type = file === nothing ? (404, UInt8[], "text/plain") : (200, read(file), mime_type(file))
     # The stream takes a copy of the bytes, made with GLib's allocator, and frees it with g_free.
     copy = ccall((:g_memdup2, LIBGLIB), Ptr{UInt8}, (Ptr{UInt8}, Csize_t), bytes, length(bytes))
@@ -85,6 +85,9 @@ function received_scheme_request(request::GObject, data::Ptr{Cvoid})::Cvoid
     # not enough. Kind 1 is response headers, and the response takes them over.
     headers = ccall((:soup_message_headers_new, LIBSOUP), Ptr{Cvoid}, (Cint,), 1)
     ccall((:soup_message_headers_append, LIBSOUP), Cvoid, (Ptr{Cvoid}, Cstring, Cstring), headers, "Content-Type", type)
+    # A sandboxed frame, such as the frame of a mod of DataBrowserLive, has no origin, and loads a
+    # module or fetches a file only from an address that allows every origin.
+    ccall((:soup_message_headers_append, LIBSOUP), Cvoid, (Ptr{Cvoid}, Cstring, Cstring), headers, "Access-Control-Allow-Origin", "*")
     ccall((:webkit_uri_scheme_response_set_http_headers, LIBWEBKIT), Cvoid, (GObject, Ptr{Cvoid}), response, headers)
     ccall((:webkit_uri_scheme_request_finish_with_response, LIBWEBKIT), Cvoid, (GObject, GObject), request, response)
     ccall((:g_object_unref, LIBGOBJECT), Cvoid, (GObject,), response)
@@ -142,7 +145,7 @@ function open_native_window(window::Int, options::Options)
           native, round(Cint, options.width), round(Cint, options.height))
     connect_signal(native, "destroy", @cfunction(window_destroyed, Cvoid, (GObject, Ptr{Cvoid})), data)
     ccall((:gtk_container_add, LIBGTK), Cvoid, (GObject, GObject), native, webview)
-    WINDOWS[window] = NativeWindow(native, webview, options.folder)
+    WINDOWS[window] = NativeWindow(native, webview, options)
 
     url = isempty(options.folder) ? options.url : SCHEME * "://localhost/index.html"
     ccall((:webkit_web_view_load_uri, LIBWEBKIT), Cvoid, (GObject, Cstring), webview, url)
@@ -201,6 +204,7 @@ function start_application(name::String)::Bool
     # A secure scheme gives the page WebGPU and the other features of secure pages.
     security = ccall((:webkit_web_context_get_security_manager, LIBWEBKIT), GObject, (GObject,), context)
     ccall((:webkit_security_manager_register_uri_scheme_as_secure, LIBWEBKIT), Cvoid, (GObject, Cstring), security, SCHEME)
+    ccall((:webkit_security_manager_register_uri_scheme_as_cors_enabled, LIBWEBKIT), Cvoid, (GObject, Cstring), security, SCHEME)
     return true
 end
 

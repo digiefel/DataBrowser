@@ -13,9 +13,19 @@
 #
 # A file that does not exist reads as an empty text. An address has one form for each file, with
 # `/` between folders: `file/plots//a.jl` and `file/plots/./a.jl` are `file/plots/a.jl`. A path that
-# leaves the folder, such as `file/../x` or a symbolic link to a folder outside, names no file, and
-# neither does a path that ends in `/`. A write replaces only a file, never a folder. While a function
-# subscribes to the address of a file, a task follows the changes of the folder of that file.
+# leaves the folder, such as `file/../x` or a symbolic link to a folder outside, names no file. A write
+# replaces only a file, never a folder. While a function subscribes to the address of a file, a task
+# follows the changes of the folder of that file.
+#
+# An address that ends in `/` names a folder of the project, such as `file/mods/`. A read gives the
+# names of the files and folders in it, sorted, each folder with a `/` at its end, such as
+# `["note.js", "typst/"]`, and without names that start with `.`; a folder that does not exist has
+# none. The address gets a new revision each time a file in the folder changes, appears or goes away. DataBrowserLive follows `file/mods/` this way, to load each mod of the
+# project again when it is saved:
+#
+# ```text
+#     mods/note.js saved ──▶ file/mods/ and file/mods/note.js ──revision──▶ DataBrowserLive loads it again
+# ```
 # TODO: a subscription follows changes only while the folder of its file exists.
 
 # The address of the file that `address` names, in its one form, or `nothing` when `address` names
@@ -28,8 +38,38 @@ function file_address(address::AbstractString)::Union{Nothing,String}
     return "file/" * join(splitpath(relative), "/")
 end
 
-# `address` in its one form when it names a file of the project, and else `address` itself.
-one_form(address::AbstractString) = something(file_address(address), address)
+# The address of the folder that `address` names, in its one form ending in `/`, such as
+# `file/mods/`, or `nothing` when `address` names no folder of the project. `file/` is the folder of
+# the project itself.
+function folder_address(address::AbstractString)::Union{Nothing,String}
+    (startswith(address, "file/") && endswith(address, "/")) || return nothing
+    relative = normpath(chopprefix(address, "file/"))
+    (isabspath(relative) || first(splitpath(relative)) == "..") && return nothing
+    parts = filter(!=("."), splitpath(relative))
+    return "file/" * join((part * "/" for part in parts))
+end
+
+# `address` in its one form when it names a file or a folder of the project, and else `address` itself.
+one_form(address::AbstractString) = something(file_address(address), folder_address(address), address)
+
+# The path on disk of the folder at `address`, or `nothing` when `address` names no folder of the
+# project, also through a symbolic link.
+function folder_path(workspace::Workspace, address::AbstractString)::Union{Nothing,String}
+    folder = folder_address(address)
+    folder === nothing && return nothing
+    ## The path of a file in the folder passes the same checks as a file.
+    inside = file_path(workspace, folder * "_")
+    return inside === nothing ? nothing : dirname(inside)
+end
+
+# The names of the files and folders in the folder at `address`, as a read returns them.
+function read_folder(workspace::Workspace, address::AbstractString, at::Int; _...)
+    path = folder_path(workspace, address)
+    path === nothing && error("'$address' names no folder of the project")
+    listed(name) = isdir(joinpath(path, name)) ? name * "/" : isfile(joinpath(path, name)) ? name : nothing
+    names = isdir(path) ? String[found for found in (listed(name) for name in readdir(path) if !startswith(name, ".")) if found !== nothing] : String[]
+    return (; part(names, Val(:array))..., revision=at, working=false)
+end
 
 # The path on disk of the file at `address`, or `nothing` when `address` names no file of the
 # project, also through a symbolic link.
@@ -69,12 +109,14 @@ function write_file(workspace::Workspace, address::AbstractString, value::Abstra
     return nothing
 end
 
-# Follow the changes of the folder of the file at `address`, unless a task follows them already.
-# Each change of a file gives its address a new revision, while a function subscribes to it.
+# Follow the changes of the folder of the file at `address`, or of the folder at `address`, unless a
+# task follows them already. Each change of a file gives its address, and the address of its folder, a
+# new revision, while a function subscribes to them.
 function follow_file(workspace::Workspace, address::AbstractString)::Nothing
     path = file_path(workspace, address)
-    path === nothing && return nothing
-    views, folder = workspace.views, dirname(path)
+    folder = path === nothing ? folder_path(workspace, address) : dirname(path)
+    folder === nothing && return nothing
+    views = workspace.views
     monitor = @lock views.lock begin
         (haskey(views.monitors, folder) || !isdir(folder)) && return nothing
         views.monitors[folder] = FileWatching.FolderMonitor(folder)
@@ -84,7 +126,10 @@ function follow_file(workspace::Workspace, address::AbstractString)::Nothing
             name, _ = wait(monitor)
             ## An address separates folders with `/` on every platform, also where `relpath` gives `\`, as on Windows.
             changed = one_form("file/" * join(splitpath(relpath(joinpath(folder, name), workspace.folder)), "/"))
-            @lock views.lock haskey(views.subscriptions, changed) && raise!(views, changed)
+            listed = one_form("file/" * join(splitpath(relpath(folder, workspace.folder)), "/") * "/")
+            @lock views.lock for address in (changed, listed)
+                haskey(views.subscriptions, address) && raise!(views, address)
+            end
             notify(views.event)
         end
     catch error
