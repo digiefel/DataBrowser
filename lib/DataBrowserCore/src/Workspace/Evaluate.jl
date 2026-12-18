@@ -992,12 +992,21 @@ public(workspace::Workspace, x::AbstractVector{T}) where {T} =
     isconcretetype(T) && !(T <: Union{ComputationKey,ItemKey,Tuple,AbstractVector}) ? x : map(v -> public(workspace, v), x)
 public(::Workspace, x) = x
 
-# Wait until `ready()` is true, between two passes of the bookkeeper.
+# Wait until `ready()` is true, between two passes of the bookkeeper. A job of a worker that waits
+# lends a helper for as long as it waits (see `lend!`).
 function waited(ready, workspace::Workspace)::Nothing
     items = workspace.items
-    @lock items.lock while !ready()
-        items.closed && error("The workspace was closed")
-        wait(items.published)
+    @lock(items.lock, ready()) && return nothing
+    found = get(task_local_storage(), :databrowser_worker, nothing)
+    worker = found !== nothing && first(found) === workspace ? last(found) : nothing
+    helper = worker === nothing ? nothing : onbookkeeper(() -> lend!(workspace, worker), workspace)
+    try
+        @lock items.lock while !ready()
+            items.closed && error("The workspace was closed")
+            wait(items.published)
+        end
+    finally
+        helper === nothing || post!(() -> retire!(workspace, worker, helper), workspace)
     end
     return nothing
 end

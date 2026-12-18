@@ -190,8 +190,7 @@ function start_workers!(workspace::Workspace)::Nothing
     interactive || @warn("Julia runs without an interactive thread: a client waits while a computation runs. Start Julia with `--threads=auto,1`.", maxlog=1)
     count = max(1, Threads.nthreads(:default) - !interactive)
     for n in 1:count
-        worker = Worker(n == 1 && count > 1 ? INTERACTIVE : 0x01, Ring{Job}(2DEPTH, NO_JOB), Ring{Done}(4DEPTH, NO_DONE), Ring{Out}(OUTS, NO_OUT),
-            Base.Event(true), false, false, 0, 0, NO_JOB, AtomicMemory{UInt8}(undef, 2DEPTH), 0, Tuple{Int,Job}[], Out[], nothing)
+        worker = new_worker(n == 1 && count > 1 ? INTERACTIVE : 0x01, false)
         worker.task = Threads.@spawn work!(workspace, worker)
         push!(workspace.workers, worker)
     end
@@ -218,6 +217,11 @@ function stop_workers!(workspace::Workspace)::Nothing
     return nothing
 end
 
+# A worker that accepts jobs of the priority `lowest` or a higher one, with empty queues.
+new_worker(lowest::UInt8, helper::Bool)::Worker =
+    Worker(lowest, helper, 0, Ring{Job}(2DEPTH, NO_JOB), Ring{Done}(4DEPTH, NO_DONE), Ring{Out}(OUTS, NO_OUT),
+        Base.Event(true), false, false, 0, 0, NO_JOB, AtomicMemory{UInt8}(undef, 2DEPTH), 0, Tuple{Int,Job}[], Out[], nothing)
+
 # Wake a task that sleeps, or that is about to: the fence orders the push of a job before the read
 # of `sleeping`, as the sleeping task orders the write of `sleeping` before its last look.
 function wake!(worker::Worker)::Nothing
@@ -241,6 +245,8 @@ and sleep while it has none, until the bookkeeper stops it. A job that the bookk
 skipped. Between two jobs, the worker lets the other tasks of its thread run.
 """
 function work!(workspace::Workspace, worker::Worker)::Nothing
+    ## A job of this task that waits for another result finds its worker here (see `lend!`).
+    task_local_storage(:databrowser_worker, (workspace, worker))
     yielded, idle = time_ns(), UInt64(0)
     while true
         ## The other tasks of the default threads, such as `answer!` and the task that draws a
@@ -537,6 +543,8 @@ function pass!(workspace::Workspace; dispatch::Bool=true)::Bool
             busy = true
         end
     end
+    ## A helper leaves once its wait ended and its last job came back.
+    filter!(worker -> !(worker.helper && (@atomic worker.stop) && worker.out == 0 && istaskdone(worker.task)), workspace.workers)
     propagate!(workspace)
     ## Once the workers stop, the tasks that wait for a result make it themselves.
     dispatch || foreach(remake -> notify(remake.turn), values(workspace.remaking))
@@ -545,8 +553,10 @@ function pass!(workspace::Workspace; dispatch::Bool=true)::Bool
         for worker in workspace.workers
             given = false
             started = @atomic worker.started
-            ## A worker whose job runs for long gets no other job.
+            ## A worker whose job runs for long, or waits for other results, gets no other job, and
+            ## neither does a helper that is leaving.
             started != 0 && time_ns() - started > REVOKE_SECONDS * 1e9 && continue
+            ((@atomic worker.waiting) > 0 || (@atomic worker.stop)) && continue
             ## A worker that ran every job of its queue keeps up: the next workers get jobs only
             ## while the ones before them do not, and the others sleep.
             drained = isempty(worker.jobs)
@@ -619,18 +629,65 @@ function revoke!(workspace::Workspace)::Bool
         started = @atomic worker.started
         stuck = started != 0 && worker.out > 1 && time_ns() - started > REVOKE_SECONDS * 1e9
         stuck || rush || continue
-        filter!(worker.sent) do (slot, job)
-            stuck || priority(workspace, job) < INTERACTIVE || return true
-            (@atomicreplace worker.claims[slot] QUEUED => REVOKED).success || return true
-            pushfirst!(workspace.prepared, job)
-            worker.out -= 1
-            revoked = true
-            return false
-        end
+        revoked |= take_back!(workspace, worker; all=stuck)
+    end
+    return revoked
+end
+
+# Take back the jobs that wait in the queue of `worker`: all of them, or those of a priority lower
+# than `INTERACTIVE`. Return whether it took any.
+function take_back!(workspace::Workspace, worker::Worker; all::Bool=true)::Bool
+    revoked = false
+    filter!(worker.sent) do (slot, job)
+        all || priority(workspace, job) < INTERACTIVE || return true
+        (@atomicreplace worker.claims[slot] QUEUED => REVOKED).success || return true
+        pushfirst!(workspace.prepared, job)
+        worker.out -= 1
+        revoked = true
+        return false
     end
     ## The last job runs first: the one of highest priority, and the first taken back among equals.
-    sort!(workspace.prepared; by=job -> priority(workspace, job), alg=Base.Sort.DEFAULT_STABLE)
+    revoked && sort!(workspace.prepared; by=job -> priority(workspace, job), alg=Base.Sort.DEFAULT_STABLE)
     return revoked
+end
+
+"""
+    lend!(workspace, worker) -> Worker
+
+Internal. Start a helper in place of `worker`, whose job waits for other results, as when the
+function of a computation calls [`evaluate`](@ref) or reads `workspace[ids]`. The bookkeeper gives
+`worker` no other job until the wait ends, and takes back the jobs that wait in its queue: without the
+helper, a job that waits for a result that only its own worker could compute would wait forever.
+
+```text
+    worker 2   read of a plot ── evaluate(fit) ─ waits ─────────────── the read goes on
+    helper                                     └─ runs the fit ─ leaves
+```
+
+[`retire!`](@ref) ends the helper once the wait ends. The bookkeeper runs both.
+"""
+function lend!(workspace::Workspace, worker::Worker)::Worker
+    @atomic worker.waiting += 1
+    take_back!(workspace, worker)
+    helper = new_worker(worker.lowest, true)
+    helper.task = Threads.@spawn work!(workspace, helper)
+    push!(workspace.workers, helper)
+    return helper
+end
+
+"""
+    retire!(workspace, worker, helper)
+
+Internal. End the `helper` that [`lend!`](@ref) started for `worker`, whose wait ended: the helper
+finishes the job that it runs, gives back the jobs that wait in its queue, and leaves the workers at
+the next pass of the bookkeeper.
+"""
+function retire!(workspace::Workspace, worker::Worker, helper::Worker)::Nothing
+    @atomic worker.waiting -= 1
+    @atomic helper.stop = true
+    take_back!(workspace, helper)
+    notify(helper.wake)
+    return nothing
 end
 
 """
