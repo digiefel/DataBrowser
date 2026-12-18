@@ -300,11 +300,12 @@ The first run needs the browser of Playwright: `npx playwright install chromium`
 
 ## Mods
 
-A *mod* is a renderer that a project keeps in its folder `mods`, next to its `databrowser.toml`.
-DataBrowserLive loads each mod while it runs, without a build, and loads it again each time its file
-is saved. A mod draws the views of one view type of the host, which it names, and replaces the
-renderer that DataBrowserLive has for the kind of that type. When the mod goes away, the renderer of
-DataBrowserLive returns.
+A *mod* is a file that changes how DataBrowserLive draws one type of view. For example,
+`mods/note.js` draws every view of the type `Note`, and a file `mods/table.js` for `MetadataTable`
+would change how the metadata table looks. You put the file in the folder `mods` of your project,
+next to `databrowser.toml`. DataBrowserLive picks it up while it runs, with no build and no restart.
+Each time you save the file, the open windows of that type draw again with the new code. If you
+delete the file, they go back to how DataBrowserLive draws them.
 
 ```text
 project folder
