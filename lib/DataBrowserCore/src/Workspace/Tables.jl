@@ -891,12 +891,11 @@ One worker task, with the jobs that the bookkeeper gives it and the jobs it give
 [`Ring`](@ref), and the values of these jobs in `outs`. The worker sleeps on `wake` while it has no
 job. `started` is the `time_ns` at the start of its current job, 0 between jobs, and `busy` the
 nanoseconds of the jobs that it ran, for the timeline. The worker accepts jobs of the priority `lowest`
-or a higher one. `waiting` counts the waits of its job for other results (see [`lend!`](@ref)), and
-`helper` is the worker that a waiting worker lent, which leaves once the wait ends.
+or a higher one. `waiting` counts the waits of its job for other results, during which its task runs
+the jobs that the wait needs (see [`nested_job!`](@ref)).
 """
 mutable struct Worker
     const lowest::UInt8
-    const helper::Bool
     @atomic waiting::Int
     const jobs::Ring{Job}
     const done::Ring{Done}

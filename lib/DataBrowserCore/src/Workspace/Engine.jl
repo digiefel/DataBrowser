@@ -190,7 +190,7 @@ function start_workers!(workspace::Workspace)::Nothing
     interactive || @warn("Julia runs without an interactive thread: a client waits while a computation runs. Start Julia with `--threads=auto,1`.", maxlog=1)
     count = max(1, Threads.nthreads(:default) - !interactive)
     for n in 1:count
-        worker = new_worker(n == 1 && count > 1 ? INTERACTIVE : 0x01, false)
+        worker = new_worker(n == 1 && count > 1 ? INTERACTIVE : 0x01)
         worker.task = Threads.@spawn work!(workspace, worker)
         push!(workspace.workers, worker)
     end
@@ -218,8 +218,8 @@ function stop_workers!(workspace::Workspace)::Nothing
 end
 
 # A worker that accepts jobs of the priority `lowest` or a higher one, with empty queues.
-new_worker(lowest::UInt8, helper::Bool)::Worker =
-    Worker(lowest, helper, 0, Ring{Job}(2DEPTH, NO_JOB), Ring{Done}(4DEPTH, NO_DONE), Ring{Out}(OUTS, NO_OUT),
+new_worker(lowest::UInt8)::Worker =
+    Worker(lowest, 0, Ring{Job}(2DEPTH, NO_JOB), Ring{Done}(4DEPTH, NO_DONE), Ring{Out}(OUTS, NO_OUT),
         Base.Event(true), false, false, 0, 0, NO_JOB, AtomicMemory{UInt8}(undef, 2DEPTH), 0, Tuple{Int,Job}[], Out[], nothing)
 
 # Wake a task that sleeps, or that is about to: the fence orders the push of a job before the read
@@ -245,7 +245,7 @@ and sleep while it has none, until the bookkeeper stops it. A job that the bookk
 skipped. Between two jobs, the worker lets the other tasks of its thread run.
 """
 function work!(workspace::Workspace, worker::Worker)::Nothing
-    ## A job of this task that waits for another result finds its worker here (see `lend!`).
+    ## A job of this task that waits for another result finds its worker here (see `nested_job!`).
     task_local_storage(:databrowser_worker, (workspace, worker))
     yielded, idle = time_ns(), UInt64(0)
     while true
@@ -543,8 +543,6 @@ function pass!(workspace::Workspace; dispatch::Bool=true)::Bool
             busy = true
         end
     end
-    ## A helper leaves once its wait ended and its last job came back.
-    filter!(worker -> !(worker.helper && (@atomic worker.stop) && worker.out == 0 && istaskdone(worker.task)), workspace.workers)
     propagate!(workspace)
     ## Once the workers stop, the tasks that wait for a result make it themselves.
     dispatch || foreach(remake -> notify(remake.turn), values(workspace.remaking))
@@ -553,10 +551,9 @@ function pass!(workspace::Workspace; dispatch::Bool=true)::Bool
         for worker in workspace.workers
             given = false
             started = @atomic worker.started
-            ## A worker whose job runs for long, or waits for other results, gets no other job, and
-            ## neither does a helper that is leaving.
+            ## A worker whose job runs for long, or waits for other results, gets no other job.
             started != 0 && time_ns() - started > REVOKE_SECONDS * 1e9 && continue
-            ((@atomic worker.waiting) > 0 || (@atomic worker.stop)) && continue
+            (@atomic worker.waiting) > 0 && continue
             ## A worker that ran every job of its queue keeps up: the next workers get jobs only
             ## while the ones before them do not, and the others sleep.
             drained = isempty(worker.jobs)
@@ -652,41 +649,60 @@ function take_back!(workspace::Workspace, worker::Worker; all::Bool=true)::Bool
 end
 
 """
-    lend!(workspace, worker) -> Worker
+    nested_job!(workspace, worker) -> Job
 
-Internal. Start a helper in place of `worker`, whose job waits for other results, as when the
-function of a computation calls [`evaluate`](@ref) or reads `workspace[ids]`. The bookkeeper gives
-`worker` no other job until the wait ends, and takes back the jobs that wait in its queue: without the
-helper, a job that waits for a result that only its own worker could compute would wait forever.
+Internal. The next job that the job of `worker` can run on its own task while it waits for other
+results, as when the function of a computation calls [`evaluate`](@ref) or reads `workspace[ids]`:
+a job of the priority `INTERACTIVE`, which the computation that it waits for gave to the
+computations that it needs, or `NO_JOB`. The bookkeeper runs it.
 
 ```text
-    worker 2   read of a plot ── evaluate(fit) ─ waits ─────────────── the read goes on
-    helper                                     └─ runs the fit ─ leaves
+    worker 2   read of a plot ── evaluate(fit) ── runs the fit ── the read goes on
 ```
 
-[`retire!`](@ref) ends the helper once the wait ends. The bookkeeper runs both.
+So a wait is a recursive call: it needs no other worker, and a chain of waits longer than the
+number of workers ends. Before the first such job, the bookkeeper applies the jobs that `worker`
+finished before, so that its queue of values holds only those of the jobs that it runs while it
+waits, which [`apply_nested!`](@ref) applies at once. Jobs that wait in the queue of `worker` go
+back to the others when its wait starts (see [`waiting!`](@ref)).
 """
-function lend!(workspace::Workspace, worker::Worker)::Worker
-    @atomic worker.waiting += 1
-    take_back!(workspace, worker)
-    helper = new_worker(worker.lowest, true)
-    helper.task = Threads.@spawn work!(workspace, helper)
-    push!(workspace.workers, helper)
-    return helper
+function nested_job!(workspace::Workspace, worker::Worker)::Job
+    reports = Any[]
+    while (found = trypop!(worker.done, NO_DONE)) !== nothing
+        worker.out -= 1
+        popfirst!(worker.sent)
+        apply_done!(workspace, worker, first(found), reports)
+    end
+    propagate!(workspace)
+    job = next_job!(workspace, reports, INTERACTIVE)
+    foreach(report -> DataBrowserAPI.report_error(report...), reports)
+    return job
 end
 
 """
-    retire!(workspace, worker, helper)
+    apply_nested!(workspace, worker, done)
 
-Internal. End the `helper` that [`lend!`](@ref) started for `worker`, whose wait ended: the helper
-finishes the job that it runs, gives back the jobs that wait in its queue, and leaves the workers at
-the next pass of the bookkeeper.
+Internal. Apply the end of a job that the job of `worker` ran while it waited (see
+[`nested_job!`](@ref)). The bookkeeper runs it.
 """
-function retire!(workspace::Workspace, worker::Worker, helper::Worker)::Nothing
-    @atomic worker.waiting -= 1
-    @atomic helper.stop = true
-    take_back!(workspace, helper)
-    notify(helper.wake)
+function apply_nested!(workspace::Workspace, worker::Worker, done::Done)::Nothing
+    reports = Any[]
+    apply_done!(workspace, worker, done, reports)
+    propagate!(workspace)
+    foreach(report -> DataBrowserAPI.report_error(report...), reports)
+    return nothing
+end
+
+"""
+    waiting!(workspace, worker, change)
+
+Internal. Count a wait of the job of `worker` that starts (`change` is 1) or ends (-1). While the
+job waits, the bookkeeper gives `worker` no other job, and the jobs that wait in its queue go back
+to the others. The bookkeeper runs it.
+"""
+function waiting!(workspace::Workspace, worker::Worker, change::Int)::Nothing
+    @atomic worker.waiting += change
+    change > 0 && take_back!(workspace, worker)
     return nothing
 end
 

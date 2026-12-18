@@ -343,14 +343,15 @@ end
     try
         CW.wait_workspace_idle!(workspace)
         # A chain of computations, each of which waits for the next, is longer than the number of
-        # workers: each wait lends a helper, which runs the next computation.
-        depth = 2 * length(workspace.workers) + 2
+        # workers: each wait runs the next computation on its own task, as a recursive call.
+        workers = length(workspace.workers)
+        depth = 2 * workers + 2
         step = n -> n == 0 ? 0 : evaluate(workspace, Computation(step, n - 1)) + 1
         result = Threads.@spawn evaluate(workspace, Computation(step, depth))
         @test timedwait(() -> istaskdone(result), 60) == :ok
         @test fetch(result) == depth
-        # The helpers leave once their waits end.
-        @test timedwait(() -> count(worker -> worker.helper, workspace.workers) == 0, 10) == :ok
+        # No worker was added for the waits.
+        @test length(workspace.workers) == workers
     finally
         CW.close_workspace!(workspace)
     end
