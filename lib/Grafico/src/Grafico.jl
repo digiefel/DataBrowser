@@ -11,7 +11,7 @@ export coord, legend, plot_theme, ComposedFigure
 export annotate, inset, layout, colorbar
 export inspector
 public mark_handles
-public graphic, graphic_input, sample_columns, has_data, set_line, set_visual, set_plottype, set_visible, add_line, remove_line, move_line
+public graphic, evaluate_code, graphic_input, sample_columns, has_data, set_line, set_visual, set_plottype, set_visible, add_line, remove_line, move_line
 public set_mapping, set_analysis, set_scale, set_coord, set_legend, set_theme, set_inspector
 public add_inset, set_inset, remove_inset, set_layout, set_colorbar, move_mark
 export AbstractMark, CircleMark, RectMark, PolygonMark, LineMark, Segment, TextMark, T, U, R, Style

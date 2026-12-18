@@ -313,10 +313,11 @@ db-picker b {
   font-weight: 600;
 }
 
-/* The plot: the label of the plot, which opens the picker of plots, and the status, above the figure. */
+/* The plot: the label of the plot, which opens the picker of plots, the button that shows its code,
+   and the status, above the figure. */
 .plot {
   display: grid;
-  grid-template: auto minmax(0, 1fr) / auto minmax(0, 1fr);
+  grid-template: auto minmax(0, 1fr) / auto auto minmax(0, 1fr);
 }
 
 .plot > span {
@@ -340,8 +341,34 @@ db-picker b {
   color: var(--dim);
 }
 
-.plot > button::after {
+.plot > button:first-child::after {
   content: ' ▾';
+}
+
+.plot > button[hidden] {
+  display: none;
+}
+
+/* The code of a file: the number of each line, beside the line. */
+.code {
+  display: flex;
+  overflow: auto;
+  align-items: flex-start;
+}
+
+.code > pre {
+  margin: 0;
+  padding: 4px 8px;
+  font: 12px/1.5 var(--mono);
+}
+
+.code > pre.numbers {
+  position: sticky;
+  left: 0;
+  color: var(--dim);
+  text-align: right;
+  user-select: none;
+  background: var(--background);
 }
 
 .plot > button:hover {

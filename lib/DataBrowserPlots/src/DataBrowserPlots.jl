@@ -105,5 +105,6 @@ end
 # TODO: move to DataBrowserRecipes with plots.jl.
 export register_plot!
 export PlotView
+public read_plot_file, write_plot_file
 
 end

@@ -16,8 +16,10 @@ DataBrowserAPI.reconstruct(::Type{EditorTestSweep}, name::AbstractString, data, 
 
 struct EditorTestProject <: DataBrowserAPI.AbstractProject
     source::DataBrowserAPI.AbstractDataSource
+    folder::String
 end
 DataBrowserAPI.sources(project::EditorTestProject) = [project.source]
+DataBrowserAPI.project_folder(project::EditorTestProject) = project.folder
 DataBrowserAPI.project_name(::EditorTestProject) = "plot editor"
 struct EditorTestSource <: DataBrowserAPI.AbstractDataSource
     sweeps::Vector{EditorTestSweep}
@@ -48,43 +50,83 @@ editor_command(command) = DataBrowserCore.write!(windows_under_test[], "plot/w/i
     MsgPack.pack(Dict("op" => "editor_command", "command" => command)))
 const windows_under_test = Ref{Any}()
 
-@testset "a plot built in the plot editor draws the items of its view and stays in the view" begin
+@testset "a plot built in the plot editor draws the items of its view, and its file keeps it" begin
     sweeps = [EditorTestSweep("a", "D1", [0.0, 1.0], [1.0, 2.0]), EditorTestSweep("b", "D2", [0.0, 1.0, 2.0], [3.0, 4.0, 5.0])]
-    workspace = open_workspace(EditorTestProject(EditorTestSource(sweeps)); cache=false)
+    project = EditorTestProject(EditorTestSource(sweeps), mktempdir())
+    workspace = open_workspace(project; cache=false)
     windows = windows_under_test[] = DataBrowserPlots.plot_windows(workspace)
+    state() = first(read(windows, "plot/w/status").fields).value
+    file() = @lock workspace.views.lock workspace.views.values["view/plot/state/file"]
+    code() = read(joinpath(project.folder, file()), String)
+    # The number of messages before the figure of the window, which a new figure increases.
+    figure() = read(windows, "plot/w/output").start
+    open_window() = DataBrowserCore.request(windows, "plot/w", "plot.open", Dict("view" => "plot", "width" => 400, "height" => 300))
     try
         DataBrowserCore.Workspace.wait_workspace_idle!(workspace)
         workspace["shown"] = Selection(["a", "b"])
         visualize!(workspace, PlotView(; items=workspace["shown"]); id="plot")
-        state() = first(read(windows, "plot/w/status").fields).value
-        plot() = @lock workspace.views.lock workspace.views.values["view/plot/state/plot"]
-        DataBrowserCore.request(windows, "plot/w", "plot.open", Dict("view" => "plot", "width" => 400, "height" => 300))
+        open_window()
         @test timedwait(() -> state() == "no plot", 60) === :ok
 
-        ## A new plot has no lines, so its figure opens with the editor, which lists the paths of the
-        ## items: their metadata and the columns of their data.
+        ## A new plot is the code of a new file, and has no lines, so its figure opens with the
+        ## editor, which lists the paths of the items: their metadata and the columns of their data.
         DataBrowserCore.request(windows, "plot/w", "plot.new", Dict())
         @test timedwait(() -> state() == "drawn", 60) === :ok
-        @test plot() isa Grafico.Graphic
+        @test file() == "plots/plot.jl"
+        @test DataBrowserPlots.read_plot_file(workspace, file()) isa Grafico.Graphic
         messages = editor_messages(windows)
         @test any(m -> get(m, "op", "") == "set_editor_visible" && m["visible"], messages)
         snapshot = last(m["state"] for m in messages if get(m, "op", "") == "sync_editor_state")
         @test issubset(["data.x", "data.y", "device", "label"], snapshot["available_columns"])
 
-        ## Each edit draws in the same figure, and the view keeps the edited plot.
+        ## Each edit draws in the same figure, and the file keeps the code of the edited plot.
+        drawn = figure()
         editor_command(Dict("cmd" => "set_mapping", "layer_id" => nothing, "role" => "x", "value_expr" => ":data.x"))
         editor_command(Dict("cmd" => "set_mapping", "layer_id" => nothing, "role" => "y", "value_expr" => ":data.y"))
         editor_command(Dict("cmd" => "add_layer", "plottype_expr" => "Scatter"))
-        @test timedwait(() -> occursin("visual(Scatter)", repr(plot())), 60) === :ok
-        @test occursin("mapping(:data.x, :data.y)", repr(plot()))
+        @test timedwait(() -> occursin("visual(Scatter)", code()), 60) === :ok
+        @test occursin("mapping(:data.x, :data.y)", code())
+        sleep(1)
         @test state() == "drawn"
+        @test figure() == drawn
 
-        ## A change of the items draws the edited plot in a new figure.
+        ## A change of the items draws the plot of the file in a new figure.
         workspace["shown"] = Selection(["b"])
+        @test timedwait(() -> figure() != drawn && state() == "drawn", 60) === :ok
+
+        ## A change of the file, as from a text editor, draws its plot in a new figure.
+        drawn = figure()
+        DataBrowserPlots.write_plot_file(workspace, file(), @plot mapping(:data.x, :data.y) begin visual(Lines) end)
+        @test timedwait(() -> figure() != drawn && state() == "drawn", 60) === :ok
+        ## Code that fails shows its error in the status.
+        write(joinpath(project.folder, file()), "@plot mapping(:data.x) begin")
+        @test timedwait(() -> state() == "failed", 60) === :ok
+        DataBrowserPlots.write_plot_file(workspace, file(), @plot mapping(:data.x, :data.y) begin visual(Lines) end)
         @test timedwait(() -> state() == "drawn", 60) === :ok
-        @test occursin("visual(Scatter)", repr(plot()))
     finally
         close(windows)
         close_workspace!(workspace)
     end
+
+    ## The view keeps the path of the file in `databrowser.toml`, so it draws the plot again after
+    ## the workspace opens again.
+    workspace = open_workspace(project; cache=false)
+    windows = windows_under_test[] = DataBrowserPlots.plot_windows(workspace)
+    try
+        @test file() == "plots/plot.jl"
+        DataBrowserCore.Workspace.wait_workspace_idle!(workspace)
+        workspace["shown"] = Selection(["a"])
+        open_window()
+        @test timedwait(() -> state() == "drawn", 60) === :ok
+    finally
+        close(windows)
+        close_workspace!(workspace)
+    end
+end
+
+@testset "only a plot that its code gives again is saved as a file" begin
+    @test DataBrowserPlots.faithful_code(@plot mapping(:data.V, :data.I) * visual(Lines)) isa String
+    # A table made outside `@plot` prints as a comment, so its code gives another plot.
+    table = (; x=[1, 2], y=[3, 4])
+    @test DataBrowserPlots.faithful_code(@plot data(table) * mapping(:x, :y) * visual(Lines)) === nothing
 end

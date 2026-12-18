@@ -18,6 +18,7 @@ data of its own. The design is in
 | `src/metadata.ts` | The renderer of the kind `metadata`: the metadata of the items as one table |
 | `src/table.ts` | What every table draws with: its cells, its header and its rows |
 | `src/plot.ts` | The renderer of the kind `plot`: it opens a plot window of the host, and draws its messages with the viewer of WgpuMakie, `lib/WgpuMakie/web/viewer.js` |
+| `src/code.ts` | The renderer of the kind `code`: the code of a file of the project, with the number of each line, again each time the file changes |
 | `src/data.ts` | What every view that shows the data of items shares, and the list of displays, the ways to show one value |
 | `src/rows.ts` | The rows that a person selects in a table of data, and the cells that subitems hold |
 | `src/grid.ts`, `src/image.ts`, `src/text.ts`, `src/page.ts`, `src/structure.ts` | One display each: a table or a grid, an image, text, an HTML page, and the fields of a structure |

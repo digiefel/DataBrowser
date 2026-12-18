@@ -139,6 +139,49 @@ end
     end
 end
 
+@testset "items below a level without a registration get the values of the collections above" begin
+    mktempdir() do root
+        write(joinpath(root, "a.dat"), "1 2")
+        project = define_project("unregistered level"; sources=[DirectorySource(root; name="files")])
+        register_item!(project, :trace; read=file -> parse.(Int, split(read(file.filepath, String))),
+            expand=(data, _) -> [(data=(x=[n],), metadata=Dict(:channel => n)) for n in data],
+            id=(_, meta) -> meta[:channel],
+            collection=(_, meta) -> (wafer="W1", device=meta[:filename]), eager=true)
+        # Only the level `wafer` has a registration: `device` has none.
+        register_collection!(project, :wafer; analyze=(data, _) -> [Dict(:wafer_count => length(data)) for _ in data], eager=true)
+        workspace = open_workspace(project; cache=false)
+        try
+            wait_workspace_idle!(workspace; timeout=60)
+            entries = items(workspace[["files/a.dat#trace:1", "files/a.dat#trace:2"]])
+            @test all(metadata(entry)[:wafer_count] == 2 for entry in entries)
+        finally
+            close_workspace!(workspace)
+            rm(joinpath(dirname(Base.active_project()), "databrowser.toml"); force=true)
+        end
+    end
+end
+
+@testset "a collection registration that the script no longer makes leaves no methods" begin
+    function registered(levels)
+        # The script runs again: it defines the project anew and registers what it holds now.
+        project = define_project("reloaded"; sources=[])
+        register_item!(project, :trace; read=identity, collection=(_, meta) -> (wafer="W1",))
+        for level in levels
+            register_collection!(project, level; analyze=(data, _) -> [Dict(:n => length(data)) for _ in data], eager=true)
+        end
+        return typeof(project)
+    end
+    # Whether `f` has a method of the project type `P` for the arguments `types`.
+    own(f, P, types...) = any(m -> m.sig.parameters[2] === P, @invokelatest(methods(f, Tuple{P,types...})))
+    P = registered([:wafer])
+    wafer = DataBrowserRecipes.NamedCollection{:wafer,:read,0}
+    group_process(P) = own(process, P, wafer, AbstractVector)
+    wafer_eager(P) = own(DataBrowserAPI.eager, P, wafer)
+    @test group_process(P) && wafer_eager(P)
+    P = registered(Symbol[])
+    @test !group_process(P) && !wafer_eager(P)
+end
+
 @testset "a DuckDBStore keeps items and collections in columns, as they were" begin
     mktempdir() do root
         project = define_project("stored"; sources=[])

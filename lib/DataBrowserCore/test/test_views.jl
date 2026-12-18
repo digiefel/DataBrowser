@@ -97,6 +97,57 @@ Base.set_active_project(joinpath(mktempdir(), "Project.toml"))
     end
 end
 
+@testset "views: the files of the project" begin
+    workspace = W.open_workspace(WafersProject(); cache=false)
+    try
+        # A file that does not exist reads as an empty text, and a write makes it, with its folder.
+        @test read(workspace, "file/plots/a.jl").text == ""
+        W.write!(workspace, "file/plots/a.jl", "1 + 1\n")
+        @test read(workspace, "file/plots/a.jl").text == "1 + 1\n"
+        @test read(joinpath(workspace.folder, "plots", "a.jl"), String) == "1 + 1\n"
+
+        # A subscriber gets a new revision when the file changes on disk, as when a text editor saves it.
+        revisions = Channel{Int}(Inf)
+        subscription = W.subscribe(revision -> put!(revisions, revision), workspace, "file/plots/a.jl")
+        first = take!(revisions)
+        write(joinpath(workspace.folder, "plots", "a.jl"), "2 + 2\n")
+        @test timedwait(() -> isready(revisions), 10) === :ok
+        @test take!(revisions) > first
+        @test read(workspace, "file/plots/a.jl").text == "2 + 2\n"
+        close(subscription)
+
+        # An address in another form names the same file, and its subscriber hears of a change.
+        subscription = W.subscribe(revision -> put!(revisions, revision), workspace, "file/plots//./a.jl")
+        first = take!(revisions)
+        write(joinpath(workspace.folder, "plots", "a.jl"), "3 + 3\n")
+        @test timedwait(() -> isready(revisions), 10) === :ok
+        @test take!(revisions) > first
+        @test read(workspace, "file/plots/./a.jl").text == "3 + 3\n"
+        close(subscription)
+
+        # A write to a folder leaves the folder and its files as they are.
+        @test_throws Exception W.write!(workspace, "file/plots", "")
+        @test_throws Exception W.write!(workspace, "file/plots/", "")
+        @test read(joinpath(workspace.folder, "plots", "a.jl"), String) == "3 + 3\n"
+
+        # A path that leaves the folder of the project names no file, also through a symbolic link.
+        # A view shows the code of a file.
+        @test_throws Exception read(workspace, "file/../a.jl")
+        @test_throws Exception W.write!(workspace, "file/../a.jl", "")
+        outside = mktempdir()
+        symlink(outside, joinpath(workspace.folder, "plots", "outside"))
+        @test_throws Exception W.write!(workspace, "file/plots/outside/a.jl", "")
+        @test_throws Exception read(workspace, "file/plots/outside/a.jl")
+        @test isempty(readdir(outside))
+        W.visualize!(workspace, W.CodeView(; file="plots/a.jl"); id="code")
+        @test read(workspace, "view/code/state/file").text == "plots/a.jl"
+    finally
+        W.close_workspace!(workspace)
+        rm(joinpath(dirname(Base.active_project()), "databrowser.toml"))
+        rm(joinpath(dirname(Base.active_project()), "plots"); recursive=true)
+    end
+end
+
 # The function of a `Computed` input, in a file that Revise tracks, so that a test can change it.
 const LOTS = joinpath(mktempdir(), "lots.jl")
 write(LOTS, "lots(wafers, picked) = (; lot=[lot for (id, lot) in zip(wafers.id, wafers.lot) if id in picked])\n")

@@ -86,6 +86,26 @@ function web_page(fig; size, then = "")
       devices.push(device)
       return device
     }
+    // The number of shader modules that the viewers make.
+    let modules = 0
+    const createShaderModule = GPUDevice.prototype.createShaderModule
+    GPUDevice.prototype.createShaderModule = function (...args) {
+      modules++
+      return createShaderModule.apply(this, args)
+    }
+    // The textures that the viewers made and have not destroyed.
+    const live = new Set()
+    const createTexture = GPUDevice.prototype.createTexture
+    GPUDevice.prototype.createTexture = function (...args) {
+      const texture = createTexture.apply(this, args)
+      live.add(texture)
+      return texture
+    }
+    const destroyTexture = GPUTexture.prototype.destroy
+    GPUTexture.prototype.destroy = function () {
+      live.delete(this)
+      return destroyTexture.apply(this)
+    }
     const viewer = await openViewer(document.getElementById('figure'), first, () => {})
     await new Promise(r => requestAnimationFrame(() => requestAnimationFrame(r)))
     times.shown = performance.now()
@@ -123,26 +143,41 @@ function open_page(chrome, page; cold, marker = "WGPUMAKIE_TIMES")
     end
 end
 
-# A plot window makes a new viewer for each new figure, so a viewer that keeps its graphics memory
-# after `close` until the garbage collector runs fills the memory of the graphics card.
-@testset "Closing a viewer frees its graphics memory" begin
+# A plot window draws each new figure in its viewer, so a viewer that keeps the graphics memory of
+# the old figure until the garbage collector runs fills the memory of the graphics card.
+@testset "New figures and viewers make no new graphics objects" begin
     Sys.isapple() || error("The test of the web viewer runs only on macOS.")
     fig = Figure(size = (300, 200))
     lines!(Axis(fig[1, 1]), 1:10, rand(10))
     page = joinpath(mktempdir(), "close.html")
-    # The graphics memory of a viewer is in two places: the buffers and textures of its device, and
-    # the drawing buffers of its canvas. A destroyed device is lost with the reason 'destroyed',
-    # which Chrome reports about 1.5 s later; a canvas of 0 by 0 pixels has no drawing buffers.
+    # WebKit keeps part of the memory of each device, shader module and pipeline until the page
+    # closes, so the viewers of a page share them, and a new figure in a viewer makes none.
+    # The drawing buffers of a canvas stay until the garbage collector collects it, so a closed
+    # viewer leaves its canvas with 0 by 0 pixels.
     write(page, web_page(fig; size = (300, 200), then = """
+        const once = modules
+        const textures = live.size
+        for (let i = 0; i < 3; i++) {
+          viewer.restart(first)
+          await new Promise(r => requestAnimationFrame(() => requestAnimationFrame(r)))
+        }
+        const restarted = modules
+        const restartedTextures = live.size
         const canvas = document.querySelector('#figure canvas')
         viewer.close()
-        const lost = await Promise.race([devices[0].lost, new Promise(r => setTimeout(() => r(null), 10000))])
-        console.log('WGPUMAKIE_CLOSED ' + JSON.stringify({ devices: devices.length, destroyed: lost?.reason === 'destroyed' ? 1 : 0, pixels: canvas.width * canvas.height }))
+        const second = await openViewer(document.getElementById('figure'), first, () => {})
+        second.close()
+        console.log('WGPUMAKIE_CLOSED ' + JSON.stringify({ devices: devices.length, once, restarted, after: modules, pixels: canvas.width * canvas.height, textures, restartedTextures }))
         """))
     closed = open_page(chrome_for_testing(), page; cold = false, marker = "WGPUMAKIE_CLOSED")
     @test closed["devices"] == 1
-    @test closed["destroyed"] == 1
+    @test closed["once"] > 0
+    @test closed["restarted"] == closed["once"]
     @test closed["pixels"] == 0
+    # A new figure frees the textures of the old one at once, such as its atlas of glyphs.
+    @test closed["restartedTextures"] <= closed["textures"]
+    # A new viewer makes only the shader module of its panels.
+    @test closed["after"] == closed["restarted"] + 1
 end
 
 @testset "WebAssembly viewer in a web page" begin

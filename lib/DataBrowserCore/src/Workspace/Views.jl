@@ -227,6 +227,24 @@ end
 StructureView(; items=FixedItems(String[]), expanded::Vector{String}=String[]) = StructureView(items, expanded)
 DataBrowserAPI.kind(::Type{StructureView}) = :structure
 
+"""
+    CodeView(; file="")
+
+A view of kind `:code`: the code of a file of the project. The state `file` holds its path from the
+folder of `databrowser.toml`, such as `plots/plot.jl`, and a client reads the code at the address
+`file/plots/plot.jl` (see [`Files.jl`](Files.md)). A plot window of
+DataBrowserLive opens a code view of the file of its plot.
+
+```julia
+visualize!(workspace, CodeView(; file="plots/plot.jl"))
+```
+"""
+struct CodeView <: AbstractView
+    file::String
+end
+CodeView(; file::AbstractString="") = CodeView(String(file))
+DataBrowserAPI.kind(::Type{CodeView}) = :code
+
 # The names of the columns of the items of `version`. The metadata keys that the columns of the items take for
 # their own names are left out, as `ItemTable` does.
 const OWN_COLUMNS = (:id, :label, :groups, :tags, :readiness)
@@ -490,11 +508,11 @@ The revision of the value at `address`: a number that increases each time the va
   result is ready. The task [`tell!`](@ref) counts them, shortly after each change.
 """
 function revision(workspace::Workspace, address::AbstractString)::Int
-    views = workspace.views
+    views, address = workspace.views, one_form(address)
     @lock views.lock begin
         ## An address without a value throws here.
         address in ("views", "viewtypes", "layout", "config", "status", "types", "errors", "inbox", "failed", "tags", "metadata", "grouptypes", "timeline") ||
-            viewed(views, address, "label") !== nothing || viewed(views, address, "content") !== nothing || viewed(views, address) !== nothing || located(views, address)
+            file_address(address) !== nothing || viewed(views, address, "label") !== nothing || viewed(views, address, "content") !== nothing || viewed(views, address) !== nothing || located(views, address)
         return get(views.revisions, address, 0)
     end
 end
@@ -522,11 +540,12 @@ close(subscription)
 ```
 """
 function subscribe(f, workspace::Workspace, address::AbstractString)::Subscription
-    views = workspace.views
+    views, address = workspace.views, one_form(address)
     ## An address without a value throws here.
     revision(workspace, address)
     subscription = Subscription(f, address, -1, false, false, views.event)
     @lock views.lock push!(get!(() -> Subscription[], views.subscriptions, address), subscription)
+    file_address(address) === nothing || follow_file(workspace, address)
     notify(views.event)
     return subscription
 end
@@ -1147,6 +1166,9 @@ the value, with these exceptions:
 """
 function read(workspace::Workspace, address::AbstractString; path=(), rows=nothing, columns=nothing, asked...)
     views = workspace.views
+    ## A file of the project needs nothing of the workspace.
+    file = file_address(address)
+    file === nothing || return read_file(workspace, file, revision(workspace, file); asked...)
     ## Until the bookkeeper has finished opening, the outputs of the views are not restored yet. The
     ## status never waits.
     address == "status" || published(workspace)
@@ -1658,6 +1680,8 @@ a client does. A script sets them at `workspace.config` (see [`ProjectConfig`](@
 """
 function write!(workspace::Workspace, address::AbstractString, value)::Nothing
     address == "config" && return foreach(((name, x),) -> setproperty!(workspace.config, Symbol(name), x), pairs(value))
+    file = file_address(address)
+    file === nothing || return write_file(workspace, file, value)
     views = workspace.views
     ## The bookkeeper changes a selection, and gives its outputs their revisions. The value is
     ## checked first.
@@ -1904,7 +1928,7 @@ end
 # the file keeps it as it is until a view with its id replaces it.
 function Views(project::AbstractProject, folder::String)
     views = Views(ReentrantLock(), Dict{String,AbstractView}(), String[], Dict{String,Any}(), Dict{String,Int}(),
-        Dict{String,Vector{Subscription}}(), Dict{Computed,Any}(), Any[], Dict{String,Set{IdKey}}(), Pair{String,Any}[], false, nothing => ComputationKey[], Base.Event(true), Base.Event(true), false)
+        Dict{String,Vector{Subscription}}(), Dict{Computed,Any}(), Any[], Dict{String,Set{IdKey}}(), Pair{String,Any}[], false, nothing => ComputationKey[], Base.Event(true), Base.Event(true), false, Dict{String,FileWatching.FolderMonitor}())
     path = joinpath(folder, SETTINGS_FILENAME)
     table = isfile(path) ? get(TOML.parsefile(path), project_name(project), nothing) : nothing
     table === nothing && return views

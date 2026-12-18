@@ -21,6 +21,9 @@ mod wasm_host {
     use super::decode_server_messages;
     use wasm_bindgen::prelude::*;
     use wgpu_makie_embed::EmbeddedViewer;
+    use std::cell::RefCell;
+    use std::rc::Rc;
+    use wgpu_makie_render::RenderPipelines;
 
     #[wasm_bindgen]
     extern "C" {
@@ -59,8 +62,70 @@ mod wasm_host {
     ///
     /// The page gives it the mouse and the keyboard of the canvas, in logical pixels from the top
     /// left corner of the canvas. egui takes what falls on its panels, and the plot the rest.
+    // The WebGPU device of the page, which every viewer of the page draws with, and the pipelines
+    // of WgpuMakie for each color format of a canvas. WebKit keeps part of the memory of each
+    // device, shader module and pipeline until the page closes, even after the device is destroyed
+    // and the garbage collector has collected them: about 0.3 MB for a viewer with its own. A plot
+    // window of DataBrowserLive makes a new figure for each selection, so the page makes these once.
+    struct PageGpu {
+        instance: wgpu::Instance,
+        adapter: wgpu::Adapter,
+        device: wgpu::Device,
+        queue: wgpu::Queue,
+        pipelines: RefCell<Vec<RenderPipelines>>,
+    }
+
+    thread_local! {
+        static PAGE_GPU: RefCell<Option<Rc<PageGpu>>> = const { RefCell::new(None) };
+    }
+
+    impl PageGpu {
+        async fn new() -> Result<PageGpu, JsValue> {
+            let mut desc = wgpu::InstanceDescriptor::new_without_display_handle_from_env();
+            desc.backends = wgpu::Backends::BROWSER_WEBGPU;
+            let instance = wgpu::Instance::new(desc);
+            // The adapter serves every canvas of the page, so it is not chosen for one of them.
+            let adapter = instance
+                .request_adapter(&wgpu::RequestAdapterOptions {
+                    power_preference: wgpu::PowerPreference::HighPerformance,
+                    compatible_surface: None,
+                    force_fallback_adapter: false,
+                    ..Default::default()
+                })
+                .await
+                .map_err(|e| JsValue::from_str(&format!("no WebGPU adapter found: {e}")))?;
+            let (device, queue) = adapter
+                .request_device(&wgpu::DeviceDescriptor {
+                    label: Some("wgpu_makie_web_device"),
+                    // The limits of the graphics card, so that a plot can use its largest buffers.
+                    required_limits: adapter.limits(),
+                    ..Default::default()
+                })
+                .await
+                .map_err(|e| JsValue::from_str(&format!("request_device failed: {e}")))?;
+            // After a reset of the graphics card, the next viewer makes a new device.
+            device.set_device_lost_callback(|_, _| {
+                PAGE_GPU.with(|gpu| gpu.borrow_mut().take());
+            });
+            Ok(PageGpu { instance, adapter, device, queue, pipelines: RefCell::new(Vec::new()) })
+        }
+
+        // The pipelines that draw into textures of `format`, made at the first request.
+        fn pipelines(&self, format: wgpu::TextureFormat) -> RenderPipelines {
+            let mut made = self.pipelines.borrow_mut();
+            if let Some(found) = made.iter().find(|p| p.color_format() == format) {
+                return found.clone();
+            }
+            let new = RenderPipelines::new(&self.device, format);
+            made.push(new.clone());
+            new
+        }
+    }
+
     #[wasm_bindgen]
     pub struct WebViewer {
+        // The device and the pipelines that the viewer draws with.
+        gpu: Rc<PageGpu>,
         surface: wgpu::Surface<'static>,
         device: wgpu::Device,
         queue: wgpu::Queue,
@@ -82,38 +147,35 @@ mod wasm_host {
         cursor: egui::CursorIcon,
     }
 
+    // A closed viewer frees the graphics memory of its figure at once; the device and the pipelines
+    // stay for the other viewers of the page.
+    impl Drop for WebViewer {
+        fn drop(&mut self) {
+            self.viewer.renderer.destroy();
+        }
+    }
+
     #[wasm_bindgen]
     impl WebViewer {
-        /// Create a `WebViewer` that draws into an HTML `<canvas>` with WebGPU.
+        /// Create a `WebViewer` that draws into an HTML `<canvas>` with WebGPU. The viewers of a page
+        /// share one device and one set of pipelines: call `create` again only after the call
+        /// before it has finished, so that the first one makes them.
         pub async fn create(canvas: web_sys::HtmlCanvasElement) -> Result<WebViewer, JsValue> {
             report_panics();
-            let mut desc = wgpu::InstanceDescriptor::new_without_display_handle_from_env();
-            desc.backends = wgpu::Backends::BROWSER_WEBGPU;
-            let instance = wgpu::Instance::new(desc);
+            let gpu = match PAGE_GPU.with(|gpu| gpu.borrow().clone()) {
+                Some(gpu) => gpu,
+                None => {
+                    let gpu = Rc::new(PageGpu::new().await?);
+                    PAGE_GPU.with(|page| *page.borrow_mut() = Some(gpu.clone()));
+                    gpu
+                }
+            };
+            let PageGpu { instance, adapter, device, queue, .. } = &*gpu;
+            let (device, queue) = (device.clone(), queue.clone());
             let target = wgpu::SurfaceTarget::Canvas(canvas.clone());
             let surface = instance
                 .create_surface(target)
                 .map_err(|e| JsValue::from_str(&format!("create_surface failed: {e}")))?;
-
-            let adapter = instance
-                .request_adapter(&wgpu::RequestAdapterOptions {
-                    power_preference: wgpu::PowerPreference::HighPerformance,
-                    compatible_surface: Some(&surface),
-                    force_fallback_adapter: false,
-                    ..Default::default()
-                })
-                .await
-                .map_err(|e| JsValue::from_str(&format!("no WebGPU adapter found: {e}")))?;
-
-            let (device, queue) = adapter
-                .request_device(&wgpu::DeviceDescriptor {
-                    label: Some("wgpu_makie_web_device"),
-                    // The limits of the graphics card, so that a plot can use its largest buffers.
-                    required_limits: adapter.limits(),
-                    ..Default::default()
-                })
-                .await
-                .map_err(|e| JsValue::from_str(&format!("request_device failed: {e}")))?;
 
             let caps = surface.get_capabilities(&adapter);
             let color_format = caps
@@ -137,11 +199,12 @@ mod wasm_host {
             };
             surface.configure(&device, &config);
 
-            let viewer = EmbeddedViewer::new(&device, &queue, color_format);
+            let viewer = EmbeddedViewer::with_pipelines(&device, &queue, gpu.pipelines(color_format));
             let egui_renderer =
                 egui_wgpu::Renderer::new(&device, color_format, egui_wgpu::RendererOptions::default());
             let logical = [width as f32, height as f32];
             Ok(Self {
+                gpu: gpu.clone(),
                 surface,
                 device,
                 queue,
@@ -168,6 +231,23 @@ mod wasm_host {
                 self.viewer.apply_server_message(m);
             }
             Ok(())
+        }
+
+        /// Start a new figure on the same canvas, with the same device, pipelines and panels:
+        /// later messages draw it from the beginning. The textures and buffers of the old figure
+        /// are freed at once. Returns `false`, and changes nothing, when the device of the page was
+        /// lost, such as after a reset of the graphics card: the page then makes a new viewer.
+        pub fn restart(&mut self) -> bool {
+            let current = PAGE_GPU.with(|page| page.borrow().as_ref().is_some_and(|gpu| Rc::ptr_eq(gpu, &self.gpu)));
+            if !current {
+                return false;
+            }
+            let format = self.config.format;
+            let new = EmbeddedViewer::with_pipelines(&self.device, &self.queue, self.gpu.pipelines(format));
+            let mut old = std::mem::replace(&mut self.viewer, new);
+            old.renderer.destroy();
+            self.viewer.graph.px_per_unit = self.pixels_per_point;
+            true
         }
 
         /// Drain queued client interaction and editor messages as JS `Uint8Array` payloads.
@@ -481,17 +561,6 @@ mod wasm_host {
             1 => egui::PointerButton::Secondary,
             2 => egui::PointerButton::Middle,
             _ => egui::PointerButton::Primary,
-        }
-    }
-
-    // In a browser, wgpu frees nothing when a buffer, a texture or a device is dropped: the browser
-    // frees the graphics memory of a WebGPU object only when its garbage collector collects the
-    // JavaScript object, which can take many figures. Destroying the device frees at once the
-    // memory of every buffer and texture made with it. `free()` in JavaScript drops the viewer;
-    // the drawing buffers of the canvas are freed by `close` in viewer.js.
-    impl Drop for WebViewer {
-        fn drop(&mut self) {
-            self.device.destroy();
         }
     }
 }

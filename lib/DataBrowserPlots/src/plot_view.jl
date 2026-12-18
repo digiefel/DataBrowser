@@ -2,7 +2,7 @@ using DataBrowserAPI: AbstractGroup, AbstractView, FixedItems, ViewInput, label
 
 """
     PlotView(plot; items=FixedItems([]))
-    PlotView(; items=FixedItems([]), plot="")
+    PlotView(; items=FixedItems([]), plot="", file="")
 
 A view of kind `:plot`: a plot of the items of its input `items`. `plot` is a plot made by `@plot`
 of Grafico, or the label of a plot that [`register_plot!`](@ref) added for the type of those items.
@@ -10,6 +10,11 @@ of Grafico, or the label of a plot that [`register_plot!`](@ref) added for the t
 - The state `plot` holds the plot, or the label. While it is empty, the view shows the first plot,
   by label, registered for the items. The file `databrowser.toml` keeps a label only, so a script
   that adds a view with a plot made by `@plot` adds it again at each start.
+- The state `file` holds the path of a Julia file, from the folder of `databrowser.toml`, whose
+  code makes the plot of the view, such as `plots/plot.jl`. While it is not empty, the view shows
+  the plot of that file in place of the state `plot`, and draws again when the file changes. The
+  plot editor of a plot window writes the code of each edited plot there (see [`plot_windows`](@ref)),
+  so `databrowser.toml` keeps the path, and the file the plot.
 - The state `plots` holds the labels of the plots registered for the items, for a client to offer
   as the values of `plot`. It is empty until a plot window shows the view (see
   [`plot_windows`](@ref)).
@@ -43,15 +48,73 @@ struct PlotView <: AbstractView
     plot::Union{String,Graphic}
     plots::Vector{String}
     limits::Dict{String,Vector{Float64}}
+    file::String
 end
-PlotView(; items=FixedItems(String[]), plot::Union{AbstractString,Graphic}="", limits=Dict{String,Vector{Float64}}()) =
-    PlotView(items, plot, String[], limits)
+PlotView(; items=FixedItems(String[]), plot::Union{AbstractString,Graphic}="", limits=Dict{String,Vector{Float64}}(), file::AbstractString="") =
+    PlotView(items, plot, String[], limits, file)
 PlotView(plot::Graphic; items=FixedItems(String[])) = PlotView(; items, plot)
 DataBrowserAPI.kind(::Type{PlotView}) = :plot
 
-# `databrowser.toml` keeps no plot made by `@plot`, which can hold functions and data.
-# TODO: save the edits of a plot in the code that made it.
+# `databrowser.toml` keeps no plot made by `@plot`, which can hold functions and data: the state
+# `file` keeps the path of the code of a plot instead.
+# TODO: splitting a window and undoing a close also go through this saved form, so a plot that a
+# script made and the plot editor never changed is lost there, and after a reopen without the
+# script (docs/plans/saving-windows.md).
 Workspace.stored(::Graphic) = ""
+
+"""
+    read_plot_file(workspace, file::AbstractString) -> Graphic
+
+The plot that the code of `file` makes, as the state `file` of a [`PlotView`](@ref) names it: a
+path from the folder of `databrowser.toml`, such as `plots/plot.jl`. The code runs as
+`Grafico.evaluate_code` runs it, so it can call the functions of the project.
+"""
+read_plot_file(workspace, file::AbstractString)::Graphic = plot_of_code(read(workspace, "file/$file").text, file)
+
+# The plot that `code`, the text of the file `file`, makes.
+function plot_of_code(code::AbstractString, file::AbstractString)::Graphic
+    plot = Grafico.evaluate_code(code)
+    plot isa Graphic || error("The code of '$file' gives a $(typeof(plot)), and no plot made by `@plot`")
+    return plot
+end
+
+"""
+    write_plot_file(workspace, file::AbstractString, plot::Graphic)
+
+Write the code of `plot` to `file`, a path from the folder of `databrowser.toml`, such as
+`plots/plot.jl`. The file holds `repr(plot)`, after a comment that says what writes it, so that
+[`read_plot_file`](@ref) gives the plot again.
+
+TODO: the file belongs to the user. Change only the part of the code that an edit changes, and
+keep their formatting, comments and variables, as docs/plot-editor.md describes.
+"""
+write_plot_file(workspace, file::AbstractString, plot::Graphic) = Workspace.write!(workspace, "file/$file", plot_code(plot))
+
+# The text of the file of `plot`.
+plot_code(plot::Graphic)::String = "# The plot editor of DataBrowser writes this file after each edit.\n$(repr(plot))\n"
+
+# The text of the file of `plot`, or `nothing` when that code gives another plot. `repr` prints a
+# table or a function without a name, made outside the block, as a comment, such as
+# `data(#= table with columns x, y =#)`, and a local variable of a script by a name that `Main` lacks.
+function faithful_code(plot::Graphic)::Union{Nothing,String}
+    code = plot_code(plot)
+    again = try
+        Grafico.evaluate_code(code)
+    catch
+        return nothing
+    end
+    return again isa Graphic && repr(again) == repr(plot) ? code : nothing
+end
+
+# A path for the code of a new plot of the view `view`, such as `plots/plot.jl`, which no file has yet.
+function unused_plot_file(workspace, view::AbstractString)::String
+    file, n = "plots/$view.jl", 1
+    while ispath(joinpath(workspace.folder, file))
+        n += 1
+        file = "plots/$view-$n.jl"
+    end
+    return file
+end
 
 """
     plot_windows(workspace) -> windows
@@ -61,8 +124,8 @@ figure of its own, drawn by the plot of the view, and the client draws it with t
 WgpuMakie. `plot_windows` has a method only after `using WgpuMakie`. `serve` of DataBrowser calls
 it, and `close` on the result closes every window.
 
-A window draws a new figure when the items or the state `plot` of its view change, and when the
-code of the plot changes: an edit that Revise loads, a method defined in the REPL, or another
+A window draws a new figure when the items, the state `plot` or the state `file` of its view change,
+when the file changes, and when the code of the plot changes: an edit that Revise loads, a method defined in the REPL, or another
 `register_plot!`. TODO: a plot with data of its own does not follow the items in that data. The figure looks as the code of the plot and the Makie theme in use give it.
 
 The window first finds the plot from the types of the items, which the workspace knows without

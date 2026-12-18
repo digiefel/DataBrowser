@@ -30,6 +30,73 @@ The input that `figure(plot, input)` drew `fig` over, such as the items of a wor
 """
 graphic_input(fig::Makie.Figure) = haskey(fig.attributes, :_grafico_input) ? fig.attributes[:_grafico_input][] : nothing
 
+# A new module in which `evaluate_code` runs code: it has the names of Makie and Grafico.
+function code_module()::Module
+    m = Module(:GraficoCode)
+    Core.eval(m, :(const Makie = $Makie; const Grafico = $(@__MODULE__); using .Makie, .Grafico))
+    return m
+end
+
+# Add to `bound` each name that the expression `e` gives a value, as a variable, an argument or a
+# function: `x` in `x = 1`, `scale` and `v` in `scale(v) = 2v`, `i` in `for i in 1:3`.
+bind_names!(bound::Set{Symbol}, e::Symbol) = push!(bound, e)
+function bind_names!(bound::Set{Symbol}, e::Expr)
+    if e.head in (:call, :tuple, :parameters, :where, :curly)
+        foreach(x -> bind_names!(bound, x), e.args)
+    elseif e.head in (:kw, :(::), :..., :(=))
+        ## In `x::T`, `x = 1` and `x...`, the name is the first argument; `::T` alone names none.
+        e.head === :(::) && length(e.args) == 1 || bind_names!(bound, e.args[1])
+    end
+    return bound
+end
+bind_names!(bound::Set{Symbol}, _) = bound
+
+# The names that `code` gives a value anywhere, which `evaluate_code` never takes from `Main`.
+function bound_names!(bound::Set{Symbol}, e::Expr)::Set{Symbol}
+    e.head === :quote && return bound
+    if e.head in (:(=), :function, :->, :local, :global, :const, :let) && !isempty(e.args)
+        bind_names!(bound, e.args[1])
+    end
+    foreach(x -> x isa Expr && bound_names!(bound, x), e.args)
+    return bound
+end
+
+# Each name that `e` uses, except in a quote.
+used_names!(used::Set{Symbol}, e::Symbol) = push!(used, e)
+used_names!(used::Set{Symbol}, e::Expr) = (e.head === :quote || foreach(x -> used_names!(used, x), e.args); used)
+used_names!(used::Set{Symbol}, _) = used
+
+"""
+    evaluate_code(code::AbstractString)
+
+The value of `code`, such as the text of `repr(plot)`, which gives the plot again:
+`@plot mapping(:data.V, :data.I) begin visual(Lines) end`. The code runs in a new module that has
+the names of Makie and Grafico. A name that neither defines, and that the code itself does not give
+a value, such as a function of the project, comes from `Main`; a name that the code defines, such as
+`scale` in `scale(x) = 2x`, stays its own, also when `Main` has one. Code of several expressions,
+such as a file with comments and a plot, gives the value of the last one. The plot editor runs with
+it the code typed in its fields, and the plot windows of DataBrowser the file of a plot.
+"""
+function evaluate_code(code::AbstractString)
+    parsed = Meta.parseall(code)
+    for e in parsed.args
+        (Meta.isexpr(e, :error) || Meta.isexpr(e, :incomplete)) && error("The code does not parse: $(e.args[1])")
+    end
+    m = code_module()
+    ## The names of `m` come from `using` in a later world than this code, so `isdefined` runs in
+    ## the latest.
+    defined(m::Module, name::Symbol) = Base.invokelatest(isdefined, m, name)
+    for name in setdiff(used_names!(Set{Symbol}(), parsed), bound_names!(Set{Symbol}(), parsed))
+        (defined(m, name) || !defined(Main, name)) && continue
+        Core.eval(m, :(const $name = $(Base.invokelatest(getglobal, Main, name))))
+    end
+    value = nothing
+    for e in parsed.args
+        e isa LineNumberNode || (value = Base.invokelatest(Core.eval, m, e))
+    end
+    return value
+end
+
 # The roles of the positions of a mapping: `mapping(x, y, z)`.
 const POSITIONAL_ROLES = (:x, :y, :z)
 
