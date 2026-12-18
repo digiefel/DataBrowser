@@ -26,6 +26,7 @@ its own. The design is in
 | `web/src/picker.ts` | The picker: a list that filters as the user types |
 | `web/src/runtime.ts` | The runtime client: `subscribe`, `read`, `write` and `request`, over a WebSocket to the Julia host, and the addresses under `terminal/` over a WebSocket to the desktop app |
 | `web/src/renderer.ts` | The renderers of this client, one for each kind of view |
+| `web/src/mods.ts` | The mods of the project: renderers in its folder `mods`, loaded while the app runs, and the bridge of a mod that is an HTML page in a frame |
 | `web/src/metadata.ts` | The renderer of the kind `metadata`: the metadata of the items as one table |
 | `web/src/table.ts` | What every table draws with: its cells, its header and its rows |
 | `web/src/plot.ts` | The renderer of the kind `plot`: it opens a plot window of the host, and draws its messages with the web viewer of WgpuMakie, which `copy-viewer.jl` copies into `viewer/` |
@@ -282,7 +283,7 @@ closing its last window stops the REPL.
 From `lib/DataBrowserLive`:
 
 ```bash
-cd web && npm test                                # the shell and the renderers
+npm --prefix web test                             # the shell, the renderers and the mods
 node web/test/check-terminal.mjs pictures         # the terminal alone, with pictures in the folder `pictures`
 julia --project=test -e 'using Pkg; Pkg.instantiate()'    # once
 julia --project=test test/runtests.jl                     # the desktop app; under xvfb-run on Linux without a display
@@ -290,11 +291,85 @@ julia --project=test test/runtests.jl                     # the desktop app; und
 
 The checks start the Julia host `web/test/host.jl` on a temporary folder. `npm test` checks
 the types, then drives the web client in headless Chromium. `web/test/check-host.mjs` checks the shell, the
-tree, the table, the plot and the value, and `web/test/check-terminal.mjs` checks the terminal against
+tree, the table, the plot and the value, `web/test/check-mods.mjs` checks a mod of each form and how
+it loads again when its file changes, and `web/test/check-terminal.mjs` checks the terminal against
 the desktop app DataBrowserLive, which `web/test/desktop.mjs` starts without a window: typing, a new size,
 50 MB of output and a web client that loads again.
 The plots need the web viewer of WgpuMakie, which `julia --project=../../../bench copy-viewer.jl` in `web` copies.
 The first run needs the browser of Playwright: `npx playwright install chromium`.
+
+## Mods
+
+A *mod* is a renderer that a project keeps in its folder `mods`, next to its `databrowser.toml`.
+DataBrowserLive loads each mod while it runs, without a build, and loads it again each time its file
+is saved. A mod draws the views of one view type of the host, which it names, and replaces the
+renderer that DataBrowserLive has for the kind of that type. When the mod goes away, the renderer of
+DataBrowserLive returns.
+
+```text
+project folder
+├── databrowser.toml
+├── views.jl            struct Note <: AbstractView; text::String end     (Julia: the view type, its state)
+└── mods/
+    ├── note.js         export default { view: 'Note', render(el, rt, view) }    a module in the web client
+    └── counter.html    <meta name="databrowser-view" content="Counter">         an HTML page in a frame
+
+save mods/note.js ──▶ host: new revision of file/mods/note.js ──▶ DataBrowserLive imports it ──▶ the windows of Note draw again
+```
+
+A mod can be a module or an HTML page:
+
+- A *module* (`.js`) exports one object, `{ view, render }`. `view` is the name of the Julia type,
+  such as `'Note'` or `'Main.Note'`, and `render(el, rt, view)` draws in `el` as any renderer does
+  (see below). It runs in the web client, so it can use its styles and reach its elements. It can import other modules by their full URL only, since it is loaded from its text.
+- An *HTML page* (`.html`) is a whole web page, which names its view type in
+  `<meta name="databrowser-view" content="Counter">`. It runs in a frame with an origin of its own,
+  so it reaches nothing of DataBrowserLive except through the object `databrowser`, which
+  DataBrowserLive adds before the page's own scripts run:
+
+  | Name | What it is or does |
+  | --- | --- |
+  | `databrowser.view` | the view as a renderer gets it: its `id`, and the addresses of its `state`, `inputs` and `outputs` |
+  | `databrowser.read(address, part)` | a promise of the value at `address`, as `rt.read` gives it, where each Arrow table is a list of rows |
+  | `databrowser.write(address, value)` | writes `value` to `address` |
+  | `databrowser.subscribe(address, f)` | calls `f(revision)` at each new revision of `address`, and returns the function that stops it |
+  | `databrowser.request(address, name, args)` | a promise of the result of the request `name` |
+
+  The page's subscriptions end when its window closes or draws the view again.
+
+An HTML page can be made with any tools, as long as the result is HTML and JavaScript that a browser
+runs. This is the mod of `Counter` in `examples/mods`, whole:
+
+```html
+<!doctype html>
+<meta name="databrowser-view" content="Counter" />
+<p><span id="count">…</span> <button id="up">Count</button></p>
+<script>
+  const { view, read, write, subscribe } = databrowser
+  let count = 0
+  subscribe(view.state.count, async () => {
+    count = (await read(view.state.count)).value
+    document.getElementById('count').textContent = count
+  })
+  document.getElementById('up').onclick = () => write(view.state.count, count + 1)
+</script>
+```
+
+Every field of a view type is a state of its views: the windows of one view share it, and the
+workspace saves it in `databrowser.toml`. So two windows of one counter show the same number, and a
+click in either counts both.
+
+To try both forms, build the web client of this branch and point the artifact at it, as
+[Run](#run) shows, since the released DataBrowserLive has no mods yet. Then, from the folder of the
+repository, open the example, with Revise loading the view types of `examples/mods/views.jl`:
+
+```bash
+julia --project=bench --threads=auto -i examples/mods/notes.jl
+```
+
+The window shows a note in two windows and a counter. Change `mods/note.js`, `mods/counter.html` or
+`views.jl` while it is open, and save: the windows of that view type draw again. A mod whose view
+type the host does not have yet waits until Revise loads it.
 
 ## Add a renderer
 
@@ -311,4 +386,5 @@ export default renderer('text', (el, rt, view) => {
 })
 ```
 
-Import the file in `web/src/main.ts`, as `metadata.ts` is.
+Import the file in `web/src/main.ts`, as `metadata.ts` is. A renderer may return a function, which
+the window calls when it draws the view again or closes, after it ended the subscriptions of `rt`.

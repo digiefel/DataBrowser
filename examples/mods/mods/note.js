@@ -1,0 +1,17 @@
+// The mod of the view type `Note`: a text field that shows the state `text` of the view, and writes
+// each change of it. The windows of one note follow each other's changes.
+export default {
+  view: 'Note',
+  render(el, rt, view) {
+    const field = document.createElement('textarea')
+    field.placeholder = 'Write a note'
+    field.style.cssText = 'width: 100%; height: 100%; box-sizing: border-box; border: 0; padding: 8px; font: inherit; resize: none'
+    el.replaceChildren(field)
+    rt.subscribe(view.state.text, async () => {
+      const reply = await rt.read(view.state.text)
+      // The window that is being typed in keeps its own text and cursor.
+      if (document.activeElement !== field && reply.kind === 'text') field.value = reply.text
+    })
+    field.oninput = () => rt.write(view.state.text, field.value)
+  },
+}

@@ -855,10 +855,10 @@ window.
 ### 7.1 A mod in DBLive
 
 Core knows structs, methods of `read` and state. Any client can use them, and each client has its
-own renderers. DBLive calls its renderers *mods*. A mod is a JavaScript file that DBLive loads again
-when it is saved. The renderers that come with DBLive take the same form. A project keeps its mods
-in the folder `mods`, next to its `databrowser.toml`. If a project's mod is for the same type as a
-built-in one, DBLive uses the project's mod.
+own renderers. DBLive loads the *mods* of a project, the renderers in its folder `mods`, while it
+runs: a module, or a page in a frame that reaches the workspace through a bridge. The README of
+DataBrowserLive describes both forms. The renderers that come with DBLive are to take the form of a
+module mod too.
 
 Core has no mods. Its part is the Julia code: a package or script defines the struct and the method,
 and Revise loads each change. A mod connects drawing code to those Julia functions: a call of
@@ -866,12 +866,12 @@ and Revise loads each change. A mod connects drawing code to those Julia functio
 workspace is open. If Core also had mods, it would need its own way to load code, beside the one
 that Julia already has.
 
-A mod exports one object. All of its keys are new:
+A module mod exports `{ view, render }` today, where `render(el, rt, view)` gets the runtime and the
+addresses of the view. The object gets these changes:
 
 | Key | Required? | What it is, and why it is there |
 | --- | --- | --- |
-| `view` | yes | the name of the Julia type that the mod draws, which links the two; a mod with two types gives a list |
-| `render(el, view)` | yes | draws the view in the element `el`. DBLive calls it once for each window, or for each value in a `SmartView`. |
+| `render(el, view)` | yes | draws the view in the element `el`, with the object `view` below in place of `rt` and the addresses. DBLive calls it once for each window, or for each value in a `SmartView`. A page mod gets the same object as `databrowser.view`, through its bridge. |
 | `export(view)` | no | returns a `Blob` to save as a file. Without it, DBLive saves a screenshot. JavaScript allows this name for a function in an object, although a function declaration can't use it. |
 | `commands` | no | commands for the palette and for keys, by name. Each has a `title`, and a function `run(view)` that gets the view of the active window. Today's commands have the same form, but `run` gets no view. |
 
@@ -971,6 +971,27 @@ as lines. Python or another language uses the same addresses and messages. If a 
 renderer for a view, it says so, unless the content is a figure that it can show. Core stores no
 drawing code and needs no changes for a new client.
 
+### 7.4 Other web apps in a view
+
+A view can also show a web application that runs elsewhere, such as an editor of Typst documents
+or Overleaf, in a frame. The application knows nothing of DataBrowser, so an *extension* takes part
+for it: a script that DBLive adds to the application's pages, as a browser extension does. The
+extension reaches the workspace through the same bridge as a page mod:
+
+```text
+DBLive window
+└─ frame: https://www.overleaf.com/project/…        the application, as its site serves it
+     └─ extension (mods/overleaf.js)                 added by DBLive to each page of the site
+          ├─ reads results of other views: a figure as SVG, a table
+          └─ puts them into the document, or sends the document back to the workspace
+```
+
+A page in a browser can add no script to the pages of another site. The desktop app can, because
+NativeWebViews owns its web views: WKWebView on macOS, WebView2 on Windows and WebKitGTK on Linux
+each let the program that owns them add a script to every page and frame. To check: that each one
+runs the script in a frame of another site, and that a message can pass between that frame and
+DBLive. Signing in to the site happens in the web view, whose profile keeps it.
+
 ## 8. What changes, and the first step
 
 ### 8.1 By package
@@ -981,7 +1002,7 @@ drawing code and needs no changes for a new client.
 | Core | ordinary `read` methods for its views; the addresses for content and data; reads again when a view's items or code change; `workspace[input]`, and `members`, `groups` and `items` as described above; conditions and sort keys; trees kept by `groupby`; values for views kept up to a total size, and wrapped once as a table if they are one; an end to waits for replaced reads | the special case for `TreeView` in `read`; reading an input by its address; the keywords of `read` that slice values or turn them into others (`rows`, `columns`, `ranges`, `mime` and `as`), and `part`, which does the slicing, where workspace addresses don't use them; `AllItems`; `MetadataCondition`; the tree fields `items`, `tags`, `conditions` and `scrollTop`; the fields `items` and `selection` of `TableView`, and `items` of the other views that show data; `scrollTop` of `MetadataTable`, and `expanded` of `SmartView`, which its `StructureView` keeps instead |
 | the host | each read in its own task, with at most one calculating for each subscription; a limit on reads, and a warning with only one interactive thread; `state`, `replaces`, `known` and `unchanged`; replies to writes; typed arrays and figures in any content | `plot.open` for the id of a view: a plot window now opens for a figure |
 | DataBrowserPlots and Grafico | `PlotView` as a view with a `read` method, its `limits` and `mime`; `results` | the state field `plots` |
-| DBLive | the mod object; the `mods` folder; `view` with its functions; a picker for data views and one for conditions | `display`, `fits`, `as` and the empty read that tries out each value; the limit of 20 items, because `SmartView` reads them in pages |
+| DBLive | `view` with its functions, for module and page mods; `export` and `commands` of a mod; extensions for other web apps; a picker for data views and one for conditions | `display`, `fits`, `as` and the empty read that tries out each value; the limit of 20 items, because `SmartView` reads them in pages |
 
 The existing functions `visualize!`, `select!`, `selection`, `Link`, `Computed` and selections of
 parts of data still work as they do today. `SmartView` still highlights selected data, through the
@@ -1016,8 +1037,7 @@ If the view is still the default, the write saves it under the name of that type
 The first step adds one new view and leaves every existing view as it is. It builds:
 
 1. a task for each read, in the host (Core already has the address for content);
-2. `view.state`, `view.write`, `view.select`, `view.subscribe` and the mod object, in DBLive, for
-   this view;
+2. `view.state`, `view.write`, `view.select` and `view.subscribe`, in DBLive, for this view;
 3. `items(workspace, view.selection)`, `groups(workspace, id)` and `members(workspace, id)`;
 4. `GraphView` and the mod of section 7.1.
 

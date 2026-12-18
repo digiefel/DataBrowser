@@ -1,0 +1,194 @@
+// The mods of the project: renderers that the project keeps in its folder `mods`, next to its
+// `databrowser.toml`. DataBrowserLive loads each one while it runs, and loads it again each time the
+// file is saved:
+//
+//     mods/note.js   saved ──▶ host: file/mods/ and file/mods/note.js ──▶ import ──▶ windows of Note draw again
+//     mods/note.html saved ──▶ host: file/mods/ and file/mods/note.html ──▶ a page in a frame of each window of Note
+//
+// A mod is for one view type of the host, by the name of the Julia type, and replaces the renderer
+// that DataBrowserLive has for the kind of that type. A mod for a type that the host does not have
+// yet waits for it: the host lists its view types again when Revise loads a new one.
+//
+// A JavaScript mod exports one object, `{ view, render }`, where `render(el, rt, view)` draws as a
+// renderer does. An HTML mod is a whole page, which names its view type in
+// `<meta name="databrowser-view" content="Note">`. It runs in a frame, and reaches the workspace
+// through the object `databrowser`, which the bridge below gives it: `databrowser.view`, and
+// `read`, `write`, `subscribe` and `request` as `rt` has them, over messages between the frame and
+// DataBrowserLive.
+
+import { renderers, type Renderer, type View } from './renderer'
+import type { Reply, Runtime } from './runtime'
+
+/** The event that DataBrowserLive fires on `window` when the renderer of a kind changes, with the kind as its detail. */
+export const RENDERER_CHANGED = 'db-renderer-changed'
+
+// The renderers that come with DataBrowserLive, which a mod replaces while it exists.
+const builtin = new Map<string, Renderer>()
+
+// Use `draw` for `kind`, or the renderer that comes with DataBrowserLive when `draw` is undefined,
+// and draw the windows of that kind again.
+function use(kind: string, draw: Renderer | undefined) {
+  if (!builtin.has(kind) && renderers.has(kind)) builtin.set(kind, renderers.get(kind)!)
+  const next = draw ?? builtin.get(kind)
+  if (next) renderers.set(kind, next)
+  else renderers.delete(kind)
+  window.dispatchEvent(new CustomEvent(RENDERER_CHANGED, { detail: kind }))
+}
+
+// The renderer that a JavaScript mod gives, and the name of its view type.
+async function moduleMod(source: string): Promise<{ type: string; draw: Renderer }> {
+  const url = URL.createObjectURL(new Blob([source], { type: 'text/javascript' }))
+  try {
+    const { default: mod } = await import(/* @vite-ignore */ url)
+    if (typeof mod?.view !== 'string' || typeof mod?.render !== 'function') throw new Error('a mod exports { view, render }')
+    return { type: mod.view, draw: (el, rt, view) => mod.render(el, rt, view) }
+  } finally {
+    URL.revokeObjectURL(url)
+  }
+}
+
+// The renderer that an HTML mod gives, and the name of its view type.
+function pageMod(source: string): { type: string; draw: Renderer } {
+  const type = new DOMParser().parseFromString(source, 'text/html').querySelector('meta[name="databrowser-view"]')?.getAttribute('content')
+  if (!type) throw new Error('an HTML mod names its view type in <meta name="databrowser-view" content="...">')
+  return { type, draw: (el, rt, view) => frame(el, rt, view, source) }
+}
+
+/**
+ * Show the page `source` in a frame in `el`, and answer the messages of its bridge with `rt`. The
+ * frame has a origin of its own, so the page reaches DataBrowserLive only through these messages.
+ */
+function frame(el: HTMLElement, rt: Runtime, view: View, source: string) {
+  const frame = document.createElement('iframe')
+  frame.className = 'mod'
+  frame.sandbox.add('allow-scripts')
+  frame.srcdoc = `<script>${BRIDGE}</script><script>databrowser.view = ${JSON.stringify(view)}</script>` + source
+  // The subscriptions of the page, by the number that the bridge gives them.
+  const stops = new Map<number, () => void>()
+  const answer = (id: number, message: Record<string, unknown>) => frame.contentWindow?.postMessage({ id, ...message }, '*')
+  const listen = async ({ source, data }: MessageEvent) => {
+    if (source !== frame.contentWindow || typeof data?.op !== 'string') return
+    const { id, op, address } = data
+    try {
+      if (op === 'read') answer(id, { reply: plain(await rt.read(address, data.part)) })
+      else if (op === 'write') rt.write(address, data.value)
+      else if (op === 'request') answer(id, { result: plain(await rt.request(address, data.name, data.args)) })
+      else if (op === 'subscribe') stops.set(id, rt.subscribe(address, revision => answer(id, { revision })))
+      else if (op === 'unsubscribe') stops.get(id)?.(), stops.delete(id)
+    } catch (error) {
+      answer(id, { error: String((error as Error).message ?? error) })
+    }
+  }
+  const stop = () => {
+    window.removeEventListener('message', listen)
+    for (const stop of stops.values()) stop()
+    stops.clear()
+  }
+  window.addEventListener('message', listen)
+  el.replaceChildren(frame)
+  // The window calls it when it draws the view again or closes.
+  return stop
+}
+
+/** A value that can pass to the frame: each table of Arrow becomes a list of rows, each row an object. */
+function plain(value: unknown): unknown {
+  if (value === null || typeof value !== 'object' || ArrayBuffer.isView(value)) return value
+  if ('schema' in value && typeof (value as any).toArray === 'function') return (value as any).toArray().map((row: any) => row.toJSON())
+  if (Array.isArray(value)) return value.map(plain)
+  return Object.fromEntries(Object.entries(value).map(([name, field]) => [name, plain(field)]))
+}
+
+// The script that runs first in the frame of an HTML mod: the object `databrowser`, whose functions
+// pass each call to DataBrowserLive as a message, and give the answer that comes back.
+const BRIDGE = `
+window.databrowser = (() => {
+  let count = 0
+  const waiting = new Map()
+  addEventListener('message', ({ source, data }) => {
+    if (source !== parent || !waiting.has(data?.id)) return
+    waiting.get(data.id)(data)
+  })
+  const send = message => parent.postMessage(message, '*')
+  const ask = message => new Promise((resolve, reject) => {
+    const id = ++count
+    waiting.set(id, answer => {
+      waiting.delete(id)
+      answer.error === undefined ? resolve(answer.reply ?? answer.result) : reject(new Error(answer.error))
+    })
+    send({ ...message, id })
+  })
+  return {
+    read: (address, part = {}) => ask({ op: 'read', address, part }),
+    write: (address, value) => send({ op: 'write', address, value }),
+    request: (address, name, args = {}) => ask({ op: 'request', address, name, args }),
+    subscribe(address, f) {
+      const id = ++count
+      waiting.set(id, ({ revision }) => f(revision))
+      send({ op: 'subscribe', address, id })
+      return () => { waiting.delete(id); send({ op: 'unsubscribe', id }) }
+    },
+  }
+})()
+`.replace(/<\/script/gi, '<\\/script')
+
+/**
+ * Load the mods of the project, and follow the folder `mods`: a new or saved mod loads, and a mod
+ * that goes away gives its kind back to the renderer that comes with DataBrowserLive.
+ */
+export function loadMods(rt: Runtime) {
+  // The kind of each view type of the host, by the name of the type.
+  let kinds = new Map<string, string>()
+  // Each mod, by its file name: what stops following its file, its view type, and its renderer.
+  const mods = new Map<string, { stop: () => void; type?: string; draw?: Renderer }>()
+  // The kinds that a mod draws now.
+  let applied = new Set<string>()
+
+  // Give each kind the renderer of its mod, and each kind that lost its mod its own renderer again.
+  // A mod loaded again is a new renderer, so its windows draw again.
+  const apply = () => {
+    const wanted = new Map<string, Renderer>()
+    for (const { type, draw } of mods.values()) {
+      const kind = type && kinds.get(type)
+      if (kind && draw) wanted.set(kind, draw)
+    }
+    for (const kind of new Set([...applied, ...wanted.keys()])) {
+      if (renderers.get(kind) !== (wanted.get(kind) ?? builtin.get(kind))) use(kind, wanted.get(kind))
+    }
+    applied = new Set(wanted.keys())
+  }
+
+  rt.subscribe('viewtypes', async () => {
+    const reply = await rt.read('viewtypes').catch(() => undefined)
+    if (reply?.kind !== 'table') return
+    // A mod names a type by its name alone, such as `Note` for `Main.Note`, or with its module.
+    kinds = new Map()
+    for (const { type, kind } of reply.table.toArray()) {
+      kinds.set(String(type), String(kind))
+      kinds.set(String(type).split('.').at(-1)!, String(kind))
+    }
+    apply()
+  })
+
+  rt.subscribe('file/mods/', async () => {
+    const names = ((await rt.read('file/mods/').catch(() => undefined)) as (Reply & { kind: 'array' }) | undefined)?.values ?? []
+    const present = new Set(Array.from(names, String).filter(name => name.endsWith('.js') || name.endsWith('.html')))
+    for (const [name, mod] of mods) if (!present.has(name)) mod.stop(), mods.delete(name)
+    for (const name of present) {
+      if (mods.has(name)) continue
+      const mod: { stop: () => void; type?: string; draw?: Renderer } = { stop: () => {} }
+      mods.set(name, mod)
+      mod.stop = rt.subscribe(`file/mods/${name}`, async () => {
+        const reply = await rt.read(`file/mods/${name}`)
+        if (reply.kind !== 'text' || !reply.text) return
+        try {
+          Object.assign(mod, name.endsWith('.js') ? await moduleMod(reply.text) : pageMod(reply.text))
+        } catch (error) {
+          console.error(`The mod mods/${name} failed to load:`, error)
+          return
+        }
+        apply()
+      })
+    }
+    apply()
+  })
+}
