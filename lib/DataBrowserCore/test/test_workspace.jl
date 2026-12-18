@@ -844,10 +844,18 @@ struct PairSource <: AbstractDataSource
 end
 struct PairProject <: AbstractProject end
 const PAIR_REPORT = Dict{String,Any}()
+# The sources start watching on several threads at once.
+const PAIR_LOCK = ReentrantLock()
 DataBrowserAPI.id(s::PairSource) = s.name
 DataBrowserAPI.label(s::PairSource) = s.name
 DataBrowserAPI.sources(::PairProject) = [PairSource("A"), PairSource("B")]
-DataBrowserAPI.watch_source(s::PairSource, on_change; cancel_token) = (PAIR_REPORT[s.name] = on_change; nothing)
+# Each source watches until the workspace closes, as a folder does.
+function DataBrowserAPI.watch_source(s::PairSource, on_change; cancel_token)
+    @lock PAIR_LOCK PAIR_REPORT[s.name] = on_change
+    while !W.is_cancellation_requested(cancel_token)
+        sleep(0.02)
+    end
+end
 DataBrowserAPI.read(::PairProject, s::PairSource, x::NamedStreamItem) = EngineItem("$(x.name)/read", (source=s.name,), Dict())
 
 @testset "a source item that a second source reports stays with the first, also after its complete batch" begin
@@ -857,13 +865,50 @@ DataBrowserAPI.read(::PairProject, s::PairSource, x::NamedStreamItem) = EngineIt
             empty!(PAIR_REPORT)
             ws = W.open_workspace(PairProject())
             try
-                @test timedwait(() -> length(PAIR_REPORT) == 2, 20) === :ok
-                # A sends its whole list, as a folder does, then B reports the same id.
+                @test timedwait(() -> @lock(PAIR_LOCK, length(PAIR_REPORT)) == 2, 20) === :ok
+                # A sends its whole list, as a folder does, then B reports the same id. Each report
+                # returns once the workspace has taken it.
                 PAIR_REPORT["A"](DataBrowserAPI.SourceChanges([NamedStreamItem("x")]; complete=true))
-                settled(ws)
                 PAIR_REPORT["B"](DataBrowserAPI.SourceChanges([NamedStreamItem("x")]; complete=true))
                 settled(ws)
                 @test data(only(W.materialize_items(ws, ["x/read"]))).source == "A"
+            finally
+                W.close_workspace!(ws)
+            end
+        finally
+            Base.set_active_project(ENVIRONMENT)
+        end
+    end
+end
+
+@testset "a reopened source that reports an id another source took in this session shows the conflict" begin
+    mktempdir() do depot
+        Base.set_active_project(joinpath(depot, "Project.toml"))
+        try
+            reported() = timedwait(() -> @lock(PAIR_LOCK, length(PAIR_REPORT)) == 2, 20)
+            report(source, items...) = PAIR_REPORT[source](DataBrowserAPI.SourceChanges(NamedStreamItem[items...]; complete=true))
+            empty!(PAIR_REPORT)
+            ws = W.open_workspace(PairProject())
+            try
+                @test reported() === :ok
+                report("A", NamedStreamItem("x"))
+                report("B")
+                settled(ws)
+            finally
+                W.close_workspace!(ws)
+            end
+            # In the next session, B reports "x" first and takes it. Then A reports "x" as it was
+            # when the catalog was saved, before catalog.lmdb has the change.
+            empty!(PAIR_REPORT)
+            ws = W.open_workspace(PairProject())
+            try
+                @test reported() === :ok
+                report("B", NamedStreamItem("x"))
+                report("A", NamedStreamItem("x"))
+                settled(ws)
+                # The source A shows the conflict, and B keeps the item.
+                @test occursin("another source has their ids", only(o.error for o in ws.sources if id(o.source) == "A"))
+                @test data(only(W.materialize_items(ws, ["x/read"]))).source == "B"
             finally
                 W.close_workspace!(ws)
             end

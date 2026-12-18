@@ -344,20 +344,33 @@ function watch!(workspace::Workspace, opened::OpenSource)::Nothing
         ## A source item is unchanged when the file gives it to this source, with the same
         ## fingerprint. Its read keeps the result that it has, and the bookkeeper never sees it.
         if comparing
-            found = BitSet()
+            found = Dict{Int,eltype(upserts)}()
             upserts = transaction(catalog_file.env; flags=LMDB.MDB_RDONLY) do txn
                 filter(upserts) do source_item
                     x = String(id(source_item))
                     k = x in handed ? Int32(0) : LMDB.get(txn, catalog_file.ids, x, Int32, Int32(0))
                     saved = k == 0 ? UInt128(0) : LMDB.get(txn, catalog_file.listed, Ref(UInt32(k)), UInt128, UInt128(0))
                     saved == listed_entry(opened.idkey.index, stable_hash(repr(fingerprint(source_item)))) || return (push!(handed, x); true)
-                    push!(found, k)
-                    opened.gives_again || push!(unchanged, source_item)
+                    found[k] = source_item
                     return false
                 end
             end
-            union!(kept, found)
-            report(() -> (union!(opened.reported, found); union!(opened.seen, found)))
+            ## The bookkeeper may have given a source item to another source that reported its id in
+            ## this session, before the file has it: such a source item goes to the bookkeeper too,
+            ## which shows that two sources give one id.
+            moved = Int[]
+            report() do
+                for k in keys(found)
+                    catalog.owner[IdKey(k)] == opened.idkey ? (push!(opened.reported, k); push!(opened.seen, k)) : push!(moved, k)
+                end
+            end
+            for k in moved
+                source_item = pop!(found, k)
+                push!(upserts, source_item)
+                push!(handed, String(id(source_item)))
+            end
+            union!(kept, keys(found))
+            opened.gives_again || append!(unchanged, values(found))
         end
         ## Each source item that the bookkeeper gets goes to the store of its type, where its read
         ## finds it (see `Reported`); the catalog keeps only its type.
