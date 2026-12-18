@@ -39,8 +39,13 @@ export default renderer('plot', (el, rt, view) => {
   code.title = 'Show the code of the plot'
   const status = document.createElement('span')
   const figure = document.createElement('div')
+  // A spinner in the middle of the figure while the host draws it.
+  const loading = document.createElement('i')
+  loading.className = 'loading'
+  loading.title = 'Loading'
+  loading.hidden = true
   el.classList.add('plot')
-  el.append(chosen, code, status, figure)
+  el.append(chosen, code, status, figure, loading)
 
   // The host draws the plot of the state `plot`, or the first plot that fits while the state is empty.
   let plots: string[] = []
@@ -137,8 +142,8 @@ export default renderer('plot', (el, rt, view) => {
     rt.subscribe(`${address}/status`, () =>
       queue(async () => {
         const { state, message, failures } = whole(await rt.read(`${address}/status`))
-        status.textContent =
-          state === 'loading' ? 'Loading' : state === 'failed' ? message : state === 'drawn' && failures ? `${failures} failed` : ''
+        loading.hidden = state !== 'loading'
+        status.textContent = state === 'failed' ? message : state === 'drawn' && failures ? `${failures} failed` : ''
         if (state === 'no plot' || state === 'failed') clear()
         if (state !== 'absent') return
         // The window is new, or the host started again and counts its messages from 0.

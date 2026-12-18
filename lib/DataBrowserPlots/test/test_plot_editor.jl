@@ -80,6 +80,23 @@ const windows_under_test = Ref{Any}()
         snapshot = last(m["state"] for m in messages if get(m, "op", "") == "sync_editor_state")
         @test issubset(["data.x", "data.y", "device", "label"], snapshot["available_columns"])
 
+        ## Once the user closes the editor, the figure of other items keeps it closed, although the
+        ## plot still has no lines.
+        drawn = figure()
+        DataBrowserCore.write!(windows, "plot/w/input", MsgPack.pack(Dict("op" => "editor_visibility_changed", "visible" => false)))
+        sleep(1)
+        workspace["shown"] = Selection(["b"])
+        @test timedwait(() -> figure() != drawn && state() == "drawn", 60) === :ok
+        visible = [m["visible"] for m in editor_messages(windows) if get(m, "op", "") == "set_editor_visible"]
+        @test visible == [false]
+        DataBrowserCore.write!(windows, "plot/w/input", MsgPack.pack(Dict("op" => "editor_visibility_changed", "visible" => true)))
+        sleep(1)
+        drawn = figure()
+        workspace["shown"] = Selection(["a", "b"])
+        @test timedwait(() -> figure() != drawn && state() == "drawn", 60) === :ok
+        visible = [m["visible"] for m in editor_messages(windows) if get(m, "op", "") == "set_editor_visible"]
+        @test visible == [true]
+
         ## Each edit draws in the same figure, and the file keeps the code of the edited plot.
         drawn = figure()
         editor_command(Dict("cmd" => "set_mapping", "layer_id" => nothing, "role" => "x", "value_expr" => ":data.x"))
