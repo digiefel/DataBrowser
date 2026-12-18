@@ -426,6 +426,12 @@ mutable struct Views
     ## which counts in the revision of `viewtypes`. See `describe_view!`.
     const described::Dict{String,AbstractView}
     descriptions::Int
+    ## Owned by the bookkeeper: the computations of the contents of each view that it keeps, the
+    ## latest last; see `contents`.
+    const kept::Dict{String,Vector{ComputationKey}}
+    ## Under `lock`: for each view, the error that its `read` threw last, with the values that it
+    ## read with, as `ViewContent` writes them; see `content`.
+    const thrown::Dict{String,Pair{String,Any}}
 end
 
 # One list of ids as a tree view shows it, at one place of the tree: the first level

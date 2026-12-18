@@ -1429,6 +1429,104 @@ Base.read(workspace, view::Newest) = last(items(workspace), view.count)
 read(workspace, view::AbstractView) = error("A view of the type $(typeof(view)) has no content: `read(workspace, view)` has no method for it") # no type for `workspace`, so that the methods above are more specific
 read(view::ViewHandle; state...) = contents(view.workspace, view.id, (; state...))
 
+# ## The content of a view is a computation
+#
+# The content of the view `x`, read with some values of its states, is the result of a computation,
+# `Computation(content, ViewContent(x, view))`, where `view` is a copy of the view with those values.
+# The workers compute it, with the priority of what a window shows, and the workspace keeps the result
+# with its revision. Two windows that read the view with the same values share one result:
+#
+# ```text
+#     window 1: first=1, count=40 ──┐
+#                                   ├─▶ Computation(content, ViewContent("tree", TreeView(first=1, count=40)))
+#     window 2: first=1, count=40 ──┘                     │
+#     window 3: first=41, count=40 ───▶ another computation, with its own result
+# ```
+#
+# The revision of the computation follows the code of the method `read` of the view, the values of
+# the copy, and the revision of the address `view/<x>/content`, which [`tell!`](@ref) raises when an
+# input of the view changes, or any item for a view without inputs. A read with the same values and
+# the same revision of the address takes the result that the workspace keeps, and calls nothing.
+#
+# The workspace keeps the last `KEPT_CONTENTS` contents of each view, and forgets the older ones and
+# those of the views that left.
+const KEPT_CONTENTS = 8
+
+"""
+    ViewContent(x, view)
+
+Internal. The argument of the computation of the content of the view `x`, read with the values of
+the copy `view`. It compares and hashes by the values of `view`, as `repr` writes them, since a view
+may hold vectors, which Julia compares by identity.
+"""
+struct ViewContent{V<:AbstractView}
+    view_id::String
+    view::V
+    form::String
+end
+ViewContent(x::AbstractString, view::AbstractView) = ViewContent(String(x), view, repr(view))
+Base.isequal(a::ViewContent, b::ViewContent) = a.view_id == b.view_id && a.form == b.form
+Base.hash(x::ViewContent, h::UInt) = hash(x.form, hash(x.view_id, hash(:ViewContent, h)))
+
+# What the job of a content gets for its `ViewContent`: the workspace in which it reads.
+struct ContentRead{V<:AbstractView}
+    workspace::Workspace
+    content::ViewContent{V}
+end
+fetch_argument(workspace::Workspace, x::ViewContent) = ContentRead(workspace, x)
+argument_id(x::ViewContent) = "view/$(x.view_id)/content " * x.form
+function argument_revision(workspace::Workspace, x::ViewContent)::UInt64
+    views, address = workspace.views, "view/$(x.view_id)/content"
+    return hash(argument_id(x), hash(@lock views.lock get(views.revisions, address, 0)))
+end
+
+"""
+    content(read::ContentRead)
+
+Internal. The function of the computation of a content: the method `read(workspace, view)` of the
+view, with the id of the view known to the views that keep an order of their items (see `page`).
+The error that `read` throws is kept, so that a script or a client that reads the content gets it
+as `read` threw it, such as the `ArgumentError` of a sort that DuckDB cannot run.
+"""
+function content(x::ContentRead)
+    views = x.workspace.views
+    try
+        return with(() -> Base.invokelatest(read, x.workspace, x.content.view), READ_VIEW => x.content.view_id)
+    catch error
+        @lock views.lock views.thrown[x.content.view_id] = x.content.form => error
+        rethrow()
+    end
+end
+
+# The code that a content runs: the type of the view and the methods of `read` that it can call.
+code_roots(::AbstractProject, ::Type{<:Tuple{typeof(content),ViewContent{V}}}, f) where {V} =
+    Any[V; collect(methods(read, Tuple{Workspace,V}))]
+
+# Keep the content `c` of the view `x` as the latest one, and forget the oldest beyond
+# `KEPT_CONTENTS`, and those of the views that left. The bookkeeper runs it.
+function keep_content!(workspace::Workspace, x::String, c::ComputationKey)::Nothing
+    kept, views = workspace.views.kept, workspace.views
+    present = @lock views.lock Set{String}(keys(views.views))
+    for (other, others) in collect(kept)
+        other in present && continue
+        foreach(k -> forget_content!(workspace, k), others)
+        delete!(kept, other)
+    end
+    latest = get!(Vector{ComputationKey}, kept, x)
+    at = findfirst(==(c), latest)
+    if at === nothing
+        hold!(workspace, c)
+    else
+        deleteat!(latest, at)
+    end
+    push!(latest, c)
+    while length(latest) > KEPT_CONTENTS
+        forget_content!(workspace, popfirst!(latest))
+    end
+    return nothing
+end
+forget_content!(workspace::Workspace, c::ComputationKey)::Nothing = (release!(workspace, c); delete_computation!(workspace, c))
+
 # The content of the view `x` of `workspace`, with the values `given` in place of those of its states. The
 # method `read` of the view gets a copy with these values. A method defined after this task started can be called too.
 function contents(workspace::Workspace, x::AbstractString, given::NamedTuple)
@@ -1452,7 +1550,30 @@ function contents(workspace::Workspace, x::AbstractString, given::NamedTuple)
             copy_state(views.values["view/$x/state/$name"])
         end for (name, F, value) in view_fields(declared)])
     end
-    return with(() -> Base.invokelatest(read, workspace, view), READ_VIEW => String(x))
+    check_code!(workspace)
+    catalog, value = workspace.catalog, Computation(content, ViewContent(x, view))
+    while true
+        c = onbookkeeper(workspace) do
+            c = intern_evaluated!(workspace, value)
+            keep_content!(workspace, String(x), c)
+            ## A content computed before follows the latest revision of its address: when that
+            ## changed, the content computes its revision again, and runs only if it differs.
+            done(catalog, c) && mark_stale!(workspace, c)
+            request!(catalog, c, INTERACTIVE)
+            c
+        end
+        waited(() -> !asked(catalog, c) || done(catalog, c), workspace)
+        state, message, stored = onbookkeeper(workspace) do
+            catalog.kind[c] == EVALUATE || return (MISSING, "", nothing)
+            catalog.state[c], last(get(catalog.errors, c, "" => "")), Stored(workspace, c)
+        end
+        if state == ERRORED
+            thrown = @lock workspace.views.lock get(workspace.views.thrown, String(x), nothing)
+            thrown !== nothing && first(thrown) == value.args[1].form && throw(last(thrown))
+            error(message)
+        end
+        state == COMPUTED && return fetch_argument(workspace, stored)
+    end
 end
 copy_state(x) = x isa Union{AbstractVector,AbstractDict} ? copy(x) : x
 
@@ -2056,7 +2177,7 @@ end
 function Views(project::AbstractProject, folder::String)
     views = Views(ReentrantLock(), Dict{String,AbstractView}(), String[], Dict{String,Any}(), Dict{String,Int}(),
         Dict{String,Vector{Subscription}}(), Dict{Computed,Any}(), Any[], Dict{String,Set{IdKey}}(), Pair{String,Any}[], Set{String}(), false, nothing => ComputationKey[], Base.Event(true), Base.Event(true), false, Dict{String,FileWatching.FolderMonitor}(),
-        Dict{String,AbstractView}(), 0)
+        Dict{String,AbstractView}(), 0, Dict{String,Vector{ComputationKey}}(), Dict{String,Pair{String,Any}}())
     path = joinpath(folder, SETTINGS_FILENAME)
     table = isfile(path) ? get(TOML.parsefile(path), project_name(project), nothing) : nothing
     table === nothing && return views
