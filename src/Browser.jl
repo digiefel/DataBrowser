@@ -24,6 +24,11 @@ end
 # their terminals.
 desktop_command()::Cmd = `$(joinpath(artifact"databrowser_live", "bin", Sys.iswindows() ? "databrowser-live.exe" : "databrowser-live"))`
 
+# The depot that the bundle of the desktop app holds, with the libraries it loads, such as
+# libghostty-vt. The app gets it as its only depot: a JULIA_DEPOT_PATH of this Julia process without
+# a trailing separator would otherwise leave it out, and the app would fail to start.
+desktop_depot()::String = joinpath(artifact"databrowser_live", "share", "julia")
+
 """
     DesktopApp
 
@@ -56,7 +61,8 @@ which also happens when Julia ends.
 """
 function start_desktop_app()::DesktopApp
     ## The folder keeps the output of terminals that name no folder of their own.
-    process = open(pipeline(`$(desktop_command()) --folder $(mktempdir())`; stderr=stderr))
+    command = addenv(`$(desktop_command()) --folder $(mktempdir())`, "JULIA_DEPOT_PATH" => desktop_depot())
+    process = open(pipeline(command; stderr=stderr))
     address = readline(process)
     startswith(address, "ws://") || error("DataBrowserLive did not start")
     socket = HTTP.WebSockets.open(address)
@@ -178,7 +184,9 @@ function Base.close(browser::Browser)
     return nothing
 end
 
-Base.isopen(browser::Browser) = isopen(browser.server)
+# Whether the window of `browser` is open: `close` marks it closed, also when the user closes the
+# window.
+Base.isopen(browser::Browser)::Bool = @lock DESKTOP_APP_LOCK !browser.closed
 
 Base.show(io::IO, browser::Browser) = print(io, "Browser(", isopen(browser) ? "open" : "closed", ")")
 
