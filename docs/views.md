@@ -380,6 +380,11 @@ read(tree).total                                # as the window shows the tree n
 read(tree; first=101, count=50).items           # the next items, with the same sort and filter
 ```
 
+A window reads the same content at the address `view/<id>/content`. Each content is a computation that the workspace
+keeps, so two windows that read a view with the same states share one result, and a read after a change that the view
+does not depend on computes nothing. The workers compute it ahead of background work. If its `read` calls `evaluate`, or
+reads `workspace[ids]` of items that are not computed yet, it computes them on its own worker while it waits.
+
 When you declare a view type of your own that shows items, give it a method of `read`. The method returns any value:
 
 ```julia

@@ -340,28 +340,18 @@ computations, single items or whole collections.
 
 ### 3.2 The content of a view is a computation
 
-Today, Core calls `read(workspace, view)` each time a client reads `view/<id>/content`, and keeps
-nothing. Two windows of one view each cause a call, and
-a new revision of the address says only that something that the view depends on has changed.
+Today the content of a view is the result of a computation that Core keeps, computed on the workers
+with the priority of what a window shows (`contents` in Core describes how). What remains:
 
-In this proposal, the content of a view is the result of a computation of `read`, with the view as
-its argument and, for a workspace view, the workspace. Its address stays `view/<id>/content`. When a
-request gives values for some state fields, Core makes a copy of the view with those values, which
-is another computation. So two windows that ask for the same values share one result. As with any
-other computation:
+- A request that already has the revision of the content gets the reply `unchanged` (section 3.4).
+- Core keeps the last contents of each view, a fixed number of them. Instead, it should keep a
+  content while a subscription follows it, and drop it afterwards, as the cache drops a value when
+  no computation needs it any longer.
+- An edit to `read` computes only the affected contents again, but their address gets no new
+  revision, so a window shows the new content only at its next read.
 
-- Core keeps the content and its revision. A request that already has that revision gets the reply
-  `unchanged` (section 3.4).
-- Core computes it again when its inputs, its state or the code of `read` change. Core already
-  compares the code that each computation uses, so an edit to `read` computes only the affected
-  views again.
-- What a window shows has the highest priority, `INTERACTIVE`, which today goes to the values that a
-  person selects.
-- Core keeps a content while a subscription follows it, and drops it afterwards, as the cache
-  drops a value when no computation needs it any longer.
-
-The name `read` suited a function that Core called at each request. Once the content is a computation
-that Core keeps, the function may need another name (section 10).
+The name `read` suited a function that Core called at each request. Now that the content is a
+computation that Core keeps, the function may need another name (section 10).
 
 ### 3.3 Computations that a client adds
 
@@ -452,23 +442,10 @@ a field of a struct.
 
 ### 3.5 Where content is computed
 
-The workers compute content, as they compute every other computation. Today, when Julia has two or
-more threads for project code, the first worker takes only `INTERACTIVE` jobs, and the others take
-them before background work as soon as they finish their current job. So a window never waits for a
-call of `process` that takes 100 seconds, and a slow view holds up neither the messages nor the
-bookkeeper, which run on Julia's interactive thread. Loading data from a store for a view also
-moves to the workers.
-
-A content that waits in `workspace[input]` or `workspace[ids]` gives its worker to another job, as
-a job does today while its inputs are computed. When a newer request replaces it, Core ends the
-wait, with the cancellation tokens that Core already uses. A content that is already being computed
-finishes, and Core drops it if no subscription follows it any longer.
-
-If a view needs a long calculation, its author makes it a computation of its own, which the content
-takes as an input. The function of a computation must not call `evaluate`, because each such call
-holds a worker while it waits. When every worker waits in this way, none is left to compute the
-results, and they wait forever. This can happen today, and `PlotView` does it, because its fits call
-`evaluate` (section 10).
+The workers compute content today, and a job that waits for other results runs them itself on its
+own task (see `nested_job!` in Core). Loading data from a store for a view should also move to the
+workers. When a newer request replaces a content that waits in `workspace[input]` or
+`workspace[ids]`, Core should end the wait, with the cancellation tokens that Core already uses.
 
 ### 3.6 When Core computes content again
 
@@ -745,8 +722,8 @@ Its code is the first part of Grafico's `resolve(plot, input)`, which already ru
 it draws. In a check, calling this code for a plot that was already computed, and then drawing the
 plot, added no computations.
 
-A workspace view can call `results(plot, workspace[view.items])` in its `read`, with the limit of
-section 3.5. The function of a computation must not call it, because a fit calls `evaluate`. To use a value from a fit of one item in a
+A workspace view can call `results(plot, workspace[view.items])` in its `read`, and so can the
+function of any computation. To use a value from a fit of one item in a
 filter, a sort or another plot's color, the project calculates it in `analyze` of `register_item!`.
 The value is then metadata, which all of them can use, and both the project and the plot can use the
 same curve function.
@@ -1048,12 +1025,10 @@ These smaller variants of the proposed model were also considered:
 3. **Conditions that are turned off.** The state `filter` holds the SQL of the conditions that
    apply, and a window keeps the ones that are turned off until it closes. To keep them after
    reopening, they need a second list in the state, which scripts can also change.
-4. **A content that waits for other computations.** The `read` of `PlotView` calls
-   `Grafico.figure`, whose fits call `evaluate`, so the worker that computes the content waits while
-   it holds its place (section 3.5). One choice is that a computation that calls `evaluate` gives
-   its worker to another job while it waits, as a Julia task can. The other is that Grafico returns
-   the computations of its fits first, so that Core computes them before it computes the content,
-   which then only reads their results.
+4. **Fits before the plot.** A plot's `read` calls `Grafico.figure`, whose fits call `evaluate`, so
+   Core learns of them only while the plot's content runs, and runs them one after the other. If
+   Grafico returned the computations of its fits first, Core could compute them in parallel before
+   the content.
 5. **Functions that a client writes in its own language.** Today a client can only name functions
    that the host has (section 3.3). Core could also run a function that a client sends as a
    WebAssembly module, a compiled program that any language can produce and that runs the same on

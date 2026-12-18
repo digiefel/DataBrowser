@@ -800,7 +800,8 @@ function tell!(views::Views, workspace::Workspace)::Nothing
                 input in moved && raise!(views, address)
             end
             ## The content of a view follows its inputs, or every item when the view has none.
-            ## TODO: it does not follow the code of the method `read` of the view.
+            ## TODO: the content is computed again after an edit of the method `read` of the view, but
+            ## its address gets no new revision, so a window shows it only at its next read.
             for (x, view) in views.views
                 given = [input for (_, _, input) in view_fields(view) if input isa ViewInput]
                 (isempty(given) ? !isempty(changed) : any(in(moved), given)) && raise!(views, "view/$x/content")
