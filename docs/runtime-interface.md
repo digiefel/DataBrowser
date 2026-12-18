@@ -290,7 +290,7 @@ the same form. When a script selects something with `select!`, the outputs chang
 
 The address `layout` holds one value for the client, in which it keeps which windows it shows,
 and where. The host keeps this value as the client wrote it and returns it in a read as JSON
-text. DataBrowserLive writes a tree of splits there, which `DataBrowserLive/README.md` describes.
+text. DataBrowserLive writes a tree of splits there, which `lib/DataBrowserLive/README.md` describes.
 
 `status`, `types`, `errors`, `inbox`, `failed`, `tags` and `metadata` get a new revision at each
 change of the workspace, and `timeline` each second.
@@ -547,14 +547,14 @@ export default renderer('note', (el, rt, view) => {
 `whole(reply)`, from `./runtime`, gives the value of a reply that holds a small value, such as a
 state: a number, a text, a list, or an object with the fields of a structure.
 
-The file of a renderer goes in `DataBrowserLive/src`, and `src/main.ts` imports it, as it
+The file of a renderer goes in `lib/DataBrowserLive/web/src`, and `src/main.ts` imports it, as it
 imports `./metadata`. From then on, the client draws every view of that kind with it, and the command
 `window.open-view` offers `New note` once the host also has a view type of the kind `note`. A view
 whose kind has no renderer shows the name of its kind in its window.
 
 ### The metadata table renderer
 
-`DataBrowserLive/src/metadata.ts` draws the kind `metadata`, which is declared in Julia with the
+`lib/DataBrowserLive/web/src/metadata.ts` draws the kind `metadata`, which is declared in Julia with the
 input `items`, the output `selection`, and states such as `first`, `order` and `sort`. The
 renderer holds only the rows and the columns on screen, so a table of any size costs the same.
 It uses each part of the view in one place:
@@ -614,7 +614,7 @@ When a window closes, the client ends the subscriptions that its renderer made t
 
 ### Showing the data of items
 
-`DataBrowserLive/src/data.ts` draws the views that show the data of each item of the input `items`,
+`lib/DataBrowserLive/web/src/data.ts` draws the views that show the data of each item of the input `items`,
 whatever its type. It draws one section for each item, with its label and the type of its data. A
 *display*, a way to show one value, draws the data below them:
 

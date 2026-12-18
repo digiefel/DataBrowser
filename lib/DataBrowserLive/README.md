@@ -1,33 +1,45 @@
 # DataBrowserLive
 
-DataBrowserLive is the desktop client of DataBrowser: a web page that shows the views of a
-workspace, in a window of the desktop app DataBrowserLive. It connects to a running host through the runtime interface and keeps no
-data of its own. The design is in
-[the embeddable visualization plan](../docs/plans/DataBrowser%20embeddable%20visualization%20plan.md).
+DataBrowserLive is the desktop client of DataBrowser. It has two parts:
+
+```text
+lib/DataBrowserLive/
+├── Project.toml, src/   the desktop app: a Julia program, compiled with juliac, that opens the
+│                        windows and runs the terminals
+├── NativeWebViews/      the package that opens a window with the system's web view
+├── TerminalServer/      the package that runs the processes of the terminals and keeps their screens
+└── web/                 the web client: the HTML, TypeScript and CSS that each window loads and
+                         shows, with the views of the workspace, the terminals and the plot windows
+```
+
+The web client connects to a running Julia host through the runtime interface and keeps no data of
+its own. The design is in
+[the embeddable visualization plan](../../docs/plans/DataBrowser%20embeddable%20visualization%20plan.md).
 
 ## Parts
 
 | File | What it holds |
 | --- | --- |
-| `src/main.ts` | The shell: the tiling layout, windows, and the commands that change them |
-| `src/layout.ts` | The layout as a value: a tree of splits |
-| `src/commands.ts` | Commands, key bindings and the command palette |
-| `src/picker.ts` | The picker: a list that filters as the user types |
-| `src/runtime.ts` | The runtime client: `subscribe`, `read`, `write` and `request`, over a WebSocket to the Julia host, and the addresses under `terminal/` over a WebSocket to the desktop app |
-| `src/renderer.ts` | The renderers of this client, one for each kind of view |
-| `src/metadata.ts` | The renderer of the kind `metadata`: the metadata of the items as one table |
-| `src/table.ts` | What every table draws with: its cells, its header and its rows |
-| `src/plot.ts` | The renderer of the kind `plot`: it opens a plot window of the host, and draws its messages with the web viewer of WgpuMakie, which `copy-viewer.jl` copies into `viewer/` |
-| `src/code.ts` | The renderer of the kind `code`: the code of a file of the project, with the number of each line, again each time the file changes |
-| `src/data.ts` | What every view that shows the data of items shares, and the list of displays, the ways to show one value |
-| `src/rows.ts` | The rows that a person selects in a table of data, and the cells that subitems hold |
-| `src/grid.ts`, `src/image.ts`, `src/text.ts`, `src/page.ts`, `src/structure.ts` | One display each: a table or a grid, an image, text, an HTML page, and the fields of a structure |
-| `src/smart.ts` | The renderer of the kind `smart`, which chooses a display for each value |
-| `src/terminal.ts` | The renderer of the kind `terminal`: it starts the process, draws what the process prints, and sends it the keys |
-| `src/ghostty.ts` | The terminal emulator: the program that turns the bytes printed by a process into a screen of cells with colors. It is libghostty-vt, the emulator of the terminal Ghostty, compiled to WebAssembly |
-| `fetch-ghostty-vt.mjs` | Downloads `src/ghostty-vt.wasm`, the release 1.0.1 of libghostty-vt, at `npm install`, and checks its SHA-256 |
-| `desktop/` | The desktop app DataBrowserLive, written in Julia and compiled with `juliac --trim`: it opens the windows, each with the system's web view (package `lib/NativeWebViews`), and runs the processes of the terminals and keeps their screens (package `lib/TerminalServer`) |
-| `test/` | A check of the shell and the renderers against the Julia host |
+| `web/src/main.ts` | The shell: the tiling layout, windows, and the commands that change them |
+| `web/src/layout.ts` | The layout as a value: a tree of splits |
+| `web/src/commands.ts` | Commands, key bindings and the command palette |
+| `web/src/picker.ts` | The picker: a list that filters as the user types |
+| `web/src/runtime.ts` | The runtime client: `subscribe`, `read`, `write` and `request`, over a WebSocket to the Julia host, and the addresses under `terminal/` over a WebSocket to the desktop app |
+| `web/src/renderer.ts` | The renderers of this client, one for each kind of view |
+| `web/src/metadata.ts` | The renderer of the kind `metadata`: the metadata of the items as one table |
+| `web/src/table.ts` | What every table draws with: its cells, its header and its rows |
+| `web/src/plot.ts` | The renderer of the kind `plot`: it opens a plot window of the host, and draws its messages with the web viewer of WgpuMakie, which `copy-viewer.jl` copies into `viewer/` |
+| `web/src/code.ts` | The renderer of the kind `code`: the code of a file of the project, with the number of each line, again each time the file changes |
+| `web/src/data.ts` | What every view that shows the data of items shares, and the list of displays, the ways to show one value |
+| `web/src/rows.ts` | The rows that a person selects in a table of data, and the cells that subitems hold |
+| `web/src/grid.ts`, `web/src/image.ts`, `web/src/text.ts`, `web/src/page.ts`, `web/src/structure.ts` | One display each: a table or a grid, an image, text, an HTML page, and the fields of a structure |
+| `web/src/smart.ts` | The renderer of the kind `smart`, which chooses a display for each value |
+| `web/src/terminal.ts` | The renderer of the kind `terminal`: it starts the process, draws what the process prints, and sends it the keys |
+| `web/src/ghostty.ts` | The terminal emulator: the program that turns the bytes printed by a process into a screen of cells with colors. It is libghostty-vt, the emulator of the terminal Ghostty, compiled to WebAssembly |
+| `web/fetch-ghostty-vt.mjs` | Downloads `web/src/ghostty-vt.wasm`, the release 1.0.1 of libghostty-vt, at `npm install`, and checks its SHA-256 |
+| `src/DataBrowserLive.jl` | The desktop app DataBrowserLive, written in Julia and compiled with `juliac --trim`: it opens the windows, each with the system's web view (package `NativeWebViews`), and runs the processes of the terminals and keeps their screens (package `TerminalServer`) |
+| `web/test/` | Checks of the web client against the Julia host |
+| `test/` | Tests of the desktop app |
 
 ## Windows
 
@@ -193,16 +205,16 @@ Linux and for Windows, each time the version in `Project.toml` is raised. The ex
 julia --project=examples --threads=auto examples/live.jl    # from the repository
 ```
 
-For work on the client, build it as the workflow does, into a folder with `bin` and `page`:
+The artifact holds the desktop app in `bin` and the web client in `page`. For work on either,
+build them as the workflow does, from `lib/DataBrowserLive`, into a folder `build`:
 
 ```bash
-npm install
-npm run build
-julia --project=desktop -e 'using Pkg; Pkg.instantiate()'
+cd web && npm install && npm run build && cd ..
+julia --project=. -e 'using Pkg; Pkg.instantiate()'
 julia --project=juliac -e 'using Pkg; Pkg.add("JuliaC")'
 julia --project=juliac -e 'using JuliaC; JuliaC.main(ARGS)' -- \
-    --output-exe databrowser-live --trim=safe --experimental --jl-option threads=2 --bundle build desktop
-cp -r dist build/page
+    --output-exe databrowser-live --trim=safe --experimental --jl-option threads=2 --bundle build .
+cp -r web/dist build/page
 ```
 
 Then point the artifact at that folder in `~/.julia/artifacts/Overrides.toml`, as for any artifact
@@ -210,18 +222,18 @@ of any package, and `open_browser` uses it:
 
 ```toml
 [a11ddd67-7e33-4db9-a4a8-4453f6eb9e68]
-databrowser_live = "/path/to/DataBrowser/DataBrowserLive/build"
+databrowser_live = "/path/to/DataBrowser/lib/DataBrowserLive/build"
 ```
 
 Before it builds, `npm run build` puts the web viewer of WgpuMakie, which draws the plots, into the
-page with `copy-viewer.jl`. The viewer comes from the WgpuMakie of the development environment
+web client with `web/copy-viewer.jl`. The viewer comes from the WgpuMakie of the development environment
 `bench`, which is the git submodule `lib/WgpuMakie`, so the viewer and a Julia host in that
 environment read the same messages. The script compiles the viewer from the submodule's Rust code.
-To try a branch of WgpuMakie, check it out in the submodule and build the page again:
+To try a branch of WgpuMakie, check it out in the submodule and build the web client again:
 
 ```bash
-git -C ../lib/WgpuMakie fetch origin <branch> && git -C ../lib/WgpuMakie checkout FETCH_HEAD
-npm run build
+git -C ../WgpuMakie fetch origin <branch> && git -C ../WgpuMakie checkout FETCH_HEAD
+cd web && npm run build
 ```
 
 Two processes take part when `open_browser(workspace)` runs:
@@ -234,7 +246,7 @@ Two processes take part when `open_browser(workspace)` runs:
    │   WebSocket on 127.0.0.1 │                     │ WebSocket on 127.0.0.1       │
    └────────────▲─────────────┘                     └──────────────▲───────────────┘
                 │ views                                            │ terminal/…
-                └──────────── web page (shell, renderers) ─────────┘
+                └──────────── web client (shell, renderers) ───────┘
 ```
 
 The first `open_browser` of a Julia process starts its desktop app, and every later window of that
@@ -267,19 +279,21 @@ closing its last window stops the REPL.
 
 ## Test
 
+From `lib/DataBrowserLive`:
+
 ```bash
-npm test                                          # the shell and the renderers
-node test/check-terminal.mjs pictures             # the terminal alone, with pictures in the folder `pictures`
-julia --project=desktop/test -e 'using Pkg; Pkg.instantiate()'    # once
-julia --project=desktop/test desktop/test/runtests.jl              # the desktop app; under xvfb-run on Linux without a display
+cd web && npm test                                # the shell and the renderers
+node web/test/check-terminal.mjs pictures         # the terminal alone, with pictures in the folder `pictures`
+julia --project=test -e 'using Pkg; Pkg.instantiate()'    # once
+julia --project=test test/runtests.jl                     # the desktop app; under xvfb-run on Linux without a display
 ```
 
-The checks start the Julia host `test/host.jl` on a temporary folder. `npm test` checks
-the types, then drives the page in headless Chromium. `test/check-host.mjs` checks the shell, the
-tree, the table, the plot and the value, and `test/check-terminal.mjs` checks the terminal against
-the desktop app DataBrowserLive, which `test/desktop.mjs` starts without a window: typing, a new size,
-50 MB of output and a page that loads again.
-The plots need the web viewer of WgpuMakie, which `julia --project=../bench copy-viewer.jl` copies.
+The checks start the Julia host `web/test/host.jl` on a temporary folder. `npm test` checks
+the types, then drives the web client in headless Chromium. `web/test/check-host.mjs` checks the shell, the
+tree, the table, the plot and the value, and `web/test/check-terminal.mjs` checks the terminal against
+the desktop app DataBrowserLive, which `web/test/desktop.mjs` starts without a window: typing, a new size,
+50 MB of output and a web client that loads again.
+The plots need the web viewer of WgpuMakie, which `julia --project=../../../bench copy-viewer.jl` in `web` copies.
 The first run needs the browser of Playwright: `npx playwright install chromium`.
 
 ## Add a renderer
@@ -297,4 +311,4 @@ export default renderer('text', (el, rt, view) => {
 })
 ```
 
-Import the file in `src/main.ts`, as `metadata.ts` is.
+Import the file in `web/src/main.ts`, as `metadata.ts` is.

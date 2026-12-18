@@ -29,7 +29,7 @@ a millisecond or less.
 The package is also a program that opens one window:
 
 ```text
-julia --threads=2 -m NativeWebViews --folder DataBrowserLive/dist --script "window.databrowser = 'ws://127.0.0.1:PORT'"
+julia --threads=2 -m NativeWebViews --folder lib/DataBrowserLive/web/dist --script "window.databrowser = 'ws://127.0.0.1:PORT'"
 ```
 
 The program uses only foreign function calls with fixed types, so `juliac --trim` can compile it to a

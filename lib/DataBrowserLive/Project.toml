@@ -8,8 +8,8 @@ NativeWebViews = "9bb7072c-5e95-45a8-a421-ce3c06448f33"
 TerminalServer = "8c7953ca-b84a-4a67-86a3-ff7458e7db4f"
 
 [sources]
-NativeWebViews = {path = "../../lib/NativeWebViews"}
-TerminalServer = {path = "../../lib/TerminalServer"}
+NativeWebViews = {path = "NativeWebViews"}
+TerminalServer = {path = "TerminalServer"}
 
 [compat]
 julia = "1.13"

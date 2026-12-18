@@ -7,7 +7,7 @@ name: window
 
 on:
   push:
-    paths: ["lib/NativeWebViews/**", "lib/RuntimeTransport/**", "lib/TerminalServer/**", "DataBrowserLive/desktop/**", ".github/workflows/window.yml"]
+    paths: ["lib/DataBrowserLive/**", "lib/RuntimeTransport/**", ".github/workflows/window.yml"]
   workflow_dispatch:
 
 jobs:
@@ -32,14 +32,14 @@ jobs:
         env:
           NATIVEWEBVIEWS_TRACE: "1"
         run: |
-          command="julia --startup-file=no --project=lib/NativeWebViews lib/NativeWebViews/test/runtests.jl"
+          command="julia --startup-file=no --project=lib/DataBrowserLive/NativeWebViews lib/DataBrowserLive/NativeWebViews/test/runtests.jl"
           if [ "$RUNNER_OS" = Linux ]; then xvfb-run -a $command; else $command; fi
       - name: Compile with juliac --trim=safe
         shell: bash
         run: |
           julia --startup-file=no --project=juliac -e 'using Pkg; Pkg.add("JuliaC")'
           julia --startup-file=no --project=juliac -e 'using JuliaC; JuliaC.main(ARGS)' -- \
-            --output-exe nativewebviews --trim=safe --experimental --jl-option threads=2 --bundle bundle lib/NativeWebViews
+            --output-exe nativewebviews --trim=safe --experimental --jl-option threads=2 --bundle bundle lib/DataBrowserLive/NativeWebViews
           ls -l bundle/bin
       - name: Run the compiled program
         shell: bash
@@ -69,10 +69,10 @@ jobs:
           version: "1.13"
       - name: Compile DataBrowserLive with juliac --trim=safe
         run: |
-          julia --startup-file=no --project=DataBrowserLive/desktop -e 'using Pkg; Pkg.instantiate()'
+          julia --startup-file=no --project=lib/DataBrowserLive -e 'using Pkg; Pkg.instantiate()'
           julia --startup-file=no --project=juliac -e 'using Pkg; Pkg.add("JuliaC")'
           julia --startup-file=no --project=juliac -e 'using JuliaC; JuliaC.main(ARGS)' -- \
-            --output-exe databrowser-live --trim=safe --experimental --jl-option threads=2 --bundle bundle DataBrowserLive/desktop
+            --output-exe databrowser-live --trim=safe --experimental --jl-option threads=2 --bundle bundle lib/DataBrowserLive
           ls -l bundle/bin
       - name: Start the compiled program without a display
         # The program prints the address of its WebSocket, then ends when no client connects
@@ -103,15 +103,15 @@ jobs:
           julia --startup-file=no --project=lib/RuntimeTransport/test lib/RuntimeTransport/test/runtests.jl
       - name: Test TerminalServer
         run: |
-          julia --startup-file=no --project=lib/TerminalServer -e 'using Pkg; Pkg.instantiate()'
-          julia --startup-file=no --project=lib/TerminalServer/test -e 'using Pkg; Pkg.instantiate()'
-          julia --startup-file=no --project=lib/TerminalServer/test lib/TerminalServer/test/runtests.jl
+          julia --startup-file=no --project=lib/DataBrowserLive/TerminalServer -e 'using Pkg; Pkg.instantiate()'
+          julia --startup-file=no --project=lib/DataBrowserLive/TerminalServer/test -e 'using Pkg; Pkg.instantiate()'
+          julia --startup-file=no --project=lib/DataBrowserLive/TerminalServer/test lib/DataBrowserLive/TerminalServer/test/runtests.jl
       - name: Compile TerminalServer with juliac --trim=safe and test the compiled program
         run: |
-          julia --startup-file=no --project=lib/TerminalServer -e 'using Pkg; Pkg.instantiate()'
+          julia --startup-file=no --project=lib/DataBrowserLive/TerminalServer -e 'using Pkg; Pkg.instantiate()'
           julia --startup-file=no --project=juliac -e 'using Pkg; Pkg.add("JuliaC")'
           julia --startup-file=no --project=juliac -e 'using JuliaC; JuliaC.main(ARGS)' -- \
-            --output-exe terminal-server --trim=safe --experimental --jl-option threads=2 --bundle bundle lib/TerminalServer
+            --output-exe terminal-server --trim=safe --experimental --jl-option threads=2 --bundle bundle lib/DataBrowserLive/TerminalServer
           program="$PWD/bundle/bin/terminal-server"
           if [ "$RUNNER_OS" = Windows ]; then program="$(cygpath -w "$program.exe")"; fi
-          TERMINAL_SERVER_PROGRAM="$program" julia --startup-file=no --project=lib/TerminalServer/test lib/TerminalServer/test/runtests.jl
+          TERMINAL_SERVER_PROGRAM="$program" julia --startup-file=no --project=lib/DataBrowserLive/TerminalServer/test lib/DataBrowserLive/TerminalServer/test/runtests.jl

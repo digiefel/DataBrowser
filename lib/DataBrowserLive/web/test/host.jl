@@ -1,6 +1,6 @@
 # The Julia host of the checks: it serves a small workspace, and opens no window.
 #
-#     julia --project=examples --threads=auto DataBrowserLive/test/host.jl FOLDER
+#     julia --project=examples --threads=auto lib/DataBrowserLive/web/test/host.jl FOLDER
 #
 # The workspace reads the CSV files of `test/fixtures/TASE`. It holds a tree of every item, where
 # the files are selected, with a table and a plot of the selected items. With `julia -i`, the checks then run
@@ -16,7 +16,7 @@ using Makie
 folder = only(ARGS)
 Base.set_active_project(joinpath(folder, "Project.toml"))
 
-project = define_project("Live"; sources=[joinpath(@__DIR__, "..", "..", "test", "fixtures", "TASE")])
+project = define_project("Live"; sources=[joinpath(@__DIR__, "..", "..", "..", "..", "test", "fixtures", "TASE")])
 # The results of this project go to a temporary folder, away from the Julia environment.
 project.values = joinpath(mktempdir(), "values.duckdb")
 register_item!(project, :iv;
