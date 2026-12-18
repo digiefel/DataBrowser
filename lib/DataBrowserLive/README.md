@@ -307,39 +307,54 @@ next to `databrowser.toml`. DataBrowserLive picks it up while it runs, with no b
 Each time you save the file, the open windows of that type draw again with the new code. If you
 delete the file, they go back to how DataBrowserLive draws them.
 
+A mod for a type that DataBrowser already has, such as `MetadataTable`, needs nothing else. A mod
+for a new type of view also needs that type in Julia, such as `Note` below, because the workspace
+keeps each view as a value of a Julia type: its fields hold what the view keeps, such as the text of
+a note, which the workspace saves in `databrowser.toml`.
+
 ```text
 project folder
 ├── databrowser.toml
-├── views.jl            struct Note <: AbstractView; text::String end     (Julia: the view type, its state)
+├── views.jl              struct Note <: AbstractView; text::String end
 └── mods/
-    ├── note.js         export default { view: 'Note', render(el, rt, view) }    a module in the web client
-    └── counter.html    <meta name="databrowser-view" content="Counter">         an HTML page in a frame
-
-save mods/note.js ──▶ host: new revision of file/mods/note.js ──▶ DataBrowserLive imports it ──▶ the windows of Note draw again
+    ├── note.js           a module:   export default { view: 'Note', render(el, rt, view) }
+    ├── counter.html      a page:     <meta name="databrowser-view" content="Counter">
+    └── typst/            a folder:   the page index.html, and the files that it loads
+        ├── index.html                <meta name="databrowser-view" content="Typst"> <script src="editor.js">
+        └── editor.js
 ```
 
-A mod can be a module or an HTML page:
+A mod takes one of three forms.
 
-- A *module* (`.js`) exports one object, `{ view, render }`. `view` is the name of the Julia type,
-  such as `'Note'` or `'Main.Note'`, and `render(el, rt, view)` draws in `el` as any renderer does
-  (see below). It runs in the web client, so it can use its styles and reach its elements. It can import other modules by their full URL only, since it is loaded from its text.
-- An *HTML page* (`.html`) is a whole web page, which names its view type in
-  `<meta name="databrowser-view" content="Counter">`. It runs in a frame with an origin of its own,
-  so it reaches nothing of DataBrowserLive except through the object `databrowser`, which
-  DataBrowserLive adds before the page's own scripts run:
+A *module* is a JavaScript file that exports one object, `{ view, render }`. `view` is the name of
+the Julia type, such as `'Note'` or `'Main.Note'`. DataBrowserLive calls `render(el, rt, view)` to
+draw a view in the element `el`, as it calls its own renderers, which [Add a renderer](#add-a-renderer)
+describes. The module runs inside the web client, so it can use its styles. It can import other
+modules only by their full address, such as `https://esm.sh/d3`.
 
-  | Name | What it is or does |
-  | --- | --- |
-  | `databrowser.view` | the view as a renderer gets it: its `id`, and the addresses of its `state`, `inputs` and `outputs` |
-  | `databrowser.read(address, part)` | a promise of the value at `address`, as `rt.read` gives it, where each Arrow table is a list of rows |
-  | `databrowser.write(address, value)` | writes `value` to `address` |
-  | `databrowser.subscribe(address, f)` | calls `f(revision)` at each new revision of `address`, and returns the function that stops it |
-  | `databrowser.request(address, name, args)` | a promise of the result of the request `name` |
+A *page* is an HTML file. Its line `<meta name="databrowser-view" content="Counter">` says which type
+it draws. DataBrowserLive shows the page in a frame of the window, and the page can reach the
+workspace only through the object `databrowser`, which DataBrowserLive adds before the page's own
+scripts run:
 
-  The page's subscriptions end when its window closes or draws the view again.
+| Name | What it is or does |
+| --- | --- |
+| `databrowser.view` | the view: its `id`, and the addresses of its `state`, `inputs` and `outputs` |
+| `databrowser.read(address, part)` | a promise of the value at `address`, as `rt.read` gives it, where each Arrow table is a list of rows |
+| `databrowser.write(address, value)` | writes `value` to `address` |
+| `databrowser.subscribe(address, f)` | calls `f(revision)` at each new revision of `address`, and returns the function that stops it |
+| `databrowser.request(address, name, args)` | a promise of the result of the request `name` |
 
-An HTML page can be made with any tools, as long as the result is HTML and JavaScript that a browser
-runs. This is the mod of `Counter` in `examples/mods`, whole:
+When the window closes or draws the view again, the subscriptions of the page end.
+
+A *folder* is a page with files of its own: the page is the file `index.html` in the folder, and it
+loads the other files by their paths, such as `<script src="editor.js">` or
+`<img src="images/logo.png">`. The window of the desktop app serves the folder `mods` of the
+project at the address `/mods/`, so the page finds `mods/typst/editor.js` at `/mods/typst/editor.js`.
+When you save any file in the folder, the page loads again. A page or a folder can be made with any
+tools, as long as the result is HTML and JavaScript that a browser runs.
+
+This is the mod of `Counter` in `examples/mods`, whole:
 
 ```html
 <!doctype html>
@@ -356,21 +371,20 @@ runs. This is the mod of `Counter` in `examples/mods`, whole:
 </script>
 ```
 
-Every field of a view type is a state of its views: the windows of one view share it, and the
-workspace saves it in `databrowser.toml`. So two windows of one counter show the same number, and a
-click in either counts both.
+`Counter` has one field, `count`. Two windows of one counter show the same number, and a click in
+either counts in both, because both windows read and write the same `count` in the workspace.
 
-To try both forms, build the web client of this branch and point the artifact at it, as
+To try the example, build the web client of this branch and point the artifact at it, as
 [Run](#run) shows, since the released DataBrowserLive has no mods yet. Then, from the folder of the
-repository, open the example, with Revise loading the view types of `examples/mods/views.jl`:
+repository, open the example. Revise loads the view types of `examples/mods/views.jl`:
 
 ```bash
 julia --project=bench --threads=auto -i examples/mods/notes.jl
 ```
 
-The window shows a note in two windows and a counter. Change `mods/note.js`, `mods/counter.html` or
-`views.jl` while it is open, and save: the windows of that view type draw again. A mod whose view
-type the host does not have yet waits until Revise loads it.
+The window shows one note in two windows, and a counter. Change `mods/note.js`, `mods/counter.html`
+or `views.jl` while it is open, and save: the windows of that type draw again. If a mod names a type
+that Julia does not have yet, it waits until Revise loads the type.
 
 ## Add a renderer
 

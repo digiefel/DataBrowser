@@ -27,7 +27,8 @@ databrowser-live --folder FOLDER [--idle-seconds 60]
 The desktop app prints the address of its WebSocket, such as `ws://127.0.0.1:40123/<token>`, where
 the token is a random text without which the desktop app refuses a connection. The Julia process
 connects to it and sends the request `window.open` at the address `window/`, with the
-fields of [`NativeWebViews.Options`](@ref): `folder` or `url`, `script` and `title`. The answer is
+fields of [`NativeWebViews.Options`](@ref): `folder` or `url`, `script` and `title`, and `mods`, the
+folder of the project's mods, which the window serves at `/mods/`. The answer is
 the number of the window. `window.close` with the field `window` closes it. A read of `window/`
 gives the numbers of the windows that are open, and its revision goes up each time a window opens
 or closes, so the Julia process learns when the user closes its window.
@@ -64,8 +65,9 @@ end
 function TerminalServer.window_request(windows::Windows, connection::Connection, name::String, arguments::Value)::Value
     if name == "window.open"
         windows.available || error("this desktop app cannot open windows: it has no display")
+        mods = text(field(arguments, "mods"))
         options = Options(; url=text(field(arguments, "url")), folder=text(field(arguments, "folder")),
-                          script=text(field(arguments, "script")),
+                          folders=isempty(mods) ? Pair{String,String}[] : ["mods" => mods], script=text(field(arguments, "script")),
                           title=isempty(text(field(arguments, "title"))) ? "DataBrowser" : text(field(arguments, "title")))
         isempty(options.url) == isempty(options.folder) && error("window.open needs a folder or a url")
         window = open_window(options)

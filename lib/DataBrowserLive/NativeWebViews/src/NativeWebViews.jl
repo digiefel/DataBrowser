@@ -48,14 +48,32 @@ What a window shows. With `folder`, the window serves the files of that folder a
 otherwise it opens `url`, such as the address of
 Vite's development server. `script` runs in the page before the page's own scripts, so it can set
 a global variable that the page reads, such as DataBrowserLive's `window.databrowser`.
+
+`folders` adds other folders, each at a path of its own: with `["mods" => "/home/ada/project/mods"]`,
+the window serves the file `/home/ada/project/mods/typst/index.html` at `/mods/typst/index.html`.
 """
 Base.@kwdef struct Options
     url::String = ""
     folder::String = ""
+    folders::Vector{Pair{String,String}} = Pair{String,String}[]
     script::String = ""
     title::String = "NativeWebViews"
     width::Float64 = 1200
     height::Float64 = 800
+end
+
+"""
+    served_file(options::Options, path::String) -> Union{String, Nothing}
+
+The file that a window with `options` serves at the path of a request: a file of the folder in
+`options.folders` whose name begins the path, or else a file of `options.folder`.
+"""
+function served_file(options::Options, path::String)::Union{String, Nothing}
+    for (name, folder) in options.folders
+        prefix = "/" * name * "/"
+        startswith(path, prefix) && return page_file(folder, path[length(prefix):end])
+    end
+    return page_file(options.folder, path)
 end
 
 """The scheme of the address at which the window serves the files of the page."""

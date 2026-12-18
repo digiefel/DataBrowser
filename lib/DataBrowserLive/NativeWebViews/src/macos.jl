@@ -22,7 +22,7 @@ struct NativeWindow
     delegate::id
     scheme_handler::id
     message_handler::id
-    folder::String
+    options::Options
 end
 const WINDOWS = Dict{Int,NativeWindow}()
 
@@ -94,10 +94,10 @@ function start_url_scheme_task(self::id, cmd::Ptr{Cvoid}, webview::id, task::id)
     pool = ccall((:objc_autoreleasePoolPush, LIBOBJC), Ptr{Cvoid}, ())
     url = @msg id (@msg id task "request") "URL"
     window = window_of(self)
-    file = window == 0 ? nothing : page_file(WINDOWS[window].folder, julia_string(@msg id url "path"))
+    file = window == 0 ? nothing : served_file(WINDOWS[window].options, julia_string(@msg id url "path"))
     status, bytes, type = file === nothing ? (404, UInt8[], "text/plain") : (200, read(file), mime_type(file))
     headers = nsdictionary(["Content-Type" => type, "Content-Length" => string(length(bytes)),
-                            "Cache-Control" => "no-store"])
+                            "Cache-Control" => "no-store", "Access-Control-Allow-Origin" => "*"])
     response = @msg id (@msg id objc_class("NSHTTPURLResponse") "alloc") "initWithURL:statusCode:HTTPVersion:headerFields:" url::id status::Int nsstring("HTTP/1.1")::id headers::id
     @msg Cvoid task "didReceiveResponse:" response::id
     data = GC.@preserve bytes @msg id objc_class("NSData") "dataWithBytes:length:" pointer(bytes)::Ptr{UInt8} UInt(length(bytes))::UInt
@@ -237,7 +237,7 @@ function open_native_window(window::Int, options::Options)
     @msg Cvoid native "setTitle:" nsstring(options.title)::id
     @msg Cvoid native "setContentView:" webview::id
     @msg Cvoid native "center"
-    WINDOWS[window] = NativeWindow(native, delegate, scheme_handler, message_handler, options.folder)
+    WINDOWS[window] = NativeWindow(native, delegate, scheme_handler, message_handler, options)
 
     url = isempty(options.folder) ? options.url : SCHEME * "://localhost/index.html"
     request = @msg id objc_class("NSURLRequest") "requestWithURL:" (@msg id objc_class("NSURL") "URLWithString:" nsstring(url)::id)::id

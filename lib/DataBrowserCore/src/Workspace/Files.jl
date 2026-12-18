@@ -18,9 +18,9 @@
 # follows the changes of the folder of that file.
 #
 # An address that ends in `/` names a folder of the project, such as `file/mods/`. A read gives the
-# names of the files in it, sorted, without its folders and without names that start with `.`; a
-# folder that does not exist has none. The address gets a new revision each time a file in the folder
-# changes, appears or goes away. DataBrowserLive follows `file/mods/` this way, to load each mod of the
+# names of the files and folders in it, sorted, each folder with a `/` at its end, such as
+# `["note.js", "typst/"]`, and without names that start with `.`; a folder that does not exist has
+# none. The address gets a new revision each time a file in the folder changes, appears or goes away. DataBrowserLive follows `file/mods/` this way, to load each mod of the
 # project again when it is saved:
 #
 # ```text
@@ -62,11 +62,12 @@ function folder_path(workspace::Workspace, address::AbstractString)::Union{Nothi
     return inside === nothing ? nothing : dirname(inside)
 end
 
-# The names of the files in the folder at `address`, as a read returns them.
+# The names of the files and folders in the folder at `address`, as a read returns them.
 function read_folder(workspace::Workspace, address::AbstractString, at::Int; _...)
     path = folder_path(workspace, address)
     path === nothing && error("'$address' names no folder of the project")
-    names = isdir(path) ? filter(name -> !startswith(name, ".") && isfile(joinpath(path, name)), readdir(path)) : String[]
+    listed(name) = isdir(joinpath(path, name)) ? name * "/" : isfile(joinpath(path, name)) ? name : nothing
+    names = isdir(path) ? String[found for found in (listed(name) for name in readdir(path) if !startswith(name, ".")) if found !== nothing] : String[]
     return (; part(names, Val(:array))..., revision=at, working=false)
 end
 

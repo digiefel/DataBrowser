@@ -4,7 +4,11 @@
 //
 //     mods/note.js   saved ──▶ host: file/mods/ and file/mods/note.js ──▶ import ──▶ windows of Note draw again
 //     mods/note.html saved ──▶ host: file/mods/ and file/mods/note.html ──▶ a page in a frame of each window of Note
+//     mods/typst/x.js saved ──▶ host: file/mods/typst/ and file/mods/typst/x.js ──▶ mods/typst/index.html in a frame again
 //
+// A mod that is a folder is an HTML mod, the page `index.html` in it. The page loads the other files
+// of the folder by their paths, such as `<script src="x.js">`, from the address `/mods/typst/` at
+// which the window serves the folder.
 // A mod is for one view type of the host, by the name of the Julia type, and replaces the renderer
 // that DataBrowserLive has for the kind of that type. A mod for a type that the host does not have
 // yet waits for it: the host lists its view types again when Revise loads a new one.
@@ -47,11 +51,42 @@ async function moduleMod(source: string): Promise<{ type: string; draw: Renderer
   }
 }
 
-// The renderer that an HTML mod gives, and the name of its view type.
-function pageMod(source: string): { type: string; draw: Renderer } {
+// The renderer that an HTML mod gives, and the name of its view type. The page of a mod that is a
+// folder finds its other files at `base`, the address at which the window serves that folder.
+function pageMod(source: string, base?: string): { type: string; draw: Renderer } {
   const type = new DOMParser().parseFromString(source, 'text/html').querySelector('meta[name="databrowser-view"]')?.getAttribute('content')
   if (!type) throw new Error('an HTML mod names its view type in <meta name="databrowser-view" content="...">')
-  return { type, draw: (el, rt, view) => frame(el, rt, view, source) }
+  const page = base ? `<base href="${base}">` + source : source
+  return { type, draw: (el, rt, view) => frame(el, rt, view, page) }
+}
+
+// Follow each file in the folder at `folder`, such as `file/mods/typst/`, and in its folders, and call
+// `changed` once after the files change. Return the function that stops following them.
+function followFolder(rt: Runtime, folder: string, changed: () => void): () => void {
+  const stops = new Map<string, () => void>()
+  const stop = rt.subscribe(folder, async () => {
+    const names = ((await rt.read(folder).catch(() => undefined)) as (Reply & { kind: 'array' }) | undefined)?.values ?? []
+    const present = new Set(Array.from(names, name => folder + String(name)))
+    for (const [address, stop] of stops) if (!present.has(address)) stop(), stops.delete(address)
+    for (const address of present) {
+      if (!stops.has(address)) stops.set(address, address.endsWith('/') ? followFolder(rt, address, changed) : rt.subscribe(address, changed))
+    }
+    changed()
+  })
+  return () => {
+    stop()
+    for (const stop of stops.values()) stop()
+  }
+}
+
+// Call `f` once, 50 ms after the last of several calls of the function that this returns, so that
+// a folder whose files change together loads once.
+function settled(f: () => void): () => void {
+  let timer: ReturnType<typeof setTimeout> | undefined
+  return () => {
+    clearTimeout(timer)
+    timer = setTimeout(f, 50)
+  }
 }
 
 /**
@@ -171,12 +206,28 @@ export function loadMods(rt: Runtime) {
 
   rt.subscribe('file/mods/', async () => {
     const names = ((await rt.read('file/mods/').catch(() => undefined)) as (Reply & { kind: 'array' }) | undefined)?.values ?? []
-    const present = new Set(Array.from(names, String).filter(name => name.endsWith('.js') || name.endsWith('.html')))
+    const present = new Set(Array.from(names, String).filter(name => /\.js$|\.html$|\/$/.test(name)))
     for (const [name, mod] of mods) if (!present.has(name)) mod.stop(), mods.delete(name)
     for (const name of present) {
       if (mods.has(name)) continue
       const mod: { stop: () => void; type?: string; draw?: Renderer } = { stop: () => {} }
       mods.set(name, mod)
+      // A mod that is a folder is the page `index.html` in it, which loads the other files of the
+      // folder by their paths. It loads again when any file in the folder changes.
+      if (name.endsWith('/')) {
+        const load = async () => {
+          const reply = await rt.read(`file/mods/${name}index.html`).catch(() => undefined)
+          if (reply?.kind !== 'text' || !reply.text) return console.error(`The mod mods/${name} has no index.html`)
+          try {
+            Object.assign(mod, pageMod(reply.text, new URL(`mods/${name}`, document.baseURI).href))
+          } catch (error) {
+            return console.error(`The mod mods/${name} failed to load:`, error)
+          }
+          apply()
+        }
+        mod.stop = followFolder(rt, `file/mods/${name}`, settled(load))
+        continue
+      }
       mod.stop = rt.subscribe(`file/mods/${name}`, async () => {
         const reply = await rt.read(`file/mods/${name}`)
         if (reply.kind !== 'text' || !reply.text) return
