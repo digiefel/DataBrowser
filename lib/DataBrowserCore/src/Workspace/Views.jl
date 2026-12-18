@@ -1423,6 +1423,9 @@ end
 Base.read(workspace, view::Newest) = last(items(workspace), view.count)
 ```
 """
+# TODO: when the content of a view becomes a `Computation`, kept and recomputed like the others,
+# choose a new name for `read(workspace, view)`: the content is then the result of a computation, and
+# "read" no longer says what the method does. Ask Davide when that change is built.
 read(workspace, view::AbstractView) = error("A view of the type $(typeof(view)) has no content: `read(workspace, view)` has no method for it") # no type for `workspace`, so that the methods above are more specific
 read(view::ViewHandle; state...) = contents(view.workspace, view.id, (; state...))
 
