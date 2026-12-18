@@ -64,8 +64,12 @@ jobs:
           node-version: 24
       - run: npm ci
         working-directory: DataBrowserLive
+      # The page gets the viewer of the WgpuMakie that users install, from the environment of the
+      # package, in place of the development environment that `npm run build` uses.
       - name: Build the page
-        run: npm run build
+        run: |
+          julia --startup-file=no --project=.. copy-viewer.jl
+          npm run build --ignore-scripts
         working-directory: DataBrowserLive
       - name: Compile the program with juliac --trim=safe
         run: |

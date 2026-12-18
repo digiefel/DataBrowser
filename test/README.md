@@ -1,7 +1,8 @@
 # Tests and performance
 
 Run commands from the repository root. `bench/Manifest.toml` pins dependency versions; Pkg gives
-each package test process only that package's dependencies and `Test`.
+each package test process only that package's dependencies and `Test`. WgpuMakie comes from the git
+submodule `lib/WgpuMakie`, so a fresh clone needs `git submodule update --init` first.
 
 ## Design constraints
 
