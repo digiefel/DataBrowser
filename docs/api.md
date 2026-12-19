@@ -130,12 +130,13 @@ DataBrowserSources.SourceDirectory
 
 ### View types
 
-A view is a struct whose fields give its inputs, its outputs and its state. [Views](views.md)
-explains how to declare a view and where its inputs come from.
+A view is a struct whose fields give its inputs, its outputs and its state, and `output` computes
+what it shows. [Views](views.md) explains how to declare a view and where its inputs come from.
 
 ```@docs
 DataBrowserAPI.AbstractView
 DataBrowserAPI.kind
+DataBrowserAPI.output
 DataBrowserAPI.ViewInput
 DataBrowserAPI.SelectedItems
 DataBrowserAPI.FixedItems
@@ -210,7 +211,7 @@ DataBrowserCore.ProjectConfig
 ### Views
 
 `visualize!` adds a view to a workspace, and `unvisualize!` removes it. `selection` gives what is
-selected in a view, and `select!` changes it. `subscribe`, `read` and `write!` read and write the
+selected in a view, and `select!` changes it. `output` gives what a view shows. `subscribe`, `read` and `write!` read and write the
 values of the inputs, outputs and state of a view by their addresses, as [Views](views.md) explains.
 
 ```@docs
