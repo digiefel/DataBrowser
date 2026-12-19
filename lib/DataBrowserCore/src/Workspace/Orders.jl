@@ -118,8 +118,8 @@ function tags_digest(workspace::Workspace)::String
     end
 end
 
-# The id of the view that `read` reads, whose order the workspace keeps: `contents` sets it. It is empty
-# for a view that the workspace does not hold, as in `read(workspace, TreeView())`.
+# The id of the view whose content is computed, whose order the workspace keeps: `contents` sets it. It is empty
+# for a view that the workspace does not hold, as in `output(workspace, TreeView())`.
 const READ_VIEW = ScopedValue("")
 
 """
@@ -127,7 +127,7 @@ const READ_VIEW = ScopedValue("")
         collapsed=String[], given=nothing, group="", id=READ_VIEW[]) -> (; total, id, depth, expanded, count, passes)
 
 Internal. At most `count` items from the item `first` on, or every item for `nothing`, and the number of
-all the items. Every view that lists items of the workspace gets them from this call in its `read`:
+all the items. Every view that lists items of the workspace gets them from this call in its `output`:
 
 ```julia
 page(workspace; first=1, count=40, sort="pulse DESC", shelf="all")      # a `MetadataTable`

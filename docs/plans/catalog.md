@@ -209,7 +209,7 @@ queries take longer the more values the store holds (0.1 s).
 | 5 | Opening reads the computations, their edges and the members of the groups a page at a time too, and closing goes over no value | done |
 | 6 | `catalog.duckdb` is written through the bounded write queue of DataBrowserCache, all its tables in one transaction | next |
 | 7 | Each view that lists items of the workspace keeps its order in `catalog.lmdb`, and reads its pages from it | done |
-| 8 | `read(workspace, view)` reads what a view shows; no view writes SQL | done |
+| 8 | `output(workspace, view)` computes what a view shows; no view writes SQL | done |
 | 9 | The labels, ids and metadata of the items stay in the files, and windows read those that they show (300 MB at 1 million items) | after 6 |
 | 10 | No pass of the bookkeeper holds the interactive thread long enough to delay a window | after 9 |
 

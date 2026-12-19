@@ -33,11 +33,11 @@ API.read(::TreeProject, ::TreeSource, file::TreeFile) = file.name == "run" ? Run
 API.groupby(::TreeProject, ::Type{<:API.AbstractGroup}) = true
 
 # The lines of the tree view `tree` once the workspace has placed its items under their groups: a
-# read asks the workspace to place them, and the workspace places them between its other work.
+# call of `content` asks the workspace to place them, and the workspace places them between its other work.
 function placed(workspace)
-    read(W.views(workspace)["tree"])
+    API.output(W.views(workspace)["tree"])
     W.wait_workspace_idle!(workspace; timeout=20)
-    return read(W.views(workspace)["tree"])
+    return API.output(W.views(workspace)["tree"])
 end
 
 @testset "tree view: lines, counts and selection" begin
@@ -45,7 +45,7 @@ end
     try
         W.wait_workspace_idle!(workspace; timeout=20)
         tree = W.visualize!(workspace, W.TreeView(; selection=API.Selection(["a"])); id="tree")
-        lines(; state...) = read(tree; state...)
+        lines(; state...) = API.output(tree; state...)
 
         # Only the group of the source is in no group.
         @test W.Tables.columntable(placed(workspace).items) == (id=["samples"], label=["samples"], depth=[0], group=[true], expanded=[false], count=[2],
@@ -150,7 +150,7 @@ API.read(project::TreeProject, ::LiveTreeSource, file::TreeFile) = API.read(proj
     try
         # Without a sort, the members show in the order in which they came to the workspace.
         W.visualize!(workspace, W.TreeView(; sort=""); id="tree")
-        lines() = read(W.views(workspace)["tree"]).items
+        lines() = API.output(W.views(workspace)["tree"]).items
         put!(source.batches, API.SourceChanges(TreeFile.(["run", "a"])))
         put!(source.batches, API.SourceChanges(TreeFile.(["b"])))
         W.write!(workspace, "view/tree/state/expanded", ["samples", "run"])
@@ -199,7 +199,7 @@ API.groupby(::InboxProject, ::Type{API.SourceGroup}) = true
     workspace = W.open_workspace(project; cache=false)
     try
         W.visualize!(workspace, W.TreeView(; expanded=["samples"]); id="tree")
-        tree() = read(W.views(workspace)["tree"]).items
+        tree() = API.output(W.views(workspace)["tree"]).items
         # The files wait in the inbox until their reads give items, and the failed read leaves it.
         @test timedwait(() -> read(workspace, "failed").table.id == ["bad"], 20) === :ok
         inbox = read(workspace, "inbox")

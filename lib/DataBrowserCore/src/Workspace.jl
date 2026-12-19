@@ -66,7 +66,7 @@ import DataBrowserAPI:
     select!,
     selection,
     watch_source
-import DataBrowserAPI: AbstractView, ViewInput, ViewOutput, SelectionOutput, SelectedItems, FixedItems, Link, Computed, kind
+import DataBrowserAPI: AbstractView, ViewInput, ViewOutput, SelectionOutput, SelectedItems, FixedItems, Link, Computed, kind, output
 
 
 """
@@ -429,8 +429,8 @@ mutable struct Views
     ## Owned by the bookkeeper: the computations of the contents of each view that it keeps, the
     ## latest last; see `contents`.
     const kept::Dict{String,Vector{ComputationKey}}
-    ## Under `lock`: for each view, the error that its `read` threw last, with the values that it
-    ## read with, as `ViewContent` writes them; see `content`.
+    ## Under `lock`: for each view, the error that its `output` threw last, with the values that it
+    ## read with, as `ViewContent` writes them; see `view_content`.
     const thrown::Dict{String,Pair{String,Any}}
 end
 

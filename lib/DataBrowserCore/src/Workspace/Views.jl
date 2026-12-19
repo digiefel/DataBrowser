@@ -81,13 +81,13 @@ and a script can write them too:
   `"pulse DESC, label"` (see [`query_items`](@ref)). With `sort=""`, the rows have the order of
   the input.
 
-`read(workspace, table)` gives `(; first, total, names, cells)`: `cells` is the table of the items from `first` on
+`output(workspace, table)` gives `(; first, total, names, cells)`: `cells` is the table of the items from `first` on
 with the columns asked for, `names` holds the names of all the columns, and `total` is the number of all the
 items. A read takes the time of the cells that it gives. An item that is not computed yet has the label and the metadata of its
 latest version that has a result, and an id that the workspace does not have has empty cells.
 
 ```julia
-read(workspace, MetadataTable(; first=1, count=30, columns=["label", "pulse"], sort="pulse DESC, label")).cells
+output(workspace, MetadataTable(; first=1, count=30, columns=["label", "pulse"], sort="pulse DESC, label")).cells
 visualize!(workspace, MetadataTable(; selection=selection(tree), hidden=["id", "groups"]); id="metadata")
 write!(workspace, "view/metadata/state/order", ["label", "device"])
 write!(workspace, "view/metadata/state/sort", "pulse DESC, label")
@@ -107,7 +107,7 @@ Base.@kwdef struct MetadataTable <: AbstractView
 end
 DataBrowserAPI.kind(::Type{MetadataTable}) = :metadata
 DataBrowserAPI.label(::MetadataTable) = "Items"
-function read(workspace::Workspace, table::MetadataTable)
+function DataBrowserAPI.output(workspace::Workspace, table::MetadataTable)
     (; first, count, filter, sort) = table
     version, given = published(workspace), table.items === nothing ? nothing : items(workspace, table.items)
     ## The items of an input have an order of their own, which no query has to find.
@@ -800,7 +800,7 @@ function tell!(views::Views, workspace::Workspace)::Nothing
                 input in moved && raise!(views, address)
             end
             ## The content of a view follows its inputs, or every item when the view has none.
-            ## TODO: the content is computed again after an edit of the method `read` of the view, but
+            ## TODO: the content is computed again after an edit of the method `output` of the view, but
             ## its address gets no new revision, so a window shows it only at its next read.
             for (x, view) in views.views
                 given = [input for (_, _, input) in view_fields(view) if input isa ViewInput]
@@ -882,7 +882,7 @@ view_inputs(_) = ViewInput[]
 # that the workspace has, as an `ItemTable`.
 function fetch_argument(workspace::Workspace, input::Link)
     views, address = workspace.views, "view/$(input.view)/output/$(input.output)"
-    return @lock views.lock output(workspace, address)
+    return @lock views.lock address_value(workspace, address)
 end
 function fetch_argument(workspace::Workspace, input::ViewInput)
     version = published(workspace)
@@ -1130,7 +1130,7 @@ yet shows the label and metadata of its latest version that has a result, and an
 workspace does not have shows empty cells.
 
 **The content of a view.** The address `view/<id>/content` gives what the view shows, with the kind `:content`:
-`content` is what [`read(workspace, view)`](@ref read(::Any, ::AbstractView)) returns for the type of the view. `asked` gives
+`content` is what [`output(workspace, view)`](@ref DataBrowserAPI.output) returns for the type of the view. `asked` gives
 values to the states of the view, for this read alone, and each other state has the value written last:
 
 ```julia
@@ -1376,7 +1376,7 @@ function read(workspace::Workspace, address::AbstractString; path=(), rows=nothi
         working = input isa Computed && (computed === nothing || computed.working)
         computed === nothing || isempty(computed.failure) || error(computed.failure)
         if !(input isa ViewInput)
-            value = @lock views.lock output(workspace, address)
+            value = @lock views.lock address_value(workspace, address)
             found = part(value; path, rows, columns, asked...)
         elseif computed !== nothing && computed.ids === nothing
             found = part(computed.value; path, rows, columns, asked...)
@@ -1399,52 +1399,38 @@ function read(workspace::Workspace, address::AbstractString; path=(), rows=nothi
 end
 
 """
-    read(workspace, view::AbstractView)
-    read(view::ViewHandle; state...)
+    output(view::ViewHandle; state...)
 
-Read the items of `workspace` through `view`, and return what the view shows, its *content*. For example,
-a [`TreeView`](@ref) gives a part of its items as a table, and a [`MetadataTable`](@ref) the cells of some of them:
+The output of the view of the workspace that `view` stands for, as [`output(workspace, view)`](@ref
+DataBrowserAPI.output) of its type computes it. Each state has the value written last, and
+`state` gives others for this call alone. For example, a [`TreeView`](@ref) gives a part of its items as a
+table, and a [`MetadataTable`](@ref) the cells of some of them:
 
 ```julia
-read(workspace, TreeView(; first=101, count=50, sort="pulse DESC"))    # a view that no window shows
+output(workspace, TreeView(; first=101, count=50, sort="pulse DESC"))    # a view that no window shows
 tree = visualize!(workspace, TreeView(); id="tree")
-read(tree; first=101, count=50)                                        # with the sort and the filter of the window
+output(tree; first=101, count=50)                                        # with the sort and the filter of the window
 ```
 
-The states of `view` say what to read, so `read` takes no other arguments. With the [`ViewHandle`](@ref) of a view of the
-workspace, each state has the value written last, and `state` gives others for this read alone. A window reads the same
-content at the address `view/<id>/content`, and gives its states in the same way.
-
-A type of view of your own that shows items gets a method of `read`:
-
-```julia
-@kwdef struct Newest <: AbstractView
-    count::Int = 10
-end
-Base.read(workspace, view::Newest) = last(items(workspace), view.count)
-```
+A window reads the same content at the address `view/<id>/content`, and gives its states in the same way.
 """
-# TODO: when the content of a view becomes a `Computation`, kept and recomputed like the others,
-# choose a new name for `read(workspace, view)`: the content is then the result of a computation, and
-# "read" no longer says what the method does. Ask Davide when that change is built.
-read(workspace, view::AbstractView) = error("A view of the type $(typeof(view)) has no content: `read(workspace, view)` has no method for it") # no type for `workspace`, so that the methods above are more specific
-read(view::ViewHandle; state...) = contents(view.workspace, view.id, (; state...))
+DataBrowserAPI.output(view::ViewHandle; state...) = contents(view.workspace, view.id, (; state...))
 
 # ## The content of a view is a computation
 #
 # The content of the view `x`, read with some values of its states, is the result of a computation,
-# `Computation(content, ViewContent(x, view))`, where `view` is a copy of the view with those values.
+# `Computation(view_content, ViewContent(x, view))`, where `view` is a copy of the view with those values.
 # The workers compute it, with the priority of what a window shows, and the workspace keeps the result
 # with its revision. Two windows that read the view with the same values share one result:
 #
 # ```text
 #     window 1: first=1, count=40 ──┐
-#                                   ├─▶ Computation(content, ViewContent("tree", TreeView(first=1, count=40)))
+#                                   ├─▶ Computation(view_content, ViewContent("tree", TreeView(first=1, count=40)))
 #     window 2: first=1, count=40 ──┘                     │
 #     window 3: first=41, count=40 ───▶ another computation, with its own result
 # ```
 #
-# The revision of the computation follows the code of the method `read` of the view, the values of
+# The revision of the computation follows the code of the method `output` of the view, the values of
 # the copy, and the revision of the address `view/<x>/content`, which [`tell!`](@ref) raises when an
 # input of the view changes, or any item for a view without inputs. A read with the same values and
 # the same revision of the address takes the result that the workspace keeps, and calls nothing.
@@ -1482,26 +1468,28 @@ function argument_revision(workspace::Workspace, x::ViewContent)::UInt64
 end
 
 """
-    content(read::ContentRead)
+    view_content(read::ContentRead)
 
-Internal. The function of the computation of a content: the method `read(workspace, view)` of the
-view, with the id of the view known to the views that keep an order of their items (see `page`).
-The error that `read` throws is kept, so that a script or a client that reads the content gets it
-as `read` threw it, such as the `ArgumentError` of a sort that DuckDB cannot run.
+Internal. The function of the computation of a content: the method `output(workspace, view)` of
+the view, with the id of the view known to the views that keep an order of their items (see `page`).
+The error that `output` throws is kept, so that a script or a client that reads the content gets it
+as `output` threw it, such as the `ArgumentError` of a sort that DuckDB cannot run.
 """
-function content(x::ContentRead)
-    views = x.workspace.views
+function view_content(x::ContentRead)
+    views, view = x.workspace.views, x.content.view
+    Base.invokelatest(applicable, output, x.workspace, view) ||
+        error("A view of the type $(typeof(view)) has no content: `output(workspace, view)` has no method for it")
     try
-        return with(() -> Base.invokelatest(read, x.workspace, x.content.view), READ_VIEW => x.content.view_id)
+        return with(() -> Base.invokelatest(output, x.workspace, view), READ_VIEW => x.content.view_id)
     catch error
         @lock views.lock views.thrown[x.content.view_id] = x.content.form => error
         rethrow()
     end
 end
 
-# The code that a content runs: the type of the view and the methods of `read` that it can call.
-code_roots(::AbstractProject, ::Type{<:Tuple{typeof(content),ViewContent{V}}}, f) where {V} =
-    Any[V; collect(methods(read, Tuple{Workspace,V}))]
+# The code that a content runs: the type of the view and the methods of `output` that it can call.
+code_roots(::AbstractProject, ::Type{<:Tuple{typeof(view_content),ViewContent{V}}}, f) where {V} =
+    Any[V; collect(methods(output, Tuple{Workspace,V}))]
 
 # Keep the content `c` of the view `x` as the latest one, and forget the oldest beyond
 # `KEPT_CONTENTS`, and those of the views that left. The bookkeeper runs it.
@@ -1529,7 +1517,7 @@ end
 forget_content!(workspace::Workspace, c::ComputationKey)::Nothing = (release!(workspace, c); delete_computation!(workspace, c))
 
 # The content of the view `x` of `workspace`, with the values `given` in place of those of its states. The
-# method `read` of the view gets a copy with these values. A method defined after this task started can be called too.
+# method `output` of the view gets a copy with these values. A method defined after this task started can be called too.
 function contents(workspace::Workspace, x::AbstractString, given::NamedTuple)
     views = workspace.views
     view = @lock views.lock begin
@@ -1552,7 +1540,7 @@ function contents(workspace::Workspace, x::AbstractString, given::NamedTuple)
         end for (name, F, value) in view_fields(declared)])
     end
     check_code!(workspace)
-    catalog, value = workspace.catalog, Computation(content, ViewContent(x, view))
+    catalog, value = workspace.catalog, Computation(view_content, ViewContent(x, view))
     while true
         c = onbookkeeper(workspace) do
             c = intern_evaluated!(workspace, value)
@@ -1671,7 +1659,7 @@ end
 # The value of the output or the state at `address`, or `missing` when it has none. The value of a
 # selection is made from its items, in the form that a client writes.
 # TODO: of two parts of one item, which only a script can select, the value holds one.
-function output(workspace::Workspace, address::AbstractString)
+function address_value(workspace::Workspace, address::AbstractString)
     found = selection_at(workspace.views, address)
     found === nothing && return get(workspace.views.values, address, missing)
     members = selected(workspace, found.id)
@@ -2227,7 +2215,7 @@ function stored(workspace::Workspace, x::AbstractString; selections::Bool=true):
         part, address = role(T), "view/$x/$(role(T))/$name"
         haskey(views.revisions, address) && (get!(Dict{String,Any}, entry["revisions"], part)[String(name)] = views.revisions[address])
         T <: SelectionOutput && !selections && continue
-        saved = stored(output(workspace, address))
+        saved = stored(address_value(workspace, address))
         saved === nothing || saved === missing || (get!(Dict{String,Any}, entry, part)[String(name)] = saved)
     end
     return entry

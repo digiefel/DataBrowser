@@ -247,7 +247,7 @@ For example, the row of a tree view with the id `tree` in a read of `views` hold
 
 ### The content of a view
 
-A read of `view/<id>/content` gives what the view shows, as `read(workspace, view)` returns it in Julia (see
+A read of `view/<id>/content` gives what the view shows, as `output(workspace, view)` returns it in Julia (see
 [Reading what a view shows](views.md#Reading-what-a-view-shows)). The request can give values to the states of the view, such as
 the part on screen, for this read alone. Each other state, such as the sort, has the value written last:
 

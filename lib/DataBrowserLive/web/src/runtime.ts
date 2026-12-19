@@ -53,7 +53,7 @@ export type Field = { name: string; kind: string; summary: string; value: unknow
 export type Reply = { revision: number; working: boolean; type?: string; representations?: string[] } & (
   | { kind: 'table' | 'items' | 'views'; table: Table; total: number; columns?: string[] }
   /** The elements in `values`, the first dimension running fastest; `shape` is the size of the part, and `size` of the whole array. With `json`, each element is JSON text. */
-  /** What the view shows, as the method `read(workspace, view)` of its type returns it. */
+  /** What the view shows, as the method `output(workspace, view)` of its type returns it. */
   | { kind: 'content'; content: any }
   | { kind: 'array'; values: ArrayLike<unknown>; json: boolean; shape: number[]; size: number[]; ranges: number[][] }
   | { kind: 'text'; text: string; range: [number, number]; total: number }

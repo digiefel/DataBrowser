@@ -1110,7 +1110,7 @@ A view (`AbstractView`) is a Julia struct whose fields declare its `ViewInput` i
 `FixedItems`, `Link`, or `Computed`), its `SelectionOutput` and `ViewOutput` outputs, and
 its persisted state fields (such as `first` or `expanded`). `visualize!(workspace, view; id)` registers the view in
 the workspace, which keeps it across sessions in `databrowser.toml` even while zero clients are
-connected ([Views](views.md)). `read(workspace, view)` returns what a view shows: each type of view that lists items
+connected ([Views](views.md)). `output(workspace, view)` returns what a view shows: each type of view that lists items
 has a method of it, which takes its items from one internal function, `page`.
 
 Every input, output, and state of a view has an *address*, a path string such as

@@ -81,14 +81,14 @@ Base.set_active_project(joinpath(mktempdir(), "Project.toml"))
 
         # A read with `sort`, a SQL ORDER BY, gives the items in its order.
         sorted = W.visualize!(workspace, W.MetadataTable(; items=FixedItems(["w2", "w1"])); id="sorted")
-        @test read(sorted; count=1, sort="lot").cells.id == ["w1"]
-        @test read(sorted; sort="lot DESC").cells.id == ["w2", "w1"]
+        @test DataBrowserAPI.output(sorted; count=1, sort="lot").cells.id == ["w1"]
+        @test DataBrowserAPI.output(sorted; sort="lot DESC").cells.id == ["w2", "w1"]
 
         # A view without an id gets an id that no view has.
         metadata = W.visualize!(workspace, W.MetadataTable(); id="metadata7")
         # Every item, sorted, a page at a time.
-        all_items = read(metadata; columns=["label"])
-        page = read(metadata; first=2, count=2, columns=["label"], sort="label DESC")
+        all_items = DataBrowserAPI.output(metadata; columns=["label"])
+        page = DataBrowserAPI.output(metadata; first=2, count=2, columns=["label"], sort="label DESC")
         @test page.total == all_items.total && page.cells.label == sort(all_items.cells.label; rev=true)[2:3]
         # Its kind and the smallest number free among the views of that kind; a view removed in
         # this session keeps its id, for a client that adds it again.

@@ -49,6 +49,25 @@ such as `"Plot"` for the kind `:plot`. A view type defines a method for a better
 label(view::AbstractView)::String = uppercasefirst(String(kind(view)))
 
 """
+    output(workspace, view::AbstractView)
+
+What `view` shows, its *output*, computed from the items of `workspace`. A view type that shows
+items of the workspace defines a method, such as a list of the newest items:
+
+```julia
+@kwdef struct Newest <: AbstractView
+    count::Int = 10
+end
+DataBrowserAPI.output(workspace, view::Newest) = last(items(workspace), view.count)
+```
+
+The fields of `view` hold the values of its states, so the method takes no other arguments. The
+workspace computes the output as a computation, keeps the result, and computes it again when the
+items or the states change. A client reads it at the address `view/<id>/content`.
+"""
+function output end
+
+"""
 Supertype for where the value of an input of a view comes from: [`SelectedItems`](@ref),
 [`FixedItems`](@ref), [`Link`](@ref) or [`Computed`](@ref). The value of an input is a list of
 items, or for a `Computed`, the result of its function, which is any Julia value.

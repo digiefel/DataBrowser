@@ -50,7 +50,7 @@
 # - `table` is a MessagePack binary field that holds the rows as an Arrow IPC stream. A column
 #   whose cells have several types, such as numbers and strings, holds the JSON text of each cell,
 #   and its Arrow field has the metadata `json`.
-# - `content`, what `read(workspace, view)` returns, is a map for a named tuple. `tables` names the fields of this
+# - `content`, what `output(workspace, view)` returns, is a map for a named tuple. `tables` names the fields of this
 #   map that hold a table, each an Arrow IPC stream as above.
 # - `values`, the elements of an array, is an Arrow IPC stream with one column `values`, which
 #   holds the elements with the first dimension running fastest, and `shape` gives the size of
