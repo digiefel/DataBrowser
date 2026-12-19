@@ -670,6 +670,12 @@ function value_hash!(walk::Walk, context, @nospecialize(x), seen::IdDict{Any,Not
         put(string(typeof(x), ':', repr(x)))
     elseif holds_state(x)
         put(string("<state ", typeof(x), ">"))
+    elseif x isa Union{Method,Core.MethodInstance,Core.CodeInstance}
+        ## A method is code: the walk follows it as code. Its fields hold the code compiled for it,
+        ## which reaches every type that this code uses and changes as Julia compiles more.
+        method = x isa Method ? x : x isa Core.MethodInstance ? x.def : x.def.def
+        put(method isa Method ? normal(method.sig) : string(method))
+        method isa Method && follow!(walk, method)
     elseif ismutable(x)
         known = @lock LOCK get(FIRST_SEEN, objectid(x), nothing)
         known = known !== nothing && known[1].value === x ? known[2] : nothing

@@ -500,6 +500,19 @@ end
     end
 end
 
+compiled_helper(x) = x + 1
+
+@testset "a function that holds a method keeps its code revision while Julia compiles the method" begin
+    held = first(methods(compiled_helper))
+    # The revision keeps the hash of a mutable value from the first time it saw it; forgetting it
+    # makes each call hash the method again.
+    revision() = (empty!(DataBrowserCore.CodeRevisions.FIRST_SEEN); DataBrowserCore.CodeRevisions.code_revision(Any[() -> held]).hash)
+    before = revision()
+    compiled_helper(1.5f0)
+    compiled_helper(2 // 3)
+    @test revision() == before
+end
+
 @testset "the code of a package that Pkg installed never changes, even inside another package" begin
     editable(entry) = DataBrowserCore.CodeRevisions.editable(joinpath(homedir(), "analysis", "Manifest.toml"), entry)
     installed = joinpath(first(DEPOT_PATH), "packages", "DataBrowser", "qavuk", "lib", "DataBrowserCore")
