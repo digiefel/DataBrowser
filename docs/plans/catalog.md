@@ -54,10 +54,9 @@ in about 1.5 µs. So the catalog keeps two files, each written by its own task:
 
 The *bookkeeper* is the task that applies results to the catalog in memory. After each pass, it hands
 the entries that changed to the LMDB writer, as a batch. When it publishes the items for windows
-and scripts, it hands the items that changed to the DuckDB writer, which writes their rows: a row
-gathers the entries of an item, of its latest version and of its value, and the publish already
-lists the items whose rows changed. Each writer commits one transaction at a time, and goes on with
-everything that came meanwhile. While work runs, both commit at most once every 10 seconds. A commit
+and scripts, it hands the DuckDB writer, for each table of `catalog.duckdb`, the items whose cells
+in that table changed. Each writer commits one transaction at a time, and goes on with
+everything that came meanwhile. While work runs, both commit at most once a second. A commit
 to `catalog.lmdb` waits for the disk, 10 to 30 ms on macOS, on a thread that a worker could use:
 committing after every pass took 20% of the time of a scan at 1 thread. The DuckDB writer so also
 writes once an item that changes after its `read` and again after its `process`. A query that
@@ -118,14 +117,68 @@ members of each group, which says whether the group is one of the nearest of the
 of inputs and tags. The table of tags is a copy of `tags.txt`: the writer copies the tags each time they change, and an opening with a lost catalog
 fills it again from `tags.txt`.
 
-Each row is written once for each change that the writer sees. When an item changes, the writer appends its rows and
-deletes the rows they replace, in the same transaction. The tables therefore hold only current
-facts, so a query needs no view that picks the latest version, and nothing needs a cleanup. A query
-sees one consistent state even while the writer writes, and `query_items` waits until the tables
-show the last publish.
+When an item changes, the writer replaces its rows in the tables where its cells changed, and only
+there, in one transaction. The tables therefore hold only current facts, so a query needs no view
+that picks the latest version, and nothing needs a cleanup. A query sees one consistent state even
+while the writer writes, and `query_items` waits until the tables show the last publish.
 
 The only periodic event is DuckDB's own checkpoint, which moves its log into the file when the log
 reaches 16 MB. It holds up neither the bookkeeper nor the tree, since both read LMDB.
+
+#### DuckDB copies the cells from the catalog's columns
+
+The writer builds no rows in Julia. DuckDB copies each cell straight from a column of the catalog,
+through a *column scan*: a DuckDB table function, which DuckDB calls like a table in `FROM`, that
+goes over a list of item keys and fills DuckDB's own vectors with the cell of each key. The writer
+then runs, for each table, `INSERT INTO states SELECT * FROM <column scan of the changed keys>`
+after deleting the rows that it replaces. Metadata cells whose type DuckDB has no column for, such
+as a struct, go through the scan as text, as `StructUtils.lower` gives them, and DuckDB casts them.
+
+The bookkeeper marks an item in one table for each kind of change:
+
+| What changed for the item | Table written again | Its columns |
+| --- | --- | --- |
+| its latest version, or the state or error of the computation of that version | `states` | type, state, error, shelf, kind, group, groupby, group_kinds |
+| its label, or a metadata cell, to a value that is not `isequal` to the one before | `items` | id, label, one column for each metadata name |
+| its groups | `members` | group_id, member_id, nearest |
+| what its computation read | `inputs` | id, input_id |
+
+A state change, the most frequent change while work runs, so writes one narrow row of `states`.
+
+Since the column scan runs Julia code on DuckDB's threads, the step that builds it first tests the
+scan with the settings of `ItemDatabase`: 4 DuckDB threads, and queries that Julia starts with
+`gc_safe` calls.
+
+#### Measurements behind this design
+
+The writer today builds an `ItemRow` for each item that changed, a Julia object with vectors for
+the groups, the inputs and the metadata of the item, and writes all its tables again. In an opening
+of 40,000 one-row items (scaling sweep of the benchmark, 4 threads, 19 December 2026), it wrote
+40,001 rows the first time and 25,504 again. Of these, 22,790 differed from the row before only in
+the type and the state, and 2,714 did not differ at all. The rows took 1,100 to 1,500 bytes per
+item.
+
+The column scan writes faster than the appender that the writer uses today, and allocates almost
+nothing in Julia. Measured with DuckDB.jl 1.5.5 on 1 million rows of an id, a label, a state and a
+number, with 4 DuckDB threads, in the cloud container:
+
+| Way of writing 1 million rows | Time | Allocated by Julia |
+| --- | --- | --- |
+| `DuckDB.Appender`, one cell at a time | 395 ms | 80 bytes per row |
+| `INSERT ... SELECT` from a column scan | 152 ms | 0.3 bytes per row |
+| `UPDATE` of the state of 284,000 rows, by id, from a column scan | 54 ms | |
+
+#### Why queries read tables of their own
+
+DuckDB could also answer every query from the catalog's columns through the column scan, with no
+tables in `catalog.duckdb` at all. On 1 million rows in Julia vectors, `ORDER BY` a number `LIMIT
+100` took 17 ms through the scan and 10 ms on a DuckDB table. However, a workspace that opens
+again reads a page of a column of the catalog only when something needs it (see *What the catalog
+keeps in memory*). A query over every item would read every page of `catalog.lmdb` and keep it in
+memory, or decode every entry again at each query, since an entry of `catalog.lmdb` holds every
+field of its key together. Besides, a DuckDB tool outside the workspace would find no tables. The
+tables of `catalog.duckdb` keep on disk the columns that queries read, each stored by DuckDB as one column.
+
 
 ### Measured speeds
 
@@ -207,7 +260,7 @@ queries take longer the more values the store holds (0.1 s).
 | 3 | Closing closes `catalog.duckdb`; once the work ends, DuckDB moves its log into the file | done |
 | 4 | Opening checks the code of the computations by reading, from `catalog.lmdb`, only the computations whose code changed | done |
 | 5 | Opening reads the computations, their edges and the members of the groups a page at a time too, and closing goes over no value | done |
-| 6 | `catalog.duckdb` is written through the bounded write queue of DataBrowserCache, all its tables in one transaction | next |
+| 6 | DuckDB copies the cells that changed from the catalog's columns into the tables of `catalog.duckdb`, through the writer of DataBrowserCache, all tables in one transaction | next |
 | 7 | Each view that lists items of the workspace keeps its order in `catalog.lmdb`, and reads its pages from it | done |
 | 8 | `output(workspace, view)` computes what a view shows; no view writes SQL | done |
 | 9 | The labels, ids and metadata of the items stay in the files, and windows read those that they show (300 MB at 1 million items) | after 6 |

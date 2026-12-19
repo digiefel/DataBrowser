@@ -93,15 +93,103 @@ end
 # in place.
 
 Base.position(io::Bytes) = io.size
-# Room for `n` more bytes, which doubles the memory when it is full.
+# The end of the chunk `k`.
+chunk_end(io::Bytes, k::Int) = io.starts[k] + length(io.chunks[k])
+# Move the next byte to the position `at`, which a chunk holds or the end of the last chunk.
+function seek_byte!(io::Bytes, at::Int)::Nothing
+    io.size = at
+    while io.chunk > 1 && at < io.starts[io.chunk]
+        io.chunk -= 1
+    end
+    while at >= chunk_end(io, io.chunk) && io.chunk < length(io.chunks)
+        io.chunk += 1
+    end
+    return nothing
+end
+# Room for `n` more bytes, which adds chunks when the last one is full; gives where the room starts.
 function room!(io::Bytes, n::Integer)::Int
-    at = io.size
-    at + n > length(io.data) && resize!(io.data, max(2length(io.data), at + n, 4096))
-    io.size = at + n
+    at, n = io.size, Int(n)
+    while at + n > chunk_end(io, length(io.chunks))
+        push!(io.starts, chunk_end(io, length(io.chunks)))
+        push!(io.chunks, Memory{UInt8}(undef, min(2length(last(io.chunks)), CHUNK_BYTES)))
+    end
+    seek_byte!(io, at + n)
     return at
 end
-# The bytes written.
-Base.take!(io::Bytes) = resize!(io.data, io.size)
+# Copy `n` bytes from `from` to the position `at`, which `room!` made, across chunks as needed.
+function copy_bytes!(io::Bytes, at::Int, from::Ptr{UInt8}, n::Int)::Nothing
+    k = io.chunk
+    while k > 1 && at < io.starts[k]
+        k -= 1
+    end
+    while n > 0
+        offset = at - io.starts[k]
+        m = min(n, length(io.chunks[k]) - offset)
+        if m > 0
+            GC.@preserve io unsafe_copyto!(pointer(io.chunks[k], offset + 1), from, m)
+            at, from, n = at + m, from + m, n - m
+        end
+        k += 1
+    end
+    return nothing
+end
+# Write `x` at the position `at`, which `room!` made: in place when one chunk holds it.
+function store_at!(io::Bytes, at::Int, x::T)::Nothing where {T}
+    k = io.chunk
+    while k > 1 && at < io.starts[k]
+        k -= 1
+    end
+    offset = at - io.starts[k]
+    if offset + sizeof(T) <= length(io.chunks[k])
+        GC.@preserve io unsafe_store!(Ptr{T}(pointer(io.chunks[k], offset + 1)), x)
+    else
+        r = Ref(x)
+        GC.@preserve r copy_bytes!(io, at, Ptr{UInt8}(Base.unsafe_convert(Ptr{T}, r)), sizeof(T))
+    end
+    return nothing
+end
+# The bytes from `start` to `stop` as LMDB takes them: in the chunk that holds them, or joined in
+# `joined` when they cross into the next chunk.
+function bytes_value(io::Bytes, start::Int, stop::Int, joined::Vector{UInt8})::LMDB.MDB_val
+    k = searchsortedlast(io.starts, start)
+    offset = start - io.starts[k]
+    offset + (stop - start) <= length(io.chunks[k]) && return LMDB.MDB_val(Csize_t(stop - start), pointer(io.chunks[k], offset + 1))
+    resize!(joined, stop - start)
+    at = 0
+    while at < stop - start
+        offset = start + at - io.starts[k]
+        m = min(stop - start - at, length(io.chunks[k]) - offset)
+        GC.@preserve io joined unsafe_copyto!(pointer(joined, at + 1), pointer(io.chunks[k], offset + 1), m)
+        at += m
+        k += 1
+    end
+    return LMDB.MDB_val(Csize_t(stop - start), pointer(joined))
+end
+# The bytes written, in a vector of their own.
+function Base.take!(io::Bytes)::Vector{UInt8}
+    bytes = Vector{UInt8}(undef, io.size)
+    GC.@preserve bytes copy_from!(bytes, io)
+    return bytes
+end
+function copy_from!(bytes::Vector{UInt8}, io::Bytes)::Nothing
+    at, k = 0, 1
+    while at < io.size
+        m = min(io.size - at, length(io.chunks[k]))
+        unsafe_copyto!(pointer(bytes, at + 1), pointer(io.chunks[k]), m)
+        at += m
+        k += 1
+    end
+    return nothing
+end
+# Keep the chunks that hold the first `n` bytes, and give back the memory of the others.
+function release!(io::Bytes, n::Int)::Nothing
+    io.size, io.chunk = 0, 1
+    while length(io.chunks) > 1 && last(io.starts) >= n
+        pop!(io.chunks)
+        pop!(io.starts)
+    end
+    return nothing
+end
 mutable struct Entry <: IO
     const pointer::Ptr{UInt8}
     const size::Int
@@ -111,8 +199,7 @@ Entry(value::LMDB.MDB_val) = Entry(Ptr{UInt8}(value.mv_data), Int(value.mv_size)
 ## One method for each type, as `Base` has methods for a union of them on any `IO`.
 for T in (Bool, UInt8, Int32, UInt32, Int64, UInt64, Float64)
     @eval function Base.write(io::Bytes, x::$T)::Int
-        at = room!(io, sizeof($T))
-        GC.@preserve io unsafe_store!(Ptr{$T}(pointer(io.data, at + 1)), x)
+        store_at!(io, room!(io, sizeof($T)), x)
         return sizeof($T)
     end
     @eval function Base.read(io::Entry, ::Type{$T})::$T
@@ -123,8 +210,7 @@ for T in (Bool, UInt8, Int32, UInt32, Int64, UInt64, Float64)
     end
 end
 function Base.unsafe_write(io::Bytes, from::Ptr{UInt8}, n::UInt)::Int
-    at = room!(io, n)
-    GC.@preserve io unsafe_copyto!(pointer(io.data, at + 1), from, n)
+    copy_bytes!(io, room!(io, n), from, Int(n))
     return Int(n)
 end
 
@@ -305,9 +391,11 @@ function encode_item(io::IO, catalog_file::CatalogFile, catalog::Catalog, x::IdK
     write(io, r !== nothing)
     r === nothing || write(io, r.count, r.matching, r.hash, r.rep.index, r.conflicted, r.shared_on)
     write(io, catalog.stating[x].index)
-    counted = filter(((g, _),) -> g in catalog.parents[x], catalog.memberships[x])
-    write(io, UInt32(length(counted)))
-    foreach(((g, n),) -> write(io, g.index, n), counted)
+    parents, memberships = catalog.parents[x], catalog.memberships[x]
+    write(io, UInt32(count(((g, _),) -> g in parents, memberships)))
+    for (g, n) in memberships
+        g in parents && write(io, g.index, n)
+    end
     encode(io, catalog_file, Vector{ItemKey}, catalog.subitems[x])
     return nothing
 end
@@ -464,10 +552,10 @@ function encode_note(io::IO, catalog_file::CatalogFile, catalog::Catalog, c::Com
         encode_call(io, catalog_file, value)
         position(io) - start
     catch
-        io.size = length_at + sizeof(UInt32)
+        seek_byte!(io, length_at + sizeof(UInt32))
         0
     end
-    GC.@preserve io unsafe_store!(Ptr{UInt32}(pointer(io.data, length_at + 1)), UInt32(saved))
+    store_at!(io, length_at, UInt32(saved))
     return true
 end
 
@@ -497,9 +585,10 @@ function encode_value(io::IO, catalog_file::CatalogFile, catalog::Catalog, v::It
     columns = catalog.metadata.columns
     write(io, UInt32(count(((_, column),) -> column[v] !== missing, columns)))
     for (name, column) in columns
-        column[v] === missing && continue
+        cell = column[v]
+        cell === missing && continue
         write(io, UInt32(sizeof(name)), name)
-        encode(io, catalog_file, Any, column[v])
+        encode(io, catalog_file, Any, cell)
     end
     return nothing
 end
@@ -631,7 +720,8 @@ end
 function take_batch!(catalog_file::CatalogFile, catalog::Catalog)::Batch
     batch, written = catalog_file.batch, catalog.written
     io = batch.bytes
-    io.size = batch.counts.size = 0
+    seek_byte!(io, 0)
+    seek_byte!(batch.counts, 0)
     empty!(batch.types)
     ## `map` over the tuples, so that the loop over the keys knows the function that encodes them.
     tables = ((written.items, encode_item), (written.computations, encode_computation),
@@ -673,7 +763,7 @@ function take_batch!(catalog_file::CatalogFile, catalog::Catalog)::Batch
             position(io)
         catch error
             @warn "A selection cannot be saved: the next session does not have it" id=catalog.ids[n] exception=error maxlog=1
-            io.size = start
+            seek_byte!(io, start)
             -1
         end
         push!(batch.selections, (catalog.ids[n], stop))
@@ -725,14 +815,15 @@ has_changes(catalog::Catalog) = !all(isempty, catalog.written) || !isempty(catal
 function write_batch!(catalog_file::CatalogFile, batch::Batch)::Nothing
     ## One key and one value for every entry, so that writing an entry allocates nothing.
     entry, pair, value = Ref(UInt32(0)), Ref(UInt64(0)), Ref(LMDB.MDBValue())
-    data = batch.bytes.data
+    key32, listed, zero = Ref(Int32(0)), Ref(UInt128(0)), Ref(0x00)
+    bytes, joined = batch.bytes, batch.joined
     @lock WRITE_LOCK transaction(catalog_file.env) do txn
         LMDB.delete!(txn, catalog_file.info, "closed")
         GC.@preserve batch begin
             start = 0
             for (db, entries) in zip((catalog_file.items, catalog_file.computations, catalog_file.edges, catalog_file.values), batch.entries)
                 for (key, stop) in entries
-                    entry[], value[] = UInt32(key), LMDB.MDB_val(Csize_t(stop - start), pointer(data, start + 1))
+                    entry[], value[] = UInt32(key), bytes_value(bytes, start, stop, joined)
                     LMDB.put!(txn, db, entry, value)
                     start = stop
                 end
@@ -741,7 +832,7 @@ function write_batch!(catalog_file::CatalogFile, batch::Batch)::Nothing
                 for (key, stop) in entries
                     pair[] = key
                     stop < 0 && (LMDB.delete!(txn, db, pair); continue)
-                    value[] = LMDB.MDB_val(Csize_t(stop - start), pointer(data, start + 1))
+                    value[] = bytes_value(bytes, start, stop, joined)
                     LMDB.put!(txn, db, pair, value)
                     start = stop
                 end
@@ -749,25 +840,31 @@ function write_batch!(catalog_file::CatalogFile, batch::Batch)::Nothing
             for (key, stop) in batch.notes
                 entry[] = UInt32(key)
                 stop < 0 && (LMDB.delete!(txn, catalog_file.notes, entry); continue)
-                value[] = LMDB.MDB_val(Csize_t(stop - start), pointer(data, start + 1))
+                value[] = bytes_value(bytes, start, stop, joined)
                 LMDB.put!(txn, catalog_file.notes, entry, value)
                 start = stop
             end
             for (x, stop) in batch.selections
                 stop < 0 && (LMDB.delete!(txn, catalog_file.selections, x); continue)
-                value[] = LMDB.MDB_val(Csize_t(stop - start), pointer(data, start + 1))
+                value[] = bytes_value(bytes, start, stop, joined)
                 LMDB.put!(txn, catalog_file.selections, x, value)
                 start = stop
             end
             foreach(sources -> LMDB.put!(txn, catalog_file.info, "sources", sources), batch.sources)
-            foreach(((x, n),) -> LMDB.put!(txn, catalog_file.ids, x, Ref(n)), batch.ids)
-            foreach(((x, owner, fingerprint),) -> LMDB.put!(txn, catalog_file.listed, Ref(UInt32(x)), Ref(listed_entry(owner, fingerprint))), batch.listed)
+            for (x, n) in batch.ids
+                key32[] = n
+                LMDB.put!(txn, catalog_file.ids, x, key32)
+            end
+            for (x, owner, fingerprint) in batch.listed
+                entry[], listed[] = UInt32(x), listed_entry(owner, fingerprint)
+                LMDB.put!(txn, catalog_file.listed, entry, listed)
+            end
             bytes = Vector{UInt8}(undef, 13)
             for (key, c, joins) in batch.coded
                 code_list_key!(bytes, key, c)
-                joins ? LMDB.put!(txn, catalog_file.coded, bytes, Ref(0x00)) : LMDB.delete!(txn, catalog_file.coded, bytes)
+                joins ? LMDB.put!(txn, catalog_file.coded, bytes, zero) : LMDB.delete!(txn, catalog_file.coded, bytes)
             end
-            value[] = LMDB.MDB_val(Csize_t(batch.counts.size), pointer(batch.counts.data))
+            value[] = bytes_value(batch.counts, 0, batch.counts.size, joined)
             LMDB.put!(txn, catalog_file.info, "counts", value)
         end
         LMDB.put!(txn, catalog_file.info, "generation", Ref(catalog_file.taken_generation))
@@ -779,8 +876,8 @@ function write_batch!(catalog_file::CatalogFile, batch::Batch)::Nothing
     return nothing
 end
 
-# Give back the memory of the lists of changes that are empty, and of the batch of the catalog when it
-# holds more than `LARGE_BATCH_BYTES`, unless the writer writes it. The bookkeeper calls this before it
+# Give back the memory of the lists of changes that are empty, and of the chunks of the batch of the
+# catalog past its first `LARGE_BATCH_BYTES`, unless the writer writes it. The bookkeeper calls this before it
 # sleeps: while work runs, the next batch is likely as large, and keeping the memory avoids growing
 # it again; after the first opening of many items, the batches are usually small.
 function release_memory!(workspace::Workspace)::Nothing
@@ -789,8 +886,9 @@ function release_memory!(workspace::Workspace)::Nothing
     catalog_file = workspace.catalog_file
     (catalog_file === nothing || (@atomic catalog_file.writing)) && return nothing
     batch = catalog_file.batch
-    if length(batch.bytes.data) > LARGE_BATCH_BYTES
-        sizehint!(resize!(batch.bytes.data, 0), 0)
+    if chunk_end(batch.bytes, length(batch.bytes.chunks)) > LARGE_BATCH_BYTES
+        release!(batch.bytes, LARGE_BATCH_BYTES)
+        sizehint!(empty!(batch.joined), 0)
         foreach(entries -> sizehint!(empty!(entries), 0), (batch.entries..., batch.pairs..., batch.ids))
     end
     return nothing

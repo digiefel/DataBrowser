@@ -345,8 +345,12 @@ end
 
 function Base.delete!(links::Links{K,V}, key::K, n)::Links where {K,V}
     found = links[key]
-    at = findfirst(==(n), found)
-    at === nothing && return links
+    ## A loop, so that `found` stays on the stack.
+    at = 0
+    for m in 1:length(found)
+        found[m] == n && (at = m; break)
+    end
+    at == 0 && return links
     ## Each later key moves up one place, and the last place empties.
     last = length(found)
     for m in at:last-1
@@ -586,9 +590,9 @@ The metadata columns of all values of a workspace, one [`Column`](@ref) per meta
 widening a column's element type when a value of another type arrives; `delete!(table, ItemKey(v))`
 clears all metadata cells of value `v`.
 """
-struct MetadataColumns
-    columns::Dict{Symbol,Column}
-    changes::Changes
+mutable struct MetadataColumns
+    const columns::Dict{Symbol,Column}
+    const changes::Changes
 end
 MetadataColumns(changes::Changes=Changes()) = MetadataColumns(Dict{Symbol,Column}(), changes)
 
@@ -766,6 +770,48 @@ Ring{T}(capacity::Int, empty::T) where {T} = (@assert ispow2(capacity);
     Ring{T}(fill!(Memory{T}(undef, capacity), empty), capacity - 1, Counter(), Counter()))
 
 """
+    Arguments(first, second[, third])
+
+The arguments of a job, `count` of them: the first three in fields of their own, and the others in
+`more`. So a job of up to three arguments, as each `read` and `process` is, allocates no vector.
+Each argument keeps its own box, which the project, a source and a stored value already have, so
+that a job of any project needs no new tuple of their types.
+"""
+struct Arguments
+    count::Int
+    first::Any
+    second::Any
+    third::Any
+    more::Vector{Any}
+end
+const NO_MORE = Any[]
+Arguments() = Arguments(0, nothing, nothing, nothing, NO_MORE)
+Arguments(first, second) = Arguments(2, first, second, nothing, NO_MORE)
+Arguments(first, second, third) = Arguments(3, first, second, third, NO_MORE)
+# The arguments `f(x)` for each `x` in `xs`.
+function collect_arguments(f, xs)::Arguments
+    count = length(xs)
+    return Arguments(count, count >= 1 ? f(xs[1]) : nothing, count >= 2 ? f(xs[2]) : nothing,
+        count >= 3 ? f(xs[3]) : nothing, count > 3 ? Any[f(xs[i]) for i in 4:count] : NO_MORE)
+end
+Base.getindex(a::Arguments, i::Int) = i == 1 ? a.first : i == 2 ? a.second : i == 3 ? a.third : a.more[i - 3]
+
+"""
+    call_latest(f, arguments::Arguments, settings)
+
+Call `f(arguments...; settings...)` in the latest world. With three arguments or fewer, the call
+passes the fields of `arguments` one by one, which allocates nothing.
+"""
+function call_latest(@nospecialize(f), a::Arguments, @nospecialize(settings))
+    isempty(settings) || return Base.invokelatest(f, (a[i] for i in 1:a.count)...; settings...)
+    a.count == 0 && return Base.invokelatest(f)
+    a.count == 1 && return Base.invokelatest(f, a.first)
+    a.count == 2 && return Base.invokelatest(f, a.first, a.second)
+    a.count == 3 && return Base.invokelatest(f, a.first, a.second, a.third)
+    return Base.invokelatest(f, a.first, a.second, a.third, a.more...)
+end
+
+"""
 One job that the bookkeeper gives a worker: the computation `computation`, its kind, and the call
 to make, `f(arguments...; settings...)`, with each argument as a [`Stored`](@ref) to read from the
 stores. `previous` is the last result of the computation as a `Stored`, for the `isequal` cutoff, or
@@ -773,21 +819,17 @@ stores. `previous` is the last result of the computation as a `Stored`, for the 
 revision of the result the job gives, and `result` the revision of the result the computation has
 now, under which its values stay when the job gives a result `isequal` to it.
 """
-# TODO(alloc): each job allocates its vector `arguments`. A buffer of arguments that each worker
-# reuses, filled when the worker takes the job, would remove this allocation from every job.
 struct Job
     computation::ComputationKey
     kind::UInt8
     f::Any
-    ## Each argument in its own box, which the project, a source and a stored value already are, so
-    ## that a job of any project needs no new tuple of their types.
-    arguments::Vector{Any}
+    arguments::Arguments
     settings::Any
     previous::Any
     revision::UInt64
     result::UInt64
 end
-const NO_JOB = Job(NO_COMPUTATION, 0x00, nothing, Any[], (;), nothing, 0, 0)
+const NO_JOB = Job(NO_COMPUTATION, 0x00, nothing, Arguments(), (;), nothing, 0, 0)
 
 # A job that only describes values again: their labels, ids, members, metadata and `eager`.
 const DESCRIBE = 0x06
@@ -1169,6 +1211,9 @@ mutable struct Catalog
     const moves::Vector{Tuple{IdKey,IdKey}}
     const followed::Vector{Tuple{IdKey,Int32}}
     const old_values::Vector{ItemKey}
+    const old_types::Vector{Int32}
+    ## The computations whose readers `raise_height!` raises next.
+    const raising::Vector{ComputationKey}
     const output_ids::Vector{IdKey}
     const given_ids::Vector{IdKey}
     const lists::Vector{Tuple{UInt8,Int32,Int32}}
@@ -1184,14 +1229,20 @@ mutable struct Catalog
 end
 
 """
-The bytes of a batch of the catalog, which grow as they are written: `size` of them are written,
-in the first part of `data`.
+The bytes of a batch of the catalog, `size` of them written so far, in `chunks` that follow one
+another: the first chunk holds 4 KiB, and each next one twice as many, up to `CHUNK_BYTES`. The
+bytes grow by adding a chunk, and copy none of those written before. `starts` has the position of
+the first byte of each chunk, and `chunk` is the chunk where the next byte goes.
 """
 mutable struct Bytes <: IO
-    const data::Vector{UInt8}
+    const chunks::Vector{Memory{UInt8}}
+    const starts::Vector{Int}
     size::Int
+    chunk::Int
 end
-Bytes() = Bytes(UInt8[], 0)
+Bytes() = Bytes([Memory{UInt8}(undef, FIRST_CHUNK_BYTES)], [0], 0, 1)
+const FIRST_CHUNK_BYTES = 4096
+const CHUNK_BYTES = 2^20
 
 """
 The entries of one batch, encoded one after the other in `bytes`: for each of the four tables,
@@ -1218,6 +1269,8 @@ struct Batch
     ## The keys of the sources of the workspace, separated by commas, when they changed.
     sources::Vector{String}
     counts::Bytes
+    ## The bytes of an entry that two chunks of `bytes` hold, joined for LMDB, which copies them.
+    joined::Vector{UInt8}
     ## The new entry of `unwritten`: its generation, then the keys of its items, or nothing; and the
     ## entries that leave.
     unwritten::Vector{Int}
@@ -1225,7 +1278,7 @@ struct Batch
 end
 Batch() = Batch(Bytes(), ntuple(_ -> Tuple{Int32,Int}[], 4), Tuple{Int32,Int}[], ntuple(_ -> Tuple{UInt64,Int}[], 2), Tuple{String,Int}[],
     Tuple{Tuple{UInt8,Int32,Int32},ComputationKey,Bool}[], Tuple{String,Int32}[], Tuple{Int32,Int32,UInt64}[],
-    Pair{UInt32,String}[], String[], Bytes(), Int[], UInt32[])
+    Pair{UInt32,String}[], String[], Bytes(), UInt8[], Int[], UInt32[])
 
 """
 The open file `catalog.lmdb` of a workspace (see [`Catalog.jl`](Catalog.md)): its LMDB environment
