@@ -118,7 +118,7 @@ function tags_digest(workspace::Workspace)::String
     end
 end
 
-# The id of the view whose content is computed, whose order the workspace keeps: `contents` sets it. It is empty
+# The id of the view whose output is computed, whose order the workspace keeps: `outputs` sets it. It is empty
 # for a view that the workspace does not hold, as in `output(workspace, TreeView())`.
 const READ_VIEW = ScopedValue("")
 

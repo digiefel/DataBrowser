@@ -32,7 +32,7 @@ connection comes from: it accepts one only from the window, from a page
 of a server on the same computer, such as the development server of DataBrowserLive, and from a
 program that is no page.
 
-Every value has an *address*, a string such as `views` or `view/metadata/content`, and a
+Every value has an *address*, a string such as `views` or `view/metadata/output`, and a
 *revision*, a number that increases each time the value changes;
 [Addresses and revisions](views.md#Addresses-and-revisions) lists them.
 
@@ -200,7 +200,7 @@ client reads again:
 ```text
     {"op":"read","id":8,"address":"view/other/input/items","part":{"path":["a.csv","subitems"]}}   ─▶
                                 ◀─ 8: {"kind":"subitems","revision":14,"working":false,
-                                    "subitems":[{"id":"view/data/output/selection/a.csv","indices":[[[2,5,1]],[[0,2,1]]]}]}
+                                    "subitems":[{"id":"view/data/selection/a.csv","indices":[[[2,5,1]],[[0,2,1]]]}]}
 ```
 
 Here the subitem holds the rows 3 to 5 and both columns, after a write of
@@ -224,7 +224,7 @@ Here the subitem holds the rows 3 to 5 and both columns, after a write of
 | `metadata` | `table` | one row for each metadata key, in alphabetical order, with the columns `key`; `number`, whether its values are numbers; and `range`, whether Julia reads them from text and compares them, as numbers and dates |
 | a view, such as `view/metadata` | `view` | `view`, the view as `databrowser.toml` keeps it: an object with the view as it was declared under `view`, with the name of its type under `type`; its `label`; and the value written to each output and state, under `output` and `state`. It gets a new revision when a value of the view is written |
 | an input, such as `view/metadata/input/items` | `items` | one row for each item, with the columns `id`, `label`, `groups`, `tags`, one for each metadata key of the workspace, and `readiness` |
-| the content of a view, such as `view/tree/content` | `content` | `content`, what the view shows, and `tables`, the names of the fields of `content` that are tables, each an Arrow IPC stream. See [The content of a view](#The-content-of-a-view) |
+| the output of a view, such as `view/tree/output` | `output` | `output`, what the view shows, and `tables`, the names of the fields of `output` that are tables, each an Arrow IPC stream. See [The output of a view](#The-output-of-a-view) |
 | an input with a `path` | the kind of the value that the path reaches | an item, its data, its metadata, or its subitems, as the kind `subitems` |
 | an input with a `path` that starts with the id of an item that failed | `failure` | `message`, the text of the error |
 | an output that holds a selection | `array` or `structure` | the ids of the selected items, as an array, or for parts, one field for each item with the indices of its part; empty when nothing is selected |
@@ -239,25 +239,25 @@ For example, the row of a tree view with the id `tree` in a read of `views` hold
     label     tree
     kind      tree
     inputs    {}
-    outputs   {"selection":"view/tree/output/selection"}
+    outputs   {"selection":"view/tree/selection"}
     state     {"expanded":"view/tree/state/expanded","failed":"view/tree/state/failed","first":"view/tree/state/first","count":"view/tree/state/count","columns":"view/tree/state/columns","group":"view/tree/state/group","groupby":"view/tree/state/groupby","sort":"view/tree/state/sort","filter":"view/tree/state/filter","collapsed":"view/tree/state/collapsed"}
     follows   {}
-    selects   {"selection":{"id":"view/tree/output/selection","of":"items"}}
+    selects   {"selection":{"id":"view/tree/selection","of":"items"}}
 ```
 
-### The content of a view
+### The output of a view
 
-A read of `view/<id>/content` gives what the view shows, as `output(workspace, view)` returns it in Julia (see
+A read of `view/<id>/output` gives what the view shows, as `output(workspace, view)` returns it in Julia (see
 [Reading what a view shows](views.md#Reading-what-a-view-shows)). The request can give values to the states of the view, such as
 the part on screen, for this read alone. Each other state, such as the sort, has the value written last:
 
 ```text
-    {"op":"read","id":9,"address":"view/tree/content","part":{"first":101,"count":50}}   ─▶
-                              ◀─ 9: {"kind":"content",
-                                  "content":{"first":101,"total":4210,"items":<Arrow IPC stream>},"tables":["items"],...}
+    {"op":"read","id":9,"address":"view/tree/output","part":{"first":101,"count":50}}   ─▶
+                              ◀─ 9: {"kind":"output",
+                                  "output":{"first":101,"total":4210,"items":<Arrow IPC stream>},"tables":["items"],...}
 ```
 
-| `kind` of the view | The content |
+| `kind` of the view | The output |
 | --- | --- |
 | `tree` | `first`; `total`, the number of items that the tree shows; and the table `items`, one row for each item from `first` on, with the columns `id`, `label`, `depth`, `group`, `expanded`, `count`, `readiness`, `passes` and `color`. With `group`, the id of a group, the items are its members |
 | `metadata` | `first`; `total`, the number of items; `names`, the names of all the columns; and the table `cells`, one row for each item from `first` on, with the columns asked for in `columns` |
@@ -397,7 +397,7 @@ A client adds a view to the workspace, as `visualize!` does in Julia, and remove
 ```text
     {"op":"request","id":5,"address":"views",
      "name":"view.add","arguments":{"type":"DataBrowserPlots.PlotView",
-                                   "selection":"view/tree/output/selection"}}  ─▶
+                                   "selection":"view/tree/selection"}}  ─▶
                                                       ◀─ 5: {"result":{"id":"plot6"}}
 ```
 
@@ -561,8 +561,8 @@ renderer holds only the rows and the columns on screen, so a table of any size c
 It uses each part of the view in one place:
 
 ```text
-    view.content ──────────── rt.subscribe ────────▶ draw, at each new revision
-                              content, the items on screen
+    view.output ───────────── rt.subscribe ────────▶ draw, at each new revision
+                              output, the items on screen
     view.state.first ──────── rt.read, once ───────▶ where to start
     each other state ──────── rt.subscribe, ───────▶ which columns to show, where, how wide,
                               rt.read                and sorted by which ones
@@ -579,18 +579,18 @@ and only the columns on screen:
 
 ```ts
 const first = Math.floor(top / ROW_HEIGHT)
-const found = await content(rt, view.content, {
+const found = await output(rt, view.output, {
   first: first + 1, // the states count the items from 1
   count: Math.ceil(el.clientHeight / ROW_HEIGHT) + 1,
   columns: [...new Set(['id', ...placed.map(column => column.name)])],
 })
 ```
 
-The function `content` of `runtime.ts` reads the content of a view. The renderer learns the names of all the columns
-from `names`, in a read of no items, `{ count: 0 }`, at each new revision of the content. A field of `found.cells` with
+The function `output` of `runtime.ts` reads the output of a view. The renderer learns the names of all the columns
+from `names`, in a read of no items, `{ count: 0 }`, at each new revision of the output. A field of `found.cells` with
 the metadata key `json` tells the renderer to read its cells as JSON. `found.total` gives the height of the whole table,
 which the scroll bar needs, although the element holds only the read rows. The renderer calls
-`draw` after each new revision of `view.content`, after a scroll, and after a change of the
+`draw` after each new revision of `view.output`, after a scroll, and after a change of the
 size of the element.
 
 A click on a row writes the ids of the selected items to the output, with
@@ -609,7 +609,7 @@ The renderer follows each state in the same way. For
 example, when a person moves a column, the renderer writes the new order with
 `rt.write(view.state.order, order)`: the workspace keeps it, and every window of the view shows
 it. The host sorts the items, so after a click on the name of a column, the renderer writes the state
-`sort`, which gives the content a new revision, and reads the items on screen again.
+`sort`, which gives the output a new revision, and reads the items on screen again.
 
 When a window closes, the client ends the subscriptions that its renderer made through `rt`.
 

@@ -18,8 +18,7 @@ from a script. This page makes the computation the one way in which Core works o
   types of input of today go away.
 - A view is a Julia struct, with a method of `output` that returns what a window needs to draw,
   the *output* of the view. Today the output of a workspace view is already the result of a
-  computation that Core keeps and computes again, as it does for `process`, at the address
-  `view/<id>/content`.
+  computation that Core keeps and computes again, as it does for `process`.
 - Every view has two addresses: `view/<id>/output`, its output, and `view/<id>/selection`, its
   *selection*, which is whatever the view gives to other views. The selection of a tree is the ids
   that the person picked, and the selection of a plot is the region that the person drew on it.
@@ -303,8 +302,7 @@ computations (section 3), and section 7 lists the names used in JavaScript. Thes
 | `workspace[input]` | a new method that returns the value of an input, for use in a workspace view: the items as an `ItemTable`, or the result of the computation that the input names |
 | `members(workspace, id)` | a new method, which returns the ids of the members of a group from Core's tables, without loading data. `groups(workspace, id)` exists today, but is internal; it becomes public |
 | `write!(tree; state...)`, `subscribe(f, tree)` | new methods for the `ViewHandle` that `visualize!` returns, here called `tree`, so that a script or a Julia client needs no addresses, as `output(tree; state...)` today |
-| `"view/<id>/selection"` | the address of the selection of a view, in place of `"view/<id>/output/<name>"` |
-| `"view/<id>/data/<item id>"` | the address of the output for one value in a `SmartView`. The address `"view/<id>/content"` exists today. |
+| `"view/<id>/data/<item id>"` | the address of the output for one value in a `SmartView`. The address `"view/<id>/output"` exists today. |
 
 `workspace[input]` waits for its items, as `workspace[ids]` does. It leaves out items that failed,
 so that one failed item does not hide the others, and Core sends the names of the failed items and
@@ -928,7 +926,7 @@ DBLive. Signing in to the site happens in the web view, whose profile keeps it.
 | Where | Change | Deleted |
 | --- | --- | --- |
 | DataBrowserAPI | `AbstractDataView` and its default method | `kind`, `cast`, `ViewInput`, `FixedItems`, `SelectedItems`, `Link`, `Computed`, `SelectionOutput`, `ViewOutput` |
-| Core | `output` methods for its data views; the addresses `view/<id>/output` and `view/<id>/selection`; the address `computation/<key>` of each computation that a view or a client uses, the address `computations` and the request `computation.add`; the address for data; `workspace[input]`, and `members` and `groups` as described above; conditions in Julia, `search`, and named functions in SQL; values for views kept up to a total size, and wrapped once as a table if they are one; an end to waits for replaced reads | reading an input by its address; the keywords of `read` that slice values or turn them into others (`rows`, `columns`, `ranges`, `mime` and `as`), and `part`, which does the slicing, where workspace addresses don't use them; the separate code for each type of input; the addresses `view/<id>/content` and `view/<id>/output/<name>`; the fields `items` and `selection` of `TableView`, and `items` of the other views that show data; `expanded` of `SmartView`, which its `StructureView` keeps instead |
+| Core | `output` methods for its data views; the address `computation/<key>` of each computation that a view or a client uses, the address `computations` and the request `computation.add`; the address for data; `workspace[input]`, and `members` and `groups` as described above; conditions in Julia, `search`, and named functions in SQL; values for views kept up to a total size, and wrapped once as a table if they are one; an end to waits for replaced reads | reading an input by its address; the keywords of `read` that slice values or turn them into others (`rows`, `columns`, `ranges`, `mime` and `as`), and `part`, which does the slicing, where workspace addresses don't use them; the separate code for each type of input; the fields `items` and `selection` of `TableView`, and `items` of the other views that show data; `expanded` of `SmartView`, which its `StructureView` keeps instead |
 | the host | `state`, `replaces`, `known` and `unchanged`; replies to writes; typed arrays and figures in any output | `plot.open` for the id of a view: a plot window now opens for a figure |
 | DataBrowserPlots and Grafico | `PlotView` as a view with a `output` method, its `limits` and `mime`; `results` | the state field `plots` |
 | DBLive | `view` with its functions, for module and page mods; `export` and `commands` of a mod; extensions for other web apps; a picker for data views and one for conditions | `display`, `fits`, `as` and the empty read that tries out each value; the limit of 20 items, because `SmartView` reads them in pages |
@@ -967,11 +965,9 @@ If the view is still the default, the write saves it under the name of that type
 
 The first step adds one new view and leaves every existing view as it is. It builds:
 
-1. the addresses `view/<id>/output` and `view/<id>/selection` for every view, in place of
-   `view/<id>/content` and `view/<id>/output/<name>`;
-2. `view.state`, `view.write`, `view.select` and `view.subscribe`, in DBLive, for this view;
-3. `groups(workspace, id)` and `members(workspace, id)`;
-4. `GraphView` and the mod of section 7.1.
+1. `view.state`, `view.write`, `view.select` and `view.subscribe`, in DBLive, for this view;
+2. `groups(workspace, id)` and `members(workspace, id)`;
+3. `GraphView` and the mod of section 7.1.
 
 With a line such as `visualize!(workspace, GraphView(; selection=selection(tree)))`, the result can
 be seen beside the tree in `examples/planets.jl`. A click on a star in the tree shows its links in

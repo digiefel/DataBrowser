@@ -4,7 +4,7 @@ import type { Runtime } from './runtime'
 
 /**
  * A view as its renderer sees it. The declaration is in the project; `inputs`, `outputs` and
- * `state` map each declared field to its address, for example `view.inputs.items`, and `content` is the
+ * `state` map each declared field to its address, for example `view.inputs.items`, and `output` is the
  * address of what the view shows. `follows` maps
  * each input that shows what is selected in a view to the id of that selection, and `selects` maps
  * each output that holds a selection to its id and to what it holds: items, or parts of their data.
@@ -12,7 +12,7 @@ import type { Runtime } from './runtime'
 export type View = {
   id: string
   kind: string
-  content: string
+  output: string
   inputs: Record<string, string>
   outputs: Record<string, string>
   state: Record<string, string>

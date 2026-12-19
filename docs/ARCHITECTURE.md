@@ -1055,7 +1055,7 @@ sequenceDiagram
   version of their ids (`catalog.followers`), so the item gets a new version when its parent does,
   and when `id` gets another computation, which takes the rows of the one before. A view with a
   `SelectionOutput` has a `Selection` under the address of the output, such as
-  `"view/tree/output/selection"`, or under the id of the selection that it shares. `select!`, which
+  `"view/tree/selection"`, or under the id of the selection that it shares. `select!`, which
   waits for the bookkeeper, and `write!`, which does not, assign this `Selection` and one `SubItem`
   `"<selection id>/<item id>"` for each item with a selected part. The `Selection` is the only copy
   of what is selected: outputs and inputs hold its id and read its members from

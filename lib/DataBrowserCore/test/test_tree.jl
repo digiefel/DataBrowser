@@ -33,7 +33,7 @@ API.read(::TreeProject, ::TreeSource, file::TreeFile) = file.name == "run" ? Run
 API.groupby(::TreeProject, ::Type{<:API.AbstractGroup}) = true
 
 # The lines of the tree view `tree` once the workspace has placed its items under their groups: a
-# call of `content` asks the workspace to place them, and the workspace places them between its other work.
+# call of `output` asks the workspace to place them, and the workspace places them between its other work.
 function placed(workspace)
     API.output(W.views(workspace)["tree"])
     W.wait_workspace_idle!(workspace; timeout=20)
@@ -79,11 +79,11 @@ end
         @test lines().items.id == ["samples", "c", "run", "a", "b"]
 
         # The output holds what is selected, which a view that shares the selection shows too.
-        @test read(workspace, "view/tree/output/selection").values == ["a"]
+        @test read(workspace, "view/tree/selection").values == ["a"]
         W.visualize!(workspace, W.MetadataTable(; selection=W.selection(tree)); id="table")
         W.select!(tree, ["b", "c"])
-        @test read(workspace, "view/table/output/selection").values == ["b", "c"]
-        W.write!(workspace, "view/table/output/selection", ["c"])
+        @test read(workspace, "view/table/selection").values == ["b", "c"]
+        W.write!(workspace, "view/table/selection", ["c"])
         @test timedwait(() -> W.members(W.selection(tree)) == ["c"], 20) === :ok
     finally
         W.close_workspace!(workspace)

@@ -63,7 +63,7 @@ DataBrowserAPI.output(workspace, view::Newest) = last(items(workspace), view.cou
 
 The fields of `view` hold the values of its states, so the method takes no other arguments. The
 workspace computes the output as a computation, keeps the result, and computes it again when the
-items or the states change. A client reads it at the address `view/<id>/content`.
+items or the states change. A client reads it at the address `view/<id>/output`.
 """
 function output end
 

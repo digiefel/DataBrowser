@@ -61,7 +61,7 @@ Base.set_active_project(joinpath(mktempdir(), "Project.toml"))
         woken = Channel{Int}(Inf)
         W.subscribe(revision -> put!(woken, revision), workspace, "view/linked/input/items")
         first = take!(woken)
-        W.write!(workspace, "view/table/output/selection", ["w1"])
+        W.write!(workspace, "view/table/selection", ["w1"])
         @test take!(woken) > first
         @test read(workspace, "view/linked/input/items").table.id == ["w1"]
         @test read(workspace, "view/table/state/first").value == 1
@@ -77,7 +77,7 @@ Base.set_active_project(joinpath(mktempdir(), "Project.toml"))
         workspace[["w2"]]
         @test take!(two) > first
         @test W.revision(workspace, "view/one/input/items") == before
-        @test read(workspace, "view/two/content"; columns=["measured"]).content.cells.measured == [true]
+        @test read(workspace, "view/two/output"; columns=["measured"]).output.cells.measured == [true]
 
         # A read with `sort`, a SQL ORDER BY, gives the items in its order.
         sorted = W.visualize!(workspace, W.MetadataTable(; items=FixedItems(["w2", "w1"])); id="sorted")
@@ -194,7 +194,7 @@ slow_count(picked) = (sleep(0.3); (; count=[length(picked)]))
         W.wait_workspace_idle!(workspace; timeout=20)
         W.visualize!(workspace, W.MetadataTable(); id="table")
         W.visualize!(workspace, W.TableView(; items=Computed(lots, FixedItems(["w1", "w2"]), Link("table", :selection))); id="lots")
-        W.write!(workspace, "view/table/output/selection", ["w1"])
+        W.write!(workspace, "view/table/selection", ["w1"])
         # Each time the subscriber wakes, it keeps the result that is ready.
         results = Channel{Any}(Inf)
         W.subscribe(workspace, "view/lots/input/items") do _
@@ -204,7 +204,7 @@ slow_count(picked) = (sleep(0.3); (; count=[length(picked)]))
         @test take!(results) == (; lot=["Lw1"])
 
         # After several writes, the results end with the result of the last write.
-        foreach(picked -> W.write!(workspace, "view/table/output/selection", picked), (["w2"], ["w1"], ["w1", "w2"]))
+        foreach(picked -> W.write!(workspace, "view/table/selection", picked), (["w2"], ["w1"], ["w1", "w2"]))
         @test timedwait(() -> W.Tables.columntable(read(workspace, "view/lots/input/items").table) == (; lot=["Lw1", "Lw2"]), 20) === :ok
         W.wait_workspace_idle!(workspace; timeout=20)
         sleep(0.5)
@@ -223,7 +223,7 @@ slow_count(picked) = (sleep(0.3); (; count=[length(picked)]))
         end
         take!(counts)
         for n in 1:40
-            W.write!(workspace, "view/table/output/selection", fill("w1", n))
+            W.write!(workspace, "view/table/selection", fill("w1", n))
             sleep(0.05)
         end
         @test isready(counts)
@@ -269,7 +269,7 @@ end
     workspace = W.open_workspace(WafersProject(); cache=false)
     try
         W.visualize!(workspace, W.MetadataTable(; items=Link("other", :selection)); id="table")
-        W.write!(workspace, "view/table/output/selection", ["w1"])
+        W.write!(workspace, "view/table/selection", ["w1"])
         W.write!(workspace, "view/table/state/first", 120)
         W.visualize!(workspace, W.TableView(; items=Computed(lots, FixedItems(["w1"]), Link("table", :selection))); id="lots")
         W.write!(workspace, "view/table/state/widths", Dict("lot" => 200))
@@ -288,7 +288,7 @@ end
         views = read(workspace, "views").table
         @test views.id == ["table", "lots"]
         @test views.inputs[1]["items"] == "view/table/input/items"
-        @test read(workspace, "view/table/output/selection").values == ["w1"]
+        @test read(workspace, "view/table/selection").values == ["w1"]
         @test read(workspace, "view/table/state/first").value == 120
         @test only(read(workspace, "view/table/state/widths").fields) == (name="lot", kind=:scalar, summary="Float64", value=200.0)
         @test read(workspace, "view/table/state/hidden").values == ["id", "readiness"]
