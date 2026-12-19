@@ -468,12 +468,11 @@ function fetch_argument(workspace::Workspace, x::Reported)
 end
 fetch_argument(workspace::Workspace, xs::Vector{Reported}) = fetch_reported(workspace, xs)
 fetch_argument(workspace::Workspace, x::Tuple) = map(v -> fetch_argument(workspace, v), x)
-# A vector of values is narrowed to the types of the values, as `workspace[ids]` gives it, so that
-# the function can dispatch on them. A vector with a concrete element type that holds nothing to
-# read is passed as it is, without a copy.
+# A vector that holds values to read is narrowed to the types of the values, as `workspace[ids]` gives
+# it, so that the function can dispatch on them. Any other vector, such as the `Members` of a group,
+# is passed as it is.
 fetch_argument(workspace::Workspace, x::AbstractVector) =
-    isconcretetype(eltype(x)) && !any(v -> v isa Union{Stored,Tuple,AbstractVector}, x) ? x :
-        identity.(map(v -> fetch_argument(workspace, v), x))
+    any(v -> v isa Union{Stored,Tuple,AbstractVector}, x) ? identity.(map(v -> fetch_argument(workspace, v), x)) : x
 fetch_argument(::Workspace, x) = x
 # The arguments of a job as its function takes them, each read from its store.
 fetch_arguments(workspace::Workspace, a::Arguments)::Arguments = Arguments(a.count,
