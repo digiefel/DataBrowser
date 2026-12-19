@@ -455,7 +455,7 @@ function replace_outputs!(workspace::Workspace, c::ComputationKey, outs::Union{N
     catalog = workspace.catalog
     before, ids = append!(empty!(catalog.old_values), values_of(catalog, c)), empty!(catalog.output_ids)
     ## The types of the values before, whose lists of `catalog.lmdb` `c` may leave (see `code_lists`).
-    types = Int32[catalog.type_number[v] for v in before]
+    types = append!(empty!(catalog.old_types), (catalog.type_number[v] for v in before))
     same = catalog.outputs[c] >= 0 && outs !== nothing && length(before) == length(outs) &&
         all(((v, out),) -> catalog.ids[catalog.idkey[v]] == out.id && catalog.value_type[v] === typeof(out.value) &&
             catalog.value_eager[v] == out.eager, zip(before, outs))
@@ -644,8 +644,9 @@ function count_root!(workspace::Workspace, v::ItemKey, on::Bool)::Nothing
     catalog = workspace.catalog
     x = catalog.idkey[v]
     (isnone(x) || !is_root(catalog, v)) && return nothing
-    r = catalog.shared[x]
-    if r === nothing
+    ## `r` is assigned once, so that the functions below that read it keep it unboxed.
+    found = catalog.shared[x]
+    if found === nothing
         on || return nothing
         ## The first other value of the id that no version of it takes, if any, starts the counts.
         other = NO_ITEM
@@ -653,9 +654,10 @@ function count_root!(workspace::Workspace, v::ItemKey, on::Bool)::Nothing
             w != v && is_root(catalog, w) && (other = w; break)
         end
         other == NO_ITEM && return nothing
-        r = catalog.shared[x] = SharedRoots(0, 0, 0, catalog.maker[other], false, false)
-        add_root!(r, catalog.value_hash[other])
+        found = catalog.shared[x] = SharedRoots(0, 0, 0, catalog.maker[other], false, false)
+        add_root!(found, catalog.value_hash[other])
     end
+    r = found
     mark!(catalog.written.items, x)
     h = catalog.value_hash[v]
     if on

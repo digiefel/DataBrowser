@@ -345,8 +345,12 @@ end
 
 function Base.delete!(links::Links{K,V}, key::K, n)::Links where {K,V}
     found = links[key]
-    at = findfirst(==(n), found)
-    at === nothing && return links
+    ## A loop, so that `found` stays on the stack.
+    at = 0
+    for m in 1:length(found)
+        found[m] == n && (at = m; break)
+    end
+    at == 0 && return links
     ## Each later key moves up one place, and the last place empties.
     last = length(found)
     for m in at:last-1
@@ -586,9 +590,9 @@ The metadata columns of all values of a workspace, one [`Column`](@ref) per meta
 widening a column's element type when a value of another type arrives; `delete!(table, ItemKey(v))`
 clears all metadata cells of value `v`.
 """
-struct MetadataColumns
-    columns::Dict{Symbol,Column}
-    changes::Changes
+mutable struct MetadataColumns
+    const columns::Dict{Symbol,Column}
+    const changes::Changes
 end
 MetadataColumns(changes::Changes=Changes()) = MetadataColumns(Dict{Symbol,Column}(), changes)
 
@@ -1207,6 +1211,9 @@ mutable struct Catalog
     const moves::Vector{Tuple{IdKey,IdKey}}
     const followed::Vector{Tuple{IdKey,Int32}}
     const old_values::Vector{ItemKey}
+    const old_types::Vector{Int32}
+    ## The computations whose readers `raise_height!` raises next.
+    const raising::Vector{ComputationKey}
     const output_ids::Vector{IdKey}
     const given_ids::Vector{IdKey}
     const lists::Vector{Tuple{UInt8,Int32,Int32}}

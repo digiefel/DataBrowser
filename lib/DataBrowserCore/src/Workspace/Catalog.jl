@@ -391,9 +391,11 @@ function encode_item(io::IO, catalog_file::CatalogFile, catalog::Catalog, x::IdK
     write(io, r !== nothing)
     r === nothing || write(io, r.count, r.matching, r.hash, r.rep.index, r.conflicted, r.shared_on)
     write(io, catalog.stating[x].index)
-    counted = filter(((g, _),) -> g in catalog.parents[x], catalog.memberships[x])
-    write(io, UInt32(length(counted)))
-    foreach(((g, n),) -> write(io, g.index, n), counted)
+    parents, memberships = catalog.parents[x], catalog.memberships[x]
+    write(io, UInt32(count(((g, _),) -> g in parents, memberships)))
+    for (g, n) in memberships
+        g in parents && write(io, g.index, n)
+    end
     encode(io, catalog_file, Vector{ItemKey}, catalog.subitems[x])
     return nothing
 end
@@ -583,9 +585,10 @@ function encode_value(io::IO, catalog_file::CatalogFile, catalog::Catalog, v::It
     columns = catalog.metadata.columns
     write(io, UInt32(count(((_, column),) -> column[v] !== missing, columns)))
     for (name, column) in columns
-        column[v] === missing && continue
+        cell = column[v]
+        cell === missing && continue
         write(io, UInt32(sizeof(name)), name)
-        encode(io, catalog_file, Any, column[v])
+        encode(io, catalog_file, Any, cell)
     end
     return nothing
 end
@@ -812,6 +815,7 @@ has_changes(catalog::Catalog) = !all(isempty, catalog.written) || !isempty(catal
 function write_batch!(catalog_file::CatalogFile, batch::Batch)::Nothing
     ## One key and one value for every entry, so that writing an entry allocates nothing.
     entry, pair, value = Ref(UInt32(0)), Ref(UInt64(0)), Ref(LMDB.MDBValue())
+    key32, listed, zero = Ref(Int32(0)), Ref(UInt128(0)), Ref(0x00)
     bytes, joined = batch.bytes, batch.joined
     @lock WRITE_LOCK transaction(catalog_file.env) do txn
         LMDB.delete!(txn, catalog_file.info, "closed")
@@ -847,12 +851,18 @@ function write_batch!(catalog_file::CatalogFile, batch::Batch)::Nothing
                 start = stop
             end
             foreach(sources -> LMDB.put!(txn, catalog_file.info, "sources", sources), batch.sources)
-            foreach(((x, n),) -> LMDB.put!(txn, catalog_file.ids, x, Ref(n)), batch.ids)
-            foreach(((x, owner, fingerprint),) -> LMDB.put!(txn, catalog_file.listed, Ref(UInt32(x)), Ref(listed_entry(owner, fingerprint))), batch.listed)
+            for (x, n) in batch.ids
+                key32[] = n
+                LMDB.put!(txn, catalog_file.ids, x, key32)
+            end
+            for (x, owner, fingerprint) in batch.listed
+                entry[], listed[] = UInt32(x), listed_entry(owner, fingerprint)
+                LMDB.put!(txn, catalog_file.listed, entry, listed)
+            end
             bytes = Vector{UInt8}(undef, 13)
             for (key, c, joins) in batch.coded
                 code_list_key!(bytes, key, c)
-                joins ? LMDB.put!(txn, catalog_file.coded, bytes, Ref(0x00)) : LMDB.delete!(txn, catalog_file.coded, bytes)
+                joins ? LMDB.put!(txn, catalog_file.coded, bytes, zero) : LMDB.delete!(txn, catalog_file.coded, bytes)
             end
             value[] = bytes_value(batch.counts, 0, batch.counts.size, joined)
             LMDB.put!(txn, catalog_file.info, "counts", value)

@@ -846,7 +846,7 @@ end
 function raise_height!(catalog::Catalog, c::ComputationKey, height::Int32)::Nothing
     catalog.height[c] >= height && return nothing
     catalog.height[c] = height
-    next = ComputationKey[c]
+    next = push!(empty!(catalog.raising), c)
     while !isempty(next)
         c = pop!(next)
         catalog.height[c] > catalog.computations && error("computations read each other without end")

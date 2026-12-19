@@ -267,6 +267,8 @@ function Catalog()
         moves=Tuple{IdKey,IdKey}[],
         followed=Tuple{IdKey,Int32}[],
         old_values=ItemKey[],
+        old_types=Int32[],
+        raising=ComputationKey[],
         output_ids=IdKey[],
         given_ids=IdKey[],
         lists=Tuple{UInt8,Int32,Int32}[],
