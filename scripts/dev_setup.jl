@@ -35,6 +35,8 @@ in_folder(`npm install`, web)
 in_folder(`npm run build`, web)
 in_folder(`$JULIA --project=. -e 'using Pkg; Pkg.instantiate()'`, LIVE)
 in_folder(`$JULIA --project=juliac -e 'using Pkg; Pkg.add("JuliaC")'`, LIVE)
+# JuliaC refuses to bundle into a folder that holds an earlier bundle.
+rm(joinpath(LIVE, "build"); recursive = true, force = true)
 in_folder(`$JULIA --project=juliac -e 'using JuliaC; JuliaC.main(ARGS)' -- --output-exe databrowser-live
     --trim=safe --experimental --jl-option threads=2 --bundle build .`, LIVE)
 cp(joinpath(web, "dist"), joinpath(LIVE, "build", "page"); force = true)
