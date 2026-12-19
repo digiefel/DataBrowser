@@ -191,9 +191,10 @@ function edit!(table::ItemDatabase, values::AbstractVector{ValueEdit},
     end
     fixed = (:position, :value, :label)
     _stage!(connection, "staged_values", "item_values", fixed, known) do appender
+        text = IOBuffer()
         for (position, value, row) in values
             foreach(x -> DuckDB.append(appender, x), (position, value, first(row)))
-            _append_cells!(appender, known, last(row))
+            _append_cells!(appender, known, last(row), text)
             DuckDB.end_row(appender)
         end
     end
