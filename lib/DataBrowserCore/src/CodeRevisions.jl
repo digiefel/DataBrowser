@@ -633,6 +633,17 @@ end
 const FIRST_SEEN = Dict{UInt,Tuple{WeakRef,String}}()
 
 """
+    holds_state(x) -> Bool
+
+Whether `x` holds the state of the running program, such as a task, a stream or a lock: its contents
+change as the program runs and are no part of the code, so the hash of a value adds only its type.
+A package adds a method for a type of its own, as the workspace does, which a function of a project
+may capture.
+"""
+holds_state(@nospecialize(x))::Bool = false
+holds_state(::Union{Task,IO,Base.AbstractLock,Ptr,Threads.Condition})::Bool = true
+
+"""
 Add `x` to `context`; a `context` of `nothing` only follows the functions and types inside `x`.
 
 A mutable value keeps the hash it had when first seen, even when it changes in place: counters and
@@ -657,7 +668,7 @@ function value_hash!(walk::Walk, context, @nospecialize(x), seen::IdDict{Any,Not
         put(x)
     elseif x isa Union{Number,AbstractString,Symbol,Char,Nothing,Missing,Regex,Enum}
         put(string(typeof(x), ':', repr(x)))
-    elseif x isa Union{Task,IO,Base.AbstractLock,Ptr,Threads.Condition}
+    elseif holds_state(x)
         put(string("<state ", typeof(x), ">"))
     elseif ismutable(x)
         known = @lock LOCK get(FIRST_SEEN, objectid(x), nothing)

@@ -482,6 +482,24 @@ end
     @test revision(one) == revision(two)
 end
 
+@testset "a function that captures a workspace has the same code revision for any workspace" begin
+    revision(captured) = DataBrowserCore.CodeRevisions.code_revision(Any[() -> captured]).hash
+    one = W.open_workspace(EngineProject("captured one", 1); cache=false)
+    first = try
+        settled(one)
+        revision(one)
+    finally
+        W.close_workspace!(one)
+    end
+    two = W.open_workspace(EngineProject("captured two", 2); cache=false)
+    try
+        settled(two)
+        @test revision(two) == first
+    finally
+        W.close_workspace!(two)
+    end
+end
+
 @testset "the code of a package that Pkg installed never changes, even inside another package" begin
     editable(entry) = DataBrowserCore.CodeRevisions.editable(joinpath(homedir(), "analysis", "Manifest.toml"), entry)
     installed = joinpath(first(DEPOT_PATH), "packages", "DataBrowser", "qavuk", "lib", "DataBrowserCore")
