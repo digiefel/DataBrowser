@@ -164,12 +164,8 @@ DataBrowserCore.workspace_status
 
 ```@docs
 Base.getindex(::DataBrowserCore.Workspace.Workspace, ::AbstractString)
-Base.filter(::Function, ::DataBrowserCore.Workspace.Workspace)
-DataBrowserCore.ItemTable
-DataBrowserAPI.data(::DataBrowserCore.ItemTable)
-DataBrowserCore.query_items
+DataBrowserCore.query
 Base.haskey(::DataBrowserCore.Workspace.Workspace, ::AbstractString)
-DataBrowserCore.unnest
 ```
 
 #### Computations

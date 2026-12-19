@@ -41,12 +41,12 @@ DataBrowserAPI.read(::FitTestProject, ::FitTestSource, file::FitTestFile) = file
 
 const W = DataBrowserCore.Workspace
 
-# `f(workspace, selection)` for a workspace of `devices`, with all of them selected.
+# `f(workspace, ids)` for a workspace of `devices`, with the ids of all of them.
 function in_workspace(f, devices)
     workspace = W.open_workspace(FitTestProject(FitTestSource(devices)); cache=false)
     try
         W.wait_workspace_idle!(workspace)
-        return f(workspace, workspace[[device.name for device in devices]])
+        return f(workspace, [device.name for device in devices])
     finally
         W.close_workspace!(workspace)
     end
@@ -66,7 +66,7 @@ axis(drawn) = only(filter(c -> c isa Axis, drawn.content))
         scales(color = (; categories = ["A" => "chip A", "B" => "chip B"]))
         legend(color = "$(:Chip) on $(:Wafer): $(round(value(contacts.Rc)))")
     end
-    legend = in_workspace((_, devices) -> only(filter(c -> c isa Legend, figure(plot, devices).content)), CHIPS)
+    legend = in_workspace((workspace, devices) -> only(filter(c -> c isa Legend, figure(plot, workspace, devices).content)), CHIPS)
     @test [entry.label[] for (_, entries) in legend.entrygroups[] for entry in entries] == ["chip A on WA: 300.0", "chip B on WB: 50.0"]
 end
 
@@ -82,13 +82,13 @@ counted_resistance(gap; Rc, Rsh) = (curve_calls[] += 1; resistance(gap; Rc, Rsh)
             legend(color = "$(round(value(contacts.Rc)))")
         end
         labels(drawn) = [entry.label[] for (_, entries) in only(filter(c -> c isa Legend, drawn.content)).entrygroups[] for entry in entries]
-        @test labels(figure(plot([:red, :blue]), devices)) == ["300.0", "50.0"]
+        @test labels(figure(plot([:red, :blue]), workspace, devices)) == ["300.0", "50.0"]
         curve_calls[] = 0
-        figure(plot([:green, :orange]), devices)
+        figure(plot([:green, :orange]), workspace, devices)
         @test curve_calls[] == 0
         # A new curve, R = Rc + Rsh * gap, gives each chip twice the Rc.
         @eval counted_resistance(gap; Rc, Rsh) = (curve_calls[] += 1; Rc + Rsh * gap)
-        @test labels(figure(plot([:red, :blue]), devices)) == ["600.0", "100.0"]
+        @test labels(figure(plot([:red, :blue]), workspace, devices)) == ["600.0", "100.0"]
     end
 end
 
@@ -107,7 +107,7 @@ end
     plot = @plot mapping(:gap, only(:data.R); color=:Chip) begin
         mapping(; color=nothing) * fit(resistance, (Rc=1.0, Rsh=1.0)) * visual(Lines)
     end
-    curve = in_workspace((_, devices) -> only(p for p in axis(figure(plot, devices)).scene.plots if p isa Lines)[1][], CHIPS)
+    curve = in_workspace((workspace, devices) -> only(p for p in axis(figure(plot, workspace, devices)).scene.plots if p isa Lines)[1][], CHIPS)
     @test first(curve) ≈ Point2f(5, 850)
 end
 
@@ -115,14 +115,14 @@ average(values) = sum(values) / length(values)
 half_range(values) = (maximum(values) - minimum(values)) / 2
 
 @testset "a line maps the values of an aggregate, and takes its x when it maps only y" begin
-    in_workspace([FitTestDevice("$chip$gap$R", chip, gap, R) for chip in ("A", "B") for gap in (5.0, 10.0) for R in (1.0, 3.0)]) do _, devices
+    in_workspace([FitTestDevice("$chip$gap$R", chip, gap, R) for chip in ("A", "B") for gap in (5.0, 10.0) for R in (1.0, 3.0)]) do workspace, devices
         plot = @plot mapping(:gap, only(:data.R); color=:Chip) begin
             result = aggregate(average, half_range)
             mapping(y = result.average) * visual(Scatter)
             mapping(result.gap, result.average, result.half_range) * visual(Errorbars)
             mapping(result.gap, result.count) * visual(Lines)
         end
-        drawn = figure(plot, devices)
+        drawn = figure(plot, workspace, devices)
         plots(type, drawn=drawn) = [p for p in axis(drawn).scene.plots if p isa type]
         @test sort(Tuple.(reduce(vcat, [p[1][] for p in plots(Scatter)]))) == [(5.0, 2.0), (5.0, 2.0), (10.0, 2.0), (10.0, 2.0)]
         @test length(plots(Errorbars)) == 2
@@ -130,13 +130,13 @@ half_range(values) = (maximum(values) - minimum(values)) / 2
         plot = @plot mapping(:gap, only(:data.R)) begin
             aggregate(average) * visual(Lines)
         end
-        @test Tuple.(only(plots(Lines, figure(plot, devices)))[1][]) == [(5.0, 2.0), (10.0, 2.0)]
+        @test Tuple.(only(plots(Lines, figure(plot, workspace, devices)))[1][]) == [(5.0, 2.0), (10.0, 2.0)]
         # Limits that remove every point leave nothing to draw.
         plot = @plot mapping(:gap, only(:data.R)) begin
             aggregate(average) * visual(Lines)
             scales(y = (; limits = (10, nothing)))
         end
-        @test_throws ErrorException figure(plot, devices)
+        @test_throws ErrorException figure(plot, workspace, devices)
     end
 end
 

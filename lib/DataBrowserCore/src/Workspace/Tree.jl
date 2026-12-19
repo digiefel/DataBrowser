@@ -96,7 +96,7 @@ shows collapsed inside itself.
 - The state `expanded` holds the ids of the expanded groups.
 - The state `sort` orders the members of each group and the first level. It is the text of a
   SQL `ORDER BY` over the table `items` of `catalog.duckdb`, which has the columns `id`, `label`
-  and one for each metadata key, such as `"pulse DESC, label"` (see [`query_items`](@ref)). Items
+  and one for each metadata key, such as `"pulse DESC, label"` (see [`query`](@ref)). Items
   that tie keep the order in which they came to the workspace, and with `sort=""`, every item
   does, which is the order of the source for the items read from it.
 - The state `filter` is a SQL condition on the items, such as `"pulse >= 2 AND contains(wafer, 'w1')"`,

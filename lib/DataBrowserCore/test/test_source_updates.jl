@@ -2,7 +2,7 @@ using Test, DataBrowserCore, DataBrowserSources
 import DataBrowserAPI as API
 
 # The ids of the items of `ws`, besides the group of its whole source.
-items_of(ws) = setdiff(query_items(ws), [API.id(opened.source) for opened in ws.sources])
+items_of(ws) = setdiff(sort!(DataBrowserCore.Workspace.items(ws)), [API.id(opened.source) for opened in ws.sources])
 
 struct FileProject <: API.AbstractProject
     root::String
@@ -48,7 +48,7 @@ end
         ws = open_workspace(FileProject(root); cache=false)
         try
             wait_workspace_idle!(ws; timeout=20)
-            @test [API.data(item).value for item in API.items(ws[["a", "b"]])] == [[2.0], [3.0]]
+            @test [API.data(item).value for item in ws[["a", "b"]]] == [[2.0], [3.0]]
             tree = visualize!(ws, TreeView(; selection=API.Selection(["a", "b"])); id="tree")
             ## The selection is an item too, which no file gives.
             from_files() = setdiff(items_of(ws), [API.id(selection(tree))])
@@ -64,7 +64,7 @@ end
             # `b` stays selected while the file gives other items or none, and is shown again when
             # the file gives it again.
             @test API.members(selection(tree)) == ["a", "b"]
-            @test [API.data(item).value for item in API.items(ws[["a", "b"]])] == [[2.0], [5.0]]
+            @test [API.data(item).value for item in ws[["a", "b"]]] == [[2.0], [5.0]]
             @test isempty(workspace_status(ws).errors)
         finally
             close_workspace!(ws)
@@ -82,7 +82,7 @@ end
             wait_workspace_idle!(ws; timeout=20)
             @test !isempty(workspace_status(ws).errors)
             failure = try
-                API.items(ws[["sample"]])
+                ws[["sample"]]
             catch error
                 error
             end
@@ -98,7 +98,7 @@ end
             write(path, "sample invalid")
             @test timedwait(() -> items_of(ws) == ["files/sample.dat"] && !isempty(workspace_status(ws).errors), 20) === :ok
             @test occursin("Failed to read files/sample.dat", last(only(workspace_status(ws).errors)))
-            @test_throws ErrorException API.items(ws[["sample"]])
+            @test_throws ErrorException ws[["sample"]]
 
             write(path, "sample 16")
             @test timedwait(() -> reading_is(ws, "sample", 4.0), 20) === :ok

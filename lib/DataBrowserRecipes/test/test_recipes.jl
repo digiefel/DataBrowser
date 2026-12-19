@@ -4,7 +4,7 @@ using DataFrames: DataFrame
 import DataBrowserSources
 import DataBrowserCache
 using DataBrowserSources: DirectorySource
-using DataBrowserCore: open_workspace, close_workspace!, wait_workspace_idle!, select, visualize!, write!, TreeView, workspace_status
+using DataBrowserCore: open_workspace, close_workspace!, wait_workspace_idle!, select, visualize!, write!, TreeView, workspace_status, query
 
 struct RecipeSource <: AbstractDataSource end
 struct RecipeFile <: AbstractDataSourceItem
@@ -109,7 +109,7 @@ end
         try
             wait_workspace_idle!(workspace; timeout=60)
             @test read(workspace, "errors").total == 1
-            @test Set(filter(row -> "files/wafer:W1" in row.groups, workspace).id) == Set(["files/wafer:W1/device:a.dat", "files/wafer:W1/device:b.dat", "files/wafer:W1/device:c.one"])
+            @test Set(DataFrame(query(workspace, "SELECT member_id FROM members WHERE group_id = 'files/wafer:W1'")).member_id) == Set(["files/wafer:W1/device:a.dat", "files/wafer:W1/device:b.dat", "files/wafer:W1/device:c.one"])
             ## The depth of each line of the tree, once the workspace has placed the items under
             ## their groups, a batch at a time after a read; the group of the source is left out.
             function placed()
@@ -127,7 +127,7 @@ end
                 "files/wafer:W1/device:a.dat" => 1, "files/a.dat#trace:1" => 2, "files/a.dat#trace:2" => 2,
                 "files/wafer:W1/device:b.dat" => 1, "files/sub/b.dat#trace:3" => 2, "files/wafer:W1/device:c.one" => 1, "files/c.one" => 2)
             @test read(workspace, "failed").table.id == ["files/bad.dat"] && read(workspace, "inbox").total == 0
-            entries = items(workspace[["files/a.dat#trace:1", "files/a.dat#trace:2", "files/sub/b.dat#trace:3"]])
+            entries = workspace[["files/a.dat#trace:1", "files/a.dat#trace:2", "files/sub/b.dat#trace:3"]]
             @test [data(entry).x for entry in entries] == [[3], [4], [4]]
             @test [metadata(entry)[:count] for entry in entries] == [2, 2, 1]
             @test [metadata(entry)[:rank] for entry in entries] == [1, 2, 1]
@@ -152,7 +152,7 @@ end
         workspace = open_workspace(project; cache=false)
         try
             wait_workspace_idle!(workspace; timeout=60)
-            entries = items(workspace[["files/a.dat#trace:1", "files/a.dat#trace:2"]])
+            entries = workspace[["files/a.dat#trace:1", "files/a.dat#trace:2"]]
             @test all(metadata(entry)[:wafer_count] == 2 for entry in entries)
         finally
             close_workspace!(workspace)

@@ -2,6 +2,7 @@ using DataBrowserAPI: AbstractProject, AbstractDataSource, AbstractDataSourceIte
 using Test, DataBrowserAPI, DataBrowserCore
 using DataBrowserCache: DuckDBStore, MemoryCache
 import DataBrowserCore.Workspace as W
+import Tables
 
 mutable struct EngineProject <: AbstractProject
     name::String
@@ -111,7 +112,9 @@ function DataBrowserAPI.read(p::GatedProject, ::GatedSource, s::GatedSourceItem)
 end
 
 # The ids of the items of `ws`, besides the group of its whole source.
-items_of(ws) = setdiff(W.query_items(ws), [id(opened.source) for opened in ws.sources])
+items_of(ws) = setdiff(sort!(W.items(ws)), [id(opened.source) for opened in ws.sources])
+# The ids of the items whose metadata satisfies the SQL condition `condition`.
+found(ws, condition) = Tables.columntable(W.query(ws, "SELECT id FROM items WHERE $condition")).id
 
 function settled(ws)
     W.wait_workspace_idle!(ws; timeout=20)
@@ -152,12 +155,12 @@ end
             tag!(ws, Tag("held"))
             tag!(ws, "1", "held")
             # A script reads its own writes at once.
-            filter(item -> "held" in item.tags, ws).id
+            Tables.columntable(W.query(ws, "SELECT id FROM tags WHERE tag = 'held'")).id
         end
         @test timedwait(() -> istaskdone(writer), 5.0) === :ok
         notify(release)
         @test fetch(writer) == ["1"]
-        @test ws[["1"]].tags == [["held"]]
+        @test Tables.columntable(W.query(ws, "SELECT tag FROM tags WHERE id = '1'")).tag == ["held"]
     finally
         W.close_workspace!(ws)
     end
@@ -188,7 +191,7 @@ DataBrowserAPI.eager(::RetypedProject, ::EngineItem) = true
                 settled(ws)
                 @test isempty(W.workspace_status(ws).errors)
                 @test W.metadata(ws, "source")[:input] == "one" && W.metadata(ws, "other")[:input] === 1
-                @test W.query_items(ws, "input = '1'") == ["other"]
+                @test found(ws, "input = '1'") == ["other"]
             finally
                 W.close_workspace!(ws)
             end
@@ -211,7 +214,7 @@ end
                 # No wait: a script that starts right after `open_workspace` finds every item.
                 @test sort(W.items(ws)) == ["1", "2", "3", "engine", "source"]
                 @test W.label(ws, "2") == "2" && W.metadata(ws, "2")[:total] == 6
-                @test length(filter(x -> x.total == 6, ws)) == 3
+                @test length(found(ws, "total = 6")) == 3
                 settled(ws)
                 @test project.reads == 1
             finally
@@ -237,7 +240,7 @@ end
             try
                 settled(ws)
                 @test W.label(ws, "2") == "2" && W.metadata(ws, "2")[:total] == 4
-                @test sort(W.query_items(ws, "total = 4")) == ["1", "2"]
+                @test sort(found(ws, "total = 4")) == ["1", "2"]
                 @test project.reads == 1
             finally
                 W.close_workspace!(ws)
@@ -268,7 +271,7 @@ DataBrowserAPI.eager(::FallbackProject, ::EngineItem) = true
         @test timedwait(() -> W.label(ws, "only") == "only · total ?", 10) === :ok
         settled(ws)
         @test W.metadata(ws, "only") == Dict(:input => 1)
-        @test isempty(W.query_items(ws, "total = 7"))
+        @test isempty(found(ws, "total = 7"))
     finally
         W.close_workspace!(ws)
     end

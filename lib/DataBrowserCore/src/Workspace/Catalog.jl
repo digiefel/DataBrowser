@@ -1447,21 +1447,23 @@ end
 shown(items::Items, workspace::Workspace)::Int = max((@atomic items.version).generation, (@atomic workspace.shared).generation)
 
 """
-    query_items(workspace, predicate) -> Vector{String}
+    query(workspace, sql) -> DuckDB.QueryResult
 
-!!! warning "Deprecated"
-    Use [`filter`](@ref Base.filter(::Function, ::Workspace)) for conditions on ids, labels, groups,
-    tags and metadata. The tables `states`, `members` and `inputs` have no replacement yet.
+Run the SQL statement `sql` on the tables of the items of `workspace`, in `catalog.duckdb`, and
+give the result as DuckDB gives it: a Tables.jl table, which a script reads with any Tables.jl
+function, such as `DataFrame` of DataFrames.jl or `Tables.columntable`. The query reads the items as
+the workspace last published them, and waits until `catalog.duckdb` holds them.
 
-The ids of the items that satisfy `predicate`, a SQL condition on the columns `id`, `label` and one
-column for each metadata name, such as `"temperature > 300 AND sample = 'a'"`. A metadata value is
-in the column as `StructUtils.lower` gives it: numbers, strings and dates as they are, vectors
-element by element, and other values as the named tuple of their fields. A metadata name whose
-values have several types, such as an `Int` and a `String`, is a column of text, and metadata named
-`id` or `label` has no column. The query reads the items as the workspace last published them, and
-waits until `catalog.duckdb` holds them.
+```julia
+hot = DataFrame(query(workspace, "SELECT id, device FROM items WHERE temperature > 300 ORDER BY device"))
+curves = workspace[hot.id]
+```
 
-A predicate can also read the other tables of the items:
+The table `items` has one row for each item, with the columns `id`, `label`, and one column for
+each metadata name. A metadata value is in its column as `StructUtils.lower` gives it: numbers,
+strings and dates as they are, vectors element by element, and other values as the named tuple of
+their fields. A metadata name whose values have several types, such as an `Int` and a `String`, is
+a column of text, and metadata named `id` or `label` has no column. The other tables are:
 
 - `states`: the `type` of the value of each item `id`, the `state` of its latest version,
   `computed`, `errored`, `stale` or `missing` for a version never computed, and the `error` of an
@@ -1471,15 +1473,12 @@ A predicate can also read the other tables of the items:
 - `inputs`: the `input_id` of each item that the computation of an item `id` read;
 - `tags`: the `tag` of each tagged item `id`.
 
-For example, `"id IN (SELECT id FROM states WHERE state = 'errored')"` gives the items that failed.
-`catalog.duckdb` holds these tables under the schema `project <name>`, as in
-`"project RuO2".items`, and any DuckDB tool can read them while no workspace has the file
-open.
+For example, `"SELECT id FROM states WHERE state = 'errored'"` gives the items that failed, and
+`"DESCRIBE items"` the columns of the items. `catalog.duckdb` holds these tables under the schema
+`project <name>`, as in `"project RuO2".items`, and any DuckDB tool can read them while no
+workspace has the file open.
 """
-function query_items(workspace::Workspace, predicate::AbstractString)::Vector{String}
-    Base.depwarn("`query_items(workspace, predicate)` is deprecated, use `filter(f, workspace)` instead.", :query_items)
-    return query_items(written_table(workspace), predicate)
-end
+query(workspace::Workspace, sql::AbstractString)::DataBrowserCache.DuckDB.QueryResult = query(written_table(workspace), sql)
 
 # The tables of the items of `workspace`, once they hold the version and the tags that the
 # workspace published last. The writer writes at once while a query waits.
@@ -1501,15 +1500,3 @@ function written_table(workspace::Workspace)::ItemDatabase
     return fetch(items.table)
 end
 
-"""
-    query_items(workspace) -> Vector{String}
-
-!!! warning "Deprecated"
-    Use `items(workspace)`, or [`filter`](@ref Base.filter(::Function, ::Workspace)) to choose items.
-
-The ids of the items of the workspace, sorted.
-"""
-function query_items(workspace::Workspace)::Vector{String}
-    Base.depwarn("`query_items(workspace)` is deprecated, use `items(workspace)` instead.", :query_items)
-    return sort!(items(workspace))
-end

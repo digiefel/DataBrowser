@@ -159,7 +159,7 @@ DataBrowserAPI.process(project::PolicyProject, value::ComputationItem{:read}) = 
                     CW.wait_workspace_idle!(workspace)
                     @test workspace["sample"].data.signal == [2, 4, 6]
                     before = project.project.processes[]
-                    items(workspace[["sample"]])
+                    workspace[["sample"]]
                     @test project.project.processes[] == before + (retain ? 0 : 1)
                 finally
                     CW.close_workspace!(workspace)
@@ -556,7 +556,7 @@ DataBrowserAPI.storage(project::RefusingProject, ::Type{ComputationItem{:process
             workspace = CW.open_workspace(project)
             try
                 CW.wait_workspace_idle!(workspace)
-                @test_throws ErrorException items(workspace[["sample"]])
+                @test_throws ErrorException workspace[["sample"]]
             finally
                 CW.close_workspace!(workspace)
             end

@@ -2,6 +2,7 @@ using Test, DataBrowserCore, DataBrowserSources
 using DataBrowserCache: DuckDBStore
 import DataBrowserAPI as API
 import DataBrowserCore.Workspace as W
+import Tables
 
 struct GroupProject <: API.AbstractProject
     # The file that keeps the readings across openings.
@@ -126,16 +127,18 @@ total(ws, x) = get(W.metadata(ws, x), :total, nothing)
 # The id of the source group of the workspace.
 whole(ws) = API.id(only(ws.sources).source)
 share(ws, x) = get(W.metadata(ws, x), :share, nothing)
+# The ids that the SQL statement `sql` finds in the tables of the items.
+found(ws, sql) = Tables.columntable(W.query(ws, sql)).id
 
 @testset "folders and the source are groups whose group and member processes follow their files" begin
     mktempdir() do dir
         root, depot = mkpath(joinpath(dir, "files")), mkpath(joinpath(dir, "depot"))
         write_files(root)
         in_workspace(root, depot) do ws
-            @test Set(query_items(ws)) == Set([whole(ws), "files/run/a.dat", "files/run/b.dat", "files/c.dat", "files/run"])
-            @test filter(row -> isempty(row.groups), ws).id == [whole(ws)]
+            @test Set(W.items(ws)) == Set([whole(ws), "files/run/a.dat", "files/run/b.dat", "files/c.dat", "files/run"])
+            @test found(ws, "SELECT id FROM items WHERE id NOT IN (SELECT member_id FROM members)") == [whole(ws)]
             # The folder holds the readings of the files in it.
-            @test filter(row -> "files/run" in row.groups, ws).id == ["files/run/a.dat", "files/run/b.dat"]
+            @test found(ws, "SELECT member_id AS id FROM members WHERE group_id = 'files/run' ORDER BY id") == ["files/run/a.dat", "files/run/b.dat"]
             @test total(ws, whole(ws)) == 8 && total(ws, "files/run") == 4
             @test share(ws, "files/run/a.dat") == 0.125 && share(ws, "files/c.dat") == 0.5
 
@@ -233,10 +236,10 @@ end
     Base.CoreLogging.with_logger(Base.CoreLogging.NullLogger()) do; mktempdir() do dir
         root, depot = mkpath(joinpath(dir, "files")), mkpath(joinpath(dir, "depot"))
         write(joinpath(root, "a.dat"), "a 1\na 2")
-        in_workspace(ws -> (@test Set(query_items(ws)) == Set([whole(ws), "files/a.dat"]) && !isempty(workspace_status(ws).errors)), root, depot)
+        in_workspace(ws -> (@test Set(W.items(ws)) == Set([whole(ws), "files/a.dat"]) && !isempty(workspace_status(ws).errors)), root, depot)
         reads = READS[]
         in_workspace(root, depot) do ws
-            @test Set(query_items(ws)) == Set([whole(ws), "files/a.dat"]) && !isempty(workspace_status(ws).errors)
+            @test Set(W.items(ws)) == Set([whole(ws), "files/a.dat"]) && !isempty(workspace_status(ws).errors)
             @test READS[] == reads
         end
     end; end

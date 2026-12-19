@@ -8,7 +8,7 @@ current.
 
 Today the workspace saves its catalog to `catalog.lmdb` while it runs, and opening reads a part of it
 only when something needs that part. It also writes the items that each publish changes to `catalog.duckdb`, which
-`query_items` reads, and each view keeps its own order. The roadmap
+`query` reads, and each view keeps its own order. The roadmap
 item "Open a workspace with no work per item" in [0.2.3](../roadmap.md) tracks the work.
 
 ## What the user gets

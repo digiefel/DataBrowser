@@ -44,7 +44,7 @@ end
     ItemDatabase(path, schema, stamp=UInt64(0), before=typemax(Int))
 
 The tables of the items of one workspace, under the schema `schema` of the DuckDB file at `path`,
-or in memory when `path` is `nothing`, for [`query_items`](@ref) and for any DuckDB tool:
+or in memory when `path` is `nothing`, for [`query`](@ref) and for any DuckDB tool:
 
 - `item_values`: one row for each item whose latest value has a result, under the `position` of
   the item and the key of that `value`, with its `label`, and
@@ -465,13 +465,15 @@ function edit!(table::ItemDatabase, tags::AbstractDict{String,<:AbstractSet{Stri
 end
 
 """
-    query_items(table::ItemDatabase, predicate) -> Vector{String}
+    query(table::ItemDatabase, sql) -> DuckDB.QueryResult
 
-The ids of the items of `table` that satisfy `predicate`, a SQL condition on its columns, such as
-`"temperature > 300 AND sample = 'a'"`.
+Run the SQL statement `sql` on the tables of `table`, such as
+`"SELECT id FROM items WHERE temperature > 300"`, and give the whole result as DuckDB gives it.
 """
-query_items(table::ItemDatabase, predicate::AbstractString)::Vector{String} = @lock table.reading begin
-    String[String(x.id) for x in _execute_on_duckdb_threads(table.reader, "SELECT id FROM items WHERE $(predicate)")]
+query(table::ItemDatabase, sql::AbstractString)::DuckDB.QueryResult = @lock table.reading begin
+    ## DuckDB crashes Julia when a closed connection runs a query.
+    isopen(table.reader) || error("The tables of the items are closed, as their workspace is")
+    _execute_on_duckdb_threads(table.reader, sql)
 end
 
 """

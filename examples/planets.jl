@@ -91,7 +91,7 @@ register_item!(project, :star; eager=true,
 
 workspace = open_workspace(project; cache=false)
 wait_workspace_idle!(workspace)
-all_stars = sort(filter(x -> endswith(x.id, ".csv"), workspace).id)
+all_stars = sort(filter(x -> endswith(x, ".csv"), items(workspace)))
 
 over_time = @plot mapping(:data.time => "Time (days)", :data.brightness => "Brightness"; color = :star => "Star") begin
     visual(Scatter; markersize = 4)

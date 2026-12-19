@@ -36,7 +36,7 @@ register_plot!(project, :iv; label="I–V",
 
 workspace = open_workspace(project; cache=false)
 wait_workspace_idle!(workspace)
-files = sort(filter(x -> endswith(x.id, ".csv"), workspace).id)
+files = sort(filter(x -> endswith(x, ".csv"), items(workspace)))
 # The tree shows every item under its groups, and the table and the plot show the items selected
 # in it.
 tree = visualize!(workspace, TreeView(; selection=Selection(files)); id="tree")

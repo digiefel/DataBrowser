@@ -59,7 +59,7 @@ function precompile_engine()::Nothing
                 workspace = open_workspace(project)
                 wait_workspace_idle!(workspace)
                 workspace_status(workspace)
-                ids = sort!(query_items(workspace))
+                ids = sort!(Workspace.items(workspace))
                 Workspace.materialize_items(workspace, ids)
                 tree = visualize!(workspace, TreeView(); id="tree")
                 visualize!(workspace, MetadataTable(; selection=selection(tree)); id="metadata")
@@ -83,7 +83,7 @@ function precompile_engine()::Nothing
                 Workspace.post!(() -> (push!(workspace.changed, changed); nothing), workspace)
                 wait_workspace_idle!(workspace)
                 read(workspace, "view/tree/content"; count=100)
-                Workspace.materialize_items(workspace, sort!(query_items(workspace)))
+                Workspace.materialize_items(workspace, sort!(Workspace.items(workspace)))
                 close_workspace!(workspace)
             end
         finally

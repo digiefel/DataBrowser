@@ -90,7 +90,7 @@ items. As `workspace[ids]` does, `figure` waits for the items that are not compu
 and throws the error of an item that failed.
 """
 function Grafico.figure(plot::RegisteredPlot, workspace::Workspace.Workspace, ids::AbstractVector{<:AbstractString})
-    data = DataBrowserAPI.data(workspace[ids])
+    data = DataBrowserAPI.data.(workspace[ids])
     metadata = [DataBrowserAPI.metadata(workspace, x) for x in ids]
     figure = plot.setup(data, metadata)
     plot.draw(data, metadata, figure)
@@ -107,7 +107,7 @@ still takes the items, so that an edit in the plot editor, such as a mapping of 
 them in the same figure.
 """
 Grafico.figure(plot::Graphic, workspace::Workspace.Workspace, ids::AbstractVector{<:AbstractString}) =
-    reads_items(plot) ? Grafico.figure(plot, workspace[ids]) : Grafico.figure(plot)
+    reads_items(plot) ? with(() -> Grafico.figure(plot, workspace[ids]), DRAWN_IN => workspace) : Grafico.figure(plot)
 
 # Whether a plot made by `@plot` draws the items of a view: when it reads their paths, such as
 # `:data.V`, or has no data of its own.

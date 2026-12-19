@@ -131,7 +131,7 @@ function _precompile_engine()::Nothing
             wait_workspace_idle!(workspace)
             workspace_status(workspace)
             ids = sort!(items(workspace))
-            items(workspace[ids])
+            workspace[ids]
             _precompile_browser(workspace, ids)
             select!(views(workspace)["tree"], filter(endswith(".csv"), ids)[1:2])
             _precompile_plot(workspace)
@@ -139,7 +139,7 @@ function _precompile_engine()::Nothing
             # Open the folder again: now the items come from the cache.
             workspace = open_workspace(project)
             wait_workspace_idle!(workspace)
-            items(workspace[items(workspace)])
+            workspace[items(workspace)]
             close_workspace!(workspace)
         end
     finally

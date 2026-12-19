@@ -1,6 +1,6 @@
 """
-The stores that keep the results of computations, `MemoryCache` and `DuckDBStore`, and the queries
-of the metadata of items, `query_items`.
+The stores that keep the results of computations, `MemoryCache` and `DuckDBStore`, and the tables
+of the items that `query` reads.
 """
 module DataBrowserCache
 
@@ -25,7 +25,7 @@ include("query.jl")
 export MemoryCache,
     DuckDBStore,
     ProjectCacheSchemaError,
-    query_items,
+    query,
     read_tables,
     checkpoint!,
     set_cache_memory_limit!

@@ -2,6 +2,7 @@ using Test, DataBrowserCore, DataBrowserSources
 using DataBrowserCache: DuckDBStore
 import DataBrowserAPI as API
 import DataBrowserCore.Workspace as W
+import Tables
 
 # Memberships stated from both sides: a point names its groups with `groups`, a bag lists its
 # members with `members`, and a mark is a group that states none of its own. Each line of a file
@@ -98,7 +99,7 @@ function memberships(f; depot=mktempdir(), root=mkpath(joinpath(depot, "files"))
 end
 
 # The ids of the members of `group`, sorted.
-held(ws, group) = sort(filter(row -> group in row.groups, ws).id)
+held(ws, group) = sort(Tables.columntable(W.query(ws, "SELECT member_id FROM members WHERE group_id = '$group'")).member_id)
 value(ws, x) = haskey(ws, x) ? API.data(ws[x]) : nothing
 listed(ws, x) = value(ws, x * ":names")
 settles(f) = timedwait(f, 20) === :ok
@@ -219,7 +220,7 @@ const SESSION_PROJECT = """
         workspace = open_workspace(SessionProject(root))
         try
             wait_workspace_idle!(workspace; timeout=120)
-            return [sort(filter(row -> group in row.groups, workspace).id) for group in ("P", "P/1")]
+            return [held(workspace, group) for group in ("P", "P/1")]
         finally
             close_workspace!(workspace)
         end
