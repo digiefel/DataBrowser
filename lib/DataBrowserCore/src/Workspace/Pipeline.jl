@@ -147,7 +147,7 @@ function upsert_source_item!(workspace::Workspace, opened::OpenSource, source_it
     catalog.fingerprint[x] = at
     want!(catalog, c, 0x02)
     ## Before its read has a result, a source item has the label that the source gives it.
-    catalog.versions.latest[x] == c && catalog.value[x] == NO_ITEM && (push!(catalog.placeholders, x => label(source_item)); push!(workspace.changed, x))
+    catalog.versions.latest[x] == c && catalog.value[x] == NO_ITEM && (row!(catalog, x, NO_ITEM, label(source_item)); push!(workspace.changed, x))
     return nothing
 end
 
@@ -176,7 +176,7 @@ function read_source!(workspace::Workspace, opened::OpenSource, ids::Vector{Stri
         isequal(catalog.source_item[x], ids) || (catalog.source_item[x] = ids)
         catalog.fingerprint[x] = stable_hash(join(ids, '\n'))
     end
-    push!(catalog.placeholders, x => label(opened.source))
+    catalog.value[x] == NO_ITEM && row!(catalog, x, NO_ITEM, label(opened.source))
     push!(workspace.changed, x)
     catalog.read[x] == NO_COMPUTATION ? add_read!(workspace, x) : at == catalog.fingerprint[x] || mark_stale!(workspace, catalog.read[x])
     ## It runs before the reads queued earlier, which the queue takes last in first out, so that
@@ -478,7 +478,7 @@ function replace_outputs!(workspace::Workspace, c::ComputationKey, outs::Union{N
         catalog.value_groups[v] = out.groups
         catalog.value_eager[v] = out.eager
         set_parent!(workspace, v, isempty(out.parent) ? NO_ID : get!(catalog.ids, out.parent), out.parentindices)
-        push!(catalog.value_rows, v => (out.label => out.metadata))
+        row!(catalog, x, v, out.label, out.metadata)
         push!(catalog.hashed, v.index)
         if at === nothing || catalog.value_hash[v] != out.hash
             at === nothing || count_root!(workspace, v, false)
@@ -815,7 +815,6 @@ function free_value!(workspace::Workspace, v::ItemKey)::Nothing
     end
     set_parent!(workspace, v, NO_ID, NO_PARENTINDICES)
     forget!(workspace, catalog.value_type[v], catalog.value_revision[v])
-    push!(catalog.value_rows, v => nothing)
     catalog.value_hash[v] = 0
     push!(catalog.hashed, v.index)
     for column in (catalog.maker, catalog.value_type, catalog.type_number, catalog.value_members, catalog.value_groups,
@@ -958,11 +957,14 @@ function sync_item_row!(workspace::Workspace, x::IdKey)::Nothing
     catalog = workspace.catalog
     v = latest_value(workspace, x)
     version = catalog.versions.latest[x]
+    ## `catalog.duckdb` keeps the row of one value of each item: an item that falls back to an
+    ## older value, as when a `process` method goes away, has that value described again.
+    v == catalog.value[x] || v == NO_ITEM || get(catalog.made_rows, x, NO_ITEM) == v || describe_again!(workspace, v)
     catalog.value[x] = v
     ## Before its read has a result, a source item, or the source, has the label that the source
     ## gives it, which `read!` gave a source item; an item with a value has the label of the value.
     item = catalog.source_item[x]
-    v == NO_ITEM && !(item isa Type) && push!(catalog.placeholders, x => item isa AbstractDataSource ? label(item) : catalog.ids[x])
+    v == NO_ITEM && !(item isa Type) && row!(catalog, x, NO_ITEM, item isa AbstractDataSource ? label(item) : catalog.ids[x])
     type = v == NO_ITEM ? Any : catalog.value_type[v]
     ## The rows of the members of a group hold its kind (see `placement`).
     haskey(catalog.members, x) && group_kind(workspace, type) != group_kind(workspace, catalog.type[x]) &&
@@ -972,6 +974,25 @@ function sync_item_row!(workspace::Workspace, x::IdKey)::Nothing
     source == catalog.source[x] || (catalog.source[x] = source; push!(catalog.joins, x))
     push!(workspace.changed, x)
     push!(catalog.restates, x)
+    return nothing
+end
+
+# Make the row of `catalog.duckdb` of the item `x`: the label and the metadata of its value `v`, or
+# for `NO_ITEM` its label while it has no value (see `hand_rows!`).
+function row!(catalog::Catalog, x::IdKey, v::ItemKey, text::AbstractString, metadata::Dict{Symbol,Any}=NO_METADATA)::Nothing
+    push!(catalog.value_rows, x => (v => (String(text) => metadata)))
+    catalog.made_rows[x] = v
+    return nothing
+end
+
+# Make the computation that gave the value `v` describe its values again, without running: its
+# description revision then differs (see `build_job`).
+function describe_again!(workspace::Workspace, v::ItemKey)::Nothing
+    catalog = workspace.catalog
+    c = catalog.maker[v]
+    (c == NO_COMPUTATION || catalog.described[c] == 0) && return nothing
+    catalog.described[c] = 0
+    mark_stale!(workspace, c; downstream=false)
     return nothing
 end
 

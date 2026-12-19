@@ -25,7 +25,7 @@ using DataBrowserAPI: metadata_dict
 
 using DataBrowserCache: ProjectCacheSchemaError, MemoryCache, drop!, safe_copy
 import DataBrowserCache
-import DataBrowserCache: query_items, read_tables, checkpoint!, edit!, ItemDatabase, ItemRow, ValueRow, ValueEdit, read_values, read_labels, saved_values, metadata_types
+import DataBrowserCache: query_items, read_tables, checkpoint!, edit!, ItemDatabase, ItemRow, ValueRow, ValueEdit, read_values, saved_values, metadata_types
 import DataBrowserAnnotations: Tags
 import DataBrowserAnnotations.Tags: Tag, TagState, Untagged
 import ..DataBrowserCore
@@ -231,9 +231,9 @@ function Catalog()
         type_counts=TypeCounts[],
         unfinished=Int32[],
         hashed=BitSet(),
-        value_rows=Pair{ItemKey,Union{Nothing,ValueRow}}[],
-        placeholders=Pair{IdKey,String}[],
+        value_rows=Pair{IdKey,Pair{ItemKey,ValueRow}}[],
         linked=Set{IdKey}(),
+        made_rows=Dict{IdKey,ItemKey}(),
         eager=ComputationKey[],
         running=column(Bool, false, ComputationKey),
         again=column(Bool, false, ComputationKey),
@@ -360,15 +360,12 @@ mutable struct Items
     linked::Set{IdKey}
     written::Int
     queries::Int
-    ## Under `lock`: the labels and the metadata of the values, and the labels of the items without
-    ## a value, that the bookkeeper handed to the writer of `catalog.duckdb` and that it has not
-    ## written yet, and those that it writes now; a reader finds them there first (see `value_rows`).
-    ## Each item has at most one such row, of its latest value, and a value without a row is one to
-    ## delete.
-    rows::Dict{IdKey,Pair{ItemKey,Union{Nothing,ValueRow}}}
-    writing::Dict{IdKey,Pair{ItemKey,Union{Nothing,ValueRow}}}
-    labels::Dict{IdKey,String}
-    writing_labels::Dict{IdKey,String}
+    ## Under `lock`: the rows of `catalog.duckdb` that the bookkeeper handed to its writer and that
+    ## it has not written yet, and those that it writes now, by item; a reader finds them there first
+    ## (see `item_rows`). Each is the key of the latest value of the item and the label and the
+    ## metadata of that value; or `NO_ITEM` and the label of an item without a value.
+    rows::Dict{IdKey,Pair{ItemKey,ValueRow}}
+    writing::Dict{IdKey,Pair{ItemKey,ValueRow}}
     ## What a generation of this session adds to in `catalog.duckdb`, so that it is higher than those
     ## of earlier sessions; and the generation there of the last transaction (see `item_table`).
     const base::Int
@@ -379,8 +376,8 @@ mutable struct Items
 end
 Items(catalog::Catalog, table::Task, base::Int, saved::Int) = (lock = ReentrantLock(); Items(Version(catalog, catalog.errors, WorkspaceCounts(), 0), lock, Threads.Condition(lock),
     Dict{Any,@NamedTuple{selection::Any, generation::Int, asked::Float64}}(), Set{IdKey}(), Set{IdKey}(), Base.Event(true), 0, 0, false, 0.0, false,
-    table, Set{IdKey}(), Set{IdKey}(), -1, 0, Dict{IdKey,Pair{ItemKey,Union{Nothing,ValueRow}}}(), Dict{IdKey,Pair{ItemKey,Union{Nothing,ValueRow}}}(),
-    Dict{IdKey,String}(), Dict{IdKey,String}(), base, saved, false))
+    table, Set{IdKey}(), Set{IdKey}(), -1, 0, Dict{IdKey,Pair{ItemKey,ValueRow}}(), Dict{IdKey,Pair{ItemKey,ValueRow}}(),
+    base, saved, false))
 
 """
 A function that [`subscribe`](@ref) registered for the value at an address. `close(subscription)`

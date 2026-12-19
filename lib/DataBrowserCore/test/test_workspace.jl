@@ -248,6 +248,41 @@ end
     end
 end
 
+const LOST_COUNT = Ref(1)
+lost_count() = LOST_COUNT[]
+struct LostProject <: AbstractProject end
+DataBrowserAPI.project_name(::LostProject) = "lost"
+DataBrowserAPI.sources(::LostProject) = [EngineSource("engine", 1, false)]
+DataBrowserAPI.read(::LostProject, ::EngineSource, ::EngineSourceItem) = EngineItem("source", (x=[lost_count()],), Dict())
+DataBrowserAPI.storage(::LostProject, ::Type{<:EngineItem}) = DuckDBStore(joinpath(dirname(Base.active_project()), "values.duckdb"))
+DataBrowserAPI.process(::LostProject, i::EngineItem{:read}) =
+    [EngineItem{:processed}(string(n), (x=[n],), Dict(:n => n)) for n in 1:only(i.data.x)]
+DataBrowserAPI.eager(::LostProject, ::EngineItem) = true
+
+@testset "a lost catalog.duckdb and code changed while the workspace was closed run the changed code" begin
+    mktempdir() do depot
+        Base.set_active_project(joinpath(depot, "Project.toml"))
+        try
+            ws = W.open_workspace(LostProject())
+            settled(ws)
+            folder = ws.folder
+            W.close_workspace!(ws)
+            rm(joinpath(folder, W.QUERY_FILENAME))
+            @eval lost_count() = 2
+            ws = W.open_workspace(LostProject())
+            try
+                settled(ws)
+                @test items_of(ws) == ["1", "2", "source"]
+                @test W.metadata(ws, "2")[:n] == 2
+            finally
+                W.close_workspace!(ws)
+            end
+        finally
+            Base.set_active_project(ENVIRONMENT)
+        end
+    end
+end
+
 struct FallbackProject <: AbstractProject end
 DataBrowserAPI.project_name(::FallbackProject) = "fallback"
 DataBrowserAPI.sources(::FallbackProject) = [EngineSource("engine", 1, false)]

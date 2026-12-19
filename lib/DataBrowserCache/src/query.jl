@@ -1,9 +1,7 @@
 """
 One row of the table `states` of an [`ItemDatabase`](@ref), with its rows in the tables `members`
-and `inputs`: the id of an item; `value`, the key of its latest value that has a result, which
-names the row of the table `item_values` with its label and metadata, or 0 while it has none;
-`label`, the label of the item while it has no such value, or `missing` to keep the label that the
-table has; the type of the value, the state of the latest version and its error; where the tree
+and `inputs`: the id of an item; `value`, the key of its latest value that has a result, or 0
+while it has none; the type of the value, the state of the latest version and its error; where the tree
 views show the item; its position in the order in which the items came to the workspace; the kind
 of its value, whether that value is a group and whether the project groups by its kind; the ids of
 its groups, each with whether it is one of the nearest; the kinds of the nearest groups; and the
@@ -11,7 +9,7 @@ ids of the items that its computation read. When `groups` and `inputs` are `noth
 the item in `members` and `inputs` stay as they are. `error` is `missing` unless the item failed, `kind`
 unless the value is an item, and `group_kinds` unless the item is in a group whose value has a kind.
 """
-const ItemRow = @NamedTuple{id::String, value::Int, label::Union{Missing,String}, type::String, state::String,
+const ItemRow = @NamedTuple{id::String, value::Int, type::String, state::String,
     error::Union{Missing,String}, shelf::String, position::Int, kind::Union{Missing,String}, group::Bool, groupby::Bool,
     groups::Union{Nothing,Vector{Pair{String,Bool}}}, group_kinds::Union{Missing,String}, inputs::Union{Nothing,Vector{String}}}
 
@@ -23,11 +21,11 @@ const ValueRow = Pair{String,Dict{Symbol,Any}}
 
 """
 A change of the table `item_values` of an [`ItemDatabase`](@ref): the position of an item (see
-[`ItemRow`](@ref)), the key of its latest value, and the [`ValueRow`](@ref) of that value, which
-replaces the row of the item, or `nothing`, which deletes the row of the item if it holds that
-value.
+[`ItemRow`](@ref)), the key of its latest value, or 0 while it has none, and the
+[`ValueRow`](@ref) of that value, or the label of the item without metadata while it has none,
+which replaces the row of the item.
 """
-const ValueEdit = Tuple{Int,Int,Union{Nothing,ValueRow}}
+const ValueEdit = Tuple{Int,Int,ValueRow}
 
 """
 The metadata columns of the table `item_values`: each [`MetadataColumn`](@ref) by its name in the
@@ -46,13 +44,13 @@ end
 The tables of the items of one workspace, under the schema `schema` of the DuckDB file at `path`,
 or in memory when `path` is `nothing`, for [`query_items`](@ref) and for any DuckDB tool:
 
-- `item_values`: one row for each item whose latest value has a result, under the `position` of
-  the item and the key of that `value`, with its `label`, and
+- `item_values`: one row for each item, under the `position` of the item and the key of its latest
+  `value` that has a result, with the `label` and the metadata of that value; or, while the item
+  has no such value, under the `value` 0, with the label that it has meanwhile, and
   one column for each metadata name and Julia type of its values, named as `temperature::Core.Int64`,
   which holds the values as `StructUtils.lower` gives them; `metadata_columns` lists these columns;
 - `states`: one row for each item, with the columns `id`; `value`, the key of its latest value
-  that has a result, or `NULL`; `label`, the label of the item
-  while it has no such value; `type`, `state`, `error`; `shelf`,
+  that has a result, or `NULL`; `type`, `state`, `error`; `shelf`,
   where the tree views show the item: `tree`, `inbox` for a source item whose read has given no
   result yet, `failed` for one whose read failed, and `assigned` for an item that a script or a
   view assigns; `position`, its position in the order in which the items came to the workspace;
@@ -100,12 +98,12 @@ mutable struct ItemDatabase
     recent::Int
 end
 
-const STATES_COLUMNS = "id VARCHAR, value BIGINT, label VARCHAR, type VARCHAR, state VARCHAR, error VARCHAR, shelf VARCHAR, position BIGINT, kind VARCHAR, \"group\" BOOLEAN, groupby BOOLEAN, group_kinds VARCHAR"
+const STATES_COLUMNS = "id VARCHAR, value BIGINT, type VARCHAR, state VARCHAR, error VARCHAR, shelf VARCHAR, position BIGINT, kind VARCHAR, \"group\" BOOLEAN, groupby BOOLEAN, group_kinds VARCHAR"
 const MEMBERS_COLUMNS = "group_id VARCHAR, member_id VARCHAR, nearest BOOLEAN"
 
 # The format of the tables, which they save with their stamp, so that opening empties tables of
 # another format. Change it with the columns of the tables.
-const TABLES_FORMAT = UInt64(7)
+const TABLES_FORMAT = UInt64(8)
 
 # The table `recent` loses its older rows when it has more than this.
 const RECENT_ROWS = 100_000
@@ -169,7 +167,7 @@ function _items_view_sql(known::ValueColumns)::String
         name = known.columns[column].metadata
         name in (:id, :label) || push!(get!(Vector{Symbol}, names, name), column)
     end
-    parts = String["s.id", "coalesce(v.label, s.label, s.id) AS label"]
+    parts = String["s.id", "coalesce(v.label, s.id) AS label"]
     for (name, found) in names
         cells = String["v." * _quote_identifier(String(column)) for column in found]
         sqls = unique(String[known.columns[column].sql for column in found])
@@ -178,7 +176,7 @@ function _items_view_sql(known::ValueColumns)::String
             "coalesce($(join(("CAST($c AS VARCHAR)" for c in cells), ", ")))"
         push!(parts, "$cell AS $(_quote_identifier(String(name)))")
     end
-    return "CREATE OR REPLACE VIEW items AS SELECT $(join(parts, ", ")) FROM states s LEFT JOIN item_values v ON v.position = s.position AND v.value = s.value"
+    return "CREATE OR REPLACE VIEW items AS SELECT $(join(parts, ", ")) FROM states s LEFT JOIN item_values v ON v.position = s.position AND v.value = coalesce(s.value, 0)"
 end
 
 # Add to `item_values` a column for each metadata name and type of `values` that it has no column
@@ -188,7 +186,7 @@ end
 function _add_value_columns!(table::ItemDatabase, values, generation::Int)::ValueColumns
     connection, known = table.writer, @atomic table.columns
     columns, typed, order, changed = known.columns, known.typed, known.order, false
-    for (_, _, row) in values, (name, value) in (row === nothing ? () : last(row))
+    for (_, _, row) in values, (name, value) in last(row)
         T = typeof(value)
         (value === missing || haskey(typed, (name, T)) || (name, T) in table.refused) && continue
         if !changed
@@ -250,7 +248,6 @@ function edit!(table::ItemDatabase, values::AbstractVector{ValueEdit},
     ## rows go to such tables first, where those columns are text, and then to the tables of the
     ## schema.
     _run(connection, "CREATE OR REPLACE TEMP TABLE edited (id VARCHAR, linked BOOLEAN)")
-    _run(connection, "CREATE OR REPLACE TEMP TABLE edited_values (position BIGINT, value BIGINT)")
     _run(connection, "CREATE OR REPLACE TEMP TABLE staged_members ($MEMBERS_COLUMNS)")
     _run(connection, "CREATE OR REPLACE TEMP TABLE staged_inputs (id VARCHAR, input_id VARCHAR)")
     _run(connection, "CREATE OR REPLACE TEMP TABLE staged_states ($STATES_COLUMNS)")
@@ -264,17 +261,8 @@ function edit!(table::ItemDatabase, values::AbstractVector{ValueEdit},
             DuckDB.end_row(appender)
         end
     end
-    _append_table!(connection, "edited_values") do appender
-        for (position, value, row) in values
-            row === nothing || continue
-            DuckDB.append(appender, position)
-            DuckDB.append(appender, value)
-            DuckDB.end_row(appender)
-        end
-    end
     _append_table!(connection, "staged_values") do appender
         for (position, value, row) in values
-            row === nothing && continue
             DuckDB.append(appender, position)
             DuckDB.append(appender, value)
             DuckDB.append(appender, first(row))
@@ -300,7 +288,7 @@ function edit!(table::ItemDatabase, values::AbstractVector{ValueEdit},
     _append_table!(connection, "staged_states") do appender
         for (_, row) in rows
             row === nothing && continue
-            foreach(x -> DuckDB.append(appender, x), (row.id, row.value == 0 ? missing : row.value, row.label, row.type, row.state,
+            foreach(x -> DuckDB.append(appender, x), (row.id, row.value == 0 ? missing : row.value, row.type, row.state,
                 row.error, row.shelf, row.position, row.kind, row.group, row.groupby, row.group_kinds))
             DuckDB.end_row(appender)
         end
@@ -316,11 +304,8 @@ function edit!(table::ItemDatabase, values::AbstractVector{ValueEdit},
             _run(connection, "UPDATE written SET since = greatest(since, $through)")
             recent = only(_execute_on_duckdb_threads(connection, "SELECT count(*) AS n FROM recent")).n
         end
-        ## A row without a label keeps the label that the item had.
-        _run(connection, "UPDATE staged_states SET label = s.label FROM states s WHERE staged_states.label IS NULL AND s.id = staged_states.id")
         ## Each item has one row, of its latest value.
         _run(connection, "DELETE FROM item_values WHERE position IN (SELECT position FROM staged_values)")
-        _run(connection, "DELETE FROM item_values USING edited_values e WHERE item_values.position = e.position AND item_values.value = e.value")
         removed == 0 || _run(connection, "DELETE FROM item_values WHERE position IN " *
             "(SELECT position FROM states WHERE id IN (SELECT id FROM edited EXCEPT SELECT id FROM staged_states))")
         _run(connection, "INSERT INTO item_values BY NAME SELECT position, value, label" * join(", " * (_nested_sql(known.columns[column].sql) ?
@@ -353,10 +338,10 @@ end
 """
     read_values(table::ItemDatabase, positions, keys) -> Dict{Int,ValueRow}
 
-The label and the metadata of the value of each key of `keys`, by its key, as the last commit of
-`table` has them, for the items at the same places in `positions`. A value is left out when the row
-of its item holds another value, or when the item has no row; so is metadata whose type is not
-loaded.
+The row of `item_values` of each item of `positions`, by its position, as the last commit of
+`table` has it, when the row holds the value with the key at the same place in `keys`, or 0 for the
+label of an item without a value. An item whose row holds another value, or that has no row, is
+left out; so is metadata whose type is not loaded.
 """
 function read_values(table::ItemDatabase, positions::AbstractVector{<:Integer}, keys::AbstractVector{<:Integer})::Dict{Int,ValueRow}
     found = Dict{Int,ValueRow}()
@@ -370,17 +355,17 @@ function read_values(table::ItemDatabase, positions::AbstractVector{<:Integer}, 
             ## A column that the writer adds meanwhile is read again with the rows that need it.
             known = @atomic table.columns
             stored = Symbol[column for column in known.order if known.columns[column].type !== nothing]
-            result = _execute_on_duckdb_threads(connection, "SELECT v.value, v.label" *
+            result = _execute_on_duckdb_threads(connection, "SELECT v.position, v.label" *
                 join(", v." * _quote_identifier(String(column)) for column in stored) *
                 " FROM item_values v JOIN _keys k ON v.position = k.position AND v.value = k.value")
             cells = try Tables.columntable(result) finally DBInterface.close!(result) end
             (@atomic table.columns) === known || continue
-            dicts = Dict{Symbol,Any}[Dict{Symbol,Any}() for _ in cells.value]
+            dicts = Dict{Symbol,Any}[Dict{Symbol,Any}() for _ in cells.position]
             for column in stored
                 _cells!(dicts, getproperty(cells, column), known.columns[column].type, known.columns[column].metadata)
             end
-            for (key, label, dict) in zip(cells.value, cells.label, dicts)
-                found[Int(key)] = String(label) => dict
+            for (position, label, dict) in zip(cells.position, cells.label, dicts)
+                found[Int(position)] = String(label) => dict
             end
             return found
         end
@@ -390,8 +375,8 @@ end
 """
     saved_values(table::ItemDatabase, positions, keys) -> Set{Int}
 
-The keys among `keys` whose items, at the same places in `positions`, have a row of that value in
-the table `item_values` of the last commit of `table`.
+The positions among `positions` whose items have a row in the table `item_values` of the last
+commit of `table` that holds the value with the key at the same place in `keys`.
 """
 function saved_values(table::ItemDatabase, positions::AbstractVector{<:Integer}, keys::AbstractVector{<:Integer})::Set{Int}
     found = Set{Int}()
@@ -400,35 +385,9 @@ function saved_values(table::ItemDatabase, positions::AbstractVector{<:Integer},
         connection = table.reader
         isopen(connection) || error("The tables of the items are closed, as their workspace is")
         _stage_keys!(connection, positions, keys)
-        result = _execute_on_duckdb_threads(connection, "SELECT v.value FROM item_values v JOIN _keys k ON v.position = k.position AND v.value = k.value")
+        result = _execute_on_duckdb_threads(connection, "SELECT v.position FROM item_values v JOIN _keys k ON v.position = k.position AND v.value = k.value")
         cells = try Tables.columntable(result) finally DBInterface.close!(result) end
-        foreach(key -> push!(found, Int(key)), cells.value)
-    end
-    return found
-end
-
-"""
-    read_labels(table::ItemDatabase, ids) -> Dict{String,String}
-
-The label of each item of `ids` that has no value with a result, as the last commit of `table` has
-it, by its id. An item without such a label is left out.
-"""
-function read_labels(table::ItemDatabase, ids::AbstractVector{<:AbstractString})::Dict{String,String}
-    found = Dict{String,String}()
-    isempty(ids) && return found
-    @lock table.reading begin
-        connection = table.reader
-        isopen(connection) || error("The tables of the items are closed, as their workspace is")
-        _run(connection, "CREATE OR REPLACE TEMP TABLE _ids (id VARCHAR)")
-        _append_table!(connection, "_ids") do appender
-            for x in ids
-                DuckDB.append(appender, String(x))
-                DuckDB.end_row(appender)
-            end
-        end
-        result = _execute_on_duckdb_threads(connection, "SELECT id, label FROM states WHERE label IS NOT NULL AND id IN (SELECT id FROM _ids)")
-        cells = try Tables.columntable(result) finally DBInterface.close!(result) end
-        foreach(((x, text),) -> found[String(x)] = String(text), zip(cells.id, cells.label))
+        foreach(position -> push!(found, Int(position)), cells.position)
     end
     return found
 end

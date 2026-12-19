@@ -1314,11 +1314,9 @@ end
 function write_items!(workspace::Workspace, version::Version, unwritten::Set{IdKey}, linked::Set{IdKey}, unknown::Vector{String}=String[])::Nothing
     catalog, columns, items = version.catalog, version.columns, workspace.items
     ## The rows that wait move to `writing`, where readers find them until the commit.
-    values, labels = @lock items.lock begin
+    values = @lock items.lock begin
         items.writing, items.rows = items.rows, items.writing
-        items.writing_labels, items.labels = items.labels, items.writing_labels
-        union!(unwritten, keys(items.writing_labels))
-        items.writing, items.writing_labels
+        items.writing
     end
     rows = Pair{String,Union{Nothing,ItemRow}}[x => nothing for x in unknown]
     ## Printing a type takes microseconds, so each type is printed once.
@@ -1331,14 +1329,14 @@ function write_items!(workspace::Workspace, version::Version, unwritten::Set{IdK
         ## The groups of the item and the items whose versions the computation read, only when they
         ## changed. Another task changes the edges meanwhile, and a change of the edges of `c` marks
         ## the item as linked again, which writes these rows again.
-        groups, kinds = placement(workspace, catalog, n)
+        groups, kinds = placement(workspace, catalog, n; listed=n in linked)
         inputs = n in linked ? unique!(String[columns.id[catalog.target[catalog.edge_input[e]]] for e in input_edges(catalog, c)
             if catalog.target[catalog.edge_input[e]] != n]) : nothing
         T = columns.type[n]
         kind = T <: AbstractDataItem ? String(DataBrowserAPI.label(T)) : missing
-        push!(rows, x => ItemRow((x, Int(columns.value[n].index), get(labels, n, missing), get!(() -> string(T), type_names, T),
+        push!(rows, x => ItemRow((x, Int(columns.value[n].index), get!(() -> string(T), type_names, T),
             state_names[state], error, shelf_name(catalog, n), Int(n.index), kind, T <: AbstractGroup, kind !== missing && groups_by(workspace, T),
-            inputs === nothing ? nothing : groups, kinds, inputs)))
+            groups, kinds, inputs)))
     end
     latest = ValueEdit[(Int(x.index), Int(v.index), row) for (x, (v, row)) in values]
     table = fetch(items.table)
@@ -1347,40 +1345,26 @@ function write_items!(workspace::Workspace, version::Version, unwritten::Set{IdK
         edit!(table, latest, rows; generation, kept=catalog_file === nothing ? typemax(Int) : @atomic catalog_file.generation)
         @atomic items.saved = generation
     end
-    ## An id whose latest value has no row, as when it falls back to an older value, describes
-    ## that value again.
-    describe_lost!(workspace, version, table, unwritten, values)
-    @lock items.lock (empty!(items.writing); empty!(items.writing_labels))
+    @lock items.lock empty!(items.writing)
     return nothing
 end
 
 # The latest values in `version` of the items `idkeys` that have no row in `table`, nor one that
-# waits for its writer: after a session that ended before the writer wrote them, when `table` is
-# new, or when an id falls back to an older value, whose row was deleted when a later value
-# replaced it. Their computations become stale, and describe the values again.
+# waits for its writer, as after a session that ended before the writer wrote them, or when `table`
+# is new: their computations describe them again.
 function describe_lost!(workspace::Workspace, version::Version, table::ItemDatabase, idkeys, written)::Nothing
     items, value = workspace.items, version.columns.value
     handed(rows, n) = (entry = get(rows, n, nothing); entry !== nothing && first(entry) == value[n])
     found = IdKey[n for n in idkeys if value[n] != NO_ITEM && !handed(written, n)]
     isempty(found) && return nothing
     saved = saved_values(table, Int[n.index for n in found], Int[value[n].index for n in found])
-    lost = @lock items.lock ItemKey[value[n] for n in found if !(Int(value[n].index) in saved) && !handed(items.rows, n) && !handed(items.writing, n)]
+    lost = @lock items.lock ItemKey[value[n] for n in found if !(Int(n.index) in saved) && !handed(items.rows, n) && !handed(items.writing, n)]
     isempty(lost) && return nothing
-    describe = function ()
+    post!(workspace) do
         catalog = workspace.catalog
-        for v in lost
-            c = catalog.maker[v]
-            ## The id may have a newer value by now, which has its own row.
-            ## A computation that describes its values again already has a description revision of 0.
-            (c == NO_COMPUTATION || catalog.value[catalog.idkey[v]] != v || catalog.described[c] == 0) && continue
-            ## The revision of the description differs, so the job only describes the values again.
-            catalog.described[c] = 0
-            mark_stale!(workspace, c; downstream=false)
-        end
+        ## An item may have a newer value by now, which has its own row.
+        foreach(v -> catalog.value[catalog.idkey[v]] == v && describe_again!(workspace, v), lost)
     end
-    ## Once the workspace closes, its bookkeeper has stopped, and the stale computations are saved
-    ## with the catalog for the next opening.
-    @lock(items.lock, items.closed) ? describe() : post!(describe, workspace)
     return nothing
 end
 
@@ -1402,6 +1386,9 @@ const ORDERS_INTERVAL = 10.0
 # two writes.
 function write_items!(items::Items, workspace::Workspace)::Nothing
     tags, unwritten, linked, wrote = nothing, Set{IdKey}(), Set{IdKey}(), time()
+    ## The sets of changed items that the writer takes, and empty ones that take their place, so that
+    ## no set grows again from empty at each write.
+    spare_unwritten, spare_linked = Set{IdKey}(), Set{IdKey}()
     try
         table = fetch(items.table)
         lagging, unknown = unwritten_items(workspace, table)
@@ -1414,18 +1401,19 @@ function write_items!(items::Items, workspace::Workspace)::Nothing
         while true
             ## The version, its changed items and the tags, together.
             version, unwritten, linked, shared = @lock items.lock begin
-                while !items.closed && (isempty(items.unwritten) && isempty(items.rows) && isempty(items.labels) &&
+                while !items.closed && (isempty(items.unwritten) && isempty(items.rows) &&
                         (@atomic workspace.shared).tags === tags && items.written >= shown(items, workspace) ||
                         items.working && items.queries == 0 && length(items.rows) < workspace.config.store_write_item_limit &&
                         time() - wrote < WRITE_INTERVAL)
                     wait(items.published)
                 end
                 items.closed && return nothing
-                (@atomic items.version), (found = items.unwritten; items.unwritten = Set{IdKey}(); found),
-                    (found = items.linked; items.linked = Set{IdKey}(); found), (@atomic workspace.shared)
+                (@atomic items.version), (found = items.unwritten; items.unwritten = spare_unwritten; found),
+                    (found = items.linked; items.linked = spare_linked; found), (@atomic workspace.shared)
             end
             wrote = time()
             write_items!(workspace, version, unwritten, linked, unknown)
+            spare_unwritten, spare_linked = empty!(unwritten), empty!(linked)
             empty!(unknown)
             shared.tags === tags || edit!(table, (tags = shared.tags).assignments)
             working = @lock items.lock (items.written = max(version.generation, shared.generation); notify(items.published); items.working)
