@@ -1918,6 +1918,8 @@ end
 # The columns of a payload just read, as a `container`. The columns are new arrays that nothing
 # else holds, so a container type may take them without copying them.
 materialized(container, columns) = Tables.materializer(container)(columns)
+# `DataFrame(columns)` copies each column by default, which doubles the memory a read fills.
+materialized(::Type{<:DataFrame}, columns) = DataFrame(columns; copycols=false)
 
 function Base.read(
     store::TabularFamilyStore,

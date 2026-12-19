@@ -6,10 +6,8 @@ import Dates
 using SHA: sha1
 import Revise
 import InteractiveUtils
-import StructArrays, Tables
+import Tables
 import FileWatching, JSON, LMDB, StructUtils, TOML
-using PrettyTables: @text__no_horizontal_lines, @text__no_vertical_lines, TextTableFormat, pretty_table
-using StructArrays: LazyRow, LazyRows, StructArray
 using DataBrowserAPI: @timed_dbg
 using CancellationTokens:
     CancellationToken,
@@ -21,11 +19,12 @@ using CancellationTokens:
 
 using Base.ScopedValues: ScopedValue, with
 using ..CodeRevisions: CodeRevision, code_revision
+import ..CodeRevisions
 using DataBrowserAPI: metadata_dict
 
 using DataBrowserCache: ProjectCacheSchemaError, MemoryCache, drop!, safe_copy
 import DataBrowserCache
-import DataBrowserCache: query_items, read_tables, checkpoint!, edit!, ItemDatabase, ItemRow, ValueRow, ValueEdit, read_values, saved_values, metadata_types
+import DataBrowserCache: query, read_tables, checkpoint!, edit!, ItemDatabase, ItemRow, ValueRow, ValueEdit, read_values, saved_values, metadata_types
 import DataBrowserAnnotations: Tags
 import DataBrowserAnnotations.Tags: Tag, TagState, Untagged
 import ..DataBrowserCore
@@ -334,23 +333,16 @@ Version(catalog::Catalog, errors, counts::WorkspaceCounts, generation::Int, type
     errors, counts, types, generation)
 
 """
-What windows and scripts read of a workspace, and wait for: the latest published [`Version`](@ref),
-the answers of `filter(f, workspace)`, and the passes of the bookkeeper. See [`Items.jl`](Workspace/Items.md).
+What windows and scripts read of a workspace, and wait for: the latest published [`Version`](@ref)
+and the passes of the bookkeeper. See [`Items.jl`](Workspace/Items.md).
 """
 mutable struct Items
     @atomic version::Version
     const lock::ReentrantLock
-    ## Notified at each publish, at each pass of `answer!`, and when the table closes.
+    ## Notified at each publish, at each write of the shared state, and when the table closes.
     const published::Threads.Condition
-    ## Under `lock`: the answer for each function given to `filter`, with the generation that it
-    ## shows and the time when it was last asked for; the items whose cells shown by `filter` changed
-    ## in the versions that `answer!` did not answer from yet; and the same items for `tell!`.
-    const answers::Dict{Any,@NamedTuple{selection::Any, generation::Int, asked::Float64}}
-    pending::Set{IdKey}
+    ## Under `lock`: the items that changed in the versions that `tell!` has not told the views of.
     untold::Set{IdKey}
-    ## Notified when answers are asked for, after a publish that changes them, and at each write of
-    ## the shared state: it wakes `answer!`.
-    const asking::Base.Event
     ## Under `lock`: the passes of the bookkeeper that found no work, and the number of the last
     ## pass; see `wait_workspace_idle!`.
     passes::Int
@@ -361,7 +353,7 @@ mutable struct Items
     working::Bool
     ## The task that opens the tables of the items for queries, in `catalog.duckdb`, which `fetch`
     ## gives; under `lock`, the items that changed since `write_items!` last wrote them there, the
-    ## generation that the tables show, and the calls of `query_items` that wait for them.
+    ## generation that the tables show, and the calls of `query` that wait for them.
     const table::Task
     unwritten::Set{IdKey}
     ## Under `lock`: among those, the items whose rows of `members` and `inputs` change too.
@@ -389,7 +381,7 @@ mutable struct Items
     @atomic checked::Bool
 end
 Items(catalog::Catalog, table::Task, base::Int, saved::Int, row_byte_limit::Int) = (lock = ReentrantLock(); Items(Version(catalog, catalog.errors, WorkspaceCounts(), 0), lock, Threads.Condition(lock),
-    Dict{Any,@NamedTuple{selection::Any, generation::Int, asked::Float64}}(), Set{IdKey}(), Set{IdKey}(), Base.Event(true), 0, 0, false, 0.0, false,
+    Set{IdKey}(), 0, 0, false, 0.0, false,
     table, Set{IdKey}(), Set{IdKey}(), -1, 0, Dict{IdKey,Pair{ItemKey,ValueRow}}(), Dict{IdKey,Pair{ItemKey,ValueRow}}(),
     0, row_byte_limit, base, saved, false))
 
@@ -667,6 +659,10 @@ mutable struct Workspace
     pending_sources::Union{Nothing,Vector{AbstractDataSource}}
     opened::Base.Event
 end
+# A function of a project may capture its workspace, as one that calls `evaluate` does. The code
+# revision of the function then counts the workspace by its type: its contents change at each step of
+# the engine, and hashing them would read every table of the catalog.
+CodeRevisions.holds_state(::Workspace) = true
 
 """
 Create the state of `project` with its sources `opened`, with the computations that the cache saved
@@ -816,7 +812,7 @@ end
 
 include("Workspace/Items.jl")
 include("Workspace/Tags.jl")
-include("Workspace/ItemTable.jl")
+include("Workspace/Reading.jl")
 include("Workspace/Engine.jl")
 include("Workspace/Consumers.jl")
 include("Workspace/Pipeline.jl")

@@ -10,35 +10,12 @@ questions below remain open.
 
 These changes await approval.
 
-**The function passed to `filter`.** `filter(f, workspace)` calls `f(id, metadata)` once per item.
-Here `id` is the item's id, and `metadata` behaves like the `Dict` returned by the project's
-`metadata` method for the item's latest version, so `metadata[:device]`, `get(metadata, :gap, 0)`,
-and `haskey(metadata, :gap)` work as on that `Dict`. Because the workspace stores metadata in one
-column per key and `metadata` reads one item's cells from those columns, `filter` allocates nothing
-per item. Also, `f` never receives item data, so filtering never waits for processing, and an item
-with no result yet has no metadata.
-
-```julia
-filter((id, m) -> startswith(id, "IV") && get(m, :device, nothing) == "D2", workspace)
-```
-
-Today, `f` receives a single value holding the item's id, label, groups, tags, and one field per
-metadata key, so the workspace drops any metadata key named `id`, `label`, `groups`, `tags`, or
-`data`.
-
-Besides metadata, the workspace tracks the following fields per item, each with calls of its own:
-
-| Information | What it holds | Today |
-| --- | --- | --- |
-| `label` | the item's label | passed to `f` by `select` |
-| `type` | type of its latest version, or `Any` before it has one | `valuetype(workspace, id)`, internal |
-| `readiness` | `CURRENT`, `WORKING`, `FAILED`, or `UNPROCESSED` (`Readiness` values) | `readiness(workspace, id)`, internal |
-| `source` | id of its source item | `source_item_id(workspace, id)`, internal |
-| `groups` | ids of the groups that hold it | passed to `f` by `select` |
-| `tags` | names of its tags from shared state | `items(workspace, tag)` returns ids with a tag |
-
-TODO: design the calls that return items by readiness, top-level items, and a group's members in
-order.
+**What `query` cannot read yet.** A script finds items with `query(workspace, sql)`, which reads
+the tables of the items in `catalog.duckdb`. These tables lack two things that a script may need:
+the id of the source item of each item, which the internal `source_item_id(workspace, id)` gives
+today, and the readiness of each item (`CURRENT`, `WORKING`, `FAILED` or `UNPROCESSED`), where the
+table `states` holds the state of its latest version instead (`computed`, `errored`, `stale` or
+`missing`).
 
 **The workspace.**
 
@@ -52,9 +29,6 @@ wait_workspace_idle!(workspace)        # throws on timeout
 generation(workspace)                  # public, with a docstring; today internal
 ```
 
-**Items with their data.** `workspace[ids]` returns immediately without reading data; each
-item's data loads only when code accesses `data(chosen)`, and only that access waits for the items.
-Today `workspace[ids]` waits eagerly.
 
 **The selection.** `select!(tree, ids)` retains ids of items that do not exist yet, so a
 selection set before a scan finishes keeps items that arrive later. Today it throws for missing ids.
@@ -63,8 +37,6 @@ selection set before a scan finishes keeps items that arrive later. Today it thr
 
 | Today | Replaced by |
 | --- | --- |
-| `query_items(workspace)` | `sort!(items(workspace))` |
-| `query_items(workspace, sql)` | `filter(f, workspace)` |
 | `materialize_items(workspace, ids)` | `workspace[ids]` |
 | `close_workspace!` | `close` and `isopen` |
 | `workspace_status(workspace)` | `status(workspace)` |

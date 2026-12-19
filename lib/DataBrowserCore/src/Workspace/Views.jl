@@ -78,7 +78,7 @@ and a script can write them too:
 - `hidden` holds the names of the columns that the table does not show.
 - `sort` orders the rows: it is the text of a SQL `ORDER BY` over the table `items` of
   `catalog.duckdb`, which has the columns `id`, `label` and one for each metadata key, such as
-  `"pulse DESC, label"` (see [`query_items`](@ref)). With `sort=""`, the rows have the order of
+  `"pulse DESC, label"` (see [`query`](@ref)). With `sort=""`, the rows have the order of
   the input.
 
 `read(workspace, table)` gives `(; first, total, names, cells)`: `cells` is the table of the items from `first` on
@@ -249,7 +249,7 @@ DataBrowserAPI.kind(::Type{CodeView}) = :code
 DataBrowserAPI.label(view::CodeView) = isempty(view.file) ? "Code" : basename(view.file)
 
 # The names of the columns of the items of `workspace`. The metadata keys that the columns of the items take for
-# their own names are left out, as `ItemTable` does.
+# their own names are left out.
 const OWN_COLUMNS = (:id, :label, :groups, :tags, :readiness)
 item_columns(workspace::Workspace)::Vector{Symbol} =
     Symbol[:id, :label, :groups, :tags, [key for key in metadata_keys(workspace) if !(key in OWN_COLUMNS) && key !== :data]..., :readiness]
@@ -776,8 +776,7 @@ function tell!(views::Views, workspace::Workspace)::Nothing
                     Threads.@spawn begin
                         result = try
                             value = fetch_argument(workspace, onbookkeeper(() -> Stored(workspace, found), workspace))
-                            ids = value isa ItemTable ? collect(String, value.id) :
-                                value isa AbstractVector && all(x -> x isa AbstractString, value) ? collect(String, value) : nothing
+                            ids = value isa AbstractVector && all(x -> x isa AbstractString, value) ? collect(String, value) : nothing
                             (; value, ids, failure="", working=later, asked=at)
                         catch error
                             merge(had, (; failure=sprint(showerror, error), working=later, asked=at))
@@ -883,15 +882,13 @@ view_inputs(_) = ViewInput[]
 
 # The value of an input, as `identity(input)` receives it when it runs: the value of the
 # output that a `Link` names, or `missing` before its first write, and the items of any other input
-# that the workspace has, as an `ItemTable`.
+# that the workspace has, as `workspace[ids]` gives them.
 function fetch_argument(workspace::Workspace, input::Link)
     views, address = workspace.views, "view/$(input.view)/output/$(input.output)"
     return @lock views.lock output(workspace, address)
 end
 function fetch_argument(workspace::Workspace, input::ViewInput)
-    version = published(workspace)
-    idkeys = filter!(!isnone, IdKey[idkey(version, x) for x in items(workspace, input)])
-    return ItemTable(workspace, version, (@atomic workspace.shared), idkeys)
+    return workspace[filter(x -> haskey(workspace, x), items(workspace, input))]
 end
 
 # The revision of an input among the arguments of `identity(input)`: the revision of the
@@ -1123,8 +1120,8 @@ read(workspace, "view/data1/input/items"; path=["map 3", "data"], as="table", ro
 
 **The items of an input.** A reply of the kind `:items` holds `table`, a [`TablePart`](@ref) with
 one row for each item in the range `rows` and one column for each name in `columns`, and `total`,
-the number of items of the input. The columns are those of an [`ItemTable`](@ref), `id`, `label`,
-`groups`, `tags` and one for each metadata key of the workspace, and the column `readiness`, which
+the number of items of the input. The columns are `id`, `label`, `groups`, `tags` and one for each
+metadata key of the workspace, and the column `readiness`, which
 holds `"CURRENT"`, `"WORKING"`, `"UNPROCESSED"`, `"OUTDATED"` or `"FAILED"` (see [`readiness`](@ref)).
 A read gives only the cells of the rows and the columns asked for, in the order of the input.
 
@@ -1178,8 +1175,8 @@ read(workspace, "view/data2/input/items"; path=["map 3", "subitems"]).subitems
 the rest of `path` and `asked`. A client shows the message where it would show the data.
 
 **The result of a computation.** A `Computed` input gives its last result that is ready, at once,
-and `working` tells whether a later result is being computed. A result that is an `ItemTable` or a
-vector of ids gives these items, as any other input does, and any other result is read as the
+and `working` tells whether a later result is being computed. A result that is a vector of ids
+gives these items, as any other input does, and any other result is read as the
 value that it is. Before the first result, the input has no items. When the computation failed,
 `read` throws its error. The workspace computes the input only while a function subscribes to its
 address.

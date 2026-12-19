@@ -31,7 +31,7 @@ const ValueEdit = Tuple{Int,Int,ValueRow}
     ItemDatabase(path, schema, stamp=UInt64(0), before=typemax(Int))
 
 The tables of the items of one workspace, under the schema `schema` of the DuckDB file at `path`,
-or in memory when `path` is `nothing`, for [`query_items`](@ref) and for any DuckDB tool:
+or in memory when `path` is `nothing`, for [`query`](@ref) and for any DuckDB tool:
 
 - `item_values`: one row for each item, under the `position` of the item and the key of its latest
   `value` that has a result, with the `label` and the metadata of that value; or, while the item
@@ -339,13 +339,17 @@ function edit!(table::ItemDatabase, tags::AbstractDict{String,<:AbstractSet{Stri
 end
 
 """
-    query_items(table::ItemDatabase, predicate) -> Vector{String}
+    query(table::ItemDatabase, sql) -> DataFrame
 
-The ids of the items of `table` that satisfy `predicate`, a SQL condition on its columns, such as
-`"temperature > 300 AND sample = 'a'"`.
+Run the SQL statement `sql` on the tables of `table`, such as
+`"SELECT id FROM items WHERE temperature > 300"`, and give its result as a `DataFrame`. DuckDB keeps a
+result in its own format, so each column is converted once into a new Julia vector, which the
+`DataFrame` takes without a second copy.
 """
-query_items(table::ItemDatabase, predicate::AbstractString)::Vector{String} = @lock table.reading begin
-    String[String(x.id) for x in _execute_on_duckdb_threads(table.reader, "SELECT id FROM items WHERE $(predicate)")]
+query(table::ItemDatabase, sql::AbstractString)::DataFrame = @lock table.reading begin
+    ## DuckDB crashes Julia when a closed connection runs a query.
+    isopen(table.reader) || error("The tables of the items are closed, as their workspace is")
+    DataFrame(_execute_on_duckdb_threads(table.reader, sql); copycols=false)
 end
 
 """

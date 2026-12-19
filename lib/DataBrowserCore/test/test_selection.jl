@@ -1,6 +1,5 @@
 using Test
 import DataBrowserAPI
-import Tables
 using DataBrowserAPI: AbstractProject, AbstractDataSource, AbstractDataSourceItem, AbstractDataItem
 import DataBrowserCore.Workspace as W
 
@@ -38,48 +37,34 @@ DataBrowserAPI.process(::ChipsProject, ::Sweep{:read}) = [
     Sweep{:processed}("IV_B", (V=[0.0, 2.0],), Dict(:device => "D3")),
 ]
 
-@testset "select gives the items as a table" begin
+@testset "workspace[ids] gives the items as the project made them" begin
     workspace = W.open_workspace(ChipsProject(); cache=false)
     try
         W.wait_workspace_idle!(workspace; timeout=20)
-        selection = workspace[["IV_A", "IV_B"]]
-        @test selection.label == ["IV_A", "IV_B"]
-        @test selection.device == ["D2", "D3"]
-        @test isequal(selection.gap, [5.0, missing])
-        @test [x.data.V for x in selection] == [[0.0, 1.0], [0.0, 2.0]]
-
-        on_d2 = filter(x -> x.device == "D2", selection)
-        @test on_d2 isa W.ItemTable && on_d2.label == ["IV_A"]
-        @test only(on_d2.data).V == [0.0, 1.0]
-        @test occursin("IV_B", sprint(show, MIME"text/plain"(), selection))
-
-        # The data is reached by path, and is not a column of the table.
-        @test selection.data.V == [[0.0, 1.0], [0.0, 2.0]]
-        @test on_d2.data.V == [[0.0, 1.0]]
-        @test :data ∉ Tables.columnnames(Tables.columns(selection))
-        @test_throws Exception selection.data.device[1]
-        @test_throws Exception Tables.columntable(selection.data)
-
-        # One row per entry of each item's data, with the item's values repeated.
-        rows = W.unnest(device=selection.device, V=selection.data.V)
-        @test rows == (device=["D2", "D2", "D3", "D3"], V=[0.0, 1.0, 0.0, 2.0])
-        @test W.unnest(device=selection.device, top=maximum.(selection.data.V)) ==
-              (device=["D2", "D3"], top=[1.0, 2.0])
+        sweeps = workspace[["IV_A", "IV_B"]]
+        @test sweeps isa Vector{Sweep{:processed}}
+        @test DataBrowserAPI.id.(sweeps) == ["IV_A", "IV_B"]
+        @test [DataBrowserAPI.data(x).V for x in sweeps] == [[0.0, 1.0], [0.0, 2.0]]
+        @test isempty(workspace[String[]])
+        @test_throws KeyError workspace[["IV_A", "IV_C"]]
     finally
         W.close_workspace!(workspace)
     end
 end
 
-@testset "filter(f, workspace) follows the items" begin
+@testset "query finds items by metadata and tags" begin
     workspace = W.open_workspace(ChipsProject(); cache=false)
     try
         W.wait_workspace_idle!(workspace; timeout=20)
-        sweeps() = filter(row -> startswith(row.id, "IV") && !("bad" in row.tags), workspace).id
-        follows(ids) = timedwait(() -> sweeps() == ids, 20) === :ok
+        found(sql) = W.query(workspace, sql)
+        @test found("SELECT id FROM items WHERE device = 'D2'").id == ["IV_A"]
+        @test isequal(found("SELECT gap FROM items WHERE id LIKE 'IV%' ORDER BY id").gap, [5.0, missing])
+        sweeps() = found("SELECT id FROM items WHERE id LIKE 'IV%' AND id NOT IN (SELECT id FROM tags WHERE tag = 'bad') ORDER BY id").id
         @test sweeps() == ["IV_A", "IV_B"]
+        # A query shows the tags that `tag!` wrote before it returned.
         W.tag!(workspace, W.Tag("bad"))
         W.tag!(workspace, "IV_A", "bad")
-        @test follows(["IV_B"])
+        @test sweeps() == ["IV_B"]
     finally
         W.close_workspace!(workspace)
     end
@@ -89,7 +74,7 @@ end
     workspace = W.open_workspace(ChipsProject(); cache=false)
     try
         W.wait_workspace_idle!(workspace; timeout=20)
-        sweeps = W.materialize_items(workspace, ["IV_A", "IV_B"])
+        sweeps = workspace[["IV_A", "IV_B"]]
         top(xs; scale) = (top = scale * maximum(maximum(DataBrowserAPI.data(x).V) for x in xs), count = length(xs))
         @test W.evaluate(workspace, W.Computation(top, sweeps; scale=2)) == (top=4.0, count=2)
     finally

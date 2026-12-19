@@ -1,6 +1,6 @@
 # Data model: reaching the values of selected items
 
-[Architecture](../ARCHITECTURE.md) describes `Selection`, paths into item data, and `unnest` as built
+[Architecture](../ARCHITECTURE.md) describes `Selection`, `query` and `workspace[ids]` as built
 today, and the [vision](../vision.md) sets the settled direction. How scripts and plots access the
 members of a selected group, and whether group levels become metadata, remain open.
 
@@ -147,7 +147,7 @@ members.
 
 ## Columns in `@plot`
 
-`unnest` builds a flat table that repeats single-item values on each row of that item's data. In
+Grafico's `unnest` builds a flat table that repeats single-item values on each row of that item's data. In
 `@plot`, each column takes the last segment of its path unless two paths collide (such as
 `:filename` and `:data.filename`), in which case both keep their full path. For single-observation
 marks, `@plot` builds one such table per layer from the paths named in its mapping, reading only

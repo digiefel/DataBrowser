@@ -59,7 +59,7 @@ flowchart TB
     db --> contracts
     db --> wgpu
     live -->|"web viewer"| wgpu
-    plots -->|"ItemTable<br/>Computation<br/>evaluate"| core
+    plots -->|"items<br/>Computation<br/>evaluate"| core
     plots --> grafico
     plots --> api
     core --> cache
@@ -132,7 +132,7 @@ each project opened in that folder.
      (ring) │    & done │           ▼                     (read with atomic loads)
             ▼   (rings) │ delete_from_stores! task            │
         worker 1 … worker n ──────▶ stores                     ▼
-        run read, process,   (MemoryCache, DuckDBStore)  scripts, filter(f, ws),
+        run read, process,   (MemoryCache, DuckDBStore)  scripts, query(ws, sql),
         and evaluate, write the values                   views, DataBrowserLive
 ```
 
@@ -577,7 +577,7 @@ changes) to avoid repeated method lookups:
   member ids plus the sum of `hash(hash(member_id), result[member_comp])` over taken members,
   updated in constant time per member change).
 - An `EVALUATE` folds `argument_revision` across `args` (`result[k]` for a `ComputationKey`,
-  `value_revision[k]` for an `ItemKey`, input revisions for an `ItemTable`, fingerprint or random
+  `value_revision[k]` for an `ItemKey`, fingerprint or random
   `UInt64` for a source item, and `hash(argument_id(x))` otherwise) plus `repr(settings)`.
 
 ```text
@@ -704,7 +704,7 @@ and clears its outputs; `settle!` then wakes downstream readers in `propagate!`:
 | [`Tables.jl`](code/lib/DataBrowserCore/src/Workspace/Tables.md) | `Column`, `Links`, `Chain`, `IdTable`, `VersionTable`, `PriorityQueue`, `Stores`, `ComputationKey`, `ItemKey`, `State`, `Readiness`, `Job`, `Done`, `Out`, and `Catalog` |
 | [`Pipeline.jl`](code/lib/DataBrowserCore/src/Workspace/Pipeline.md) | Source items, `SourceGroup`, versions, group member resolution, conflict detection, and metadata columns |
 | [`Evaluate.jl`](code/lib/DataBrowserCore/src/Workspace/Evaluate.md) | Revisions, `reuse_if_unchanged!`, `DESCRIBE` jobs, `Stored`, `Members`, `recompute_unstored!`, stores, `check_code!`, and `evaluate` |
-| [`Catalog.jl`](code/lib/DataBrowserCore/src/Workspace/Catalog.md) | Saving the catalog to `catalog.lmdb` after each pass, loading them on opening, the selections, and `query_items` |
+| [`Catalog.jl`](code/lib/DataBrowserCore/src/Workspace/Catalog.md) | Saving the catalog to `catalog.lmdb` after each pass, loading them on opening, the selections, and `query` |
 | [`Lists.jl`](code/lib/DataBrowserCore/src/Workspace/Lists.md) | The SQL that finds the items of each list of a view: the filter, and the groups and their members as `catalog.duckdb` has them |
 | [`Orders.jl`](code/lib/DataBrowserCore/src/Workspace/Orders.md) | `page`, the one call that gives a view its items, from the order of the view: sorting it, moving the items that changed, and saving it to `catalog.lmdb` |
 | [`CodeRevisions.jl`](code/lib/DataBrowserCore/src/CodeRevisions.md) | Reachable-code hashing and untracked-code warnings |
@@ -737,8 +737,8 @@ that element's type. When the job gives a result `isequal` to the last one, the 
 revision of the last result, and the worker writes only the groups again, whose members `isequal`
 leaves out. When a later run gives a different `value_revision` under the same `ItemKey`, `forget!`
 queues a `delete!` of the old revision, which a `delete_from_stores!` task runs in the background.
-An `EVALUATE` computation stores its single result whole under `result[c]`. Five kinds of results skip stores altogether: `nothing` (`Nothing`), `ItemTable`
-(which queries workspace tables on demand), a `Selection` and a `SubItem` (rebuilt on demand from
+An `EVALUATE` computation stores its single result whole under `result[c]`. Four kinds of results skip stores altogether: `nothing` (`Nothing`),
+a `Selection` and a `SubItem` (rebuilt on demand from
 their `ASSIGNED` computation), and `EVALUATE` calls whose function is `Base.view` or
 `DataBrowserCore.pick` (rebuilt on demand from their input item). When `storage(project, T)`
 returns `nothing`, as it does by default, `workspace.stores[T]` is the cache of the workspace; when
@@ -977,7 +977,6 @@ flowchart LR
         version["items.version:<br/>published Version & Columns"]
         shared["workspace.shared:<br/>tags"]
     end
-    answer["answer! task:<br/>filter(f, ws) answers"]
     tell["tell! task:<br/>view revisions & subscribers"]
     callers["scripts & clients"]
 
@@ -987,12 +986,9 @@ flowchart LR
     bookkeeper -- "publishes" --> version
     callers -- "post! / onbookkeeper<br/>(evaluate, select!, write!)" --> bookkeeper
     callers -- "tag!, untag!" --> shared
-    version --> answer
-    shared --> answer
     version --> tell
     shared --> tell
     lockfree --> callers
-    answer --> callers
     tell --> callers
 ```
 
@@ -1001,48 +997,25 @@ Every publish of a `Version` or replacement of the shared state increments the w
 
 ### Selections and waiting for work
 
-`workspace[ids]` and `filter(f, workspace)` return an `ItemTable` (`ItemTable.jl`), an immutable `StructArray`-backed
-Tables.jl table with columns `id`, `label`, `groups`, and `tags`, plus one column per metadata key
-present on its items, while keeping item payloads outside the table in `data(table)` (`ItemData`):
-
-- **Filtering (`filter(f, workspace)`).** A background task (`answer!`) maintains an *answer*, the
-  latest `ItemTable` of items for which `f(row) === true`, in the order of their rows in the table
-  `items`. Each view orders its own items, as the state `sort` of a tree view does. On the
-  first call for a function `===` to `f`, `answer!` evaluates `f` on every item; on subsequent
-  wakeups, it re-evaluates `f` only on items whose cells or tags changed, merges them in row
-  order, and stamps each answer with `max(version.generation, shared.generation)`.
-  `filter(f, workspace)` reads the current generation before locking and waits until the answer's
-  generation is at least that high, so a script calling `tag!` followed immediately by
-  `filter(f, workspace)` always sees its own update:
+A script reads a workspace in two steps. `query(workspace, sql)` runs SQL on the tables of the items in
+`catalog.duckdb`, the file that holds the labels, metadata, states, groups and tags of every item, and
+gives the result as a `DataFrame`. It waits until that file shows every change published before the call, so a
+script that calls `tag!` and then `query` sees its own tag. `workspace[ids]` then gives the items
+themselves, each as the project made it, with its data: it asks for the items that are not computed
+yet ahead of background work, waits for them, and reads them from their stores:
 
 ```mermaid
 sequenceDiagram
     participant C as script
-    participant S as workspace.shared
-    participant A as answer! task
-    C->>S: tag!(workspace, ids, "check")
-    Note over S: writes tags.txt, replaces Shared<br/>at generation 413
-    S-->>C: tag! returns
-    C->>A: filter(x -> "check" in x.tags, workspace)
-    Note over A: evaluates f on re-tagged items,<br/>builds ItemTable at generation 413
-    A-->>C: ItemTable containing tagged items
+    participant D as catalog.duckdb
+    participant W as workspace
+    C->>D: query(workspace, "SELECT id FROM items WHERE device = 'D2'")
+    D-->>C: ids, with no data
+    C->>W: workspace[ids]
+    Note over W: computes the items not computed yet,<br/>reads them from their stores
+    W-->>C: Vector{IVCurve}
 ```
 
-  `answer!` drops cached answers 10 s after the last `filter` call for `f`. `filter(f, workspace)`
-  evaluates `f` immediately on each item's latest available metadata and label, leaving unprocessed
-  items in their current state.
-- **Getting items by id and reading data (`workspace[ids]`, `data(table)`).** `workspace[ids]`
-  calls `wait_processed`, which runs `check_code!`, posts `request_items!` on the bookkeeper at `INTERACTIVE` priority, and
-  waits on `items.published` (notified by `record_pass!` after each busy or quiet bookkeeper pass)
-  until each item's `versions.latest` computation is `COMPUTED` (throwing `KeyError` if an id is unknown, and the error if
-  `ERRORED`, and looping if a finished `process` call added a deeper `process` call). Accessing
-  `data(table)[i]` or iterating `data(table)` calls `materialize_items`, which runs
-  `wait_processed`, reads `Stored` descriptors on the bookkeeper, fetches copies from the
-  stores in a single batched `read` call per item type, and retries if the
-  items' revisions changed during loading. Property paths such as `data(table).V` build lazy
-  `ItemData` wrappers that extract table column or struct field `V` when indexed, and
-  `unnest(device = table.device, V = data(table).V)` broadcasts per-item scalars across
-  per-item vectors into one flat column table.
 - **Assigned items (`workspace[id] = view(item, indices...)`, `workspace[id] = Selection(ids)`).**
   `assign!` adds an `ASSIGNED` computation for `id`, whose data item arguments stand for the latest
   version of their ids (`catalog.followers`), so the item gets a new version when its parent does,
@@ -1091,8 +1064,8 @@ byte size.
 
 | Page | Contents |
 | --- | --- |
-| [`Items.jl`](code/lib/DataBrowserCore/src/Workspace/Items.md) | `publish!`, `Version`, `answer!` for `filter(f, workspace)`, and single-item lookups |
-| [`ItemTable.jl`](code/lib/DataBrowserCore/src/Workspace/ItemTable.md) | `ItemTable`, `ItemData`, `getindex`, `filter`, `data`, `selection`, and `unnest` |
+| [`Items.jl`](code/lib/DataBrowserCore/src/Workspace/Items.md) | `publish!`, `Version`, and single-item lookups |
+| [`Reading.jl`](code/lib/DataBrowserCore/src/Workspace/Reading.md) | `workspace[id]` and `workspace[ids]` |
 | [`Operations.jl`](code/lib/DataBrowserCore/src/Workspace/Operations.md) | `open_workspace`, `modify_workspace!`, `rebuild_cache!`, `close_workspace!`, `share!`, and `watch_code` |
 | [`Status.jl`](code/lib/DataBrowserCore/src/Workspace/Status.md) | `workspace_status` and `WorkspaceStatus` snapshots |
 | [`Calls.jl`](code/lib/DataBrowserCore/src/Workspace/Calls.md) | `Call` provenance graphs and `edit(call)` |

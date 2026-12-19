@@ -103,8 +103,9 @@ Decisions taken during the audit of September 2026:
   by that one backend. Establish recovery/retention requirements during 0.2.2/0.2.6; complete policy
   controls, production streaming, and pipeline inspection can follow. Do not assume every missing
   payload can be recovered by rerunning its producer.
-- `query_items` is deprecated: `filter(f, workspace)` and `items(workspace)` replace it. The query model
-  of 0.5.0 replaces the SQL conditions that `filter` does not cover yet.
+- Scripts are written by agents, so they read a workspace with SQL and standard Julia types:
+  `query(workspace, sql)` gives a `DataFrame` from the tables of the items, and `workspace[ids]`
+  the items, each as the project made it.
 - Files a user may want to inspect with other tools — tags, notes, layout, later the project file —
   live in the project root. Only the cache lives in the depot (and that may change too).
 - The public API has two tiers, both public and both documented: **project authors** use
@@ -261,7 +262,6 @@ workloads, completed disk writes, cache reads and process memory measurements.
 - [x] Move the catalog file from the Julia depot to the workspace folder next to the project.
 - [ ] Let a store hand out a kept value without copying it, for callers that do not change it.
 - [ ] Generate the umbrella's `using`/`export` lists from one table instead of two hand-kept blocks.
-- [ ] Remove the deprecated `query_items` once `filter(f, workspace)` covers its remaining callers.
 - [ ] Add `errors(workspace)`, the failures of the workspace.
 - [ ] DataBrowserRecipes: select the group callback of an item by dispatch instead of a linear scan
   of registrations.
@@ -413,9 +413,8 @@ selection model.
   A person sorts the table, and resizes, moves and hides its columns, and the workspace keeps
   these choices.
 
-- [ ] Define one query model over metadata and tags, with concrete results for Julia callers and live
-  results for views. Its conditions include which groups hold an item and which `process` gave
-  it. `filter(f, workspace)` keeps the answer of one function current.
+- [ ] Define one query model over metadata and tags, with live results for views. Its conditions
+  include which groups hold an item and which `process` gave it.
 - [ ] Add a visual filter builder to the client.
 - [x] Set the order of a tree view in the client, and keep it with the view.
 - [x] Filter a tree view by any SQL condition on the items and their tags, with the groups that hold
@@ -440,8 +439,8 @@ The measure of success: a user who cannot read the source of the package or of t
 from the REPL everything a client allows. They find out what exists by asking the workspace, and act
 on it with a few verbs.
 
-- [x] `workspace[ids]` gives the items as an `ItemTable`, a Tables.jl table, and changes
-  nothing; `workspace[id]` gives one item. `views(workspace)` gives the views by id, and
+- [x] `query(workspace, sql)` finds items by labels, metadata, states, groups and tags;
+  `workspace[ids]` gives the items, each as the project made it, and `workspace[id]` one item. `views(workspace)` gives the views by id, and
   `selection(view)` and `select!(view, ids)` read and change what is selected in a view.
 
 - [ ] Define the public operations needed to drive a workspace from Julia without a client.

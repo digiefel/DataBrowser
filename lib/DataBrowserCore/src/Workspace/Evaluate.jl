@@ -49,9 +49,8 @@
 # When `storage` throws, as when another Julia process has the file of a `DuckDBStore`
 # open, the workspace warns and keeps the values of that type in a `MemoryCache` until it closes. A value that its
 # store cannot read counts as lost. A store receives each value as the project's code returned it,
-# and gives copies, so that a reader that changes its copy never changes the stored value. Five
-# kinds of results never go to a store: `nothing`; an `ItemTable`, which reads the workspace each time
-# something takes an item from it; a `Selection`, which holds only ids; a `SubItem`, and the results
+# and gives copies, so that a reader that changes its copy never changes the stored value. Four
+# kinds of results never go to a store: `nothing`; a `Selection`, which holds only ids; a `SubItem`, and the results
 # of `view` and `pick`, which are made again from their parent when needed.
 #
 # Every job takes its values from their stores. A computed computation whose store lost its value runs
@@ -89,8 +88,6 @@ argument_revision(workspace::Workspace, x::ComputationKey)::UInt64 = workspace.c
 argument_revision(workspace::Workspace, x::ItemKey)::UInt64 = workspace.catalog.value_revision[x]
 argument_revision(workspace::Workspace, x::Union{Tuple,AbstractVector{<:Union{ComputationKey,ItemKey}}})::UInt64 =
     foldl((seed, v) -> hash(argument_revision(workspace, v), seed), x; init=UInt64(0))
-argument_revision(workspace::Workspace, x::ItemTable)::UInt64 =
-    foldl((seed, c) -> hash(workspace.catalog.result[c], seed), inputs(workspace, x); init=hash(argument_id(x)))
 argument_revision(::Workspace, x::AbstractDataSourceItem)::UInt64 = hash(id(x), hash(repr(fingerprint(x))))
 argument_revision(::Workspace, x)::UInt64 = hash(argument_id(x))
 
@@ -320,7 +317,6 @@ prepare_argument(workspace::Workspace, x::Tuple) = map(v -> prepare_argument(wor
 prepare_argument(workspace::Workspace, x::AbstractVector) =
     any(v -> v isa Union{ComputationKey,ItemKey,Tuple,AbstractVector}, x) ? map(v -> prepare_argument(workspace, v), x) : x
 prepare_argument(::Workspace, x) = x
-prepare_argument(::Workspace, x::ItemTable) = x
 
 """
     Reported(workspace, x)
@@ -430,7 +426,7 @@ the values of one type are read together, and a computation whose values were lo
 """
 function fetch_argument(workspace::Workspace, x::Stored)
     ## Most arguments are one value: it is read without grouping by type.
-    (x.vector || length(x.parts) != 1 || x.parts[1][1] === Nothing) && return only(fetch_argument(workspace, [x]))
+    (x.vector || length(x.parts) != 1 || x.parts[1][1] === Nothing) && return only(fetch_stored(workspace, [x]))
     type, at = x.parts[1]
     place = workspace.stores[type]
     value = place === nothing ? nothing : try
@@ -443,7 +439,10 @@ function fetch_argument(workspace::Workspace, x::Stored)
     result = recompute_unstored!(workspace, x.computation)
     return x.id == "" ? result : pick(result, x.id)
 end
-function fetch_argument(workspace::Workspace, xs::Vector{Stored})
+# A vector of values is narrowed to the types of the values, as `workspace[ids]` gives it, so that
+# the function can dispatch on them.
+fetch_argument(workspace::Workspace, xs::Vector{Stored}) = identity.(fetch_stored(workspace, xs))
+function fetch_stored(workspace::Workspace, xs::Vector{Stored})::Vector{Any}
     ## One computation can give many of the values, as the read of a source item that gives many items: it runs
     ## once for all those that their stores lost.
     computed = Dict{ComputationKey,Any}()
@@ -469,10 +468,12 @@ function fetch_argument(workspace::Workspace, x::Reported)
 end
 fetch_argument(workspace::Workspace, xs::Vector{Reported}) = fetch_reported(workspace, xs)
 fetch_argument(workspace::Workspace, x::Tuple) = map(v -> fetch_argument(workspace, v), x)
+# A vector that holds values to read is narrowed to the types of the values, as `workspace[ids]` gives
+# it, so that the function can dispatch on them. Any other vector, such as the `Members` of a group,
+# is passed as it is.
 fetch_argument(workspace::Workspace, x::AbstractVector) =
-    any(v -> v isa Union{Stored,Tuple,AbstractVector}, x) ? map(v -> fetch_argument(workspace, v), x) : x
+    any(v -> v isa Union{Stored,Tuple,AbstractVector}, x) ? identity.(map(v -> fetch_argument(workspace, v), x)) : x
 fetch_argument(::Workspace, x) = x
-fetch_argument(::Workspace, x::ItemTable) = x
 # The arguments of a job as its function takes them, each read from its store.
 fetch_arguments(workspace::Workspace, a::Arguments)::Arguments = Arguments(a.count,
     a.count >= 1 ? fetch_argument(workspace, a.first) : nothing, a.count >= 2 ? fetch_argument(workspace, a.second) : nothing,
@@ -524,7 +525,7 @@ function Base.getindex(members::Members{T}, index::Int)::T where {T}
     @lock members.lock begin
         if members.batch != batch
             numbers = (batch - 1) * MEMBER_BATCH + 1:min(batch * MEMBER_BATCH, length(members))
-            members.found = fetch_argument(members.workspace, members.values[numbers])
+            members.found = fetch_stored(members.workspace, members.values[numbers])
             members.batch = batch
         end
         return members.found[index - (batch - 1) * MEMBER_BATCH]
@@ -616,15 +617,15 @@ end
     stores[type] -> Union{Nothing,AbstractStore}
 
 The store that the project chooses for values of `type`, asked once for each type. It is `nothing`
-for the types of values that are made each time something takes them, `Nothing`, `ItemTable`,
-`Selection` and `SubItem`, and the cache of the workspace when `storage` gives `nothing`. When `storage` throws, it is a `MemoryCache`, with a warning.
+for the types of values that are made each time something takes them, `Nothing`, `Selection`
+and `SubItem`, and the cache of the workspace when `storage` gives `nothing`. When `storage` throws, it is a `MemoryCache`, with a warning.
 
 A store file written by an older version of DataBrowser is handled as an old cache file: while the
 cache rebuilds, its file is deleted and the store starts over; otherwise, the values stay in
 memory, and the workspace keeps the error, so that the browser offers a rebuild.
 """
 function Base.getindex(stores::Stores, type::Type)::Union{Nothing,AbstractStore}
-    type <: Union{Nothing,ItemTable,Selection,SubItem} && return nothing
+    type <: Union{Nothing,Selection,SubItem} && return nothing
     ## The store of a type asked before, without the closure below.
     found = @lock stores.lock get(stores.by_type, type, missing)
     found === missing || return found
@@ -853,9 +854,8 @@ end
 #   Computation(fit, item)  ──bound──▶  fit(the latest value a/1 that has a result)
 # ```
 #
-# An `ItemTable` can hold computations, as the values that a visualizer passes through a function:
-# the data of each is its result. `computation(workspace, id)` gives the computation of the latest
-# version of a value. A visualizer computes its value again when the `revision` of its input
+# A vector of items, as `workspace[ids]` gives it, stands for the latest version of each item in the
+# same way. `computation(workspace, id)` gives the computation of the latest version of a value. A visualizer computes its value again when the `revision` of its input
 # changes.
 #
 # Give computations named functions. An anonymous function has a generated name, such as `#3`,
@@ -882,7 +882,6 @@ bound(workspace::Workspace, x::Tuple) = map(v -> bound(workspace, v), x)
 bound(workspace::Workspace, x::AbstractVector) =
     any(v -> v isa Union{AbstractDataItem,Computation}, x) ? map(v -> bound(workspace, v), x) : x
 bound(::Workspace, x) = x
-bound(::Workspace, x::ItemTable) = x
 
 """
     key(workspace, computation) -> ComputationKey
@@ -939,24 +938,9 @@ end
 # The computations whose results the arguments `x` read.
 input_keys(workspace::Workspace, x::ComputationKey) = ComputationKey[x]
 input_keys(workspace::Workspace, x::ItemKey) = ComputationKey[workspace.catalog.maker[x]]
-input_keys(workspace::Workspace, x::ItemTable) = inputs(workspace, x)
 input_keys(workspace::Workspace, x::Union{Tuple,AbstractVector}) = isempty(x) ? ComputationKey[] : unique!(reduce(vcat, map(v -> input_keys(workspace, v), x); init=ComputationKey[]))
 input_keys(::Workspace, x) = ComputationKey[]
 
-# A selection reads the latest version of each of its values, and the result of each of its
-# computations. TODO: a computation that takes a selection does not follow the later versions of its
-# values that it did not read when it was added.
-function inputs(workspace::Workspace, selection::ItemTable)::Vector{ComputationKey}
-    data = selection.data::ItemData
-    found = ComputationKey[]
-    for x in getfield(data, :items)
-        c = x isa String ? (n = workspace.catalog.ids[x]; isnone(n) ? NO_COMPUTATION : workspace.catalog.versions.latest[n]) : key(workspace, bound(workspace, x))
-        c == NO_COMPUTATION || push!(found, c)
-    end
-    return found
-end
-DataBrowserCore.computation_inputs(selection::ItemTable) = Computation[computation(selection, i) for i in eachindex(selection)]
-DataBrowserCore.evaluated(selection::ItemTable) = selection
 
 """
     public(workspace, c) -> Computation
@@ -1141,19 +1125,6 @@ function computation(workspace::Workspace, value::Union{AbstractString,AbstractD
     end
 end
 
-"""
-    computation(selection, index) -> Computation
-
-The computation that gives one value of a selection, without loading its data.
-"""
-function computation(selection::ItemTable, index::Integer)::Computation
-    data = selection.data::ItemData
-    item = getfield(data, :items)[index]
-    item isa Computation && return item
-    ## The call that gives a value can give other values too: pick the value from its result.
-    return Computation(pick, computation(getfield(data, :workspace), item), item)
-end
-
 # The key of a computation that the workspace has, or 0, without adding it.
 key(workspace::Workspace, value::Computation, ::Nothing) = onbookkeeper(workspace) do
     ## As `intern_evaluated!` finds the keys of the arguments, without adding computations.
@@ -1222,11 +1193,6 @@ argument_id(x::Computation) = id(x)
 argument_id(x::AbstractDataItem) = id(x)
 argument_id(x::AbstractProject) = project_name(x)
 argument_id(x::Union{AbstractDataSource,AbstractDataSourceItem}) = id(x)
-# A computation in a selection is named by its own id: the item it gives may have the id of an item
-# of the workspace, as a part of an item that a table passes on.
-argument_id(selection::ItemTable) = "[" * join(map(selection.id, getfield(selection.data::ItemData, :items)) do name, x
-    x isa Computation ? id(x) : name
-end, ", ") * "]"
 argument_id(xs::Union{AbstractVector,Tuple}) = "[" * join(map(argument_id, xs), ", ") * "]"
 argument_id(x) = repr(x)
 label(value::Computation) = function_name(value.f)

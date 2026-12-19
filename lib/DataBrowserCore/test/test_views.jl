@@ -183,7 +183,7 @@ end
 
 # The function of a `Computed` input, in a file that Revise tracks, so that a test can change it.
 const LOTS = joinpath(mktempdir(), "lots.jl")
-write(LOTS, "lots(wafers, picked) = (; lot=[lot for (id, lot) in zip(wafers.id, wafers.lot) if id in picked])\n")
+write(LOTS, "lots(wafers, picked) = (; lot=[DataBrowserAPI.metadata(w)[:lot] for w in wafers if DataBrowserAPI.id(w) in picked])\n")
 W.Revise.includet(@__MODULE__, LOTS)
 
 slow_count(picked) = (sleep(0.3); (; count=[length(picked)]))
@@ -230,7 +230,7 @@ slow_count(picked) = (sleep(0.3); (; count=[length(picked)]))
         @test timedwait(() -> W.Tables.columntable(read(workspace, "view/slow/input/items").table) == (; count=[40]), 20) === :ok
 
         # A change of the code of the function computes the input again.
-        write(LOTS, "lots(wafers, picked) = (; lot=[\"lot \" * lot for (id, lot) in zip(wafers.id, wafers.lot) if id in picked])\n")
+        write(LOTS, "lots(wafers, picked) = (; lot=[\"lot \" * DataBrowserAPI.metadata(w)[:lot] for w in wafers if DataBrowserAPI.id(w) in picked])\n")
         @test timedwait(() -> isready(results) && take!(results) == (; lot=["lot Lw1"]), 20) === :ok
     finally
         W.close_workspace!(workspace)

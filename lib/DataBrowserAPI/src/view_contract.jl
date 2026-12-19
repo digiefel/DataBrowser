@@ -105,8 +105,8 @@ that input:
 
 - for a [`Link`](@ref), the value of the output, or `missing` for a [`ViewOutput`](@ref) before the
   first write;
-- for a selection such as `selection(tree)`, a [`FixedItems`](@ref) or any other input, its items
-  as an `ItemTable`.
+- for a selection such as `selection(tree)`, a [`FixedItems`](@ref) or any other input, its items,
+  in a vector as `workspace[ids]` gives them, such as `Vector{IVCurve}`.
 
 An argument can also be a `Computation`, and any other value, which `f` receives as it is. For
 example, a table of the points inside the rectangle that a person draws in the plot `plot`:
@@ -115,7 +115,7 @@ example, a table of the points inside the rectangle that a person draws in the p
 TableView(; items=Computed(points_in, selection(tree), Link("plot", :brush)))
 ```
 
-When `f` returns an `ItemTable` or a vector of ids, the input has these items, as a `FixedItems`
+When `f` returns a vector of ids, the input has these items, as a `FixedItems`
 has. Any other result is the value of the input as it is: a table, an array, a text or any other
 Julia value, which a client reads by its kind (see `read` of DataBrowserCore).
 

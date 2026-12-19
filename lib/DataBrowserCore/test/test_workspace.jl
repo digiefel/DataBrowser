@@ -2,6 +2,7 @@ using DataBrowserAPI: AbstractProject, AbstractDataSource, AbstractDataSourceIte
 using Test, DataBrowserAPI, DataBrowserCore
 using DataBrowserCache: DuckDBStore, MemoryCache
 import DataBrowserCore.Workspace as W
+import Tables
 
 mutable struct EngineProject <: AbstractProject
     name::String
@@ -111,7 +112,9 @@ function DataBrowserAPI.read(p::GatedProject, ::GatedSource, s::GatedSourceItem)
 end
 
 # The ids of the items of `ws`, besides the group of its whole source.
-items_of(ws) = setdiff(W.query_items(ws), [id(opened.source) for opened in ws.sources])
+items_of(ws) = setdiff(sort!(W.items(ws)), [id(opened.source) for opened in ws.sources])
+# The ids of the items whose metadata satisfies the SQL condition `condition`.
+found(ws, condition) = W.query(ws, "SELECT id FROM items WHERE $condition").id
 
 function settled(ws)
     W.wait_workspace_idle!(ws; timeout=20)
@@ -152,12 +155,12 @@ end
             tag!(ws, Tag("held"))
             tag!(ws, "1", "held")
             # A script reads its own writes at once.
-            filter(item -> "held" in item.tags, ws).id
+            W.query(ws, "SELECT id FROM tags WHERE tag = 'held'").id
         end
         @test timedwait(() -> istaskdone(writer), 5.0) === :ok
         notify(release)
         @test fetch(writer) == ["1"]
-        @test ws[["1"]].tags == [["held"]]
+        @test W.query(ws, "SELECT tag FROM tags WHERE id = '1'").tag == ["held"]
     finally
         W.close_workspace!(ws)
     end
@@ -210,7 +213,7 @@ end
                 # No wait: a script that starts right after `open_workspace` finds every item.
                 @test sort(W.items(ws)) == ["1", "2", "3", "engine", "source"]
                 @test W.label(ws, "2") == "2" && W.metadata(ws, "2")[:total] == 6
-                @test length(filter(x -> x.total == 6, ws)) == 3
+                @test length(found(ws, "total = 6")) == 3
                 settled(ws)
                 @test project.reads == 1
             finally
@@ -236,7 +239,7 @@ end
             try
                 settled(ws)
                 @test W.label(ws, "2") == "2" && W.metadata(ws, "2")[:total] == 4
-                @test sort(W.query_items(ws, "total = 4")) == ["1", "2"]
+                @test sort(found(ws, "total = 4")) == ["1", "2"]
                 @test project.reads == 1
             finally
                 W.close_workspace!(ws)
@@ -312,7 +315,7 @@ DataBrowserAPI.eager(::HeldRowsProject, ::EngineItem) = true
                 done[] = true
                 wait(watcher)
                 @test length(written) > 5
-                @test W.metadata(ws, "300")[:n] == 300 && length(W.query_items(ws, "n > 0")) == 300
+                @test W.metadata(ws, "300")[:n] == 300 && length(W.query(ws, "SELECT id FROM items WHERE n > 0").id) == 300
             finally
                 W.close_workspace!(ws)
             end
@@ -342,7 +345,7 @@ DataBrowserAPI.eager(::FallbackProject, ::EngineItem) = true
         @test timedwait(() -> W.label(ws, "only") == "only · total ?", 10) === :ok
         settled(ws)
         @test W.metadata(ws, "only") == Dict(:input => 1)
-        @test isempty(W.query_items(ws, "total = 7"))
+        @test isempty(found(ws, "total = 7"))
     finally
         W.close_workspace!(ws)
     end
@@ -476,6 +479,37 @@ end
     # The same elements in another order: the set keeps the larger table it had with 1000 elements.
     two = setdiff!(Set(1:1000), 21:1000)
     @test revision(one) == revision(two)
+end
+
+@testset "a function that captures a workspace has the same code revision for any workspace" begin
+    revision(captured) = DataBrowserCore.CodeRevisions.code_revision(Any[() -> captured]).hash
+    one = W.open_workspace(EngineProject("captured one", 1); cache=false)
+    first = try
+        settled(one)
+        revision(one)
+    finally
+        W.close_workspace!(one)
+    end
+    two = W.open_workspace(EngineProject("captured two", 2); cache=false)
+    try
+        settled(two)
+        @test revision(two) == first
+    finally
+        W.close_workspace!(two)
+    end
+end
+
+compiled_helper(x) = x + 1
+
+@testset "a function that holds a method keeps its code revision while Julia compiles the method" begin
+    held = first(methods(compiled_helper))
+    # The revision keeps the hash of a mutable value from the first time it saw it; forgetting it
+    # makes each call hash the method again.
+    revision() = (empty!(DataBrowserCore.CodeRevisions.FIRST_SEEN); DataBrowserCore.CodeRevisions.code_revision(Any[() -> held]).hash)
+    before = revision()
+    compiled_helper(1.5f0)
+    compiled_helper(2 // 3)
+    @test revision() == before
 end
 
 @testset "the code of a package that Pkg installed never changes, even inside another package" begin
@@ -1059,7 +1093,7 @@ end
         @test names(tags(ws, a)) == ["bad", "leaky"]
         @test names(tags(ws, b)) == ["bad"]
         @test items(ws, Tag("leaky")) == [a]
-        @test ws[items(ws, Tag("leaky"))].id == ["a"]
+        @test id.(ws[items(ws, Tag("leaky"))]) == ["a"]
         @test sort(setdiff(items(ws, !Tag("leaky")), ["engine"])) == [b, "source"]
         untag!(ws, [a, b], "leaky")
         @test names(tags(ws, a)) == ["bad"]

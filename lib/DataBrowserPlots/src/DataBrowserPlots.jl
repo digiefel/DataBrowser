@@ -10,25 +10,52 @@ module DataBrowserPlots
 import DataBrowserAPI
 import DataBrowserAPI: @timed_dbg
 import DataBrowserCore.Workspace
-using DataBrowserCore: ItemTable
+using DataBrowserAPI: AbstractDataItem
+using Base.ScopedValues: ScopedValue, with
 import Grafico
-using Grafico: Analysis, Fit, ITEM, PlotTheme, Points, Result, Graphic,
+using Grafico: Analysis, Fit, ITEM, Path, PlotTheme, Points, Result, Graphic,
     category, column, grouping, is_y_scale, mappings, scale_categories, scale_kinds, setting, taken
 import Tables
 
 include("plots.jl")
 include("plot_view.jl")
 
-Grafico.is_item_source(::ItemTable) = true
+# A plot reads items, such as those of `workspace[ids]`, by paths: `:data.V` is the column or field
+# `V` of the data of each item, and `:Chip` its metadata `Chip`. A path that starts with `id`,
+# `label` or `groups` reads these properties of the item. An item without the metadata key gives
+# `missing`.
+(path::Path)(items::AbstractVector{<:AbstractDataItem}) = identity.(Any[follow(x, path.names) for x in items])
+
+# The part at the path `names` of `item`.
+function follow(item::AbstractDataItem, names)
+    first_name, rest = Iterators.peel(names)
+    value = first_name === :data ? DataBrowserAPI.data(item) : first_name === :id ? DataBrowserAPI.id(item) :
+        first_name === :label ? DataBrowserAPI.label(item) : first_name === :groups ? collect(String, DataBrowserAPI.groups(item)) :
+        metadata_value(DataBrowserAPI.metadata(item), first_name)
+    for (depth, name) in enumerate(rest)
+        ## A column of a table, or a field of other data.
+        if Tables.istable(value) && name in Tables.columnnames(Tables.columns(value))
+            value = Tables.getcolumn(Tables.columns(value), name)
+        elseif !Tables.istable(value) && hasproperty(value, name)
+            value = getproperty(value, name)
+        else
+            error("The item '$(DataBrowserAPI.id(item))' has no `$(join(collect(names)[1:depth + 1], '.'))`")
+        end
+    end
+    return value
+end
+metadata_value(metadata::AbstractDict, name::Symbol) = get(metadata, name, get(metadata, String(name), missing))
 
 # The paths that a plot can read from the items, with their first values, for the column picker of
-# the plot editor: the metadata of the items, such as `chip`, and the columns or fields of the data of
-# the first item, such as `data.Voltage_V`. Reads the data of the first item alone.
-function Grafico.sample_columns(items::ItemTable)
-    columns = Pair{Symbol,Any}[name => first(values, 200) for (name, values) in pairs(Tables.columns(items))
-        if !(name in (:id, :groups, :tags))]
+# the plot editor: the label and the metadata of the items, such as `chip`, and the columns or fields
+# of the data of the first item, such as `data.Voltage_V`. Reads the data of the first item alone.
+function Grafico.sample_columns(items::AbstractVector{<:AbstractDataItem})
+    shown = first(items, 200)
+    names = sort!(unique!(Symbol[Symbol(key) for x in shown for key in keys(DataBrowserAPI.metadata(x))]))
+    columns = Pair{Symbol,Any}[:label => DataBrowserAPI.label.(shown);
+        [name => Path([name])(shown) for name in names if !(name in (:id, :label, :groups, :data))]]
     isempty(items) && return (; columns...)
-    first_data = DataBrowserAPI.data(items)[1]
+    first_data = DataBrowserAPI.data(first(items))
     if Tables.istable(first_data)
         table = Tables.columns(first_data)
         for name in Tables.columnnames(table)
@@ -43,15 +70,20 @@ function Grafico.sample_columns(items::ItemTable)
     return (; columns...)
 end
 
-Grafico.unnest_items(selection::ItemTable; columns...) =
-    Workspace.unnest(; columns..., ITEM => collect(eachindex(selection)))
+Grafico.unnest_items(items::AbstractVector{<:AbstractDataItem}; columns...) =
+    Grafico.unnest(; columns..., ITEM => collect(eachindex(items)))
 
-# The result of the analysis in the workspace of `items`: one computation for each group of the
-# points, such as each chip, which the workspace computes again when an item of the group changes.
-# The workspace keeps its result under the code that gives it (`function_name` below), so a change
-# of the plot's visuals, palette or legend computes nothing again.
-function Grafico.evaluate_analysis(analysis::Analysis, columns, items::ItemTable)::Result
-    workspace = getfield(items.data, :workspace)
+# The workspace whose items a plot draws, while `figure(plot, workspace, ids)` draws it.
+const DRAWN_IN = ScopedValue{Union{Nothing,Workspace.Workspace}}(nothing)
+
+# The result of the analysis in the workspace that draws the plot: one computation for each group of
+# the points, such as each chip, which the workspace computes again when an item of the group
+# changes. The workspace keeps its result under the code that gives it (`function_name` below), so a
+# change of the plot's visuals, palette or legend computes nothing again. Without a workspace, as for
+# `figure(plot, items)`, the analysis runs on the points at once.
+function Grafico.evaluate_analysis(analysis::Analysis, columns, items::AbstractVector{<:AbstractDataItem})::Result
+    workspace = DRAWN_IN[]
+    workspace === nothing && return analysis(columns)
     table, positional, named = taken(analysis, columns)
     roles = grouping(named, table)
     by = unique(Symbol[column(v) for (_, v) in roles])
@@ -66,7 +98,7 @@ end
 
 # The analysis of one group of points, as the workspace computes it: the groups of the result over
 # the points of `items` in `group`. A fit gives one group, which holds its parameters.
-function (analysis::Analysis)(items::ItemTable; group::NamedTuple)
+function (analysis::Analysis)(items::AbstractVector{<:AbstractDataItem}; group::NamedTuple)
     table, positional, named = taken(analysis, Tables.columntable(analysis.points(items)))
     rows = [row for row in eachindex(table[ITEM]) if all(k -> isequal(table[k][row], group[k]), keys(group))]
     result = Result(analysis.step, map(values -> values[rows], table), positional, named;

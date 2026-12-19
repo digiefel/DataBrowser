@@ -27,17 +27,17 @@ API.fingerprint(::SourceItem) = 1
         workspace = open_workspace(project; cache=false)
         try
             wait_workspace_idle!(workspace; timeout=20)
-            ids = setdiff(query_items(workspace), ["saved code"])
+            ids = setdiff(sort!(DataBrowserCore.Workspace.items(workspace)), ["saved code"])
             @test length(ids) == 1
-            @test API.data(only(API.items(workspace[ids]))).x == [4]
-            @test workspace[ids].total == [4]
+            @test API.data(only(workspace[ids])).x == [4]
+            @test DataBrowserCore.Workspace.metadata(workspace, only(ids))[:total] == 4
 
             # No revise(), check_code!(), include(), or REPL evaluation after the save:
             # only the workspace's watcher can load the edit and invalidate the results.
             write(path, "saved_process(data) = data\n")
             updated() =
-                API.data(only(API.items(workspace[ids]))).x == [2] &&
-                    workspace[ids].total == [2]
+                API.data(only(workspace[ids])).x == [2] &&
+                    DataBrowserCore.Workspace.metadata(workspace, only(ids))[:total] == 2
             @test timedwait(updated, 20) === :ok
             @test isempty(workspace_status(workspace).errors)
         finally

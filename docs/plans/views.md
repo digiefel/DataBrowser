@@ -293,7 +293,7 @@ computations (section 3), and section 7 lists the names used in JavaScript. Thes
 | `GraphView`, `SignalView`, `MeshView` | new types of view; the other view types exist today |
 | the state fields shown above, and `SmartView(view; options...)` | hold what a window asks for; the constructor is like `PlotView(plot; items)` today |
 | `read(workspace, view)` and `read(view, data)` | new methods of `read`, which the view author defines |
-| `workspace[input]` | a new method that returns the value of an input, for use in a workspace view: the items as an `ItemTable`, or the result of the computation that the input names |
+| `workspace[input]` | a new method that returns the value of an input, for use in a workspace view: the items as `workspace[ids]` gives them, or the result of the computation that the input names |
 | `items(workspace, view.selection)` | a new method for a selection, beside the one for an input today |
 | `members(workspace, id)` | a new method, which returns the ids of the members of a group from Core's tables, without loading data. `groups(workspace, id)` exists today, but is internal; it becomes public |
 | `read(tree; state...)`, `write!(tree; state...)`, `subscribe(f, tree)` | new methods for the `ViewHandle` that `visualize!` returns, here called `tree`, so that a script or a Julia client needs no addresses |
@@ -301,7 +301,7 @@ computations (section 3), and section 7 lists the names used in JavaScript. Thes
 
 `workspace[input]` waits for its items, as `workspace[ids]` does. It leaves out items that failed,
 so that one failed item does not hide the others, and Core sends the names of the failed items and
-their errors to the window. Inside `read`, `data(table)` uses the values that Core keeps for views,
+their errors to the window. Inside `read`, `workspace[input]` gives the values that Core keeps for views,
 so panning never loads them again. Views share those values, so a view must not change them.
 
 ## 3. Computations, and one request from the client to Julia and back
@@ -320,7 +320,8 @@ In this proposal, an input field holds a list of ids or a `Computation`, and the
 an input of its own, or an argument of another computation:
 
 ```julia
-together(table) = unnest(; star = table.star, brightness = data(table).brightness)
+together(stars) = flatten(DataFrame(star = [metadata(x)[:star] for x in stars],
+                                     brightness = [data(x).brightness for x in stars]), :brightness)
 visualize!(workspace, SmartView(TableView(); items=Computation(together, selection(tree))))
 visualize!(workspace, MetadataTable(; items=selection(tree)))
 ```
@@ -533,8 +534,7 @@ The translation keeps these rules:
   items with `pulse`.
 - `<`, `<=`, `>` and `>=` compare numbers with numbers, dates with dates and text with text. Any
   other pair, such as `"n/a"` and `2`, doesn't meet the condition. If a named function fails for an
-  item, Core leaves that item out, as `filter(f, workspace)` does today, and the window shows the
-  first error.
+  item, Core leaves that item out, and the window shows the first error.
 
 These forms were also considered:
 
@@ -741,7 +741,8 @@ For example, the function `together` of section 3.1 makes one table from data an
 each value of `brightness` gets its item's value of `star`:
 
 ```julia
-together(table) = unnest(; star = table.star, brightness = data(table).brightness)
+together(stars) = flatten(DataFrame(star = [metadata(x)[:star] for x in stars],
+                                     brightness = [data(x).brightness for x in stars]), :brightness)
 stars = Computation(together, selection(tree))
 visualize!(workspace, SmartView(TableView(); items=stars))
 ```

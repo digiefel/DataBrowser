@@ -148,7 +148,7 @@ function close_workspace!(workspace::Workspace)::Nothing
     end
 end
 
-# Start the tasks that keep the answers of `filter`, that write the items to `catalog.duckdb`, that
+# Start the tasks that write the items to `catalog.duckdb`, that
 # call the subscribers of the views and that write the views to their file, the bookkeeper and the workers, the task that records the timeline,
 # and the watchers of the sources and of the code.
 #
@@ -165,7 +165,6 @@ end
 # Start the tasks that serve windows and scripts, and those that watch the sources and the code of
 # the project, once the bookkeeper has finished opening (see `finish_opening!`).
 function start_tasks!(workspace::Workspace)::Nothing
-    track_task!(workspace, Threads.@spawn answer!(workspace.items, workspace))
     @atomic workspace.views.closed = false
     track_task!(workspace, Threads.@spawn :interactive tell!(workspace.views, workspace))
     track_task!(workspace, Threads.@spawn save!(workspace.views, workspace))
@@ -246,7 +245,7 @@ end
 
 Internal. Replace the [`Shared`](@ref) state of `workspace` with the current one merged with
 `change(shared)`, a named tuple of the parts that change, at the next generation, and wake
-[`answer!`](@ref) and [`tell!`](@ref). Writers take `workspace.shared_lock`, one at a time, and `change` runs under it,
+[`tell!`](@ref) and the writer of `catalog.duckdb`. Writers take `workspace.shared_lock`, one at a time, and `change` runs under it,
 so that `tag!` writes `tags.txt` in the order of the changes.
 """
 function share!(change::Function, workspace::Workspace)::Nothing
@@ -255,8 +254,7 @@ function share!(change::Function, workspace::Workspace)::Nothing
         @atomic workspace.shared =
             merge(shared, change(shared), (; generation=Threads.atomic_add!(workspace.generation, 1) + 1))
     end
-    notify(workspace.items.asking)
-    ## `write_items!` copies the tags, and `query_items` waits for it.
+    ## `write_items!` copies the tags, and `query` waits for it.
     @lock workspace.items.lock notify(workspace.items.published)
     notify(workspace.views.event)
     return nothing

@@ -8,8 +8,10 @@ DataBrowser and all its parts, for a project described with the functions of Dat
   and [`open_browser`](@ref), which shows a workspace in a window of
   DataBrowserLive;
 - `register_plot!` of DataBrowserPlots, which adds a plot for a kind of item;
-- `data` of DataBrowserAPI, the data of an item or of the items of a workspace, as in
-  `data(workspace["data/a.csv"])`.
+- `items` and `query`, which find the ids of the items of a workspace: `items(workspace)` gives
+  every id, and `query(workspace, sql)` runs SQL on the tables of the items, such as
+  `"SELECT id FROM items WHERE temperature > 300"`;
+- `data` of DataBrowserAPI, the data of an item, as in `data(workspace["data/a.csv"])`.
 
 Grafico also exports a function `data`, which starts a plot declaration. A script that loads
 DataBrowser and Grafico picks one `data` by name, and writes the other with its package:
@@ -60,6 +62,8 @@ export define_project, register_item!, register_collection!, register_csv!
 export open_workspace, close_workspace!, open_browser
 # Plots
 export register_plot!
+# Reading the workspace: `workspace[ids]` gives the items
+export items, query
 # The data of items
 using DataBrowserAPI: data
 export data
