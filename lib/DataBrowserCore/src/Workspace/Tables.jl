@@ -1222,14 +1222,20 @@ mutable struct Catalog
 end
 
 """
-The bytes of a batch of the catalog, which grow as they are written: `size` of them are written,
-in the first part of `data`.
+The bytes of a batch of the catalog, `size` of them written so far, in `chunks` that follow one
+another: the first chunk holds 4 KiB, and each next one twice as many, up to `CHUNK_BYTES`. The
+bytes grow by adding a chunk, and copy none of those written before. `starts` has the position of
+the first byte of each chunk, and `chunk` is the chunk where the next byte goes.
 """
 mutable struct Bytes <: IO
-    const data::Vector{UInt8}
+    const chunks::Vector{Memory{UInt8}}
+    const starts::Vector{Int}
     size::Int
+    chunk::Int
 end
-Bytes() = Bytes(UInt8[], 0)
+Bytes() = Bytes([Memory{UInt8}(undef, FIRST_CHUNK_BYTES)], [0], 0, 1)
+const FIRST_CHUNK_BYTES = 4096
+const CHUNK_BYTES = 2^20
 
 """
 The entries of one batch, encoded one after the other in `bytes`: for each of the four tables,
@@ -1256,6 +1262,8 @@ struct Batch
     ## The keys of the sources of the workspace, separated by commas, when they changed.
     sources::Vector{String}
     counts::Bytes
+    ## The bytes of an entry that two chunks of `bytes` hold, joined for LMDB, which copies them.
+    joined::Vector{UInt8}
     ## The new entry of `unwritten`: its generation, then the keys of its items, or nothing; and the
     ## entries that leave.
     unwritten::Vector{Int}
@@ -1263,7 +1271,7 @@ struct Batch
 end
 Batch() = Batch(Bytes(), ntuple(_ -> Tuple{Int32,Int}[], 4), Tuple{Int32,Int}[], ntuple(_ -> Tuple{UInt64,Int}[], 2), Tuple{String,Int}[],
     Tuple{Tuple{UInt8,Int32,Int32},ComputationKey,Bool}[], Tuple{String,Int32}[], Tuple{Int32,Int32,UInt64}[],
-    Pair{UInt32,String}[], String[], Bytes(), Int[], UInt32[])
+    Pair{UInt32,String}[], String[], Bytes(), UInt8[], Int[], UInt32[])
 
 """
 The open file `catalog.lmdb` of a workspace (see [`Catalog.jl`](Catalog.md)): its LMDB environment
