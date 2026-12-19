@@ -426,7 +426,7 @@ the values of one type are read together, and a computation whose values were lo
 """
 function fetch_argument(workspace::Workspace, x::Stored)
     ## Most arguments are one value: it is read without grouping by type.
-    (x.vector || length(x.parts) != 1 || x.parts[1][1] === Nothing) && return only(fetch_argument(workspace, [x]))
+    (x.vector || length(x.parts) != 1 || x.parts[1][1] === Nothing) && return only(fetch_stored(workspace, [x]))
     type, at = x.parts[1]
     place = workspace.stores[type]
     value = place === nothing ? nothing : try
@@ -439,7 +439,10 @@ function fetch_argument(workspace::Workspace, x::Stored)
     result = recompute_unstored!(workspace, x.computation)
     return x.id == "" ? result : pick(result, x.id)
 end
-function fetch_argument(workspace::Workspace, xs::Vector{Stored})
+# A vector of values is narrowed to the types of the values, as `workspace[ids]` gives it, so that
+# the function can dispatch on them.
+fetch_argument(workspace::Workspace, xs::Vector{Stored}) = identity.(fetch_stored(workspace, xs))
+function fetch_stored(workspace::Workspace, xs::Vector{Stored})::Vector{Any}
     ## One computation can give many of the values, as the read of a source item that gives many items: it runs
     ## once for all those that their stores lost.
     computed = Dict{ComputationKey,Any}()
@@ -465,10 +468,12 @@ function fetch_argument(workspace::Workspace, x::Reported)
 end
 fetch_argument(workspace::Workspace, xs::Vector{Reported}) = fetch_reported(workspace, xs)
 fetch_argument(workspace::Workspace, x::Tuple) = map(v -> fetch_argument(workspace, v), x)
-# A vector of values read from their stores is narrowed to the types of the values, as
-# `workspace[ids]` gives it, so that the function can dispatch on them.
+# A vector of values is narrowed to the types of the values, as `workspace[ids]` gives it, so that
+# the function can dispatch on them. A vector with a concrete element type that holds nothing to
+# read is passed as it is, without a copy.
 fetch_argument(workspace::Workspace, x::AbstractVector) =
-    any(v -> v isa Union{Stored,Tuple,AbstractVector}, x) ? identity.(map(v -> fetch_argument(workspace, v), x)) : x
+    isconcretetype(eltype(x)) && !any(v -> v isa Union{Stored,Tuple,AbstractVector}, x) ? x :
+        identity.(map(v -> fetch_argument(workspace, v), x))
 fetch_argument(::Workspace, x) = x
 # The arguments of a job as its function takes them, each read from its store.
 fetch_arguments(workspace::Workspace, a::Arguments)::Arguments = Arguments(a.count,
@@ -521,7 +526,7 @@ function Base.getindex(members::Members{T}, index::Int)::T where {T}
     @lock members.lock begin
         if members.batch != batch
             numbers = (batch - 1) * MEMBER_BATCH + 1:min(batch * MEMBER_BATCH, length(members))
-            members.found = fetch_argument(members.workspace, members.values[numbers])
+            members.found = fetch_stored(members.workspace, members.values[numbers])
             members.batch = batch
         end
         return members.found[index - (batch - 1) * MEMBER_BATCH]
