@@ -305,7 +305,7 @@ function run_job!(workspace::Workspace, worker::Worker, job::Job)::Done
     started = time_ns()
     ## A source that fails to give a source item again fails the read, as `read` would.
     arguments = try
-        Any[fetch_argument(workspace, x) for x in job.arguments]
+        fetch_arguments(workspace, job.arguments)
     catch error
         error isa LostSourceItem && return Done(job, false, 0, nothing, error, nothing, false, nothing)
         return Done(job, true, 0, nothing, nothing, current_exceptions(), false,
@@ -314,9 +314,7 @@ function run_job!(workspace::Workspace, worker::Worker, job::Job)::Done
     previous = job.previous === nothing ? nothing : only(read_stored(workspace, [job.previous]))
     output = try
         ## A job that only describes the values again calls the function when they left their stores.
-        ## A call without keywords skips the allocation of the keyword call.
-        job.kind == DESCRIBE && previous !== nothing ? something(previous) : isempty(job.settings) ?
-            Base.invokelatest(job.f, arguments...) : Base.invokelatest(job.f, arguments...; job.settings...)
+        job.kind == DESCRIBE && previous !== nothing ? something(previous) : call_latest(job.f, arguments, job.settings)
     catch
         return Done(job, true, 0, nothing, nothing, current_exceptions(), false,
             ComputationExecution((time_ns() - started) / 1.0e9, now(), false))

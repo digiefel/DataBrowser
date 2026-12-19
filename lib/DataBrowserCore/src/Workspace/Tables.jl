@@ -766,6 +766,48 @@ Ring{T}(capacity::Int, empty::T) where {T} = (@assert ispow2(capacity);
     Ring{T}(fill!(Memory{T}(undef, capacity), empty), capacity - 1, Counter(), Counter()))
 
 """
+    Arguments(first, second[, third])
+
+The arguments of a job, `count` of them: the first three in fields of their own, and the others in
+`more`. So a job of up to three arguments, as each `read` and `process` is, allocates no vector.
+Each argument keeps its own box, which the project, a source and a stored value already have, so
+that a job of any project needs no new tuple of their types.
+"""
+struct Arguments
+    count::Int
+    first::Any
+    second::Any
+    third::Any
+    more::Vector{Any}
+end
+const NO_MORE = Any[]
+Arguments() = Arguments(0, nothing, nothing, nothing, NO_MORE)
+Arguments(first, second) = Arguments(2, first, second, nothing, NO_MORE)
+Arguments(first, second, third) = Arguments(3, first, second, third, NO_MORE)
+# The arguments `f(x)` for each `x` in `xs`.
+function collect_arguments(f, xs)::Arguments
+    count = length(xs)
+    return Arguments(count, count >= 1 ? f(xs[1]) : nothing, count >= 2 ? f(xs[2]) : nothing,
+        count >= 3 ? f(xs[3]) : nothing, count > 3 ? Any[f(xs[i]) for i in 4:count] : NO_MORE)
+end
+Base.getindex(a::Arguments, i::Int) = i == 1 ? a.first : i == 2 ? a.second : i == 3 ? a.third : a.more[i - 3]
+
+"""
+    call_latest(f, arguments::Arguments, settings)
+
+Call `f(arguments...; settings...)` in the latest world. With three arguments or fewer, the call
+passes the fields of `arguments` one by one, which allocates nothing.
+"""
+function call_latest(@nospecialize(f), a::Arguments, @nospecialize(settings))
+    isempty(settings) || return Base.invokelatest(f, (a[i] for i in 1:a.count)...; settings...)
+    a.count == 0 && return Base.invokelatest(f)
+    a.count == 1 && return Base.invokelatest(f, a.first)
+    a.count == 2 && return Base.invokelatest(f, a.first, a.second)
+    a.count == 3 && return Base.invokelatest(f, a.first, a.second, a.third)
+    return Base.invokelatest(f, a.first, a.second, a.third, a.more...)
+end
+
+"""
 One job that the bookkeeper gives a worker: the computation `computation`, its kind, and the call
 to make, `f(arguments...; settings...)`, with each argument as a [`Stored`](@ref) to read from the
 stores. `previous` is the last result of the computation as a `Stored`, for the `isequal` cutoff, or
@@ -773,21 +815,17 @@ stores. `previous` is the last result of the computation as a `Stored`, for the 
 revision of the result the job gives, and `result` the revision of the result the computation has
 now, under which its values stay when the job gives a result `isequal` to it.
 """
-# TODO(alloc): each job allocates its vector `arguments`. A buffer of arguments that each worker
-# reuses, filled when the worker takes the job, would remove this allocation from every job.
 struct Job
     computation::ComputationKey
     kind::UInt8
     f::Any
-    ## Each argument in its own box, which the project, a source and a stored value already are, so
-    ## that a job of any project needs no new tuple of their types.
-    arguments::Vector{Any}
+    arguments::Arguments
     settings::Any
     previous::Any
     revision::UInt64
     result::UInt64
 end
-const NO_JOB = Job(NO_COMPUTATION, 0x00, nothing, Any[], (;), nothing, 0, 0)
+const NO_JOB = Job(NO_COMPUTATION, 0x00, nothing, Arguments(), (;), nothing, 0, 0)
 
 # A job that only describes values again: their labels, ids, members, metadata and `eager`.
 const DESCRIBE = 0x06

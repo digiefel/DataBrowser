@@ -270,26 +270,19 @@ function Job(workspace::Workspace, c::ComputationKey, kind::UInt8, previous, at:
     catalog, project = workspace.catalog, workspace.project
     if catalog.kind[c] in (EVALUATE, ASSIGNED)
         value = catalog.computation[c]
-        arguments = Any[let found = taken(workspace, c, x)
+        arguments = collect_arguments(value.args) do x
+            found = taken(workspace, c, x)
             x isa Latest && found === NO_ITEM && error("The workspace has no value of the item \"$(x.id)\"")
             prepare_argument(workspace, found)
-        end for x in value.args]
+        end
         return Job(c, kind, value.f, arguments, value.settings, previous, at, catalog.result[c])
     elseif catalog.kind[c] == READ
-        ## Each argument is set on its own, so that it keeps the box it came in: a vector built
-        ## from a list of them would put them in a tuple first, then box them again.
-        arguments = Vector{Any}(undef, 3)
-        arguments[1] = project
-        arguments[2] = source_of(workspace, catalog.target[c])
-        arguments[3] = read_item(workspace, catalog.target[c])
+        arguments = Arguments(project, source_of(workspace, catalog.target[c]), read_item(workspace, catalog.target[c]))
         return Job(c, kind, read, arguments, (;), previous, at, catalog.result[c])
     end
     value = prepare_argument(workspace, catalog.argument[c])
-    arguments = Vector{Any}(undef, catalog.kind[c] == PROCESS ? 2 : 3)
-    arguments[1] = project
-    arguments[2] = value
-    catalog.kind[c] == PROCESS || (arguments[3] = catalog.kind[c] == MEMBER ?
-        prepare_argument(workspace, catalog.group_value[c]) : Members(workspace, c))
+    arguments = catalog.kind[c] == PROCESS ? Arguments(project, value) : Arguments(project, value,
+        catalog.kind[c] == MEMBER ? prepare_argument(workspace, catalog.group_value[c]) : Members(workspace, c))
     return Job(c, kind, process, arguments, (;), previous, at, catalog.result[c])
 end
 
@@ -480,6 +473,10 @@ fetch_argument(workspace::Workspace, x::AbstractVector) =
     any(v -> v isa Union{Stored,Tuple,AbstractVector}, x) ? map(v -> fetch_argument(workspace, v), x) : x
 fetch_argument(::Workspace, x) = x
 fetch_argument(::Workspace, x::ItemTable) = x
+# The arguments of a job as its function takes them, each read from its store.
+fetch_arguments(workspace::Workspace, a::Arguments)::Arguments = Arguments(a.count,
+    a.count >= 1 ? fetch_argument(workspace, a.first) : nothing, a.count >= 2 ? fetch_argument(workspace, a.second) : nothing,
+    a.count >= 3 ? fetch_argument(workspace, a.third) : nothing, a.count > 3 ? Any[fetch_argument(workspace, x) for x in a.more] : NO_MORE)
 
 """
     Members{T}
@@ -556,7 +553,7 @@ function recompute_unstored!(workspace::Workspace, c::ComputationKey)
             new = Remake(Job(workspace, c, catalog.kind[c], nothing, at), places, false, Base.Event(), Base.Event(), 0, nothing)
             here |= new.job.f in (view, pick, SubItem)
             here && return new
-            push!(workspace.prepared, Job(c, REMAKE, new, Any[], (;), nothing, at, at))
+            push!(workspace.prepared, Job(c, REMAKE, new, Arguments(), (;), nothing, at, at))
             workspace.running += 1
             catalog.queue.rush = true
             return new
@@ -581,9 +578,9 @@ function make_again!(workspace::Workspace, remake::Remake)::Nothing
     job, at = remake.job, remake.job.revision
     c = job.computation
     try
-        arguments = Any[fetch_argument(workspace, x) for x in job.arguments]
+        arguments = fetch_arguments(workspace, job.arguments)
         started = time_ns()
-        output = Base.invokelatest(job.f, arguments...; job.settings...)
+        output = call_latest(job.f, arguments, job.settings)
         execution = ComputationExecution((time_ns() - started) / 1.0e9, now(), true)
         ## A later run of the computation may have given another result meanwhile: this one is not kept.
         ## The cache keeps it only for another consumer.
