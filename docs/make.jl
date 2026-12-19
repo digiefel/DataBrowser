@@ -1,4 +1,5 @@
-# Build the documentation: the home, views, runtime interface, architecture and API pages, and one
+# Build the documentation: the home, views, runtime interface, architecture, API and development
+# setup pages, and one
 # page per Julia file, made with Literate. Run `julia --project=docs docs/make.jl`; the site appears in `docs/build`.
 using Documenter
 using DocumenterMermaid
@@ -26,6 +27,7 @@ cp(joinpath(@__DIR__, "api.md"), joinpath(GENERATED, "api.md"))
 cp(joinpath(@__DIR__, "index.md"), joinpath(GENERATED, "index.md"))
 cp(joinpath(@__DIR__, "views.md"), joinpath(GENERATED, "views.md"))
 cp(joinpath(@__DIR__, "runtime-interface.md"), joinpath(GENERATED, "runtime-interface.md"))
+cp(joinpath(@__DIR__, "development.md"), joinpath(GENERATED, "development.md"))
 # The code map: its page, the script that draws it, and its data, made from the code.
 cp(joinpath(@__DIR__, "codemap.md"), joinpath(GENERATED, "codemap.md"))
 mkpath(joinpath(GENERATED, "assets"))
@@ -71,5 +73,5 @@ makedocs(
     # TODO: an error again once `AbstractDataItem` has a docstring and the public docstrings link
     # only to public names.
     warnonly=[:cross_references, :docs_block],
-    pages=["Home" => "index.md", "Views" => "views.md", "Runtime interface" => "runtime-interface.md", "Architecture" => "ARCHITECTURE.md", "Code map" => "codemap.md", "API" => "api.md", sections...],
+    pages=["Home" => "index.md", "Views" => "views.md", "Runtime interface" => "runtime-interface.md", "Architecture" => "ARCHITECTURE.md", "Code map" => "codemap.md", "API" => "api.md", "Development setup" => "development.md", sections...],
 )

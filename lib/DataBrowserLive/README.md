@@ -206,36 +206,13 @@ Linux and for Windows, each time the version in `Project.toml` is raised. The ex
 julia --project=examples --threads=auto examples/live.jl    # from the repository
 ```
 
-The artifact holds the desktop app in `bin` and the web client in `page`. For work on either,
-build them as the workflow does, from `lib/DataBrowserLive`, into a folder `build`:
-
-```bash
-cd web && npm install && npm run build && cd ..
-julia --project=. -e 'using Pkg; Pkg.instantiate()'
-julia --project=juliac -e 'using Pkg; Pkg.add("JuliaC")'
-julia --project=juliac -e 'using JuliaC; JuliaC.main(ARGS)' -- \
-    --output-exe databrowser-live --trim=safe --experimental --jl-option threads=2 --bundle build .
-cp -r web/dist build/page
-```
-
-Then point the artifact at that folder in `~/.julia/artifacts/Overrides.toml`, as for any artifact
-of any package, and `open_browser` uses it:
-
-```toml
-[a11ddd67-7e33-4db9-a4a8-4453f6eb9e68]
-databrowser_live = "/path/to/DataBrowser/lib/DataBrowserLive/build"
-```
-
-Before it builds, `npm run build` puts the web viewer of WgpuMakie, which draws the plots, into the
-web client with `web/copy-viewer.jl`. The viewer comes from the WgpuMakie of the development environment
-`bench`, which is the git submodule `lib/WgpuMakie`, so the viewer and a Julia host in that
-environment read the same messages. The script compiles the viewer from the submodule's Rust code.
-To try a branch of WgpuMakie, check it out in the submodule and build the web client again:
-
-```bash
-git -C ../WgpuMakie fetch origin <branch> && git -C ../WgpuMakie checkout FETCH_HEAD
-cd web && npm run build
-```
+The artifact holds the desktop app in `bin` and the web client in `page`. To work on either, build
+them from your checkout with `julia scripts/dev_setup.jl` in the repository, as
+[the development setup](../../docs/development.md) shows; `open_browser` then uses that build.
+`npm run build` puts the web viewer of WgpuMakie, which draws the plots, into the web client with
+`web/copy-viewer.jl`. The script compiles the viewer from the git submodule `lib/WgpuMakie`, the
+WgpuMakie of the development environment `bench`, so the viewer and a Julia host in that
+environment read the same messages.
 
 Two processes take part when `open_browser(workspace)` runs:
 
@@ -386,9 +363,9 @@ This is the mod of `Counter` in `examples/mods`, whole:
 `Counter` has one field, `count`. Two windows of one counter show the same number, and a click in
 either counts in both, because both windows read and write the same `count` in the workspace.
 
-To try the example, build the web client of this branch and point the artifact at it, as
-[Run](#run) shows, since the released DataBrowserLive has no mods yet. Then, from the folder of the
-repository, open the example. Revise loads the view type `Counter` from `examples/mods/views.jl`:
+To try the example, build the web client of this branch as [Run](#run) shows, since the released
+DataBrowserLive has no mods yet. Then, from the folder of the repository, open the example. Revise
+loads the view type `Counter` from `examples/mods/views.jl`:
 
 ```bash
 julia --project=bench --threads=auto -i examples/mods/notes.jl
