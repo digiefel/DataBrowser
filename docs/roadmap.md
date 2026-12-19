@@ -104,7 +104,7 @@ Decisions taken during the audit of September 2026:
   controls, production streaming, and pipeline inspection can follow. Do not assume every missing
   payload can be recovered by rerunning its producer.
 - Scripts are written by agents, so they read a workspace with SQL and standard Julia types:
-  `query(workspace, sql)` gives DuckDB's result over the tables of the items, and `workspace[ids]`
+  `query(workspace, sql)` gives a `DataFrame` from the tables of the items, and `workspace[ids]`
   the items, each as the project made it.
 - Files a user may want to inspect with other tools — tags, notes, layout, later the project file —
   live in the project root. Only the cache lives in the depot (and that may change too).

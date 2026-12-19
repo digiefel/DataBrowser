@@ -109,7 +109,7 @@ end
         try
             wait_workspace_idle!(workspace; timeout=60)
             @test read(workspace, "errors").total == 1
-            @test Set(DataFrame(query(workspace, "SELECT member_id FROM members WHERE group_id = 'files/wafer:W1'")).member_id) == Set(["files/wafer:W1/device:a.dat", "files/wafer:W1/device:b.dat", "files/wafer:W1/device:c.one"])
+            @test Set(query(workspace, "SELECT member_id FROM members WHERE group_id = 'files/wafer:W1'").member_id) == Set(["files/wafer:W1/device:a.dat", "files/wafer:W1/device:b.dat", "files/wafer:W1/device:c.one"])
             ## The depth of each line of the tree, once the workspace has placed the items under
             ## their groups, a batch at a time after a read; the group of the source is left out.
             function placed()

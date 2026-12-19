@@ -1,12 +1,12 @@
 # A script reads a workspace in two steps. `query(workspace, sql)` finds items by their labels,
 # metadata, states, groups and tags: it runs SQL on the tables of the items in `catalog.duckdb`
-# ([`Catalog.jl`](Catalog.md)) and gives DuckDB's result, a Tables.jl table that holds no data.
+# ([`Catalog.jl`](Catalog.md)) and gives the result as a `DataFrame`, which holds no data of items.
 # Then `workspace[ids]` gives the items with those ids, each as the project made it, with its data.
 # For two measurements of the type `IVCurve`, `IV_A` of the device `D2` and `IV_B` of the device
 # `D3`:
 #
 # ```julia
-# found = DataFrame(query(workspace, "SELECT id, device FROM items WHERE device IN ('D2', 'D3') ORDER BY id"))
+# found = query(workspace, "SELECT id, device FROM items WHERE device IN ('D2', 'D3') ORDER BY id")
 # found.id                       # ["IV_A", "IV_B"]
 # curves = workspace[found.id]   # Vector{IVCurve}
 # data(curves[1])                # the data of IV_A, such as (V = [0.0, 1.0], I = [0.0, 1e-3])

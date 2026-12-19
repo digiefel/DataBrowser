@@ -1,6 +1,5 @@
 using Test
 import DataBrowserAPI
-import Tables
 using DataBrowserAPI: AbstractProject, AbstractDataSource, AbstractDataSourceItem, AbstractDataItem
 import DataBrowserCore.Workspace as W
 
@@ -57,7 +56,7 @@ end
     workspace = W.open_workspace(ChipsProject(); cache=false)
     try
         W.wait_workspace_idle!(workspace; timeout=20)
-        found(sql) = Tables.columntable(W.query(workspace, sql))
+        found(sql) = W.query(workspace, sql)
         @test found("SELECT id FROM items WHERE device = 'D2'").id == ["IV_A"]
         @test isequal(found("SELECT gap FROM items WHERE id LIKE 'IV%' ORDER BY id").gap, [5.0, missing])
         sweeps() = found("SELECT id FROM items WHERE id LIKE 'IV%' AND id NOT IN (SELECT id FROM tags WHERE tag = 'bad') ORDER BY id").id

@@ -1000,7 +1000,7 @@ Every publish of a `Version` or replacement of the shared state increments the w
 
 A script reads a workspace in two steps. `query(workspace, sql)` runs SQL on the tables of the items in
 `catalog.duckdb`, the file that holds the labels, metadata, states, groups and tags of every item, and
-gives DuckDB's result. It waits until that file shows every change published before the call, so a
+gives the result as a `DataFrame`. It waits until that file shows every change published before the call, so a
 script that calls `tag!` and then `query` sees its own tag. `workspace[ids]` then gives the items
 themselves, each as the project made it, with its data: it asks for the items that are not computed
 yet ahead of background work, waits for them, and reads them from their stores:

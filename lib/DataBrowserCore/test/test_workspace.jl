@@ -114,7 +114,7 @@ end
 # The ids of the items of `ws`, besides the group of its whole source.
 items_of(ws) = setdiff(sort!(W.items(ws)), [id(opened.source) for opened in ws.sources])
 # The ids of the items whose metadata satisfies the SQL condition `condition`.
-found(ws, condition) = Tables.columntable(W.query(ws, "SELECT id FROM items WHERE $condition")).id
+found(ws, condition) = W.query(ws, "SELECT id FROM items WHERE $condition").id
 
 function settled(ws)
     W.wait_workspace_idle!(ws; timeout=20)
@@ -155,12 +155,12 @@ end
             tag!(ws, Tag("held"))
             tag!(ws, "1", "held")
             # A script reads its own writes at once.
-            Tables.columntable(W.query(ws, "SELECT id FROM tags WHERE tag = 'held'")).id
+            W.query(ws, "SELECT id FROM tags WHERE tag = 'held'").id
         end
         @test timedwait(() -> istaskdone(writer), 5.0) === :ok
         notify(release)
         @test fetch(writer) == ["1"]
-        @test Tables.columntable(W.query(ws, "SELECT tag FROM tags WHERE id = '1'")).tag == ["held"]
+        @test W.query(ws, "SELECT tag FROM tags WHERE id = '1'").tag == ["held"]
     finally
         W.close_workspace!(ws)
     end

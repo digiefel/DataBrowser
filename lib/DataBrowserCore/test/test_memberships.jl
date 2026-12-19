@@ -99,7 +99,7 @@ function memberships(f; depot=mktempdir(), root=mkpath(joinpath(depot, "files"))
 end
 
 # The ids of the members of `group`, sorted.
-held(ws, group) = sort(Tables.columntable(W.query(ws, "SELECT member_id FROM members WHERE group_id = '$group'")).member_id)
+held(ws, group) = sort(W.query(ws, "SELECT member_id FROM members WHERE group_id = '$group'").member_id)
 value(ws, x) = haskey(ws, x) ? API.data(ws[x]) : nothing
 listed(ws, x) = value(ws, x * ":names")
 settles(f) = timedwait(f, 20) === :ok
@@ -221,7 +221,7 @@ const SESSION_PROJECT = """
         try
             wait_workspace_idle!(workspace; timeout=120)
             found(group) = query(workspace, "SELECT member_id FROM members WHERE group_id = '\$group'")
-            return [sort([String(row.member_id) for row in found(group)]) for group in ("P", "P/1")]
+            return [sort(String.(found(group).member_id)) for group in ("P", "P/1")]
         finally
             close_workspace!(workspace)
         end

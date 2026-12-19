@@ -128,7 +128,7 @@ total(ws, x) = get(W.metadata(ws, x), :total, nothing)
 whole(ws) = API.id(only(ws.sources).source)
 share(ws, x) = get(W.metadata(ws, x), :share, nothing)
 # The ids that the SQL statement `sql` finds in the tables of the items.
-found(ws, sql) = Tables.columntable(W.query(ws, sql)).id
+found(ws, sql) = W.query(ws, sql).id
 
 @testset "folders and the source are groups whose group and member processes follow their files" begin
     mktempdir() do dir

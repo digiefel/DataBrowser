@@ -465,15 +465,17 @@ function edit!(table::ItemDatabase, tags::AbstractDict{String,<:AbstractSet{Stri
 end
 
 """
-    query(table::ItemDatabase, sql) -> DuckDB.QueryResult
+    query(table::ItemDatabase, sql) -> DataFrame
 
 Run the SQL statement `sql` on the tables of `table`, such as
-`"SELECT id FROM items WHERE temperature > 300"`, and give the whole result as DuckDB gives it.
+`"SELECT id FROM items WHERE temperature > 300"`, and give its result as a `DataFrame`. DuckDB keeps a
+result in its own format, so each column is converted once into a new Julia vector, which the
+`DataFrame` takes without a second copy.
 """
-query(table::ItemDatabase, sql::AbstractString)::DuckDB.QueryResult = @lock table.reading begin
+query(table::ItemDatabase, sql::AbstractString)::DataFrame = @lock table.reading begin
     ## DuckDB crashes Julia when a closed connection runs a query.
     isopen(table.reader) || error("The tables of the items are closed, as their workspace is")
-    _execute_on_duckdb_threads(table.reader, sql)
+    DataFrame(_execute_on_duckdb_threads(table.reader, sql); copycols=false)
 end
 
 """

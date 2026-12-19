@@ -1447,15 +1447,15 @@ end
 shown(items::Items, workspace::Workspace)::Int = max((@atomic items.version).generation, (@atomic workspace.shared).generation)
 
 """
-    query(workspace, sql) -> DuckDB.QueryResult
+    query(workspace, sql) -> DataFrame
 
 Run the SQL statement `sql` on the tables of the items of `workspace`, in `catalog.duckdb`, and
-give the result as DuckDB gives it: a Tables.jl table, which a script reads with any Tables.jl
-function, such as `DataFrame` of DataFrames.jl or `Tables.columntable`. The query reads the items as
-the workspace last published them, and waits until `catalog.duckdb` holds them.
+give the result as a `DataFrame` of DataFrames.jl, with one column for each column of the result.
+The query reads the items as the workspace last published them, and waits until `catalog.duckdb`
+holds them.
 
 ```julia
-hot = DataFrame(query(workspace, "SELECT id, device FROM items WHERE temperature > 300 ORDER BY device"))
+hot = query(workspace, "SELECT id, device FROM items WHERE temperature > 300 ORDER BY device")
 curves = workspace[hot.id]
 ```
 
@@ -1478,7 +1478,7 @@ For example, `"SELECT id FROM states WHERE state = 'errored'"` gives the items t
 `project <name>`, as in `"project RuO2".items`, and any DuckDB tool can read them while no
 workspace has the file open.
 """
-query(workspace::Workspace, sql::AbstractString)::DataBrowserCache.DuckDB.QueryResult = query(written_table(workspace), sql)
+query(workspace::Workspace, sql::AbstractString)::DataBrowserCache.DataFrame = query(written_table(workspace), sql)
 
 # The tables of the items of `workspace`, once they hold the version and the tags that the
 # workspace published last. The writer writes at once while a query waits.

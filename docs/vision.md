@@ -243,7 +243,7 @@ config    = ProjectConfig(sources=[DirectorySource("data")])
 project   = define_project("ruo2.toml"; config)
 workspace = open_workspace(project)           # one live opening
 
-ids   = DataFrame(query(workspace, "SELECT id FROM items WHERE polarity = 'up'")).id
+ids   = query(workspace, "SELECT id FROM items WHERE polarity = 'up'").id
 tree  = views(workspace)["tree"]
 select!(tree, ids)                             # every view that follows the tree updates
 items = workspace[ids]                         # the items, each as the project made it
