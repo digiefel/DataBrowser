@@ -175,7 +175,7 @@ DataBrowserAPI.read(p::RetypedProject, ::EngineSource, ::EngineSourceItem) =
 DataBrowserAPI.process(::RetypedProject, i::EngineItem{:read}) = [i, EngineItem{:processed}("other", i.data, Dict(:input => 1))]
 DataBrowserAPI.eager(::RetypedProject, ::EngineItem) = true
 
-@testset "metadata of two types under one name fails both items, also after reopening" begin
+@testset "metadata of two types under one name shows the error on both items, also after reopening" begin
     mktempdir() do depot
         Base.set_active_project(joinpath(depot, "Project.toml"))
         try

@@ -21,8 +21,12 @@ item of that value.
 
 A metadata value may have any type that `StructUtils.lower` saves and `StructUtils.make` builds
 again: numbers, strings, symbols, dates, vectors of them, and structs of those, field by field. A
-type whose fields do not describe it defines `StructUtils.lower` and `StructUtils.lift`. The values
-under one name may have several types, such as an `Int` for one item and a `Float64` for another.
+type whose fields do not describe it defines `StructUtils.lower` and `StructUtils.lift`. A value
+that cannot be saved so, such as an empty vector, fails the call that gives it.
+
+All the values under one name have one type, so that queries and sorts compare them. When items
+give values of two types under one name, such as `300` for one and `300.5` for another, every item
+that gives the name shows the error, whichever came first, until the values of one type are gone.
 """
 function metadata end
 

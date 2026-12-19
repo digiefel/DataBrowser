@@ -188,6 +188,7 @@ function Catalog()
         signature_counts=Int[],
         name_types=Dict{Symbol,Dict{Type,Int}}(),
         changed_names=Set{Symbol}(),
+        column_types=Dict{Symbol,Type}(),
         code_revisions=Dict{Tuple{UInt8,Int32,Int32},UInt64}(),
         method_revisions=UInt64[],
         versions=VersionTable(links(ComputationKey, NO_COMPUTATION, IdKey, items)),

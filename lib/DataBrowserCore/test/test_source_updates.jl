@@ -172,6 +172,14 @@ end
             @test DataBrowserCore.Workspace.metadata(ws, "a")[:temperature] === 4
             # The errors of the other files go away without reading them again.
             @test project.reads[] == reads
+            @test query_items(ws, "temperature = 4") == ["a"]
+            # When the values of the type of the column go, the column takes the other type.
+            write(c, "c 4.5")
+            @test timedwait(() -> length(workspace_status(ws).errors) == 3, 20) === :ok
+            rm(a)
+            rm(b)
+            @test timedwait(() -> items_of(ws) == ["c"] && isempty(workspace_status(ws).errors), 20) === :ok
+            @test timedwait(() -> query_items(ws, "temperature = 4.5") == ["c"], 20) === :ok
         finally
             close_workspace!(ws)
         end

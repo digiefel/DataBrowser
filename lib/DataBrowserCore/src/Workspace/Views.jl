@@ -1369,10 +1369,7 @@ function read(workspace::Workspace, address::AbstractString; path=(), rows=nothi
     elseif address == "metadata"
         ## The metadata keys in alphabetical order, each with whether its values have a range: whether
         ## Julia reads them from text and compares them, as numbers and dates.
-        types = Dict{Symbol,Type}()
-        for (name, T) in metadata_types(workspace)
-            types[name] = haskey(types, name) ? Union{types[name],T} : T
-        end
+        types = Dict(metadata_types(workspace))
         names = sort!(collect(keys(types)))
         ranged(T) = T <: Real || !(T <: AbstractString) && isconcretetype(T) && hasmethod(tryparse, Tuple{Type{T},String}) && hasmethod(isless, Tuple{T,T})
         found = part((; key=String.(names), number=Bool[types[name] <: Real for name in names], range=Bool[ranged(types[name]) for name in names]); rows, columns)

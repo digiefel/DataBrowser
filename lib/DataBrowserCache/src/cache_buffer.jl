@@ -620,9 +620,9 @@ function _named_type(text::AbstractString)::Union{Nothing,Type}
 end
 
 """
-The columns of a metadata table: a new name or type gives a new column to the rows that wait. A
-value of `Columns` never changes; a new column gives new `Columns`, which the store swaps in before
-it queues the rows that need it.
+The columns of a metadata table, as the table `wide_columns` of its schema lists them. A value of
+`Columns` never changes; a new column gives new `Columns`, which the owner of the table swaps in
+before it queues the rows that need it.
 """
 struct Columns
     ## The columns by their names in the table, and the name of the column of each metadata name and
@@ -631,9 +631,139 @@ struct Columns
     typed::Dict{Tuple{Symbol,Type},Symbol}
     ## The columns in the order of the table.
     order::Vector{Symbol}
-    ## Columns first seen since the last write, which the table does not have yet.
+    ## Columns first seen since the last write, which the table does not have yet, or has with
+    ## another type.
     pending::Vector{Symbol}
 end
+
+# The columns of the table `table` of the schema `schema`, as `wide_columns` lists them; a column
+# of a type that is not loaded has the type `nothing`.
+function _read_columns(connection, schema::AbstractString, table::AbstractString)::Columns
+    columns = Dict{Symbol,MetadataColumn}()
+    for row in _execute_on_duckdb_threads(connection, "SELECT column_name, metadata_name, julia_type, sql_type " *
+            "FROM $(_quote_identifier(schema)).wide_columns WHERE table_name = ?", (String(table),))
+        name = String(row.julia_type)
+        columns[Symbol(String(row.column_name))] =
+            MetadataColumn(Symbol(String(row.metadata_name)), name, _named_type(name), String(row.sql_type))
+    end
+    order = Symbol[]
+    for row in _execute_on_duckdb_threads(connection, "SELECT column_name FROM information_schema.columns " *
+            "WHERE table_schema = ? AND table_name = ? ORDER BY ordinal_position", (String(schema), String(table)))
+        name = Symbol(String(row.column_name))
+        haskey(columns, name) && push!(order, name)
+    end
+    typed = Dict{Tuple{Symbol,Type},Symbol}((column.metadata, column.type) => name
+        for (name, column) in columns if column.type !== nothing)
+    return Columns(columns, typed, order, Symbol[])
+end
+
+"""
+The columns `found` with a column for each metadata name and type among `values`, pairs of a name
+and a value, that it has no column for yet, or `found` itself. `column_name(name, T)` names the
+column of the values of type `T` under `name`. A column that already has that name but another
+type is an error, or with `retype`, takes the new type, and the table loses its values. An error
+too when a value cannot be saved and built again.
+"""
+function _with_columns(found::Columns, values, column_name::Function; retype::Bool=false)::Columns
+    columns, typed, order, pending = found.columns, found.typed, found.order, found.pending
+    for (name, value) in values
+        T = typeof(value)
+        (value === missing || haskey(typed, (name, T))) && continue
+        if columns === found.columns
+            columns, typed, order, pending = copy(columns), copy(typed), copy(order), copy(pending)
+        end
+        column = column_name(name, T)
+        known = get(columns, column, nothing)
+        if known !== nothing && known.name == _type_name(T)
+            ## The column of a type that was not loaded when the table opened.
+            columns[column] = MetadataColumn(name, known.name, T, known.sql)
+        elseif known !== nothing && !retype
+            error("metadata :$name has the types $(something(known.type, known.name)) and $T, which the " *
+                "cache cannot tell apart: give it other types")
+        else
+            made = _new_column(name, value)
+            made isa String && error("metadata :$name cannot be saved: a $T, and $made")
+            known === nothing || (delete!(typed, (name, known.type)); filter!(!=(column), order))
+            columns[column] = made
+            push!(order, column)
+            push!(pending, column)
+        end
+        typed[(name, T)] = column
+    end
+    return columns === found.columns ? found : Columns(columns, typed, order, pending)
+end
+
+# Give the table `table` its pending columns of `known`, and list them in `wide_columns`.
+function _add_columns!(connection, table::AbstractString, known::Columns)::Nothing
+    for name in known.pending
+        column = known.columns[name]
+        quoted = _quote_identifier(String(name))
+        _run(connection, "ALTER TABLE $(_quote_identifier(table)) DROP COLUMN IF EXISTS $quoted")
+        _run(connection, "ALTER TABLE $(_quote_identifier(table)) ADD COLUMN $quoted $(column.sql)")
+        _run(connection, "DELETE FROM wide_columns WHERE table_name = ? AND column_name = ?", (String(table), String(name)))
+        _run(connection, "INSERT INTO wide_columns VALUES (?, ?, ?, ?, ?)",
+            (String(table), String(name), String(column.metadata), column.name, column.sql))
+    end
+    return nothing
+end
+
+# Whether the DuckDB column type `sql` holds lists, structs or maps, which the appender cannot write.
+_nested_sql(sql::AbstractString) = occursin(r"\[|STRUCT|MAP", sql)
+
+# Make the temporary table `staging`, with the columns `fixed` of `table` and the metadata columns
+# of `known`, where those that hold lists, structs or maps hold their DuckDB text, and append to it
+# with `emit`. [`_staged_sql`](@ref) then copies its rows to `table`.
+function _stage!(emit::Function, connection, staging::AbstractString, table::AbstractString, fixed, known::Columns)::Nothing
+    cells = ["CAST(NULL AS $(_nested_sql(known.columns[name].sql) ? "VARCHAR" : known.columns[name].sql)) AS $(_quote_identifier(String(name)))"
+        for name in known.order]
+    _run(connection, "CREATE OR REPLACE TEMP TABLE $(_quote_identifier(staging)) AS SELECT " *
+        join([[_quote_identifier(String(name)) for name in fixed]; cells], ", ") * " FROM $(_quote_identifier(table)) LIMIT 0")
+    _append_table!(emit, connection, staging)
+    return nothing
+end
+
+# The statement that copies the rows of `staging` to `table`, by the names of their columns.
+function _staged_sql(table::AbstractString, staging::AbstractString, fixed, known::Columns)::String
+    cast(name) = (quoted = _quote_identifier(String(name));
+        _nested_sql(known.columns[name].sql) ? "CAST($quoted AS $(known.columns[name].sql)) AS $quoted" : quoted)
+    return "INSERT INTO $(_quote_identifier(table)) BY NAME SELECT " *
+        join([[_quote_identifier(String(name)) for name in fixed]; cast.(known.order)], ", ") * " FROM $(_quote_identifier(staging))"
+end
+
+# Append to `appender` the cell of each metadata column of `known` for the metadata `dict`: its
+# value under the metadata name of the column, when it has the type of the column, else `NULL`.
+function _append_cells!(appender, known::Columns, dict::AbstractDict{Symbol})::Nothing
+    for name in known.order
+        column = known.columns[name]
+        value = get(dict, column.metadata, missing)
+        saved = typeof(value) === column.type ? _saved(value) : missing
+        DuckDB.append(appender, saved !== missing && _nested_sql(column.sql) ? _saved_text(saved) : saved)
+    end
+    return nothing
+end
+
+# The metadata of each row of `cells`, a table that a query gave with the columns of `known`: a
+# column whose type is not loaded is left out.
+function _metadata(cells, known::Columns)::Vector{Dict{Symbol,Any}}
+    dicts = Dict{Symbol,Any}[Dict{Symbol,Any}() for _ in 1:length(first(cells))]
+    for name in known.order
+        column = known.columns[name]
+        column.type === nothing || _cells!(dicts, getproperty(cells, name), column.type, column.metadata)
+    end
+    return dicts
+end
+
+# Give each dict of `dicts` the value of its row in `cells`, under the name `name`, built again as
+# a value of `type`. A function of its own, so that it is compiled for the element type of `cells`.
+function _cells!(dicts::Vector{Dict{Symbol,Any}}, cells::AbstractVector, type::Type, name::Symbol)::Nothing
+    for (dict, saved) in zip(dicts, cells)
+        ismissing(saved) || (dict[name] = _rebuilt(type, saved))
+    end
+    return nothing
+end
+
+"""The metadata value of type `T` whose saved form is `saved`, as [`_saved`](@ref) gives it."""
+_rebuilt(::Type{T}, saved) where {T} = saved isa T ? saved : StructUtils.make(T, saved)
 
 """
 A metadata table: one row per entity, under a key of one or more columns given as a tuple, and one
@@ -657,47 +787,17 @@ mutable struct WideRowStore{K} <: AbstractDatabaseStore{K,Dict{Symbol,Any}}
     @atomic columns::Columns
 end
 
-
-function WideRowStore{K}(
-    writer::Writer,
-    table::AbstractString,
-    key_columns::Tuple{Vararg{AbstractString}},
-) where {K<:Tuple}
-    key_symbols = Tuple(Symbol(String(column)) for column in key_columns)
-    quoted_table = _quote_identifier(table)
+function WideRowStore{K}(writer::Writer, table::AbstractString, key_columns::Tuple{Vararg{AbstractString}}) where {K<:Tuple}
     read_connection = _take!(writer.readers)
-    columns = Dict{Symbol,MetadataColumn}()
-    for row in _execute_on_duckdb_threads(read_connection,
-            "SELECT column_name, metadata_name, julia_type, sql_type FROM wide_columns WHERE table_name = ?",
-            (String(table),))
-        name = String(row.julia_type)
-        columns[Symbol(String(row.column_name))] =
-            MetadataColumn(Symbol(String(row.metadata_name)), name, _named_type(name), String(row.sql_type))
-    end
-    typed = Dict{Tuple{Symbol,Type},Symbol}((column.metadata, column.type) => name
-        for (name, column) in columns if column.type !== nothing)
-    column_order = Symbol[]
-    for row in _execute_on_duckdb_threads(read_connection, """
-            SELECT column_name FROM information_schema.columns
-            WHERE table_schema = 'main' AND table_name = ?
-            ORDER BY ordinal_position
-        """, (String(table),))
-        name = Symbol(String(row.column_name))
-        name in key_symbols || push!(column_order, name)
-    end
-    _give_back!(writer.readers, read_connection)
-    store = WideRowStore{K}(
-        writer,
-        String(table),
-        quoted_table,
-        key_symbols,
-        String[_quote_identifier(String(column)) for column in key_columns],
-        Buffers{K,Dict{Symbol,Any}}(),
-        Columns(columns, typed, column_order, Symbol[]),
-    )
+    columns = try _read_columns(read_connection, "main", table) finally _give_back!(writer.readers, read_connection) end
+    store = WideRowStore{K}(writer, String(table), _quote_identifier(table), Tuple(Symbol(String(column)) for column in key_columns),
+        String[_quote_identifier(String(column)) for column in key_columns], Buffers{K,Dict{Symbol,Any}}(), columns)
     _register!(writer, store)
     return store
 end
+
+# The name of the column of the values of type `T` under the metadata name `name` in a `WideRowStore`.
+_typed_column(name::Symbol, T::Type)::Symbol = Symbol(name, "::", _type_name(T))
 
 """
 The column that `value` under `name` starts, or the reason why the value cannot be saved: it has no
@@ -709,9 +809,31 @@ function _new_column(name::Symbol, value)::Union{MetadataColumn,String}
     sql = _saved_sql(saved)
     sql === nothing && return "a part of it has no column type, as an empty vector or dictionary, " *
         "values of different types in one vector or dictionary, or `nothing`"
-    built = try _saved(StructUtils.make(T, saved)) catch error; return first(split(sprint(showerror, error), '\n')) end
+    built = try _saved(_rebuilt(T, saved)) catch error; return first(split(sprint(showerror, error), '\n')) end
     isequal(built, saved) || return "its saved form builds a different value"
     return MetadataColumn(name, _type_name(T), T, sql)
+end
+
+# The types whose values `StructUtils.make` builds again from their saved forms, as `_new_column`
+# found with the first value of each.
+const REBUILT_TYPES = OncePerThread{IdDict{Type,Union{Nothing,String}}}(() -> IdDict{Type,Union{Nothing,String}}())
+
+"""
+    check_metadata(metadata::AbstractDict{Symbol})
+
+Throw when a value of `metadata` cannot be saved in a column and built again: every place that keeps
+metadata saves it so (see [`_saved`](@ref)).
+"""
+function check_metadata(metadata::AbstractDict{Symbol})::Nothing
+    for (name, value) in metadata
+        value isa Union{Missing,Real,AbstractString,Symbol,Date,DateTime} && continue
+        T = typeof(value)
+        problem = get!(() -> (made = _new_column(name, value); made isa String ? made : nothing), REBUILT_TYPES(), T)
+        problem === nothing && _saved_sql(_saved(value)) === nothing && (problem = "a part of it has no column type, " *
+            "as an empty vector or dictionary, values of different types in one vector or dictionary, or `nothing`")
+        problem === nothing || error("the metadata :$name cannot be saved: a $T, and $problem")
+    end
+    return nothing
 end
 
 """
@@ -727,33 +849,12 @@ function edit!(store::WideRowStore{K}, rows::AbstractVector{<:Pair{K}}; fresh=()
         for (key, row) in rows]
     ## Every value is checked before anything changes, so that an error changes nothing. The new
     ## columns come before the rows that need them, so the writer finds them when it takes the rows.
+    ## The writer may mark pending columns written meanwhile: the new ones are found again.
     found = @atomic store.columns
     while true
-        new = nothing
-        for (_, row) in rows, (name, value) in row
-            haskey(found.typed, (name, typeof(value))) && continue
-            new === nothing && (new = (columns=copy(found.columns), typed=copy(found.typed), added=Symbol[]))
-            haskey(new.typed, (name, typeof(value))) && continue
-            column = Symbol(name, "::", _type_name(typeof(value)))
-            known = get(new.columns, column, nothing)
-            if known !== nothing
-                ## The column of a type that was not loaded when the store opened, or of another
-                ## type with the same name, such as one whose parameters `_type_name` leaves out.
-                known.type === nothing || error("metadata :$name has the types $(known.type) and " *
-                    "$(typeof(value)), which the cache cannot tell apart: give it other types")
-                new.columns[column] = MetadataColumn(name, known.name, typeof(value), known.sql)
-            else
-                known = _new_column(name, value)
-                known isa String && error("metadata :$name cannot be saved: a $(typeof(value)), and $known")
-                new.columns[column] = known
-                push!(new.added, column)
-            end
-            new.typed[(name, typeof(value))] = column
-        end
-        new === nothing && break
-        ## The writer may mark pending columns written meanwhile: the new ones are built again.
-        found, done = @atomicreplace store.columns found => Columns(new.columns, new.typed,
-            [found.order; new.added], [found.pending; new.added])
+        new = _with_columns(found, (pair for (_, row) in rows for pair in row), _typed_column)
+        new === found && break
+        found, done = @atomicreplace store.columns found => new
         done && break
     end
     _change!(store) do queue, buffers
@@ -783,27 +884,20 @@ end
 
 # The rows of the table, or with `condition`, a SQL `WHERE` clause with the `parameters` it takes,
 # only the rows that it selects; `wanted` then selects the same keys among the rows not written yet.
-# A column whose type is not loaded is left out of the rows read.
 function Base.read(store::WideRowStore{K}, condition::String="", parameters=(); wanted=Returns(true))::Dict{K,Dict{Symbol,Any}} where {K}
     while true
         _require_open(store)
         before, known = (@atomic store.buffers), (@atomic store.columns)
-        columns = known.columns
         ## Columns not written yet are only in `queued` and `writing`.
-        stored_columns = setdiff(known.order, known.pending)
-        filter!(name -> columns[name].type !== nothing, stored_columns)
+        stored = Columns(known.columns, known.typed, setdiff(known.order, known.pending), Symbol[])
         rows = Dict{K,Dict{Symbol,Any}}()
         _with_reader(store.writer) do connection
             ## The file may have closed since the read started.
             _require_open(store)
-            ## Column by column: a vector of each column holds its values with their own type.
             table = Tables.columntable(_execute_on_duckdb_threads(
                 connection, "SELECT * FROM $(store.quoted_table) $condition", parameters))
             keys = [convert(K, key) for key in zip((getproperty(table, column) for column in store.key_columns)...)]
-            dicts = [rows[key] = Dict{Symbol,Any}() for key in keys]
-            for name in stored_columns
-                _cells!(dicts, getproperty(table, name), columns[name].type, columns[name].metadata)
-            end
+            isempty(keys) || merge!(rows, Dict(zip(keys, _metadata(table, stored))))
         end
         _require_open(store)
         after = @atomic store.buffers
@@ -815,95 +909,27 @@ function Base.read(store::WideRowStore{K}, condition::String="", parameters=(); 
     end
 end
 
-# Give each dict of `dicts` the value of its row in `cells`, under the name `name`, as a value of
-# `type`. A function of its own, so that it is compiled for the element type of `cells`.
-function _cells!(dicts::Vector{Dict{Symbol,Any}}, cells::AbstractVector, type::Type, name::Symbol)::Nothing
-    for (dict, raw) in zip(dicts, cells)
-        ismissing(raw) && continue
-        dict[name] = raw isa type ? raw : StructUtils.make(type, raw)
-    end
-    return nothing
-end
-
-# The appender cannot write lists and structs. When the table has such columns, rows go to a staging
-# table first, where those columns hold DuckDB text, and then to the table with a cast.
-function _flush_to_db!(
-    store::WideRowStore{K},
-    batch::Dict{K,BufferMutation{Dict{Symbol,Any}}},
-    known::Columns,
-)::Nothing where {K}
-    deleted_keys = K[key for (key, mutation) in batch if mutation.kind !== BUFFER_APPEND]
-    ## The rows to append, read from the batch in place.
-    rows = ((key, something(mutation.row)) for (key, mutation) in batch if mutation.kind !== BUFFER_DELETE)
-    ## The columns of the batch came before its rows.
-    new_columns, column_order, columns = known.pending, known.order, known.columns
-    nested(name) = occursin(r"\[|STRUCT|MAP", columns[name].sql)
-    ## The value of a row in the column `name`: its value under the metadata name of the column,
-    ## when it has the type of the column.
-    function cell(dict, name)
-        value = get(dict, columns[name].metadata, missing)
-        return typeof(value) === columns[name].type ? value : missing
-    end
-    quoted(name) = _quote_identifier(String(name))
+# Write the changes `taken`, which the writer took from `store`, with the columns that they need,
+# then mark those columns written.
+function _flush!(store::WideRowStore{K}, taken::Queue)::Nothing where {K}
+    known, batch = (@atomic store.columns), Dict(taken)
+    connection = store.writer.connection
     staging = store.table_name * "_staging"
-    _transaction(store.writer.connection) do
-        for name in new_columns
-            _run(store.writer.connection,
-                "ALTER TABLE $(store.quoted_table) ADD COLUMN $(quoted(name)) $(columns[name].sql)")
-            _run(store.writer.connection, "INSERT INTO wide_columns VALUES (?, ?, ?, ?, ?)",
-                (store.table_name, String(name), String(columns[name].metadata), columns[name].name, columns[name].sql))
-        end
-        _delete_keys!(
-            store.writer.connection,
-            store.quoted_table,
-            store.quoted_key_columns,
-            deleted_keys,
-        )
-        isempty(rows) && return
-        if !any(nested, column_order)
-            _append_table!(store.writer.connection, store.table_name) do appender
-                for (key, dict) in rows
-                    foreach(value -> DuckDB.append(appender, value), key)
-                    for name in column_order
-                        value = cell(dict, name)
-                        DuckDB.append(appender, value === missing ? missing : _saved(value))
-                    end
-                    DuckDB.end_row(appender)
-                end
-            end
-            return
-        end
-        _run(store.writer.connection, "CREATE OR REPLACE TABLE $(_quote_identifier(staging)) AS " *
-            "SELECT $(join(store.quoted_key_columns, ", "))" *
-            join([", $(nested(name) ? "CAST(NULL AS VARCHAR) AS $(quoted(name))" : quoted(name))"
-                  for name in column_order]) *
-            " FROM $(store.quoted_table) LIMIT 0")
-        _append_table!(store.writer.connection, staging) do appender
-            for (key, dict) in rows
+    _transaction(connection) do
+        _add_columns!(connection, store.table_name, known)
+        _delete_keys!(connection, store.quoted_table, store.quoted_key_columns,
+            K[key for (key, mutation) in batch if mutation.kind !== BUFFER_APPEND])
+        all(mutation -> mutation.kind === BUFFER_DELETE, values(batch)) && return
+        _stage!(connection, staging, store.table_name, store.key_columns, known) do appender
+            for (key, mutation) in batch
+                mutation.kind === BUFFER_DELETE && continue
                 foreach(value -> DuckDB.append(appender, value), key)
-                for name in column_order
-                    value = cell(dict, name)
-                    saved = value === missing ? missing : _saved(value)
-                    DuckDB.append(appender, saved !== missing && nested(name) ? _saved_text(saved) : saved)
-                end
+                _append_cells!(appender, known, something(mutation.row))
                 DuckDB.end_row(appender)
             end
         end
-        _run(store.writer.connection, "INSERT INTO $(store.quoted_table) " *
-            "SELECT $(join(store.quoted_key_columns, ", "))" *
-            join([", " * (nested(name) ? "CAST($(quoted(name)) AS $(columns[name].sql))" : quoted(name))
-                  for name in column_order]) *
-            " FROM $(_quote_identifier(staging))")
-        _run(store.writer.connection, "DROP TABLE $(_quote_identifier(staging))")
+        _run(connection, _staged_sql(store.table_name, staging, store.key_columns, known))
     end
-    return nothing
-end
-
-# Write the changes `taken`, which the writer took from `store`, with the columns that they need,
-# then mark those columns written.
-function _flush!(store::WideRowStore, taken::Queue)::Nothing
-    known = @atomic store.columns
-    _flush_to_db!(store, Dict(taken), known)
     found = @atomic store.columns
     while true
         found, done = @atomicreplace store.columns found =>

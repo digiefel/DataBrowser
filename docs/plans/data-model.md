@@ -160,32 +160,6 @@ those values.
 - Values on one item whose dimensions do not broadcast together (such as a 201-entry vector and a
   200-row column) fail with Julia's broadcasting error naming their sizes.
 
-## Metadata values
-
-Metadata is what the workspace sorts, filters and shows next to each item, so every place that keeps
-it handles it the same way: the store, `catalog.duckdb` and every window. A metadata value may have
-any type that `StructUtils.lower` turns into plain parts and `StructUtils.make` builds again, such as
-numbers, strings, symbols, dates, vectors of them and structs of those.
-
-One pair of functions in DataBrowserCache lowers a value and builds it again, and every place calls
-them. Each metadata name has one column in `catalog.duckdb` and one in the store, holding the lowered
-form, and its Julia type, saved once for the name:
-
-| Name | Value given by `process` | Column | Julia type of the name |
-| --- | --- | --- | --- |
-| `temperature` | `300.5` | `DOUBLE` | `Float64` |
-| `polarity` | `:positive` | `VARCHAR` | `Symbol` |
-| `geometry` | `Geometry(10.0, 50.0)` | `STRUCT(width DOUBLE, length DOUBLE)` | `Geometry` |
-
-Queries and sorts work on the lowered form, and a script that reads the metadata of an item gets the
-value built again with `make`. The value `missing` means that the item has no value for that name.
-
-All the values under one name have one type. When two items give values of two types under one
-name, such as `300` and `300.5` under `temperature`, the outcome must not depend on which item the
-workspace computed first. So every item that gives that name fails, with an error that names both
-types and an item of each, as two results with one id do. When the items of one of the types no
-longer give that name, the others recover without running again.
-
 ## Open questions
 
 1. How scripts and plots access the members of a selected group.

@@ -478,8 +478,8 @@ function replace_outputs!(workspace::Workspace, c::ComputationKey, outs::Union{N
         catalog.value_groups[v] = out.groups
         catalog.value_eager[v] = out.eager
         set_parent!(workspace, v, isempty(out.parent) ? NO_ID : get!(catalog.ids, out.parent), out.parentindices)
-        row!(catalog, x, v, out.label, out.metadata)
         set_signature!(catalog, v, out.metadata)
+        row!(catalog, x, v, out.label, out.metadata)
         push!(catalog.hashed, v.index)
         if at === nothing || catalog.value_hash[v] != out.hash
             at === nothing || count_root!(workspace, v, false)
@@ -984,7 +984,7 @@ end
 # Make the row of `catalog.duckdb` of the item `x`: the label and the metadata of its value `v`, or
 # for `NO_ITEM` its label while it has no value (see `hand_rows!`).
 function row!(catalog::Catalog, x::IdKey, v::ItemKey, text::AbstractString, metadata::Dict{Symbol,Any}=NO_METADATA)::Nothing
-    push!(catalog.value_rows, x => (v => (String(text) => metadata)))
+    push!(catalog.value_rows, x => (v => (String(text) => column_metadata(catalog, metadata))))
     catalog.row_value[x] = v
     return nothing
 end
@@ -1046,16 +1046,43 @@ function name_conflict(catalog::Catalog, v::ItemKey)::Union{Nothing,String}
     return nothing
 end
 
+# The metadata of a row of `catalog.duckdb`: each name has the type of its column there, which its
+# first value gives, or a value of a name with one type gives once the values of the type of the
+# column are gone. A value of another type, of a name in conflict, is left out.
+function column_metadata(catalog::Catalog, metadata::Dict{Symbol,Any})::Dict{Symbol,Any}
+    kept = metadata
+    for (name, x) in metadata
+        (x === missing || (T = typeof(x)) === (U = get(catalog.column_types, name, nothing))) && continue
+        if U === nothing || !(name in catalog.changed_names) && length(get(catalog.name_types, name, ())) == 1
+            catalog.column_types[name] = T
+        else
+            kept === metadata && (kept = copy(metadata))
+            delete!(kept, name)
+        end
+    end
+    return kept
+end
+
 # Make the errors of the computations whose values have a name whose conflict started or ended
-# follow it. Finding them reads every value, which only such a change does.
+# follow it. When a conflict ends with a type other than that of the column of the name, the column
+# takes it, and the values of that type, whose rows left out the name, are described again. Finding
+# them reads every value, which only such a change does.
 function follow_names!(workspace::Workspace)::Nothing
     catalog = workspace.catalog
     isempty(catalog.changed_names) && return nothing
     names = collect(catalog.changed_names)
     empty!(catalog.changed_names)
+    retyped = Pair{Symbol,Type}[]
+    for name in names
+        types = get(catalog.name_types, name, nothing)
+        types === nothing || length(types) != 1 || (T = only(keys(types))) === get(catalog.column_types, name, nothing) ||
+            push!(retyped, name => (catalog.column_types[name] = T))
+    end
     has_name(s) = s != 0 && any(((name, _),) -> name in names, catalog.metadata_signatures[s])
     for v in eachkey(ItemKey, catalog.values)
-        isnone(catalog.idkey[v]) || !has_name(catalog.value_signature[v]) || update_conflicts!(workspace, catalog.maker[v])
+        (isnone(catalog.idkey[v]) || !has_name(catalog.value_signature[v])) && continue
+        update_conflicts!(workspace, catalog.maker[v])
+        any(in(retyped), catalog.metadata_signatures[catalog.value_signature[v]]) && describe_again!(workspace, v)
     end
     return nothing
 end

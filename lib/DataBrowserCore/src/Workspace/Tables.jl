@@ -1004,6 +1004,9 @@ mutable struct Catalog
     const signature_counts::Vector{Int}
     const name_types::Dict{Symbol,Dict{Type,Int}}
     const changed_names::Set{Symbol}
+    ## The type of the column of each metadata name in `catalog.duckdb`. A row leaves out a value of
+    ## another type, which only a name in conflict has (see `column_metadata`).
+    const column_types::Dict{Symbol,Type}
     ## The code revision of the read or the process of each kind, type number and source, under the
     ## keys of `codes`, as the computations that run it last saw it; and the revision of what the
     ## methods of `process` say about each type of value, by type number, as the last session saw it.
