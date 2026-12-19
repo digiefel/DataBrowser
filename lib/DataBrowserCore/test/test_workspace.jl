@@ -178,7 +178,7 @@ DataBrowserAPI.read(p::RetypedProject, ::EngineSource, ::EngineSourceItem) =
 DataBrowserAPI.process(::RetypedProject, i::EngineItem{:read}) = [i, EngineItem{:processed}("other", i.data, Dict(:input => 1))]
 DataBrowserAPI.eager(::RetypedProject, ::EngineItem) = true
 
-@testset "metadata of two types under one name keeps every value, also after reopening" begin
+@testset "metadata of two types under one name shows the error on both items, also after reopening" begin
     mktempdir() do depot
         Base.set_active_project(joinpath(depot, "Project.toml"))
         try
@@ -189,9 +189,8 @@ DataBrowserAPI.eager(::RetypedProject, ::EngineItem) = true
             ws = W.open_workspace(project)
             try
                 settled(ws)
-                @test isempty(W.workspace_status(ws).errors)
-                @test W.metadata(ws, "source")[:input] == "one" && W.metadata(ws, "other")[:input] === 1
-                @test found(ws, "input = '1'") == ["other"]
+                errors = last.(W.workspace_status(ws).errors)
+                @test length(errors) == 2 && all(e -> occursin("the metadata `input`", e), errors)
             finally
                 W.close_workspace!(ws)
             end

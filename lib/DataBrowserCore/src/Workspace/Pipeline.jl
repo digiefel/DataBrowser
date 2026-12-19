@@ -478,6 +478,7 @@ function replace_outputs!(workspace::Workspace, c::ComputationKey, outs::Union{N
         catalog.value_groups[v] = out.groups
         catalog.value_eager[v] = out.eager
         set_parent!(workspace, v, isempty(out.parent) ? NO_ID : get!(catalog.ids, out.parent), out.parentindices)
+        set_signature!(catalog, v, out.metadata)
         row!(catalog, x, v, out.label, out.metadata)
         push!(catalog.hashed, v.index)
         if at === nothing || catalog.value_hash[v] != out.hash
@@ -505,6 +506,7 @@ function replace_outputs!(workspace::Workspace, c::ComputationKey, outs::Union{N
     ## The other computations that give these ids follow from the results now.
     foreach(x -> resolve!(workspace, x, c, follow), ids)
     update_conflicts!(workspace, c)
+    follow_names!(workspace)
     given = versions_given!(workspace, c)
     foreach(x -> sync_versions!(workspace, c, x, given, follow, follow && !same), ids)
     ## A value that `c` shares with the computation that stands for it states its memberships when
@@ -814,6 +816,7 @@ function free_value!(workspace::Workspace, v::ItemKey)::Nothing
         end
     end
     set_parent!(workspace, v, NO_ID, NO_PARENTINDICES)
+    set_signature!(catalog, v, NO_METADATA)
     forget!(workspace, catalog.value_type[v], catalog.value_revision[v])
     catalog.value_hash[v] = 0
     push!(catalog.hashed, v.index)
@@ -876,7 +879,9 @@ value_revision(id::AbstractString, result::UInt64)::UInt64 = hash(hash(id), resu
 Make the conflicts of `c` follow the results of the computations that give its ids, with their
 message in the errors of the workspace. A value of `c` conflicts when `c` takes no version of its
 id and the values of the other computations that take none are not all equal, or when `c` gives a
-version that no call replaced, and so does another computation. Returns whether they changed.
+version that no call replaced, and so does another computation. A value with a metadata name that
+other values give with another type is an error too, but stays a version (see `name_conflict`).
+Returns whether the conflicts changed.
 """
 function update_conflicts!(workspace::Workspace, c::ComputationKey)::Bool
     catalog = workspace.catalog
@@ -884,23 +889,22 @@ function update_conflicts!(workspace::Workspace, c::ComputationKey)::Bool
     found, messages = nothing, nothing
     for v in values_of(catalog, c)
         x = catalog.idkey[v]
-        message = if is_root(catalog, v)
-            root_conflict(catalog, x) || continue
+        message = if is_root(catalog, v) && root_conflict(catalog, x)
             other = first(catalog.maker[w] for w in claims_of(catalog, x) if is_root(catalog, w) && catalog.maker[w] != c)
             "the item \"$(catalog.ids[x])\" also comes from \"$(subject(workspace, other))\", with a value that is not isequal"
-        else
-            (unreplaced(catalog, c, x) && any(other -> other != c && catalog.target[other] == x && find_raw(catalog, other, x) != NO_ITEM &&
-                unreplaced(catalog, other, x), catalog.versions[x])) || continue
+        elseif !is_root(catalog, v) && unreplaced(catalog, c, x) && any(other -> other != c && catalog.target[other] == x &&
+                find_raw(catalog, other, x) != NO_ITEM && unreplaced(catalog, other, x), catalog.versions[x])
             "two calls of process give a version of \"$(catalog.ids[x])\" that no call replaced: change the id or the type of the result of one of them"
         end
-        found = push!(something(found, IdKey[]), x)
-        messages = push!(something(messages, String[]), message)
+        message === nothing || (found = push!(something(found, IdKey[]), x))
+        message = something(message, name_conflict(catalog, v), Some(nothing))
+        message === nothing || (messages = push!(something(messages, String[]), message))
     end
     changed = found === nothing ? haskey(catalog.conflicts, c) : get(catalog.conflicts, c, nothing) != found
     found === nothing ? delete!(catalog.conflicts, c) : (catalog.conflicts[c] = found)
-    (changed || haskey(catalog.errors, c) || found !== nothing) && push!(catalog.written.notes, c)
+    (changed || haskey(catalog.errors, c) || messages !== nothing) && push!(catalog.written.notes, c)
     ## A computation without a result keeps the message of its failure.
-    if catalog.outputs[c] >= 0 && found !== nothing
+    if catalog.outputs[c] >= 0 && messages !== nothing
         catalog.errors = Base.PersistentDict(catalog.errors, c => subject(workspace, c) => failed_call(workspace, c) * "\n" * join(messages, "\n"))
     elseif catalog.outputs[c] >= 0 && haskey(catalog.errors, c)
         catalog.errors = Base.delete(catalog.errors, c)
@@ -959,7 +963,7 @@ function sync_item_row!(workspace::Workspace, x::IdKey)::Nothing
     version = catalog.versions.latest[x]
     ## `catalog.duckdb` keeps the row of one value of each item: an item that falls back to an
     ## older value, as when a `process` method goes away, has that value described again.
-    v == catalog.value[x] || v == NO_ITEM || get(catalog.made_rows, x, NO_ITEM) == v || describe_again!(workspace, v)
+    v == NO_ITEM || catalog.row_value[x] == v || describe_again!(workspace, v)
     catalog.value[x] = v
     ## Before its read has a result, a source item, or the source, has the label that the source
     ## gives it, which `read!` gave a source item; an item with a value has the label of the value.
@@ -980,8 +984,110 @@ end
 # Make the row of `catalog.duckdb` of the item `x`: the label and the metadata of its value `v`, or
 # for `NO_ITEM` its label while it has no value (see `hand_rows!`).
 function row!(catalog::Catalog, x::IdKey, v::ItemKey, text::AbstractString, metadata::Dict{Symbol,Any}=NO_METADATA)::Nothing
-    push!(catalog.value_rows, x => (v => (String(text) => metadata)))
-    catalog.made_rows[x] = v
+    push!(catalog.value_rows, x => (v => (String(text) => column_metadata(catalog, metadata))))
+    catalog.row_value[x] = v
+    return nothing
+end
+
+# ## Metadata names with values of two types
+#
+# All the values under one metadata name have one type. When values of two types share a name,
+# which value came first must not decide which one is right, so every value that has the name shows
+# the error. The values stay versions, and the calls that take them run: if the error took them
+# away, a value and one that a `process` gives from it could take turns removing each other.
+
+# The number of the signature `signature`, a list of names and types sorted by name.
+function signature_number!(catalog::Catalog, signature::Vector{Pair{Symbol,Type}})::Int32
+    isempty(signature) && return Int32(0)
+    n = get(catalog.signature_numbers, signature, Int32(0))
+    n == 0 || return n
+    push!(catalog.metadata_signatures, copy(signature))
+    push!(catalog.signature_counts, 0)
+    return catalog.signature_numbers[last(catalog.metadata_signatures)] = Int32(length(catalog.metadata_signatures))
+end
+
+# Count `n` more values with the signature `s`. When the first value takes it, or the last leaves
+# it, count it by name and type, and note each name whose conflict starts or ends.
+function count_signature!(catalog::Catalog, s::Int32, n::Int)::Nothing
+    s == 0 && return nothing
+    taken = catalog.signature_counts[s] == 0
+    taken == ((catalog.signature_counts[s] += n) == 0) && return nothing
+    for (name, T) in catalog.metadata_signatures[s]
+        types = get!(Dict{Type,Int}, catalog.name_types, name)
+        before = length(types)
+        (types[T] = get(types, T, 0) + (taken ? 1 : -1)) == 0 && delete!(types, T)
+        (before > 1) == (length(types) > 1) || push!(catalog.changed_names, name)
+        isempty(types) && delete!(catalog.name_types, name)
+    end
+    return nothing
+end
+
+# Give the value `v` the names and types of `metadata`, without its missing values.
+function set_signature!(catalog::Catalog, v::ItemKey, metadata::Dict{Symbol,Any})::Nothing
+    signature = empty!(catalog.signature)
+    foreach(((name, x),) -> x === missing || push!(signature, name => typeof(x)), metadata)
+    s, before = signature_number!(catalog, sort!(signature; by=first, alg=InsertionSort)), catalog.value_signature[v]
+    s == before && return nothing
+    count_signature!(catalog, before, -1)
+    count_signature!(catalog, s, 1)
+    catalog.value_signature[v] = s
+    return nothing
+end
+
+# The message of the conflict of the value `v` when one of its metadata names has values of
+# another type too, or `nothing`.
+function name_conflict(catalog::Catalog, v::ItemKey)::Union{Nothing,String}
+    s = catalog.value_signature[v]
+    s == 0 && return nothing
+    signatures = catalog.metadata_signatures
+    for (name, T) in signatures[s]
+        types = catalog.name_types[name]
+        length(types) > 1 || continue
+        count(U) = sum(catalog.signature_counts[t] for t in eachindex(signatures) if (name => U) in signatures[t])
+        others = join(("$(U) in $(count(U)) $(count(U) == 1 ? "value" : "values")" for U in keys(types) if U !== T), ", ")
+        return "the metadata `$(name)` of \"$(catalog.ids[catalog.idkey[v]])\" is a $(T), and a $(others): give it one type"
+    end
+    return nothing
+end
+
+# The metadata of a row of `catalog.duckdb`: each name has the type of its column there, which its
+# first value gives, or a value of a name with one type gives once the values of the type of the
+# column are gone. A value of another type, of a name in conflict, is left out.
+function column_metadata(catalog::Catalog, metadata::Dict{Symbol,Any})::Dict{Symbol,Any}
+    kept = metadata
+    for (name, x) in metadata
+        (x === missing || (T = typeof(x)) === (U = get(catalog.column_types, name, nothing))) && continue
+        if U === nothing || !(name in catalog.changed_names) && length(get(catalog.name_types, name, ())) == 1
+            catalog.column_types[name] = T
+        else
+            kept === metadata && (kept = copy(metadata))
+            delete!(kept, name)
+        end
+    end
+    return kept
+end
+
+# Make the errors of the computations whose values have a name whose conflict started or ended
+# follow it. When a conflict ends with a type other than that of the column of the name, the column
+# takes it, and the values of that type, whose rows left out the name, are described again. Finding
+# them reads every value, which only such a change does.
+function follow_names!(workspace::Workspace)::Nothing
+    catalog = workspace.catalog
+    isempty(catalog.changed_names) && return nothing
+    names = collect(catalog.changed_names)
+    empty!(catalog.changed_names)
+    retyped = Pair{Symbol,Type}[]
+    for name in names
+        types = get(catalog.name_types, name, nothing)
+        types === nothing || length(types) != 1 || (T = only(keys(types))) === get(catalog.column_types, name, nothing) ||
+            push!(retyped, name => (catalog.column_types[name] = T))
+    end
+    has_name(s) = s != 0 && any(((name, _),) -> name in names, catalog.metadata_signatures[s])
+    for v in eachkey(ItemKey, catalog.values)
+        (isnone(catalog.idkey[v]) || !has_name(catalog.value_signature[v])) && continue
+        update_conflicts!(workspace, catalog.maker[v])
+        any(in(retyped), catalog.metadata_signatures[catalog.value_signature[v]]) && describe_again!(workspace, v)
+    end
     return nothing
 end
 

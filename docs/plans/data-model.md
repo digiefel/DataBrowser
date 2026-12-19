@@ -160,34 +160,6 @@ those values.
 - Values on one item whose dimensions do not broadcast together (such as a 201-entry vector and a
   200-row column) fail with Julia's broadcasting error naming their sizes.
 
-## Metadata values
-
-Metadata is what the workspace sorts, filters and shows next to each item, so every place that keeps
-it keeps the same value: the store, `catalog.duckdb` and every window. A metadata value has one of
-these types:
-
-| Type | Example | Column of `catalog.duckdb` |
-| --- | --- | --- |
-| `Bool` | `true` | `BOOLEAN` |
-| `Int64` | `300` | `BIGINT` |
-| `Float64` | `300.5` | `DOUBLE` |
-| `String` | `"72b"` | `VARCHAR` |
-| `Date` | `Date(2025, 1, 31)` | `DATE` |
-| `DateTime` | `DateTime(2025, 1, 31, 14, 5)` | `TIMESTAMP` |
-| a `Vector` of one of these | `[0.1, 0.2]` | a list, such as `DOUBLE[]` |
-
-Each of them is its own `StructUtils.lower`, so the workspace never converts a value: what a
-`DuckDBStore` gives back is `isequal` to what `process` gave. A name with the value `missing` has no
-value for that item. Any other value, such as a `Symbol`, an `Int32` or a struct, fails the
-computation that gave it, with an error that names the metadata and its type.
-
-All the values under one name have one type, which is the type of its column in `catalog.duckdb`.
-When two items give values of two types under one name, such as `300` and `300.5` under
-`temperature`, the outcome must not depend on which item the workspace computed first. So every
-item that gives that name fails, with an error that names both types and an item of each, as two
-results with one id do. When the items of one of the types no longer give that name, the others
-recover without running again.
-
 ## Open questions
 
 1. How scripts and plots access the members of a selected group.

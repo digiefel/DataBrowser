@@ -48,7 +48,7 @@
 const CATALOG_FILENAME = "catalog.lmdb"
 
 # The version of the layout of the entries; a file of another version is emptied.
-const CATALOG_VERSION = UInt32(17)
+const CATALOG_VERSION = UInt32(18)
 
 # The version of the layout of an entry of the selections, the first bytes of the entry; an entry
 # of another version is dropped.
@@ -260,8 +260,7 @@ decode(io::IO, catalog_file::CatalogFile, ::Type{Union{Nothing,T}}) where {T} = 
 encode(io::IO, catalog_file::CatalogFile, ::Type{Type}, x::Type) = (write(io, type_number!(catalog_file, x)); nothing)
 decode(io::IO, catalog_file::CatalogFile, ::Type{Type}) = catalog_type(catalog_file, read(io, UInt32))
 
-# The forms that `DataBrowserCache._saved` gives: numbers, text, dates, and vectors, dictionaries
-# and named tuples of them, each after a byte that names its kind.
+# A number, a text, `nothing`, `missing` or a vector of them, after a byte that names its kind.
 function encode_form(io::IO, x)::Nothing
     if x === nothing || x === missing
         write(io, x === nothing ? 0x00 : 0x01)
@@ -275,19 +274,9 @@ function encode_form(io::IO, x)::Nothing
         write(io, 0x05, Float64(x))
     elseif x isa AbstractString
         write(io, 0x06, UInt32(ncodeunits(x)), x)
-    elseif x isa Dates.DateTime
-        write(io, 0x07, Dates.value(x))
-    elseif x isa Dates.Date
-        write(io, 0x08, Dates.value(x))
     elseif x isa AbstractVector
         write(io, 0x09, UInt32(length(x)))
         foreach(element -> encode_form(io, element), x)
-    elseif x isa AbstractDict
-        write(io, 0x0a, UInt32(length(x)))
-        foreach(((key, element),) -> (encode_form(io, key); encode_form(io, element)), x)
-    elseif x isa NamedTuple
-        write(io, 0x0b, UInt32(length(x)))
-        foreach(((name, field),) -> (encode_form(io, String(name)); encode_form(io, field)), pairs(x))
     else
         error("the catalog cannot save a value of type $(typeof(x))")
     end
@@ -303,13 +292,7 @@ function decode_form(io::IO)
     kind == 0x04 && return read(io, Int64)
     kind == 0x05 && return read(io, Float64)
     kind == 0x06 && return String(read(io, read(io, UInt32)))
-    kind == 0x07 && return Dates.DateTime(Dates.UTM(read(io, Int64)))
-    kind == 0x08 && return Dates.Date(Dates.UTD(read(io, Int64)))
-    n = read(io, UInt32)
-    kind == 0x09 && return Any[decode_form(io) for _ in 1:n]
-    kind == 0x0a && return Dict{Any,Any}(decode_form(io) => decode_form(io) for _ in 1:n)
-    fields = [Symbol(decode_form(io)::String) => decode_form(io) for _ in 1:n]
-    return NamedTuple{Tuple(first.(fields))}(Tuple(last.(fields)))
+    return Any[decode_form(io) for _ in 1:read(io, UInt32)]
 end
 
 # The number under which the entries name the type `T`; a type named for the first time gets the
@@ -333,7 +316,7 @@ catalog_type(catalog_file::CatalogFile, n::UInt32)::Type = @lock catalog_file.ty
 # The entry of an item, a computation, an edge or a value holds the cells of the columns below,
 # in this order, then what the dictionaries of the catalog hold for it.
 
-item_columns(catalog::Catalog) = (catalog.ids.to_id, catalog.value, catalog.type, catalog.source,
+item_columns(catalog::Catalog) = (catalog.ids.to_id, catalog.value, catalog.row_value, catalog.type, catalog.source,
     catalog.read, catalog.fingerprint, catalog.owner, catalog.claims)
 computation_columns(catalog::Catalog) = (catalog.kind, catalog.target, catalog.input, catalog.argument, catalog.group,
     catalog.group_value, catalog.depth, catalog.origin, catalog.height, catalog.state, catalog.changes, catalog.revision,
@@ -344,7 +327,7 @@ edge_columns(catalog::Catalog) = (catalog.edge_input, catalog.edge_reader, catal
 value_columns(catalog::Catalog) = (catalog.idkey, catalog.maker, catalog.value_type, catalog.type_number,
     catalog.value_members, catalog.value_groups, catalog.value_eager, catalog.value_parent, catalog.value_parentindices,
     catalog.value_revision, catalog.next_value,
-    catalog.next_claim, catalog.uses)
+    catalog.next_claim, catalog.uses, catalog.value_signature)
 
 # One cell after the other, through the tuple, so that each call knows the type of its column.
 function encode_cells(io::IO, catalog_file::CatalogFile, columns::Tuple, key)::Nothing
@@ -642,6 +625,14 @@ function encode_counts(io::IO, catalog_file::CatalogFile, catalog::Catalog)::Not
     foreach(found -> foreach(n -> write(io, Int64(n)), Iterators.flatten((found.reads, found.processes))), catalog.type_counts)
     write(io, Int32(length(catalog.unfinished)))
     foreach(n -> write(io, n), catalog.unfinished)
+    write(io, Int32(length(catalog.metadata_signatures)))
+    for (signature, n) in zip(catalog.metadata_signatures, catalog.signature_counts)
+        write(io, Int64(n))
+        encode(io, catalog_file, Vector{String}, String.(first.(signature)))
+        encode(io, catalog_file, Vector{Type}, last.(signature))
+    end
+    encode(io, catalog_file, Vector{String}, String.(collect(keys(catalog.column_types))))
+    encode(io, catalog_file, Vector{Type}, collect(values(catalog.column_types)))
     return nothing
 end
 
@@ -669,6 +660,14 @@ function decode_counts!(io::IO, catalog_file::CatalogFile, catalog::Catalog)::No
         foreach(n -> counts[n] = read(io, Int64), eachindex(counts))
     end
     append!(catalog.unfinished, (read(io, Int32) for _ in 1:read(io, Int32)))
+    for _ in 1:read(io, Int32)
+        n = read(io, Int64)
+        names, types = decode(io, catalog_file, Vector{String}), decode(io, catalog_file, Vector{Type})
+        count_signature!(catalog, signature_number!(catalog, Pair{Symbol,Type}[Symbol(a) => b for (a, b) in zip(names, types)]), n)
+    end
+    empty!(catalog.changed_names)
+    names = decode(io, catalog_file, Vector{String})
+    foreach((name, T) -> catalog.column_types[Symbol(name)] = T, names, decode(io, catalog_file, Vector{Type}))
     foreach(column -> @atomic(column.length = catalog.values), paged_value_columns(catalog))
     return nothing
 end
@@ -1450,8 +1449,9 @@ curves = workspace[hot.id]
 The table `items` has one row for each item, with the columns `id`, `label`, and one column for
 each metadata name. A metadata value is in its column as `StructUtils.lower` gives it: numbers,
 strings and dates as they are, vectors element by element, and other values as the named tuple of
-their fields. A metadata name whose values have several types, such as an `Int` and a `String`, is
-a column of text, and metadata named `id` or `label` has no column. The other tables are:
+their fields. Metadata named `id`, `label`, `position` or `value` has no column. When one metadata
+name has values of two types, such as an `Int` and a `String`, every item with that name shows an
+error. The other tables are:
 
 - `states`: the `type` of the value of each item `id`, the `state` of its latest version,
   `computed`, `errored`, `stale` or `missing` for a version never computed, and the `error` of an

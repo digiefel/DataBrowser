@@ -881,8 +881,7 @@ Each project keeps its own databases in `catalog.lmdb` (`items`, `computations`,
 named by a hash of `project_name(project)`. `listed` repeats the owner and the fingerprint of each
 item, so that a listing of a source can be compared with them without reading the entries of the
 items (see [Source updates](#source-updates)). An entry holds the cells of one item, computation, edge
-or value under its key, with types named by a number of the file (`types`), metadata values
-in the form that `StructUtils.lower` gives them, and the call of an `EVALUATE` or `ASSIGNED`
+or value under its key, with types named by a number of the file (`types`), and the call of an `EVALUATE` or `ASSIGNED`
 computation as its function's name and its arguments. `notes` holds what few computations have: their
 error, the ids that they give in conflict, and the call of an `EVALUATE` computation. An `EVALUATE` computation whose call cannot
 be read back is marked `REMOVED`, and its edges are unlinked. When the

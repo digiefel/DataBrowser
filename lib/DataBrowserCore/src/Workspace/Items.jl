@@ -39,7 +39,6 @@ items that changed. The bookkeeper calls it after each pass that did something.
 """
 function publish!(workspace::Workspace)::Nothing
     catalog, items = workspace.catalog, workspace.items
-    empty!(catalog.made_rows)
     hand_rows!(workspace)
     working = workspace.running > 0 || !isempty(catalog.queue) || !sources_listed(workspace) || !(@atomic items.checked)
     ## The status of the workspace follows the start and the end of the work.

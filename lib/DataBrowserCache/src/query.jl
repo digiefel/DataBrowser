@@ -28,17 +28,6 @@ which replaces the row of the item.
 const ValueEdit = Tuple{Int,Int,ValueRow}
 
 """
-The metadata columns of the table `item_values`: each [`MetadataColumn`](@ref) by its name in the
-table, the name of the column of each metadata name and Julia type, and the columns in the order of
-the table. A value of `ValueColumns` never changes: a new column gives new `ValueColumns`.
-"""
-struct ValueColumns
-    columns::Dict{Symbol,MetadataColumn}
-    typed::Dict{Tuple{Symbol,Type},Symbol}
-    order::Vector{Symbol}
-end
-
-"""
     ItemDatabase(path, schema, stamp=UInt64(0), before=typemax(Int))
 
 The tables of the items of one workspace, under the schema `schema` of the DuckDB file at `path`,
@@ -47,8 +36,8 @@ or in memory when `path` is `nothing`, for [`query`](@ref) and for any DuckDB to
 - `item_values`: one row for each item, under the `position` of the item and the key of its latest
   `value` that has a result, with the `label` and the metadata of that value; or, while the item
   has no such value, under the `value` 0, with the label that it has meanwhile, and
-  one column for each metadata name and Julia type of its values, named as `temperature::Core.Int64`,
-  which holds the values as `StructUtils.lower` gives them; `metadata_columns` lists these columns;
+  one column for each metadata name, which holds the values as `StructUtils.lower` gives them;
+  `wide_columns` lists these columns with the Julia type of their values;
 - `states`: one row for each item, with the columns `id`; `value`, the key of its latest value
   that has a result, or `NULL`; `type`, `state`, `error`; `shelf`,
   where the tree views show the item: `tree`, `inbox` for a source item whose read has given no
@@ -71,8 +60,9 @@ or in memory when `path` is `nothing`, for [`query`](@ref) and for any DuckDB to
 - `written`: one row, with the `generation` of the last transaction, or -1 before the first, and
   `since`, where `recent` has every item that a later transaction wrote; and the stamp of the tables.
 
-In the view `items`, `missing` is SQL `NULL`. A metadata name whose values have several types, such
-as an `Int` and a `String`, is a column of text; an `Int` and a `Float64` give a column of `DOUBLE`.
+In the view `items`, `missing` is SQL `NULL`. The values of one name have one type: a value of
+another type gives the column that type, and the column loses the values it had. Metadata named
+`position`, `value`, `label` or `id` is left out, as those are columns of the tables.
 
 Opening keeps the tables that have the stamp `stamp` and a last generation under `before`, and
 `table.kept` is then `true`. It empties any other, as those of an earlier format, and gives them
@@ -86,10 +76,9 @@ mutable struct ItemDatabase
     const writer::DuckDB.Connection
     const reader::DuckDB.Connection
     const reading::ReentrantLock
-    ## The metadata columns of `item_values`, which the table `metadata_columns` keeps for the next
-    ## opening; and, owned by `edit!`, the metadata names and types that cannot be saved.
-    @atomic columns::ValueColumns
-    const refused::Set{Tuple{Symbol,Type}}
+    ## The metadata columns of `item_values`, which the table `wide_columns` keeps for the next
+    ## opening.
+    @atomic columns::Columns
     const kept::Bool
     const stamp::UInt64
     const generation::Int
@@ -103,7 +92,7 @@ const MEMBERS_COLUMNS = "group_id VARCHAR, member_id VARCHAR, nearest BOOLEAN"
 
 # The format of the tables, which they save with their stamp, so that opening empties tables of
 # another format. Change it with the columns of the tables.
-const TABLES_FORMAT = UInt64(8)
+const TABLES_FORMAT = UInt64(9)
 
 # The table `recent` loses its older rows when it has more than this.
 const RECENT_ROWS = 100_000
@@ -121,19 +110,10 @@ function ItemDatabase(path::Union{Nothing,AbstractString}, schema::AbstractStrin
         "SELECT count(*) AS n FROM information_schema.tables WHERE table_schema = ? AND table_name = 'written'", (String(schema),))).n
     last = found == 0 ? nothing : only(_execute_on_duckdb_threads(writer, "SELECT generation, since, stamp FROM $quoted.written"))
     kept = last !== nothing && last.stamp == stamp ⊻ TABLES_FORMAT && 0 <= last.generation < before
-    columns, order, recent = Dict{Symbol,MetadataColumn}(), Symbol[], 0
     if kept
         recent = only(_execute_on_duckdb_threads(writer, "SELECT count(*) AS n FROM $quoted.recent")).n
-        for row in _execute_on_duckdb_threads(writer, "SELECT column_name, metadata_name, julia_type, sql_type FROM $quoted.metadata_columns")
-            name = String(row.julia_type)
-            columns[Symbol(String(row.column_name))] = MetadataColumn(Symbol(String(row.metadata_name)), name, _named_type(name), String(row.sql_type))
-        end
-        for row in _execute_on_duckdb_threads(writer, "SELECT column_name FROM information_schema.columns " *
-                "WHERE table_schema = ? AND table_name = 'item_values' ORDER BY ordinal_position", (String(schema),))
-            name = Symbol(String(row.column_name))
-            haskey(columns, name) && push!(order, name)
-        end
     else
+        recent = 0
         _run(writer, "DROP SCHEMA IF EXISTS $quoted CASCADE")
         _run(writer, "CREATE SCHEMA $quoted")
         _run(writer, "CREATE TABLE $quoted.item_values (position BIGINT, value BIGINT, label VARCHAR)")
@@ -141,88 +121,40 @@ function ItemDatabase(path::Union{Nothing,AbstractString}, schema::AbstractStrin
         _run(writer, "CREATE TABLE $quoted.members ($MEMBERS_COLUMNS)")
         _run(writer, "CREATE TABLE $quoted.inputs (id VARCHAR, input_id VARCHAR)")
         _run(writer, "CREATE TABLE $quoted.tags (id VARCHAR, tag VARCHAR)")
-        _run(writer, "CREATE TABLE $quoted.metadata_columns (column_name VARCHAR, metadata_name VARCHAR, julia_type VARCHAR, sql_type VARCHAR)")
+        _run(writer, "CREATE TABLE $quoted.wide_columns (table_name VARCHAR, column_name VARCHAR, metadata_name VARCHAR, julia_type VARCHAR, sql_type VARCHAR)")
         _run(writer, "CREATE TABLE $quoted.recent (generation BIGINT, id VARCHAR, position BIGINT)")
         stamp = rand(UInt64)
         _run(writer, "CREATE TABLE $quoted.written AS SELECT -1::BIGINT AS generation, -1::BIGINT AS since, $(stamp ⊻ TABLES_FORMAT)::UBIGINT AS stamp")
     end
-    known = ValueColumns(columns, Dict{Tuple{Symbol,Type},Symbol}((column.metadata, column.type) => name
-        for (name, column) in columns if column.type !== nothing), order)
+    known = _read_columns(writer, schema, "item_values")
     ## A query names the tables without their schema.
     foreach(connection -> _run(connection, "USE $quoted"), (writer, reader))
     _run(writer, _items_view_sql(known))
-    return ItemDatabase(database, writer, reader, ReentrantLock(), known, Set{Tuple{Symbol,Type}}(), kept, stamp,
+    return ItemDatabase(database, writer, reader, ReentrantLock(), known, kept, stamp,
         kept ? last.generation : -1, kept ? last.since : -1, recent)
 end
 
-# Whether the DuckDB column type `sql` holds lists, structs or maps, which the appender cannot write.
-_nested_sql(sql::AbstractString) = occursin(r"\[|STRUCT|MAP", sql)
+# The metadata names that are columns of the tables themselves.
+const RESERVED_NAMES = (:position, :value, :label, :id)
 
-# The statement that makes the view `items`: each metadata name other than `id` and `label` is one
-# column, from its one column of `item_values`, or from several, as numbers when each holds numbers,
-# and as text otherwise.
-function _items_view_sql(known::ValueColumns)::String
-    names = OrderedDict{Symbol,Vector{Symbol}}()
-    for column in known.order
-        name = known.columns[column].metadata
-        name in (:id, :label) || push!(get!(Vector{Symbol}, names, name), column)
-    end
-    parts = String["s.id", "coalesce(v.label, s.id) AS label"]
-    for (name, found) in names
-        cells = String["v." * _quote_identifier(String(column)) for column in found]
-        sqls = unique(String[known.columns[column].sql for column in found])
-        cell = length(cells) == 1 ? only(cells) : length(sqls) == 1 ? "coalesce($(join(cells, ", ")))" :
-            issubset(sqls, ("BIGINT", "DOUBLE")) ? "coalesce($(join(("CAST($c AS DOUBLE)" for c in cells), ", ")))" :
-            "coalesce($(join(("CAST($c AS VARCHAR)" for c in cells), ", ")))"
-        push!(parts, "$cell AS $(_quote_identifier(String(name)))")
-    end
-    return "CREATE OR REPLACE VIEW items AS SELECT $(join(parts, ", ")) FROM states s LEFT JOIN item_values v ON v.position = s.position AND v.value = coalesce(s.value, 0)"
-end
+# The statement that makes the view `items`: the id and the label of each item, and one column for
+# each metadata name.
+_items_view_sql(known::Columns)::String = "CREATE OR REPLACE VIEW items AS SELECT s.id, coalesce(v.label, s.id) AS label" *
+    join(", v." * _quote_identifier(String(name)) for name in known.order) *
+    " FROM states s LEFT JOIN item_values v ON v.position = s.position AND v.value = coalesce(s.value, 0)"
 
-# Add to `item_values` a column for each metadata name and type of `values` that it has no column
-# for, in a transaction of its own, and make the view `items` again. A value that cannot be saved
-# and built again is left out, with a warning once for its name and type. A new type of a name that
-# had a column changes how the view sorts every item, which `since` of `written` then says.
-function _add_value_columns!(table::ItemDatabase, values, generation::Int)::ValueColumns
-    connection, known = table.writer, @atomic table.columns
-    columns, typed, order, changed = known.columns, known.typed, known.order, false
-    for (_, _, row) in values, (name, value) in last(row)
-        T = typeof(value)
-        (value === missing || haskey(typed, (name, T)) || (name, T) in table.refused) && continue
-        if !changed
-            columns, typed, order, changed = copy(columns), copy(typed), copy(order), true
-        end
-        column = Symbol(name, "::", _type_name(T))
-        found = get(columns, column, nothing)
-        if found !== nothing
-            ## The column of a type that was not loaded when the table opened, or of another type
-            ## with the same name, such as one whose parameters `_type_name` leaves out.
-            if found.type === nothing
-                columns[column] = MetadataColumn(name, found.name, T, found.sql)
-                typed[(name, T)] = column
-            else
-                push!(table.refused, (name, T))
-                @warn "The metadata :$name of the type $T is left out of the query tables: its column also has the type $(found.type)"
-            end
-            continue
-        end
-        made = _new_column(name, value)
-        if made isa String
-            push!(table.refused, (name, T))
-            @warn "The metadata :$name of the type $T is left out of the query tables: $made"
-            continue
-        end
-        widens = any(c -> columns[c].metadata === name, order)
-        _transaction(connection) do
-            _run(connection, "ALTER TABLE item_values ADD COLUMN $(_quote_identifier(String(column))) $(made.sql)")
-            _run(connection, "INSERT INTO metadata_columns VALUES (?, ?, ?, ?)", (String(column), String(name), made.name, made.sql))
-            widens && _run(connection, "UPDATE written SET since = $generation")
-        end
-        columns[column], typed[(name, T)] = made, column
-        push!(order, column)
+# Add to `item_values` a column for each metadata name of `values` that it has no column for, or
+# has with another type, in a transaction of its own, and make the view `items` again. A name whose
+# column changes type changes how the view sorts every item, which `since` of `written` then says.
+function _add_value_columns!(table::ItemDatabase, values, generation::Int)::Columns
+    connection, found = table.writer, @atomic table.columns
+    known = _with_columns(found, (last(row) for (_, _, row) in values), (name, _) -> name; retype=true, reserved=RESERVED_NAMES)
+    known === found && return found
+    _transaction(connection) do
+        _add_columns!(connection, "item_values", known)
+        any(name -> haskey(found.columns, name), known.pending) && _run(connection, "UPDATE written SET since = $generation")
     end
-    changed || return known
-    known = ValueColumns(columns, typed, order)
+    known = Columns(known.columns, known.typed, known.order, Symbol[])
     _run(connection, _items_view_sql(known))
     @atomic table.columns = known
     return known
@@ -235,15 +167,14 @@ Replace rows of `table` in one transaction, the number `generation`, higher than
 the rows of `item_values` that each [`ValueEdit`](@ref) of `values` changes, and the rows of the
 item `id` in the tables `states`, `members` and `inputs`, for each pair `id => row` of `rows`,
 which give way to `row`, an [`ItemRow`](@ref), or to nothing when `row` is `nothing`. A removed
-item also loses its row of `item_values`. A metadata name or type that the table did not have adds
-its column first. The table `recent` keeps the rows of every generation after `kept`,
+item also loses its row of `item_values`. A metadata name that the table did not have, or had with
+another type, gives its column first. The table `recent` keeps the rows of every generation after `kept`,
 and may lose the others.
 """
 function edit!(table::ItemDatabase, values::AbstractVector{ValueEdit},
         rows::AbstractVector{<:Pair{String,<:Union{Nothing,ItemRow}}}; generation::Int, kept::Int=typemax(Int))::Nothing
     connection = table.writer
     known = _add_value_columns!(table, values, generation)
-    columns = known.order
     ## The appender writes only to the tables of the connection, and no lists, structs or maps: the
     ## rows go to such tables first, where those columns are text, and then to the tables of the
     ## schema.
@@ -251,9 +182,6 @@ function edit!(table::ItemDatabase, values::AbstractVector{ValueEdit},
     _run(connection, "CREATE OR REPLACE TEMP TABLE staged_members ($MEMBERS_COLUMNS)")
     _run(connection, "CREATE OR REPLACE TEMP TABLE staged_inputs (id VARCHAR, input_id VARCHAR)")
     _run(connection, "CREATE OR REPLACE TEMP TABLE staged_states ($STATES_COLUMNS)")
-    _run(connection, "CREATE OR REPLACE TEMP TABLE staged_values (position BIGINT, value BIGINT, label VARCHAR" *
-        join(", $(_quote_identifier(String(column))) $(_nested_sql(known.columns[column].sql) ? "VARCHAR" : known.columns[column].sql)"
-            for column in columns) * ")")
     _append_table!(connection, "edited") do appender
         for (x, row) in rows
             DuckDB.append(appender, x)
@@ -261,17 +189,11 @@ function edit!(table::ItemDatabase, values::AbstractVector{ValueEdit},
             DuckDB.end_row(appender)
         end
     end
-    _append_table!(connection, "staged_values") do appender
+    fixed = (:position, :value, :label)
+    _stage!(connection, "staged_values", "item_values", fixed, known) do appender
         for (position, value, row) in values
-            DuckDB.append(appender, position)
-            DuckDB.append(appender, value)
-            DuckDB.append(appender, first(row))
-            for column in columns
-                found = known.columns[column]
-                x = get(last(row), found.metadata, missing)
-                saved = typeof(x) === found.type ? _saved(x) : missing
-                DuckDB.append(appender, saved !== missing && _nested_sql(found.sql) ? _saved_text(saved) : saved)
-            end
+            foreach(x -> DuckDB.append(appender, x), (position, value, first(row)))
+            _append_cells!(appender, known, last(row))
             DuckDB.end_row(appender)
         end
     end
@@ -308,9 +230,7 @@ function edit!(table::ItemDatabase, values::AbstractVector{ValueEdit},
         _run(connection, "DELETE FROM item_values WHERE position IN (SELECT position FROM staged_values)")
         removed == 0 || _run(connection, "DELETE FROM item_values WHERE position IN " *
             "(SELECT position FROM states WHERE id IN (SELECT id FROM edited EXCEPT SELECT id FROM staged_states))")
-        _run(connection, "INSERT INTO item_values BY NAME SELECT position, value, label" * join(", " * (_nested_sql(known.columns[column].sql) ?
-            "CAST($(_quote_identifier(String(column))) AS $(known.columns[column].sql)) AS $(_quote_identifier(String(column)))" :
-            _quote_identifier(String(column))) for column in columns) * " FROM staged_values")
+        _run(connection, _staged_sql("item_values", "staged_values", fixed, known))
         _run(connection, "DELETE FROM states WHERE id IN (SELECT id FROM edited)")
         _run(connection, "DELETE FROM members WHERE member_id IN (SELECT id FROM edited WHERE linked)")
         _run(connection, "DELETE FROM inputs WHERE id IN (SELECT id FROM edited WHERE linked)")
@@ -354,17 +274,12 @@ function read_values(table::ItemDatabase, positions::AbstractVector{<:Integer}, 
         while true
             ## A column that the writer adds meanwhile is read again with the rows that need it.
             known = @atomic table.columns
-            stored = Symbol[column for column in known.order if known.columns[column].type !== nothing]
             result = _execute_on_duckdb_threads(connection, "SELECT v.position, v.label" *
-                join(", v." * _quote_identifier(String(column)) for column in stored) *
+                join(", v." * _quote_identifier(String(column)) for column in known.order) *
                 " FROM item_values v JOIN _keys k ON v.position = k.position AND v.value = k.value")
             cells = try Tables.columntable(result) finally DBInterface.close!(result) end
             (@atomic table.columns) === known || continue
-            dicts = Dict{Symbol,Any}[Dict{Symbol,Any}() for _ in cells.position]
-            for column in stored
-                _cells!(dicts, getproperty(cells, column), known.columns[column].type, known.columns[column].metadata)
-            end
-            for (position, label, dict) in zip(cells.position, cells.label, dicts)
+            for (position, label, dict) in zip(cells.position, cells.label, _metadata(cells, known))
                 found[Int(position)] = String(label) => dict
             end
             return found

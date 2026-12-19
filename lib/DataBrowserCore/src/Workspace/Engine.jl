@@ -369,6 +369,7 @@ function run_job!(workspace::Workspace, worker::Worker, job::Job)::Done
             end : ("", NO_PARENTINDICES)
             out = Out(x, value_id, String(label(workspace.project, x)), listed, distinct_ids(groups(x)), shared,
                 metadata_dict(metadata(x))::Dict{Symbol,Any}, eager(workspace.project, x)::Bool, within, indices)
+            DataBrowserCache.check_metadata(out.metadata)
             ## The value goes to its store before the bookkeeper learns of it, so every job that
             ## takes it reads it there.
             if writes && (!same || x isa AbstractGroup || described_otherwise(get(last_versions, value_id, nothing), out))
