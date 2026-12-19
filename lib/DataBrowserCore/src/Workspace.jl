@@ -366,6 +366,12 @@ mutable struct Items
     ## metadata of that value; or `NO_ITEM` and the label of an item without a value.
     rows::Dict{IdKey,Pair{ItemKey,ValueRow}}
     writing::Dict{IdKey,Pair{ItemKey,ValueRow}}
+    ## Under `lock`: the bytes of memory that the rows of `rows` hold, as `byte_size` counts them,
+    ## and a row that replaces another counts again. When they reach `row_byte_limit`, the setting
+    ## `store_write_memory_limit` of the project, the writer writes at once, and the bookkeeper
+    ## waits for it.
+    row_bytes::Int
+    @atomic row_byte_limit::Int
     ## What a generation of this session adds to in `catalog.duckdb`, so that it is higher than those
     ## of earlier sessions; and the generation there of the last transaction (see `item_table`).
     const base::Int
@@ -374,10 +380,10 @@ mutable struct Items
     ## whose rows that file lost (see `describe_lost!`); until then the workspace is not idle.
     @atomic checked::Bool
 end
-Items(catalog::Catalog, table::Task, base::Int, saved::Int) = (lock = ReentrantLock(); Items(Version(catalog, catalog.errors, WorkspaceCounts(), 0), lock, Threads.Condition(lock),
+Items(catalog::Catalog, table::Task, base::Int, saved::Int, row_byte_limit::Int) = (lock = ReentrantLock(); Items(Version(catalog, catalog.errors, WorkspaceCounts(), 0), lock, Threads.Condition(lock),
     Dict{Any,@NamedTuple{selection::Any, generation::Int, asked::Float64}}(), Set{IdKey}(), Set{IdKey}(), Base.Event(true), 0, 0, false, 0.0, false,
     table, Set{IdKey}(), Set{IdKey}(), -1, 0, Dict{IdKey,Pair{ItemKey,ValueRow}}(), Dict{IdKey,Pair{ItemKey,ValueRow}}(),
-    base, saved, false))
+    0, row_byte_limit, base, saved, false))
 
 """
 A function that [`subscribe`](@ref) registered for the value at an address. `close(subscription)`
@@ -682,7 +688,8 @@ function Workspace(
         Stores(project, cache_state, config),
         ## Opening `catalog.duckdb` takes milliseconds, which opening does not wait for.
         Items(catalog, Threads.@spawn(item_table(folder, project, catalog_file, base)), base,
-            catalog_file === nothing ? -1 : @atomic catalog_file.generation),
+            catalog_file === nothing ? -1 : (@atomic catalog_file.generation),
+            byte_count(config.store_write_memory_limit, Val(:store_write_memory_limit))),
         (; tags(project, folder)..., generation=0),
         ReentrantLock(),
         views,

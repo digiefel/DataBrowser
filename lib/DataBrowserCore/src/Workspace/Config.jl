@@ -28,7 +28,7 @@ julia> workspace.config.cache_memory_limit = "2 GB"
 | `cache_memory_limit` | `"1 GB"` | The most data that the *cache* holds: data that has no store, and that a view, a script or a `process` still has to take. When they need more, the workspace drops some of it, and makes it again when needed. |
 | `store_write_interval` | `"0.5 s"` | The longest that a value waits in memory before its `DuckDBStore` writes it to its file. |
 | `store_write_item_limit` | `10000` | The most items whose values wait in memory to be written to the file of a `DuckDBStore`. When more come, the store writes them, and `process` waits meanwhile. |
-| `store_write_memory_limit` | `"64 MB"` | The most memory that the data waiting to be written to the file of a `DuckDBStore` takes, and also the most that the metadata waiting takes. When more come, the store writes them, and `process` waits meanwhile. |
+| `store_write_memory_limit` | `"64 MB"` | The most memory that the data waiting to be written to the file of a `DuckDBStore` takes, and also the most that the metadata waiting takes. When more come, the store writes them, and `process` waits meanwhile. The labels and the metadata waiting to be written to `catalog.duckdb` have the same limit; when they reach it, the workspace writes them, and the engine waits meanwhile. |
 """
 mutable struct ProjectConfig
     cache_memory_limit::String

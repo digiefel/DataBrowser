@@ -80,9 +80,10 @@ function publish!(workspace::Workspace)::Nothing
     workspace.catalog_file === nothing || union!(workspace.catalog_file.changed, workspace.changed)
     empty!(workspace.changed)
     empty!(catalog.linked)
-    ## While as many rows wait for the writer of `catalog.duckdb` as the stores let values wait, the
-    ## writer writes at once, and the bookkeeper waits for it.
-    @lock items.lock while length(items.rows) >= workspace.config.store_write_item_limit && !items.closed && items.written != typemax(Int)
+    ## While the rows that wait for the writer of `catalog.duckdb` hold as much memory as the stores
+    ## let the values that wait for their files hold, the writer writes at once, and the bookkeeper
+    ## waits for it.
+    @lock items.lock while items.row_bytes >= (@atomic items.row_byte_limit) && !items.closed && items.written != typemax(Int)
         notify(items.published)
         wait(items.published)
     end
@@ -104,6 +105,7 @@ function hand_rows!(workspace::Workspace)::Nothing
     isempty(catalog.value_rows) && return nothing
     @lock items.lock for (x, entry) in catalog.value_rows
         items.rows[x] = entry
+        items.row_bytes += sizeof(entry) + DataBrowserCache.byte_size(last(entry))
     end
     empty!(catalog.value_rows)
     return nothing

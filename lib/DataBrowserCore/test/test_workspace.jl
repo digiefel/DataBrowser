@@ -283,6 +283,46 @@ DataBrowserAPI.eager(::LostProject, ::EngineItem) = true
     end
 end
 
+struct HeldRowsProject <: AbstractProject end
+DataBrowserAPI.project_name(::HeldRowsProject) = "held rows"
+DataBrowserAPI.sources(::HeldRowsProject) = [EngineSource("engine", 1, false)]
+DataBrowserAPI.read(::HeldRowsProject, ::EngineSource, ::EngineSourceItem) =
+    [EngineItem(string(n), (x=[n],), Dict()) for n in 1:300]
+## Each `process` takes a few milliseconds, so that the work lasts several publishes.
+DataBrowserAPI.process(::HeldRowsProject, i::EngineItem{:read}) =
+    (sleep(0.005); EngineItem{:processed}(i.key, i.data, Dict(:n => only(i.data.x))))
+DataBrowserAPI.eager(::HeldRowsProject, ::EngineItem) = true
+
+@testset "the labels and metadata that wait for catalog.duckdb are written once they reach the memory limit" begin
+    mktempdir() do depot
+        Base.set_active_project(joinpath(depot, "Project.toml"))
+        try
+            ws = W.open_workspace(HeldRowsProject())
+            settled(ws)
+            ws.config.store_write_memory_limit = "1 KB"
+            W.close_workspace!(ws)
+            ws = W.open_workspace(HeldRowsProject(); rebuild=true)
+            try
+                ## Each write of `catalog.duckdb` gives the generation that it wrote.
+                written, done = Set{Int}(), Threads.Atomic{Bool}(false)
+                watcher = Threads.@spawn while !done[]
+                    push!(written, @atomic ws.items.saved)
+                    sleep(0.001)
+                end
+                settled(ws)
+                done[] = true
+                wait(watcher)
+                @test length(written) > 5
+                @test W.metadata(ws, "300")[:n] == 300 && length(W.query_items(ws, "n > 0")) == 300
+            finally
+                W.close_workspace!(ws)
+            end
+        finally
+            Base.set_active_project(ENVIRONMENT)
+        end
+    end
+end
+
 struct FallbackProject <: AbstractProject end
 DataBrowserAPI.project_name(::FallbackProject) = "fallback"
 DataBrowserAPI.sources(::FallbackProject) = [EngineSource("engine", 1, false)]

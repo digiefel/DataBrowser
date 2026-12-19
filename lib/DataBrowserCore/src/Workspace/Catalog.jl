@@ -1315,7 +1315,7 @@ function write_items!(workspace::Workspace, version::Version, unwritten::Set{IdK
     catalog, columns, items = version.catalog, version.columns, workspace.items
     ## The rows that wait move to `writing`, where readers find them until the commit.
     values = @lock items.lock begin
-        items.writing, items.rows = items.rows, items.writing
+        items.writing, items.rows, items.row_bytes = items.rows, items.writing, 0
         items.writing
     end
     rows = Pair{String,Union{Nothing,ItemRow}}[x => nothing for x in unknown]
@@ -1403,7 +1403,7 @@ function write_items!(items::Items, workspace::Workspace)::Nothing
             version, unwritten, linked, shared = @lock items.lock begin
                 while !items.closed && (isempty(items.unwritten) && isempty(items.rows) &&
                         (@atomic workspace.shared).tags === tags && items.written >= shown(items, workspace) ||
-                        items.working && items.queries == 0 && length(items.rows) < workspace.config.store_write_item_limit &&
+                        items.working && items.queries == 0 && items.row_bytes < (@atomic items.row_byte_limit) &&
                         time() - wrote < WRITE_INTERVAL)
                     wait(items.published)
                 end
