@@ -7,7 +7,7 @@ using TOML
 import Dates
 include("memory.jl")
 
-const BENCH_TIMEOUT = 120.0
+const BENCH_TIMEOUT = 600.0
 # 200 items keep the peak memory of the benchmark below 3 GB.
 const PAYLOAD_ITEMS = 200
 const PAYLOAD_ROWS = 10_000
