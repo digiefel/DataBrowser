@@ -51,7 +51,6 @@ Publish a new [`Version`](@ref) of the items, with the next generation, when an 
 """
 function publish!(workspace::Workspace)::Nothing
     catalog, items = workspace.catalog, workspace.items
-    empty!(catalog.made_rows)
     hand_rows!(workspace)
     working = workspace.running > 0 || !isempty(catalog.queue) || !sources_listed(workspace) || !(@atomic items.checked)
     ## The status of the workspace follows the start and the end of the work.

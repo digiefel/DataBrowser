@@ -993,6 +993,17 @@ mutable struct Catalog
     const value_parentindices::Column{Vector{Vector{StepRange{Int,Int}}},ItemKey}
     const value_revision::Column{UInt64,ItemKey}
     const value_hash::Column{UInt64,ItemKey}
+    ## The metadata names of each value with the types of their values, as the number of a
+    ## signature, or 0 for none. Each signature is listed once, with the number of values that have
+    ## it; `name_types` counts these values by name and type. A name with values of two types is in
+    ## conflict (see `update_conflicts!`), and `changed_names` holds the names whose conflict started
+    ## or ended since the bookkeeper last followed them (see `follow_names!`).
+    const value_signature::Column{Int32,ItemKey}
+    const metadata_signatures::Vector{Vector{Pair{Symbol,Type}}}
+    const signature_numbers::Dict{Vector{Pair{Symbol,Type}},Int32}
+    const signature_counts::Vector{Int}
+    const name_types::Dict{Symbol,Dict{Type,Int}}
+    const changed_names::Set{Symbol}
     ## The code revision of the read or the process of each kind, type number and source, under the
     ## keys of `codes`, as the computations that run it last saw it; and the revision of what the
     ## methods of `process` say about each type of value, by type number, as the last session saw it.
@@ -1007,6 +1018,10 @@ mutable struct Catalog
     ## first value of the id among the values of the computations, the others following through
     ## `next_claim`.
     const value::Column{ItemKey,IdKey}
+    ## The value whose label and metadata the row of each item in `catalog.duckdb` holds, or
+    ## `NO_ITEM` for a row with a label alone. An item whose latest value becomes one without a row
+    ## has that value described again (see `sync_item_row!`).
+    const row_value::Column{ItemKey,IdKey}
     const type::Column{Type,IdKey}
     const source::Column{IdKey,IdKey}
     const read::Column{ComputationKey,IdKey}
@@ -1099,10 +1114,6 @@ mutable struct Catalog
     ## their rows of `members` and `inputs` in `catalog.duckdb` are written again. A state change
     ## alone writes only their row of `states`.
     const linked::Set{IdKey}
-    ## The value of the last row made for each item since the last publish. An item whose latest
-    ## value becomes another one falls back to a value whose row `catalog.duckdb` no longer has,
-    ## which is described again (see `sync_item_row!`).
-    const made_rows::Dict{IdKey,ItemKey}
     ## The keys of the values that got their hash in this session, or left. Any other value with a
     ## hash has the hash that an earlier session gave, which compares only with the hashes of that
     ## session, as `hash` can differ from one session to the next (see `earlier_hash`).

@@ -333,7 +333,7 @@ catalog_type(catalog_file::CatalogFile, n::UInt32)::Type = @lock catalog_file.ty
 # The entry of an item, a computation, an edge or a value holds the cells of the columns below,
 # in this order, then what the dictionaries of the catalog hold for it.
 
-item_columns(catalog::Catalog) = (catalog.ids.to_id, catalog.value, catalog.type, catalog.source,
+item_columns(catalog::Catalog) = (catalog.ids.to_id, catalog.value, catalog.row_value, catalog.type, catalog.source,
     catalog.read, catalog.fingerprint, catalog.owner, catalog.claims)
 computation_columns(catalog::Catalog) = (catalog.kind, catalog.target, catalog.input, catalog.argument, catalog.group,
     catalog.group_value, catalog.depth, catalog.origin, catalog.height, catalog.state, catalog.changes, catalog.revision,
@@ -344,7 +344,7 @@ edge_columns(catalog::Catalog) = (catalog.edge_input, catalog.edge_reader, catal
 value_columns(catalog::Catalog) = (catalog.idkey, catalog.maker, catalog.value_type, catalog.type_number,
     catalog.value_members, catalog.value_groups, catalog.value_eager, catalog.value_parent, catalog.value_parentindices,
     catalog.value_revision, catalog.next_value,
-    catalog.next_claim, catalog.uses)
+    catalog.next_claim, catalog.uses, catalog.value_signature)
 
 # One cell after the other, through the tuple, so that each call knows the type of its column.
 function encode_cells(io::IO, catalog_file::CatalogFile, columns::Tuple, key)::Nothing
@@ -642,6 +642,12 @@ function encode_counts(io::IO, catalog_file::CatalogFile, catalog::Catalog)::Not
     foreach(found -> foreach(n -> write(io, Int64(n)), Iterators.flatten((found.reads, found.processes))), catalog.type_counts)
     write(io, Int32(length(catalog.unfinished)))
     foreach(n -> write(io, n), catalog.unfinished)
+    write(io, Int32(length(catalog.metadata_signatures)))
+    for (signature, n) in zip(catalog.metadata_signatures, catalog.signature_counts)
+        write(io, Int64(n))
+        encode(io, catalog_file, Vector{String}, String.(first.(signature)))
+        encode(io, catalog_file, Vector{Type}, last.(signature))
+    end
     return nothing
 end
 
@@ -669,6 +675,12 @@ function decode_counts!(io::IO, catalog_file::CatalogFile, catalog::Catalog)::No
         foreach(n -> counts[n] = read(io, Int64), eachindex(counts))
     end
     append!(catalog.unfinished, (read(io, Int32) for _ in 1:read(io, Int32)))
+    for _ in 1:read(io, Int32)
+        n = read(io, Int64)
+        names, types = decode(io, catalog_file, Vector{String}), decode(io, catalog_file, Vector{Type})
+        count_signature!(catalog, signature_number!(catalog, Pair{Symbol,Type}[Symbol(a) => b for (a, b) in zip(names, types)]), n)
+    end
+    empty!(catalog.changed_names)
     foreach(column -> @atomic(column.length = catalog.values), paged_value_columns(catalog))
     return nothing
 end
