@@ -773,6 +773,8 @@ stores. `previous` is the last result of the computation as a `Stored`, for the 
 revision of the result the job gives, and `result` the revision of the result the computation has
 now, under which its values stay when the job gives a result `isequal` to it.
 """
+# TODO(alloc): each job allocates its vector `arguments`. A buffer of arguments that each worker
+# reuses, filled when the worker takes the job, would remove this allocation from every job.
 struct Job
     computation::ComputationKey
     kind::UInt8
@@ -891,10 +893,12 @@ One worker task, with the jobs that the bookkeeper gives it and the jobs it give
 [`Ring`](@ref), and the values of these jobs in `outs`. The worker sleeps on `wake` while it has no
 job. `started` is the `time_ns` at the start of its current job, 0 between jobs, and `busy` the
 nanoseconds of the jobs that it ran, for the timeline. The worker accepts jobs of the priority `lowest`
-or a higher one.
+or a higher one. `waiting` counts the waits of its job for other results, during which its task runs
+the jobs that the wait needs (see [`nested_job!`](@ref)).
 """
 mutable struct Worker
     const lowest::UInt8
+    @atomic waiting::Int
     const jobs::Ring{Job}
     const done::Ring{Done}
     const outs::Ring{Out}

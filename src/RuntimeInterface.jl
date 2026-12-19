@@ -32,7 +32,7 @@
 # type that `viewtypes` lists, or a view as `databrowser.toml` keeps it, and `view.remove` at
 # `view/<id>` removes the view `id`.
 #
-# An *address* names a value of the workspace, such as `views` or `view/metadata1/content`, and a
+# An *address* names a value of the workspace, such as `views` or `view/metadata1/output`, and a
 # *revision* is a number that increases each time the value changes: see `subscribe`, `read` and
 # `write!` of DataBrowserCore, which answer these messages. The address `layout` holds one value
 # for the client to keep which windows it shows, and where: a write gives it any value that JSON
@@ -42,7 +42,7 @@
 # arguments of `read` of DataBrowserCore, which name the part: `path`, `rows`, `columns`, `sort`,
 # `ranges`, `range`, `fields` and `mime`. The answer is an open map too: beside `revision` and
 # `working`, it holds `kind`, the kind of the value, and the fields that `read` returns for that
-# kind. For the content of a view, at `view/<id>/content`, the other fields of `part` are values
+# kind. For the output of a view, at `view/<id>/output`, the other fields of `part` are values
 # of its states, such as `first` and `count`, for this read alone. Four things differ from Julia:
 #
 # - A range is `[first, last]`, where `first` counts from 0 and `last` is left out, or
@@ -50,7 +50,7 @@
 # - `table` is a MessagePack binary field that holds the rows as an Arrow IPC stream. A column
 #   whose cells have several types, such as numbers and strings, holds the JSON text of each cell,
 #   and its Arrow field has the metadata `json`.
-# - `content`, what `read(workspace, view)` returns, is a map for a named tuple. `tables` names the fields of this
+# - `output`, what `output(workspace, view)` returns, is a map for a named tuple. `tables` names the fields of this
 #   map that hold a table, each an Arrow IPC stream as above.
 # - `values`, the elements of an array, is an Arrow IPC stream with one column `values`, which
 #   holds the elements with the first dimension running fastest, and `shape` gives the size of
@@ -274,14 +274,14 @@ function answer(workspace, repls::REPLs, windows, socket)::Nothing
                     asked = (Symbol(name) => name in ("rows", "range", "fields") ? span(value) : name == "ranges" ? map(span, value) : value
                         for (name, value) in part)
                     found = read(target, address; asked...)
-                    reply = wire(Base.structdiff(found, (; table=0, values=0, content=0)))
-                    if haskey(found, :content)
-                        (; content) = found
-                        names = content isa NamedTuple ? [name for name in keys(content) if content[name] isa TablePart] : Symbol[]
+                    reply = wire(Base.structdiff(found, (; table=0, values=0, output=0)))
+                    if haskey(found, :output)
+                        (; output) = found
+                        names = output isa NamedTuple ? [name for name in keys(output) if output[name] isa TablePart] : Symbol[]
                         ## The first table takes the buffer of the connection, which holds one stream at a time.
-                        tables = Dict{String,Any}(String(name) => batch(content[name], i == 1 ? stream : IOBuffer()) for (i, name) in enumerate(names))
-                        rest = isempty(names) ? wire(content) : wire(NamedTuple(found for found in pairs(content) if !(found.first in names)))
-                        merge!(reply, Dict("content" => isempty(names) ? rest : merge!(rest, tables), "tables" => String.(names)))
+                        tables = Dict{String,Any}(String(name) => batch(output[name], i == 1 ? stream : IOBuffer()) for (i, name) in enumerate(names))
+                        rest = isempty(names) ? wire(output) : wire(NamedTuple(found for found in pairs(output) if !(found.first in names)))
+                        merge!(reply, Dict("output" => isempty(names) ? rest : merge!(rest, tables), "tables" => String.(names)))
                     end
                     haskey(found, :table) && (reply["table"] = batch(found.table, stream))
                     haskey(found, :values) && merge!(reply, Dict("values" => batch(TablePart([:values], AbstractVector[vec(found.values)])), "shape" => collect(size(found.values))))

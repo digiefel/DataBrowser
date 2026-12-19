@@ -315,7 +315,7 @@ The new type is declared in one of two places:
   `state: { text: '' }`. DataBrowserLive tells the Julia host about the type when it loads the mod,
   and the command "Open view" then offers "Note";
 - in Julia, as a struct whose fields are the states, as `views.jl` below does for `Counter`. Only
-  this way can the view also compute something in Julia, with a method of `read`.
+  this way can the view also compute something in Julia, with a method of `output`.
 
 Either way, the workspace keeps, shares and saves the views of the type in the same way. A view whose
 type is not declared yet, such as a note while DataBrowserLive has not loaded `note.js`, stays in

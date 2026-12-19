@@ -992,14 +992,35 @@ public(workspace::Workspace, x::AbstractVector{T}) where {T} =
     isconcretetype(T) && !(T <: Union{ComputationKey,ItemKey,Tuple,AbstractVector}) ? x : map(v -> public(workspace, v), x)
 public(::Workspace, x) = x
 
-# Wait until `ready()` is true, between two passes of the bookkeeper.
+# Wait until `ready()` is true, between two passes of the bookkeeper. A job of a worker that waits runs
+# the jobs that the wait needs on its own task (see `nested_job!`), and sleeps only while other
+# workers run them.
 function waited(ready, workspace::Workspace)::Nothing
     items = workspace.items
-    @lock items.lock while !ready()
-        items.closed && error("The workspace was closed")
-        wait(items.published)
+    @lock(items.lock, ready()) && return nothing
+    found = get(task_local_storage(), :databrowser_worker, nothing)
+    worker = found !== nothing && first(found) === workspace ? last(found) : nothing
+    worker === nothing || onbookkeeper(() -> waiting!(workspace, worker, 1), workspace)
+    try
+        while true
+            if worker !== nothing
+                job = onbookkeeper(() -> nested_job!(workspace, worker), workspace)
+                if job !== NO_JOB
+                    done = run_job!(workspace, worker, job)
+                    onbookkeeper(() -> apply_nested!(workspace, worker, done), workspace)
+                    @lock(items.lock, ready()) && return nothing
+                    continue
+                end
+            end
+            @lock items.lock begin
+                ready() && return nothing
+                items.closed && error("The workspace was closed")
+                wait(items.published)
+            end
+        end
+    finally
+        worker === nothing || post!(() -> waiting!(workspace, worker, -1), workspace)
     end
-    return nothing
 end
 
 # Whether the computation `c` is computed or errored; else, when nothing asks for it, it waits for a

@@ -16,12 +16,16 @@ from a script. This page makes the computation the one way in which Core works o
   clients read and follow as they follow the addresses of views today. An input of a view holds a
   list of ids or a computation, such as the one that gives what the tree has selected, so the four
   types of input of today go away.
-- A view is a Julia struct, with a method of `read` that returns what a window needs to draw. This
-  page calls what the method returns the *content* of the view. The content is the result of a
+- A view is a Julia struct, with a method of `output` that returns what a window needs to draw,
+  the *output* of the view. Today the output of a workspace view is already the result of a
   computation that Core keeps and computes again, as it does for `process`.
+- Every view has two addresses: `view/<id>/output`, its output, and `view/<id>/selection`, its
+  *selection*, which is whatever the view gives to other views. The selection of a tree is the ids
+  that the person picked, and the selection of a plot is the region that the person drew on it.
+  Every other field of a view is state.
 - A *workspace view* reads the workspace. A *data view* reads one value, such as a table, an image or
   a signal, and the workspace view `SmartView` shows data views for the items that a person selects.
-- A renderer keeps the content that it has, draws from it at each frame, and asks for other content
+- A renderer keeps the output that it has, draws from it at each frame, and asks for other output
   by giving other values for the fields of the struct. DataBrowser does the rest: loading, waiting,
   updates, errors, code changes and saving.
 - A client can add a computation of its own from functions that the host already has, such as the
@@ -30,13 +34,13 @@ from a script. This page makes the computation the one way in which Core works o
 ```text
    project author        view author                       view author or client author
    ──────────────        ───────────                       ────────────────────────────
-   read, process    ┌─▶ workspace view ─ read(workspace, view) ─┐
-        │           │                                           ├─▶ content ─▶ renderer
-        ▼           │                                           │                │
-    workspace ──────┼─▶ data view ────── read(view, data) ──────┘                │
-        ▲           │                                                            │
-        │           └── computations that a script or a client adds              │
-        └── selections, state, the state to read with, such as a range ──────────┘
+   read, process    ┌─▶ workspace view ─ output(workspace, view) ─┐
+        │           │                                              ├─▶ output ─▶ renderer
+        ▼           │                                              │                │
+    workspace ──────┼─▶ data view ────── output(data, view) ──────┘                │
+        ▲           │                                                               │
+        │           └── computations that a script or a client adds                 │
+        └── selections, state, the state to read with, such as a range ─────────────┘
 ```
 
 ## 1. What a person can do, and what a view author writes
@@ -52,8 +56,8 @@ from a script. This page makes the computation the one way in which Core works o
 | see several items in any other way, such as in one table | a function that combines them, or a workspace view (section 6) |
 | see something in a new way | a view that they or an agent write, which appears when its files are saved |
 
-Scrolling, zooming and panning redraw at once. While new content is on its way, the window keeps its
-last drawing and shows `Loading`. If `read` or the renderer fails, the window keeps its last drawing
+Scrolling, zooming and panning redraw at once. While new output is on its way, the window keeps its
+last drawing and shows `Loading`. If `output` or the renderer fails, the window keeps its last drawing
 and shows the error. Each setting can be changed in the window and in code, and returns when the
 workspace reopens.
 
@@ -62,16 +66,16 @@ workspace reopens.
 | Code | Who writes it | Where |
 | --- | --- | --- |
 | how files become items with data and metadata (`read`, `process`, `register_item!`) | project author, who never mentions views | the project |
-| a struct and a method of `read` | view author | a script or a package, in Julia |
+| a struct and a method of `output` | view author | a script or a package, in Julia |
 | a renderer | view author or client author | for DBLive, one JavaScript file |
 | which views to open, with their items and settings | the person, in the app or a script | the window, or `visualize!` |
 
 This is a complete data view, which can also be tried without a workspace, as
-`read(TextView(), "some text")`:
+`output("some text", TextView())`:
 
 ```julia
 struct TextView <: AbstractDataView end
-Base.read(::TextView, text::AbstractString) = text
+DataBrowserAPI.output(text::AbstractString, ::TextView) = text
 ```
 
 And this is its renderer in DBLive:
@@ -81,12 +85,12 @@ And this is its renderer in DBLive:
 export default {
   view: 'TextView',
   render(el, view) {
-    const text = view.subscribe({}, () => { el.textContent = text.content })
+    const text = view.subscribe({}, () => { el.textContent = text.output })
   },
 }
 ```
 
-When the text changes, DBLive runs the arrow function again. A view whose content is a Makie figure
+When the text changes, DBLive runs the arrow function again. A view whose output is a Makie figure
 needs only its Julia code in a client that has a Makie backend (section 7).
 
 ## 2. The contract
@@ -96,20 +100,19 @@ needs only its Julia code in a client that has a Makie backend (section 7).
 | | Workspace view | Data view |
 | --- | --- | --- |
 | Supertype | `AbstractView` | `AbstractDataView` (new) |
-| The author defines | `Base.read(workspace, view)` | `Base.read(view, data)` |
+| The author defines | `output(workspace, view)`, today | `output(data, view)` |
 | It can use | all of the workspace | its own fields and one value |
 | A script opens it with | `visualize!(workspace, view)` | `visualize!(workspace, SmartView(view; items))` |
-| Core computes its content again when | its fields, its code or its items change (section 3.6) | its state, its code or the value changes |
+| Core computes its output again when | its fields, its code or its items change (section 3.6) | its state, its code or the value changes |
 
-The last column is what makes data views easy to write. Their `read` gets a value that is already
-loaded, so the author never deals with items that are missing, running or failed. The content
+The last column is what makes data views easy to write. Their `output` gets a value that is already
+loaded, so the author never deals with items that are missing, running or failed. The output
 depends only on the arguments, so Core knows when to read it again, and no update can be missed.
 
-A workspace view takes the workspace first, as Core's `read` and `evaluate` do. A data view has no
-workspace, so it takes the view first, which also suits Julia's own `read`. With `read(data, view)`,
-a method for any `data` would be ambiguous with `read(filename::AbstractString, args...)` of Base
-when the data is text. `applicable(read, text, view)` would also be `true` for every view, so Core
-could not use it to find the views that can show a text.
+Both methods take what the view reads first and the view second. `output` is a function of
+DataBrowserAPI, so no method of Base can be ambiguous with it. Core tells the two methods apart by
+the supertype of the view, and `applicable(output, text, view)` for each data view type gives the
+views that can show a text.
 
 The value of a data view is what `data(item)` returns, or a value inside it. A project gives its
 data in ordinary types, such as tables, arrays and text, or the types of a data package, such as a
@@ -121,13 +124,16 @@ mesh. Data views have methods for those types. An item with a struct of its own 
 A field keeps the meaning it has today:
 
 - In a workspace view, an *input* is a field that says which items the view is about. It holds
-  either a list of ids or a `Computation` whose result is the items (section 3.1). A
-  `SelectionOutput` field holds what is selected in the view, and a field can also be a
-  `ViewOutput`, as today.
+  either a list of ids or a `Computation` whose result is the items (section 3.1).
+- The field `selection` holds the selection of the view, of any type that the view chooses: ids
+  for a tree, a region for a plot. Core keeps it at `view/<id>/selection`. A view without this field
+  has an empty selection. A selection field that gets the selection of another view, as in
+  `GraphView(; selection=selection(tree))`, shares it: both views write the same selection.
+  `SelectionOutput` and `ViewOutput` go away.
 - Every other field is *state*, such as the sort order or the range on screen. All fields of a data
   view are state. `SmartView` holds the items and the selection for its data views.
 
-The method `read` takes no keywords, because the state of a view already says what `read` returns. A
+The method `output` takes no keywords, because the state of a view already says what it returns. A
 renderer knows the size of its window and what is on screen, so it gives the values of some state
 fields with each request. Core puts them in a copy of the view, converts each one to the type of its
 field, and calls the author's method with the copy. The values of one request are never saved. To
@@ -135,18 +141,18 @@ keep values, such as the last zoom, the renderer also *writes* them to the state
 saves them as it does today. A script can use the same fields to get exactly what the window shows:
 
 ```julia
-read(workspace, TreeView(; first=101, count=50))     # 50 items through TreeView, from item 101
-read(SignalView(; from=2e6, to=3e6), signal)         # what a window zoomed to that range needs
+output(workspace, TreeView(; first=101, count=50))   # 50 items through TreeView, from item 101
+output(signal, SignalView(; from=2e6, to=3e6))       # what a window zoomed to that range needs
 ```
 
 Each state field needs a default, which `Base.@kwdef` gives. The default is also the value in an
-older saved view that lacks the field. Core finds view types by their methods of `read`, and refers
+older saved view that lacks the field. Core finds view types by their methods of `output`, and refers
 to each one by its name, such as `SignalView`. So the method of `kind` goes away.
 
 ### 2.3 Workspace views
 
 The tree and the table of metadata are workspace views today: `TreeView` and `MetadataTable` have a
-method of `read` that returns one page of their items, with `first`, `count`, `sort` and `filter`
+method of `output` that returns one page of their items, with `first`, `count`, `sort` and `filter`
 as state, as their docstrings describe. Section 4 adds conditions written in Julia and a field
 `search` to both.
 
@@ -155,12 +161,12 @@ Here is the whole Julia part of the view:
 
 ```julia
 Base.@kwdef struct GraphView <: AbstractView
-    selection::SelectionOutput{AbstractDataItem} = SelectionOutput{AbstractDataItem}()
+    selection::Vector{String} = String[]   # the ids of the selected items
     count::Int = 200                 # the largest number of links to return
 end
 
-function Base.read(workspace, view::GraphView)
-    chosen = first(items(workspace, view.selection), view.count)
+function DataBrowserAPI.output(workspace, view::GraphView)
+    chosen = first(view.selection, view.count)
     links = Tuple{String,String}[]   # from each group to one of its members
     for id in chosen
         append!(links, [(group, id) for group in groups(workspace, id)])
@@ -185,7 +191,7 @@ chose:
 ```julia
 Base.@kwdef struct SmartView <: AbstractView
     items::Union{Vector{String},Computation} = String[]
-    selection::SelectionOutput{SubItem} = SelectionOutput{SubItem}()
+    selection::Vector{SubItem} = SubItem[]   # the parts selected in the data of each item
     views::Dict{String,AbstractDataView} = Dict{String,AbstractDataView}()   # by the name of a type of data
     first::Int = 1                   # the first item to show
     count::Int = 20                  # the largest number of items to show
@@ -233,7 +239,7 @@ Base.@kwdef struct TableView <: AbstractDataView
     columns::Vector{String} = String[]   # the columns to return; empty returns all
 end
 
-function Base.read(view::TableView, table::Tables.Columns)
+function DataBrowserAPI.output(table::Tables.Columns, view::TableView)
     names = isempty(view.columns) ? [String(name) for name in Tables.columnnames(table)] : view.columns
     total = Tables.rowcount(table)
     rows = view.first:min(view.first + view.count - 1, total)
@@ -248,7 +254,7 @@ Base.@kwdef struct ImageView <: AbstractDataView
     pixels::Int = 1024                   # the largest number of pixels to return in each direction
 end
 
-function Base.read(view::ImageView, image::AbstractMatrix{<:Real})
+function DataBrowserAPI.output(image::AbstractMatrix{<:Real}, view::ImageView)
     rows = floor(Int, max(view.top, 1)):ceil(Int, min(view.bottom, size(image, 1)))
     columns = floor(Int, max(view.left, 1)):ceil(Int, min(view.right, size(image, 2)))
     step = max(1, cld(max(length(rows), length(columns)), view.pixels))
@@ -263,7 +269,7 @@ Base.@kwdef struct SignalView <: AbstractDataView
 end
 
 # The smallest and the largest value of each piece, so that no peak is lost.
-function Base.read(view::SignalView, signal::AbstractVector{<:Real})
+function DataBrowserAPI.output(signal::AbstractVector{<:Real}, view::SignalView)
     positions = floor(Int, max(view.from, 1)):ceil(Int, min(view.to, length(signal)))
     size = max(1, cld(length(positions), view.pieces))   # the number of values in each piece
     found = [extrema(@view signal[piece]) for piece in Iterators.partition(positions, size)]
@@ -273,13 +279,13 @@ end
 using GeometryBasics: Mesh, coordinates, faces
 
 struct MeshView <: AbstractDataView end
-Base.read(::MeshView, mesh::Mesh) =
+DataBrowserAPI.output(mesh::Mesh, ::MeshView) =
     (; points=stack(coordinates(mesh)), triangles=stack(convert.(Int32, convert.(Int, face)) for face in faces(mesh)))
 ```
 
 `TableView` also gets a method for arrays, which it shows as a grid as it does today. A renderer
 keeps all of a mesh and turns it without a call to Julia. Rows and columns are part of the table and
-image views only. Each view decides which state describes the content that it needs, so the
+image views only. Each view decides which state describes the output that it needs, so the
 contract works for any data.
 
 ### 2.5 New names
@@ -289,19 +295,18 @@ computations (section 3), and section 7 lists the names used in JavaScript. Thes
 
 | New name | Why it is needed |
 | --- | --- |
-| `AbstractDataView`, and a method of it for data | sets apart the two methods of `read`, and gives the default view for a type of data |
+| `AbstractDataView`, and a method of it for data | sets apart the two methods of `output`, and gives the default view for a type of data |
 | `GraphView`, `SignalView`, `MeshView` | new types of view; the other view types exist today |
 | the state fields shown above, and `SmartView(view; options...)` | hold what a window asks for; the constructor is like `PlotView(plot; items)` today |
-| `read(workspace, view)` and `read(view, data)` | new methods of `read`, which the view author defines |
+| `output(data, view)` | the method of a data view, which the view author defines, beside `output(workspace, view)` of today |
 | `workspace[input]` | a new method that returns the value of an input, for use in a workspace view: the items as an `ItemTable`, or the result of the computation that the input names |
-| `items(workspace, view.selection)` | a new method for a selection, beside the one for an input today |
 | `members(workspace, id)` | a new method, which returns the ids of the members of a group from Core's tables, without loading data. `groups(workspace, id)` exists today, but is internal; it becomes public |
-| `read(tree; state...)`, `write!(tree; state...)`, `subscribe(f, tree)` | new methods for the `ViewHandle` that `visualize!` returns, here called `tree`, so that a script or a Julia client needs no addresses |
-| `"view/<id>/data/<item id>"` | the address of the content for one value in a `SmartView`. The address `"view/<id>/content"` exists today. |
+| `write!(tree; state...)`, `subscribe(f, tree)` | new methods for the `ViewHandle` that `visualize!` returns, here called `tree`, so that a script or a Julia client needs no addresses, as `output(tree; state...)` today |
+| `"view/<id>/data/<item id>"` | the address of the output for one value in a `SmartView`. The address `"view/<id>/output"` exists today. |
 
 `workspace[input]` waits for its items, as `workspace[ids]` does. It leaves out items that failed,
 so that one failed item does not hide the others, and Core sends the names of the failed items and
-their errors to the window. Inside `read`, `data(table)` uses the values that Core keeps for views,
+their errors to the window. Inside `output`, `data(table)` uses the values that Core keeps for views,
 so panning never loads them again. Views share those values, so a view must not change them.
 
 ## 3. Computations, and one request from the client to Julia and back
@@ -315,9 +320,9 @@ another view, and `Computed(f, args...)` for the result of a function. Only the 
 that a script runs with `evaluate` has no address at all, so no client can read or follow it.
 
 In this proposal, an input field holds a list of ids or a `Computation`, and the four types go away.
-`selection(tree)` returns the computation whose result is what the tree has selected, and
-`output(plot, :brush)` the one whose result is the output `brush` of the view `plot`. Either can be
-an input of its own, or an argument of another computation:
+`selection(view)` returns the computation whose result is the selection of the view: for a tree the
+ids that the person picked, for a plot the region that the person drew. Either can be an input of
+its own, or an argument of another computation:
 
 ```julia
 together(table) = unnest(; star = table.star, brightness = data(table).brightness)
@@ -338,30 +343,17 @@ reopens. This is the
 "free-standing computation" of the [embeddable visualization plan](DataBrowser%20embeddable%20visualization%20plan.md): a node whose inputs are other
 computations, single items or whole collections.
 
-### 3.2 The content of a view is a computation
+### 3.2 The output of a view is a computation
 
-Today, Core calls `read(workspace, view)` each time a client reads `view/<id>/content`, and keeps
-nothing. Two windows of one view each cause a call, and
-a new revision of the address says only that something that the view depends on has changed.
+Today the output of a view is the result of a computation that Core keeps, computed on the workers
+with the priority of what a window shows (`outputs` in Core describes how). What remains:
 
-In this proposal, the content of a view is the result of a computation of `read`, with the view as
-its argument and, for a workspace view, the workspace. Its address stays `view/<id>/content`. When a
-request gives values for some state fields, Core makes a copy of the view with those values, which
-is another computation. So two windows that ask for the same values share one result. As with any
-other computation:
-
-- Core keeps the content and its revision. A request that already has that revision gets the reply
-  `unchanged` (section 3.4).
-- Core computes it again when its inputs, its state or the code of `read` change. Core already
-  compares the code that each computation uses, so an edit to `read` computes only the affected
-  views again.
-- What a window shows has the highest priority, `INTERACTIVE`, which today goes to the values that a
-  person selects.
-- Core keeps a content while a subscription follows it, and drops it afterwards, as the cache
-  drops a value when no computation needs it any longer.
-
-The name `read` suited a function that Core called at each request. Once the content is a computation
-that Core keeps, the function may need another name (section 10).
+- A request that already has the revision of the output gets the reply `unchanged` (section 3.4).
+- Core keeps the last outputs of each view, a fixed number of them. Instead, it should keep an
+  output while a subscription follows it, and drop it afterwards, as the cache drops a value when
+  no computation needs it any longer.
+- An edit to `output` computes only the affected outputs again, but their address gets no new
+  revision, so a window shows the new output only at its next read.
 
 ### 3.3 Computations that a client adds
 
@@ -372,7 +364,7 @@ functions of a filter are called by name in the same way (section 4.1):
 ```json
 {"op": "request", "id": 3, "address": "computations", "name": "computation.add",
  "arguments": {"function": "Main.together",
-               "args": [{"address": "view/tree/output/selection"}]}}
+               "args": [{"address": "view/tree/selection"}]}}
 ```
 
 The reply is the address of the computation, `computation/<key>`, which the client can then give to
@@ -398,7 +390,7 @@ data of the item `run 12`.
  1 the person pans
    the renderer writes from and to,
    and draws the next frame from
-   the content that it already has
+   the output that it already has
  2 the renderer asks for a range
    around the screen ────────────────▶ 3 passes the read to Core
                                          and takes the next message
@@ -406,10 +398,10 @@ data of the item `run 12`.
                                                                        the view and its state,
                                                                        and the computation
                                                                      5 a worker calls the author's
-                                                                       method read(view, data)
-                                       6 turns the content into
+                                                                       method output(data, view)
+                                       6 turns the output into
                                          a message ◀─────────────────
- 7 keeps the content, and draws ◀──────
+ 7 keeps the output, and draws ◀──────
    the next frame with it
 ```
 
@@ -425,10 +417,10 @@ data of the item `run 12`.
    ```
 
    `state` holds the values chosen by the renderer. `replaces` names the read that this one makes
-   out of date. `known` is the revision of the content that the renderer already has (step 4).
+   out of date. `known` is the revision of the output that the renderer already has (step 4).
    These three fields are new.
 3. The host passes the read to Core and takes the next message at once, so a slow read never holds
-   up later messages. For each subscription, at most one content is computed while the newest
+   up later messages. For each subscription, at most one output is computed while the newest
    request waits for it, and Core ignores all requests in between (section 3.5).
 4. Core finds the item's data in the values that it keeps. If the data isn't there yet, Core asks
    the workspace for it ahead of background work, replies `working`, and raises the address's
@@ -437,75 +429,62 @@ data of the item `run 12`.
    for a state write. A number therefore becomes the type of its field: MessagePack gives the integer
    `3` as a `UInt8`, and a field of type `Float64` gets `3.0`. A wrong name or value gives an error
    that names the field and its type. The copy and the value are the arguments of the computation of
-   the content (section 3.2). If Core keeps its result, and its revision matches `known`, Core
+   the output (section 3.2). If Core keeps its result, and its revision matches `known`, Core
    replies `unchanged` and calls nothing.
 5. A worker calls the author's method, with the priority `INTERACTIVE`, and Core keeps the result.
-6. The host sends the content, the name of the view type, the saved state and the key. Section 7.2
+6. The host sends the output, the name of the view type, the saved state and the key. Section 7.2
    says how each Julia type reaches JavaScript.
-7. DBLive keeps the content and calls the renderer's drawing function at the next frame.
+7. DBLive keeps the output and calls the renderer's drawing function at the next frame.
 
-For a workspace view, the address ends with `content`, step 4 does not load any data, and the worker
-calls `read(workspace, view)`. Scripts and Julia clients follow the same path through
-`read(tree; first=101, count=50)`, without messages. `read(workspace, address; path, state)` does
+For a workspace view, the address ends with `output`, step 4 does not load any data, and the worker
+calls `output(workspace, view)`. Scripts and Julia clients follow the same path through
+`output(tree; first=101, count=50)`, without messages. `read(workspace, address; path, state)` does
 the same with an address. Its existing keyword `path` still opens a value inside the data, such as
 a field of a struct.
 
-### 3.5 Where content is computed
+### 3.5 Where output is computed
 
-The workers compute content, as they compute every other computation. Today, when Julia has two or
-more threads for project code, the first worker takes only `INTERACTIVE` jobs, and the others take
-them before background work as soon as they finish their current job. So a window never waits for a
-call of `process` that takes 100 seconds, and a slow view holds up neither the messages nor the
-bookkeeper, which run on Julia's interactive thread. Loading data from a store for a view also
-moves to the workers.
+The workers compute output today, and a job that waits for other results runs them itself on its
+own task (see `nested_job!` in Core). Loading data from a store for a view should also move to the
+workers. When a newer request replaces an output that waits in `workspace[input]` or
+`workspace[ids]`, Core should end the wait, with the cancellation tokens that Core already uses.
 
-A content that waits in `workspace[input]` or `workspace[ids]` gives its worker to another job, as
-a job does today while its inputs are computed. When a newer request replaces it, Core ends the
-wait, with the cancellation tokens that Core already uses. A content that is already being computed
-finishes, and Core drops it if no subscription follows it any longer.
+### 3.6 When Core computes output again
 
-If a view needs a long calculation, its author makes it a computation of its own, which the content
-takes as an input. The function of a computation must not call `evaluate`, because each such call
-holds a worker while it waits. When every worker waits in this way, none is left to compute the
-results, and they wait forever. This can happen today, and `PlotView` does it, because its fits call
-`evaluate` (section 10).
-
-### 3.6 When Core computes content again
-
-A content is out of date after the changes below. Core then raises the revision of its address,
+An output is out of date after the changes below. Core then raises the revision of its address,
 and DBLive sends the request again for each subscription:
 
 | Address | Its revision goes up after a change of |
 | --- | --- |
 | `"view/<id>/data/<item id>"` | the value, the view used for it, its saved state or its code |
-| `"view/<id>/content"`, with inputs | the items of an input, the result of a computation that is an input, the fields of the view or its code |
-| `"view/<id>/content"`, without inputs | any item or tag in the workspace, or the fields of the view or its code |
+| `"view/<id>/output"`, with inputs | the items of an input, the result of a computation that is an input, the fields of the view or its code |
+| `"view/<id>/output"`, without inputs | any item or tag in the workspace, or the fields of the view or its code |
 
 Nothing needs to be declared for this. The inputs of a view say what it depends on, and a view
 without inputs depends on the whole workspace. For that reason, `GraphView` has a selection and no
 input: it also shows the groups and members of the selected items. An input whose value is `nothing`,
 as in `MetadataTable`, counts as no input. While items are being computed, Core publishes changes at
 most every 0.05 seconds, as today. A slow view is computed less often, because the newest request
-waits for the content that is being computed.
+waits for the output that is being computed.
 
 A subscription ignores writes to the state fields that it sets itself. For example, the coarse
-content in section 5 always covers the whole signal, so panning never reads it again.
+output in section 5 always covers the whole signal, so panning never reads it again.
 
 ### 3.7 What happens in each case
 
 | Case | What happens |
 | --- | --- |
 | a click | DBLive marks the item at once and writes the selection. Each view that uses the selection gets a new revision. If the plot takes a second to draw, it takes one worker, and the tree still answers from another one. |
-| a pan | Section 5: the renderer draws from the content that it has. |
+| a pan | Section 5: the renderer draws from the output that it has. |
 | a new result | Only the views that show the item, or have no input, read again. The last drawing stays until then. |
-| an error in `read` or in the renderer | The window keeps its last drawing and shows the error, and the Julia log gets the full message. The next change reads or draws again. |
-| an edit to `read` | Revise loads it. Core computes again only the contents whose code changed, as it does for `process` (section 3.2). |
+| an error in `output` or in the renderer | The window keeps its last drawing and shows the error, and the Julia log gets the full message. The next change reads or draws again. |
+| an edit to `output` | Revise loads it. Core computes again only the outputs whose code changed, as it does for `process` (section 3.2). |
 | an edit to the fields | Core makes each open view again from its saved form. New fields take their defaults, and removed ones are dropped, as when a workspace reopens today. |
-| an edit to a renderer | DBLive loads the file again and calls `render` with the same state and the same content. |
+| an edit to a renderer | DBLive loads the file again and calls `render` with the same state and the same output. |
 | a save and reopen | The state, inputs and selections return from `databrowser.toml`. Until a type is defined, its saved view stays in the file, and it opens when the type is defined. |
-| a script | `write!(tree; search="run")` changes every window of the view, and `read(tree)` returns the content. |
+| a script | `write!(tree; search="run")` changes every window of the view, and `output(tree)` returns the output. |
 | a lost connection | Drawing goes on. After reconnecting, DBLive sends its subscriptions and reads again, as today. |
-| a million items | `read` returns the items on screen. Core updates the order and the filters only for the items that change, as it does today for the tree. |
+| a million items | `output` returns the items on screen. Core updates the order and the filters only for the items that change, as it does today for the tree. |
 
 ## 4. Filtering and sorting
 
@@ -575,12 +554,12 @@ them to the filter, so that a client needs no builder for a quick search.
 
 ## 5. Data views and panning
 
-A renderer draws each frame from content that it already has, so a pan never waits for Julia. For the
-signal, it keeps two contents:
+A renderer draws each frame from output that it already has, so a pan never waits for Julia. For the
+signal, it keeps two outputs:
 
 - *coarse*: the whole signal, in 4,000 pieces. It can always be drawn, even after a sudden jump.
 - *fine*: at least one screen on each side of the range on screen, with at least one piece per
-  pixel. It replaces the coarse content wherever the renderer has it.
+  pixel. It replaces the coarse output wherever the renderer has it.
 
 ```text
  coarse  ├──────────────────────── the whole signal, always ────────────────────────┤
@@ -588,7 +567,7 @@ signal, it keeps two contents:
                           at least one screen                 at least one screen
 ```
 
-Both contents come from the same `read` method of `SignalView`, with different values of `from`, `to`
+Both outputs come from the same `output` method of `SignalView`, with different values of `from`, `to`
 and `pieces`. Core therefore needs no idea of zoom and no stored copies at lower resolution. Other
 views use the same approach with their own state: the table keeps rows and the tree keeps lines around the screen, as
 today, and an image can keep a small version of itself and a sharper part around the screen.
@@ -603,11 +582,11 @@ export default {
   render(el, view) {
     const canvas = el.appendChild(document.createElement('canvas'))
     const pen = canvas.getContext('2d')
-    let near // the fine content, once `draw` has asked for it
+    let near // the fine output, once `draw` has asked for it
 
     // The range on screen, or the whole signal when the saved range starts after its end.
     const visible = () => {
-      const { total } = whole.content
+      const { total } = whole.output
       const { from, to } = view.state
       return from < total ? [from, Math.min(to, total)] : [1, total]
     }
@@ -626,8 +605,8 @@ export default {
       if (near) near.change(around)
       else near = view.subscribe(around, draw)
 
-      const lowest = whole.content.low.reduce((a, b) => Math.min(a, b), Infinity)
-      const highest = whole.content.high.reduce((a, b) => Math.max(a, b), -Infinity)
+      const lowest = whole.output.low.reduce((a, b) => Math.min(a, b), Infinity)
+      const highest = whole.output.high.reduce((a, b) => Math.max(a, b), -Infinity)
       const x = position => ((position - from) / length) * canvas.width
       const y = value => ((highest - value) / (highest - lowest || 1)) * canvas.height
       const line = ({ from, size, low, high }) => {
@@ -638,20 +617,20 @@ export default {
         }
         pen.stroke()
       }
-      line(whole.content)
-      if (!near.content) return
-      const { from: begin, size, low } = near.content
+      line(whole.output)
+      if (!near.output) return
+      const { from: begin, size, low } = near.output
       pen.clearRect(x(begin), 0, x(begin + size * low.length) - x(begin), canvas.height)
-      line(near.content)
+      line(near.output)
     }
     const whole = view.subscribe({ from: 1, to: Infinity, pieces: 4000 }, draw)
 
     // A vertical scroll zooms around the mouse, and a horizontal scroll pans.
     canvas.onwheel = event => {
       event.preventDefault()
-      if (!whole.content) return
+      if (!whole.output) return
       const [from, to] = visible()
-      const { total } = whole.content
+      const { total } = whole.output
       const length = Math.min(Math.max((to - from) * Math.exp(event.deltaY / 500), 10), total - 1)
       const at = event.offsetX / canvas.width
       const left = from + at * (to - from - length) + (event.deltaX / canvas.width) * length
@@ -669,11 +648,11 @@ export default {
 On one thread, with 100 million `Float64` values in memory, the coarse read took 13 ms. With 8,000
 pieces, a fine read took 0.2 ms for one million values and 0.6 ms for four million. A fine read of
 the whole signal takes about as long as the coarse one. The results were each the best of four runs.
-Sending the content and drawing it were not measured.
+Sending the output and drawing it were not measured.
 
 In a test of this renderer with immediate replies, a 1,000-pixel window panned eight screens in 400
-frames. The renderer asked for new fine content five times, and the fine content always covered the
-screen. If a reply is late, or the person moves past the fine content, the coarse content appears
+frames. The renderer asked for new fine output five times, and the fine output always covered the
+screen. If a reply is late, or the person moves past the fine output, the coarse output appears
 there until the reply arrives.
 
 The first drawing waits for the data to load. A value that is still on disk, such as a memory-mapped
@@ -700,10 +679,10 @@ PlotView(plot::Graphic; options...) = PlotView(; plot, options...)
 
 Its `read` does what a plot window does today. It finds the plot from the types of the items, without
 loading their data, calls the existing `Grafico.figure(plot, workspace, ids)`, and applies `limits`
-to the axes. Its content is `(; figure, plots, results)`: a Makie figure, or `nothing` when no plot
+to the axes. Its output is `(; figure, plots, results)`: a Makie figure, or `nothing` when no plot
 takes the items; the labels of the plots that fit these items; and the result of each named line,
 such as `f = fit(...)`. This replaces the state field `plots`, which the host writes today. With a
-`mime`, its content is the bytes written by Julia's `show` for that type, which needs a Makie backend
+`mime`, its output is the bytes written by Julia's `show` for that type, which needs a Makie backend
 that can write it, such as CairoMakie for SVG.
 
 - `@plot` is for the person using the app or an agent. It maps data and metadata without any code
@@ -745,8 +724,8 @@ Its code is the first part of Grafico's `resolve(plot, input)`, which already ru
 it draws. In a check, calling this code for a plot that was already computed, and then drawing the
 plot, added no computations.
 
-A workspace view can call `results(plot, workspace[view.items])` in its `read`, with the limit of
-section 3.5. The function of a computation must not call it, because a fit calls `evaluate`. To use a value from a fit of one item in a
+A workspace view can call `results(plot, workspace[view.items])` in its `read`, and so can the
+function of any computation. To use a value from a fit of one item in a
 filter, a sort or another plot's color, the project calculates it in `analyze` of `register_item!`.
 The value is then metadata, which all of them can use, and both the project and the plot can use the
 same curve function.
@@ -785,10 +764,10 @@ Base.@kwdef struct SignalsView <: AbstractView
     pieces::Int = 4000
 end
 
-function Base.read(workspace, view::SignalsView)
+function DataBrowserAPI.output(workspace, view::SignalsView)
     table = workspace[view.items]
     signal = SignalView(view.from, view.to, view.pieces)
-    return [(; label, color, read(signal, values)...)
+    return [(; label, color, output(values, signal)...)
         for (label, color, values) in zip(table.label, getproperty(table, view.color), data(table))]
 end
 ```
@@ -829,14 +808,14 @@ and replace the `view` and `rt` arguments of today's renderers:
 | Name | What it is or does |
 | --- | --- |
 | `view.state` | the state of the view, including changes in other windows and scripts |
-| `view.write(state)` | changes state fields or a `ViewOutput`, and saves them. `view.state` changes at once. |
+| `view.write(state)` | changes state fields or the selection, and saves them. `view.state` changes at once. |
 | `view.selected`, `view.select(selection)` | what is selected, and a function to change it: the ids of items, or in a `SmartView`, the indices of data, as `write!` takes them today |
-| `view.subscribe(state, draw)` | asks for content and calls `draw` after each new content, change of `view.state` or `view.selected`, or change of size. It returns a *subscription*: `.content` holds the last content, and `.change(state)` asks for another content, unless the state is the same as before. |
-| `view.read(state)` | returns a promise of one content, such as all rows for an export |
+| `view.subscribe(state, draw)` | asks for output and calls `draw` after each new output, change of `view.state` or `view.selected`, or change of size. It returns a *subscription*: `.output` holds the last output, and `.change(state)` asks for another output, unless the state is the same as before. |
+| `view.read(state)` | returns a promise of one output, such as all rows for an export |
 | `view.show(el, name)` | draws a value inside this view: the item with the id `name` in a `SmartView`, or the field `name` in a data view. The value gets its own data view. |
 | `view.runtime` | today's `rt`, for addresses of the workspace such as `tags` and `inbox` |
 
-A subscription has no content until the first reply. `draw` runs only once there is content, and at
+A subscription has no output until the first reply. `draw` runs only once there is output, and at
 most once per frame, however many subscriptions share it. When a value has no data view with a
 method for it, or a view has no mod, the window says so. When a window closes, its requests end.
 
@@ -853,7 +832,7 @@ export default {
     const places = new Map() // where each item is drawn, by its id
 
     const draw = () => {
-      const { ids, labels, links } = graph.content
+      const { ids, labels, links } = graph.output
       canvas.width = el.clientWidth
       canvas.height = el.clientHeight
       places.clear()
@@ -887,7 +866,7 @@ export default {
 For a table, `export` reads all rows and returns a CSV file, as a `Blob`. The export of a plot uses
 its `mime`, as in `view.read({ mime: 'image/svg+xml' })`.
 
-### 7.2 How content reaches JavaScript
+### 7.2 How output reaches JavaScript
 
 | Julia | JavaScript |
 | --- | --- |
@@ -901,22 +880,22 @@ its `mime`, as in `view.read({ mime: 'image/svg+xml' })`.
 | a Makie figure | an object whose `show(el, { limits, zoomed })` draws it, applies `limits`, and calls `zoomed(limits)` after a zoom or pan |
 
 Any other value, such as a function, gives an error that says which field has it. These rules use
-MessagePack, which the messages use today, so content has no need for Arrow. Today the tables in the content of a tree and of a
-metadata table are Arrow, as are the tables at other addresses, such as `timeline`. Other clients can change content into types of
-their own language, and a Julia client gets the content itself.
+MessagePack, which the messages use today, so output has no need for Arrow. Today the tables in the output of a tree and of a
+metadata table are Arrow, as are the tables at other addresses, such as `timeline`. Other clients can change output into types of
+their own language, and a Julia client gets the output itself.
 
 ### 7.3 Makie and other clients
 
-When content has a Makie figure, the host keeps it for that window and sends the messages of
+When output has a Makie figure, the host keeps it for that window and sends the messages of
 WgpuMakie, as it does today for a `PlotView`. The viewer of WgpuMakie in DBLive draws the figure and
 handles zooming and panning itself. Plot windows keep these messages, and only the source of the
-figure changes: a `read`. A view whose content is a figure, or has one under `figure`,
+figure changes: a `read`. A view whose output is a figure, or has one under `figure`,
 needs no mod: DBLive shows the figure. A Julia client shows it in its own Makie backend.
 
 Each client finds its renderer by the name of the view type, so any client can draw any view. A
 terminal could draw the lines of a tree as text, and a Makie client could draw the pieces of a signal
 as lines. Python or another language uses the same addresses and messages. If a client has no
-renderer for a view, it says so, unless the content is a figure that it can show. Core stores no
+renderer for a view, it says so, unless the output is a figure that it can show. Core stores no
 drawing code and needs no changes for a new client.
 
 ### 7.4 Other web apps in a view
@@ -946,10 +925,10 @@ DBLive. Signing in to the site happens in the web view, whose profile keeps it.
 
 | Where | Change | Deleted |
 | --- | --- | --- |
-| DataBrowserAPI | `AbstractDataView` and its default method; `output(view, name)` | `kind`, `cast`, `ViewInput`, `FixedItems`, `SelectedItems`, `Link`, `Computed` |
-| Core | ordinary `read` methods for its data views; the content of each view as a computation that Core keeps; the address `computation/<key>` of each computation that a view or a client uses, the address `computations` and the request `computation.add`; the address for data; `workspace[input]`, and `members`, `groups` and `items` as described above; conditions in Julia, `search`, and named functions in SQL; values for views kept up to a total size, and wrapped once as a table if they are one; an end to waits for replaced reads | reading an input by its address; the keywords of `read` that slice values or turn them into others (`rows`, `columns`, `ranges`, `mime` and `as`), and `part`, which does the slicing, where workspace addresses don't use them; the separate code for each type of input; the fields `items` and `selection` of `TableView`, and `items` of the other views that show data; `expanded` of `SmartView`, which its `StructureView` keeps instead |
-| the host | `state`, `replaces`, `known` and `unchanged`; replies to writes; typed arrays and figures in any content | `plot.open` for the id of a view: a plot window now opens for a figure |
-| DataBrowserPlots and Grafico | `PlotView` as a view with a `read` method, its `limits` and `mime`; `results` | the state field `plots` |
+| DataBrowserAPI | `AbstractDataView` and its default method | `kind`, `cast`, `ViewInput`, `FixedItems`, `SelectedItems`, `Link`, `Computed`, `SelectionOutput`, `ViewOutput` |
+| Core | `output` methods for its data views; the address `computation/<key>` of each computation that a view or a client uses, the address `computations` and the request `computation.add`; the address for data; `workspace[input]`, and `members` and `groups` as described above; conditions in Julia, `search`, and named functions in SQL; values for views kept up to a total size, and wrapped once as a table if they are one; an end to waits for replaced reads | reading an input by its address; the keywords of `read` that slice values or turn them into others (`rows`, `columns`, `ranges`, `mime` and `as`), and `part`, which does the slicing, where workspace addresses don't use them; the separate code for each type of input; the fields `items` and `selection` of `TableView`, and `items` of the other views that show data; `expanded` of `SmartView`, which its `StructureView` keeps instead |
+| the host | `state`, `replaces`, `known` and `unchanged`; replies to writes; typed arrays and figures in any output | `plot.open` for the id of a view: a plot window now opens for a figure |
+| DataBrowserPlots and Grafico | `PlotView` as a view with a `output` method, its `limits` and `mime`; `results` | the state field `plots` |
 | DBLive | `view` with its functions, for module and page mods; `export` and `commands` of a mod; extensions for other web apps; a picker for data views and one for conditions | `display`, `fits`, `as` and the empty read that tries out each value; the limit of 20 items, because `SmartView` reads them in pages |
 
 The existing functions `visualize!`, `select!`, `selection` and selections of
@@ -967,15 +946,15 @@ If the view is still the default, the write saves it under the name of that type
 ### 8.2 The costs
 
 - A new type of view needs code in Julia and in each client that shows it, except for Makie figures.
-- While its data loads, a view has no content. The coarse content covers places that the renderer
+- While its data loads, a view has no output. The coarse output covers places that the renderer
   has not read yet, so it can have less detail there for a moment.
-- Content waits for a free worker. With two or more threads for project code, the first worker
+- Output waits for a free worker. With two or more threads for project code, the first worker
   takes only what windows and scripts ask for, so a window never waits for `process`. With one
   thread, a window waits for the job that runs.
-- Core keeps the content of each subscription in memory, which counts toward the limit of the
+- Core keeps the output of each subscription in memory, which counts toward the limit of the
   cache.
 - A view without inputs may read up to 20 times per second while the workspace is computing. A
-  workspace view needs to limit its content, as the `count` fields do.
+  workspace view needs to limit its output, as the `count` fields do.
 - In a `SmartView`, all values of one type share one zoom and other state. Core makes a copy of a
   table stored by row, so that it can read it by column.
 - Every item in a plot must be ready, or have failed, before it is drawn. A saved plot made by
@@ -986,10 +965,9 @@ If the view is still the default, the write saves it under the name of that type
 
 The first step adds one new view and leaves every existing view as it is. It builds:
 
-1. the content of a view as a computation that Core keeps, at the address that it has today;
-2. `view.state`, `view.write`, `view.select` and `view.subscribe`, in DBLive, for this view;
-3. `items(workspace, view.selection)`, `groups(workspace, id)` and `members(workspace, id)`;
-4. `GraphView` and the mod of section 7.1.
+1. `view.state`, `view.write`, `view.select` and `view.subscribe`, in DBLive, for this view;
+2. `groups(workspace, id)` and `members(workspace, id)`;
+3. `GraphView` and the mod of section 7.1.
 
 With a line such as `visualize!(workspace, GraphView(; selection=selection(tree)))`, the result can
 be seen beside the tree in `examples/planets.jl`. A click on a star in the tree shows its links in
@@ -1019,17 +997,17 @@ The first model grows the list of values of `kind` in Core, and every client has
 second makes every interaction wait for Julia. The third suits tables and databases, but has no place
 for other data or Julia functions. The last one works for small values, but every author has to
 handle messages, late replies and repeated updates. In the proposed model, each view has one
-function that says what to send. Core sends only its content, and every renderer uses the same few
+function that says what to send. Core sends only its output, and every renderer uses the same few
 functions to handle state and updates.
 
 These smaller variants of the proposed model were also considered:
 
 | Choice | Why it isn't used |
 | --- | --- |
-| `read(workspace, view; keywords...)` | The view author can't know how large the window is, so the renderer has to choose the values. Julia does not give Core the types of keywords. If a client sends `3`, an author's keyword `from::Float64` throws an error. The same value would also need both a keyword and a state field that saves it. |
-| content that Core works out at each request and does not keep, as today | Each window and each request calls `read` again, a revision says only that something changed, and the work has no priority among the other computations. |
+| `output(workspace, view; keywords...)` | The view author can't know how large the window is, so the renderer has to choose the values. Julia does not give Core the types of keywords. If a client sends `3`, an author's keyword `from::Float64` throws an error. The same value would also need both a keyword and a state field that saves it. |
+| output that Core works out at each request and does not keep, as today | Each window and each request calls `read` again, a revision says only that something changed, and the work has no priority among the other computations. |
 | a separate type for each request | It would hold a second list of the same fields, such as the range of the signal and the saved zoom. |
-| one supertype, with Core telling the two apart by their methods of `read` | It saves one name. But a view with only `read(view, data)` would still need fields for items and selections, and so know about items. |
+| one supertype, with Core telling the two apart by their methods of `output` | It saves one name. But a view with only `output(data, view)` would still need fields for items and selections, and so know about items. |
 | data views that also receive metadata | Section 6.3. |
 | a function that says whether a view can show a value | A method of `read` already says so, and `AbstractDataView(data)` chooses the default. |
 | one copy of state for each window | A view that is shown in two windows should look the same in both. Splitting a window already copies its view, when each should have its own state. |
@@ -1048,12 +1026,10 @@ These smaller variants of the proposed model were also considered:
 3. **Conditions that are turned off.** The state `filter` holds the SQL of the conditions that
    apply, and a window keeps the ones that are turned off until it closes. To keep them after
    reopening, they need a second list in the state, which scripts can also change.
-4. **A content that waits for other computations.** The `read` of `PlotView` calls
-   `Grafico.figure`, whose fits call `evaluate`, so the worker that computes the content waits while
-   it holds its place (section 3.5). One choice is that a computation that calls `evaluate` gives
-   its worker to another job while it waits, as a Julia task can. The other is that Grafico returns
-   the computations of its fits first, so that Core computes them before it computes the content,
-   which then only reads their results.
+4. **Fits before the plot.** A plot's `output` calls `Grafico.figure`, whose fits call `evaluate`, so
+   Core learns of them only while the plot's output runs, and runs them one after the other. If
+   Grafico returned the computations of its fits first, Core could compute them in parallel before
+   the output.
 5. **Functions that a client writes in its own language.** Today a client can only name functions
    that the host has (section 3.3). Core could also run a function that a client sends as a
    WebAssembly module, a compiled program that any language can produce and that runs the same on
@@ -1064,6 +1040,3 @@ These smaller variants of the proposed model were also considered:
    compiled export ([embeddable visualization plan](DataBrowser%20embeddable%20visualization%20plan.md)) needs a runtime of the same kind for Julia
    functions compiled with WasmTarget, so the two could share it. To decide: whether Core runs
    such modules at all, and with which runtime.
-6. **The name of `read`.** Once the content of a view is a computation (section 3.2), the function
-   that a view author writes may need another name. The code of Core has a TODO for this, in
-   `Workspace/Views.jl`.

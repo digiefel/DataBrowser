@@ -190,8 +190,7 @@ function start_workers!(workspace::Workspace)::Nothing
     interactive || @warn("Julia runs without an interactive thread: a client waits while a computation runs. Start Julia with `--threads=auto,1`.", maxlog=1)
     count = max(1, Threads.nthreads(:default) - !interactive)
     for n in 1:count
-        worker = Worker(n == 1 && count > 1 ? INTERACTIVE : 0x01, Ring{Job}(2DEPTH, NO_JOB), Ring{Done}(4DEPTH, NO_DONE), Ring{Out}(OUTS, NO_OUT),
-            Base.Event(true), false, false, 0, 0, NO_JOB, AtomicMemory{UInt8}(undef, 2DEPTH), 0, Tuple{Int,Job}[], Out[], nothing)
+        worker = new_worker(n == 1 && count > 1 ? INTERACTIVE : 0x01)
         worker.task = Threads.@spawn work!(workspace, worker)
         push!(workspace.workers, worker)
     end
@@ -218,6 +217,11 @@ function stop_workers!(workspace::Workspace)::Nothing
     return nothing
 end
 
+# A worker that accepts jobs of the priority `lowest` or a higher one, with empty queues.
+new_worker(lowest::UInt8)::Worker =
+    Worker(lowest, 0, Ring{Job}(2DEPTH, NO_JOB), Ring{Done}(4DEPTH, NO_DONE), Ring{Out}(OUTS, NO_OUT),
+        Base.Event(true), false, false, 0, 0, NO_JOB, AtomicMemory{UInt8}(undef, 2DEPTH), 0, Tuple{Int,Job}[], Out[], nothing)
+
 # Wake a task that sleeps, or that is about to: the fence orders the push of a job before the read
 # of `sleeping`, as the sleeping task orders the write of `sleeping` before its last look.
 function wake!(worker::Worker)::Nothing
@@ -241,6 +245,8 @@ and sleep while it has none, until the bookkeeper stops it. A job that the bookk
 skipped. Between two jobs, the worker lets the other tasks of its thread run.
 """
 function work!(workspace::Workspace, worker::Worker)::Nothing
+    ## A job of this task that waits for another result finds its worker here (see `nested_job!`).
+    task_local_storage(:databrowser_worker, (workspace, worker))
     yielded, idle = time_ns(), UInt64(0)
     while true
         ## The other tasks of the default threads, such as `answer!` and the task that draws a
@@ -545,8 +551,9 @@ function pass!(workspace::Workspace; dispatch::Bool=true)::Bool
         for worker in workspace.workers
             given = false
             started = @atomic worker.started
-            ## A worker whose job runs for long gets no other job.
+            ## A worker whose job runs for long, or waits for other results, gets no other job.
             started != 0 && time_ns() - started > REVOKE_SECONDS * 1e9 && continue
+            (@atomic worker.waiting) > 0 && continue
             ## A worker that ran every job of its queue keeps up: the next workers get jobs only
             ## while the ones before them do not, and the others sleep.
             drained = isempty(worker.jobs)
@@ -619,18 +626,84 @@ function revoke!(workspace::Workspace)::Bool
         started = @atomic worker.started
         stuck = started != 0 && worker.out > 1 && time_ns() - started > REVOKE_SECONDS * 1e9
         stuck || rush || continue
-        filter!(worker.sent) do (slot, job)
-            stuck || priority(workspace, job) < INTERACTIVE || return true
-            (@atomicreplace worker.claims[slot] QUEUED => REVOKED).success || return true
-            pushfirst!(workspace.prepared, job)
-            worker.out -= 1
-            revoked = true
-            return false
-        end
+        revoked |= take_back!(workspace, worker; all=stuck)
+    end
+    return revoked
+end
+
+# Take back the jobs that wait in the queue of `worker`: all of them, or those of a priority lower
+# than `INTERACTIVE`. Return whether it took any.
+function take_back!(workspace::Workspace, worker::Worker; all::Bool=true)::Bool
+    revoked = false
+    filter!(worker.sent) do (slot, job)
+        all || priority(workspace, job) < INTERACTIVE || return true
+        (@atomicreplace worker.claims[slot] QUEUED => REVOKED).success || return true
+        pushfirst!(workspace.prepared, job)
+        worker.out -= 1
+        revoked = true
+        return false
     end
     ## The last job runs first: the one of highest priority, and the first taken back among equals.
-    sort!(workspace.prepared; by=job -> priority(workspace, job), alg=Base.Sort.DEFAULT_STABLE)
+    revoked && sort!(workspace.prepared; by=job -> priority(workspace, job), alg=Base.Sort.DEFAULT_STABLE)
     return revoked
+end
+
+"""
+    nested_job!(workspace, worker) -> Job
+
+Internal. The next job that the job of `worker` can run on its own task while it waits for other
+results, as when the function of a computation calls [`evaluate`](@ref) or reads `workspace[ids]`:
+a job of the priority `INTERACTIVE`, which the computation that it waits for gave to the
+computations that it needs, or `NO_JOB`. The bookkeeper runs it.
+
+```text
+    worker 2   read of a plot ── evaluate(fit) ── runs the fit ── the read goes on
+```
+
+So a wait is a recursive call: it needs no other worker, and a chain of waits longer than the
+number of workers ends. Before the first such job, the bookkeeper applies the jobs that `worker`
+finished before, so that its queue of values holds only those of the jobs that it runs while it
+waits, which [`apply_nested!`](@ref) applies at once. Jobs that wait in the queue of `worker` go
+back to the others when its wait starts (see [`waiting!`](@ref)).
+"""
+function nested_job!(workspace::Workspace, worker::Worker)::Job
+    reports = Any[]
+    while (found = trypop!(worker.done, NO_DONE)) !== nothing
+        worker.out -= 1
+        popfirst!(worker.sent)
+        apply_done!(workspace, worker, first(found), reports)
+    end
+    propagate!(workspace)
+    job = next_job!(workspace, reports, INTERACTIVE)
+    foreach(report -> DataBrowserAPI.report_error(report...), reports)
+    return job
+end
+
+"""
+    apply_nested!(workspace, worker, done)
+
+Internal. Apply the end of a job that the job of `worker` ran while it waited (see
+[`nested_job!`](@ref)). The bookkeeper runs it.
+"""
+function apply_nested!(workspace::Workspace, worker::Worker, done::Done)::Nothing
+    reports = Any[]
+    apply_done!(workspace, worker, done, reports)
+    propagate!(workspace)
+    foreach(report -> DataBrowserAPI.report_error(report...), reports)
+    return nothing
+end
+
+"""
+    waiting!(workspace, worker, change)
+
+Internal. Count a wait of the job of `worker` that starts (`change` is 1) or ends (-1). While the
+job waits, the bookkeeper gives `worker` no other job, and the jobs that wait in its queue go back
+to the others. The bookkeeper runs it.
+"""
+function waiting!(workspace::Workspace, worker::Worker, change::Int)::Nothing
+    @atomic worker.waiting += change
+    change > 0 && take_back!(workspace, worker)
+    return nothing
 end
 
 """

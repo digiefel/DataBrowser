@@ -29,7 +29,7 @@ const WATCH = get(ENV, "SESSION_WATCH_TREE", "1") == "1"
 const OUT = mkpath(joinpath(@__DIR__, "..", "results", "session-$(REAL ? "real" : ITEMS)-$(THREADS)t" *
     (haskey(ENV, "SESSION_TREE_MIB") ? "-tree$(ENV["SESSION_TREE_MIB"])" : "") * (WATCH ? "" : "-unwatched") * (TRACE ? "-trace" : "")))
 const FOLDER = REAL ? dirname(PROJECT) : mktempdir()
-const TREE, DATA = "view/tree/content", "view/data/input/items"
+const TREE, DATA = "view/tree/output", "view/data/input/items"
 const PAGE = 99
 if !REAL
     cp(joinpath(@__DIR__, "smooth.jl"), joinpath(FOLDER, "smooth.jl"))
@@ -89,7 +89,7 @@ end
 # ## What a person does
 
 """At most `count` items of the tree, from the item `first` on."""
-page(client, first=1, count=PAGE) = Arrow.Table(read(client, TREE; first, count)["content"]["items"])
+page(client, first=1, count=PAGE) = Arrow.Table(read(client, TREE; first, count)["output"]["items"])
 
 """The seconds until a window shows the data of the item `x`, which may have to be read and processed."""
 function show_data(client, x)
@@ -132,7 +132,7 @@ function spread(session, name, seconds; fields...)
     record(session, name, median(sorted); n=length(sorted), p95=sorted[ceil(Int, 0.95length(sorted))], max=sorted[end], fields...)
 end
 
-select!(client, ids) = write!(client, "view/tree/output/selection", ids)
+select!(client, ids) = write!(client, "view/tree/selection", ids)
 
 # The windows that DataBrowserLive opens, and the first reply of each.
 function connect(host, session)
@@ -143,7 +143,7 @@ function connect(host, session)
     end
     client = Client(value["address"])
     foreach(address -> subscribe(client, address), ("views", "layout", "status", "failed", "inbox", TREE,
-        "view/tree/output/selection", "view/tree/state/expanded", "view/metadata/content", DATA))
+        "view/tree/selection", "view/tree/state/expanded", "view/metadata/output", DATA))
     foreach(address -> read(client, address), ("layout", "views", "status"))
     record(session, "client connected", time() - host.started)
     return client
@@ -239,8 +239,8 @@ function browse(client, host, session, rng)
     ## A change of the tree that fails leaves its state changed, as in a window.
     change(name, state, value) = attempt(session, name) do
         (seconds, reply) = change_tree(client, state, value)
-        record(session, name, seconds; total=reply["content"]["total"])
-        reply["content"]["total"]
+        record(session, name, seconds; total=reply["output"]["total"])
+        reply["output"]["total"]
     end
     scroll(name, starts) = attempt(session, name) do
         spread(session, name, [(s = time(); page(client, r + 1); time() - s) for r in starts])
@@ -276,7 +276,7 @@ const RUNS = String[]
 function choose!(client, rng)
     kinds = table(read(client, "grouptypes"))
     (_, reply) = change_tree(client, "groupby", Dict(k => false for k in kinds.kind))
-    lines = page(client, 1, reply["content"]["total"])
+    lines = page(client, 1, reply["output"]["total"])
     ## An item whose code throws has no data, and no plot.
     for x in shuffle(rng, [x for (x, group) in zip(lines.id, lines.group) if !group && occursin("#pundfatigue:", x)])
         length(RUNS) == 60 && break

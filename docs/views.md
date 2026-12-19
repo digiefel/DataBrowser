@@ -237,7 +237,7 @@ the selected parts of their data. `selection(view)` gives what is selected now, 
 changes it:
 
 ```julia
-selection(tree)                                   # Selection("view/tree/output/selection", files)
+selection(tree)                                   # Selection("view/tree/selection", files)
 members(selection(tree))                          # the ids of the selected items
 workspace[members(selection(tree))]               # the table of these items
 select!(tree, files[1:1])                         # the table selects the first file, and the plot shows it
@@ -249,7 +249,7 @@ whether a person or a script changes it:
 
 ```text
     a click in the tree ─────┐                                    ┌──▶ "tree"       output selection
-                             ├──▶ view/tree/output/selection ─────┼──▶ "metadata"   output selection
+                             ├──▶ view/tree/selection ─────┼──▶ "metadata"   output selection
     select!(tree, files) ────┘    a Selection                     └──▶ "plot"       input items
 ```
 
@@ -289,8 +289,8 @@ select!(table, [view(workspace["TASE/a.csv"], 3:5, :)])
 ```
 
 ```text
-    "view/table/output/selection"               Selection   members: ["view/table/output/selection/TASE/a.csv"]
-    "view/table/output/selection/TASE/a.csv"    SubItem     data: view(data(workspace["TASE/a.csv"]), 3:5, :)
+    "view/table/selection"               Selection   members: ["view/table/selection/TASE/a.csv"]
+    "view/table/selection/TASE/a.csv"    SubItem     data: view(data(workspace["TASE/a.csv"]), 3:5, :)
 ```
 
 A view that takes `selection(table)` shows the subitems. A `TableView` shows their data, which is the
@@ -313,7 +313,7 @@ revision, so the window reads again:
 
 ```julia
 read(workspace, "view/table/input/items"; path=["TASE/a.csv", "subitems"]).subitems
-# [(id = "view/table/output/selection/TASE/a.csv", indices = [[3:1:5], [1:1:2]])]: rows 3 to 5, both columns
+# [(id = "view/table/selection/TASE/a.csv", indices = [[3:1:5], [1:1:2]])]: rows 3 to 5, both columns
 ```
 
 A client writes what a person selects to the output of the view. A tree or a metadata table writes the
@@ -322,8 +322,8 @@ of the data. An index is a list of positions, `":"` for all of them, or a value 
 type under `type`, such as `Dict("type" => "Grafico.Within", "x" => "V", "from" => 0.2, "to" => 0.5)`:
 
 ```julia
-write!(workspace, "view/tree/output/selection", ["TASE/a.csv", "TASE/b.csv"])
-write!(workspace, "view/table/output/selection", Dict("TASE/a.csv" => [[3, 4, 5], ":"]))
+write!(workspace, "view/tree/selection", ["TASE/a.csv", "TASE/b.csv"])
+write!(workspace, "view/table/selection", Dict("TASE/a.csv" => [[3, 4, 5], ":"]))
 ```
 
 A read of the output gives the selection in the same form, whether a client or a script made it.
@@ -347,8 +347,8 @@ For the view `metadata` of the example:
 | `layout` | the value that a client wrote last | a client writes it |
 | `config` | the settings of the project | a client or a script changes one |
 | `view/metadata/input/items` | the items of the input, one row for each | the input has other items, or one of its items gets a new result, label, tags or metadata |
-| `view/metadata/content` | what the view shows | an input of the view gets a new revision, or one of its states is written; for a view without inputs, any item of the workspace changes |
-| `view/metadata/output/selection` | the ids of the items selected in the table | the selection changes, in this view, another view that shares it, or a script |
+| `view/metadata/output` | what the view shows | an input of the view gets a new revision, or one of its states is written; for a view without inputs, any item of the workspace changes |
+| `view/metadata/selection` | the ids of the items selected in the table | the selection changes, in this view, another view that shares it, or a script |
 | `view/metadata/state/first` | the value that the view wrote last, `1` at first | the view writes it |
 | `view/metadata/label` | the label of the view: the one written last, else the one given to `visualize!`, else the name that `DataBrowserAPI.label` gives for the view, such as `Items` or the name of the plot that a plot view draws | a client writes it, or the default name changes with a state |
 
@@ -357,33 +357,38 @@ a click in the tree gives `view/plot/input/items` a new revision.
 
 ## Reading what a view shows
 
-`read(workspace, view)` reads the items of the workspace through a view, and returns what the view shows. The states of the
-view say what to read, so a script can read any part of a tree or a table, with no window:
+`output(workspace, view)` computes what a view shows, its *output*, from the items of the workspace. The states of the
+view say what to compute, so a script can get any part of a tree or a table, with no window:
 
 ```julia
-found = read(workspace, TreeView(; first=1, count=50, sort="label DESC"))
+found = output(workspace, TreeView(; first=1, count=50, sort="label DESC"))
 found.items.label    # the labels of the first 50 items of the tree, at most
 found.total          # the number of all the items that the tree shows
 
-read(workspace, MetadataTable(; count=30, columns=["id", "device"], sort="device, label DESC")).cells
-read(workspace, MetadataTable(; count=30, sort="lower(label)")).cells    # without regard to case
+output(workspace, MetadataTable(; count=30, columns=["id", "device"], sort="device, label DESC")).cells
+output(workspace, MetadataTable(; count=30, sort="lower(label)")).cells    # without regard to case
 ```
 
 `sort` is the text of a SQL `ORDER BY`, and `filter` a SQL condition, over a table of the items with the columns `id`, `label`
 and one for each metadata key. Any expression that DuckDB can run works, and DuckDB does the sorting.
 
-For a view of the workspace, `read` takes what `visualize!` returned. Each state has the value written last, as in the
-window, and a keyword gives another one for this read alone:
+For a view of the workspace, `output` takes what `visualize!` returned. Each state has the value written last, as in the
+window, and a keyword gives another one for this call alone:
 
 ```julia
-read(tree).total                                # as the window shows the tree now
-read(tree; first=101, count=50).items           # the next items, with the same sort and filter
+output(tree).total                             # as the window shows the tree now
+output(tree; first=101, count=50).items        # the next items, with the same sort and filter
 ```
 
-When you declare a view type of your own that shows items, give it a method of `read`. The method returns any value:
+A window reads the same output at the address `view/<id>/output`. Each output is a computation that the workspace
+keeps, so two windows that read a view with the same states share one result, and a read after a change that the view
+does not depend on computes nothing. The workers compute it ahead of background work. If its `output` calls `evaluate`, or
+reads `workspace[ids]` of items that are not computed yet, it computes them on its own worker while it waits.
+
+When you declare a view type of your own that shows items, give it a method of `output`. The method returns any value:
 
 ```julia
-Base.read(workspace, view::NoteView) = (; view.text, labels=workspace[items(workspace, view.items)].label)
+DataBrowserAPI.output(workspace, view::NoteView) = (; view.text, labels=workspace[items(workspace, view.items)].label)
 ```
 
 ## Reading and writing from Julia
@@ -409,7 +414,7 @@ What `read` returns depends on the address:
 | Address | `kind` | The reply holds |
 | --- | --- | --- |
 | an input | `:items` | `table`, with one row for each item and the columns `id`, `label`, `groups`, `tags`, one for each metadata key of the workspace, and `readiness`, which is `"FAILED"` for an item that failed |
-| the content of a view | `:content` | `content`, what `read(workspace, view)` returns (see [Reading what a view shows](#Reading-what-a-view-shows)) |
+| the output of a view | `:output` | `output`, what `output(workspace, view)` returns (see [Reading what a view shows](#Reading-what-a-view-shows)) |
 | an input, with `path=[id, "data"]` | the kind of the data | a part of the data of the item with that id |
 | an input, with a `path` that starts with the id of an item that failed | `:failure` | `message`, the text of the error |
 | an output that holds a selection | `:array` or `:structure` | the ids of the selected items, or the indices of the selected part of each item, by its id |
@@ -493,8 +498,8 @@ A client expands a group of a tree by writing the state `expanded`, which holds 
 expanded groups. The first item of the tree of the example is the group of the folder:
 
 ```julia
-write!(workspace, "view/tree/state/expanded", [read(tree).items.id[1]])
-read(tree).total    # 3: the group and its two members
+write!(workspace, "view/tree/state/expanded", [output(tree).items.id[1]])
+output(tree).total # 3: the group and its two members
 ```
 
 The state `groupby` says which groups the tree groups by. Each group has a *kind*, the name of the

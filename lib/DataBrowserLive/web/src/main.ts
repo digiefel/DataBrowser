@@ -708,7 +708,7 @@ class DBTiling extends HTMLElement {
     this.views.clear()
     this.labels.clear()
     for (const row of reply.kind === 'views' ? reply.table.toArray() : []) {
-      this.views.set(row.id, { id: row.id, kind: row.kind, content: `view/${row.id}/content`, inputs: JSON.parse(row.inputs), outputs: JSON.parse(row.outputs), state: JSON.parse(row.state), follows: JSON.parse(row.follows), selects: JSON.parse(row.selects) })
+      this.views.set(row.id, { id: row.id, kind: row.kind, output: `view/${row.id}/output`, inputs: JSON.parse(row.inputs), outputs: JSON.parse(row.outputs), state: JSON.parse(row.state), follows: JSON.parse(row.follows), selects: JSON.parse(row.selects) })
       this.labels.set(row.id, row.label)
     }
     this.loaded.views = true
@@ -777,7 +777,7 @@ class DBTiling extends HTMLElement {
         this.screen.append(window)
       }
       // A window shows a view of the workspace, or a terminal or a REPL, which the terminal renderer draws.
-      window.show(leaf.view, terminal(leaf.view) ? { id: leaf.view, kind: 'terminal', content: '', inputs: {}, outputs: {}, state: {}, follows: {}, selects: {} } : this.views.get(leaf.view))
+      window.show(leaf.view, terminal(leaf.view) ? { id: leaf.view, kind: 'terminal', output: '', inputs: {}, outputs: {}, state: {}, follows: {}, selects: {} } : this.views.get(leaf.view))
       window.name(this.label(leaf))
       const { x, y, w, h } = this.zoomed === leaf.id ? { x: 0, y: 0, w: 1, h: 1 } : this.rects.get(leaf.id)!
       box(window, Math.round(x * width), Math.round(y * height), Math.round((x + w) * width) - (x + w < 1 ? 1 : 0), Math.round((y + h) * height) - (y + h < 1 ? 1 : 0))
