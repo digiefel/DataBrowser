@@ -34,12 +34,14 @@ The script does four things:
 
 1. It checks out the git submodule `lib/WgpuMakie`, the WgpuMakie repository at the commit that
    this commit of DataBrowser uses, unless the submodule is already checked out.
-2. It builds the viewer library with `cargo build --release` in `lib/WgpuMakie/crates`, and the web
+2. It updates `bench/Manifest.toml` for the dependencies of the WgpuMakie in the submodule. Then
+   it builds the viewer library with `cargo build --release` in `lib/WgpuMakie/crates`, and the web
    viewer into `lib/WgpuMakie/web` with `web/build.sh`.
 3. It builds DataBrowserLive into `lib/DataBrowserLive/build`, as its release workflow does. The
    web client gets the web viewer compiled from the submodule.
 4. It writes one entry for each of the three builds into `Overrides.toml` in the `artifacts`
-   folder of the first Julia depot, usually `~/.julia/artifacts/Overrides.toml`, and keeps the other entries there.
+   folder of the first Julia depot, usually `~/.julia/artifacts/Overrides.toml`, and keeps the
+   other entries there.
 
 An entry of `Overrides.toml` names a package by its UUID and points one of its artifacts at a
 folder. Pkg then uses that folder in place of the released build, in every environment of that
