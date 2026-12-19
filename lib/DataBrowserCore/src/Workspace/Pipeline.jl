@@ -147,7 +147,7 @@ function upsert_source_item!(workspace::Workspace, opened::OpenSource, source_it
     catalog.fingerprint[x] = at
     want!(catalog, c, 0x02)
     ## Before its read has a result, a source item has the label that the source gives it.
-    catalog.versions.latest[x] == c && catalog.value[x] == NO_ITEM && (catalog.label[x] = label(source_item); push!(workspace.changed, x))
+    catalog.versions.latest[x] == c && catalog.value[x] == NO_ITEM && (push!(catalog.placeholders, x => label(source_item)); push!(workspace.changed, x))
     return nothing
 end
 
@@ -176,7 +176,8 @@ function read_source!(workspace::Workspace, opened::OpenSource, ids::Vector{Stri
         isequal(catalog.source_item[x], ids) || (catalog.source_item[x] = ids)
         catalog.fingerprint[x] = stable_hash(join(ids, '\n'))
     end
-    catalog.label[x] = label(opened.source)
+    push!(catalog.placeholders, x => label(opened.source))
+    push!(workspace.changed, x)
     catalog.read[x] == NO_COMPUTATION ? add_read!(workspace, x) : at == catalog.fingerprint[x] || mark_stale!(workspace, catalog.read[x])
     ## It runs before the reads queued earlier, which the queue takes last in first out, so that
     ## the source items show under the group of the source as soon as they arrive.
@@ -473,12 +474,11 @@ function replace_outputs!(workspace::Workspace, c::ComputationKey, outs::Union{N
         set_value_revision!(workspace, v, value_revision(out.id, catalog.result[c]))
         catalog.value_type[v] = typeof(out.value)
         catalog.type_number[v] = type_number!(workspace, typeof(out.value))
-        catalog.value_label[v] = out.label
         catalog.value_members[v] = out.members
         catalog.value_groups[v] = out.groups
         catalog.value_eager[v] = out.eager
         set_parent!(workspace, v, isempty(out.parent) ? NO_ID : get!(catalog.ids, out.parent), out.parentindices)
-        catalog.metadata[v] = out.metadata
+        push!(catalog.value_rows, v => (out.label => out.metadata))
         push!(catalog.hashed, v.index)
         if at === nothing || catalog.value_hash[v] != out.hash
             at === nothing || count_root!(workspace, v, false)
@@ -495,6 +495,9 @@ function replace_outputs!(workspace::Workspace, c::ComputationKey, outs::Union{N
     end
     catalog.target[c] in ids || push!(ids, catalog.target[c])
     catalog.outputs[c] = outs === nothing ? -1 : length(outs)
+    ## Windows and scripts find the labels and the metadata of the values once their items point
+    ## to them, which the calls below make.
+    hand_rows!(workspace)
     ## `c` leaves the lists of the types that it gives no more, and joins those of the new ones.
     ## `catalog.written.coded` keeps each pair once, so a type that repeats needs no check.
     foreach(T -> any(v -> catalog.type_number[v] == T, values_of(catalog, c)) || push!(catalog.written.coded, ((DESCRIBE, T, Int32(0)), c)), types)
@@ -583,6 +586,7 @@ function sync_versions!(workspace::Workspace, c::ComputationKey, x::IdKey, given
     gives = insorted(x, given)
     if gives != (c in catalog.versions[x])
         gives ? push!(catalog.versions, x, c, catalog.depth) : delete!(catalog.versions, x, c)
+        push!(catalog.linked, x)
         ## The computations assigned to items that take the latest version of `x` follow it.
         isempty(catalog.followers) || foreach(f -> follow!(workspace, f), get(catalog.followers, x, ()))
     end
@@ -811,10 +815,10 @@ function free_value!(workspace::Workspace, v::ItemKey)::Nothing
     end
     set_parent!(workspace, v, NO_ID, NO_PARENTINDICES)
     forget!(workspace, catalog.value_type[v], catalog.value_revision[v])
-    delete!(catalog.metadata, v)
+    push!(catalog.value_rows, v => nothing)
     catalog.value_hash[v] = 0
     push!(catalog.hashed, v.index)
-    for column in (catalog.maker, catalog.value_type, catalog.type_number, catalog.value_label, catalog.value_members, catalog.value_groups,
+    for column in (catalog.maker, catalog.value_type, catalog.type_number, catalog.value_members, catalog.value_groups,
             catalog.value_eager, catalog.value_revision, catalog.next_value, catalog.next_claim)
         column[v] = column.default
     end
@@ -947,7 +951,7 @@ end
     sync_item_row!(workspace, x)
 
 Make the cells of the item with the id key `x` follow its versions: the key of its latest value that
-has a result, its label, type and source item. Its memberships follow too (in [`propagate!`](@ref)).
+has a result, its type and source item, and the label of an item without such a value. Its memberships follow too (in [`propagate!`](@ref)).
 Windows and scripts see the item change at the next publish.
 """
 function sync_item_row!(workspace::Workspace, x::IdKey)::Nothing
@@ -956,10 +960,9 @@ function sync_item_row!(workspace::Workspace, x::IdKey)::Nothing
     version = catalog.versions.latest[x]
     catalog.value[x] = v
     ## Before its read has a result, a source item, or the source, has the label that the source
-    ## gives it.
+    ## gives it, which `read!` gave a source item; an item with a value has the label of the value.
     item = catalog.source_item[x]
-    catalog.label[x] = v != NO_ITEM ? catalog.value_label[v] : item isa AbstractDataSource ? label(item) :
-        item isa Type ? catalog.label[x] : catalog.ids[x]
+    v == NO_ITEM && !(item isa Type) && push!(catalog.placeholders, x => item isa AbstractDataSource ? label(item) : catalog.ids[x])
     type = v == NO_ITEM ? Any : catalog.value_type[v]
     ## The rows of the members of a group hold its kind (see `placement`).
     haskey(catalog.members, x) && group_kind(workspace, type) != group_kind(workspace, catalog.type[x]) &&
@@ -1180,6 +1183,8 @@ function set_group_membership!(workspace::Workspace, x::IdKey, group::IdKey, hol
         push!(workspace.changed, x)
         ## The nearest groups of the members of `x` can change too (see `placement`).
         append!(workspace.changed, get(catalog.members, x, ()))
+        push!(catalog.linked, x)
+        union!(catalog.linked, get(catalog.members, x, ()))
     end
     for version in collect(catalog.versions[x])
         holds ? sync_member_call!(workspace, x, version, group) : delete_pipeline_tree!(workspace, find_call(catalog, MEMBER, x, version, group))

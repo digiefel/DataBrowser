@@ -791,7 +791,7 @@ end
 function record_pass!(workspace::Workspace, busy::Bool)::Nothing
     items = workspace.items
     quiet = !busy && workspace.running == 0 && isempty(workspace.catalog.queue) && isempty(workspace.forgotten) &&
-        (@atomic workspace.deleting) == 0 && sources_listed(workspace)
+        (@atomic workspace.deleting) == 0 && sources_listed(workspace) && (@atomic items.checked)
     ## Without a reader that waits, a pass takes no lock.
     (quiet || busy) || return nothing
     @lock items.lock begin
@@ -823,6 +823,7 @@ function add_edge!(catalog::Catalog, input::ComputationKey, reader::ComputationK
     mark_edge_pending!(catalog, e)
     raise_height!(catalog, reader, catalog.height[input] + Int32(1))
     catalog.needs[reader] && count_consumers!(catalog, input, 1)
+    push!(catalog.linked, catalog.target[reader])
     return e
 end
 
@@ -835,6 +836,7 @@ function retarget_edge!(catalog::Catalog, e::EdgeKey, input::ComputationKey)::No
     end
     unlink!(catalog.first_reader, catalog.next_reader, catalog.prev_reader, catalog.edge_input[e], e)
     catalog.edge_input[e] = input
+    push!(catalog.linked, catalog.target[catalog.edge_reader[e]])
     link!(catalog.first_reader, catalog.next_reader, catalog.prev_reader, input, e)
     mark_edge_pending!(catalog, e)
     raise_height!(catalog, catalog.edge_reader[e], catalog.height[input] + Int32(1))
@@ -864,6 +866,7 @@ end
 function remove_edge!(catalog::Catalog, e::EdgeKey)::Nothing
     clear_edge_pending!(catalog, e)
     catalog.needs[catalog.edge_reader[e]] && count_consumers!(catalog, catalog.edge_input[e], -1)
+    push!(catalog.linked, catalog.target[catalog.edge_reader[e]])
     unlink!(catalog.first_input, catalog.next_input, catalog.prev_input, catalog.edge_reader[e], e)
     unlink!(catalog.first_reader, catalog.next_reader, catalog.prev_reader, catalog.edge_input[e], e)
     catalog.edge_input[e] = catalog.edge_reader[e] = NO_COMPUTATION

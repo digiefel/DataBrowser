@@ -130,38 +130,8 @@ members of each group, which says whether the group is one of the nearest of the
 of inputs and tags. The table of tags is a copy of `tags.txt`: the writer copies the tags each time they change, and an opening with a lost catalog
 fills it again from `tags.txt`.
 
-Each table is written when the facts it holds change, and only then:
-
-| What happened | Table written | Its columns |
-| --- | --- | --- |
-| a worker gave a new version of an id | `items` | id, label, one column for each metadata name |
-| the latest version of an id, or the state or error of its computation, changed | `states` | type, state, error, shelf, kind, group, groupby, group_kinds |
-| the groups of an item changed | `members` | group_id, member_id, nearest |
-| what the computation of an item read changed | `inputs` | id, input_id |
-
-The label and metadata of a version so reach `catalog.duckdb` once, from the worker's result,
-through the bounded write queue of DataBrowserCache, whose limit holds back the bookkeeper while
-too many rows wait in memory. A state change, the most frequent change while work runs, writes one
-narrow row of `states`. In each table, the writer deletes the rows of an item and appends the new
-ones in one transaction. The tables therefore hold only current facts, so a query needs no view
-that picks the latest version, and nothing needs a cleanup. A query sees one consistent state even
-while the writer writes, and `query_items` waits until the tables show the last publish.
-
-Windows and scripts read labels and metadata from `catalog.duckdb` too, one query for each page
-that they show, so they stay in memory only while a window shows them. A workspace of 1 million
-items therefore holds no column of labels or metadata in memory, which would take about 300 MB.
-
 The only periodic event is DuckDB's own checkpoint, which moves its log into the file when the log
 reaches 16 MB. It holds up neither the bookkeeper nor the tree, since both read LMDB.
-
-#### Measurements behind this design
-
-In an opening of 40,000 one-row items (scaling sweep of the benchmark, 4 threads, 19 December
-2026), the writer of `catalog.duckdb` wrote each item 1.6 times, as a whole row with its label,
-metadata, groups and inputs, built as a Julia object for each write: 40,001 rows the first time,
-and 25,504 again. Of these, 22,790 differed from the row before only in the type and the state,
-and 2,714 did not differ at all. The rows took 1,100 to 1,500 bytes per item, besides the metadata
-columns of the catalog in memory.
 
 ### Measured speeds
 
@@ -181,20 +151,15 @@ On a synthetic catalog, with 4 Julia threads and 4 DuckDB threads:
 ## Keeping the files and the stores in step
 
 A kill or a power loss can land between the commits of the two files, or between the catalog and a
-store. The user never has to repair anything: the catalog follows three rules, so that such an exit
+store. The user never has to repair anything: the catalog follows two rules, so that such an exit
 costs at most a rerun of the results it lost, and a catalog that fails to open is deleted and built
 again, which costs a full rerun. The rules:
 
-1. The LMDB writer commits a batch only once the DuckDB writer has committed the labels, metadata
-   and states of the same results. So `catalog.lmdb` never marks a result as done whose rows
-   `catalog.duckdb` lacks. After a kill, `catalog.duckdb` can hold rows of results that
-   `catalog.lmdb` does not know; their computations run again and write the rows again. Nothing
-   has to be saved when the workspace closes.
-2. When a result replaces another, the catalog notes in the same transaction which value its store
+1. When a result replaces another, the catalog notes in the same transaction which value its store
    must forget, by type and revision, and clears the note when the store confirms. On opening, the
    workspace sends the remaining notes to the stores again. This replaces the pass over every value
    that the first close after a killed session makes today.
-3. When a store and the catalog disagree about one value, the engine already handles both cases. A
+2. When a store and the catalog disagree about one value, the engine already handles both cases. A
    value that the store has and the catalog lacks is written again under the same key when its
    computation runs again. A value that the catalog has and the store lacks is computed again when
    something needs it.
@@ -234,9 +199,6 @@ same:
 The goal: a workspace of 1 million items reopens in under 1 s (`reopen_open_s` in
 `bench/status.txt`), and its windows can be used in under 2 s (`reopen_usable_s`).
 
-1. Labels and metadata go from the worker's result to `catalog.duckdb` only, and windows and
-   scripts read those that they show from there, a page at a time. State changes write only
-   `states`. `catalog.lmdb` and the catalog in memory keep no labels or metadata.
-2. No pass of the bookkeeper holds the interactive thread long enough to delay a window.
+1. No pass of the bookkeeper holds the interactive thread long enough to delay a window.
 
 Each step ends with `bench/status.txt` measured and committed.

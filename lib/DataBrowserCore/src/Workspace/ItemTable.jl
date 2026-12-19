@@ -328,18 +328,20 @@ end
 # An `ItemTable` of the items with the id keys `idkeys` in the table `items` of `version`, with
 # their tags from the shared state `shared`. Its metadata columns are the keys that one of the
 # items has, in alphabetical order; with `every=true`, the metadata columns are all the metadata
-# keys of `version`, as `filter(f, workspace)` gives them to `f`. The columns are copies
-# of the cells, and of each vector in them, so that a change to the `ItemTable` leaves the version
-# as it is. The metadata of an item sits in each metadata column at the `ItemKey` of its latest
-# value that has a result, the column `value` of the table `items`. An item without such a value has
-# the key `NO_ITEM`, where every metadata column holds `missing`.
+# keys of the workspace, as `filter(f, workspace)` gives them to `f`. The columns are copies of the
+# cells, and of each vector in them, so that a change to the `ItemTable` leaves the workspace as it
+# is. The label and the metadata of an item are those of its latest value that has a result (see
+# `value_rows`); an item without such a value has `missing` in every metadata column.
 function ItemTable(workspace::Workspace, version::Version, shared::Shared, idkeys::Vector{IdKey}; every::Bool=false)
-    copied(cells, at=idkeys) = eltype(cells)[(cell = cells[n]; cell isa Vector ? copy(cell) : cell) for n in at]
-    columns, ids = version.columns, copied(version.columns.id)
-    at = copied(columns.value)
-    names = sort!([name for (name, cells) in version.metadata if every || any(key -> cells[key] !== missing, at)])
-    return ItemTable(ItemData(workspace, copy(ids)), ids, copied(columns.label), copied(columns.groups),
-        [[tag.name for tag in tags(shared.tags, x)] for x in ids], [name => copied(version.metadata[name], at) for name in names])
+    columns = version.columns
+    ids = String[columns.id[n] for n in idkeys]
+    rows = value_rows(workspace, ItemKey[columns.value[n] for n in idkeys])
+    names = every ? metadata_keys(workspace) :
+        sort!(collect(Set{Symbol}(name for row in rows if row !== nothing for (name, value) in last(row) if value !== missing)))
+    cells(name) = identity.(Any[(row === nothing ? missing : (value = get(last(row), name, missing); value isa Vector ? copy(value) : value)) for row in rows])
+    return ItemTable(ItemData(workspace, copy(ids)), ids, item_labels(workspace, version, idkeys),
+        Vector{String}[copy(columns.groups[n]) for n in idkeys], [[tag.name for tag in tags(shared.tags, x)] for x in ids],
+        [name => cells(name) for name in names])
 end
 
 # ## The items and the data of an `ItemTable`

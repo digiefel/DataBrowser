@@ -223,6 +223,57 @@ end
     end
 end
 
+@testset "a lost catalog.duckdb gives the labels and metadata again after reopening" begin
+    mktempdir() do depot
+        Base.set_active_project(joinpath(depot, "Project.toml"))
+        try
+            project = EngineProject("lost tables", 0, joinpath(depot, "values.duckdb"), EngineSource("engine", 2, false))
+            ws = W.open_workspace(project)
+            settled(ws)
+            folder = ws.folder
+            W.close_workspace!(ws)
+            rm(joinpath(folder, W.QUERY_FILENAME))
+            ws = W.open_workspace(project)
+            try
+                settled(ws)
+                @test W.label(ws, "2") == "2" && W.metadata(ws, "2")[:total] == 4
+                @test sort(W.query_items(ws, "total = 4")) == ["1", "2"]
+                @test project.reads == 1
+            finally
+                W.close_workspace!(ws)
+            end
+        finally
+            Base.set_active_project(ENVIRONMENT)
+        end
+    end
+end
+
+struct FallbackProject <: AbstractProject end
+DataBrowserAPI.project_name(::FallbackProject) = "fallback"
+DataBrowserAPI.sources(::FallbackProject) = [EngineSource("engine", 1, false)]
+DataBrowserAPI.read(::FallbackProject, source::EngineSource, item::EngineSourceItem) =
+    DataBrowserAPI.read(TypedProject(), source, item)
+DataBrowserAPI.label(::FallbackProject, i::EngineItem) = "$(id(i)) · total $(get(metadata(i), :total, "?"))"
+DataBrowserAPI.eager(::FallbackProject, ::EngineItem) = true
+
+@testset "an item whose process method goes away shows the label and metadata of its read again" begin
+    ws = W.open_workspace(FallbackProject(); cache=false)
+    try
+        settled(ws)
+        @eval DataBrowserAPI.process(::FallbackProject, i::EngineItem{:read}) =
+            EngineItem{:processed}(i.key, i.data, merge(i.meta, Dict(:total => 7)))
+        @test timedwait(() -> W.label(ws, "only") == "only · total 7", 10) === :ok
+        @test W.metadata(ws, "only")[:total] == 7
+        Base.delete_method(which(DataBrowserAPI.process, Tuple{FallbackProject,EngineItem{:read}}))
+        @test timedwait(() -> W.label(ws, "only") == "only · total ?", 10) === :ok
+        settled(ws)
+        @test W.metadata(ws, "only") == Dict(:input => 1)
+        @test isempty(W.query_items(ws, "total = 7"))
+    finally
+        W.close_workspace!(ws)
+    end
+end
+
 struct LateProject <: AbstractProject end
 DataBrowserAPI.project_name(::LateProject) = "late"
 DataBrowserAPI.sources(::LateProject) = [EngineSource("engine", 1, false)]

@@ -583,54 +583,6 @@ function Base.get!(ids::IdTable, x::AbstractString)::IdKey
 end
 
 """
-    MetadataColumns()
-
-The metadata columns of all values of a workspace, one [`Column`](@ref) per metadata name.
-`table[name]` gives the column; `table[ItemKey(v)] = dict` writes the metadata of value `v`,
-widening a column's element type when a value of another type arrives; `delete!(table, ItemKey(v))`
-clears all metadata cells of value `v`.
-"""
-mutable struct MetadataColumns
-    const columns::Dict{Symbol,Column}
-    const changes::Changes
-end
-MetadataColumns(changes::Changes=Changes()) = MetadataColumns(Dict{Symbol,Column}(), changes)
-
-Base.getindex(table::MetadataColumns, name::Symbol) = table.columns[name]
-Base.copy(table::MetadataColumns) = copy(table.columns)
-
-# The metadata value under `name` of the value `key`.
-function Base.setindex!(table::MetadataColumns, value, name::Symbol, key::ItemKey)
-    column = get(table.columns, name, nothing)
-    column === nothing && (table.columns[name] = column = Column{Union{Missing,typeof(value)},ItemKey}(missing, table.changes))
-    _set_metadata_cell!(table, name, column, key, value)
-    return value
-end
-
-function _set_metadata_cell!(table::MetadataColumns, name::Symbol, column::Column{T}, v::ItemKey, value)::Nothing where {T}
-    value isa T || (table.columns[name] = column = convert(Column{Union{T,typeof(value)}}, column))
-    column[v] = value isa Vector ? copy(value) : value
-    return nothing
-end
-
-function Base.setindex!(table::MetadataColumns, values::AbstractDict{Symbol}, key::ItemKey)
-    for (name, value) in values
-        value === missing || (table[name, key] = value)
-    end
-    for (name, column) in table.columns
-        !haskey(values, name) && column[key] !== missing && (column[key] = missing)
-    end
-    return values
-end
-
-function Base.delete!(table::MetadataColumns, key::ItemKey)::MetadataColumns
-    for (_, column) in table.columns
-        column[key] !== missing && (column[key] = missing)
-    end
-    return table
-end
-
-"""
     VersionTable()
 
 The versions of each item, ordered from deepest to shallowest: the latest version in `latest`,
@@ -1023,7 +975,7 @@ mutable struct Catalog
     const edge_reader::Column{ComputationKey,EdgeKey}
     const weak::Column{Bool,EdgeKey}
 
-    ## For each value: the key of its id; the computation that gave it; its type; its label; the
+    ## For each value: the key of its id; the computation that gave it; its type; the
     ## ids that its `members` and its `groups` give; whether the calls of `process` that take it run
     ## without being asked (see `eager`); for a `SubItem`, the id key of its parent and where it is
     ## in the data of the parent (see `positions`), or 0 and no ranges; its revision, under which the
@@ -1031,7 +983,6 @@ mutable struct Catalog
     const idkey::Column{IdKey,ItemKey}
     const maker::Column{ComputationKey,ItemKey}
     const value_type::Column{Type,ItemKey}
-    const value_label::Column{String,ItemKey}
     const value_members::Column{Union{Nothing,Vector{String}},ItemKey}
     const value_groups::Column{Vector{String},ItemKey}
     const value_eager::Column{Bool,ItemKey}
@@ -1039,8 +990,6 @@ mutable struct Catalog
     const value_parentindices::Column{Vector{Vector{StepRange{Int,Int}}},ItemKey}
     const value_revision::Column{UInt64,ItemKey}
     const value_hash::Column{UInt64,ItemKey}
-    ## The metadata of each value, one column for each metadata name.
-    const metadata::MetadataColumns
     ## The code revision of the read or the process of each kind, type number and source, under the
     ## keys of `codes`, as the computations that run it last saw it; and the revision of what the
     ## methods of `process` say about each type of value, by type number, as the last session saw it.
@@ -1051,12 +1000,10 @@ mutable struct Catalog
     ## ━━ Indexes ━━
     ## The versions of each item, latest first, and the count of items with at least one version.
     const versions::VersionTable
-    ## For each id key: the key of its latest value that has a result; the label and the type of
-    ## that value; the id key of the source item that it comes from; the read of a source item; the
+    ## For each id key: the key of its latest value that has a result; the type of that value; the id key of the source item that it comes from; the read of a source item; the
     ## first value of the id among the values of the computations, the others following through
     ## `next_claim`.
     const value::Column{ItemKey,IdKey}
-    const label::Column{String,IdKey}
     const type::Column{Type,IdKey}
     const source::Column{IdKey,IdKey}
     const read::Column{ComputationKey,IdKey}
@@ -1141,6 +1088,15 @@ mutable struct Catalog
     const unfinished::Vector{Int32}
 
     ## ━━ Session state ━━
+    ## The labels and the metadata of the values that the bookkeeper described or removed since it
+    ## last handed them to the writer of `catalog.duckdb`, and the labels of the items that have no
+    ## value with a result yet, such as a source item before its read (see `hand_rows!`).
+    const value_rows::Vector{Pair{ItemKey,Union{Nothing,ValueRow}}}
+    const placeholders::Vector{Pair{IdKey,String}}
+    ## The items whose groups, or whose latest version's inputs, changed since the last publish:
+    ## their rows of `members` and `inputs` in `catalog.duckdb` are written again. A state change
+    ## alone writes only their row of `states`.
+    const linked::Set{IdKey}
     ## The keys of the values that got their hash in this session, or left. Any other value with a
     ## hash has the hash that an earlier session gave, which compares only with the hashes of that
     ## session, as `hash` can differ from one session to the next (see `earlier_hash`).

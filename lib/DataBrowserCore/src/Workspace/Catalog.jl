@@ -22,9 +22,8 @@
 # store lost.
 #
 # An entry holds numbers, text and types, which the file names by a number of its own (see
-# `type_number!`). A metadata value is saved as its type and the form that `StructUtils.lower` gives
-# it, and built again with `StructUtils.make`, as a `DuckDBStore` saves metadata. A source item is
-# saved as its type alone: the fingerprint tells whether it changed, and a read that has to run again
+# `type_number!`). The labels and the metadata of the values are in `catalog.duckdb` alone (see
+# *Queries* below). A source item is saved as its type alone: the fingerprint tells whether it changed, and a read that has to run again
 # waits until the source gives the source item in the new session.
 #
 # The file holds only what the engine computes again at a loss: a file that cannot be read, as after
@@ -49,7 +48,7 @@
 const CATALOG_FILENAME = "catalog.lmdb"
 
 # The version of the layout of the entries; a file of another version is emptied.
-const CATALOG_VERSION = UInt32(16)
+const CATALOG_VERSION = UInt32(17)
 
 # The version of the layout of an entry of the selections, the first bytes of the entry; an entry
 # of another version is dropped.
@@ -261,20 +260,6 @@ decode(io::IO, catalog_file::CatalogFile, ::Type{Union{Nothing,T}}) where {T} = 
 encode(io::IO, catalog_file::CatalogFile, ::Type{Type}, x::Type) = (write(io, type_number!(catalog_file, x)); nothing)
 decode(io::IO, catalog_file::CatalogFile, ::Type{Type}) = catalog_type(catalog_file, read(io, UInt32))
 
-# A value of any type: its type, then its form as `StructUtils.lower` gives it, as a store saves
-# metadata (see `DataBrowserCache._saved`); `nothing` alone has no form.
-function encode(io::IO, catalog_file::CatalogFile, ::Type{Any}, x)
-    encode(io, catalog_file, Type, typeof(x))
-    x === nothing || encode_form(io, DataBrowserCache._saved(x))
-    return nothing
-end
-function decode(io::IO, catalog_file::CatalogFile, ::Type{Any})
-    T = decode(io, catalog_file, Type)
-    T === Nothing && return nothing
-    form = decode_form(io)
-    return form isa T ? form : StructUtils.make(T, form)
-end
-
 # The forms that `DataBrowserCache._saved` gives: numbers, text, dates, and vectors, dictionaries
 # and named tuples of them, each after a byte that names its kind.
 function encode_form(io::IO, x)::Nothing
@@ -348,7 +333,7 @@ catalog_type(catalog_file::CatalogFile, n::UInt32)::Type = @lock catalog_file.ty
 # The entry of an item, a computation, an edge or a value holds the cells of the columns below,
 # in this order, then what the dictionaries of the catalog hold for it.
 
-item_columns(catalog::Catalog) = (catalog.ids.to_id, catalog.value, catalog.label, catalog.type, catalog.source,
+item_columns(catalog::Catalog) = (catalog.ids.to_id, catalog.value, catalog.type, catalog.source,
     catalog.read, catalog.fingerprint, catalog.owner, catalog.claims)
 computation_columns(catalog::Catalog) = (catalog.kind, catalog.target, catalog.input, catalog.argument, catalog.group,
     catalog.group_value, catalog.depth, catalog.origin, catalog.height, catalog.state, catalog.changes, catalog.revision,
@@ -356,7 +341,7 @@ computation_columns(catalog::Catalog) = (catalog.kind, catalog.target, catalog.i
     catalog.next_call, catalog.tally, catalog.first_input, catalog.first_reader)
 edge_columns(catalog::Catalog) = (catalog.edge_input, catalog.edge_reader, catalog.next_input, catalog.prev_input,
     catalog.next_reader, catalog.prev_reader, catalog.weak)
-value_columns(catalog::Catalog) = (catalog.idkey, catalog.maker, catalog.value_type, catalog.type_number, catalog.value_label,
+value_columns(catalog::Catalog) = (catalog.idkey, catalog.maker, catalog.value_type, catalog.type_number,
     catalog.value_members, catalog.value_groups, catalog.value_eager, catalog.value_parent, catalog.value_parentindices,
     catalog.value_revision, catalog.next_value,
     catalog.next_claim, catalog.uses)
@@ -574,22 +559,14 @@ function decode_note!(io::IO, catalog_file::CatalogFile, catalog::Catalog, c::Co
     return nothing
 end
 
-# A value: the memberships that it states, its hash and its metadata.
+# A value: the memberships that it states, and its hash. Its label and its metadata are in
+# `catalog.duckdb`.
 function encode_value(io::IO, catalog_file::CatalogFile, catalog::Catalog, v::ItemKey)::Nothing
     encode_cells(io, catalog_file, value_columns(catalog), v)
     stated = something(catalog.stated[v], ())
     write(io, UInt32(length(stated)))
     foreach(((m, g),) -> write(io, m.index, g.index), stated)
     write(io, catalog.value_hash[v])
-    ## A name is written as `encode` writes its text.
-    columns = catalog.metadata.columns
-    write(io, UInt32(count(((_, column),) -> column[v] !== missing, columns)))
-    for (name, column) in columns
-        cell = column[v]
-        cell === missing && continue
-        write(io, UInt32(sizeof(name)), name)
-        encode(io, catalog_file, Any, cell)
-    end
     return nothing
 end
 
@@ -597,22 +574,17 @@ end
 encode_value(io::IO, catalog_file::CatalogFile, catalog::Catalog, v::Int32) = encode_value(io, catalog_file, catalog, ItemKey(v))
 
 # Any task can read a value, when it reads a page of the values (see `Saved`): it stores the cells
-# with `store!`, and its metadata in `metadata`, the columns of metadata that the catalog had when
-# it opened.
-function decode_value!(io::IO, catalog_file::CatalogFile, catalog::Catalog, v::ItemKey, metadata::Dict{Symbol,Column})::Nothing
+# with `store!`.
+function decode_value!(io::IO, catalog_file::CatalogFile, catalog::Catalog, v::ItemKey)::Nothing
     decode_cells!(io, catalog_file, value_columns(catalog), v)
     n = read(io, UInt32)
     n == 0 || store!(catalog.stated, Tuple{IdKey,IdKey}[(IdKey(read(io, Int32)), IdKey(read(io, Int32))) for _ in 1:n], v.index)
     store!(catalog.value_hash, read(io, UInt64), v.index)
-    for _ in 1:read(io, UInt32)
-        name = Symbol(decode(io, catalog_file, String))
-        store!(metadata[name], decode(io, catalog_file, Any), v.index)
-    end
     return nothing
 end
 
 # The columns of the values that `catalog.lmdb` saves, which read their pages from it.
-paged_value_columns(catalog::Catalog) = (value_columns(catalog)..., catalog.stated, catalog.value_hash, values(catalog.metadata.columns)...)
+paged_value_columns(catalog::Catalog) = (value_columns(catalog)..., catalog.stated, catalog.value_hash)
 
 encode_edge(io::IO, catalog_file::CatalogFile, catalog::Catalog, e::Int32) = encode_cells(io, catalog_file, edge_columns(catalog), e)
 decode_edge!(io::IO, catalog_file::CatalogFile, catalog::Catalog, e::Int32) = decode_cells!(io, catalog_file, edge_columns(catalog), e)
@@ -670,13 +642,6 @@ function encode_counts(io::IO, catalog_file::CatalogFile, catalog::Catalog)::Not
     foreach(found -> foreach(n -> write(io, Int64(n)), Iterators.flatten((found.reads, found.processes))), catalog.type_counts)
     write(io, Int32(length(catalog.unfinished)))
     foreach(n -> write(io, n), catalog.unfinished)
-    ## The name and the types of each column of metadata, so that opening makes the columns before
-    ## it reads a value.
-    write(io, Int32(length(catalog.metadata.columns)))
-    for (name, column) in catalog.metadata.columns
-        encode(io, catalog_file, String, String(name))
-        encode(io, catalog_file, Vector{Type}, filter(!=(Missing), Base.uniontypes(eltype(column))))
-    end
     return nothing
 end
 
@@ -704,11 +669,6 @@ function decode_counts!(io::IO, catalog_file::CatalogFile, catalog::Catalog)::No
         foreach(n -> counts[n] = read(io, Int64), eachindex(counts))
     end
     append!(catalog.unfinished, (read(io, Int32) for _ in 1:read(io, Int32)))
-    for _ in 1:read(io, Int32)
-        name = Symbol(decode(io, catalog_file, String))
-        T = Union{Missing,decode(io, catalog_file, Vector{Type})...}
-        catalog.metadata.columns[name] = Column{T,ItemKey}(missing, catalog.metadata.changes)
-    end
     foreach(column -> @atomic(column.length = catalog.values), paged_value_columns(catalog))
     return nothing
 end
@@ -1099,9 +1059,8 @@ function load_catalog(catalog_file::CatalogFile, project::AbstractProject)::Cata
         decode_counts!(IOBuffer(counts), catalog_file, catalog)
         ## Each table stays in `catalog.lmdb` until a task reads it, a page at a time, and the key of
         ## each id until a task looks for it.
-        metadata = copy(catalog.metadata.columns)
         items = saved_pages((x, io) -> decode_item!(io, catalog_file, catalog, IdKey(x)), catalog_file, catalog_file.items, length(catalog.ids))
-        values_saved = saved_pages((v, io) -> decode_value!(io, catalog_file, catalog, ItemKey(v), metadata), catalog_file, catalog_file.values, catalog.values)
+        values_saved = saved_pages((v, io) -> decode_value!(io, catalog_file, catalog, ItemKey(v)), catalog_file, catalog_file.values, catalog.values)
         computations = saved_pages((c, io) -> decode_computation!(io, catalog_file, catalog, ComputationKey(c)), catalog_file, catalog_file.computations, catalog.computations)
         edges = saved_pages((e, io) -> decode_edge!(io, catalog_file, catalog, e), catalog_file, catalog_file.edges, catalog.edges)
         foreach(column -> column.saved = items, paged_item_columns(catalog))
@@ -1275,23 +1234,31 @@ end
 
 # ## Queries
 #
-# Queries over every item read a second file, `catalog.duckdb`, next to `catalog.lmdb`: a DuckDB
-# database with a table of the items, with their metadata in columns, and tables of their states,
-# of the members of each group, of the inputs of each item and of the tags (see `ItemTable`). DuckDB answers a query
-# over every item in milliseconds, while it reads one entry by its key about a thousand times
-# slower than LMDB. The task `write_items!` writes the items that each publish changed, as the
+# Everything that a person sees of the items, and queries over every item, come from a second file,
+# `catalog.duckdb`, next to `catalog.lmdb`: a DuckDB database with a row for each item whose latest
+# value has a result, with the label and the metadata of that value, and tables of the states of the items, of the members of
+# each group, of the inputs of each item and of the tags (see `ItemDatabase`). The catalog keeps no
+# labels and no metadata: the bookkeeper hands those of each value that a worker described to the
+# task `write_items!` (see `hand_rows!`), which writes them once. DuckDB answers a query over every
+# item in milliseconds, while it reads one entry by its key about a thousand times slower than
+# LMDB. `write_items!` also writes the states of the items that each publish changed, as the
 # version of the table published last gives them, in one transaction, while queries read the last
-# commit; and the tags, each time they change. `tags.txt` keeps the tags, and the table is a copy.
+# commit, with the groups and the inputs of an item only when they changed; and the tags, each time
+# they change. `tags.txt` keeps the tags, and the table is a copy.
 #
 # Two tasks write the two files, so after a session that ended in any way, such as a killed Julia,
 # either file can have changes that the other lacks. Each file therefore lists the items of its last
-# transactions, and opening writes to `catalog.duckdb` again, from `catalog.lmdb`, the items of a
-# transaction that the other file does not show:
+# transactions, and opening writes the states of those items to `catalog.duckdb` again, from
+# `catalog.lmdb`. A value whose label and metadata never reached `catalog.duckdb` becomes stale,
+# and its computation describes it again, before the workspace counts as idle; so does the value
+# of an item that falls back to an older value, as when a code change removes a `process` method,
+# since only the latest value of each item keeps its row:
 #
 # ```text
 #     catalog.lmdb     batch 7: a1, a2    batch 8: a3       ✗ killed
 #     catalog.duckdb   a1, a2             a4                ✗
-#                                         ──────────────▶ opening writes a3 and a4 again
+#                                         ──────────────▶ opening writes the states of a3 and a4
+#                                                         again; a3 is described again
 # ```
 #
 # Each transaction of `catalog.duckdb` has a number, its *generation*, which grows from session to
@@ -1299,7 +1266,7 @@ end
 # in `recent`, the items of each. `catalog.lmdb` has the last generation whose changes it has, and in
 # `unwritten`, the items of each batch, with the generation from which `catalog.duckdb` shows them.
 # The two files belong together when they have the same random *stamp*; otherwise, as when a
-# person deleted one of them, opening writes every item.
+# person deleted one of them, opening writes every item, and every value is described again.
 
 const QUERY_FILENAME = "catalog.duckdb"
 
@@ -1341,48 +1308,79 @@ function unwritten_items(workspace::Workspace, table::ItemDatabase)::Tuple{Set{I
     return found, unknown
 end
 
-# Write to the tables of the items of `workspace` the rows of the items `unwritten`, as `version`
-# gives them, and delete those of the ids `unknown`.
-function write_items!(workspace::Workspace, version::Version, unwritten::Set{IdKey}, unknown::Vector{String}=String[])::Nothing
+# Write to the tables of the items of `workspace` the labels and the metadata that the bookkeeper
+# handed (see `hand_rows!`), the rows of the items `unwritten`, as `version` gives them, with their
+# groups and inputs when they are among `linked`, and delete those of the ids `unknown`.
+function write_items!(workspace::Workspace, version::Version, unwritten::Set{IdKey}, linked::Set{IdKey}, unknown::Vector{String}=String[])::Nothing
     catalog, columns, items = version.catalog, version.columns, workspace.items
-    ## The rows, and the key of the value of each.
-    rows, keys = Pair{String,Union{Nothing,ItemRow}}[x => nothing for x in unknown], fill(NO_ITEM, length(unknown))
+    ## The rows that wait move to `writing`, where readers find them until the commit.
+    values, labels = @lock items.lock begin
+        items.writing, items.rows = items.rows, items.writing
+        items.writing_labels, items.labels = items.labels, items.writing_labels
+        union!(unwritten, keys(items.writing_labels))
+        items.writing, items.writing_labels
+    end
+    rows = Pair{String,Union{Nothing,ItemRow}}[x => nothing for x in unknown]
     ## Printing a type takes microseconds, so each type is printed once.
     type_names, state_names = IdDict{Type,String}(), Dict(state => lowercase(string(state)) for state in instances(State))
     for n in unwritten
         x, c = columns.id[n], columns.version[n]
-        push!(keys, columns.value[n])
         c == NO_COMPUTATION && (push!(rows, x => nothing); continue)
         state = catalog.state[c]
         error = state == ERRORED ? last(get(version.errors, c, "" => "")) : missing
-        ## The items whose versions the computation read. Another task changes the edges meanwhile,
-        ## and a change of the edges of `c` changes its state, which writes the row again.
-        inputs = unique!(String[columns.id[catalog.target[catalog.edge_input[e]]] for e in input_edges(catalog, c)
-            if catalog.target[catalog.edge_input[e]] != n])
+        ## The groups of the item and the items whose versions the computation read, only when they
+        ## changed. Another task changes the edges meanwhile, and a change of the edges of `c` marks
+        ## the item as linked again, which writes these rows again.
+        groups, kinds = placement(workspace, catalog, n)
+        inputs = n in linked ? unique!(String[columns.id[catalog.target[catalog.edge_input[e]]] for e in input_edges(catalog, c)
+            if catalog.target[catalog.edge_input[e]] != n]) : nothing
         T = columns.type[n]
         kind = T <: AbstractDataItem ? String(DataBrowserAPI.label(T)) : missing
-        push!(rows, x => ItemRow((x, columns.label[n], get!(() -> string(T), type_names, T), state_names[state],
-            error, shelf_name(catalog, n), Int(n.index), kind, T <: AbstractGroup, kind !== missing && groups_by(workspace, T),
-            placement(workspace, catalog, n)..., inputs, Pair{Symbol,Any}[])))
+        push!(rows, x => ItemRow((x, Int(columns.value[n].index), get(labels, n, missing), get!(() -> string(T), type_names, T),
+            state_names[state], error, shelf_name(catalog, n), Int(n.index), kind, T <: AbstractGroup, kind !== missing && groups_by(workspace, T),
+            inputs === nothing ? nothing : groups, kinds, inputs)))
     end
-    ## The metadata, column by column, each read with the type of its cells.
-    for (name, cells) in version.metadata
-        add_cells!(rows, keys, name, cells)
+    latest = ValueEdit[(Int(x.index), Int(v.index), row) for (x, (v, row)) in values]
+    table = fetch(items.table)
+    if !isempty(rows) || !isempty(latest)
+        catalog_file, generation = workspace.catalog_file, items.base + version.generation
+        edit!(table, latest, rows; generation, kept=catalog_file === nothing ? typemax(Int) : @atomic catalog_file.generation)
+        @atomic items.saved = generation
     end
-    isempty(rows) && return nothing
-    catalog_file, generation = workspace.catalog_file, items.base + version.generation
-    edit!(fetch(items.table), rows; generation, kept=catalog_file === nothing ? typemax(Int) : @atomic catalog_file.generation)
-    @atomic items.saved = generation
+    ## An id whose latest value has no row, as when it falls back to an older value, describes
+    ## that value again.
+    describe_lost!(workspace, version, table, unwritten, values)
+    @lock items.lock (empty!(items.writing); empty!(items.writing_labels))
     return nothing
 end
 
-# Add to each row of `rows` its cell of `cells` under `name`, unless it is `missing`.
-function add_cells!(rows::Vector{Pair{String,Union{Nothing,ItemRow}}}, keys::Vector{ItemKey}, name::Symbol, cells::Column)::Nothing
-    for ((_, row), key) in zip(rows, keys)
-        row === nothing && continue
-        value = cells[key]
-        value === missing || push!(row.metadata, name => value)
+# The latest values in `version` of the items `idkeys` that have no row in `table`, nor one that
+# waits for its writer: after a session that ended before the writer wrote them, when `table` is
+# new, or when an id falls back to an older value, whose row was deleted when a later value
+# replaced it. Their computations become stale, and describe the values again.
+function describe_lost!(workspace::Workspace, version::Version, table::ItemDatabase, idkeys, written)::Nothing
+    items, value = workspace.items, version.columns.value
+    handed(rows, n) = (entry = get(rows, n, nothing); entry !== nothing && first(entry) == value[n])
+    found = IdKey[n for n in idkeys if value[n] != NO_ITEM && !handed(written, n)]
+    isempty(found) && return nothing
+    saved = saved_values(table, Int[n.index for n in found], Int[value[n].index for n in found])
+    lost = @lock items.lock ItemKey[value[n] for n in found if !(Int(value[n].index) in saved) && !handed(items.rows, n) && !handed(items.writing, n)]
+    isempty(lost) && return nothing
+    describe = function ()
+        catalog = workspace.catalog
+        for v in lost
+            c = catalog.maker[v]
+            ## The id may have a newer value by now, which has its own row.
+            ## A computation that describes its values again already has a description revision of 0.
+            (c == NO_COMPUTATION || catalog.value[catalog.idkey[v]] != v || catalog.described[c] == 0) && continue
+            ## The revision of the description differs, so the job only describes the values again.
+            catalog.described[c] = 0
+            mark_stale!(workspace, c; downstream=false)
+        end
     end
+    ## Once the workspace closes, its bookkeeper has stopped, and the stale computations are saved
+    ## with the catalog for the next opening.
+    @lock(items.lock, items.closed) ? describe() : post!(describe, workspace)
     return nothing
 end
 
@@ -1403,25 +1401,31 @@ const ORDERS_INTERVAL = 10.0
 # bookkeeper stops (see `stop!`). A query that waits, and the end of the work, end the wait between
 # two writes.
 function write_items!(items::Items, workspace::Workspace)::Nothing
-    tags, unwritten, wrote = nothing, Set{IdKey}(), time()
+    tags, unwritten, linked, wrote = nothing, Set{IdKey}(), Set{IdKey}(), time()
     try
         table = fetch(items.table)
         lagging, unknown = unwritten_items(workspace, table)
         isempty(lagging) && isempty(unknown) && @atomic items.saved = table.generation
         open_orders!(workspace)
-        @lock items.lock union!(items.unwritten, lagging)
+        @lock items.lock (union!(items.unwritten, lagging); union!(items.linked, lagging))
+        describe_lost!(workspace, @atomic(items.version), table, lagging, items.writing)
+        @atomic items.checked = true
+        wake_bookkeeper!(workspace)
         while true
             ## The version, its changed items and the tags, together.
-            version, unwritten, shared = @lock items.lock begin
-                while !items.closed && (isempty(items.unwritten) && (@atomic workspace.shared).tags === tags && items.written >= shown(items, workspace) ||
-                        items.working && items.queries == 0 && time() - wrote < WRITE_INTERVAL)
+            version, unwritten, linked, shared = @lock items.lock begin
+                while !items.closed && (isempty(items.unwritten) && isempty(items.rows) && isempty(items.labels) &&
+                        (@atomic workspace.shared).tags === tags && items.written >= shown(items, workspace) ||
+                        items.working && items.queries == 0 && length(items.rows) < workspace.config.store_write_item_limit &&
+                        time() - wrote < WRITE_INTERVAL)
                     wait(items.published)
                 end
                 items.closed && return nothing
-                (@atomic items.version), (found = items.unwritten; items.unwritten = Set{IdKey}(); found), (@atomic workspace.shared)
+                (@atomic items.version), (found = items.unwritten; items.unwritten = Set{IdKey}(); found),
+                    (found = items.linked; items.linked = Set{IdKey}(); found), (@atomic workspace.shared)
             end
             wrote = time()
-            write_items!(workspace, version, unwritten, unknown)
+            write_items!(workspace, version, unwritten, linked, unknown)
             empty!(unknown)
             shared.tags === tags || edit!(table, (tags = shared.tags).assignments)
             working = @lock items.lock (items.written = max(version.generation, shared.generation); notify(items.published); items.working)
@@ -1432,7 +1436,9 @@ function write_items!(items::Items, workspace::Workspace)::Nothing
     catch error
         @error "The workspace stops writing $QUERY_FILENAME: queries read what it wrote before" exception=(error, catch_backtrace())
         ## Queries no longer wait, and the write that closing makes tries these items again.
-        @lock items.lock (union!(items.unwritten, unwritten); items.written = typemax(Int); notify(items.published))
+        @lock items.lock (union!(items.unwritten, unwritten); union!(items.linked, linked); items.written = typemax(Int); notify(items.published))
+        @atomic items.checked = true
+        wake_bookkeeper!(workspace)
     end
     return nothing
 end

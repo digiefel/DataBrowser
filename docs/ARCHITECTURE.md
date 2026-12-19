@@ -183,9 +183,8 @@ metadata. For one file `"a.csv"`, five steps lead from discovery to a client rea
    bookkeeper.
 4. **Applying `read` and adding `process` (`apply_done!`, `set_outputs!`, `sync_process_calls!`).**
    The bookkeeper pops `Done` and `Out`, writes `catalog.revision[1] = job.revision`, marks
-   computation `1` `COMPUTED`, allocates `ItemKey(1)` in the `values` table, writes the item's
-   metadata into `catalog.metadata[ItemKey(1)]`, and gives it the revision under which the worker
-   wrote `RawTrace` to its store. Next, `sync_process_calls!` checks whether any project `process`
+   computation `1` `COMPUTED`, allocates `ItemKey(1)` in the `values` table, and gives it the
+   revision under which the worker wrote `RawTrace` to its store. Next, `sync_process_calls!` checks whether any project `process`
    method accepts `RawTrace`. When `process(project, ::RawTrace)` exists, `upsert_process_call!`
    adds computation `2` in state `MISSING` taking `ItemKey(1)` and links computation `1` to `2` in
    the edge table. Entry `1` in `items` now points its latest computation to `2` while keeping
@@ -235,18 +234,14 @@ keys, converting back to string ids only at public boundaries:
 | `edges` | `first_input`, `first_reader`, `edge_input`, `edge_reader`, `next_input`, `prev_input`, `next_reader`, `prev_reader`, `weak`, `pending` | Doubly-linked input and reader edge lists per computation; whether an edge is *weak* (from a member version to a `GROUP` process) and whether its reader currently waits for it (`pending`). |
 | `values` | `idkey`, `maker`, `value_type`, `type_number`, `value_label`, `value_members`, `value_eager`, `value_parent`, `value_parentindices`, `value_revision` | Id key (`0` for `EVALUATE`); producing computation; Julia type and index into `process_methods`; display label; group member ids (or `nothing`); `eager` flag; for a `SubItem`, the id key of its parent and its `parentindices` as sorted ranges per dimension, described once by the worker; `UInt64` store key. |
 | | `next_value`, `next_claim`, `uses` | Next `ItemKey` of the same computation; next `ItemKey` claiming the same id; count of `EVALUATE` computations referencing this `ItemKey`. |
-| | `metadata` | `MetadataColumns` wrapping `Dict{Symbol,Column}` with one `Column` per metadata key, indexed by `ItemKey` (`missing` where an item lacks that key). |
 
 When a pipeline computation, edge, or value leaves the workspace — for instance after a source item
 is deleted or a `read` returns different ids — its key goes into `free_computations`, `free_edges`,
-or `free_values` (once `uses == 0`) for reuse by later entries. When two items supply values of
-different types under the same metadata key (such as `temperature = 300` and `temperature = 300.5`),
-writing `catalog.metadata[ItemKey(v)] = dict` replaces that key's `Column` with a wider one of
-element type `Union{Missing,Int,Float64}`, regardless of the order in which jobs finish.
+or `free_values` (once `uses == 0`) for reuse by later entries.
 
 The fields of `Catalog` come in three parts. The *facts* are what nothing else gives, such as the
 kind, target and revision of each computation, the input and reader of each edge, and the id key,
-maker, type and metadata of each value. The *indexes* are what the bookkeeper builds from the facts
+maker and type of each value. The *indexes* are what the bookkeeper builds from the facts
 to find things fast, such as `versions`, `claims`, `memberships`, `depth`, `height` and the linked
 lists of the edges. The *session state* is what runs and what waits, such as `queue`,
 `priority` and `waiting`, and a new session starts it from nothing. `catalog.lmdb` saves the
@@ -706,7 +701,7 @@ and clears its outputs; `settle!` then wakes downstream readers in `propagate!`:
 | [`Engine.jl`](code/lib/DataBrowserCore/src/Workspace/Engine.md) | Bookkeeper loop, worker loop, ring queues, job revocation, edges, `propagate!`, `demand!`, `decide!`, `prepare_job!`, `apply_done!`, `fail_computation!`, and the `delete_from_stores!` task |
 | [`Consumers.jl`](code/lib/DataBrowserCore/src/Workspace/Consumers.md) | What stays in the cache: `needs_inputs`, `consumed`, `drop_unneeded!`, `hold!`, `release!`, and `shows!` for views |
 | [`Config.jl`](code/lib/DataBrowserCore/src/Workspace/Config.md) | `ProjectConfig`, the settings of a project, and how `databrowser.toml` keeps them |
-| [`Tables.jl`](code/lib/DataBrowserCore/src/Workspace/Tables.md) | `Column`, `Links`, `Chain`, `IdTable`, `MetadataColumns`, `VersionTable`, `PriorityQueue`, `Stores`, `ComputationKey`, `ItemKey`, `State`, `Readiness`, `Job`, `Done`, `Out`, and `Catalog` |
+| [`Tables.jl`](code/lib/DataBrowserCore/src/Workspace/Tables.md) | `Column`, `Links`, `Chain`, `IdTable`, `VersionTable`, `PriorityQueue`, `Stores`, `ComputationKey`, `ItemKey`, `State`, `Readiness`, `Job`, `Done`, `Out`, and `Catalog` |
 | [`Pipeline.jl`](code/lib/DataBrowserCore/src/Workspace/Pipeline.md) | Source items, `SourceGroup`, versions, group member resolution, conflict detection, and metadata columns |
 | [`Evaluate.jl`](code/lib/DataBrowserCore/src/Workspace/Evaluate.md) | Revisions, `reuse_if_unchanged!`, `DESCRIBE` jobs, `Stored`, `Members`, `recompute_unstored!`, stores, `check_code!`, and `evaluate` |
 | [`Catalog.jl`](code/lib/DataBrowserCore/src/Workspace/Catalog.md) | Saving the catalog to `catalog.lmdb` after each pass, loading them on opening, the selections, and `query_items` |
@@ -958,8 +953,7 @@ Scripts and views read workspace state through two atomic snapshots alongside th
 columns (`Items.jl`, `Operations.jl`):
 
 - **`workspace.items.version` (`Version`).** Holds references to `Catalog`'s item columns (`id`,
-  `latest`, `label`, `type`, `value`, `GroupIds`, `SourceIds`), a shallow copy of the
-  `catalog.metadata` column dictionary, the `PersistentDict` of `errors`, `WorkspaceCounts`, and the
+  `latest`, `type`, `value`, `GroupIds`, `SourceIds`), the `PersistentDict` of `errors`, `WorkspaceCounts`, and the
   publish `generation`. `publish!` installs a new `Version` when items, errors, or active-work
   status changed together with one of three timing conditions: work just started, work just ended,
   or at least `PUBLISH_INTERVAL` (`0.05` s) has elapsed since the previous publish (if changes are

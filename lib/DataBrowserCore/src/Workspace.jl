@@ -25,7 +25,7 @@ using DataBrowserAPI: metadata_dict
 
 using DataBrowserCache: ProjectCacheSchemaError, MemoryCache, drop!, safe_copy
 import DataBrowserCache
-import DataBrowserCache: query_items, read_tables, checkpoint!, edit!, ItemDatabase, ItemRow
+import DataBrowserCache: query_items, read_tables, checkpoint!, edit!, ItemDatabase, ItemRow, ValueRow, ValueEdit, read_values, read_labels, saved_values, metadata_types
 import DataBrowserAnnotations: Tags
 import DataBrowserAnnotations.Tags: Tag, TagState, Untagged
 import ..DataBrowserCore
@@ -175,7 +175,6 @@ function Catalog()
         idkey=column(IdKey, NO_ID, ItemKey, values),
         maker=column(ComputationKey, NO_COMPUTATION, ItemKey, values),
         value_type=column(Type, NoResult, ItemKey, values),
-        value_label=column(String, "", ItemKey, values),
         value_members=column(Union{Nothing,Vector{String}}, nothing, ItemKey, values),
         value_groups=column(Vector{String}, NO_IDS, ItemKey, values),
         value_eager=column(Bool, false, ItemKey, values),
@@ -183,12 +182,10 @@ function Catalog()
         value_parentindices=column(Vector{Vector{StepRange{Int,Int}}}, NO_PARENTINDICES, ItemKey, values),
         value_revision=column(UInt64, UInt64(0), ItemKey, values),
         value_hash=column(UInt64, UInt64(0), ItemKey, values),
-        metadata=MetadataColumns(values),
         code_revisions=Dict{Tuple{UInt8,Int32,Int32},UInt64}(),
         method_revisions=UInt64[],
         versions=VersionTable(links(ComputationKey, NO_COMPUTATION, IdKey, items)),
         value=column(ItemKey, NO_ITEM, IdKey, items),
-        label=column(String, "", IdKey, items),
         type=column(Type, Any, IdKey, items),
         source=column(IdKey, NO_ID, IdKey, items),
         read=column(ComputationKey, NO_COMPUTATION, IdKey, items),
@@ -234,6 +231,9 @@ function Catalog()
         type_counts=TypeCounts[],
         unfinished=Int32[],
         hashed=BitSet(),
+        value_rows=Pair{ItemKey,Union{Nothing,ValueRow}}[],
+        placeholders=Pair{IdKey,String}[],
+        linked=Set{IdKey}(),
         eager=ComputationKey[],
         running=column(Bool, false, ComputationKey),
         again=column(Bool, false, ComputationKey),
@@ -305,26 +305,25 @@ end
 """
 A *version* of the items of a workspace, as windows and scripts read it: the columns of the items
 by their id keys (`id`; `version`, the computation of the latest version, 0 when the workspace does
-not have the item; `label`, `type`, `value`, the key of the latest value that has a result,
-`groups` and `source`), the metadata columns by the keys of the values, the `errors` and the counts
-of the workspace, the counts of each type of value that a computation takes (see `TypeCounts`), and
-the generation of its publish. The columns are those of the catalog, which the bookkeeper writes in
-place, so a reader sees changes at once; `metadata`, `errors`, `counts`, `types` and `generation`
-stay as they were published.
+not have the item; `type`, `value`, the key of the latest value that has a result, `groups` and
+`source`), the `errors` and the counts of the workspace, the counts of each type of value that a
+computation takes (see `TypeCounts`), and the generation of its publish. The columns are those of
+the catalog, which the bookkeeper writes in place, so a reader sees changes at once; `errors`,
+`counts`, `types` and `generation` stay as they were published. The labels and the metadata of the
+values are in `catalog.duckdb` (see [`value_rows`](@ref)).
 """
 struct Version
     catalog::Catalog
-    columns::@NamedTuple{id::Column{String,IdKey}, version::Column{ComputationKey,IdKey}, label::Column{String,IdKey}, type::Column{Type,IdKey},
+    columns::@NamedTuple{id::Column{String,IdKey}, version::Column{ComputationKey,IdKey}, type::Column{Type,IdKey},
         value::Column{ItemKey,IdKey}, groups::GroupIds, source::SourceIds}
-    metadata::Dict{Symbol,Column}
     errors::Base.PersistentDict{ComputationKey,Pair{String,String}}
     counts::WorkspaceCounts
     types::Vector{Pair{Type,TypeCounts}}
     generation::Int
 end
 Version(catalog::Catalog, errors, counts::WorkspaceCounts, generation::Int, types=Pair{Type,TypeCounts}[]) = Version(catalog,
-    (; id=catalog.ids.to_id, version=catalog.versions.latest, catalog.label, catalog.type, catalog.value, groups=GroupIds(catalog), source=SourceIds(catalog)),
-    copy(catalog.metadata), errors, counts, types, generation)
+    (; id=catalog.ids.to_id, version=catalog.versions.latest, catalog.type, catalog.value, groups=GroupIds(catalog), source=SourceIds(catalog)),
+    errors, counts, types, generation)
 
 """
 What windows and scripts read of a workspace, and wait for: the latest published [`Version`](@ref),
@@ -357,16 +356,31 @@ mutable struct Items
     ## generation that the tables show, and the calls of `query_items` that wait for them.
     const table::Task
     unwritten::Set{IdKey}
+    ## Under `lock`: among those, the items whose rows of `members` and `inputs` change too.
+    linked::Set{IdKey}
     written::Int
     queries::Int
+    ## Under `lock`: the labels and the metadata of the values, and the labels of the items without
+    ## a value, that the bookkeeper handed to the writer of `catalog.duckdb` and that it has not
+    ## written yet, and those that it writes now; a reader finds them there first (see `value_rows`).
+    ## Each item has at most one such row, of its latest value, and a value without a row is one to
+    ## delete.
+    rows::Dict{IdKey,Pair{ItemKey,Union{Nothing,ValueRow}}}
+    writing::Dict{IdKey,Pair{ItemKey,Union{Nothing,ValueRow}}}
+    labels::Dict{IdKey,String}
+    writing_labels::Dict{IdKey,String}
     ## What a generation of this session adds to in `catalog.duckdb`, so that it is higher than those
     ## of earlier sessions; and the generation there of the last transaction (see `item_table`).
     const base::Int
     @atomic saved::Int
+    ## Whether the writer of `catalog.duckdb` has looked, as the workspace opened, for the values
+    ## whose rows that file lost (see `describe_lost!`); until then the workspace is not idle.
+    @atomic checked::Bool
 end
 Items(catalog::Catalog, table::Task, base::Int, saved::Int) = (lock = ReentrantLock(); Items(Version(catalog, catalog.errors, WorkspaceCounts(), 0), lock, Threads.Condition(lock),
     Dict{Any,@NamedTuple{selection::Any, generation::Int, asked::Float64}}(), Set{IdKey}(), Set{IdKey}(), Base.Event(true), 0, 0, false, 0.0, false,
-    table, Set{IdKey}(), -1, 0, base, saved))
+    table, Set{IdKey}(), Set{IdKey}(), -1, 0, Dict{IdKey,Pair{ItemKey,Union{Nothing,ValueRow}}}(), Dict{IdKey,Pair{ItemKey,Union{Nothing,ValueRow}}}(),
+    Dict{IdKey,String}(), Dict{IdKey,String}(), base, saved, false))
 
 """
 A function that [`subscribe`](@ref) registered for the value at an address. `close(subscription)`

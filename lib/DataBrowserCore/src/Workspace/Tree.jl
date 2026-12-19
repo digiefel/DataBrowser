@@ -236,7 +236,10 @@ function tree_items(workspace::Workspace, found, names)::TablePart
     rows = IdKey[idkey(version, x) for x in found.id]
     ## The colour of the tag of the item with the highest priority.
     color(shown) = isempty(shown) ? "" : "#" * bytes2hex(collect(first(shown).color))
-    table = (; found.id, label=String[isnone(row) ? x : version.columns.label[row] for (x, row) in zip(found.id, rows)],
+    labels = String.(found.id)
+    known = findall(!isnone, rows)
+    labels[known] = item_labels(workspace, version, rows[known])
+    table = (; found.id, label=labels,
         found.depth, group=found.count .> 0, found.expanded, found.count,
         readiness=String[READINESS_TEXT[Integer(readiness(version.catalog, isnone(row) ? NO_COMPUTATION : version.columns.version[row]))+1] for row in rows],
         found.passes, color=String[color(tags(tagged, x)) for x in found.id])

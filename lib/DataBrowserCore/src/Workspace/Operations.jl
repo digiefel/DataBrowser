@@ -204,8 +204,9 @@ function stop!(workspace::Workspace)::Nothing
     ## too.
     items, catalog = workspace.items, workspace.catalog
     try
+        hand_rows!(workspace)
         write_items!(workspace, Version(catalog, catalog.errors, WorkspaceCounts(), (@atomic items.version).generation + 1),
-            union!(items.unwritten, workspace.changed))
+            union!(items.unwritten, workspace.changed, catalog.linked), union!(items.linked, catalog.linked))
         edit!(fetch(items.table), (@atomic workspace.shared).tags.assignments)
     catch error
         @error "The workspace could not write $QUERY_FILENAME" exception=(error, catch_backtrace())

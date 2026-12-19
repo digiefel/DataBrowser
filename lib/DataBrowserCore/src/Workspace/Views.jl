@@ -113,7 +113,7 @@ function read(workspace::Workspace, table::MetadataTable)
     ## The items of an input have an order of their own, which no query has to find.
     found = given === nothing || !isempty(strip(sort)) || !isempty(strip(filter)) ?
         page(workspace; first, count, filter, sort, given, shelf="all") : (; total=length(given), id=given[span(first, count, length(given))])
-    names = item_columns(version)
+    names = item_columns(workspace)
     return (; first, found.total, names=String.(names), cells=TablePart(workspace, version, found.id, isempty(table.columns) ? names : Symbol.(table.columns)))
 end
 
@@ -248,11 +248,11 @@ CodeView(; file::AbstractString="") = CodeView(String(file))
 DataBrowserAPI.kind(::Type{CodeView}) = :code
 DataBrowserAPI.label(view::CodeView) = isempty(view.file) ? "Code" : basename(view.file)
 
-# The names of the columns of the items of `version`. The metadata keys that the columns of the items take for
+# The names of the columns of the items of `workspace`. The metadata keys that the columns of the items take for
 # their own names are left out, as `ItemTable` does.
 const OWN_COLUMNS = (:id, :label, :groups, :tags, :readiness)
-item_columns(version::Version)::Vector{Symbol} =
-    Symbol[:id, :label, :groups, :tags, sort!([key for key in keys(version.metadata) if !(key in OWN_COLUMNS) && key !== :data])..., :readiness]
+item_columns(workspace::Workspace)::Vector{Symbol} =
+    Symbol[:id, :label, :groups, :tags, [key for key in metadata_keys(workspace) if !(key in OWN_COLUMNS) && key !== :data]..., :readiness]
 
 # The cells of the items `ids` in `version`, in the columns `names` (see `item_columns`). An id
 # that the workspace does not have has empty cells. Each cell is read alone, so the part takes the
@@ -260,16 +260,20 @@ item_columns(version::Version)::Vector{Symbol} =
 function TablePart(workspace::Workspace, version::Version, ids::Vector{String}, names::Vector{Symbol})
     idkeys = IdKey[idkey(version, x) for x in ids]
     tagged = (@atomic workspace.shared).tags
+    ## The labels and the metadata of the items, read once for all the columns that need them.
+    rows = Ref{Vector{Union{Nothing,ValueRow}}}()
+    known = Ref{Vector{Symbol}}()
     function cells(name)
         name === :id && return ids
-        name === :label && return String[version.columns.label[n] for n in idkeys]
+        name === :label && return item_labels(workspace, version, idkeys)
         name === :groups && return Vector{String}[copy(version.columns.groups[n]) for n in idkeys]
         name === :tags && return Vector{String}[[tag.name for tag in tags(tagged, x)] for x in ids]
         name === :readiness && return String[READINESS_TEXT[Integer(readiness(version.catalog, version.columns.version[n]))+1] for n in idkeys]
-        haskey(version.metadata, name) || throw(ArgumentError("The items have no column '$name'"))
-        ## The metadata of an item sits at the key of its latest value that has a result.
-        column = version.metadata[name]
-        return eltype(column)[column[version.columns.value[n]] for n in idkeys]
+        isassigned(known) || (known[] = metadata_keys(workspace))
+        name in known[] || throw(ArgumentError("The items have no column '$name'"))
+        ## The metadata of an item is that of its latest value that has a result.
+        isassigned(rows) || (rows[] = value_rows(workspace, ItemKey[version.columns.value[n] for n in idkeys]))
+        return identity.(Any[row === nothing ? missing : get(last(row), name, missing) for row in rows[]])
     end
     return TablePart(names, AbstractVector[cells(name) for name in names])
 end
@@ -1365,10 +1369,13 @@ function read(workspace::Workspace, address::AbstractString; path=(), rows=nothi
     elseif address == "metadata"
         ## The metadata keys in alphabetical order, each with whether its values have a range: whether
         ## Julia reads them from text and compares them, as numbers and dates.
-        cells = published(workspace).metadata
-        names = sort!(collect(keys(cells)))
+        types = Dict{Symbol,Type}()
+        for (name, T) in metadata_types(workspace)
+            types[name] = haskey(types, name) ? Union{types[name],T} : T
+        end
+        names = sort!(collect(keys(types)))
         ranged(T) = T <: Real || !(T <: AbstractString) && isconcretetype(T) && hasmethod(tryparse, Tuple{Type{T},String}) && hasmethod(isless, Tuple{T,T})
-        found = part((; key=String.(names), number=Bool[nonmissingtype(eltype(cells[name])) <: Real for name in names], range=Bool[ranged(nonmissingtype(eltype(cells[name]))) for name in names]); rows, columns)
+        found = part((; key=String.(names), number=Bool[types[name] <: Real for name in names], range=Bool[ranged(types[name]) for name in names]); rows, columns)
     else
         view, name = @lock views.lock located(views, address)
         input = view_field(view, name)[3]
@@ -1389,7 +1396,7 @@ function read(workspace::Workspace, address::AbstractString; path=(), rows=nothi
         else
             version, ids = published(workspace), items(workspace, input)
             found = (; kind=:items, table=TablePart(workspace, version, ids[within(rows, length(ids))],
-                columns === nothing ? item_columns(version) : Symbol.(columns)), total=length(ids))
+                columns === nothing ? item_columns(workspace) : Symbol.(columns)), total=length(ids))
         end
     end
     ## The views are a named tuple of columns, of which the part asked for goes in a `TablePart`.

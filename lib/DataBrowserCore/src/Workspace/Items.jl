@@ -1,5 +1,6 @@
 # Windows and scripts read the items of a workspace from the columns of its catalog, the table of the
-# items with one entry for each id, as in a spreadsheet ([`Tables.jl`](Tables.md)). Several
+# items with one entry for each id, as in a spreadsheet ([`Tables.jl`](Tables.md)), and the labels
+# and the metadata of their values from `catalog.duckdb` (see `value_rows`). Several
 # computations can give an item with the same id, such as the `read` and the `process` of a
 # measurement, and the last of them, here the `process`, gives the *latest version* of the item. For
 # a measurement `a2`:
@@ -50,9 +51,10 @@ Publish a new [`Version`](@ref) of the items, with the next generation, when an 
 """
 function publish!(workspace::Workspace)::Nothing
     catalog, items = workspace.catalog, workspace.items
-    working = workspace.running > 0 || !isempty(catalog.queue) || !sources_listed(workspace)
+    hand_rows!(workspace)
+    working = workspace.running > 0 || !isempty(catalog.queue) || !sources_listed(workspace) || !(@atomic items.checked)
     ## The status of the workspace follows the start and the end of the work.
-    changed = !isempty(workspace.changed) || catalog.errors !== (@atomic items.version).errors || working != items.working
+    changed = !isempty(workspace.changed) || !isempty(catalog.linked) || catalog.errors !== (@atomic items.version).errors || working != items.working
     (changed && (!(working && items.working) || time() - items.published_at >= PUBLISH_INTERVAL)) || return nothing
     ## The time since the last publish, while work remained, for the timeline.
     items.working && @atomic :monotonic workspace.timeline.counters.gap max round(UInt64, (time() - items.published_at) * 1e9)
@@ -68,15 +70,105 @@ function publish!(workspace::Workspace)::Nothing
         isempty(items.answers) || (union!(items.pending, workspace.changed); notify(items.asking))
         union!(items.untold, workspace.changed)
         union!(items.unwritten, workspace.changed)
+        union!(items.unwritten, catalog.linked)
+        union!(items.linked, catalog.linked)
         ## `write_items!` reads `working` under the lock.
         items.published_at, items.working = time(), working
         notify(items.published)
     end
     workspace.catalog_file === nothing || union!(workspace.catalog_file.changed, workspace.changed)
     empty!(workspace.changed)
+    empty!(catalog.linked)
+    ## While as many rows wait for the writer of `catalog.duckdb` as the stores let values wait, the
+    ## writer writes at once, and the bookkeeper waits for it.
+    @lock items.lock while length(items.rows) >= workspace.config.store_write_item_limit && !items.closed && items.written != typemax(Int)
+        notify(items.published)
+        wait(items.published)
+    end
     ## `tell!` gives a new revision to each input of a view that holds one of these items.
     notify(workspace.views.event)
     return nothing
+end
+
+"""
+    hand_rows!(workspace)
+
+Internal. Hand the labels and the metadata of the values that the bookkeeper described or removed
+since the last call, and the labels of the items without a value, to the writer of
+`catalog.duckdb`. Until it writes them, windows and scripts read them from `items.rows` and
+`items.labels` (see [`value_rows`](@ref)).
+"""
+function hand_rows!(workspace::Workspace)::Nothing
+    catalog, items = workspace.catalog, workspace.items
+    isempty(catalog.value_rows) && isempty(catalog.placeholders) && return nothing
+    @lock items.lock begin
+        for (v, row) in catalog.value_rows
+            x = catalog.idkey[v]
+            ## A removed value that an item no longer holds deletes nothing.
+            row === nothing && first(get(items.rows, x, v => nothing)) != v && continue
+            items.rows[x] = v => row
+        end
+        for (x, text) in catalog.placeholders
+            items.labels[x] = text
+        end
+    end
+    empty!(catalog.value_rows)
+    empty!(catalog.placeholders)
+    return nothing
+end
+
+"""
+    value_rows(workspace, keys) -> Vector{Union{Nothing,ValueRow}}
+
+Internal. The label and the metadata of each value of `keys`, or `nothing` for a value that has
+none, such as `NO_ITEM`. The rows that wait for the writer of `catalog.duckdb` come from memory, and
+the others from its last commit. A caller copies a dictionary before it changes it.
+"""
+function value_rows(workspace::Workspace, keys::AbstractVector{ItemKey})::Vector{Union{Nothing,ValueRow}}
+    items = workspace.items
+    found = Vector{Union{Nothing,ValueRow}}(nothing, length(keys))
+    saved = Int[]
+    idkey = workspace.catalog.idkey
+    @lock items.lock for (i, v) in enumerate(keys)
+        v == NO_ITEM && continue
+        x = idkey[v]
+        entry = get(items.rows, x, nothing)
+        (entry === nothing || first(entry) != v) && (entry = get(items.writing, x, nothing))
+        entry !== nothing && first(entry) == v ? (found[i] = last(entry)) : push!(saved, i)
+    end
+    if !isempty(saved)
+        rows = read_values(fetch(items.table), Int[idkey[keys[i]].index for i in saved], Int[keys[i].index for i in saved])
+        foreach(i -> found[i] = get(rows, Int(keys[i].index), nothing), saved)
+    end
+    return found
+end
+
+"""
+    item_labels(workspace, version, idkeys) -> Vector{String}
+
+Internal. The label of each item of `idkeys`: the label of its latest value that has a result in
+`version`, or, for an item without one, such as a source item before its read, the label that it
+has meanwhile, or its id.
+"""
+function item_labels(workspace::Workspace, version::Version, idkeys::AbstractVector{IdKey})::Vector{String}
+    items, columns = workspace.items, version.columns
+    rows = value_rows(workspace, ItemKey[columns.value[n] for n in idkeys])
+    labels, unlabeled = Vector{String}(undef, length(idkeys)), Int[]
+    @lock items.lock for (i, n) in enumerate(idkeys)
+        if rows[i] !== nothing
+            labels[i] = first(rows[i])
+        else
+            text = get(items.labels, n, nothing)
+            text === nothing && (text = get(items.writing_labels, n, nothing))
+            text === nothing ? push!(unlabeled, i) : (labels[i] = text)
+        end
+    end
+    if !isempty(unlabeled)
+        ids = String[columns.id[idkeys[i]] for i in unlabeled]
+        saved = read_labels(fetch(items.table), ids)
+        foreach(((i, x),) -> labels[i] = get(saved, x, x), zip(unlabeled, ids))
+    end
+    return labels
 end
 
 # ## The answers of `filter(f, workspace)`
@@ -306,7 +398,11 @@ groups(workspace::Workspace, x::AbstractString)::Vector{String} = copy(cell(work
 The label of the item `id`, as in the column `label` of an [`ItemTable`](@ref), or the id itself
 while no version of the item has a result, and for an id that the workspace does not have.
 """
-label(workspace::Workspace, x::AbstractString)::String = cell(workspace, x, :label, String(x))
+function label(workspace::Workspace, x::AbstractString)::String
+    version = published(workspace)
+    n = idkey(version, x)
+    return isnone(n) ? String(x) : only(item_labels(workspace, version, [n]))
+end
 
 """
     valuetype(workspace, id) -> Type
@@ -333,13 +429,9 @@ have, where an `ItemTable` has `missing`. An id that the workspace does not have
 dictionary.
 """
 function metadata(workspace::Workspace, x::AbstractString)::Dict{Symbol,Any}
-    version, found = published(workspace), Dict{Symbol,Any}()
-    key = cell(version, x, :value, NO_ITEM)
-    for (name, cells) in version.metadata
-        value = cells[key]
-        value === missing || (found[name] = value isa Vector ? copy(value) : value)
-    end
-    return found
+    row = only(value_rows(workspace, [cell(workspace, x, :value, NO_ITEM)]))
+    row === nothing && return Dict{Symbol,Any}()
+    return Dict{Symbol,Any}(name => value isa Vector ? copy(value) : value for (name, value) in last(row))
 end
 
 """
@@ -348,7 +440,18 @@ end
 Internal. The metadata keys that have a column in the latest version of the table, in alphabetical
 order.
 """
-metadata_keys(workspace::Workspace)::Vector{Symbol} = sort!(collect(keys(published(workspace).metadata)))
+metadata_keys(workspace::Workspace)::Vector{Symbol} = sort!(unique!(first.(metadata_types(workspace))))
+
+# The metadata names of the items, each with a type that its values have: those of the columns of
+# `catalog.duckdb`, and those of the rows that wait for its writer.
+function metadata_types(workspace::Workspace)::Vector{Pair{Symbol,Type}}
+    items = workspace.items
+    found = Set{Pair{Symbol,Type}}(metadata_types(fetch(items.table)))
+    @lock items.lock for rows in (items.rows, items.writing), (_, row) in values(rows)
+        row === nothing || foreach(((name, value),) -> value === missing || push!(found, name => typeof(value)), last(row))
+    end
+    return collect(found)
+end
 
 """
     readiness(workspace, id) -> Readiness
