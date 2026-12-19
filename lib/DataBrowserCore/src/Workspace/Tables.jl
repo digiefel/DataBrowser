@@ -995,13 +995,14 @@ mutable struct Catalog
     const value_hash::Column{UInt64,ItemKey}
     ## The metadata names of each value with the types of their values, as the number of a
     ## signature, or 0 for none. Each signature is listed once, with the number of values that have
-    ## it; `name_types` counts these values by name and type. A name with values of two types is in
-    ## conflict (see `update_conflicts!`), and `changed_names` holds the names whose conflict started
-    ## or ended since the bookkeeper last followed them (see `follow_names!`).
+    ## it; `name_types` counts the signatures that values have by name and type. A name with values
+    ## of two types is in conflict (see `update_conflicts!`), and `changed_names` holds the names
+    ## whose conflict started or ended since the bookkeeper last followed them (see `follow_names!`).
     const value_signature::Column{Int32,ItemKey}
     const metadata_signatures::Vector{Vector{Pair{Symbol,Type}}}
     const signature_numbers::Dict{Vector{Pair{Symbol,Type}},Int32}
     const signature_counts::Vector{Int}
+    const signature::Vector{Pair{Symbol,Type}}
     const name_types::Dict{Symbol,Dict{Type,Int}}
     const changed_names::Set{Symbol}
     ## The type of the column of each metadata name in `catalog.duckdb`. A row leaves out a value of

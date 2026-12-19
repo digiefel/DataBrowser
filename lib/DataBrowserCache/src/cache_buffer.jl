@@ -658,17 +658,17 @@ function _read_columns(connection, schema::AbstractString, table::AbstractString
 end
 
 """
-The columns `found` with a column for each metadata name and type among `values`, pairs of a name
-and a value, that it has no column for yet, or `found` itself. `column_name(name, T)` names the
+The columns `found` with a column for each metadata name and type of the metadata `rows`, other
+than the names `reserved`, that it has no column for yet, or `found` itself. `column_name(name, T)` names the
 column of the values of type `T` under `name`. A column that already has that name but another
 type is an error, or with `retype`, takes the new type, and the table loses its values. An error
 too when a value cannot be saved and built again.
 """
-function _with_columns(found::Columns, values, column_name::Function; retype::Bool=false)::Columns
+function _with_columns(found::Columns, rows, column_name::Function; retype::Bool=false, reserved=())::Columns
     columns, typed, order, pending = found.columns, found.typed, found.order, found.pending
-    for (name, value) in values
+    for row in rows, (name, value) in row
         T = typeof(value)
-        (value === missing || haskey(typed, (name, T))) && continue
+        (value === missing || name in reserved || haskey(typed, (name, T))) && continue
         if columns === found.columns
             columns, typed, order, pending = copy(columns), copy(typed), copy(order), copy(pending)
         end
@@ -828,8 +828,12 @@ function check_metadata(metadata::AbstractDict{Symbol})::Nothing
     for (name, value) in metadata
         value isa Union{Missing,Real,AbstractString,Symbol,Date,DateTime} && continue
         T = typeof(value)
-        problem = get!(() -> (made = _new_column(name, value); made isa String ? made : nothing), REBUILT_TYPES(), T)
-        problem === nothing && _saved_sql(_saved(value)) === nothing && (problem = "a part of it has no column type, " *
+        problem = get(REBUILT_TYPES(), T, false)
+        problem === false && (problem = REBUILT_TYPES()[T] = (made = _new_column(name, value); made isa String ? made : nothing))
+        ## Each value of a type of fixed shape has the column type of the first one, unless it is
+        ## empty.
+        problem === nothing && (_fixed_shape(T) ? value isa Union{AbstractVector,AbstractDict} && isempty(value) :
+            _saved_sql(_saved(value)) === nothing) && (problem = "a part of it has no column type, " *
             "as an empty vector or dictionary, values of different types in one vector or dictionary, or `nothing`")
         problem === nothing || error("the metadata :$name cannot be saved: a $T, and $problem")
     end
@@ -852,7 +856,7 @@ function edit!(store::WideRowStore{K}, rows::AbstractVector{<:Pair{K}}; fresh=()
     ## The writer may mark pending columns written meanwhile: the new ones are found again.
     found = @atomic store.columns
     while true
-        new = _with_columns(found, (pair for (_, row) in rows for pair in row), _typed_column)
+        new = _with_columns(found, (row for (_, row) in rows), _typed_column)
         new === found && break
         found, done = @atomicreplace store.columns found => new
         done && break

@@ -148,8 +148,7 @@ _items_view_sql(known::Columns)::String = "CREATE OR REPLACE VIEW items AS SELEC
 # column changes type changes how the view sorts every item, which `since` of `written` then says.
 function _add_value_columns!(table::ItemDatabase, values, generation::Int)::Columns
     connection, found = table.writer, @atomic table.columns
-    known = _with_columns(found, (pair for (_, _, row) in values for pair in last(row) if !(first(pair) in RESERVED_NAMES)),
-        (name, _) -> name; retype=true)
+    known = _with_columns(found, (last(row) for (_, _, row) in values), (name, _) -> name; retype=true, reserved=RESERVED_NAMES)
     known === found && return found
     _transaction(connection) do
         _add_columns!(connection, "item_values", known)

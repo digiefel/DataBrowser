@@ -186,6 +186,7 @@ function Catalog()
         metadata_signatures=Vector{Pair{Symbol,Type}}[],
         signature_numbers=Dict{Vector{Pair{Symbol,Type}},Int32}(),
         signature_counts=Int[],
+        signature=Pair{Symbol,Type}[],
         name_types=Dict{Symbol,Dict{Type,Int}}(),
         changed_names=Set{Symbol}(),
         column_types=Dict{Symbol,Type}(),

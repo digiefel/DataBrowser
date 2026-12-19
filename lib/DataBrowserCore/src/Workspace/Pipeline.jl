@@ -999,22 +999,23 @@ end
 # The number of the signature `signature`, a list of names and types sorted by name.
 function signature_number!(catalog::Catalog, signature::Vector{Pair{Symbol,Type}})::Int32
     isempty(signature) && return Int32(0)
-    return get!(catalog.signature_numbers, signature) do
-        push!(catalog.metadata_signatures, signature)
-        push!(catalog.signature_counts, 0)
-        Int32(length(catalog.metadata_signatures))
-    end
+    n = get(catalog.signature_numbers, signature, Int32(0))
+    n == 0 || return n
+    push!(catalog.metadata_signatures, copy(signature))
+    push!(catalog.signature_counts, 0)
+    return catalog.signature_numbers[last(catalog.metadata_signatures)] = Int32(length(catalog.metadata_signatures))
 end
 
-# Count `n` more values with the signature `s`, by name and type, and note each name whose
-# conflict starts or ends.
-function count_signature!(catalog::Catalog, s::Int32, n::Integer)::Nothing
+# Count `n` more values with the signature `s`. When the first value takes it, or the last leaves
+# it, count it by name and type, and note each name whose conflict starts or ends.
+function count_signature!(catalog::Catalog, s::Int32, n::Int)::Nothing
     s == 0 && return nothing
-    catalog.signature_counts[s] += n
+    taken = catalog.signature_counts[s] == 0
+    taken == ((catalog.signature_counts[s] += n) == 0) && return nothing
     for (name, T) in catalog.metadata_signatures[s]
         types = get!(Dict{Type,Int}, catalog.name_types, name)
         before = length(types)
-        (types[T] = get(types, T, 0) + n) == 0 && delete!(types, T)
+        (types[T] = get(types, T, 0) + (taken ? 1 : -1)) == 0 && delete!(types, T)
         (before > 1) == (length(types) > 1) || push!(catalog.changed_names, name)
         isempty(types) && delete!(catalog.name_types, name)
     end
@@ -1023,8 +1024,9 @@ end
 
 # Give the value `v` the names and types of `metadata`, without its missing values.
 function set_signature!(catalog::Catalog, v::ItemKey, metadata::Dict{Symbol,Any})::Nothing
-    signature = sort!(Pair{Symbol,Type}[name => typeof(x) for (name, x) in metadata if x !== missing]; by=first)
-    s, before = signature_number!(catalog, signature), catalog.value_signature[v]
+    signature = empty!(catalog.signature)
+    foreach(((name, x),) -> x === missing || push!(signature, name => typeof(x)), metadata)
+    s, before = signature_number!(catalog, sort!(signature; by=first, alg=InsertionSort)), catalog.value_signature[v]
     s == before && return nothing
     count_signature!(catalog, before, -1)
     count_signature!(catalog, s, 1)
@@ -1037,10 +1039,12 @@ end
 function name_conflict(catalog::Catalog, v::ItemKey)::Union{Nothing,String}
     s = catalog.value_signature[v]
     s == 0 && return nothing
-    for (name, T) in catalog.metadata_signatures[s]
+    signatures = catalog.metadata_signatures
+    for (name, T) in signatures[s]
         types = catalog.name_types[name]
         length(types) > 1 || continue
-        others = join(("$(U) in $(n) $(n == 1 ? "value" : "values")" for (U, n) in types if U !== T), ", ")
+        count(U) = sum(catalog.signature_counts[t] for t in eachindex(signatures) if (name => U) in signatures[t])
+        others = join(("$(U) in $(count(U)) $(count(U) == 1 ? "value" : "values")" for U in keys(types) if U !== T), ", ")
         return "the metadata `$(name)` of \"$(catalog.ids[catalog.idkey[v]])\" is a $(T), and a $(others): give it one type"
     end
     return nothing
