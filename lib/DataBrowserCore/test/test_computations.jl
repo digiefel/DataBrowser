@@ -158,6 +158,9 @@ DataBrowserAPI.process(project::PolicyProject, value::ComputationItem{:read}) = 
                 try
                     CW.wait_workspace_idle!(workspace)
                     @test workspace["sample"].data.signal == [2, 4, 6]
+                    # Calls that follow each other at once share one computation, so wait for the
+                    # workspace to drop the value first.
+                    CW.wait_workspace_idle!(workspace)
                     before = project.project.processes[]
                     workspace[["sample"]]
                     @test project.project.processes[] == before + (retain ? 0 : 1)

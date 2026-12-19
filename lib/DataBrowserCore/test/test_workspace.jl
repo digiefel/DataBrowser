@@ -988,7 +988,7 @@ end
         @test names(tags(ws, a)) == ["bad", "leaky"]
         @test names(tags(ws, b)) == ["bad"]
         @test items(ws, Tag("leaky")) == [a]
-        @test ws[items(ws, Tag("leaky"))].id == ["a"]
+        @test id.(ws[items(ws, Tag("leaky"))]) == ["a"]
         @test sort(setdiff(items(ws, !Tag("leaky")), ["engine"])) == [b, "source"]
         untag!(ws, [a, b], "leaky")
         @test names(tags(ws, a)) == ["bad"]

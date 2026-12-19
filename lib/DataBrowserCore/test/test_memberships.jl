@@ -220,7 +220,8 @@ const SESSION_PROJECT = """
         workspace = open_workspace(SessionProject(root))
         try
             wait_workspace_idle!(workspace; timeout=120)
-            return [held(workspace, group) for group in ("P", "P/1")]
+            found(group) = query(workspace, "SELECT member_id FROM members WHERE group_id = '\$group'")
+            return [sort([String(row.member_id) for row in found(group)]) for group in ("P", "P/1")]
         finally
             close_workspace!(workspace)
         end

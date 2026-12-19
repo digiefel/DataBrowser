@@ -222,7 +222,7 @@ function measure_scaling(sources, store::Symbol)
                 end
                 push!(scan_s, scan)
                 push!(scan_bytes, Base.gc_bytes() - allocated)
-                sort(setdiff(Workspace.query_items(ws), [id(source)])) == ids || error("Incorrect indexed items")
+                sort(setdiff(Workspace.items(ws), [id(source)])) == ids || error("Incorrect indexed items")
                 push!(close_s, span(() -> @elapsed(Workspace.close_workspace!(ws)), "scaling $store", "close $(length(ids))"))
                 callback_counts(project) == (length(ids), length(ids)) || error("Unexpected scan callbacks")
                 project = BenchProject(; source, values=file, eager=true)
@@ -235,7 +235,7 @@ function measure_scaling(sources, store::Symbol)
                 end
                 push!(reopen_s, reopen)
                 push!(reopen_bytes, Base.gc_bytes() - allocated)
-                sort(setdiff(Workspace.query_items(ws), [id(source)])) == ids || error("Reopen lost items")
+                sort(setdiff(Workspace.items(ws), [id(source)])) == ids || error("Reopen lost items")
                 callback_counts(project) == (0, 0) || error("Reopen reran user callbacks")
             finally
                 ws === nothing || Workspace.close_workspace!(ws)
@@ -421,7 +421,7 @@ function measure_cache(source)
                 ws = Workspace.open_workspace(project)
                 settle!(ws)
             end
-            sort(setdiff(Workspace.query_items(ws), [id(source)])) == sort(ids) || error("Restore lost items")
+            sort(setdiff(Workspace.items(ws), [id(source)])) == sort(ids) || error("Restore lost items")
             read_s = timed_materialize(ws, ids, PAYLOAD_ROWS)
             cached_samples = [timed_materialize(ws, selected, PAYLOAD_ROWS) for _ in 1:SELECTION_REPEATS]
             settle!(ws)
