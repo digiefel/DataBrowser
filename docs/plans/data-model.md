@@ -163,30 +163,28 @@ those values.
 ## Metadata values
 
 Metadata is what the workspace sorts, filters and shows next to each item, so every place that keeps
-it keeps the same value: the store, `catalog.duckdb` and every window. A metadata value has one of
-these types:
+it handles it the same way: the store, `catalog.duckdb` and every window. A metadata value may have
+any type that `StructUtils.lower` turns into plain parts and `StructUtils.make` builds again, such as
+numbers, strings, symbols, dates, vectors of them and structs of those.
 
-| Type | Example | Column of `catalog.duckdb` |
-| --- | --- | --- |
-| `Bool` | `true` | `BOOLEAN` |
-| `Int64` | `300` | `BIGINT` |
-| `Float64` | `300.5` | `DOUBLE` |
-| `String` | `"72b"` | `VARCHAR` |
-| `Date` | `Date(2025, 1, 31)` | `DATE` |
-| `DateTime` | `DateTime(2025, 1, 31, 14, 5)` | `TIMESTAMP` |
-| a `Vector` of one of these | `[0.1, 0.2]` | a list, such as `DOUBLE[]` |
+One pair of functions in DataBrowserCache lowers a value and builds it again, and every place calls
+them. Each metadata name has one column in `catalog.duckdb` and one in the store, holding the lowered
+form, and its Julia type, saved once for the name:
 
-Each of them is its own `StructUtils.lower`, so the workspace never converts a value: what a
-`DuckDBStore` gives back is `isequal` to what `process` gave. A name with the value `missing` has no
-value for that item. Any other value, such as a `Symbol`, an `Int32` or a struct, fails the
-computation that gave it, with an error that names the metadata and its type.
+| Name | Value given by `process` | Column | Julia type of the name |
+| --- | --- | --- | --- |
+| `temperature` | `300.5` | `DOUBLE` | `Float64` |
+| `polarity` | `:positive` | `VARCHAR` | `Symbol` |
+| `geometry` | `Geometry(10.0, 50.0)` | `STRUCT(width DOUBLE, length DOUBLE)` | `Geometry` |
 
-All the values under one name have one type, which is the type of its column in `catalog.duckdb`.
-When two items give values of two types under one name, such as `300` and `300.5` under
-`temperature`, the outcome must not depend on which item the workspace computed first. So every
-item that gives that name fails, with an error that names both types and an item of each, as two
-results with one id do. When the items of one of the types no longer give that name, the others
-recover without running again.
+Queries and sorts work on the lowered form, and a script that reads the metadata of an item gets the
+value built again with `make`. The value `missing` means that the item has no value for that name.
+
+All the values under one name have one type. When two items give values of two types under one
+name, such as `300` and `300.5` under `temperature`, the outcome must not depend on which item the
+workspace computed first. So every item that gives that name fails, with an error that names both
+types and an item of each, as two results with one id do. When the items of one of the types no
+longer give that name, the others recover without running again.
 
 ## Open questions
 
