@@ -93,7 +93,7 @@ never waits for the writer. Its keys are the keys of the tables of the catalog:
   group process and item    the edge that reads the item, and the revision that took it
 ```
 
-Step 2 adds two keys: an id gives its id key, and a kind of computation and a type give their
+Two more keys: an id gives its id key, and a kind of computation and a type give their
 code revision and the keys of their computations. The writer changes each entry in place, so the
 file always holds the current state.
 
@@ -232,23 +232,11 @@ same:
 ## Steps
 
 The goal: a workspace of 1 million items reopens in under 1 s (`reopen_open_s` in
-`bench/status.txt`), and its windows can be used in under 2 s (`reopen_usable_s`). On 6 December
-2026 they took 1.39 s and 4.36 s. On 13 December 2026, `open_workspace` took 2 ms with 50,000 items and
-with 400,000, and the windows could be used after 0.08 s and 0.14 s. The first page of a tree took 13 ms and 15 ms, since
-it comes from the order that the session before saved. Most of what still grows is the first read of a value, whose
-queries take longer the more values the store holds (0.1 s).
+`bench/status.txt`), and its windows can be used in under 2 s (`reopen_usable_s`).
 
-| Step | What it does | State |
-| --- | --- | --- |
-| 1 | Opening reads the items and the values of `catalog.lmdb` a page at a time, when a window or a script needs them | done |
-| 2 | A view is sorted by a SQL `ORDER BY` over `catalog.duckdb` | done |
-| 3 | Closing closes `catalog.duckdb`; once the work ends, DuckDB moves its log into the file | done |
-| 4 | Opening checks the code of the computations by reading, from `catalog.lmdb`, only the computations whose code changed | done |
-| 5 | Opening reads the computations, their edges and the members of the groups a page at a time too, and closing goes over no value | done |
-| 6 | Labels and metadata go from the worker's result to `catalog.duckdb` only, through the bounded write queue of DataBrowserCache; state changes write only `states`; `catalog.lmdb` and the catalog in memory keep no labels or metadata | next |
-| 7 | Each view that lists items of the workspace keeps its order in `catalog.lmdb`, and reads its pages from it | done |
-| 8 | `output(workspace, view)` computes what a view shows; no view writes SQL | done |
-| 9 | Windows and scripts read the labels and metadata that they show from `catalog.duckdb`, a page at a time, and the ids from `catalog.lmdb` | after 6 |
-| 10 | No pass of the bookkeeper holds the interactive thread long enough to delay a window | after 9 |
+1. Labels and metadata go from the worker's result to `catalog.duckdb` only, and windows and
+   scripts read those that they show from there, a page at a time. State changes write only
+   `states`. `catalog.lmdb` and the catalog in memory keep no labels or metadata.
+2. No pass of the bookkeeper holds the interactive thread long enough to delay a window.
 
 Each step ends with `bench/status.txt` measured and committed.
