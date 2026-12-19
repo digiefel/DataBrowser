@@ -39,6 +39,7 @@ items that changed. The bookkeeper calls it after each pass that did something.
 """
 function publish!(workspace::Workspace)::Nothing
     catalog, items = workspace.catalog, workspace.items
+    empty!(catalog.made_rows)
     hand_rows!(workspace)
     working = workspace.running > 0 || !isempty(catalog.queue) || !sources_listed(workspace) || !(@atomic items.checked)
     ## The status of the workspace follows the start and the end of the work.
@@ -66,9 +67,10 @@ function publish!(workspace::Workspace)::Nothing
     workspace.catalog_file === nothing || union!(workspace.catalog_file.changed, workspace.changed)
     empty!(workspace.changed)
     empty!(catalog.linked)
-    ## While as many rows wait for the writer of `catalog.duckdb` as the stores let values wait, the
-    ## writer writes at once, and the bookkeeper waits for it.
-    @lock items.lock while length(items.rows) >= workspace.config.store_write_item_limit && !items.closed && items.written != typemax(Int)
+    ## While the rows that wait for the writer of `catalog.duckdb` hold as much memory as the stores
+    ## let the values that wait for their files hold, the writer writes at once, and the bookkeeper
+    ## waits for it.
+    @lock items.lock while items.row_bytes >= (@atomic items.row_byte_limit) && !items.closed && items.written != typemax(Int)
         notify(items.published)
         wait(items.published)
     end
@@ -80,53 +82,57 @@ end
 """
     hand_rows!(workspace)
 
-Internal. Hand the labels and the metadata of the values that the bookkeeper described or removed
-since the last call, and the labels of the items without a value, to the writer of
-`catalog.duckdb`. Until it writes them, windows and scripts read them from `items.rows` and
-`items.labels` (see [`value_rows`](@ref)).
+Internal. Hand the labels and the metadata of the values that the bookkeeper described since the
+last call, and the labels of the items without a value, to the writer of
+`catalog.duckdb`. Until it writes them, windows and scripts read them from `items.rows` (see
+[`item_rows`](@ref)).
 """
 function hand_rows!(workspace::Workspace)::Nothing
     catalog, items = workspace.catalog, workspace.items
-    isempty(catalog.value_rows) && isempty(catalog.placeholders) && return nothing
-    @lock items.lock begin
-        for (v, row) in catalog.value_rows
-            x = catalog.idkey[v]
-            ## A removed value that an item no longer holds deletes nothing.
-            row === nothing && first(get(items.rows, x, v => nothing)) != v && continue
-            items.rows[x] = v => row
-        end
-        for (x, text) in catalog.placeholders
-            items.labels[x] = text
-        end
+    isempty(catalog.value_rows) && return nothing
+    @lock items.lock for (x, entry) in catalog.value_rows
+        items.rows[x] = entry
+        items.row_bytes += sizeof(entry) + DataBrowserCache.byte_size(last(entry))
     end
     empty!(catalog.value_rows)
-    empty!(catalog.placeholders)
     return nothing
+end
+
+"""
+    item_rows(workspace, idkeys, keys) -> Vector{Union{Nothing,ValueRow}}
+
+Internal. The row of `catalog.duckdb` of each item of `idkeys` when it holds the value with the key
+at the same place in `keys`: the label and the metadata of that value, or for `NO_ITEM` the label
+that the item has meanwhile, without metadata; else `nothing`. The rows that wait for the writer of
+`catalog.duckdb` come from memory, and the others from its last commit. A caller copies a
+dictionary before it changes it.
+"""
+function item_rows(workspace::Workspace, idkeys::AbstractVector{IdKey}, keys::AbstractVector{ItemKey})::Vector{Union{Nothing,ValueRow}}
+    items = workspace.items
+    found = Vector{Union{Nothing,ValueRow}}(nothing, length(keys))
+    saved = Int[]
+    @lock items.lock for (i, (x, v)) in enumerate(zip(idkeys, keys))
+        entry = get(items.rows, x, nothing)
+        (entry === nothing || first(entry) != v) && (entry = get(items.writing, x, nothing))
+        entry !== nothing && first(entry) == v ? (found[i] = last(entry)) : push!(saved, i)
+    end
+    if !isempty(saved)
+        rows = read_values(fetch(items.table), Int[idkeys[i].index for i in saved], Int[keys[i].index for i in saved])
+        foreach(i -> found[i] = get(rows, Int(idkeys[i].index), nothing), saved)
+    end
+    return found
 end
 
 """
     value_rows(workspace, keys) -> Vector{Union{Nothing,ValueRow}}
 
 Internal. The label and the metadata of each value of `keys`, or `nothing` for a value that has
-none, such as `NO_ITEM`. The rows that wait for the writer of `catalog.duckdb` come from memory, and
-the others from its last commit. A caller copies a dictionary before it changes it.
+none, such as `NO_ITEM` (see [`item_rows`](@ref)).
 """
 function value_rows(workspace::Workspace, keys::AbstractVector{ItemKey})::Vector{Union{Nothing,ValueRow}}
-    items = workspace.items
-    found = Vector{Union{Nothing,ValueRow}}(nothing, length(keys))
-    saved = Int[]
-    idkey = workspace.catalog.idkey
-    @lock items.lock for (i, v) in enumerate(keys)
-        v == NO_ITEM && continue
-        x = idkey[v]
-        entry = get(items.rows, x, nothing)
-        (entry === nothing || first(entry) != v) && (entry = get(items.writing, x, nothing))
-        entry !== nothing && first(entry) == v ? (found[i] = last(entry)) : push!(saved, i)
-    end
-    if !isempty(saved)
-        rows = read_values(fetch(items.table), Int[idkey[keys[i]].index for i in saved], Int[keys[i].index for i in saved])
-        foreach(i -> found[i] = get(rows, Int(keys[i].index), nothing), saved)
-    end
+    idkey, found = workspace.catalog.idkey, Vector{Union{Nothing,ValueRow}}(nothing, length(keys))
+    valued = findall(!=(NO_ITEM), keys)
+    found[valued] = item_rows(workspace, IdKey[idkey[keys[i]] for i in valued], keys[valued])
     return found
 end
 
@@ -138,24 +144,9 @@ Internal. The label of each item of `idkeys`: the label of its latest value that
 has meanwhile, or its id.
 """
 function item_labels(workspace::Workspace, version::Version, idkeys::AbstractVector{IdKey})::Vector{String}
-    items, columns = workspace.items, version.columns
-    rows = value_rows(workspace, ItemKey[columns.value[n] for n in idkeys])
-    labels, unlabeled = Vector{String}(undef, length(idkeys)), Int[]
-    @lock items.lock for (i, n) in enumerate(idkeys)
-        if rows[i] !== nothing
-            labels[i] = first(rows[i])
-        else
-            text = get(items.labels, n, nothing)
-            text === nothing && (text = get(items.writing_labels, n, nothing))
-            text === nothing ? push!(unlabeled, i) : (labels[i] = text)
-        end
-    end
-    if !isempty(unlabeled)
-        ids = String[columns.id[idkeys[i]] for i in unlabeled]
-        saved = read_labels(fetch(items.table), ids)
-        foreach(((i, x),) -> labels[i] = get(saved, x, x), zip(unlabeled, ids))
-    end
-    return labels
+    columns = version.columns
+    rows = item_rows(workspace, idkeys, ItemKey[columns.value[n] for n in idkeys])
+    return String[row === nothing ? columns.id[n] : first(row) for (n, row) in zip(idkeys, rows)]
 end
 
 # ## Closing the table

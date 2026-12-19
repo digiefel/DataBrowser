@@ -251,6 +251,81 @@ end
     end
 end
 
+const LOST_COUNT = Ref(1)
+lost_count() = LOST_COUNT[]
+struct LostProject <: AbstractProject end
+DataBrowserAPI.project_name(::LostProject) = "lost"
+DataBrowserAPI.sources(::LostProject) = [EngineSource("engine", 1, false)]
+DataBrowserAPI.read(::LostProject, ::EngineSource, ::EngineSourceItem) = EngineItem("source", (x=[lost_count()],), Dict())
+DataBrowserAPI.storage(::LostProject, ::Type{<:EngineItem}) = DuckDBStore(joinpath(dirname(Base.active_project()), "values.duckdb"))
+DataBrowserAPI.process(::LostProject, i::EngineItem{:read}) =
+    [EngineItem{:processed}(string(n), (x=[n],), Dict(:n => n)) for n in 1:only(i.data.x)]
+DataBrowserAPI.eager(::LostProject, ::EngineItem) = true
+
+@testset "a lost catalog.duckdb and code changed while the workspace was closed run the changed code" begin
+    mktempdir() do depot
+        Base.set_active_project(joinpath(depot, "Project.toml"))
+        try
+            ws = W.open_workspace(LostProject())
+            settled(ws)
+            folder = ws.folder
+            W.close_workspace!(ws)
+            rm(joinpath(folder, W.QUERY_FILENAME))
+            @eval lost_count() = 2
+            ws = W.open_workspace(LostProject())
+            try
+                settled(ws)
+                @test items_of(ws) == ["1", "2", "source"]
+                @test W.metadata(ws, "2")[:n] == 2
+            finally
+                W.close_workspace!(ws)
+            end
+        finally
+            Base.set_active_project(ENVIRONMENT)
+        end
+    end
+end
+
+struct HeldRowsProject <: AbstractProject end
+DataBrowserAPI.project_name(::HeldRowsProject) = "held rows"
+DataBrowserAPI.sources(::HeldRowsProject) = [EngineSource("engine", 1, false)]
+DataBrowserAPI.read(::HeldRowsProject, ::EngineSource, ::EngineSourceItem) =
+    [EngineItem(string(n), (x=[n],), Dict()) for n in 1:300]
+## Each `process` takes a few milliseconds, so that the work lasts several publishes.
+DataBrowserAPI.process(::HeldRowsProject, i::EngineItem{:read}) =
+    (sleep(0.005); EngineItem{:processed}(i.key, i.data, Dict(:n => only(i.data.x))))
+DataBrowserAPI.eager(::HeldRowsProject, ::EngineItem) = true
+
+@testset "the labels and metadata that wait for catalog.duckdb are written once they reach the memory limit" begin
+    mktempdir() do depot
+        Base.set_active_project(joinpath(depot, "Project.toml"))
+        try
+            ws = W.open_workspace(HeldRowsProject())
+            settled(ws)
+            ws.config.store_write_memory_limit = "1 KB"
+            W.close_workspace!(ws)
+            ws = W.open_workspace(HeldRowsProject(); rebuild=true)
+            try
+                ## Each write of `catalog.duckdb` gives the generation that it wrote.
+                written, done = Set{Int}(), Threads.Atomic{Bool}(false)
+                watcher = Threads.@spawn while !done[]
+                    push!(written, @atomic ws.items.saved)
+                    sleep(0.001)
+                end
+                settled(ws)
+                done[] = true
+                wait(watcher)
+                @test length(written) > 5
+                @test W.metadata(ws, "300")[:n] == 300 && length(W.query(ws, "SELECT id FROM items WHERE n > 0").id) == 300
+            finally
+                W.close_workspace!(ws)
+            end
+        finally
+            Base.set_active_project(ENVIRONMENT)
+        end
+    end
+end
+
 struct FallbackProject <: AbstractProject end
 DataBrowserAPI.project_name(::FallbackProject) = "fallback"
 DataBrowserAPI.sources(::FallbackProject) = [EngineSource("engine", 1, false)]

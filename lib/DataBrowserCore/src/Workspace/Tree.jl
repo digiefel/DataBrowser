@@ -193,11 +193,11 @@ group_kind(workspace::Workspace, T::Type)::Union{Nothing,String} =
     T <: AbstractDataItem ? (groups_by(workspace, T) ? "+" : "-") * String(DataBrowserAPI.label(T)) : nothing
 
 """
-    placement(workspace, catalog, x) -> (groups, group_kinds)
+    placement(workspace, catalog, x; listed=true) -> (groups, group_kinds)
 
 Internal. Where the item with the id key `x` shows in a tree, for its row of `catalog.duckdb`: the ids
 of its groups, each with whether it is one of the *nearest*, which hold no other group of the item,
-and the kinds of the nearest groups (see [`group_kind`](@ref)), or `missing`. It depends on the
+or `nothing` without `listed`; and the kinds of the nearest groups (see [`group_kind`](@ref)), or `missing`. It depends on the
 groups of `x`, and on the kinds and the groups of these groups: when one of them changes, the
 bookkeeper has the rows of the members of the group written again.
 
@@ -207,16 +207,25 @@ bookkeeper has the rows of the members of the group written again.
               group_kinds  "+Folder"
 ```
 """
-function placement(workspace::Workspace, catalog::Catalog, x::IdKey)
-    groups = collect(catalog.groups[x])
-    nearest = Bool[!any(other -> other != g && g in catalog.groups[other], groups) for g in groups]
-    kinds = String[]
-    for (g, near) in zip(groups, nearest)
-        kind = near ? group_kind(workspace, catalog.type[g]) : nothing
-        kind === nothing || kind in kinds || push!(kinds, kind)
+function placement(workspace::Workspace, catalog::Catalog, x::IdKey; listed::Bool=true)
+    groups = catalog.groups[x]
+    found = listed ? Pair{String,Bool}[] : nothing
+    ## The kinds of the nearest groups: most items have one, which needs no list.
+    kind, kinds = missing, nothing
+    for g in groups
+        near = !any(other -> other != g && g in catalog.groups[other], groups)
+        found === nothing || push!(found, catalog.ids[g] => near)
+        near || continue
+        k = group_kind(workspace, catalog.type[g])
+        (k === nothing || k === kind || (kinds !== nothing && k in kinds)) && continue
+        if kind === missing
+            kind = k
+        else
+            kinds === nothing && (kinds = String[kind])
+            k == kind || k in kinds || push!(kinds, k)
+        end
     end
-    return Pair{String,Bool}[catalog.ids[g] => near for (g, near) in zip(groups, nearest)],
-        isempty(kinds) ? missing : join(sort!(kinds), '\n')
+    return found, kinds === nothing ? kind : join(sort!(kinds), '\n')
 end
 
 function read(workspace::Workspace, tree::TreeView)

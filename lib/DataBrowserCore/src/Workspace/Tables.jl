@@ -68,6 +68,9 @@ end
 # The key of no entry of each table: a column holds it where it refers to no id, computation, edge
 # or value.
 const NO_ID, NO_COMPUTATION, NO_EDGE, NO_ITEM = IdKey(0), ComputationKey(0), EdgeKey(0), ItemKey(0)
+
+# The metadata of the row of an item without a value (see `row!`), which no caller changes.
+const NO_METADATA = Dict{Symbol,Any}()
 Base.isless(a::K, b::K) where {K<:Key} = a.index < b.index
 # Whether `key` is the key of no entry.
 isnone(key::Key) = key.index == 0
@@ -1088,15 +1091,18 @@ mutable struct Catalog
     const unfinished::Vector{Int32}
 
     ## ━━ Session state ━━
-    ## The labels and the metadata of the values that the bookkeeper described or removed since it
-    ## last handed them to the writer of `catalog.duckdb`, and the labels of the items that have no
-    ## value with a result yet, such as a source item before its read (see `hand_rows!`).
-    const value_rows::Vector{Pair{ItemKey,Union{Nothing,ValueRow}}}
-    const placeholders::Vector{Pair{IdKey,String}}
+    ## The rows of `catalog.duckdb` that the bookkeeper made since it last handed them to their
+    ## writer, in order, by item: the label and the metadata of a value that a worker described, or
+    ## under `NO_ITEM` the label of an item that has no value with a result yet, such as a source item before its read (see `row!` and `hand_rows!`).
+    const value_rows::Vector{Pair{IdKey,Pair{ItemKey,ValueRow}}}
     ## The items whose groups, or whose latest version's inputs, changed since the last publish:
     ## their rows of `members` and `inputs` in `catalog.duckdb` are written again. A state change
     ## alone writes only their row of `states`.
     const linked::Set{IdKey}
+    ## The value of the last row made for each item since the last publish. An item whose latest
+    ## value becomes another one falls back to a value whose row `catalog.duckdb` no longer has,
+    ## which is described again (see `sync_item_row!`).
+    const made_rows::Dict{IdKey,ItemKey}
     ## The keys of the values that got their hash in this session, or left. Any other value with a
     ## hash has the hash that an earlier session gave, which compares only with the hashes of that
     ## session, as `hash` can differ from one session to the next (see `earlier_hash`).

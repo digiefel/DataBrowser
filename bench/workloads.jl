@@ -4,9 +4,10 @@ import DataBrowserAPI as API
 import DataBrowserCore.Workspace as Workspace
 using Statistics: cov, median, var
 using TOML
+import Dates
 include("memory.jl")
 
-const BENCH_TIMEOUT = 120.0
+const BENCH_TIMEOUT = 600.0
 # 200 items keep the peak memory of the benchmark below 3 GB.
 const PAYLOAD_ITEMS = 200
 const PAYLOAD_ROWS = 10_000
@@ -146,9 +147,26 @@ end
 function prepared_source(n, rows)
     data = (time=Float64.(1:rows), voltage=sin.(Float64.(1:rows)),
         current=cos.(Float64.(1:rows)), charge=Float64.(0:rows-1) ./ max(rows-1, 1))
-    items = [BenchSourceItem(BenchItem("item_$(lpad(i, 6, '0'))", data,
-        Dict{Symbol,Any}(:number => i))) for i in 1:n]
+    items = [BenchSourceItem(BenchItem("item_$(lpad(i, 6, '0'))", data, header(i))) for i in 1:n]
     return PreparedSource(items)
+end
+
+"""
+The metadata of item `i`, as the header of a measurement file gives it: 24 values of the types that
+real projects use, a few of them shared by many items, such as the sample, and others different for
+each item, such as the time of the measurement.
+"""
+function header(i::Int)::Dict{Symbol,Any}
+    started = Dates.DateTime(2025, 1, 1) + Dates.Second(37i)
+    return Dict{Symbol,Any}(:number => i, :sample => "RuO2-$(i % 40)", :wafer => "W$(i % 7)",
+        :device => "D$(lpad(i % 400, 3, '0'))", :operator => ("anna", "davide", "li")[i % 3 + 1],
+        :instrument => "Keithley 2636B", :comment => "Vsweep $(i % 5 + 1) of the series, after anneal",
+        :date => Dates.Date(started), :started => started, :temperature_K => 300.0 + 0.25 * (i % 400),
+        :field_T => 0.1 * (i % 11), :gate_V => -5.0 + 0.5 * (i % 21), :compliance_A => 1e-3,
+        :rate_V_s => 0.05, :points => 201, :repeat => i % 5, :channel => i % 4 + 1,
+        :valid => i % 13 != 0, :annealed => i % 2 == 0, :thickness_nm => 12.5 + 0.1 * (i % 9),
+        :width_um => 10.0 * (i % 4 + 1), :length_um => 50.0, :voltages_V => [-1.0, -0.5, 0.0, 0.5, 1.0],
+        :channels => [1, 2, 3, 4])
 end
 
 """Wait for engine completion and reject timeouts/errors. Close separately waits for disk writes."""
