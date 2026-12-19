@@ -1591,14 +1591,19 @@ end
 # nothing keeps the batch once it is written: while the writer waits for the next changes, the
 # variables of its loop would keep the last batch and every value in it.
 function write_batch!(writer::Writer)::Nothing
-    ## Only the writer swaps the buffers of a store.
+    ## Only the writer swaps the buffers of a store. It swaps them from the last store to the
+    ## first: a task that changes two stores changes the first one first, as `prepare!` of a
+    ## `DuckDBStore` forgets a key before it writes its rows, so a change that lands in this
+    ## batch for a later store has its earlier change in this batch too. Swapped in the other
+    ## order, the rows of a key could be written in this batch and deleted in the next.
     batches = Pair{AbstractDatabaseStore,Queue}[]
-    for store in @atomic writer.stores
+    for store in Iterators.reverse(@atomic writer.stores)
         buffers = @atomic store.buffers
         isempty(buffers.queued) && continue
         @atomic store.buffers = typeof(buffers)(typeof(buffers.queued)(), buffers.queued, buffers.flushes + 1)
         push!(batches, store => buffers.queued)
     end
+    reverse!(batches)
     ## A task that counted itself in a queue before the swap still changes it.
     for (_, taken) in batches
         while (@atomic taken.active) > 0
