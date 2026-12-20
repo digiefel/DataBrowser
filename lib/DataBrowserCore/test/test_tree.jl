@@ -147,7 +147,7 @@ end
                 workspace = W.open_workspace(TreeProject(TreeSource()))
                 try
                     W.wait_workspace_idle!(workspace; timeout=20)
-                    W.visualize!(workspace, W.TreeView(); id="tree")
+                    W.visualize!(workspace, W.TreeView(); id="tree", replace=true)
                     @test placed(workspace).items.count == [2]
                 finally
                     W.close_workspace!(workspace)

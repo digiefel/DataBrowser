@@ -490,7 +490,7 @@ end
     local listed
     try
         settle!(ws)
-        Workspace.visualize!(ws, Workspace.TreeView(; selection=API.Selection(selected)); id="tree")
+        Workspace.visualize!(ws, Workspace.TreeView(; selection=API.Selection(selected)); id="tree", replace=true)
         settle!(ws)
         listed = length(Workspace.items(ws))
     finally

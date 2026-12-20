@@ -451,9 +451,6 @@ mutable struct Views
     ## The items whose data each place shows, such as a window or an input of a view; see `shows!`.
     const shown::Dict{String,Set{IdKey}}
     const lost::Vector{Pair{String,Any}}
-    ## The ids of the views that `unvisualize!` removed since the workspace opened, which a view
-    ## without an id does not take, so that a client can add a removed view again under its id.
-    const removed::Set{String}
     unsaved::Bool
     ## The errors that a read of `errors` last listed, with their computations in the order of the
     ## list; see `read`.

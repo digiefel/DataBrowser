@@ -261,8 +261,8 @@ connection. `serve` opens no window: `open_browser` does.
 ```julia
 using DataBrowser, DataBrowserCore
 workspace = open_workspace(project)
-tree = visualize!(workspace, TreeView())
-visualize!(workspace, MetadataTable(; selection=selection(tree)))
+tree = visualize!(workspace, TreeView(); id="tree")
+visualize!(workspace, MetadataTable(; selection=selection(tree)); id="table")
 server = DataBrowser.serve(workspace)
 DataBrowser.address(server)  # "ws://127.0.0.1:40123/3f9c…"
 # ...
@@ -354,21 +354,21 @@ end
 
 # Add a view, as `visualize!` adds it, or remove one. `view.add` at `views` makes the view type named
 # `type`, which `viewtypes` lists, as `linked` makes it with the selection whose id is `selection`,
-# or the view `view` as `databrowser.toml` keeps it, under the id `id` when given; it gives the id
-# of the view. `view.remove` at `view/<id>` removes the view `id`, and gives it as `databrowser.toml` kept it.
+# or the view `view` as `databrowser.toml` keeps it, under the id `id`, which the client chooses;
+# with `replace` true, it replaces the view with that id. It gives the id of the view. `view.remove` at `view/<id>` removes the view `id`, and gives it as `databrowser.toml` kept it.
 # `viewtype.describe` at `viewtypes` adds the view type that a client describes, as `describe_view!`
 # adds it, with `type`, its name, `kind`, which is the name when not given, and `state`, the starting
 # value of each state by its name.
 function request(workspace, address::AbstractString, name::AbstractString, arguments)
     if name == "view.add" && address == "views" && haskey(arguments, "view")
         ## The type may come from a script that ran after this task started.
-        return (; id=Base.invokelatest(() -> DataBrowserAPI.id(visualize!(workspace, arguments["view"]; id=get(arguments, "id", nothing)))))
+        return (; id=Base.invokelatest(() -> DataBrowserAPI.id(visualize!(workspace, arguments["view"]; id=arguments["id"], replace=get(arguments, "replace", false)))))
     elseif name == "view.add" && address == "views"
         type = arguments["type"]
         type in read(workspace, "viewtypes").table.type || error("The workspace has no view type '$type' to add")
         ## The type may come from a script that ran after this task started.
         view = Base.invokelatest(() -> DataBrowserCore.Workspace.linked(workspace, DataBrowserCore.Workspace.default_view(workspace, type), get(arguments, "selection", nothing)))
-        return (; id=DataBrowserAPI.id(visualize!(workspace, view)))
+        return (; id=DataBrowserAPI.id(visualize!(workspace, view; id=arguments["id"], replace=get(arguments, "replace", false))))
     elseif name == "viewtype.describe" && address == "viewtypes"
         states = get(arguments, "state", Dict{String,Any}())
         describe_view!(workspace, arguments["type"], Symbol(get(arguments, "kind", arguments["type"])),

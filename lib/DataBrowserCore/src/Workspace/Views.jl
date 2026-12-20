@@ -89,7 +89,7 @@ latest version that has a result, and an id that the workspace does not have has
 
 ```julia
 output(workspace, MetadataTable(; range=1:30, columns=["label", "pulse"], sort="pulse DESC, label")).cells
-visualize!(workspace, MetadataTable(; selection=selection(tree), hidden=["id", "groups"]); id="metadata")
+visualize!(workspace, MetadataTable(; selection=selection(tree), hidden=["id", "groups"]); id="metadata", replace=true)
 write!(workspace, "view/metadata/state/order", ["label", "device"])
 write!(workspace, "view/metadata/state/sort", "pulse DESC, label")
 ```
@@ -128,8 +128,8 @@ gives it one. A client that edits the code writes it to the address of the file,
 DataBrowserLive opens a code view of the file of its plot.
 
 ```julia
-visualize!(workspace, CodeView(; file="plots/plot.jl"))
-read(workspace, "view/code1/output").output    # the code
+visualize!(workspace, CodeView(; file="plots/plot.jl"); id="code")
+read(workspace, "view/code/output").output    # the code
 ```
 """
 struct CodeView <: AbstractView
@@ -475,13 +475,14 @@ views(workspace::Workspace)::Dict{String,ViewHandle} =
     @lock workspace.views.lock Dict(x => ViewHandle(workspace, x) for x in workspace.views.order)
 
 """
-    visualize!(workspace, view; id, label) -> ViewHandle
+    visualize!(workspace, view; id, label, replace=false) -> ViewHandle
 
-Add `view` to `workspace` under `id`, and return the view of the workspace. The id names the view in
-the addresses of its values, such as `view/<id>/input/items`, and cannot hold a `/`. Without `id`,
-the view gets its kind and the smallest number that gives an id that no view of the workspace has,
-such as `plot1`, then `plot2`. A view removed since the workspace opened keeps its id from being
-taken, so that undoing the removal in a client brings back the view under its id.
+Add `view` to `workspace` under `id`, and return the view of the workspace. Whoever adds a view
+gives its id, a script as a client does, and the id names the view for as long as it exists: in
+the addresses of its values, such as `view/<id>/input/items`, and in `databrowser.toml`. An id
+cannot hold a `/`. If the workspace already has a view with the id `id`, or keeps one whose type is
+not loaded, or another view still shares the selection of a view that had the id, the call fails,
+unless `replace` is true.
 
 As an item does, a view also has a *label*, the name that a client shows for it, such as in the
 title of its window. The label is `label`, or without it the name that `DataBrowserAPI.label` gives
@@ -489,25 +490,24 @@ for the view, such as `"Plot"`, which follows the states of the view. A client r
 writing its label to the address `view/<id>/label`, and an empty label gives the view that name again.
 
 The workspace holds the view from then on, whether or not a client shows it, and also after it
-closes and opens again. When the workspace already has a view with the id `id`, `view` replaces it,
-and each output, state and label of `view` keeps the value that the earlier view had. However, a
-state takes the value that `view` gives when the earlier view was declared with another one, and
-so does a selection when `view` gives other ids, as `Selection(ids)`.
-So a script that runs at each start gives each of its views an id, and finds the values of the
-last session, and a change of the script shows. Adding a view gives the address `views` a new
+closes and opens again. With `replace=true`, `view` replaces the view with the id `id`, and each
+output, state and label of `view` keeps the value that the earlier view had. However, a state takes
+the value that `view` gives when the earlier view was declared with another one, and so does a
+selection when `view` gives other ids, as `Selection(ids)`. So a script that runs at each start
+replaces its views, finds the values of the last session, and shows a change of the script. Adding a view gives the address `views` a new
 revision. [`unvisualize!`](@ref) removes a view.
 """
-function visualize!(workspace::Workspace, view::AbstractView; id::Union{Nothing,AbstractString}=nothing,
-    label::Union{Nothing,AbstractString}=nothing)::ViewHandle
+function visualize!(workspace::Workspace, view::AbstractView; id::AbstractString,
+    label::Union{Nothing,AbstractString}=nothing, replace::Bool=false)::ViewHandle
     views = workspace.views
     ## Each selection that `view` starts with, by its id.
     starts = Pair{String,Vector{String}}[]
-    id === nothing || !occursin('/', id) || error("The id of a view cannot hold a '/': '$id'")
+    (isempty(id) || occursin('/', id)) && error("The id of a view cannot be empty or hold a '/': '$id'")
+    id = String(id)
     @lock views.lock begin
-        ## A view without an id takes none whose selection another view still uses.
-        taken = union(keys(views.views), first.(views.lost), views.removed, (found.view for found in map(view_address, collect(used_selections(views))) if found !== nothing))
-        id === nothing && (id = first(x for x in ("$(kind(view))$n" for n in Iterators.countfrom(1)) if !(x in taken)))
-        delete!(views.removed, id)
+        taken = haskey(views.views, id) || any(kept -> kept.first == id, views.lost) ||
+            any(found -> found !== nothing && found.view == id, map(view_address, collect(used_selections(views))))
+        taken && !replace && error("The workspace already has a view with the id '$id': give `replace=true` to replace it")
         for found in selections(id, view), (x, other) in views.views, shared in selections(x, other)
             x != id && found.id == shared.id && found.type !== shared.type &&
                 error("The views '$id' and '$x' cannot share a selection: one selects items, and the other selects parts of their data")
@@ -553,13 +553,13 @@ function visualize!(workspace::Workspace, view::AbstractView; id::Union{Nothing,
 end
 
 """
-    visualize!(workspace, stored::AbstractDict; id) -> ViewHandle
+    visualize!(workspace, stored::AbstractDict; id, replace=false) -> ViewHandle
 
 Add the view that `stored` holds, with its label and the value of each of its outputs and states,
 under `id`, and return the view of the workspace. A selection that other views still use keeps
 what is selected now. `stored` is a view as `databrowser.toml` keeps it, which
-[`unvisualize!`](@ref) returns and a read of the address `view/<id>` gives. Without `id`, the view
-gets its kind and a number, as with a view of a type.
+[`unvisualize!`](@ref) returns and a read of the address `view/<id>` gives. `id` and `replace` are
+as for a view of a type.
 
 So a view that `unvisualize!` removed comes back as it was, and a view gets a copy:
 
@@ -567,16 +567,16 @@ So a view that `unvisualize!` removed comes back as it was, and a view gets a co
 removed = unvisualize!(workspace, "table")
 visualize!(workspace, removed; id="table")                       # as it was
 
-copy = visualize!(workspace, read(workspace, "view/plot").view)  # a second plot, with the same settings
+copy = visualize!(workspace, read(workspace, "view/plot").view; id="plot2")  # a second plot, with the same settings
 ```
 
 A setting that cannot be read takes its default, with a warning, as when the workspace opens.
 """
-function visualize!(workspace::Workspace, stored::AbstractDict; id::Union{Nothing,AbstractString}=nothing)::ViewHandle
-    found = @lock workspace.views.lock restored(workspace.views, stored, id === nothing ? "the new view" : "the view '$id'")
+function visualize!(workspace::Workspace, stored::AbstractDict; id::AbstractString, replace::Bool=false)::ViewHandle
+    found = @lock workspace.views.lock restored(workspace.views, stored, "the view '$id'")
     found === nothing && error("The workspace has no view type $(repr(get(get(stored, "view", Dict()), "type", nothing)))")
     view, values = found
-    added = visualize!(workspace, view; id)
+    added = visualize!(workspace, view; id, replace)
     kept = Set((:output, found.name) for found in selections(added.id, view) if haskey((@atomic workspace.catalog.assigned), found.id))
     for ((part, name), value) in values
         (part, name) in kept || write!(workspace, string(ViewAddress(added.id, part, name)), value)
@@ -605,7 +605,6 @@ function unvisualize!(workspace::Workspace, id::AbstractString)::Dict{String,Any
         view === nothing && error("The workspace has no view with the id '$id'")
         removed = stored(workspace, id)
         delete!(views.views, id)
-        push!(views.removed, id)
         filter!(!=(id), views.order)
         delete!(views.values, string(ViewAddress(id, :label)))
         ## The revisions stay, so that a view added later under the same id counts on from them.
@@ -644,8 +643,8 @@ function describe_view!(workspace::Workspace, type::AbstractString, kind::Symbol
         [x for (x, view) in views.views if view isa ClientView && view.type == described.type],
         [x => entry for (x, entry) in views.lost if get(get(entry, "view", Dict()), "described", nothing) == described.type]
     end
-    foreach(x -> visualize!(workspace, described; id=x), existing)
-    foreach(((x, entry),) -> visualize!(workspace, entry; id=x), kept)
+    foreach(x -> visualize!(workspace, described; id=x, replace=true), existing)
+    foreach(((x, entry),) -> visualize!(workspace, entry; id=x, replace=true), kept)
     notify(views.event)
     return nothing
 end
@@ -2598,7 +2597,7 @@ end
 # the file keeps it as it is until a view with its id replaces it.
 function Views(project::AbstractProject, folder::String)
     views = Views(ReentrantLock(), Dict{String,AbstractView}(), String[], Dict{String,Any}(), Dict{String,Int}(),
-        Dict{String,Vector{Subscription}}(), Dict{Computed,ComputedState}(), Any[], Dict{String,Set{IdKey}}(), Pair{String,Any}[], Set{String}(), false, nothing => ComputationKey[], Base.Event(true), Base.Event(true), false, Dict{String,FileWatching.FolderMonitor}(),
+        Dict{String,Vector{Subscription}}(), Dict{Computed,ComputedState}(), Any[], Dict{String,Set{IdKey}}(), Pair{String,Any}[], false, nothing => ComputationKey[], Base.Event(true), Base.Event(true), false, Dict{String,FileWatching.FolderMonitor}(),
         Dict{String,AbstractView}(), 0, Dict{String,Vector{ComputationKey}}(), Dict{String,Pair{String,Any}}())
     path = joinpath(folder, SETTINGS_FILENAME)
     table = isfile(path) ? get(TOML.parsefile(path), project_name(project), nothing) : nothing

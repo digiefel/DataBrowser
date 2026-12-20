@@ -412,14 +412,14 @@ A client adds a view to the workspace, as `visualize!` does in Julia, and remove
 
 | `name` | `address` | What the host does | `result` |
 | --- | --- | --- | --- |
-| `view.add` | `views` | adds a view of the type `type`, one of those that `viewtypes` lists, made by its keyword constructor with no arguments. With `selection`, the id of a selection, each input that has no items by default follows it, and a view that selects items shares it, unless it is a selection of parts | `{"id": ID}`, the id of the new view: its kind and a number, such as `makie1` |
-| `view.add` | `views` | adds the view `view`, in the form that a read of `view/<id>` gives, with its label and values, under the id `id`, or under a new id without it | `{"id": ID}` |
+| `view.add` | `views` | adds a view of the type `type`, one of those that `viewtypes` lists, made by its keyword constructor with no arguments. With `selection`, the id of a selection, each input that has no items by default follows it, and a view that selects items shares it, unless it is a selection of parts. The view gets the id `id`, which the client chooses; if a view has that id already, the request fails, unless `replace` is true | `{"id": ID}` |
+| `view.add` | `views` | adds the view `view`, in the form that a read of `view/<id>` gives, with its label and values, under the id `id`, with `replace` as above | `{"id": ID}` |
 | `view.remove` | `view/<id>` | removes the view `id`, with its values | the view as a read of `view/<id>` gave it |
 | `viewtype.describe` | `viewtypes` | adds the view type `type`, which has no Julia code, as `describe_view!` does: `state` gives the starting value of each state by its name, and `kind` the kind of its views, which is `type` when not given. `viewtypes` lists it from then on, and `view.add` adds views of it | `{"type": TYPE}` |
 
 ```text
     {"op":"request","id":5,"address":"views",
-     "name":"view.add","arguments":{"type":"DataBrowserPlots.MakieView",
+     "name":"view.add","arguments":{"type":"DataBrowserPlots.MakieView","id":"makie1",
                                    "selection":"view/tree/selection"}}  ─▶
                                                       ◀─ 5: {"result":{"id":"makie1"}}
 ```

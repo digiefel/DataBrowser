@@ -124,11 +124,14 @@ Base.set_active_project(joinpath(mktempdir(), "Project.toml"))
         @test read(workspace, "view/table/state/widths/lot").value == 300
         sleep(0.5)
         @test !isready(pieces)
-        # Its kind and the smallest number free among the views of that kind; a view removed in
-        # this session keeps its id, for a client that adds it again.
-        @test id(W.visualize!(workspace, W.MetadataTable())) == "metadata1"
-        W.unvisualize!(workspace, "metadata1")
-        @test id(W.visualize!(workspace, W.MetadataTable())) == "metadata2"
+        # Whoever adds a view gives its id. A taken id fails unless the view replaces the one
+        # there, and the id of a removed view can be given again.
+        @test id(W.visualize!(workspace, W.MetadataTable(); id="other")) == "other"
+        @test_throws ErrorException W.visualize!(workspace, W.MetadataTable(); id="other")
+        @test id(W.visualize!(workspace, W.MetadataTable(; range=1:10); id="other", replace=true)) == "other"
+        @test read(workspace, "view/other/state/range").values == 1:10
+        W.unvisualize!(workspace, "other")
+        @test id(W.visualize!(workspace, W.MetadataTable(); id="other")) == "other"
     finally
         W.close_workspace!(workspace)
         rm(joinpath(dirname(Base.active_project()), "databrowser.toml"))
@@ -316,10 +319,10 @@ end
 @testset "views: a workspace that opens again has its views and their values" begin
     workspace = W.open_workspace(WafersProject(); cache=false)
     try
-        W.visualize!(workspace, W.MetadataTable(; items=Link("other", :selection)); id="table")
+        W.visualize!(workspace, W.MetadataTable(; items=Link("other", :selection)); id="table", replace=true)
         W.write!(workspace, "view/table/selection", ["w1"])
         W.write!(workspace, "view/table/state/range", 120:219)
-        W.visualize!(workspace, W.SmartView(; items=Computed(lots, FixedItems(["w1"]), Link("table", :selection))); id="lots")
+        W.visualize!(workspace, W.SmartView(; items=Computed(lots, FixedItems(["w1"]), Link("table", :selection))); id="lots", replace=true)
         W.write!(workspace, "view/table/state/widths", Dict("lot" => 200))
         # The layout has a revision for each write.
         told = Channel{Int}(Inf)
@@ -342,7 +345,7 @@ end
         @test read(workspace, "view/table/state/hidden").values == ["id", "readiness"]
         @test JSON.parse(read(workspace, "layout").text) == Dict("split" => "row", "windows" => ["table", nothing])
         # A view declared again under its id keeps the values.
-        W.visualize!(workspace, W.MetadataTable(); id="table")
+        W.visualize!(workspace, W.MetadataTable(); id="table", replace=true)
         @test read(workspace, "view/table/state/range").values == 120:219
     finally
         W.close_workspace!(workspace)

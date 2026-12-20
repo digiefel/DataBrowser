@@ -50,7 +50,7 @@ DataBrowserAPI.process(::CacheProject, item::CacheItem{:read}) = CacheItem{:proc
 
         # A view keeps the data of the item that it shows, and only that one.
         address = "view/shown/output"
-        visualize!(workspace, SmartView(; items=FixedItems(["a 1", "b 1"])); id="shown")
+        visualize!(workspace, SmartView(; items=FixedItems(["a 1", "b 1"])); id="shown", replace=true)
         subscription = W.subscribe(_ -> nothing, workspace, address)
         shown(x) = !read(workspace, "$address/items/$x/output").working
         @test timedwait(() -> shown("a 1"), 10) === :ok

@@ -185,6 +185,11 @@ class DBTiling extends HTMLElement {
   redone: Step[] = []
   // The views that this client removed, as the workspace kept them, by id: undo and redo add them again.
   removed = new Map<string, unknown>()
+
+  /** The id of a new view of the kind `kind`: the kind and the smallest number that no view of the workspace has, and no view that this client removed, such as `plot2`. */
+  newViewId(kind: string) {
+    for (let n = 1; ; n++) if (!this.views.has(`${kind}${n}`) && !this.removed.has(`${kind}${n}`)) return `${kind}${n}`
+  }
   // The changes of the windows run one after the other, as each may wait for the host; `busy` counts those that wait or run.
   chain = Promise.resolve()
   busy = 0
@@ -301,7 +306,7 @@ class DBTiling extends HTMLElement {
           delete reply.view.output
           const declared = reply.view.view as Record<string, unknown>
           for (const [name, { id, of }] of Object.entries(this.views.get(leaf.view)!.selects)) declared[name] = { id: of === 'items' ? id : '', start: '' }
-          view = (await rt.request('views', 'view.add', { view: reply.view })).id
+          view = (await rt.request('views', 'view.add', { view: reply.view, id: this.newViewId(this.views.get(leaf.view)!.kind) })).id
           await this.list()
         }
         const second = { id: fresh(), view }
@@ -387,13 +392,13 @@ class DBTiling extends HTMLElement {
       title: 'Open view',
       run: async () => {
         const types = await rt.read('viewtypes').then(reply => (reply.kind === 'table' ? reply.table.toArray() : []), () => [])
-        // The host gives the id of the new view. Two view types of one kind are told apart by the name of the type.
+        // This client chooses the id of the new view. Two view types of one kind are told apart by the name of the type.
         const drawn = types.filter(({ kind }) => renderers.has(kind))
         const kinds = drawn.map(({ type, kind }) => ({
           label: kind,
           detail: drawn.filter(other => other.kind === kind).length > 1 ? type : '',
           value: async () => {
-            const { id } = await rt.request('views', 'view.add', { type, selection: this.selection() })
+            const { id } = await rt.request('views', 'view.add', { type, id: this.newViewId(kind), selection: this.selection() })
             await this.list()
             return id as string
           },
@@ -462,7 +467,7 @@ class DBTiling extends HTMLElement {
         const types = await rt.read('viewtypes').then(reply => (reply.kind === 'table' ? reply.table.toArray() : []))
         const type = types.find(found => found.kind === kind)?.type
         if (!type) return root
-        const { id: view } = await rt.request('views', 'view.add', { view: { view: { type, ...settings } } })
+        const { id: view } = await rt.request('views', 'view.add', { view: { view: { type, ...settings } }, id: this.newViewId(kind) })
         await this.list()
         const second = { id: fresh(), view }
         this.focused = second.id

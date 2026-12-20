@@ -184,12 +184,11 @@ end
 visualize!(workspace, GraficoView(plot; items=selection(tree)); id="brightness")
 ```
 
-The id names the view from then on, and it cannot hold a `/`. Without `id`, the view gets its kind
-and the smallest number that no view of that kind has, such as `metadata1`, then `metadata2`.
-
-When the workspace already has a view with the same id, the new view replaces it, and each output
-and state keeps the value that it had under the same name. A script that runs at each start
-therefore gives each of its views an id: the views then keep the values of the last session.
+Whoever adds a view gives its id, a script as a client does. The id names the view for as long as
+it exists, and it cannot hold a `/`. If the workspace already has a view with the same id, the call
+fails, unless it says `replace=true`. Then the new view replaces the old one, and each output and
+state keeps the value that it had under the same name. A script that runs at each start therefore
+replaces its views, which keep the values of the last session.
 
 However, when the script declares a state with another value than before, such as another plot,
 the state takes the new value. In the same way, a view keeps what is selected in it until the
@@ -197,8 +196,8 @@ script starts it with other ids. In the example below, a person scrolls the tabl
 calls. The second call hides other columns, and the table stays where it was scrolled:
 
 ```julia
-visualize!(workspace, MetadataTable(; selection=selection(tree)); id="metadata")
-visualize!(workspace, MetadataTable(; selection=selection(tree), hidden=["id", "groups"]); id="metadata")
+visualize!(workspace, MetadataTable(; selection=selection(tree)); id="metadata", replace=true)
+visualize!(workspace, MetadataTable(; selection=selection(tree), hidden=["id", "groups"]); id="metadata", replace=true)
 ```
 
 The workspace saves its views in the file `databrowser.toml`, but not a plot made by `@plot`. The
@@ -218,7 +217,7 @@ A read of the address `view/<id>` gives the same form without removing the view,
 also makes a copy of a view, with the same settings, that changes on its own from then on:
 
 ```julia
-visualize!(workspace, read(workspace, "view/plot").view)    # a second plot view, under a new id
+visualize!(workspace, read(workspace, "view/plot").view; id="plot2")    # a second plot view
 ```
 
 A client adds and removes views in the same way, through the requests `view.add` and `view.remove`
@@ -226,8 +225,8 @@ of [the runtime interface](runtime-interface.md#Adding-and-removing-views). It a
 type that the address `viewtypes` lists: each type of the loaded code that has a method of `kind`
 and a keyword constructor that takes no arguments, such as `NoteView` above. The new view takes
 the default of each field. When the client also names a selection, each input that has no items by
-default follows it, and a view of items shares it. The id of the new view is its kind and a number,
-as a `visualize!` without `id` gives it.
+default follows it, and a view of items shares it. The client gives the id of the new view, as a
+script does to `visualize!`.
 
 ## Where the items of an input come from
 

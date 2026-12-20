@@ -102,10 +102,10 @@ end
 planets = @plot mapping(:period => "Period (days)", :radius => "Radius of the planet / radius of the star") begin
     visual(Scatter; markersize = 14)
 end
-tree = visualize!(workspace, TreeView(; expanded=[stars], selection=Selection(all_stars[1:2])); id="tree", label="Stars")
-visualize!(workspace, GraficoView(over_time; items=selection(tree)); id="time", label="Brightness over time")
-visualize!(workspace, GraficoView(one_orbit; items=selection(tree)); id="orbit", label="One orbit")
-visualize!(workspace, GraficoView(planets; items=FixedItems(all_stars)); id="planets", label="All planets")
+tree = visualize!(workspace, TreeView(; expanded=[stars], selection=Selection(all_stars[1:2])); id="tree", replace=true, label="Stars")
+visualize!(workspace, GraficoView(over_time; items=selection(tree)); id="time", replace=true, label="Brightness over time")
+visualize!(workspace, GraficoView(one_orbit; items=selection(tree)); id="orbit", replace=true, label="One orbit")
+visualize!(workspace, GraficoView(planets; items=FixedItems(all_stars)); id="planets", replace=true, label="All planets")
 
 # How the windows of the application divide the screen. Each window has an id of its own, and
 # `ratio` is the share of the first part of a split.

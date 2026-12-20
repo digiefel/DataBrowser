@@ -104,7 +104,7 @@ function _precompile_plot(workspace)::Nothing
     plot = @plot mapping(:data.Current_A => "Current (A)", :data.VoltageHigh_V; color = binned(:filename)) begin
         visual(WgpuMakie.Makie.Scatter; markersize = 4)
     end
-    visualize!(workspace, GraficoView(plot; items=selection(views(workspace)["tree"])); id="plot")
+    visualize!(workspace, GraficoView(plot; items=selection(views(workspace)["tree"])); id="plot", replace=true)
     windows = DataBrowserPlots.plot_windows(workspace)
     window = DataBrowserPlots.client_window(windows, "precompile")
     watch = DataBrowserCore.subscribe(_ -> nothing, window, "view/plot/output"; width=600, height=400)
