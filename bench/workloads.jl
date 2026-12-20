@@ -54,15 +54,14 @@ const WORK_THREADS = (1, 4)
 const LONG_CALLS_LIMIT = 1.2
 
 """
-The time of the fastest scan with long calls on `threads` threads, as a multiple of the plain loop.
-The loop runs a call on each thread at a time, and the workspace a call on each worker for
-background work: one for each thread, less the first worker, which runs only what a person asks for,
-when there are two or more. With 20 calls on 4 threads, the loop runs 5 rounds of 4 calls, and the
-workspace 7 rounds of 3, so the fastest scan takes 7/5 = 1.4 times the loop.
+The time of the fastest scan with long calls on `threads` threads, as a multiple of the plain loop:
+the loop runs its calls on every thread, and the workspace on its workers for background work, one
+for each thread less the first worker, which runs only what a person asks for, when there are two
+or more. On 4 threads, 4/3.
 """
 function fastest_long_scan(threads::Int)
     background = threads > 1 ? threads - 1 : 1
-    return cld(LONG_CALLS.items, background) / cld(LONG_CALLS.items, threads)
+    return threads / background
 end
 # The environment of the benchmark, which the processes of `measure_startup` load.
 const BENCH_PROJECT = Base.active_project()

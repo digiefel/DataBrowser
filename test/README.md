@@ -175,8 +175,8 @@ in a plain `Threads.@threads` loop of the same calls, and each has 2 s of work f
   whose calls take no time.
 - `process100ms`: 20 items of 100 ms. `process100ms_ratio` is the time of the scan divided by the
   time of the loop. The workspace keeps one worker for what a person asks for, so with 2 threads or
-  more it runs fewer calls at a time than the loop: on 4 threads, 3 calls against 4, and its fastest
-  scan takes 1.4 times the loop. The measurement fails above 1.2 times that fastest scan.
+  more it runs fewer calls at a time than the loop: on 4 threads, 3 calls against 4, so its fastest
+  scan takes 4/3 times the loop. The measurement fails above 1.2 times that fastest scan.
 
 These two scans run with the threads of the benchmark, and again in a new Julia process with 4
 threads, and with 1 thread, where only `process100ms` runs. The name of each measurement ends with
