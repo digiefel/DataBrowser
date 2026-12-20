@@ -21,16 +21,13 @@ export type Span = [number, number] | [number, number, number]
  */
 export type Part = {
   path?: string[]
-  /** For a table: a range of its rows. */
+  /** For a table that is data: a range of its rows. */
   rows?: Span
-  /** For a list of items, such as the items of an input, the inbox or the failed reads: the position of the first item to give, counted from 1, and how many; `firstCount` makes both from a span. */
-  first?: number
-  count?: number
-  /** For a table or a list of items: the names of the columns. */
+  /** For a table or a list: the names of the columns. */
   columns?: string[]
   /** For an array: a range for each dimension, where null is the whole dimension. */
   ranges?: (Span | null)[]
-  /** For a text or bytes: a range of bytes. */
+  /** For a list, such as the inbox, the errors or the items of an input: the positions of the entries to give. For a text or bytes: a range of bytes. */
   range?: Span
   /** For a structure: a range of its fields. */
   fields?: Span
@@ -40,7 +37,7 @@ export type Part = {
 }
 
 /**
- * Values for states of a view, for one read of its output, such as `{ first: 1, count: 40 }` for
+ * Values for states of a view, for one read of its output, such as `{ range: [0, 40] }` for
  * the first 40 items of a tree, or `group`, the id of a group whose members a tree gives.
  */
 export type State = Record<string, unknown>
@@ -82,9 +79,6 @@ export async function output(rt: Runtime, address: string, state: State): Promis
   const reply = await rt.read(address, state as Part)
   return reply.kind === 'output' ? reply.output : undefined
 }
-
-/** The states `first` and `count` of a view that lists items, for its lines `[first, last)`, counted from 0. */
-export const firstCount = (first: number, last: number) => ({ first: first + 1, count: last - first })
 
 /**
  * The reply to a read, from the fields of the message of the host, where a binary field holds

@@ -58,7 +58,7 @@ end
         @test shown.items.depth == [0, 1, 1, 2, 2]
         @test shown.items.expanded == [true, false, true, false, false]
         @test shown.items.count == [2, 0, 2, 0, 0]
-        part = lines(; first=3, count=2)
+        part = lines(; range=3:4)
         @test part.items.id == ["run", "a"] && part.total == 5
 
         W.write!(workspace, "view/tree/state/expanded", ["samples"])

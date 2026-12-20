@@ -122,14 +122,14 @@ wrote. The reply names the *kind* of the value in `kind`, and the kind says what
 
 | `kind` | The value is | The request names | The reply holds |
 | --- | --- | --- | --- |
-| `table` | a Tables.jl table, such as a `DataFrame` | `rows`, a range, and `columns`, a list of names | `table`; `total`, the number of rows of the table; `columns`, the names of all its columns |
+| `table` | a Tables.jl table, such as a `DataFrame` that is the data of an item, or a list of the workspace, such as `errors` | for data, `rows`; for a list, `range`, the positions of its entries; and `columns`, a list of names | `table`; `total`, the number of rows or entries; `columns`, the names of all its columns |
 | `array` | any other array | `ranges`, a range for each dimension, where null is the whole dimension | `values` and `shape`; `ranges`, the ranges read; `size`, the size of the array |
 | `text` | a string | `range`, a range of bytes | `text`, the characters that start in the range; `range`, the bytes that they take; `total`, the number of bytes |
 | `bytes` | a vector of bytes | `range` | `bytes`; `range`; `total` |
 | `scalar` | a number, a symbol, a character, `nothing` or `missing` | nothing | `value` |
 | `structure` | anything else, such as a struct or a dictionary | `fields`, a range | `fields`, a list with the `name`, the `kind`, the `summary` (the name of the type, after the size for an array) and, for a scalar or a short text, the `value` of each field; `total`, the number of fields |
-| `items` | the items of an input | `first`, the position of the first item, counted from 1; `count`, the number of items; and `columns` | `table`, with one entry for each item; `total`, the number of items |
-| `views` | the views of the workspace | `rows` and `columns` | `table`, with one row for each view; `total` |
+| `items` | the items of an input | `range`, the positions of the items, and `columns` | `table`, with one entry for each item; `total`, the number of items |
+| `views` | the views of the workspace | `range` and `columns` | `table`, with one entry for each view; `total` |
 | `representation` | any value, in a request with `mime` | `mime`, a MIME type | `mime`; `bytes`, what `show` writes for that MIME type |
 
 `part` is an open map. It holds:
@@ -221,7 +221,7 @@ Here the subitem holds the rows 3 to 5 and both columns, after a write of
 | `types` | `table` | one row for each type of value that a computation takes: a read takes a source item, a call of `process` takes an item. The columns are `type`, the name of the type: for an item type, its `label`, and types of one name share a row; `read` and `reads`, the reads done (current or failed) and all of them; `processed` and `processes`, the same for the calls of `process`; `failed`; and `seconds` and `jobs`, the time of the jobs of this session and their number |
 | `errors` | `table` | one row for each computation that failed, ordered by `id`, the item that it gives or the source item that it reads; the other columns are `call`, `read`, `process` or `evaluate`; `summary`, the error: the second line of the message, after the line that names the call, as in `Failed to read a.csv from DirectorySource("data")`; and `message`, with the stack trace |
 | `timeline` | `table` | one row for each second of the last 10 minutes, oldest first: what the engine did in it. `time` is the end of the second, counted from the opening of the workspace; `reads` and `processes` count the reads and the calls of `process` that ended; `workers` is the number of workers that ran a job, on average; `bookkeeper` the seconds of work of the bookkeeper, and `pass` its longest pass; `gc` the seconds of the garbage collector; `queued`, `given` and `unwritten` the longest queues: computations ready to run, jobs at the workers, and results that wait for their stores; `gap` the longest time in which work remained and the items were not published. The other columns are described in `Timeline.jl` |
-| `inbox` | `items` | one entry for each source item whose read has given no result yet, in the order of the source, with the columns of the items of a tree view; the read takes `first`, `count` and `columns` |
+| `inbox` | `items` | one entry for each source item whose read has given no result yet, in the order of the source, with the columns of the items of a tree view; the read takes `range` and `columns` |
 | `failed` | `items` | one entry for each source item whose read failed, in the same form |
 | `tags` | `table` | one row for each tag, the highest priority first, with the columns `name`, `color`, as `"#rrggbb"`, and `priority` |
 | `metadata` | `table` | one row for each metadata key, in alphabetical order, with the columns `key`; `number`, whether its values are numbers; and `range`, whether Julia reads them from text and compares them, as numbers and dates |
@@ -243,7 +243,7 @@ For example, the row of a tree view with the id `tree` in a read of `views` hold
     kind      tree
     inputs    {}
     outputs   {"selection":"view/tree/selection"}
-    state     {"expanded":"view/tree/state/expanded","failed":"view/tree/state/failed","first":"view/tree/state/first","count":"view/tree/state/count","columns":"view/tree/state/columns","group":"view/tree/state/group","groupby":"view/tree/state/groupby","sort":"view/tree/state/sort","filter":"view/tree/state/filter","collapsed":"view/tree/state/collapsed"}
+    state     {"expanded":"view/tree/state/expanded","failed":"view/tree/state/failed","range":"view/tree/state/range","columns":"view/tree/state/columns","group":"view/tree/state/group","groupby":"view/tree/state/groupby","sort":"view/tree/state/sort","filter":"view/tree/state/filter","collapsed":"view/tree/state/collapsed"}
     follows   {}
     selects   {"selection":{"id":"view/tree/selection","of":"items"}}
 ```
@@ -255,15 +255,15 @@ A read of `view/<id>/output` gives what the view shows, as `output(workspace, vi
 the part on screen, for this read alone. Each other state, such as the sort, has the value written last:
 
 ```text
-    {"op":"read","id":9,"address":"view/tree/output","part":{"first":101,"count":50}}   ─▶
+    {"op":"read","id":9,"address":"view/tree/output","part":{"range":[100,150]}}   ─▶
                               ◀─ 9: {"kind":"output",
-                                  "output":{"first":101,"total":4210,"items":<Arrow IPC stream>},"tables":[["output","items"]],...}
+                                  "output":{"total":4210,"items":<Arrow IPC stream>},"tables":[["output","items"]],...}
 ```
 
 | `kind` of the view | The output |
 | --- | --- |
-| `tree` | `first`; `total`, the number of items that the tree shows; and the table `items`, one row for each item from `first` on, with the columns `id`, `label`, `depth`, `group`, `expanded`, `count`, `readiness`, `passes` and `color`. With `group`, the id of a group, the items are its members |
-| `metadata` | `first`; `total`, the number of items; `names`, the names of all the columns; and the table `cells`, one row for each item from `first` on, with the columns asked for in `columns` |
+| `tree` | `total`, the number of items that the tree shows, and the table `items`, one row for each item in `range`, with the columns `id`, `label`, `depth`, `group`, `expanded`, `count`, `readiness`, `passes` and `color`. With `group`, the id of a group, the items are its members |
+| `metadata` | `total`, the number of items; `names`, the names of all the columns; and the table `cells`, one row for each item in `range`, with the columns asked for in `columns` |
 
 The read fails when the view has no state of a name in the request. The address gets a new revision when the items of
 an input of the view change, or any item for a view without inputs, and when a state of the view is written.
@@ -272,8 +272,8 @@ an input of the view change, or any item for a view without inputs, and when a s
 
 A `write` gives a new value, with a new revision, to an output, to a state, to the label of a view or to `layout`. An empty label gives the view its default name again, such as `Plot`. A write to a file of the project, such as `file/plots/plot.jl`, saves the text as the file, and makes its folder when needed. The
 host sends no reply, and the subscribers of the address get the new revision. `value` is any JSON
-value. A state takes it made into the type of its field in Julia, such as a number for
-`first`, or the text of a SQL `ORDER BY` for the state `sort`, such as `"pulse DESC, label"`, and a SQL condition for the state `filter`, such as
+value. A state takes it made into the type of its field in Julia, such as a range `[first, last]` for
+`range`, or the text of a SQL `ORDER BY` for the state `sort`, such as `"pulse DESC, label"`, and a SQL condition for the state `filter`, such as
 `"pulse >= 2 AND contains(wafer, 'w1')"`. A
 list of pairs in Julia is a list of lists of two values in JSON, and a struct is an object with a member for each
 field.
@@ -559,14 +559,14 @@ whose kind has no renderer shows the name of its kind in its window.
 ### The metadata table renderer
 
 `lib/DataBrowserLive/web/src/metadata.ts` draws the kind `metadata`, which is declared in Julia with the
-input `items`, the output `selection`, and states such as `first`, `order` and `sort`. The
+input `items`, the output `selection`, and states such as `range`, `order` and `sort`. The
 renderer holds only the rows and the columns on screen, so a table of any size costs the same.
 It uses each part of the view in one place:
 
 ```text
     view.output ───────────── rt.subscribe ────────▶ draw, at each new revision
                               output, the items on screen
-    view.state.first ──────── rt.read, once ───────▶ where to start
+    view.state.range ──────── rt.read, once ───────▶ where to start
     each other state ──────── rt.subscribe, ───────▶ which columns to show, where, how wide,
                               rt.read                and sorted by which ones
     view.outputs.selection ── rt.subscribe, ───────▶ which rows to mark as selected

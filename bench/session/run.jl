@@ -88,8 +88,8 @@ end
 
 # ## What a person does
 
-"""At most `count` items of the tree, from the item `first` on."""
-page(client, first=1, count=PAGE) = Arrow.Table(read(client, TREE; first, count)["output"]["items"])
+"""The items of the tree at the positions `[first, last)`, counted from 0."""
+page(client, first=0, last=first + PAGE) = Arrow.Table(read(client, TREE; range=[first, last])["output"]["items"])
 
 """The seconds until a window shows the data of the item `x`, which may have to be read and processed."""
 function show_data(client, x)
@@ -112,7 +112,7 @@ host answers the messages of a client in their order, so the page is of the new 
 function change_tree(client, state, value)
     started = time()
     write!(client, "view/tree/state/$state", value)
-    reply = read(client, TREE; first=1, count=PAGE)
+    reply = read(client, TREE; range=[0, PAGE])
     return time() - started, reply
 end
 
@@ -159,7 +159,7 @@ function follow(client, host, session)
     seen = -1
     while true
         if inbox === nothing
-            total = read(client, "inbox"; first=1, count=24)["total"]
+            total = read(client, "inbox"; range=[0, 24])["total"]
             total > 0 && (inbox = time() - host.started; record(session, "placeholder items listed", inbox; total))
         end
         if WATCH && revision(client, TREE) > seen
@@ -243,7 +243,7 @@ function browse(client, host, session, rng)
         reply["output"]["total"]
     end
     scroll(name, starts) = attempt(session, name) do
-        spread(session, name, [(s = time(); page(client, r + 1); time() - s) for r in starts])
+        spread(session, name, [(s = time(); page(client, r); time() - s) for r in starts])
     end
     ## Every item at the first level, as a person sees a flat list.
     kinds = table(read(client, "grouptypes"))
@@ -276,7 +276,7 @@ const RUNS = String[]
 function choose!(client, rng)
     kinds = table(read(client, "grouptypes"))
     (_, reply) = change_tree(client, "groupby", Dict(k => false for k in kinds.kind))
-    lines = page(client, 1, reply["output"]["total"])
+    lines = page(client, 0, reply["output"]["total"])
     ## An item whose code throws has no data, and no plot.
     for x in shuffle(rng, [x for (x, group) in zip(lines.id, lines.group) if !group && occursin("#pundfatigue:", x)])
         length(RUNS) == 60 && break

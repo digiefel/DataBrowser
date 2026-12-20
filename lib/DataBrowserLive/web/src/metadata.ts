@@ -9,7 +9,7 @@ import { commands, keyOf, keys } from './commands'
 import { pick } from './picker'
 import { howOf, scrolledList } from './list'
 import { renderer } from './renderer'
-import { firstCount, output, whole } from './runtime'
+import { output, whole } from './runtime'
 import { fill, ROW_HEIGHT, WIDTH } from './table'
 
 const MIN_WIDTH = 40
@@ -77,7 +77,7 @@ export default renderer('metadata', (el, rt, view) => {
     const all = columns()
     const placed = all.filter(column => column.left + column.width > el.scrollLeft - WIDTH && column.left < el.scrollLeft + el.clientWidth + WIDTH)
     const found = await output(rt, view.output, {
-      ...firstCount(...asked),
+      range: asked,
       columns: [...new Set(['id', ...names.filter(name => name === 'readiness'), ...placed.map(column => column.name)])],
     })
     if (!found) return undefined
@@ -119,7 +119,7 @@ export default renderer('metadata', (el, rt, view) => {
     header: 1,
     show,
     ids: async lines => {
-      const range = await output(rt, view.output, { ...firstCount(...lines), columns: ['id'] })
+      const range = await output(rt, view.output, { range: lines, columns: ['id'] })
       return range ? range.cells.toArray().map((values: any) => String(values.id)) : []
     },
     ready: () => !waiting && names.length > 0,

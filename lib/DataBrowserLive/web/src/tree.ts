@@ -17,7 +17,7 @@ import { howOf, scrolledList } from './list'
 import { around, renderer } from './renderer'
 import { pick } from './picker'
 import { read as readFilter, write as writeFilter, type Condition, type Key } from './filter'
-import { firstCount, output, whole, type Reply } from './runtime'
+import { output, whole, type Reply } from './runtime'
 
 const LINE_HEIGHT = 22
 const INDENT = 14
@@ -211,7 +211,7 @@ export default renderer('tree', (el, rt, view) => {
     view,
     height: LINE_HEIGHT,
     show: async (rows, chosen, cursor) => {
-      const found = await output(rt, view.output, firstCount(...rows))
+      const found = await output(rt, view.output, { range: rows })
       if (!found) return undefined
       first = rows[0]
       shown = found.items.toArray().map(toLine)
@@ -224,7 +224,7 @@ export default renderer('tree', (el, rt, view) => {
       return { total: found.total, count: shown.length }
     },
     ids: async rows => {
-      const range = await output(rt, view.output, { ...firstCount(...rows), columns: ['id'] })
+      const range = await output(rt, view.output, { range: rows, columns: ['id'] })
       return range ? idsOf(range.items) : []
     },
     keydown: event => keydown(event),
@@ -367,7 +367,7 @@ export default renderer('tree', (el, rt, view) => {
   // Select the items that pass the filters, from every line of the tree.
   // TODO(scale): the read gives every line; ask the host for the ids that pass instead.
   const selectPassing = async () => {
-    const found = await output(rt, view.output, { ...firstCount(0, list.total), columns: ['id', 'passes'] })
+    const found = await output(rt, view.output, { range: [0, list.total], columns: ['id', 'passes'] })
     if (found) list.choose([...new Set<string>(found.items.toArray().filter((row: any) => row.passes).map((row: any) => String(row.id)))])
   }
 
@@ -381,7 +381,7 @@ export default renderer('tree', (el, rt, view) => {
     const close = menu(event.clientX, event.clientY, [
       button('Select members', async () => {
         close()
-        const found = await output(rt, view.output, { group: line.id, ...firstCount(0, line.count), columns: ['id'] })
+        const found = await output(rt, view.output, { group: line.id, range: [0, line.count], columns: ['id'] })
         if (found) list.choose(idsOf(found.items))
       }),
     ])
@@ -398,7 +398,7 @@ export default renderer('tree', (el, rt, view) => {
     for (let searched = 0; searched < total; ) {
       const at = (start + searched) % total
       const end = Math.min(at + 1000, total)
-      const labels = await output(rt, view.output, { ...firstCount(at, end), columns: ['label'] })
+      const labels = await output(rt, view.output, { range: [at, end], columns: ['label'] })
       const found = labels ? labels.items.toArray().findIndex((row: any) => String(row.label).toLowerCase().startsWith(typed)) : -1
       if (found >= 0) return list.select(at + found)
       searched += end - at
@@ -425,7 +425,7 @@ export default renderer('tree', (el, rt, view) => {
     draw()
   })
   rt.subscribe('failed', async () => {
-    const batch = await rt.read('failed', { first: 1, count: 0 })
+    const batch = await rt.read('failed', { range: [0, 0] })
     failures = batch.kind === 'items' ? batch.total : 0
     drawBadge()
   })
@@ -437,7 +437,7 @@ export default renderer('tree', (el, rt, view) => {
   const drawInbox = async () => {
     if (!inbox.hidden && !inboxList.clientHeight) return
     const visible = around(inboxList, inboxList.scrollTop, LINE_HEIGHT)
-    const batch = await rt.read('inbox', firstCount(...visible))
+    const batch = await rt.read('inbox', { range: visible })
     if (batch.kind !== 'items') return
     inbox.hidden = batch.total === 0
     inbox.querySelector('.tree-separator')!.textContent = `Inbox (${batch.total.toLocaleString('en-US')})`

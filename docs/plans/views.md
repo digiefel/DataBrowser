@@ -141,7 +141,7 @@ keep values, such as the last zoom, the renderer also *writes* them to the state
 saves them as it does today. A script can use the same fields to get exactly what the window shows:
 
 ```julia
-output(workspace, TreeView(; first=101, count=50))   # 50 items through TreeView, from item 101
+output(workspace, TreeView(; range=101:150))         # 50 items through TreeView, from item 101
 output(signal, SignalView(; from=2e6, to=3e6))       # what a window zoomed to that range needs
 ```
 
@@ -152,7 +152,7 @@ to each one by its name, such as `SignalView`. So the method of `kind` goes away
 ### 2.3 Workspace views
 
 The tree and the table of metadata are workspace views today: `TreeView` and `MetadataTable` have a
-method of `output` that returns one page of their items, with `first`, `count`, `sort` and `filter`
+method of `output` that returns one page of their items, with `range`, `sort` and `filter`
 as state, as their docstrings describe. Section 4 adds conditions written in Julia and a field
 `search` to both.
 

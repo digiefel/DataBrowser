@@ -16,7 +16,7 @@
 #     status                          how far the workspace has got           a read, a process, a batch
 #     view/metadata1/output          what the view shows                     its items, tags, its states
 #     view/metadata1/selection what is selected in the view            select!, write!
-#     view/metadata1/state/first      what the view wrote last                write!
+#     view/metadata1/state/range      what the view wrote last                write!
 # ```
 #
 # A value is any Julia value: a list of items, a number, a text, a table, an array or a struct.
@@ -53,7 +53,7 @@
 # ```
 
 """
-    MetadataTable(; items=nothing, first=1, count=100, columns=String[], filter="", sort="",
+    MetadataTable(; items=nothing, range=1:100, columns=String[], filter="", sort="",
         widths=Dict(), order=String[], hidden=["id", "readiness"], selection=Selection([]))
 
 A view of kind `:metadata`: one table of the metadata of every item of the workspace, or with the input
@@ -66,8 +66,8 @@ as a [`Selection`](@ref), which the table can share with a tree.
 The other fields are the state of the table. A client writes them as a person changes the table,
 and a script can write them too:
 
-- `first` and `count` say which part of the table to read: at most `count` items, from the item at the
-  position `first`. A window writes the first item on screen to `first` once a scroll stops.
+- `range` says which part of the table to read: the items at these positions, counted from 1. A window
+  writes the range of the items on screen to `range` once a scroll stops.
 - `columns` holds the names of the columns to read, and every column when it is empty.
 - `filter` is a SQL condition on the items, as in a [`TreeView`](@ref), and the table leaves out the items
   that do not meet it.
@@ -81,13 +81,13 @@ and a script can write them too:
   `"pulse DESC, label"` (see [`query`](@ref)). With `sort=""`, the rows have the order of
   the input.
 
-`output(workspace, table)` gives `(; first, total, names, cells)`: `cells` is the table of the items from `first` on
+`output(workspace, table)` gives `(; total, names, cells)`: `cells` is the table of the items in `range`
 with the columns asked for, `names` holds the names of all the columns, and `total` is the number of all the
 items. A read takes the time of the cells that it gives. An item that is not computed yet has the label and the metadata of its
 latest version that has a result, and an id that the workspace does not have has empty cells.
 
 ```julia
-output(workspace, MetadataTable(; first=1, count=30, columns=["label", "pulse"], sort="pulse DESC, label")).cells
+output(workspace, MetadataTable(; range=1:30, columns=["label", "pulse"], sort="pulse DESC, label")).cells
 visualize!(workspace, MetadataTable(; selection=selection(tree), hidden=["id", "groups"]); id="metadata")
 write!(workspace, "view/metadata/state/order", ["label", "device"])
 write!(workspace, "view/metadata/state/sort", "pulse DESC, label")
@@ -96,8 +96,7 @@ write!(workspace, "view/metadata/state/sort", "pulse DESC, label")
 Base.@kwdef struct MetadataTable <: AbstractView
     items::Union{Nothing,ViewInput} = nothing
     selection::SelectionOutput{AbstractDataItem} = SelectionOutput{AbstractDataItem}()
-    first::Int = 1
-    count::Int = 100
+    range::UnitRange{Int} = 1:100
     columns::Vector{String} = String[]
     filter::String = ""
     sort::String = ""
@@ -108,13 +107,13 @@ end
 DataBrowserAPI.kind(::Type{MetadataTable}) = :metadata
 DataBrowserAPI.label(::MetadataTable) = "Items"
 function DataBrowserAPI.output(workspace::Workspace, table::MetadataTable)
-    (; first, count, filter, sort) = table
+    (; range, filter, sort) = table
     version, given = published(workspace), table.items === nothing ? nothing : items(workspace, table.items)
     ## The items of an input have an order of their own, which no query has to find.
     found = given === nothing || !isempty(strip(sort)) || !isempty(strip(filter)) ?
-        page(workspace; first, count, filter, sort, given, shelf="all") : (; total=length(given), id=given[span(first, count, length(given))])
+        page(workspace; range, filter, sort, given, shelf="all") : (; total=length(given), id=given[within(range, length(given))])
     names = item_columns(workspace)
-    return (; first, found.total, names=String.(names), cells=TablePart(workspace, version, found.id, isempty(table.columns) ? names : Symbol.(table.columns)))
+    return (; found.total, names=String.(names), cells=TablePart(workspace, version, found.id, isempty(table.columns) ? names : Symbol.(table.columns)))
 end
 
 """
@@ -680,7 +679,7 @@ quickly: for work that takes long, such as drawing a figure, start a task with `
 
 ```julia
 subscription = subscribe(workspace, "view/metadata1/output") do revision
-    (; output) = read(workspace, "view/metadata1/output"; first=1, count=30)
+    (; output) = read(workspace, "view/metadata1/output"; range=1:30)
     # draw output.cells
 end
 close(subscription)
@@ -1214,6 +1213,10 @@ whether a later value is on its way.
 | `metadata` | one row for each metadata key, with whether its values are numbers (`number`) and whether they have a `range`, as numbers and dates do | `:table` |
 | `grouptypes` | one row for each kind of the groups of the workspace, sorted by `label`: the `kind` that the state `groupby` of a [`TreeView`](@ref) names, its `label` in the browser, and `groupby`, whether the project groups by it | `:table` |
 
+A read of a list of the workspace, such as `errors`, `inbox` or an input of items, takes `range`,
+the positions of the entries to give, counted from 1, and `columns`, the names of the columns:
+`read(workspace, "errors"; range=1:10, columns=["id", "summary"])`.
+
 **The kinds of value.** The kind comes from the type of the value. Every range counts from 1, and
 a request without a range asks for the whole value.
 
@@ -1254,11 +1257,9 @@ value cannot be cast. `type` and `representations` still describe the value itse
 read(workspace, "view/data1/input/items"; path=["map 3", "data"], as="table", rows=1:30)
 ```
 
-**The items of an input.** A read of the items takes `first`, the position of the first item to
-give, counted from 1, `count`, the number of items, and `columns`, as the output of a
-[`TreeView`](@ref) does. Without `count`, it gives every item from `first` on. A reply of the kind
-`:items` holds `table`, a [`TablePart`](@ref) with one entry for each item asked for and one column
-for each name in `columns`, and `total`, the number of items of the input. The columns are `id`, `label`, `groups`, `tags` and one for each
+**The items of an input.** A reply of the kind `:items` holds `table`, a [`TablePart`](@ref) with
+one entry for each item in `range` and one column for each name in `columns`, and `total`, the
+number of items of the input. The columns are `id`, `label`, `groups`, `tags` and one for each
 metadata key of the workspace, and the column `readiness`, which
 holds `"CURRENT"`, `"WORKING"`, `"UNPROCESSED"`, `"OUTDATED"` or `"FAILED"` (see [`readiness`](@ref)).
 A read gives only the items and the columns asked for, in the order of the input.
@@ -1273,7 +1274,7 @@ workspace does not have shows empty cells.
 values to the states of the view, for this read alone, and each other state has the value written last:
 
 ```julia
-read(workspace, "view/metadata/output"; first=1, count=30, columns=["label", "pulse"], sort="pulse DESC, label").output.cells
+read(workspace, "view/metadata/output"; range=1:30, columns=["label", "pulse"], sort="pulse DESC, label").output.cells
 ```
 
 The address gets a new revision when an item of an input of the view changes, or when any item of the workspace changes for a
@@ -1332,12 +1333,11 @@ the computations change, so a read takes the time of the number of types.
 `id`, the id of the item that it gives, or of the source item that it reads. Its other columns
 are `call`, `"read"`, `"process"` or `"evaluate"`; `summary`, the error: the second line of the
 message, after the line that names the call; and `message`, the whole message, with the stack trace. A read
-of a range of rows takes the time of these rows, after a change of the errors orders them again.
+of a range of errors takes the time of these errors, after a change of the errors orders them again.
 
 **The inbox and the failed reads.** The address `inbox` gives the source items whose read has
 given no result yet, and the address `failed` those whose read failed, as a reply of the kind
-`:items`, with the columns of the items of a [`TreeView`](@ref), in the order of the source. A read takes `first`,
-`count` and `columns`, as a read of the items of an input does. A tree shows the source items of neither, unless its state `failed` says
+`:items`, with the columns of the items of a [`TreeView`](@ref), in the order of the source. A tree shows the source items of neither, unless its state `failed` says
 so. A read takes the time of the items that it gives, and after a change
 of the list, of the length of the list.
 
@@ -1373,7 +1373,7 @@ the value, with these exceptions:
   the items that change. A view with items of its own sorts them again after a change;
 - the first read of the data of an item reads the whole item from its store.
 """
-function read(workspace::Workspace, address::AbstractString; path=(), rows=nothing, columns=nothing, asked...)
+function read(workspace::Workspace, address::AbstractString; path=(), columns=nothing, asked...)
     ## A file of the project needs nothing of the workspace.
     file = file_address(address)
     file === nothing || return read_file(workspace, file, revision(workspace, file); asked...)
@@ -1386,23 +1386,23 @@ function read(workspace::Workspace, address::AbstractString; path=(), rows=nothi
     ## a later revision and read again.
     at = revision(workspace, address)
     found, working = if address in FIXED_ADDRESSES
-        read_address(workspace, Val(Symbol(address)); rows, columns, asked...), false
+        read_address(workspace, Val(Symbol(address)); columns, asked...), false
     else
-        read_view(workspace, address; path, rows, columns, asked...)
+        read_view(workspace, address; path, columns, asked...)
     end
     return merge(found, (; revision=at, working))
 end
 
 # The addresses of the workspace that hold one value each, which a method of `read_address` reads:
-# `read_address(workspace, Val(:status); rows, columns, asked...)` gives the reply to a read of
+# `read_address(workspace, Val(:status); columns, asked...)` gives the reply to a read of
 # `status`, without `revision` and `working`.
 const FIXED_ADDRESSES = ("views", "viewtypes", "layout", "config", "status", "types", "errors", "timeline", "inbox", "failed",
     "tags", "grouptypes", "metadata")
 
-function read_address(workspace::Workspace, ::Val{:views}; rows=nothing, columns=nothing, _...)
+function read_address(workspace::Workspace, ::Val{:views}; range=nothing, columns=nothing, _...)
     views = workspace.views
     declared = @lock views.lock [x => views.views[x] for x in views.order]
-    total, declared = length(declared), declared[within(rows, length(declared))]
+    total, declared = length(declared), declared[within(range, length(declared))]
     addresses(x, view, asked) = Dict{String,String}(String(field.name) => field_address(x, field)
         for field in view_fields(view) if field.role === asked && field.value !== nothing)
     labels = @lock views.lock String[view_label(views, x) for (x, _) in declared]
@@ -1417,7 +1417,7 @@ function read_address(workspace::Workspace, ::Val{:views}; rows=nothing, columns
     return (; kind=:views, table=TablePart(table, columns === nothing ? collect(Symbol, keys(table)) : Symbol.(columns)), total)
 end
 
-function read_address(workspace::Workspace, ::Val{:viewtypes}; rows=nothing, columns=nothing, _...)
+function read_address(workspace::Workspace, ::Val{:viewtypes}; range=nothing, columns=nothing, _...)
     views = workspace.views
     ## The concrete subtypes of `AbstractView`, in every loaded module, that `kind` names and
     ## that their keyword constructor makes with no arguments. A script may have defined the
@@ -1435,18 +1435,18 @@ function read_address(workspace::Workspace, ::Val{:viewtypes}; rows=nothing, col
     ## The view types that clients described follow, by their names.
     described = @lock views.lock sort!([String(view.kind) => name for (name, view) in views.described])
     types = [types; described]
-    return part((; type=last.(types), kind=first.(types)); rows, columns)
+    return part((; type=last.(types), kind=first.(types)); rows=range, columns)
 end
 
-function read_address(workspace::Workspace, ::Val{:layout}; rows=nothing, columns=nothing, asked...)
+function read_address(workspace::Workspace, ::Val{:layout}; columns=nothing, asked...)
     value = @lock workspace.views.lock get(workspace.views.values, "layout", missing)
     return part(value === missing ? missing : JSON.json(value); asked...)
 end
 
-read_address(workspace::Workspace, ::Val{:config}; rows=nothing, columns=nothing, asked...) =
+read_address(workspace::Workspace, ::Val{:config}; columns=nothing, asked...) =
     part(JSON.json(settings(workspace.config)); asked...)
 
-function read_address(workspace::Workspace, ::Val{:status}; rows=nothing, columns=nothing, asked...)
+function read_address(workspace::Workspace, ::Val{:status}; columns=nothing, asked...)
     ## The errors are counted, not listed: the address `errors` lists them.
     version = @atomic workspace.items.version
     _, label, _, busy, _ = activity(workspace, version.counts, !isempty(version.errors))
@@ -1460,7 +1460,7 @@ function read_address(workspace::Workspace, ::Val{:status}; rows=nothing, column
         cache=workspace.stores.cache_values.bytes[])); asked...)
 end
 
-function read_address(workspace::Workspace, ::Val{:types}; rows=nothing, columns=nothing, _...)
+function read_address(workspace::Workspace, ::Val{:types}; range=nothing, columns=nothing, _...)
     ## The types of one name, as the stages of a registration of DataBrowserRecipes, share a row.
     types = Pair{String,TypeCounts}[]
     for (T, x) in published(workspace).types
@@ -1478,10 +1478,10 @@ function read_address(workspace::Workspace, ::Val{:types}; rows=nothing, columns
         read=Int[settled(x.reads) for (_, x) in types], reads=Int[sum(x.reads) for (_, x) in types],
         processed=Int[settled(x.processes) for (_, x) in types], processes=Int[sum(x.processes) for (_, x) in types],
         failed=Int[x.reads[Int(ERRORED) + 1] + x.processes[Int(ERRORED) + 1] for (_, x) in types],
-        seconds=Float64[x.seconds for (_, x) in types], jobs=Int[x.jobs for (_, x) in types]); rows, columns)
+        seconds=Float64[x.seconds for (_, x) in types], jobs=Int[x.jobs for (_, x) in types]); rows=range, columns)
 end
 
-function read_address(workspace::Workspace, ::Val{:errors}; rows=nothing, columns=nothing, _...)
+function read_address(workspace::Workspace, ::Val{:errors}; range=nothing, columns=nothing, _...)
     views, errors = workspace.views, published(workspace).errors
     ## The list is ordered again only after the errors changed.
     order = @lock views.lock begin
@@ -1489,7 +1489,7 @@ function read_address(workspace::Workspace, ::Val{:errors}; rows=nothing, column
             (views.failures = errors => last.(sort!([(first(x), c) for (c, x) in errors])))
         last(views.failures)
     end
-    shown = order[within(rows, length(order))]
+    shown = order[within(range, length(order))]
     kinds = workspace.catalog.kind
     cells = (; id=String[first(errors[c]) for c in shown],
         call=String[kinds[c] == READ ? "read" : kinds[c] in (EVALUATE, ASSIGNED) ? "evaluate" : "process" for c in shown],
@@ -1498,31 +1498,29 @@ function read_address(workspace::Workspace, ::Val{:errors}; rows=nothing, column
     return (; kind=:table, table, total=length(order), columns=String.(collect(keys(cells))))
 end
 
-function read_address(workspace::Workspace, ::Val{:timeline}; rows=nothing, columns=nothing, _...)
+function read_address(workspace::Workspace, ::Val{:timeline}; range=nothing, columns=nothing, _...)
     ## One row for each second of the last 10 minutes, oldest first; see `Window`.
     recorded = windows(workspace.timeline)
     cells = NamedTuple{fieldnames(Window)}(Tuple([getfield(x, name) for x in recorded] for name in fieldnames(Window)))
-    return part(cells, Val(:table); rows, columns)
+    return part(cells, Val(:table); rows=range, columns)
 end
 
 # The source items whose read has given no result yet, or whose read failed, in the order of the source.
-read_address(workspace::Workspace, ::Val{:inbox}; first=1, count=nothing, columns=nothing, _...) =
-    read_shelf(workspace, "inbox", first, count, columns)
-read_address(workspace::Workspace, ::Val{:failed}; first=1, count=nothing, columns=nothing, _...) =
-    read_shelf(workspace, "failed", first, count, columns)
-function read_shelf(workspace::Workspace, shelf::String, at::Integer, count, columns)
-    shown = page(workspace; shelf, id="/$shelf", first=at, count)
+read_address(workspace::Workspace, ::Val{:inbox}; range=nothing, columns=nothing, _...) = read_shelf(workspace, "inbox", range, columns)
+read_address(workspace::Workspace, ::Val{:failed}; range=nothing, columns=nothing, _...) = read_shelf(workspace, "failed", range, columns)
+function read_shelf(workspace::Workspace, shelf::String, range, columns)
+    shown = page(workspace; shelf, id="/$shelf", range)
     return (; kind=:items, table=tree_items(workspace, shown, something(columns, ())), shown.total)
 end
 
-function read_address(workspace::Workspace, ::Val{:tags}; rows=nothing, columns=nothing, _...)
+function read_address(workspace::Workspace, ::Val{:tags}; range=nothing, columns=nothing, _...)
     ## The tags of the workspace, with the highest priority first.
     sorted = sort((@atomic workspace.shared).tags.catalog; by=tag -> -tag.priority)
     return part((; name=String[tag.name for tag in sorted], color=String["#" * bytes2hex(collect(tag.color)) for tag in sorted],
-        priority=Int[tag.priority for tag in sorted]); rows, columns)
+        priority=Int[tag.priority for tag in sorted]); rows=range, columns)
 end
 
-function read_address(workspace::Workspace, ::Val{:grouptypes}; rows=nothing, columns=nothing, _...)
+function read_address(workspace::Workspace, ::Val{:grouptypes}; range=nothing, columns=nothing, _...)
     ## The kinds of the groups of the workspace, each with whether the project groups by it.
     types = read_tables(written_table(workspace)) do run, _
         run("SELECT kind, bool_or(groupby) AS groupby FROM states WHERE kind IS NOT NULL AND id IN (SELECT group_id FROM members) GROUP BY kind")
@@ -1530,33 +1528,33 @@ function read_address(workspace::Workspace, ::Val{:grouptypes}; rows=nothing, co
     named = Dict(String(kind) => DataBrowserAPI.kind_label(workspace.project, Symbol(kind)) for kind in types.kind)
     kinds = sort!(collect(keys(named)); by=kind -> named[kind])
     on = Dict(zip(String.(types.kind), types.groupby))
-    return part((; kind=kinds, label=String[named[kind] for kind in kinds], groupby=Bool[on[kind] for kind in kinds]); rows, columns)
+    return part((; kind=kinds, label=String[named[kind] for kind in kinds], groupby=Bool[on[kind] for kind in kinds]); rows=range, columns)
 end
 
-function read_address(workspace::Workspace, ::Val{:metadata}; rows=nothing, columns=nothing, _...)
+function read_address(workspace::Workspace, ::Val{:metadata}; range=nothing, columns=nothing, _...)
     ## The metadata keys in alphabetical order, each with whether its values have a range: whether
     ## Julia reads them from text and compares them, as numbers and dates.
     types = Dict(metadata_types(workspace))
     names = sort!(collect(keys(types)))
     ranged(T) = T <: Real || !(T <: AbstractString) && isconcretetype(T) && hasmethod(tryparse, Tuple{Type{T},String}) && hasmethod(isless, Tuple{T,T})
-    return part((; key=String.(names), number=Bool[types[name] <: Real for name in names], range=Bool[ranged(types[name]) for name in names]); rows, columns)
+    return part((; key=String.(names), number=Bool[types[name] <: Real for name in names], range=Bool[ranged(types[name]) for name in names]); rows=range, columns)
 end
 
 # The reply to a read of an address of a view, and whether a later value is on its way: the view
 # itself, its label, its output, or one of its fields.
-function read_view(workspace::Workspace, address::AbstractString; path=(), rows=nothing, columns=nothing, asked...)
+function read_view(workspace::Workspace, address::AbstractString; path=(), columns=nothing, asked...)
     views, at = workspace.views, view_address(address)
     x = at === nothing || at.name !== Symbol("") ? nothing : @lock views.lock viewed(views, address, at.part)
-    x === nothing || return read_view(workspace, x, Val(at.part); rows, columns, asked...), false
+    x === nothing || return read_view(workspace, x, Val(at.part); columns, asked...), false
     view, name = @lock views.lock located(views, address)
-    return read_field(workspace, address, view_field(view, name).value; path, rows, columns, asked...)
+    return read_field(workspace, address, view_field(view, name).value; path, columns, asked...)
 end
 read_view(workspace::Workspace, x::String, ::Val{:view}; _...) =
     (; kind=:view, view=@lock(workspace.views.lock, stored(workspace, x)))
-read_view(workspace::Workspace, x::String, ::Val{:label}; rows=nothing, columns=nothing, asked...) =
+read_view(workspace::Workspace, x::String, ::Val{:label}; columns=nothing, asked...) =
     part(@lock(workspace.views.lock, view_label(workspace.views, x)); asked...)
-function read_view(workspace::Workspace, x::String, ::Val{:output}; rows=nothing, columns=nothing, asked...)
-    state = (; (found for found in pairs((; rows, columns)) if found.second !== nothing)..., asked...)
+function read_view(workspace::Workspace, x::String, ::Val{:output}; columns=nothing, asked...)
+    state = (; (found for found in pairs((; columns)) if found.second !== nothing)..., asked...)
     return (; kind=:output, output=compute_output(workspace, x, state))
 end
 
@@ -1578,16 +1576,15 @@ read_field(workspace::Workspace, address::AbstractString, input::ViewInput; path
 
 # The items of `input`, or with a `path` that starts with the id of an item, its subitems or a part
 # of its data or its metadata; and whether a later value is on its way, as while the item loads.
-function read_items(workspace::Workspace, address::AbstractString, input::ViewInput; path=(), first=1, count=nothing, columns=nothing, asked...)
+function read_items(workspace::Workspace, address::AbstractString, input::ViewInput; path=(), range=nothing, columns=nothing, asked...)
     length(path) == 2 && path[2] == "subitems" && return subitems(workspace, path[1]), false
     if !isempty(path)
         item = loaded(workspace, address, path[1])
         item === nothing && return part(missing), true
-        return part(something(item); path=path[2:end], columns, asked...), false
+        return part(something(item); path=path[2:end], range, columns, asked...), false
     end
     version, ids = published(workspace), items(workspace, input)
-    shown = within(first:(count === nothing ? length(ids) : first + count - 1), length(ids))
-    return (; kind=:items, table=TablePart(workspace, version, ids[shown],
+    return (; kind=:items, table=TablePart(workspace, version, ids[within(range, length(ids))],
         columns === nothing ? item_columns(workspace) : Symbol.(columns)), total=length(ids)), false
 end
 
@@ -1600,9 +1597,9 @@ DataBrowserAPI.output) of its type computes it. Each state has the value written
 table, and a [`MetadataTable`](@ref) the cells of some of them:
 
 ```julia
-output(workspace, TreeView(; first=101, count=50, sort="pulse DESC"))    # a view that no window shows
+output(workspace, TreeView(; range=101:150, sort="pulse DESC"))         # a view that no window shows
 tree = visualize!(workspace, TreeView(); id="tree")
-output(tree; first=101, count=50)                                        # with the sort and the filter of the window
+output(tree; range=101:150)                                             # with the sort and the filter of the window
 ```
 
 A window reads the same output at the address `view/<id>/output`, and gives its states in the same way.
@@ -1617,10 +1614,10 @@ DataBrowserAPI.output(view::ViewHandle; state...) = compute_output(view.workspac
 # with its revision. Two windows that read the view with the same values share one result:
 #
 # ```text
-#     window 1: first=1, count=40 ──┐
-#                                   ├─▶ Computation(view_output, OutputOf("tree", TreeView(first=1, count=40)))
-#     window 2: first=1, count=40 ──┘                     │
-#     window 3: first=41, count=40 ───▶ another computation, with its own result
+#     window 1: range=1:40 ──┐
+#                            ├─▶ Computation(view_output, OutputOf("tree", TreeView(range=1:40)))
+#     window 2: range=1:40 ──┘                     │
+#     window 3: range=41:80 ───▶ another computation, with its own result
 # ```
 #
 # The revision of the computation follows the code of the method `output` of the view, the values of
@@ -2225,6 +2222,10 @@ const SETTINGS_LOCK = ReentrantLock()
 # order.
 struct ViewStyle <: StructUtils.StructStyle end
 StructUtils.dictlike(::ViewStyle, ::Type{<:AbstractVector{<:Pair}}) = false
+# A range of positions, such as the state `range` of a `TreeView`, is the list `[first, last]` that
+# a client sends for any range: `first` counts from 0, and `last` is left out, so `[0, 100]` is `1:100`.
+StructUtils.make(::ViewStyle, ::Type{UnitRange{Int}}, x::AbstractVector) =
+    (Int(x[1]) + 1):Int(x[2]), StructUtils.defaultstate(ViewStyle())
 
 # The name of a type or a function with the modules that hold it, such as "DataBrowserAPI.Link",
 # which `named` finds again.
@@ -2251,6 +2252,8 @@ function stored(value)
     return Dict{String,Any}(string(key) => stored(field) for (key, field) in fields if field !== nothing && field !== missing)
 end
 
+# A range as a client sends it, which `StructUtils.make` reads back.
+stored(range::UnitRange{Int}) = Any[first(range) - 1, last(range)]
 # The field of a view that holds a selection has a type of its own, so its table needs no `type`.
 stored(view::ClientView) = Dict{String,Any}("described" => view.type)
 stored(output::SelectionOutput) = Dict{String,Any}("id" => output.id, "start" => output.start)

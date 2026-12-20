@@ -466,14 +466,14 @@ the data of the selected items and the metadata of the fixed ones.
 """
 function client!(ws, selected, fixed)
     foreach(address -> Workspace.read(ws, address), ("layout", "views", "status"))
-    Workspace.read(ws, "view/tree/output"; count=TREE_ROWS)
-    for state in ("first", "expanded", "failed", "collapsed", "sort", "groupby", "filter")
+    Workspace.read(ws, "view/tree/output"; range=1:TREE_ROWS)
+    for state in ("range", "expanded", "failed", "collapsed", "sort", "groupby", "filter")
         Workspace.read(ws, "view/tree/state/$state")
     end
     Workspace.read(ws, "view/tree/selection")
     foreach(address -> Workspace.read(ws, address), ("grouptypes", "tags", "metadata"))
-    Workspace.read(ws, "failed"; count=0)
-    Workspace.read(ws, "inbox"; count=TREE_ROWS)
+    Workspace.read(ws, "failed"; range=1:0)
+    Workspace.read(ws, "inbox"; range=1:TREE_ROWS)
     ## The two plots of the selected items, and the plot of the metadata of the fixed items.
     foreach(API.data, Workspace.materialize_items(ws, selected))
     ws[fixed]

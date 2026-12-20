@@ -11,7 +11,7 @@
 #                                                          now, and again at each new revision
 #     {op: "unsubscribe", id}                           ─▶
 #     {op: "read", id, address: A,
-#      part: {path: [...], rows: [first, last], ...}}   ─▶
+#      part: {path: [...], range: [first, last], ...}}  ─▶
 #                                                       ◀─ {revision: N, working: B, kind: K, ...}
 #     {op: "write", address: A, value: V}               ─▶
 #     {op: "request", id, address: A,
@@ -39,15 +39,15 @@
 # can hold, and a read returns that value as JSON text.
 #
 # A read gives a part of a value of any type. `part` is an open map: its fields are the keyword
-# arguments of `read` of DataBrowserCore, which name the part: `path`, `rows`, `first`, `count`,
-# `columns`, `sort`, `ranges`, `range`, `fields` and `mime`. A table takes `rows`, and a list of
-# items, such as the inbox, takes `first`, counted from 1, and `count`. The answer is an open map
-# too: beside `revision` and `working`, it holds `kind`, the kind of the value, and the fields that
-# `read` returns for that kind. For the output of a view, at `view/<id>/output`, the other fields of `part` are values
-# of its states, such as `first` and `count`, for this read alone. Four things differ from Julia:
+# arguments of `read` of DataBrowserCore, which name the part: `path`, `range`, `rows`, `columns`,
+# `sort`, `ranges`, `fields` and `mime`. A list, such as `errors` or the inbox, takes `range`, and a
+# table that is the data of an item takes `rows`. The answer is an open map too: beside `revision`
+# and `working`, it holds `kind`, the kind of the value, and the fields that `read` returns for that
+# kind. For the output of a view, at `view/<id>/output`, the other fields of `part` are values of
+# its states, such as `range`, for this read alone. Four things differ from Julia:
 #
 # - A range is `[first, last]`, where `first` counts from 0 and `last` is left out, or
-#   `[first, last, step]`. So `rows: [0, 30]` asks for the first 30 rows.
+#   `[first, last, step]`. So `range: [0, 30]` asks for the first 30 entries.
 # - `table` is a MessagePack binary field that holds the rows as an Arrow IPC stream. A column
 #   whose cells have several types, such as numbers and strings, holds the JSON text of each cell,
 #   and its Arrow field has the metadata `json`.

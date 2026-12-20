@@ -53,7 +53,7 @@ Base.set_active_project(joinpath(mktempdir(), "Project.toml"))
         first = take!(revisions)
         W.select!(tree, ["w2", "w1"])
         @test take!(revisions) > first
-        found = read(workspace, input; first=1, count=1, columns=[:id, :lot])
+        found = read(workspace, input; range=1:1, columns=[:id, :lot])
         @test W.Tables.columntable(found.table) == (id=["w2"], lot=["Lw2"])
         @test found.total == 2
 
@@ -64,7 +64,7 @@ Base.set_active_project(joinpath(mktempdir(), "Project.toml"))
         W.write!(workspace, "view/table/selection", ["w1"])
         @test take!(woken) > first
         @test read(workspace, "view/linked/input/items").table.id == ["w1"]
-        @test read(workspace, "view/table/state/first").value == 1
+        @test read(workspace, "view/table/state/range").values == 1:100
 
         # A new result of `w2` gives a new revision to the input that holds `w2`, and none to the
         # input that holds `w1` alone.
@@ -81,14 +81,14 @@ Base.set_active_project(joinpath(mktempdir(), "Project.toml"))
 
         # A read with `sort`, a SQL ORDER BY, gives the items in its order.
         sorted = W.visualize!(workspace, W.MetadataTable(; items=FixedItems(["w2", "w1"])); id="sorted")
-        @test DataBrowserAPI.output(sorted; count=1, sort="lot").cells.id == ["w1"]
+        @test DataBrowserAPI.output(sorted; range=1:1, sort="lot").cells.id == ["w1"]
         @test DataBrowserAPI.output(sorted; sort="lot DESC").cells.id == ["w2", "w1"]
 
         # A view without an id gets an id that no view has.
         metadata = W.visualize!(workspace, W.MetadataTable(); id="metadata7")
         # Every item, sorted, a page at a time.
         all_items = DataBrowserAPI.output(metadata; columns=["label"])
-        page = DataBrowserAPI.output(metadata; first=2, count=2, columns=["label"], sort="label DESC")
+        page = DataBrowserAPI.output(metadata; range=2:3, columns=["label"], sort="label DESC")
         @test page.total == all_items.total && page.cells.label == sort(all_items.cells.label; rev=true)[2:3]
         # Its kind and the smallest number free among the views of that kind; a view removed in
         # this session keeps its id, for a client that adds it again.
@@ -270,7 +270,7 @@ end
     try
         W.visualize!(workspace, W.MetadataTable(; items=Link("other", :selection)); id="table")
         W.write!(workspace, "view/table/selection", ["w1"])
-        W.write!(workspace, "view/table/state/first", 120)
+        W.write!(workspace, "view/table/state/range", 120:219)
         W.visualize!(workspace, W.TableView(; items=Computed(lots, FixedItems(["w1"]), Link("table", :selection))); id="lots")
         W.write!(workspace, "view/table/state/widths", Dict("lot" => 200))
         # The layout has a revision for each write.
@@ -289,13 +289,13 @@ end
         @test views.id == ["table", "lots"]
         @test views.inputs[1]["items"] == "view/table/input/items"
         @test read(workspace, "view/table/selection").values == ["w1"]
-        @test read(workspace, "view/table/state/first").value == 120
+        @test read(workspace, "view/table/state/range").values == 120:219
         @test only(read(workspace, "view/table/state/widths").fields) == (name="lot", kind=:scalar, summary="Float64", value=200.0)
         @test read(workspace, "view/table/state/hidden").values == ["id", "readiness"]
         @test JSON.parse(read(workspace, "layout").text) == Dict("split" => "row", "windows" => ["table", nothing])
         # A view declared again under its id keeps the values.
         W.visualize!(workspace, W.MetadataTable(); id="table")
-        @test read(workspace, "view/table/state/first").value == 120
+        @test read(workspace, "view/table/state/range").values == 120:219
     finally
         W.close_workspace!(workspace)
         Base.set_active_project(ENVIRONMENT)

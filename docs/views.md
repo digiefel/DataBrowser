@@ -110,8 +110,8 @@ DataBrowser provides these view types:
 
 | View type | Kind | Input | Output | State |
 | --- | --- | --- | --- | --- |
-| `MetadataTable` | `:metadata` | `items` | `selection` | `first`, `count`, `columns`, `filter`, `widths`, `order`, `hidden`, `sort` |
-| `TreeView` | `:tree` | | `selection` | `first`, `count`, `columns`, `group`, `expanded`, `failed`, `groupby`, `sort`, `filter`, `collapsed` |
+| `MetadataTable` | `:metadata` | `items` | `selection` | `range`, `columns`, `filter`, `widths`, `order`, `hidden`, `sort` |
+| `TreeView` | `:tree` | | `selection` | `range`, `columns`, `group`, `expanded`, `failed`, `groupby`, `sort`, `filter`, `collapsed` |
 | `PlotView` | `:plot` | `items` | | `plot`, `plots`, `limits`, `file` |
 | `SmartView` | `:smart` | `items` | `selection` | `views`, `expanded` |
 | `TableView` | `:table` | `items` | `selection` | |
@@ -349,7 +349,7 @@ For the view `metadata` of the example:
 | `view/metadata/input/items` | the items of the input, one row for each | the input has other items, or one of its items gets a new result, label, tags or metadata |
 | `view/metadata/output` | what the view shows | an input of the view gets a new revision, or one of its states is written; for a view without inputs, any item of the workspace changes |
 | `view/metadata/selection` | the ids of the items selected in the table | the selection changes, in this view, another view that shares it, or a script |
-| `view/metadata/state/first` | the value that the view wrote last, `1` at first | the view writes it |
+| `view/metadata/state/range` | the value that the view wrote last, `1:100` at first | the view writes it |
 | `view/metadata/label` | the label of the view: the one written last, else the one given to `visualize!`, else the name that `DataBrowserAPI.label` gives for the view, such as `Items` or the name of the plot that a plot view draws | a client writes it, or the default name changes with a state |
 
 A change of a selection also gives a new revision to each input that follows it: in the example,
@@ -361,12 +361,12 @@ a click in the tree gives `view/plot/input/items` a new revision.
 view say what to compute, so a script can get any part of a tree or a table, with no window:
 
 ```julia
-found = output(workspace, TreeView(; first=1, count=50, sort="label DESC"))
+found = output(workspace, TreeView(; range=1:50, sort="label DESC"))
 found.items.label    # the labels of the first 50 items of the tree, at most
 found.total          # the number of all the items that the tree shows
 
-output(workspace, MetadataTable(; count=30, columns=["id", "device"], sort="device, label DESC")).cells
-output(workspace, MetadataTable(; count=30, sort="lower(label)")).cells    # without regard to case
+output(workspace, MetadataTable(; range=1:30, columns=["id", "device"], sort="device, label DESC")).cells
+output(workspace, MetadataTable(; range=1:30, sort="lower(label)")).cells    # without regard to case
 ```
 
 `sort` is the text of a SQL `ORDER BY`, and `filter` a SQL condition, over a table of the items with the columns `id`, `label`
@@ -377,7 +377,7 @@ window, and a keyword gives another one for this call alone:
 
 ```julia
 output(tree).total                             # as the window shows the tree now
-output(tree; first=101, count=50).items        # the next items, with the same sort and filter
+output(tree; range=101:150).items             # the next items, with the same sort and filter
 ```
 
 A window reads the same output at the address `view/<id>/output`. Each output is a computation that the workspace
@@ -399,13 +399,13 @@ client does.
 
 `read(workspace, address; asked...)` reads a part of the value at an address. The value is any
 Julia value, and the reply names its *kind* in `kind`, which says what a part is. The items of an
-input have the kind `:items`: a read takes `first`, the position of the first item, counted
-from 1, and `count`, the number of items, and the reply holds these items as `table`, a
+input have the kind `:items`: a read takes `range`, the positions of the items, counted from 1,
+and the reply holds these items as `table`, a
 [`TablePart`](@ref) with one vector for each column, and the number of items of the input as
 `total`. Every reply also holds the revision that the part shows as `revision`.
 
 ```julia
-found = read(workspace, "view/metadata/input/items"; first=1, count=30, columns=["id", "label"])
+found = read(workspace, "view/metadata/input/items"; range=1:30, columns=["id", "label"])
 found.table.label    # the labels of the first 30 items, at most
 found.total          # the number of items of the input
 ```
