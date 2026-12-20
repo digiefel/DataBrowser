@@ -39,10 +39,11 @@
 # can hold, and a read returns that value as JSON text.
 #
 # A read gives a part of a value of any type. `part` is an open map: its fields are the keyword
-# arguments of `read` of DataBrowserCore, which name the part: `path`, `rows`, `columns`, `sort`,
-# `ranges`, `range`, `fields` and `mime`. The answer is an open map too: beside `revision` and
-# `working`, it holds `kind`, the kind of the value, and the fields that `read` returns for that
-# kind. For the output of a view, at `view/<id>/output`, the other fields of `part` are values
+# arguments of `read` of DataBrowserCore, which name the part: `path`, `rows`, `first`, `count`,
+# `columns`, `sort`, `ranges`, `range`, `fields` and `mime`. A table takes `rows`, and a list of
+# items, such as the inbox, takes `first`, counted from 1, and `count`. The answer is an open map
+# too: beside `revision` and `working`, it holds `kind`, the kind of the value, and the fields that
+# `read` returns for that kind. For the output of a view, at `view/<id>/output`, the other fields of `part` are values
 # of its states, such as `first` and `count`, for this read alone. Four things differ from Julia:
 #
 # - A range is `[first, last]`, where `first` counts from 0 and `last` is left out, or

@@ -47,13 +47,13 @@ Base.set_active_project(joinpath(mktempdir(), "Project.toml"))
         @test read(workspace, "views").table.id == ["tree", "table", "linked"]
 
         # A subscriber of the input gets a new revision when the selection changes.
-        rows = read(workspace, "views").table.inputs[2]["items"]
+        input = read(workspace, "views").table.inputs[2]["items"]
         revisions = Channel{Int}(Inf)
-        W.subscribe(revision -> put!(revisions, revision), workspace, rows)
+        W.subscribe(revision -> put!(revisions, revision), workspace, input)
         first = take!(revisions)
         W.select!(tree, ["w2", "w1"])
         @test take!(revisions) > first
-        found = read(workspace, rows; rows=1:1, columns=[:id, :lot])
+        found = read(workspace, input; first=1, count=1, columns=[:id, :lot])
         @test W.Tables.columntable(found.table) == (id=["w2"], lot=["Lw2"])
         @test found.total == 2
 

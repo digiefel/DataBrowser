@@ -1254,12 +1254,14 @@ value cannot be cast. `type` and `representations` still describe the value itse
 read(workspace, "view/data1/input/items"; path=["map 3", "data"], as="table", rows=1:30)
 ```
 
-**The items of an input.** A reply of the kind `:items` holds `table`, a [`TablePart`](@ref) with
-one row for each item in the range `rows` and one column for each name in `columns`, and `total`,
-the number of items of the input. The columns are `id`, `label`, `groups`, `tags` and one for each
+**The items of an input.** A read of the items takes `first`, the position of the first item to
+give, counted from 1, `count`, the number of items, and `columns`, as the output of a
+[`TreeView`](@ref) does. Without `count`, it gives every item from `first` on. A reply of the kind
+`:items` holds `table`, a [`TablePart`](@ref) with one entry for each item asked for and one column
+for each name in `columns`, and `total`, the number of items of the input. The columns are `id`, `label`, `groups`, `tags` and one for each
 metadata key of the workspace, and the column `readiness`, which
 holds `"CURRENT"`, `"WORKING"`, `"UNPROCESSED"`, `"OUTDATED"` or `"FAILED"` (see [`readiness`](@ref)).
-A read gives only the cells of the rows and the columns asked for, in the order of the input.
+A read gives only the items and the columns asked for, in the order of the input.
 
 This table is one way to show the items; the items
 themselves are reached by their ids. `read` never waits for an item: an item that is not computed
@@ -1334,8 +1336,8 @@ of a range of rows takes the time of these rows, after a change of the errors or
 
 **The inbox and the failed reads.** The address `inbox` gives the source items whose read has
 given no result yet, and the address `failed` those whose read failed, as a reply of the kind
-`:items`, with the columns of the items of a [`TreeView`](@ref), in the order of the source. A read takes `rows`
-and `columns`, as a table does. A tree shows the source items of neither, unless its state `failed` says
+`:items`, with the columns of the items of a [`TreeView`](@ref), in the order of the source. A read takes `first`,
+`count` and `columns`, as a read of the items of an input does. A tree shows the source items of neither, unless its state `failed` says
 so. A read takes the time of the items that it gives, and after a change
 of the list, of the length of the list.
 
@@ -1504,11 +1506,12 @@ function read_address(workspace::Workspace, ::Val{:timeline}; rows=nothing, colu
 end
 
 # The source items whose read has given no result yet, or whose read failed, in the order of the source.
-read_address(workspace::Workspace, ::Val{:inbox}; rows=nothing, columns=nothing, _...) = read_shelf(workspace, "inbox", rows, columns)
-read_address(workspace::Workspace, ::Val{:failed}; rows=nothing, columns=nothing, _...) = read_shelf(workspace, "failed", rows, columns)
-function read_shelf(workspace::Workspace, shelf::String, rows, columns)
-    shown = rows === nothing ? page(workspace; shelf, id="/$shelf") :
-        page(workspace; shelf, id="/$shelf", first=first(rows), count=length(rows))
+read_address(workspace::Workspace, ::Val{:inbox}; first=1, count=nothing, columns=nothing, _...) =
+    read_shelf(workspace, "inbox", first, count, columns)
+read_address(workspace::Workspace, ::Val{:failed}; first=1, count=nothing, columns=nothing, _...) =
+    read_shelf(workspace, "failed", first, count, columns)
+function read_shelf(workspace::Workspace, shelf::String, at::Integer, count, columns)
+    shown = page(workspace; shelf, id="/$shelf", first=at, count)
     return (; kind=:items, table=tree_items(workspace, shown, something(columns, ())), shown.total)
 end
 
@@ -1575,15 +1578,16 @@ read_field(workspace::Workspace, address::AbstractString, input::ViewInput; path
 
 # The items of `input`, or with a `path` that starts with the id of an item, its subitems or a part
 # of its data or its metadata; and whether a later value is on its way, as while the item loads.
-function read_items(workspace::Workspace, address::AbstractString, input::ViewInput; path=(), rows=nothing, columns=nothing, asked...)
-    length(path) == 2 && path[2] == "subitems" && return subitems(workspace, first(path)), false
+function read_items(workspace::Workspace, address::AbstractString, input::ViewInput; path=(), first=1, count=nothing, columns=nothing, asked...)
+    length(path) == 2 && path[2] == "subitems" && return subitems(workspace, path[1]), false
     if !isempty(path)
-        item = loaded(workspace, address, first(path))
+        item = loaded(workspace, address, path[1])
         item === nothing && return part(missing), true
-        return part(something(item); path=path[2:end], rows, columns, asked...), false
+        return part(something(item); path=path[2:end], columns, asked...), false
     end
     version, ids = published(workspace), items(workspace, input)
-    return (; kind=:items, table=TablePart(workspace, version, ids[within(rows, length(ids))],
+    shown = within(first:(count === nothing ? length(ids) : first + count - 1), length(ids))
+    return (; kind=:items, table=TablePart(workspace, version, ids[shown],
         columns === nothing ? item_columns(workspace) : Symbol.(columns)), total=length(ids)), false
 end
 

@@ -425,7 +425,7 @@ export default renderer('tree', (el, rt, view) => {
     draw()
   })
   rt.subscribe('failed', async () => {
-    const batch = await rt.read('failed', { rows: [0, 0] })
+    const batch = await rt.read('failed', { first: 1, count: 0 })
     failures = batch.kind === 'items' ? batch.total : 0
     drawBadge()
   })
@@ -436,14 +436,14 @@ export default renderer('tree', (el, rt, view) => {
   const inboxSpacer = inbox.querySelector<HTMLElement>('.tree-spacer')!
   const drawInbox = async () => {
     if (!inbox.hidden && !inboxList.clientHeight) return
-    const rows = around(inboxList, inboxList.scrollTop, LINE_HEIGHT)
-    const batch = await rt.read('inbox', { rows })
+    const visible = around(inboxList, inboxList.scrollTop, LINE_HEIGHT)
+    const batch = await rt.read('inbox', firstCount(...visible))
     if (batch.kind !== 'items') return
     inbox.hidden = batch.total === 0
     inbox.querySelector('.tree-separator')!.textContent = `Inbox (${batch.total.toLocaleString('en-US')})`
     inboxSpacer.style.height = `${batch.total * LINE_HEIGHT}px`
-    inboxLines.style.top = `${rows[0] * LINE_HEIGHT}px`
-    place(inboxLines, batch.table.toArray().map(toLine), rows[0])
+    inboxLines.style.top = `${visible[0] * LINE_HEIGHT}px`
+    place(inboxLines, batch.table.toArray().map(toLine), visible[0])
   }
   inboxList.onscroll = drawInbox
   // The inbox draws again once it has its height: when it opens, and when the tree shows again.

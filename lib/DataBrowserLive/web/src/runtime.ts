@@ -21,9 +21,12 @@ export type Span = [number, number] | [number, number, number]
  */
 export type Part = {
   path?: string[]
-  /** For a list: a table, the items of an input, the inbox or the failed reads. */
+  /** For a table: a range of its rows. */
   rows?: Span
-  /** For every list above: the names of the columns. */
+  /** For a list of items, such as the items of an input, the inbox or the failed reads: the position of the first item to give, counted from 1, and how many; `firstCount` makes both from a span. */
+  first?: number
+  count?: number
+  /** For a table or a list of items: the names of the columns. */
   columns?: string[]
   /** For an array: a range for each dimension, where null is the whole dimension. */
   ranges?: (Span | null)[]

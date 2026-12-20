@@ -399,12 +399,13 @@ client does.
 
 `read(workspace, address; asked...)` reads a part of the value at an address. The value is any
 Julia value, and the reply names its *kind* in `kind`, which says what a part is. The items of an
-input have the kind `:items`: the reply holds the rows asked for as `table`, a
+input have the kind `:items`: a read takes `first`, the position of the first item, counted
+from 1, and `count`, the number of items, and the reply holds these items as `table`, a
 [`TablePart`](@ref) with one vector for each column, and the number of items of the input as
 `total`. Every reply also holds the revision that the part shows as `revision`.
 
 ```julia
-found = read(workspace, "view/metadata/input/items"; rows=1:30, columns=["id", "label"])
+found = read(workspace, "view/metadata/input/items"; first=1, count=30, columns=["id", "label"])
 found.table.label    # the labels of the first 30 items, at most
 found.total          # the number of items of the input
 ```

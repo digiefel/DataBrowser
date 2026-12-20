@@ -17,7 +17,7 @@
 import './data.css'
 import { renderer, type View } from './renderer'
 import { rowSelection } from './rows'
-import { whole, type Part, type Reply, type Runtime } from './runtime'
+import { firstCount, whole, type Part, type Reply, type Runtime } from './runtime'
 
 const ITEMS = 20 // the number of items that a view shows
 
@@ -133,7 +133,7 @@ export function dataView(
 
   // One section for each item: its label and the type of its data, then the data.
   const list = async () => {
-    const reply = await rt.read(view.inputs.items, { rows: [0, ITEMS], columns: ['id', 'label'] })
+    const reply = await rt.read(view.inputs.items, { ...firstCount(0, ITEMS), columns: ['id', 'label'] })
     // The result of a computation that is no list of items is one value, which shows alone.
     const items = reply.kind === 'items' ? reply.table.toArray().map(row => ({ id: String(row.id), label: String(row.label), path: [String(row.id), 'data'] })) : [{ id: '', label: '', path: [] }]
     if (!shown.length || items.map(item => item.id).join('\n') !== shown.map(item => item.id).join('\n')) {
