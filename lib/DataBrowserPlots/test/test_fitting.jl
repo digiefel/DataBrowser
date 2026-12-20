@@ -66,7 +66,7 @@ axis(drawn) = only(filter(c -> c isa Axis, drawn.content))
         scales(color = (; categories = ["A" => "chip A", "B" => "chip B"]))
         legend(color = "$(:Chip) on $(:Wafer): $(round(value(contacts.Rc)))")
     end
-    legend = in_workspace((workspace, devices) -> only(filter(c -> c isa Legend, figure(plot, workspace, devices).content)), CHIPS)
+    legend = in_workspace((workspace, devices) -> only(filter(c -> c isa Legend, DataBrowserPlots.figure(plot, workspace, devices).content)), CHIPS)
     @test [entry.label[] for (_, entries) in legend.entrygroups[] for entry in entries] == ["chip A on WA: 300.0", "chip B on WB: 50.0"]
 end
 
@@ -82,13 +82,13 @@ counted_resistance(gap; Rc, Rsh) = (curve_calls[] += 1; resistance(gap; Rc, Rsh)
             legend(color = "$(round(value(contacts.Rc)))")
         end
         labels(drawn) = [entry.label[] for (_, entries) in only(filter(c -> c isa Legend, drawn.content)).entrygroups[] for entry in entries]
-        @test labels(figure(plot([:red, :blue]), workspace, devices)) == ["300.0", "50.0"]
+        @test labels(DataBrowserPlots.figure(plot([:red, :blue]), workspace, devices)) == ["300.0", "50.0"]
         curve_calls[] = 0
-        figure(plot([:green, :orange]), workspace, devices)
+        DataBrowserPlots.figure(plot([:green, :orange]), workspace, devices)
         @test curve_calls[] == 0
         # A new curve, R = Rc + Rsh * gap, gives each chip twice the Rc.
         @eval counted_resistance(gap; Rc, Rsh) = (curve_calls[] += 1; Rc + Rsh * gap)
-        @test labels(figure(plot([:red, :blue]), workspace, devices)) == ["600.0", "100.0"]
+        @test labels(DataBrowserPlots.figure(plot([:red, :blue]), workspace, devices)) == ["600.0", "100.0"]
     end
 end
 
@@ -107,7 +107,7 @@ end
     plot = @plot mapping(:gap, only(:data.R); color=:Chip) begin
         mapping(; color=nothing) * fit(resistance, (Rc=1.0, Rsh=1.0)) * visual(Lines)
     end
-    curve = in_workspace((workspace, devices) -> only(p for p in axis(figure(plot, workspace, devices)).scene.plots if p isa Lines)[1][], CHIPS)
+    curve = in_workspace((workspace, devices) -> only(p for p in axis(DataBrowserPlots.figure(plot, workspace, devices)).scene.plots if p isa Lines)[1][], CHIPS)
     @test first(curve) ≈ Point2f(5, 850)
 end
 
@@ -122,7 +122,7 @@ half_range(values) = (maximum(values) - minimum(values)) / 2
             mapping(result.gap, result.average, result.half_range) * visual(Errorbars)
             mapping(result.gap, result.count) * visual(Lines)
         end
-        drawn = figure(plot, workspace, devices)
+        drawn = DataBrowserPlots.figure(plot, workspace, devices)
         plots(type, drawn=drawn) = [p for p in axis(drawn).scene.plots if p isa type]
         @test sort(Tuple.(reduce(vcat, [p[1][] for p in plots(Scatter)]))) == [(5.0, 2.0), (5.0, 2.0), (10.0, 2.0), (10.0, 2.0)]
         @test length(plots(Errorbars)) == 2
@@ -130,13 +130,13 @@ half_range(values) = (maximum(values) - minimum(values)) / 2
         plot = @plot mapping(:gap, only(:data.R)) begin
             aggregate(average) * visual(Lines)
         end
-        @test Tuple.(only(plots(Lines, figure(plot, workspace, devices)))[1][]) == [(5.0, 2.0), (10.0, 2.0)]
+        @test Tuple.(only(plots(Lines, DataBrowserPlots.figure(plot, workspace, devices)))[1][]) == [(5.0, 2.0), (10.0, 2.0)]
         # Limits that remove every point leave nothing to draw.
         plot = @plot mapping(:gap, only(:data.R)) begin
             aggregate(average) * visual(Lines)
             scales(y = (; limits = (10, nothing)))
         end
-        @test_throws ErrorException figure(plot, workspace, devices)
+        @test_throws ErrorException DataBrowserPlots.figure(plot, workspace, devices)
     end
 end
 

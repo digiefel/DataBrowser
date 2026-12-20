@@ -10,7 +10,7 @@
 # on `workspace` instead.
 using DataBrowser
 # The functions that a client of the workspace calls, beside those of a project script.
-using DataBrowser: wait_workspace_idle!, Selection, selection, visualize!, TreeView, MetadataTable, PlotView, SmartView, TableView
+using DataBrowser: wait_workspace_idle!, Selection, selection, visualize!, TreeView, MetadataTable, MakieView, SmartView, TableView
 using CSV
 using DataFrames: DataFrame
 using Makie
@@ -44,7 +44,7 @@ files = sort(filter(x -> endswith(x, ".csv"), items(workspace)))
 # together with the tree, and the plot shows the selected items.
 tree = visualize!(workspace, TreeView(; selection=Selection(files)); id="tree")
 visualize!(workspace, MetadataTable(; selection=selection(tree)); id="metadata")
-visualize!(workspace, PlotView(; items=selection(tree)); id="plot")
+visualize!(workspace, MakieView(; items=selection(tree)); id="plot")
 # The view `data` shows the data of the selected items. The rows selected in it make one subitem of
 # each item, whose data the table `part` shows. Every window that shows the data of an item as a
 # table highlights the rows selected in it.

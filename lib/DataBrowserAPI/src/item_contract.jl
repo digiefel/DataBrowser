@@ -34,8 +34,16 @@ label(project::AbstractProject, item::AbstractDataItem)::String = label(item)
 
 label(item::AbstractDataItem)::String = id(item)
 
-"""Display name for one item type, as plots, the status of the workspace and the messages of stores show it."""
-label(T::Type{<:AbstractDataItem})::Symbol = nameof(T)
+"""
+    kind(T::Type{<:AbstractDataItem}) -> Symbol
+
+The kind of the item type `T`, such as `:IVCurve`: the name under which the tree groups its
+items, the status of the workspace counts them, plots apply to them and the messages of stores
+name them. The default is the name of the type. Several types can share a kind, as the stages of
+one registration of DataBrowserRecipes do. A view has a kind too, with the method
+`kind(::Type{<:AbstractView})`.
+"""
+kind(T::Type{<:AbstractDataItem})::Symbol = nameof(T)
 
 """
 Supertype for the items that have members, as [`members`](@ref) and [`groups`](@ref) state them. A group has its own
@@ -133,7 +141,7 @@ another view can take it in place of its own:
 
 ```julia
 tree = visualize!(workspace, TreeView(; selection=Selection(["a.csv"])); id="tree")
-visualize!(workspace, PlotView(; items=selection(tree)))         # shows the items selected in the tree
+visualize!(workspace, MakieView(; items=selection(tree)))         # shows the items selected in the tree
 visualize!(workspace, TreeView(; selection=selection(tree)))     # shares the selection of the tree
 ```
 
@@ -195,6 +203,6 @@ end
 id(sub::SubItem) = sub.id
 data(sub::SubItem) = sub.data
 metadata(sub::SubItem) = sub.metadata
-label(::Type{<:SubItem{T}}) where {T} = label(T)
+kind(::Type{<:SubItem{T}}) where {T} = kind(T)
 Base.parent(sub::SubItem) = sub.parent
 Base.parentindices(sub::SubItem) = parentindices(sub.data)

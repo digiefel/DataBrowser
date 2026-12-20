@@ -68,6 +68,7 @@ function define_project(name::AbstractString; sources::AbstractVector, descripti
         AbstractDataSource[source isa AbstractString ? DirectorySource(source) : source for source in sources],
         ItemRecipe[],
         CollectionRecipe[],
+        PlotRecipe[],
         joinpath(folder, "$name.values.duckdb"),
     )
 end
@@ -181,6 +182,46 @@ function register_collection!(
     index = findfirst(r -> r.level === level && r.members === members, project.collections)
     index === nothing ? push!(project.collections, recipe) : (project.collections[index] = recipe)
     define!(project, mod, line)
+    return project
+end
+
+"""
+    register_plot!(project, kind; label, setup, draw) -> project
+
+Add a plot for the items of `kind`, a kind of `register_item!` or a level of `register_collection!`,
+shown in the browser as `label`. With DataBrowserPlots loaded, as `using DataBrowser` does, a plot
+view offers it for these items.
+
+`setup(data, metadata)` creates the figure, and `draw(data, metadata, figure)` draws into it. As in
+the callbacks of `register_collection!`, `data` and `metadata` are vectors with one entry for each
+item to plot, in the order of the selection. `metadata[i]` is the metadata of the item as a
+`Dict{Symbol,Any}`.
+
+This example draws one line per item, using the `x` and `y` columns of its data and the metadata
+`device` of each item:
+
+```julia
+register_plot!(project, :series; label="X–Y",
+    setup = (data, metadata) -> Figure(),
+    draw = function (data, metadata, figure)
+        axis = Axis(figure[1, 1])
+        for (d, m) in zip(data, metadata)
+            lines!(axis, d.x, d.y; label=m[:device])
+        end
+    end)
+```
+
+A plot that shows the label of an item calls the project's own label function, such as the `label`
+callback given to `register_item!`, with the data and the metadata of the item.
+
+Registering the same `kind` and `label` again replaces the plot. A window that shows the plot
+draws it again when the code of `setup` or `draw` changes, or the code of the project functions
+they call, for example when Revise updates a file.
+"""
+function register_plot!(project::Project, kind::Symbol; label::AbstractString, setup::Function, draw::Function)::Project
+    recipe = PlotRecipe(kind, String(label), setup, draw)
+    index = findfirst(r -> r.kind === kind && r.label == recipe.label, project.plots)
+    index === nothing ? push!(project.plots, recipe) : (project.plots[index] = recipe)
     return project
 end
 

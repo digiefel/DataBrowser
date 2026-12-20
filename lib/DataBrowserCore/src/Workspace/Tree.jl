@@ -72,7 +72,7 @@
 
 """
     TreeView(; first=1, count=100, columns=String[], group="", groupby=Dict(), expanded=String[],
-        collapsed=String[], failed="hide", filter="", sort="label", selection=Selection([]))
+        collapsed=String[], failed="hide", filter="", search="", sort="label", selection=Selection([]))
 
 A view of kind `:tree`: a tree of every item that the sources and `process` give, in which a group holds
 its members, for the groups that the tree groups by. Items that a script or a view assigns, such as a
@@ -110,6 +110,10 @@ shows collapsed inside itself.
   also below a group that passes. `NOT contains(wafer, 'w1')` hides the items without a `wafer` too,
   as SQL does for a missing value, and `contains(wafer, 'w1') IS NOT TRUE` keeps them. DuckDB reads
   `NOT pulse < 3` as `pulse >= 3`, which looks for items; `(pulse < 3) IS NOT TRUE` hides them.
+- The state `search` holds words separated by commas, as a person types them, such as `"run, -old"`.
+  An item passes when its label or the name of its kind contains one of the words, and the words
+  that start with `-` hide the items that contain them. Case does not matter. With both `filter`
+  and `search`, an item has to meet both.
 - The state `failed` says what the tree does with the source items whose read failed: `"hide"`
   leaves them out, `"show"` shows them under their groups, and `"only"` shows them alone, one on
   each line. The address `failed` lists them, and the address `inbox` lists the source items whose
@@ -131,6 +135,7 @@ output(workspace, TreeView(; first=101, count=50, sort="pulse DESC")) # 50 items
 tree = visualize!(workspace, TreeView(; sort="pulse DESC"); id="tree")
 write!(workspace, "view/tree/state/expanded", ["run"])
 write!(workspace, "view/tree/state/filter", "pulse BETWEEN 2 AND 5 AND NOT contains(label, 'old')")
+write!(workspace, "view/tree/state/search", "run, -old")
 write!(workspace, "view/tree/state/groupby", Dict("Folder" => true))
 output(tree; first=1, count=40).items                                 # what a window shows
 output(tree; group="w1", count=1000, columns=["id"]).items.id         # the members of `w1`
@@ -154,6 +159,7 @@ Base.@kwdef struct TreeView <: AbstractView
     collapsed::Vector{String} = String[]
     failed::String = "hide"
     filter::String = ""
+    search::String = ""
     sort::String = "label"
 end
 DataBrowserAPI.kind(::Type{TreeView}) = :tree
@@ -184,13 +190,13 @@ filed!(workspace::Workspace, x::IdKey)::Nothing = (push!(workspace.changed, x); 
 # Whether the project groups by the kind of the values of the type `T`, as
 # `DataBrowserAPI.groupby` answers, which the workspace asks once for each type (see `check_code!`).
 groups_by(workspace::Workspace, T::Type)::Bool =
-    @lock workspace.trees get!(() -> Base.invokelatest(DataBrowserAPI.groupby, workspace.project, T)::Bool, workspace.trees[].hooked, T)
+    @lock workspace.grouped get!(() -> Base.invokelatest(DataBrowserAPI.groupby, workspace.project, T)::Bool, workspace.grouped[], T)
 
 # The kind of the type `T` as the column `group_kinds` of `catalog.duckdb` holds it: its label after
 # `+` when the project groups by it, and after `-` when it does not, or `nothing` for a type of a
 # value that is not an item.
 group_kind(workspace::Workspace, T::Type)::Union{Nothing,String} =
-    T <: AbstractDataItem ? (groups_by(workspace, T) ? "+" : "-") * String(DataBrowserAPI.label(T)) : nothing
+    T <: AbstractDataItem ? (groups_by(workspace, T) ? "+" : "-") * String(DataBrowserAPI.kind(T)) : nothing
 
 """
     placement(workspace, catalog, x; listed=true) -> (groups, group_kinds)
@@ -230,7 +236,7 @@ end
 
 function DataBrowserAPI.output(workspace::Workspace, tree::TreeView)
     (; failed) = tree
-    found = page(workspace; tree.first, tree.count, tree.sort, tree.filter, tree.expanded, tree.collapsed, tree.group,
+    found = page(workspace; tree.first, tree.count, tree.sort, filter=search_filter(tree.filter, tree.search), tree.expanded, tree.collapsed, tree.group,
         shelf=failed == "only" ? "failed" : failed == "show" ? "all" : "tree", groupby=failed == "only" ? nothing : tree.groupby)
     return (; tree.first, found.total, items=tree_items(workspace, found, tree.columns))
 end

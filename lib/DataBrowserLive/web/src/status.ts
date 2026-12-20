@@ -86,7 +86,7 @@ export function toggleStatus(rt: Runtime, selectItem: (id: string) => void, erro
   }
 
   // The setting `cache_memory_limit` of the project config: a size such as "1 GB", written when the person leaves the field
-  // or presses Enter. A text that is no size is marked, and Escape gives back the setting.
+  // or presses Enter. When the host refuses the text, the field is marked and shows why; Escape gives back the setting.
   const limit = $<HTMLInputElement>('.cache-limit')
   let saved = ''
   const drawLimit = async () => {
@@ -95,18 +95,19 @@ export function toggleStatus(rt: Runtime, selectItem: (id: string) => void, erro
     saved = JSON.parse(config).cache_memory_limit
     if (document.activeElement !== limit) limit.value = saved
   }
-  const valid = () => /^\s*\d+(\.\d+)?\s*(KB|MB|GB)\s*$/i.test(limit.value)
-  limit.oninput = () => limit.classList.toggle('invalid', !valid())
-  limit.onchange = () => {
-    if (valid()) rt.write('config', { cache_memory_limit: limit.value.trim() })
+  const refused = (message: string | undefined) => {
+    limit.classList.toggle('invalid', message !== undefined)
+    limit.title = message ?? 'cache_memory_limit'
   }
+  limit.oninput = () => refused(undefined)
+  limit.onchange = async () => refused(await rt.write('config', { cache_memory_limit: limit.value.trim() }))
   limit.onkeydown = event => {
     event.stopPropagation()
-    if (event.key === 'Escape') limit.value = saved
-    if (event.key === 'Escape' || event.key === 'Enter') {
-      limit.classList.remove('invalid')
-      panel.focus()
+    if (event.key === 'Escape') {
+      limit.value = saved
+      refused(undefined)
     }
+    if (event.key === 'Escape' || event.key === 'Enter') panel.focus()
   }
 
   const drawTypes = async () => {

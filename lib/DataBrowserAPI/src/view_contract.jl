@@ -44,7 +44,7 @@ kind(view::AbstractView)::Symbol = kind(typeof(view))
 The name that a client shows for `view` until a person names it, such as in the title of its
 window. `view` holds the current value of each state, so the name can follow what the view
 shows, as a plot view shows the name of its plot. The default is the kind of the view as a word,
-such as `"Plot"` for the kind `:plot`. A view type defines a method for a better name.
+such as `"Table"` for the kind `:table`. A view type defines a method for a better name.
 """
 label(view::AbstractView)::String = uppercasefirst(String(kind(view)))
 
@@ -82,7 +82,7 @@ abstract type ViewInput end
 
 The members of the [`Selection`](@ref) with the id `id`. The input follows the selection as it
 changes, and has no items while the workspace has no such selection. A script gives a view the
-selection itself, as in `PlotView(; items=selection(tree))`.
+selection itself, as in `MakieView(; items=selection(tree))`.
 """
 struct SelectedItems <: ViewInput
     id::String

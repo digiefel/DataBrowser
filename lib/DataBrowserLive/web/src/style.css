@@ -313,11 +313,11 @@ db-picker b {
   font-weight: 600;
 }
 
-/* The plot: the label of the plot, which opens the picker of plots, the button that shows its code,
+/* The plot: the label of the plot, which opens the picker of plots, or the file that holds its code,
    and the message of a failure, above the figure. */
 .plot {
   display: grid;
-  grid-template: auto minmax(0, 1fr) / auto auto minmax(0, 1fr);
+  grid-template: auto minmax(0, 1fr) / auto minmax(0, 1fr);
 }
 
 .plot > span {
@@ -361,7 +361,7 @@ db-picker b {
   color: var(--dim);
 }
 
-.plot > button:first-child::after {
+.plot > button.choose::after {
   content: ' ▾';
 }
 

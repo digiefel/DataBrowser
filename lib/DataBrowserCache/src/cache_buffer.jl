@@ -455,33 +455,34 @@ end
 
 Buffers{K,R}() where {K,R} = Buffers{K,R}(Queue{K,R}(), nothing, 0)
 
+"""
+A table of a database file whose rows a `RowStore` or a `WideRowStore` keeps: its name, and the
+columns that hold the key of each row, with both names also quoted for SQL.
+"""
+struct KeyedTable
+    name::String
+    quoted::String
+    key_columns::Tuple{Vararg{Symbol}}
+    quoted_key_columns::Vector{String}
+end
+
+function KeyedTable(name::AbstractString, key_columns::Tuple{Vararg{AbstractString}})::KeyedTable
+    isempty(key_columns) && throw(ArgumentError("a table of rows needs at least one key column"))
+    return KeyedTable(String(name), _quote_identifier(name), Tuple(Symbol(String(column)) for column in key_columns),
+        String[_quote_identifier(String(column)) for column in key_columns])
+end
+
+"""
+A table of a database file with one row of the struct type `R` for each key of type `K`.
+"""
 mutable struct RowStore{K,R} <: AbstractDatabaseStore{K,R}
     const writer::Writer
-    const table_name::String
-    const quoted_table::String
-    const key_columns::Tuple{Vararg{Symbol}}
-    const quoted_key_columns::Vector{String}
+    const table::KeyedTable
     @atomic buffers::Buffers{K,R}
 end
 
-function RowStore{K,R}(
-    writer::Writer,
-    table::AbstractString,
-    key_columns::Tuple{Vararg{AbstractString}},
-) where {K,R}
-    isempty(key_columns) &&
-        throw(ArgumentError("cache buffer requires at least one key column"))
-    key_symbols = Tuple(Symbol(String(column)) for column in key_columns)
-    quoted_table = _quote_identifier(table)
-    quoted_key_columns = String[_quote_identifier(String(column)) for column in key_symbols]
-    store = RowStore{K,R}(
-        writer,
-        String(table),
-        quoted_table,
-        key_symbols,
-        quoted_key_columns,
-        Buffers{K,R}(),
-    )
+function RowStore{K,R}(writer::Writer, table::AbstractString, key_columns::Tuple{Vararg{AbstractString}}) where {K,R}
+    store = RowStore{K,R}(writer, KeyedTable(table, key_columns), Buffers{K,R}())
     _register!(writer, store)
     return store
 end
@@ -494,13 +495,19 @@ end
 # read back with `StructUtils.make` and the type the value had.
 
 """The saved form of one metadata value, which a DuckDB column of [`_saved_sql`](@ref) holds."""
-function _saved(value)
-    lowered = StructUtils.lower(value)
-    lowered isa Symbol && return String(lowered)
-    lowered isa Union{Missing,Nothing,Bool,Integer,AbstractFloat,AbstractString,Date,DateTime} && return lowered
-    lowered isa Union{AbstractVector,Tuple} && return [_saved(element) for element in lowered]
-    lowered isa AbstractDict && isconcretetype(valtype(lowered)) &&
-        return Dict(_saved(key) => _saved(element) for (key, element) in lowered)
+_saved(value) = _saved_lowered(StructUtils.lower(value))
+
+_saved_lowered(lowered::Symbol)::String = String(lowered)
+_saved_lowered(lowered::Union{Missing,Nothing,Bool,Integer,AbstractFloat,AbstractString,Date,DateTime}) = lowered
+_saved_lowered(lowered::Union{AbstractVector,Tuple})::Vector = [_saved(element) for element in lowered]
+## A dictionary whose values have one type is a DuckDB map; any other is saved as a struct.
+_saved_lowered(lowered::AbstractDict) = _saved_dict(lowered, Val(isconcretetype(valtype(lowered))))
+_saved_dict(lowered::AbstractDict, ::Val{true})::Dict = Dict(_saved(key) => _saved(element) for (key, element) in lowered)
+_saved_dict(lowered::AbstractDict, ::Val{false})::NamedTuple = _saved_fields(lowered)
+_saved_lowered(lowered)::NamedTuple = _saved_fields(lowered)
+
+# The saved form of a struct: the named tuple of the saved forms of its fields.
+function _saved_fields(lowered)::NamedTuple
     fields = StructUtils.make(OrderedDict{Symbol,Any}, lowered)
     return NamedTuple{Tuple(keys(fields))}(Tuple(_saved(field) for field in values(fields)))
 end
@@ -510,62 +517,80 @@ The DuckDB column type that holds the saved form `saved`, or `nothing` when a pa
 type: an empty vector or dictionary, a vector or dictionary that holds values of different column
 types, a struct without fields, or a field that is `nothing`.
 """
-function _saved_sql(saved)::Union{Nothing,String}
-    saved isa Bool && return "BOOLEAN"
-    saved isa Integer && return "BIGINT"
-    saved isa AbstractFloat && return "DOUBLE"
-    saved isa AbstractString && return "VARCHAR"
-    saved isa Date && return "DATE"
-    saved isa DateTime && return "TIMESTAMP"
-    ## One type for all the elements, or for all the keys and all the values; a missing element is
-    ## a `NULL` of any type.
-    one_type(parts) = (types = unique(_saved_sql(x) for x in parts if !ismissing(x)); length(types) == 1 ? only(types) : nothing)
-    if saved isa AbstractVector
-        type = one_type(saved)
-        return type === nothing ? nothing : type * "[]"
-    end
-    if saved isa AbstractDict
-        key, value = one_type(keys(saved)), one_type(values(saved))
-        return key === nothing || value === nothing ? nothing : "MAP($key, $value)"
-    end
-    if saved isa NamedTuple
-        fields = map(_saved_sql, values(saved))
-        (isempty(fields) || any(isnothing, fields)) && return nothing
-        return "STRUCT(" * join(["$(_quote_identifier(String(name))) $field" for (name, field) in zip(keys(saved), fields)], ", ") * ")"
-    end
-    return nothing
+_saved_sql(_)::Nothing = nothing
+_saved_sql(::Bool)::String = "BOOLEAN"
+_saved_sql(::Integer)::String = "BIGINT"
+_saved_sql(::AbstractFloat)::String = "DOUBLE"
+_saved_sql(::AbstractString)::String = "VARCHAR"
+_saved_sql(::Date)::String = "DATE"
+_saved_sql(::DateTime)::String = "TIMESTAMP"
+
+function _saved_sql(saved::AbstractVector)::Union{Nothing,String}
+    type = _one_sql(saved)
+    return type === nothing ? nothing : type * "[]"
+end
+
+function _saved_sql(saved::AbstractDict)::Union{Nothing,String}
+    key, value = _one_sql(keys(saved)), _one_sql(values(saved))
+    return key === nothing || value === nothing ? nothing : "MAP($key, $value)"
+end
+
+function _saved_sql(saved::NamedTuple)::Union{Nothing,String}
+    fields = map(_saved_sql, values(saved))
+    (isempty(fields) || any(isnothing, fields)) && return nothing
+    return "STRUCT(" * join(["$(_quote_identifier(String(name))) $field" for (name, field) in zip(keys(saved), fields)], ", ") * ")"
+end
+
+# The one column type of all the saved forms `parts`, or `nothing` when they have none or several;
+# a missing element is a `NULL` of any type.
+function _one_sql(parts)::Union{Nothing,String}
+    types = unique(_saved_sql(x) for x in parts if !ismissing(x))
+    return length(types) == 1 ? only(types) : nothing
 end
 
 """
 Write the saved form as DuckDB text that a cast to its column type reads, for a column that holds
 a list, a `STRUCT` or a `MAP`, which the appender cannot write.
 """
-function _saved_text(io::IO, saved)::Nothing
-    if saved === missing || saved === nothing
-        print(io, "NULL")
-    elseif saved isa Union{Bool,Integer}
-        print(io, saved)
-    elseif saved isa AbstractFloat
-        print(io, isnan(saved) ? "nan" : isinf(saved) ? (saved > 0 ? "inf" : "-inf") : Float64(saved))
-    elseif saved isa Union{AbstractString,Date,DateTime}
-        print(io, '\'')
-        foreach(c -> (c in ('\\', '\'') && print(io, '\\'); print(io, c)), string(saved))
-        print(io, '\'')
-    else
-        dict = saved isa AbstractVector ? nothing : saved isa AbstractDict ? saved : pairs(saved)
-        print(io, dict === nothing ? '[' : '{')
-        for (i, element) in enumerate(something(dict, saved))
-            i == 1 || print(io, ", ")
-            if dict === nothing
-                _saved_text(io, element)
-            elseif saved isa AbstractDict
-                _saved_text(io, first(element)); print(io, '='); _saved_text(io, last(element))
-            else
-                print(io, _quote_identifier(String(first(element))), ": "); _saved_text(io, last(element))
-            end
-        end
-        print(io, dict === nothing ? ']' : '}')
+_saved_text(io::IO, ::Union{Missing,Nothing})::Nothing = print(io, "NULL")
+_saved_text(io::IO, saved::Union{Bool,Integer})::Nothing = print(io, saved)
+_saved_text(io::IO, saved::AbstractFloat)::Nothing =
+    print(io, isnan(saved) ? "nan" : isinf(saved) ? (saved > 0 ? "inf" : "-inf") : Float64(saved))
+
+function _saved_text(io::IO, saved::Union{AbstractString,Date,DateTime})::Nothing
+    print(io, '\'')
+    foreach(c -> (c in ('\\', '\'') && print(io, '\\'); print(io, c)), string(saved))
+    print(io, '\'')
+    return nothing
+end
+
+function _saved_text(io::IO, saved::AbstractVector)::Nothing
+    print(io, '[')
+    for (i, element) in enumerate(saved)
+        i == 1 || print(io, ", ")
+        _saved_text(io, element)
     end
+    print(io, ']')
+    return nothing
+end
+
+function _saved_text(io::IO, saved::AbstractDict)::Nothing
+    print(io, '{')
+    for (i, (key, element)) in enumerate(saved)
+        i == 1 || print(io, ", ")
+        _saved_text(io, key); print(io, '='); _saved_text(io, element)
+    end
+    print(io, '}')
+    return nothing
+end
+
+function _saved_text(io::IO, saved::NamedTuple)::Nothing
+    print(io, '{')
+    for (i, (name, field)) in enumerate(pairs(saved))
+        i == 1 || print(io, ", ")
+        print(io, _quote_identifier(String(name)), ": "); _saved_text(io, field)
+    end
+    print(io, '}')
     return nothing
 end
 
@@ -784,7 +809,8 @@ function _cells!(dicts::Vector{Dict{Symbol,Any}}, cells::AbstractVector, type::T
 end
 
 """The metadata value of type `T` whose saved form is `saved`, as [`_saved`](@ref) gives it."""
-_rebuilt(::Type{T}, saved) where {T} = saved isa T ? saved : StructUtils.make(T, saved)
+_rebuilt(::Type{T}, saved) where {T} = StructUtils.make(T, saved)
+_rebuilt(::Type{T}, saved::T) where {T} = saved
 
 """
 A metadata table: one row per entity, under a key of one or more columns given as a tuple, and one
@@ -800,10 +826,7 @@ written.
 """
 mutable struct WideRowStore{K} <: AbstractDatabaseStore{K,Dict{Symbol,Any}}
     const writer::Writer
-    const table_name::String
-    const quoted_table::String
-    const key_columns::Tuple{Vararg{Symbol}}
-    const quoted_key_columns::Vector{String}
+    const table::KeyedTable
     @atomic buffers::Buffers{K,Dict{Symbol,Any}}
     @atomic columns::Columns
 end
@@ -811,8 +834,7 @@ end
 function WideRowStore{K}(writer::Writer, table::AbstractString, key_columns::Tuple{Vararg{AbstractString}}) where {K<:Tuple}
     read_connection = _take!(writer.readers)
     columns = try _read_columns(read_connection, "main", table) finally _give_back!(writer.readers, read_connection) end
-    store = WideRowStore{K}(writer, String(table), _quote_identifier(table), Tuple(Symbol(String(column)) for column in key_columns),
-        String[_quote_identifier(String(column)) for column in key_columns], Buffers{K,Dict{Symbol,Any}}(), columns)
+    store = WideRowStore{K}(writer, KeyedTable(table, key_columns), Buffers{K,Dict{Symbol,Any}}(), columns)
     _register!(writer, store)
     return store
 end
@@ -886,11 +908,7 @@ function edit!(store::WideRowStore{K}, rows::AbstractVector{<:Pair{K}}; fresh=()
         for (key, row) in rows
             writing = get(buffers.writing, key, nothing)
             _queued!(store, queue, key) do previous
-                ## A fresh key that a running flush deletes is still in the table until then.
-                kind = previous === nothing ?
-                    (key in fresh && (writing === nothing || writing.kind === BUFFER_DELETE) ? BUFFER_APPEND : BUFFER_EDIT) :
-                    previous.kind === BUFFER_APPEND ? BUFFER_APPEND : BUFFER_EDIT
-                BufferMutation{Dict{Symbol,Any}}(kind, row)
+                BufferMutation{Dict{Symbol,Any}}(_replacing(previous, writing, key in fresh), row)
             end
         end
     end
@@ -910,27 +928,14 @@ end
 # The rows of the table, or with `condition`, a SQL `WHERE` clause with the `parameters` it takes,
 # only the rows that it selects; `wanted` then selects the same keys among the rows not written yet.
 function Base.read(store::WideRowStore{K}, condition::String="", parameters=(); wanted=Returns(true))::Dict{K,Dict{Symbol,Any}} where {K}
-    while true
-        _require_open(store)
-        before, known = (@atomic store.buffers), (@atomic store.columns)
+    return _read_consistent(store, wanted) do connection
+        known = @atomic store.columns
         ## Columns not written yet are only in `queued` and `writing`.
         stored = Columns(known.columns, known.typed, setdiff(known.order, known.pending), Symbol[])
-        rows = Dict{K,Dict{Symbol,Any}}()
-        _with_reader(store.writer) do connection
-            ## The file may have closed since the read started.
-            _require_open(store)
-            table = Tables.columntable(_execute_on_duckdb_threads(
-                connection, "SELECT * FROM $(store.quoted_table) $condition", parameters))
-            keys = [convert(K, key) for key in zip((getproperty(table, column) for column in store.key_columns)...)]
-            isempty(keys) || merge!(rows, Dict(zip(keys, _metadata(table, stored))))
-        end
-        _require_open(store)
-        after = @atomic store.buffers
-        if after.flushes == before.flushes
-            _overlay!(rows, after.writing, wanted)
-            _overlay!(rows, after.queued, wanted)
-            return rows
-        end
+        table = Tables.columntable(_execute_on_duckdb_threads(
+            connection, "SELECT * FROM $(store.table.quoted) $condition", parameters))
+        keys = [convert(K, key) for key in zip((getproperty(table, column) for column in store.table.key_columns)...)]
+        return Dict{K,Dict{Symbol,Any}}(zip(keys, isempty(keys) ? Dict{Symbol,Any}[] : _metadata(table, stored)))
     end
 end
 
@@ -939,13 +944,14 @@ end
 function _flush!(store::WideRowStore{K}, taken::Queue)::Nothing where {K}
     known, batch = (@atomic store.columns), Dict(taken)
     connection = store.writer.connection
-    staging = store.table_name * "_staging"
+    table = store.table
+    staging = table.name * "_staging"
     _transaction(connection) do
-        _add_columns!(connection, store.table_name, known)
-        _delete_keys!(connection, store.quoted_table, store.quoted_key_columns,
+        _add_columns!(connection, table.name, known)
+        _delete_keys!(connection, table.quoted, table.quoted_key_columns,
             K[key for (key, mutation) in batch if mutation.kind !== BUFFER_APPEND])
         all(mutation -> mutation.kind === BUFFER_DELETE, values(batch)) && return
-        _stage!(connection, staging, store.table_name, store.key_columns, known) do appender
+        _stage!(connection, staging, table.name, table.key_columns, known) do appender
             text = IOBuffer()
             for (key, mutation) in batch
                 mutation.kind === BUFFER_DELETE && continue
@@ -954,7 +960,7 @@ function _flush!(store::WideRowStore{K}, taken::Queue)::Nothing where {K}
                 DuckDB.end_row(appender)
             end
         end
-        _run(connection, _staged_sql(store.table_name, staging, store.key_columns, known))
+        _run(connection, _staged_sql(table.name, staging, table.key_columns, known))
     end
     found = @atomic store.columns
     while true
@@ -1281,6 +1287,42 @@ end
 # The key of a value in a store file: the name of its type, and the revision of the value.
 const StoredKey = Tuple{String,UInt64}
 
+# The most keys that one query of a read selects.
+const READ_BATCH_IDS = 1_000
+
+"""
+Keys of one type that one query selects: the SQL `WHERE` clause `condition` takes the type and the
+revisions as its `parameters`. Called with a key, a `KeyBatch` says whether it selects that key, as
+the `wanted` argument of a read of a `RowStore` or a `WideRowStore` expects.
+"""
+struct KeyBatch
+    type::String
+    revisions::Set{UInt64}
+    condition::String
+    parameters::Vector{Any}
+end
+
+(batch::KeyBatch)(key::Tuple)::Bool = key[1] == batch.type && key[2] in batch.revisions
+
+"""
+    key_batches(keys) -> Vector{KeyBatch}
+
+The batches that select `keys`, one for each type and at most `READ_BATCH_IDS` revisions, so that a
+read of many keys makes few queries, each with a bounded list of parameters.
+"""
+function key_batches(keys::AbstractVector{StoredKey})::Vector{KeyBatch}
+    by_type = Dict{String,Set{UInt64}}()
+    for (type, revision) in keys
+        push!(get!(Set{UInt64}, by_type, type), revision)
+    end
+    batches = KeyBatch[]
+    for (type, revisions) in by_type, batch in Iterators.partition(collect(revisions), READ_BATCH_IDS)
+        condition = "WHERE type = ? AND revision IN (" * join(fill("?", length(batch)), ", ") * ")"
+        push!(batches, KeyBatch(type, Set(batch), condition, Any[type; batch]))
+    end
+    return batches
+end
+
 # Where the store keeps the payload of a key: its location, the storage id of its table and its
 # sequence number; the hex-serialized type of its container, rebuilt on read with
 # `Tables.materializer`; and its number of rows, which sets how many payloads one query of a read
@@ -1458,6 +1500,15 @@ function _wait_for_room(store::AbstractDatabaseStore, _=nothing)::Bool
     return _writable(store)
 end
 
+# The kind of a change that gives a key a new row, where `previous` is the change queued for the key
+# and `writing` the one that the writer writes now, or `nothing`. A key that the table lacks gets an
+# append, which the writer adds without deleting the key first: a key `new` to the file, or one that
+# a running flush deletes. A key queued for an append stays one, and any other gets an edit.
+function _replacing(previous::Union{Nothing,BufferMutation}, writing::Union{Nothing,BufferMutation}, new::Bool)::BufferMutationKind
+    previous === nothing || return previous.kind === BUFFER_APPEND ? BUFFER_APPEND : BUFFER_EDIT
+    return new && (writing === nothing || writing.kind === BUFFER_DELETE) ? BUFFER_APPEND : BUFFER_EDIT
+end
+
 function Base.append!(
     store::AbstractDatabaseStore{K,R},
     key::K,
@@ -1466,12 +1517,7 @@ function Base.append!(
     _wait_for_room(store, key) || return false
     _change!(store) do queue, buffers
         writing = get(buffers.writing, key, nothing)
-        _queued!(store, queue, key) do previous
-            kind = previous === nothing ?
-                (writing === nothing || writing.kind === BUFFER_DELETE ? BUFFER_APPEND : BUFFER_EDIT) :
-                previous.kind === BUFFER_APPEND ? BUFFER_APPEND : BUFFER_EDIT
-            BufferMutation{R}(kind, row)
-        end
+        _queued!(previous -> BufferMutation{R}(_replacing(previous, writing, true), row), store, queue, key)
     end
     return true
 end
@@ -1482,11 +1528,9 @@ function edit!(
     row::R,
 )::Bool where {K,R}
     _wait_for_room(store, key) || return false
-    _change!(store) do queue, _
-        _queued!(store, queue, key) do previous
-            kind = previous !== nothing && previous.kind === BUFFER_APPEND ? BUFFER_APPEND : BUFFER_EDIT
-            BufferMutation{R}(kind, row)
-        end
+    _change!(store) do queue, buffers
+        writing = get(buffers.writing, key, nothing)
+        _queued!(previous -> BufferMutation{R}(_replacing(previous, writing, false), row), store, queue, key)
     end
     return true
 end
@@ -1559,12 +1603,10 @@ function read_locations(store::TabularFamilyStore, keys::AbstractVector{StoredKe
     _with_reader(store.writer) do connection
         ## The file may have closed since the read started.
         _require_open(store)
-        for type in unique(first.(keys))
-            revisions = [revision for (other, revision) in keys if other == type]
-            sql = "SELECT revision, storage_id, seq, container, rows FROM item_data WHERE type = ? AND revision IN (" *
-                join(fill("?", length(revisions)), ", ") * ")"
-            for row in _execute_on_duckdb_threads(connection, sql, Any[type; revisions])
-                push!(found, ((type, UInt64(row.revision)), (UInt16(row.storage_id), UInt32(row.seq)), String(row.container), Int(row.rows)))
+        for batch in key_batches(keys)
+            for row in _execute_on_duckdb_threads(connection,
+                    "SELECT revision, storage_id, seq, container, rows FROM item_data $(batch.condition)", batch.parameters)
+                push!(found, ((batch.type, UInt64(row.revision)), (UInt16(row.storage_id), UInt32(row.seq)), String(row.container), Int(row.rows)))
             end
         end
     end
@@ -1603,12 +1645,13 @@ function _flush_due(writer::Writer, now::Float64)::Bool
 end
 
 """
-    set_write_limits!(store::DuckDBStore, limits::WriteLimits) -> WriteLimits
+    set_write_limits!(store, limits::WriteLimits) -> WriteLimits
 
 Write the changes that wait in memory for the file of `store` by `limits` from now on, for every
-store of the same file.
+store of the same file. A store that keeps no changes waiting for a file, as a `MemoryCache`, has
+no use for them.
 """
-function set_write_limits! end
+set_write_limits!(::DataBrowserAPI.AbstractStore, limits::WriteLimits)::WriteLimits = limits
 
 # Write the changes `taken`, which the writer took from `store`.
 _flush!(store::AbstractDatabaseStore, taken::Queue)::Nothing = _flush_to_db!(store, Dict(taken))
@@ -1684,6 +1727,13 @@ end
 
 _read_mutation(::Nothing, key)::Tuple{Bool,Nothing} = (false, nothing)
 
+# Whether a change of `key` waits in `buffers`, and its row: `nothing` for a deletion. The change
+# that waits in `queued` came after the one in `writing`.
+function _pending_row(buffers::Buffers{K}, key::K)::Tuple{Bool,Any} where {K}
+    waiting, row = _read_mutation(buffers.queued, key)
+    return waiting ? (waiting, row) : _read_mutation(buffers.writing, key)
+end
+
 function _read_mutation(
     queue::Queue{K,R},
     key::K,
@@ -1728,16 +1778,26 @@ end
 # The rows of the table, or with `condition`, a SQL `WHERE` clause with the `parameters` it takes,
 # only the rows that it selects; `wanted` then selects the same keys among the rows not written yet.
 function Base.read(store::RowStore{K,R}, condition::String="", parameters=(); wanted=Returns(true))::Dict{K,R} where {K,R}
+    return _read_consistent(store, wanted) do connection
+        table = Tables.columntable(_execute_on_duckdb_threads(
+            connection, "SELECT * FROM $(store.table.quoted) $condition", parameters))
+        rows = Dict{K,R}()
+        _rows!(rows, table, store.table.key_columns)
+        return rows
+    end
+end
+
+# The rows that `read_file(connection)` gives from the file of `store`, with the changes that wait
+# in its queues on top, for the keys that `wanted` selects. A flush moves changes from the queues to
+# the file: when one ran during the read, the read starts again, so that it misses no change.
+function _read_consistent(read_file, store::AbstractDatabaseStore, wanted)
     while true
         _require_open(store)
         before = @atomic store.buffers
-        rows = Dict{K,R}()
-        _with_reader(store.writer) do connection
+        rows = _with_reader(store.writer) do connection
             ## The file may have closed since the read started.
             _require_open(store)
-            table = Tables.columntable(_execute_on_duckdb_threads(
-                connection, "SELECT * FROM $(store.quoted_table) $condition", parameters))
-            _rows!(rows, table, store.key_columns)
+            read_file(connection)
         end
         _require_open(store)
         after = @atomic store.buffers
@@ -1749,17 +1809,11 @@ function Base.read(store::RowStore{K,R}, condition::String="", parameters=(); wa
     end
 end
 
-function _pending_tabular_body(
-    buffers::Buffers,
-    location::Tuple{UInt16,UInt32},
-)::Tuple{Bool,Any}
-    queued = _read_mutation(buffers.queued, location)
-    ## A payload that waits to be written is handed out as a copy, as one read from the database is new.
-    queued[1] && return (true, queued[2] === nothing ? nothing : safe_copy(queued[2].body))
-    writing = _read_mutation(buffers.writing, location)
-    return writing[1] ?
-        (true, writing[2] === nothing ? nothing : safe_copy(writing[2].body)) :
-        (false, nothing)
+# Whether the payload at `location` waits in `buffers`, and a copy of its body, as one read from the
+# database is new: `nothing` for a deletion.
+function _pending_tabular_body(buffers::Buffers, location::Tuple{UInt16,UInt32})::Tuple{Bool,Any}
+    waiting, batch = _pending_row(buffers, location)
+    return waiting, batch === nothing ? nothing : safe_copy(batch.body)
 end
 
 # The most values that one query of a read returns, about 20 MiB of numbers, which the reader holds
@@ -2067,13 +2121,8 @@ function _flush_to_db!(
 )::Nothing where {K,R}
     deleted_keys = K[key for (key, mutation) in batch if mutation.kind !== BUFFER_APPEND]
     _transaction(store.writer.connection) do
-        _delete_keys!(
-            store.writer.connection,
-            store.quoted_table,
-            store.quoted_key_columns,
-            deleted_keys,
-        )
-        all(mutation -> mutation.kind === BUFFER_DELETE, values(batch)) || _append_table!(store.writer.connection, store.table_name) do appender
+        _delete_keys!(store.writer.connection, store.table.quoted, store.table.quoted_key_columns, deleted_keys)
+        all(mutation -> mutation.kind === BUFFER_DELETE, values(batch)) || _append_table!(store.writer.connection, store.table.name) do appender
             for mutation in values(batch)
                 mutation.kind === BUFFER_DELETE && continue
                 row = something(mutation.row)
@@ -2199,6 +2248,11 @@ end
 
 # Lifecycle
 
+# Close the connections that a store of a database table opened for itself, besides those of its
+# writer.
+_close_connections!(::AbstractDatabaseStore)::Nothing = nothing
+_close_connections!(store::TabularFamilyStore)::Nothing = foreach(DBInterface.close!, store.append_connections)
+
 """
     close!(writer)
 
@@ -2215,9 +2269,7 @@ function close!(writer::Writer)::Nothing
         error isa TaskFailedException || rethrow()
     end
     try
-        for store in writer.stores
-            store isa TabularFamilyStore && foreach(DBInterface.close!, store.append_connections)
-        end
+        foreach(_close_connections!, writer.stores)
     finally
         ## A read that holds a connection ends first; the next one finds the store closed.
         close(writer.readers)

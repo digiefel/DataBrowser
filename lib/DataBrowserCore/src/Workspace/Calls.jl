@@ -72,7 +72,7 @@ function calls(workspace::Workspace, definitions::AbstractVector{<:Computation})
                 ## A read is named after the type of its source item, and a `process` after the type of
                 ## the value that it takes.
                 types = fieldtypes(signature(workspace, at))[2:end]
-                call!(value.f === read ? "read(::$(nameof(types[3])))" : "process(::$(label(types[2])))", which(value.f, Tuple{types...}), nothing)
+                call!(value.f === read ? "read(::$(nameof(types[3])))" : "process(::$(DataBrowserAPI.kind(types[2])))", which(value.f, Tuple{types...}), nothing)
             else
                 call!(function_name(value.f), which(value), stored === nothing ? Base.infer_return_type(value.f, argument_types(value)) : stored)
             end

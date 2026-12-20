@@ -39,7 +39,7 @@ flowchart TB
         userpkg["⋯<br/>any user-authored<br/>project package"]
     end
 
-    plots["<b>DataBrowserPlots</b><br/>plot declarations and registration<br/>PlotView"]
+    plots["<b>DataBrowserPlots</b><br/>Makie figures of items<br/>MakieView, GraficoView"]
 
     subgraph host["Julia host"]
         core["<b>DataBrowserCore</b><br/>workspace, engine: bookkeeper and workers,<br/>catalog, views"]
@@ -1053,7 +1053,7 @@ window of the desktop app DataBrowserLive, a compiled Julia program that holds t
 terminals of one Julia process and shows each page in the system's web view. Its *shell* manages
 tiling *windows* (screen panes that each display one view), the *layout* (saved in the workspace at
 address `layout`), commands, and key bindings, while each *renderer* draws one view kind (such as
-`:tree`, `:plot` or `:table`), or a terminal, which the client runs itself. The host gives each plot
+`:tree`, `:makie` or `:table`), or a terminal, which the client runs itself. The host gives each plot
 window a figure, and sends it as the messages of WgpuMakie. The plot renderer draws them with the
 viewer of WgpuMakie, compiled to WebAssembly.
 
@@ -1091,16 +1091,14 @@ size, and nanosecond modification time). Extending `DataBrowserAPI` generics (`i
 type API: `define_project(name; sources)`, `register_item!`, `register_collection!`, and `register_csv!`
 generate standard `read`, `process`, and `label` methods on `Project{Name}` (`methods.jl`). `read` runs
 the `detect`, `read` and `expand` callbacks. When an item registration includes `process` or
-`analyze` callbacks, these callbacks run inside `process` (scheduled at `INTERACTIVE` priority, or
-1 for an `eager` item) on the `RegisteredDataItem{kind,:read,0}` items that `read`
-gives, and produce `RegisteredDataItem{kind,:processed,1}` items. The stage, the last of these
-parameters, counts the `process` calls that led to a value. What `process` gives goes to the
+`analyze` callbacks, these callbacks run inside `process` on the `RegisteredDataItem` items that
+`read` gives, and produce the next version of each item. A type parameter of the item, its stage,
+says how far it got, so that each `process` method takes it once. What `process` gives goes to the
 `DuckDBStore` of the project, and what `read` gives to the cache of the workspace. The items of a
 registered project are those that its registrations read, and the collections that hold them: a
 folder, or a file that `expand` splits, is no item. The read of the whole source gives the
 `SourceGroup` of every source item. A
-`collection` callback makes each read also give the item's chain of `NamedCollection{level,:read,0}`
-groups, each naming the one above it with `groups`, the top one naming the group of the source. The
+`collection` callback makes each read also give the item's chain of `NamedCollection` groups, each naming the one above it with `groups`, the top one naming the group of the source. The
 ids of these groups start with the id of the source, as `measurements/wafer:W1/device:A`, so each
 source has its own.
 Collection callbacks also define a group `process` per collection level that computes updated

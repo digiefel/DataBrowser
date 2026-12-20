@@ -1,8 +1,8 @@
-// The filter of a tree as the header shows it, and its text: the state `filter` of `TreeView`, a SQL
-// condition. The header edits the parts of the condition that `write` gives. `read` finds them again in a text,
-// and keeps any other part, such as one that a script wrote, as its SQL.
+// The filter of a tree as the bar of the header shows it, and its text: the state `filter` of `TreeView`, a SQL
+// condition. The bar edits the parts of the condition that `write` gives. `read` finds them again in a text,
+// and keeps any other part, such as one that a script wrote, as its SQL. The words of the text field
+// go to the state `search`, which the host turns into SQL.
 //
-//     run, -old     contains(lower(concat_ws(' ', label, _kind)), 'run') AND NOT contains(…, 'old')
 //     (check ✓)     id IN (SELECT id FROM tags WHERE tag = 'check')
 //     (wafer: w1 ✕) contains(lower(CAST("wafer" AS VARCHAR)), 'w1') IS NOT TRUE
 //     (2 ≤ pulse ≤ 5 ✓)   ("pulse" >= 2 AND "pulse" <= 5)
@@ -10,7 +10,7 @@
 // A condition on the metadata key `key`, or any SQL condition, `sql`. `show` is "only" for the items that
 // match it, "hide" for the others, and "show" while it is turned off, which the text leaves out.
 export type Condition = { key: string; text: string; from: string; to: string; show: string; sql?: string }
-export type Filter = { words: string; tags: Record<string, string>; conditions: Condition[] }
+export type Filter = { tags: Record<string, string>; conditions: Condition[] }
 // A metadata key of the workspace: whether its values have a range, and whether they are numbers.
 export type Key = { key: string; range: boolean; number: boolean }
 
@@ -21,7 +21,6 @@ const NUMBER = /^-?\d+(\.\d+)?(e[+-]?\d+)?$/i
 const TEXT = "'(?:[^']|'')*'"
 const NAME = '"(?:[^"]|"")*"'
 
-const WORDS = "contains(lower(concat_ws(' ', label, _kind)), "
 const bound = (text: string, number: boolean) =>
   number && NUMBER.test(text) ? text : `TRY_CAST(${quote(text)} AS ${number ? 'DOUBLE' : 'TIMESTAMP'})`
 
@@ -39,13 +38,9 @@ const conditionSql = (c: Condition, keys: Key[]): string => {
   return c.show === 'hide' ? `(${sql}) IS NOT TRUE` : sql
 }
 
-// The text of `filter`. An item needs one of the words, and none of those that start with `-`.
+// The text of `filter`.
 export const write = (filter: Filter, keys: Key[]): string => {
-  const words = filter.words.split(',').map(word => word.trim().toLowerCase()).filter(word => word && word !== '-')
-  const wanted = words.filter(word => !word.startsWith('-')).map(word => `${WORDS}${quote(word)})`)
   const parts = [
-    ...(wanted.length > 1 ? [`(${wanted.join(' OR ')})`] : wanted),
-    ...words.filter(word => word.startsWith('-')).map(word => `NOT ${WORDS}${quote(word.slice(1).trim())})`),
     ...Object.entries(filter.tags).map(([tag, show]) => `${show === 'hide' ? 'NOT ' : ''}id IN (SELECT id FROM tags WHERE tag = ${quote(tag)})`),
     ...filter.conditions.filter(c => c.show !== 'show').map(c => conditionSql(c, keys)),
   ]
@@ -76,8 +71,6 @@ const split = (sql: string, word: string): string[] => {
   return [...parts, sql.slice(start).trim()].filter(part => part)
 }
 
-const escaped = (text: string) => text.replace(/[.*+?^${}()|[\]\\]/g, '\\$&')
-const WORD = new RegExp(`^${escaped(WORDS)}(${TEXT})\\)$`)
 const TAG = new RegExp(`^(NOT )?id IN \\(SELECT id FROM tags WHERE tag = (${TEXT})\\)$`)
 const HIDES = /^\((.*)\) IS NOT TRUE$/s
 const HOLDS = new RegExp(`^contains\\(lower\\(CAST\\((${NAME}) AS VARCHAR\\)\\), (${TEXT})\\)$`)
@@ -114,22 +107,16 @@ const condition = (sql: string): Condition | undefined => {
 
 // The filter that the header shows for the text `sql`.
 export const read = (sql: string): Filter => {
-  const filter: Filter = { words: '', tags: {}, conditions: [] }
-  const words: string[] = []
+  const filter: Filter = { tags: {}, conditions: [] }
   const add = (part: string) => {
-    const choices = split(enclosed(part) ? part.slice(1, -1) : part, 'OR').map(choice => WORD.exec(choice))
-    const not = part.startsWith('NOT ') ? WORD.exec(part.slice(4)) : null
     const tag = TAG.exec(part)
     const hides = HIDES.exec(part)
-    if (!words.some(word => !word.startsWith('-')) && choices.every(choice => choice)) words.unshift(...choices.map(choice => unquote(choice![1])))
-    else if (not) words.push(`-${unquote(not[1])}`)
-    else if (tag) filter.tags[unquote(tag[2])] = tag[1] ? 'hide' : 'only'
+    if (tag) filter.tags[unquote(tag[2])] = tag[1] ? 'hide' : 'only'
     else if (hides && enclosed(`(${hides[1]})`)) {
       const inner = condition(hides[1]) ?? { key: '', text: '', from: '', to: '', sql: hides[1], show: '' }
       filter.conditions.push({ ...inner, show: 'hide' })
     } else filter.conditions.push(condition(part) ?? { key: '', text: '', from: '', to: '', show: 'only', sql: enclosed(part) ? part.slice(1, -1) : part })
   }
   split(sql, 'AND').forEach(add)
-  filter.words = words.join(', ')
   return filter
 }

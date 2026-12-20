@@ -20,11 +20,8 @@ export type Span = [number, number] | [number, number, number]
  * of an item of an input. `mime` asks for a representation of the value in place of a part.
  */
 export type Part = {
-  /** For the output of a view, or the inbox and the failed reads: the position of the first item, counted from 1, and the largest number of items. */
-  first?: number
-  count?: number
   path?: string[]
-  /** For a table, or the items of an input: the rows. */
+  /** For a list: a table, the items of an input, the inbox or the failed reads. */
   rows?: Span
   /** For every list above: the names of the columns. */
   columns?: string[]
@@ -37,9 +34,13 @@ export type Part = {
   mime?: string
   /** The kind to cast the value to before the part is taken, such as `table` or `array`. */
   as?: string
-  /** For the output of a tree: the id of a group, whose members the read gives. */
-  group?: string
 }
+
+/**
+ * Values for states of a view, for one read of its output, such as `{ first: 1, count: 40 }` for
+ * the first 40 items of a tree, or `group`, the id of a group whose members a tree gives.
+ */
+export type State = Record<string, unknown>
 
 /** A field of a structure: its name, the kind and a summary of its value, and the value itself when it is a scalar or a short text. */
 export type Field = { name: string; kind: string; summary: string; value: unknown }
@@ -74,22 +75,29 @@ export type Reply = { revision: number; working: boolean; type?: string; represe
 )
 
 /** What the view at `address` shows, such as `view/tree/output`, with the values `state` in place of those of its states. */
-export async function output(rt: Runtime, address: string, state: Part): Promise<any> {
-  const reply = await rt.read(address, state)
+export async function output(rt: Runtime, address: string, state: State): Promise<any> {
+  const reply = await rt.read(address, state as Part)
   return reply.kind === 'output' ? reply.output : undefined
 }
 
-/** The items `[first, last)`, counted from 0 as the lines of a window, as the states `first` and `count` name them. */
-export const part = (first: number, last: number) => ({ first: first + 1, count: last - first })
+/** The states `first` and `count` of a view that lists items, for its lines `[first, last)`, counted from 0. */
+export const firstCount = (first: number, last: number) => ({ first: first + 1, count: last - first })
 
-/** The reply to a read, from the fields of the message of the host, where a binary field holds bytes. */
+/**
+ * The reply to a read, from the fields of the message of the host, where a binary field holds
+ * bytes. `tables` lists the path to each table of the reply, an Arrow IPC stream, such as
+ * `['table']` or `['output', 'cells']`. The elements of an array arrive as a table of one column.
+ */
 export function decode(message: Record<string, any>): Reply {
-  if (message.table) message.table = tableFromIPC(message.table)
-  for (const name of message.tables ?? []) message.output[name] = tableFromIPC(message.output[name])
-  if (message.values) {
-    const column = tableFromIPC(message.values).getChildAt(0)!
-    message.json = tableFromIPC(message.values).schema.fields[0].metadata.has('json')
-    message.values = column.toArray()
+  for (const path of message.tables ?? []) {
+    const parent = path.slice(0, -1).reduce((value: any, step: string | number) => value[step], message)
+    parent[path[path.length - 1]] = tableFromIPC(parent[path[path.length - 1]])
+  }
+  delete message.tables
+  if (message.kind === 'array') {
+    const values = message.values as Table
+    message.json = values.schema.fields[0].metadata.has('json')
+    message.values = values.getChildAt(0)!.toArray()
   }
   return message as Reply
 }
@@ -115,8 +123,12 @@ export interface Runtime {
   subscribe(address: string, f: (revision: number) => unknown): () => void
   /** Ask for a part of the value at `address`. */
   read(address: string, part?: Part): Promise<Reply>
-  /** Make a new revision of `address` with `value`. Nothing waits for the host. */
-  write(address: string, value: unknown): void
+  /**
+   * Make a new revision of `address` with `value`. The promise gives the message of the host when it
+   * refuses the value, such as a setting that is no size, and `undefined` once it has it. A view
+   * that ignores the promise does not wait for the host.
+   */
+  write(address: string, value: unknown): Promise<string | undefined>
   /** Ask the host that owns `address` to do what `name` names, such as `terminal.start`, and give its result. */
   request(address: string, name: string, args?: Record<string, unknown>): Promise<any>
 }
@@ -132,6 +144,9 @@ export function connect(url: string): Runtime {
   // Each subscription, read and request without a reply, by its number: its message, and the
   // function that takes each answer.
   const open = new Map<number, { message: Uint8Array<ArrayBuffer>; answer: (reply: any) => void }>()
+  // Each write without an answer, by its number. A write made while the host is away is lost, so
+  // it is not sent again.
+  const writes = new Map<number, (refused: string | undefined) => void>()
   // The parts of each answer that is still arriving, by the same number.
   const parts = new Map<number, Uint8Array[]>()
 
@@ -160,6 +175,8 @@ export function connect(url: string): Runtime {
     socket.binaryType = 'arraybuffer'
     socket.onopen = () => {
       parts.clear()
+      for (const settle of writes.values()) settle('The connection to the host closed before it answered')
+      writes.clear()
       for (const { message } of open.values()) socket.send(message)
     }
     socket.onmessage = ({ data }) => {
@@ -178,7 +195,12 @@ export function connect(url: string): Runtime {
           at += part.length
         }
       }
-      open.get(id)?.answer(unpack(bytes))
+      const reply = unpack(bytes) as any
+      const written = writes.get(id)
+      if (written) {
+        writes.delete(id)
+        written(reply?.op === 'error' ? String(reply.message) : undefined)
+      } else open.get(id)?.answer(reply)
     }
     socket.onclose = () => setTimeout(join, 200)
   }
@@ -213,7 +235,12 @@ export function connect(url: string): Runtime {
     read: async (address, part = {}) => decode(await ask({ op: 'read', address, part })),
     // TODO: a write made while the host or the desktop app is away is lost.
     // TODO: keep the capabilities of the `hello` reply, so that a view can disable what the host lacks.
-    write: (address, value) => send(pack({ op: 'write', address, value }, { ignoreUndefined: true })),
+    write: (address, value) =>
+      new Promise(settle => {
+        const id = ++count
+        writes.set(id, settle)
+        send(pack({ op: 'write', address, value, id }, { ignoreUndefined: true }))
+      }),
     request: async (address, name, args = {}) => (await ask({ op: 'request', address, name, arguments: args })).result,
   }
 }
