@@ -473,8 +473,6 @@ fetch_argument(workspace::Workspace, x::Tuple) = map(v -> fetch_argument(workspa
 fetch_argument(workspace::Workspace, x::AbstractVector) =
     any(v -> v isa Union{Stored,Tuple,AbstractVector}, x) ? identity.(map(v -> fetch_argument(workspace, v), x)) : x
 fetch_argument(::Workspace, x) = x
-# The `Members` of a group read their values when the code of the group process reads them.
-fetch_argument(::Workspace, x::Members) = x
 # The arguments of a job as its function takes them, each read from its store.
 fetch_arguments(workspace::Workspace, a::Arguments)::Arguments = Arguments(a.count,
     a.count >= 1 ? fetch_argument(workspace, a.first) : nothing, a.count >= 2 ? fetch_argument(workspace, a.second) : nothing,
@@ -497,6 +495,9 @@ end
 
 # TODO(scale): a batch of a number of values, whatever their size.
 const MEMBER_BATCH = 256
+
+# The `Members` of a group read their values when the code of the group process reads them.
+fetch_argument(::Workspace, x::Members) = x
 
 # The member values that the group process `c` takes, in the order of its members. A group process
 # that takes a version made by a member process with the same group would make a later version of
