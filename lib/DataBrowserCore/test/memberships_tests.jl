@@ -106,53 +106,11 @@ value(ws, x) = haskey(ws, x) ? API.data(ws[x]) : nothing
 listed(ws, x) = value(ws, x * ":names")
 settles(f) = timedwait(f, 20) === :ok
 
-# A project whose groups hash differently in each Julia process, as a type does once its package is
-# compiled again. Each file gives an item in the part `P/1`, and the parts `P` and `P/1` above it.
-# Each session runs in a Julia process of its own, from one file, so that the second one finds the
-# reads of the first in the catalog.
-const SESSION_PROJECT = """
-    module EarlierSession
-    using DataBrowserCore, DataBrowserSources
-    import DataBrowserAPI as API
-    struct SessionProject <: API.AbstractProject
-        root::String
-    end
-    API.sources(project::SessionProject) = [DirectorySource(project.root)]
-    API.project_name(::SessionProject) = "earlier session"
-    struct Part <: API.AbstractGroup
-        name::String
-    end
-    API.id(part::Part) = part.name
-    API.data(::Part) = nothing
-    API.groups(part::Part) = part.name == "P" ? () : ("P",)
-    Base.hash(part::Part, h::UInt) = hash(part.name, hash(getpid(), h))
-    struct Entry <: API.AbstractDataItem
-        name::String
-    end
-    API.id(entry::Entry) = entry.name
-    API.data(::Entry) = nothing
-    API.groups(::Entry) = ("P/1",)
-    API.read(::SessionProject, ::DirectorySource, file::SourceFile) = API.AbstractDataItem[Entry(file.filename), Part("P"), Part("P/1")]
-    # The members of `P` and of `P/1` in the workspace of the files in `root`, with its catalog in `depot`.
-    function members(depot, root)
-        Base.set_active_project(joinpath(depot, "Project.toml"))
-        workspace = open_workspace(SessionProject(root))
-        try
-            wait_workspace_idle!(workspace; timeout=120)
-            found(group) = query(workspace, "SELECT member_id FROM members WHERE group_id = '\$group'")
-            return [sort(String.(found(group).member_id)) for group in ("P", "P/1")]
-        finally
-            close_workspace!(workspace)
-        end
-    end
-    end
-    """
-
 # A workspace keeps its catalog and its settings in the folder of the active environment. A test
 # that needs them of its own makes a temporary folder the active environment, then this one again.
 const ENVIRONMENT = Base.active_project()
 
-export ENVIRONMENT, API, CALLS, SESSION_PROJECT, held, listed, memberships, settles, value
+export ENVIRONMENT, API, CALLS, held, listed, memberships, settles, value
 
 end
 
@@ -244,8 +202,49 @@ end
         root = mkpath(joinpath(depot, "files"))
         write(joinpath(root, "a.dat"), "")
         write(joinpath(root, "b.dat"), "")
+        # The test needs two Julia processes, one after the other, so the project is code that each
+        # process loads from a file. Every file gives an item in the group `P/1`, which is in the
+        # group `P`. The two groups hash differently in each process, as a type does after Julia
+        # compiles its package again.
         script = joinpath(depot, "project.jl")
-        write(script, SESSION_PROJECT)
+        write(script, """
+            module EarlierSession
+            using DataBrowserCore, DataBrowserSources
+            import DataBrowserAPI as API
+            struct SessionProject <: API.AbstractProject
+                root::String
+            end
+            API.sources(project::SessionProject) = [DirectorySource(project.root)]
+            API.project_name(::SessionProject) = "earlier session"
+            struct Part <: API.AbstractGroup
+                name::String
+            end
+            API.id(part::Part) = part.name
+            API.data(::Part) = nothing
+            API.groups(part::Part) = part.name == "P" ? () : ("P",)
+            Base.hash(part::Part, h::UInt) = hash(part.name, hash(getpid(), h))
+            struct Entry <: API.AbstractDataItem
+                name::String
+            end
+            API.id(entry::Entry) = entry.name
+            API.data(::Entry) = nothing
+            API.groups(::Entry) = ("P/1",)
+            API.read(::SessionProject, ::DirectorySource, file::SourceFile) = API.AbstractDataItem[Entry(file.filename), Part("P"), Part("P/1")]
+            # Open the workspace of the files in `root`, with its catalog in `depot`, and return the
+            # members of `P` and of `P/1`.
+            function members(depot, root)
+                Base.set_active_project(joinpath(depot, "Project.toml"))
+                workspace = open_workspace(SessionProject(root))
+                try
+                    wait_workspace_idle!(workspace; timeout=120)
+                    found(group) = query(workspace, "SELECT member_id FROM members WHERE group_id = '\$group'")
+                    return [sort(String.(found(group).member_id)) for group in ("P", "P/1")]
+                finally
+                    close_workspace!(workspace)
+                end
+            end
+            end
+            """)
         session = "include(ARGS[1])\nprint(repr(EarlierSession.members(ARGS[2], ARGS[3])))"
         held_in_session() = readchomp(`$(Base.julia_cmd()) --startup-file=no --project=$(Base.active_project()) -e $session $script $depot $root`)
         held_in_session()
