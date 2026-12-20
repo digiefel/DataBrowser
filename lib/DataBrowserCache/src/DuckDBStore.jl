@@ -220,7 +220,7 @@ end
 # How messages name the values of type `T`: an item type by its label, which DataBrowserRecipes
 # makes the name of a registration, as in "trace items", and any other type by its name.
 _described(T::Type)::String = "values of type $T"
-_described(T::Type{<:DataBrowserAPI.AbstractDataItem})::String = "$(DataBrowserAPI.label(T)) $(_plural(T))"
+_described(T::Type{<:DataBrowserAPI.AbstractDataItem})::String = "$(DataBrowserAPI.kind(T)) $(_plural(T))"
 _plural(::Type{<:DataBrowserAPI.AbstractDataItem})::String = "items"
 _plural(::Type{<:DataBrowserAPI.AbstractGroup})::String = "groups"
 

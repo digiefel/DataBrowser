@@ -1332,7 +1332,7 @@ function write_items!(workspace::Workspace, version::Version, unwritten::Set{IdK
         inputs = n in linked ? unique!(String[columns.id[catalog.target[catalog.edge_input[e]]] for e in input_edges(catalog, c)
             if catalog.target[catalog.edge_input[e]] != n]) : nothing
         T = columns.type[n]
-        kind = T <: AbstractDataItem ? String(DataBrowserAPI.label(T)) : missing
+        kind = T <: AbstractDataItem ? String(DataBrowserAPI.kind(T)) : missing
         push!(rows, x => ItemRow((x, Int(columns.value[n].index), get!(() -> string(T), type_names, T),
             state_names[state], error, shelf_name(catalog, n), Int(n.index), kind, T <: AbstractGroup, kind !== missing && groups_by(workspace, T),
             groups, kinds, inputs)))

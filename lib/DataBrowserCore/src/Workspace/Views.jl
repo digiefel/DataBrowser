@@ -1755,10 +1755,10 @@ end
 copy_state(x) = x isa Union{AbstractVector,AbstractDict} ? copy(x) : x
 
 # The name of the type `T` that a computation of the pipeline takes, as `types` shows it: the
-# `label` of an item type, which DataBrowserRecipes makes the name of a registration, such as
+# kind of an item type, which DataBrowserRecipes makes the name of a registration, such as
 # `trace`; any other type as Julia writes it, without the names of modules. The read of the whole
 # source takes the ids of its source items, and shows the types of the sources.
-type_name(workspace::Workspace, T::Type)::String = T <: AbstractDataItem ? String(label(T)) :
+type_name(workspace::Workspace, T::Type)::String = T <: AbstractDataItem ? String(kind(T)) :
     replace(T === Vector{String} ? join(unique(string(typeof(opened.source)) for opened in workspace.sources), ", ") : string(T), r"\b(?:[A-Za-z_][A-Za-z0-9_!]*\.)+(?=[A-Za-z_])" => "")
 
 # ## Outputs that hold a selection

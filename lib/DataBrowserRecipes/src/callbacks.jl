@@ -123,7 +123,7 @@ names, a level outside `levels`, is a `NamedCollection{level,Unregistered}`.
 function _collections!(items::AbstractVector, collection, source::String, levels::Tuple)::Vector{NamedCollection}
     found = Dict{String,NamedCollection}()
     for item in items
-        path = _call(collection, CallbackError(:collection, label(typeof(item))), item.data, item.metadata)
+        path = _call(collection, CallbackError(:collection, kind(typeof(item))), item.data, item.metadata)
         path isa NamedTuple || throw(ArgumentError(
             "a register_item! collection callback must return a named tuple that names each level, " *
             "such as (wafer = \"W1\", device = \"A\"); got $(repr(path))"))
@@ -147,7 +147,7 @@ function _processed(collection::NamedCollection{L}, items::AbstractVector, level
     processed = NamedCollection{L,Processed{1}}(collection.id, collection.name, collection.group)
     for (level, members, process, analyze) in levels
         level === L || continue
-        group = members === nothing ? collect(items) : filter(item -> label(typeof(item)) === members, items)
+        group = members === nothing ? collect(items) : filter(item -> kind(typeof(item)) === members, items)
         isempty(group) && continue
         outputs = data.(group)
         if process !== nothing
