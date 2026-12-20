@@ -86,7 +86,7 @@ export function toggleStatus(rt: Runtime, selectItem: (id: string) => void, erro
   }
 
   // The setting `cache_memory_limit` of the project config: a size such as "1 GB", written when the person leaves the field
-  // or presses Enter. A text that is no size is marked, and Escape gives back the setting.
+  // or presses Enter. When the host refuses the text, the field is marked and shows why; Escape gives back the setting.
   const limit = $<HTMLInputElement>('.cache-limit')
   let saved = ''
   const drawLimit = async () => {
@@ -95,18 +95,19 @@ export function toggleStatus(rt: Runtime, selectItem: (id: string) => void, erro
     saved = JSON.parse(config).cache_memory_limit
     if (document.activeElement !== limit) limit.value = saved
   }
-  const valid = () => /^\s*\d+(\.\d+)?\s*(KB|MB|GB)\s*$/i.test(limit.value)
-  limit.oninput = () => limit.classList.toggle('invalid', !valid())
-  limit.onchange = () => {
-    if (valid()) rt.write('config', { cache_memory_limit: limit.value.trim() })
+  const refused = (message: string | undefined) => {
+    limit.classList.toggle('invalid', message !== undefined)
+    limit.title = message ?? 'cache_memory_limit'
   }
+  limit.oninput = () => refused(undefined)
+  limit.onchange = async () => refused(await rt.write('config', { cache_memory_limit: limit.value.trim() }))
   limit.onkeydown = event => {
     event.stopPropagation()
-    if (event.key === 'Escape') limit.value = saved
-    if (event.key === 'Escape' || event.key === 'Enter') {
-      limit.classList.remove('invalid')
-      panel.focus()
+    if (event.key === 'Escape') {
+      limit.value = saved
+      refused(undefined)
     }
+    if (event.key === 'Escape' || event.key === 'Enter') panel.focus()
   }
 
   const drawTypes = async () => {
@@ -166,7 +167,7 @@ export function toggleStatus(rt: Runtime, selectItem: (id: string) => void, erro
     let rows: Failure[]
     if (matches) rows = matches.slice(from, end)
     else {
-      const reply = await rt.read('errors', { rows: [from, end], columns: ['id', 'call', 'summary'] }).catch(() => null)
+      const reply = await rt.read('errors', { range: [from, end], columns: ['id', 'call', 'summary'] }).catch(() => null)
       if (reply?.kind !== 'table') return
       total = reply.total
       rows = reply.table.toArray().map((row, i) => ({ index: from + i, id: String(row.id), call: String(row.call), summary: String(row.summary) }))
@@ -211,7 +212,7 @@ export function toggleStatus(rt: Runtime, selectItem: (id: string) => void, erro
     if (row && expand !== undefined) {
       expanded = expand ? row.index : -1
       message.hidden = !expand
-      if (expand) rt.read('errors', { rows: [row.index, row.index + 1], columns: ['message'] })
+      if (expand) rt.read('errors', { range: [row.index, row.index + 1], columns: ['message'] })
         .then(reply => (message.textContent = reply.kind === 'table' ? String(reply.table.get(0)?.message ?? '') : ''))
     }
     if (row) selectItem(row.id)

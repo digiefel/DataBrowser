@@ -1,6 +1,7 @@
 """
-The registration dialect: `define_project`, `register_item!`, `register_collection!` and
-`register_csv!`, which describe a project with callbacks that take data and metadata.
+The registration dialect: `define_project`, `register_item!`, `register_collection!`,
+`register_csv!` and `register_plot!`, which describe a project with callbacks that take data and
+metadata.
 
 Each registration defines methods of `read` and `process`, the functions of `DataBrowserAPI` that
 every project implements. So a registered project runs the same calls as a project written with its
@@ -28,6 +29,7 @@ import DataBrowserAPI:
     data,
     eager,
     groups,
+    kind,
     label,
     members,
     metadata,
@@ -52,6 +54,7 @@ include("premade.jl")
 export define_project,
     register_collection!,
     register_csv!,
-    register_item!
+    register_item!,
+    register_plot!
 
 end

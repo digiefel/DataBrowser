@@ -115,6 +115,30 @@ end
     end
 end
 
+@testset "the state search finds words in the label and the kind of each item" begin
+    workspace = W.open_workspace(TreeProject(TreeSource()); cache=false)
+    try
+        W.wait_workspace_idle!(workspace; timeout=20)
+        W.visualize!(workspace, W.TreeView(; groupby=Dict("Run" => false, "SourceGroup" => false)); id="tree")
+        lines() = placed(workspace).items.id
+        @test lines() == ["a", "b", "c", "run", "samples"]
+        # An item needs one of the words, whatever their case.
+        W.write!(workspace, "view/tree/state/search", "B, RUN")
+        @test lines() == ["b", "run"]
+        # A word with `-` hides the items that contain it: `sample` is in the kind of `a`, `b` and `c`.
+        W.write!(workspace, "view/tree/state/search", "run, -sample")
+        @test lines() == ["run"]
+        # An item has to meet both the filter and the search.
+        W.write!(workspace, "view/tree/state/filter", "label <> 'run'")
+        @test isempty(lines())
+        W.write!(workspace, "view/tree/state/search", "")
+        @test lines() == ["a", "b", "c", "samples"]
+    finally
+        W.close_workspace!(workspace)
+        rm(joinpath(dirname(Base.active_project()), "databrowser.toml"); force=true)
+    end
+end
+
 @testset "the tree shows the same items after a reopen" begin
     mktempdir() do depot
         Base.set_active_project(joinpath(depot, "Project.toml"))

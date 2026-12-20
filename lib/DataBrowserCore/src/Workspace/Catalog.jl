@@ -349,10 +349,11 @@ end
 # memberships; and the memberships that more than one value states.
 function encode_item(io::IO, catalog_file::CatalogFile, catalog::Catalog, x::IdKey)::Nothing
     encode_cells(io, catalog_file, item_columns(catalog), x)
-    item = catalog.source_item[x]
-    write(io, item === nothing ? 0x00 : item isa Vector{String} ? 0x01 : 0x02)
-    item isa Vector{String} && encode(io, catalog_file, Vector{String}, item)
-    item isa Type && encode(io, catalog_file, Type, item)
+    ## 0x01 and the ids of the source items of a source, 0x02 and the type of a source item, or 0x00.
+    ids, type = catalog.source_ids[x], catalog.source_item_type[x]
+    write(io, !isempty(ids) ? 0x01 : type !== Nothing ? 0x02 : 0x00)
+    isempty(ids) || encode(io, catalog_file, Vector{String}, ids)
+    isempty(ids) && type !== Nothing && encode(io, catalog_file, Type, type)
     ## The lists have different types: `map` over the tuple compiles the code for each, in order.
     map(links -> encode(io, catalog_file, Vector{eltype(links.first)}, links[x]), (catalog.versions.links, catalog.parents, catalog.groups, catalog.group_calls))
     r = catalog.shared[x]
@@ -377,7 +378,8 @@ function decode_item!(io::IO, catalog_file::CatalogFile, catalog::Catalog, x::Id
     n = x.index
     decode_cells!(io, catalog_file, item_columns(catalog), x)
     kind = read(io, UInt8)
-    kind == 0x00 || store!(catalog.source_item, kind == 0x01 ? decode(io, catalog_file, Vector{String}) : decode(io, catalog_file, Type), n)
+    kind == 0x01 && store!(catalog.source_ids, decode(io, catalog_file, Vector{String}), n)
+    kind == 0x02 && store!(catalog.source_item_type, decode(io, catalog_file, Type), n)
     map((catalog.versions.links, catalog.parents, catalog.groups, catalog.group_calls)) do links
         found = decode(io, catalog_file, Vector{eltype(links.first)})
         length(found) >= 1 && store!(links.first, found[1], n)
@@ -394,7 +396,7 @@ function decode_item!(io::IO, catalog_file::CatalogFile, catalog::Catalog, x::Id
 end
 
 # The columns of the items that `catalog.lmdb` saves, which read their pages from it.
-paged_item_columns(catalog::Catalog) = (item_columns(catalog)..., catalog.source_item, columns(catalog.versions.links)...,
+paged_item_columns(catalog::Catalog) = (item_columns(catalog)..., catalog.source_item_type, catalog.source_ids, columns(catalog.versions.links)...,
     columns(catalog.parents)..., columns(catalog.groups)..., columns(catalog.group_calls)..., catalog.shared, catalog.stating, catalog.memberships, catalog.subitems)
 
 # A call (see `Computation`): its function, by the name that binds it, then its arguments and its
@@ -1332,7 +1334,7 @@ function write_items!(workspace::Workspace, version::Version, unwritten::Set{IdK
         inputs = n in linked ? unique!(String[columns.id[catalog.target[catalog.edge_input[e]]] for e in input_edges(catalog, c)
             if catalog.target[catalog.edge_input[e]] != n]) : nothing
         T = columns.type[n]
-        kind = T <: AbstractDataItem ? String(DataBrowserAPI.label(T)) : missing
+        kind = T <: AbstractDataItem ? String(DataBrowserAPI.kind(T)) : missing
         push!(rows, x => ItemRow((x, Int(columns.value[n].index), get!(() -> string(T), type_names, T),
             state_names[state], error, shelf_name(catalog, n), Int(n.index), kind, T <: AbstractGroup, kind !== missing && groups_by(workspace, T),
             groups, kinds, inputs)))

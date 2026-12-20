@@ -52,7 +52,7 @@ RegisteredDataItem{K,S}(id::AbstractString, data::D, metadata::Dict{Symbol,Any})
     RegisteredDataItem{K,S,D}(String(id), data, metadata)
 
 id(item::RegisteredDataItem)::String = item.id
-label(::Type{<:RegisteredDataItem{K}}) where {K} = K
+kind(::Type{<:RegisteredDataItem{K}}) where {K} = K
 
 metadata(item::RegisteredDataItem)::Dict{Symbol,Any} = item.metadata
 data(item::RegisteredDataItem) = item.data
@@ -100,7 +100,7 @@ NamedCollection{Level,S}(id::AbstractString, name::AbstractString, group::Abstra
 
 id(collection::NamedCollection)::String = collection.id
 label(collection::NamedCollection)::String = collection.name
-label(::Type{<:NamedCollection{Level}}) where {Level} = Level
+kind(::Type{<:NamedCollection{Level}}) where {Level} = Level
 groups(collection::NamedCollection) = (collection.group,)
 metadata(::NamedCollection)::Dict{Symbol,Any} = Dict{Symbol,Any}()
 data(collection::NamedCollection) = isempty(collection.data) && isempty(collection.member_metadata) ?

@@ -6,29 +6,32 @@
 #
 # ```text
 #     client                                               host
-#     {op: "subscribe", id, address: A}                 ─▶
+#     {op: "subscribe", id, address: A, part: {...}}    ─▶
 #                                                       ◀─ {revision: N}
 #                                                          now, and again at each new revision
 #     {op: "unsubscribe", id}                           ─▶
 #     {op: "read", id, address: A,
 #      part: {path: [...], range: [first, last], ...}}  ─▶
 #                                                       ◀─ {revision: N, working: B, kind: K, ...}
-#     {op: "write", address: A, value: V}               ─▶
+#     {op: "write", id, address: A, value: V}           ─▶
+#                                                       ◀─ {} once the workspace has V
 #     {op: "request", id, address: A,
 #      name: NAME, arguments: {...}}                    ─▶
 #                                                       ◀─ {result: ...}
 # ```
 #
-# Each answer is a MessagePack map too, and travels in parts of at most 1 MB, each a WebSocket
+# A failed read, write or request gets `{op: "error", message: M}` instead. A write without `id`
+# gets no answer. Each answer is a MessagePack map too, and travels in parts of at most 1 MB, each a WebSocket
 # message of its own: the `id` as 4 little-endian bytes, a byte that is 1 in the last part, and
 # the bytes of the part. The answers that wait take turns, one part each, so that a small answer
 # does not wait for the end of a large one.
 #
 # The addresses that start with `repl/` name the REPLs of the host, which `REPLs.jl` describes, and
-# the requests `repl.start` and `repl.stop` start and stop them. The addresses that start with
-# `plot/` name the plot windows of the clients, which the extension of DataBrowserPlots for
-# WgpuMakie describes, and the requests `plot.open` and `plot.close` open and close them. Every
-# other address names a value of the workspace. The request `view.add` at `views` adds a view of a
+# the requests `repl.start` and `repl.stop` start and stop them. Every other address names a value of
+# the workspace. A message with a field `window`, the id of a window of the client, goes to that
+# window: the host keeps a figure for each window that shows a `MakieView` or a `GraficoView`, as
+# `client_window` of DataBrowserPlots describes. Its subscription to `view/<id>/output`, whose
+# `part` holds the size of the window, opens the window, and the end of the subscription closes it. The request `view.add` at `views` adds a view of a
 # type that `viewtypes` lists, or a view as `databrowser.toml` keeps it, and `view.remove` at
 # `view/<id>` removes the view `id`.
 #
@@ -300,13 +303,15 @@ function answer(workspace, repls::REPLs, windows, socket)::Nothing
         for bytes in socket
             message = MsgPack.unpack(bytes)
             op, id, address = get(message, "op", nothing), get(message, "id", 0), get(message, "address", "")
-            ## The REPLs of the host, the plot windows of the clients, or the workspace.
-            target = startswith(address, "repl/") ? repls : startswith(address, "plot/") ? windows : workspace
+            ## The REPLs of the host, a plot window of the client, or the workspace.
+            window = get(message, "window", nothing)
+            target = window !== nothing ? DataBrowserPlots.client_window(windows, window) : startswith(address, "repl/") ? repls : workspace
             try
                 if op == "subscribe"
                     ## A second subscription with a number replaces the first.
                     haskey(subscriptions, id) && close(pop!(subscriptions, id))
-                    subscriptions[id] = subscribe(target, address) do revision
+                    given = something(get(message, "part", nothing), Dict{String,Any}())
+                    subscriptions[id] = subscribe(target, address; (Symbol(name) => value for (name, value) in given)...) do revision
                         send(id, (; revision))
                     end
                 elseif op == "unsubscribe"
@@ -319,6 +324,7 @@ function answer(workspace, repls::REPLs, windows, socket)::Nothing
                     send(id, wire_reply(read(target, address; asked...), stream))
                 elseif op == "write"
                     write!(target, address, message["value"])
+                    id == 0 || send(id, Dict{String,Any}())
                 elseif op == "request"
                     result = request(target, address, message["name"], message["arguments"])
                     send(id, (; result))

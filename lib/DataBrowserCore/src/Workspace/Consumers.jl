@@ -37,7 +37,7 @@
 # to no store, as a `SubItem`, and is made from its inputs each time that a consumer takes it.
 function needs_inputs(workspace::Workspace, c::ComputationKey)::Bool
     catalog = workspace.catalog
-    (catalog.running[c] || catalog.priority[c] > 0 && catalog.state[c] in (MISSING, STALE)) && return true
+    will_run(catalog, c) && return true
     return made_each_time(catalog, c) && consumed(catalog, c)
 end
 

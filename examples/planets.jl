@@ -13,7 +13,7 @@
 # The script ends when the window closes. With `julia -i`, the REPL stays open on `workspace`.
 using DataBrowser
 # The functions that a client of the workspace calls, beside those of a project script.
-using DataBrowser: wait_workspace_idle!, Selection, selection, visualize!, write!, FixedItems, PlotView, TreeView
+using DataBrowser: wait_workspace_idle!, Selection, selection, visualize!, write!, FixedItems, GraficoView, TreeView
 using CSV
 using DataFrames: DataFrame
 using Grafico, Makie
@@ -93,19 +93,19 @@ workspace = open_workspace(project; cache=false)
 wait_workspace_idle!(workspace)
 all_stars = sort(filter(x -> endswith(x, ".csv"), items(workspace)))
 
-over_time = @plot mapping(:data.time => "Time (days)", :data.brightness => "Brightness"; color = :star => "Star") begin
+over_time = @plot mapping(:data.time => "Time (days)", :data.brightness => "Brightness"; color = binned(:star) => "Star") begin
     visual(Scatter; markersize = 4)
 end
-one_orbit = @plot mapping(:data.phase => "Part of the orbit", :data.flat => "Brightness"; color = :star => "Star") begin
+one_orbit = @plot mapping(:data.phase => "Part of the orbit", :data.flat => "Brightness"; color = binned(:star) => "Star") begin
     visual(Scatter; markersize = 5, alpha = 0.5)
 end
 planets = @plot mapping(:period => "Period (days)", :radius => "Radius of the planet / radius of the star") begin
     visual(Scatter; markersize = 14)
 end
 tree = visualize!(workspace, TreeView(; expanded=[stars], selection=Selection(all_stars[1:2])); id="tree", label="Stars")
-visualize!(workspace, PlotView(over_time; items=selection(tree)); id="time", label="Brightness over time")
-visualize!(workspace, PlotView(one_orbit; items=selection(tree)); id="orbit", label="One orbit")
-visualize!(workspace, PlotView(planets; items=FixedItems(all_stars)); id="planets", label="All planets")
+visualize!(workspace, GraficoView(over_time; items=selection(tree)); id="time", label="Brightness over time")
+visualize!(workspace, GraficoView(one_orbit; items=selection(tree)); id="orbit", label="One orbit")
+visualize!(workspace, GraficoView(planets; items=FixedItems(all_stars)); id="planets", label="All planets")
 
 # How the windows of the application divide the screen. Each window has an id of its own, and
 # `ratio` is the share of the first part of a split.

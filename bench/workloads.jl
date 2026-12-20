@@ -467,7 +467,7 @@ the data of the selected items and the metadata of the fixed ones.
 function client!(ws, selected, fixed)
     foreach(address -> Workspace.read(ws, address), ("layout", "views", "status"))
     Workspace.read(ws, "view/tree/output"; range=1:TREE_ROWS)
-    for state in ("range", "expanded", "failed", "collapsed", "sort", "groupby", "filter")
+    for state in ("range", "expanded", "failed", "collapsed", "sort", "groupby", "filter", "search")
         Workspace.read(ws, "view/tree/state/$state")
     end
     Workspace.read(ws, "view/tree/selection")

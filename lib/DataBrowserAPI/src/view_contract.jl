@@ -44,7 +44,7 @@ kind(view::AbstractView)::Symbol = kind(typeof(view))
 The name that a client shows for `view` until a person names it, such as in the title of its
 window. `view` holds the current value of each state, so the name can follow what the view
 shows, as a plot view shows the name of its plot. The default is the kind of the view as a word,
-such as `"Plot"` for the kind `:plot`. A view type defines a method for a better name.
+such as `"Table"` for the kind `:table`. A view type defines a method for a better name.
 """
 label(view::AbstractView)::String = uppercasefirst(String(kind(view)))
 
@@ -52,13 +52,13 @@ label(view::AbstractView)::String = uppercasefirst(String(kind(view)))
     output(workspace, view::AbstractView)
 
 What `view` shows, its *output*, computed from the items of `workspace`. A view type that shows
-items of the workspace defines a method, such as a list of the newest items:
+items of the workspace defines a method, such as a list of the items whose id contains a text:
 
 ```julia
-@kwdef struct Newest <: AbstractView
-    count::Int = 10
+@kwdef struct Matching <: AbstractView
+    text::String = ""
 end
-DataBrowserAPI.output(workspace, view::Newest) = last(items(workspace), view.count)
+DataBrowserAPI.output(workspace, view::Matching) = filter(x -> occursin(view.text, id(x)), items(workspace))
 ```
 
 The fields of `view` hold the values of its states, so the method takes no other arguments. The
@@ -82,7 +82,7 @@ abstract type ViewInput end
 
 The members of the [`Selection`](@ref) with the id `id`. The input follows the selection as it
 changes, and has no items while the workspace has no such selection. A script gives a view the
-selection itself, as in `PlotView(; items=selection(tree))`.
+selection itself, as in `MakieView(; items=selection(tree))`.
 """
 struct SelectedItems <: ViewInput
     id::String

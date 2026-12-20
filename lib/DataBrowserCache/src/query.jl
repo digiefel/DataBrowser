@@ -43,7 +43,7 @@ or in memory when `path` is `nothing`, for [`query`](@ref) and for any DuckDB to
   where the tree views show the item: `tree`, `inbox` for a source item whose read has given no
   result yet, `failed` for one whose read failed, and `assigned` for an item that a script or a
   view assigns; `position`, its position in the order in which the items came to the workspace;
-  `kind`, the label of the type of its value, such as `Folder`; `group`, whether its value is a
+  `kind`, the `kind` of the type of its value, such as `Folder`; `group`, whether its value is a
   group; `groupby`, whether the project groups by its kind; and `group_kinds`, the kinds of its
   nearest groups, one on each line of the text, after `+` when the project groups by the kind and
   after `-` when it does not;

@@ -1,20 +1,28 @@
 """
-Plots of selected items. A project adds plots for a kind of item with `register_plot!`, and a
-`PlotView` shows them in a workspace.
+Plots of selected items, as views of a workspace. As for every view, `output(workspace, view)` gives
+what the view shows, here a Makie figure, which [`figure`](@ref) makes from the plot of the view:
 
-A plot declaration of [`Grafico`](@ref), which `@plot` writes and `figure` draws, also takes the
-selected items of a workspace as its data, after `using Grafico`.
+```text
+MakieView    items ──▶ a plot that item_plots gives ───────────────▶ figure ──▶ Makie figure
+GraficoView  items ──▶ a plot made by @plot ──▶ Grafico.figure ──▶ figure ──▶ Makie figure
+```
+
+A project gives plots for a type of item with [`item_plots`](@ref). A plot declaration of
+[`Grafico`](@ref), which `@plot` writes and `figure` draws, takes the selected items of a workspace
+as its data.
 """
 module DataBrowserPlots
 
 import DataBrowserAPI
 import DataBrowserAPI: @timed_dbg
+import DataBrowserCore
 import DataBrowserCore.Workspace
+using DataBrowserCore: Computation
 using DataBrowserAPI: AbstractDataItem
 using Base.ScopedValues: ScopedValue, with
 import Grafico
-using Grafico: Analysis, Fit, ITEM, Path, PlotTheme, Points, Result, Graphic,
-    category, column, grouping, is_y_scale, mappings, scale_categories, scale_kinds, setting, taken
+import Makie
+using Grafico: Analysis, ITEM, Path, Result, Graphic, category, column, grouping, parts, setting, taken
 import Tables
 
 include("plots.jl")
@@ -55,20 +63,29 @@ function Grafico.sample_columns(items::AbstractVector{<:AbstractDataItem})
     columns = Pair{Symbol,Any}[:label => DataBrowserAPI.label.(shown);
         [name => Path([name])(shown) for name in names if !(name in (:id, :label, :groups, :data))]]
     isempty(items) && return (; columns...)
-    first_data = DataBrowserAPI.data(first(items))
-    if Tables.istable(first_data)
-        table = Tables.columns(first_data)
-        for name in Tables.columnnames(table)
-            push!(columns, Symbol("data.", name) => first(Tables.getcolumn(table, name), 200))
-        end
-    else
-        for name in propertynames(first_data)
-            value = getproperty(first_data, name)
-            push!(columns, Symbol("data.", name) => value isa AbstractVector ? first(value, 200) : [value])
-        end
+    ## The editor lists the paths of the data of the first item. When that item failed, it lists
+    ## the metadata alone.
+    first_data = try
+        DataBrowserAPI.data(first(items))
+    catch error
+        error isa InterruptException && rethrow()
+        return (; columns...)
     end
+    append!(columns, data_columns(first_data))
     return (; columns...)
 end
+
+# The paths that `:data.<name>` reads in `data`, each with its first values: the columns of a
+# table, or the fields of other data.
+data_columns(data) = Tables.istable(data) ? table_columns(Tables.columns(data)) : field_columns(data)
+table_columns(table) =
+    [Symbol("data.", name) => first(Tables.getcolumn(table, name), 200) for name in Tables.columnnames(table)]
+field_columns(data) = [Symbol("data.", name) => sample(getproperty(data, name)) for name in propertynames(data)]
+# TODO: a path reads the fields of data, so `:data.<key>` reads no key of a dictionary; list its
+# keys once paths read them.
+field_columns(::AbstractDict) = Pair{Symbol,Any}[]
+sample(value::AbstractVector) = first(value, 200)
+sample(value) = [value]
 
 Grafico.unnest_items(items::AbstractVector{<:AbstractDataItem}; columns...) =
     Grafico.unnest(; columns..., ITEM => collect(eachindex(items)))
@@ -85,33 +102,60 @@ function Grafico.evaluate_analysis(analysis::Analysis, columns, items::AbstractV
     workspace = DRAWN_IN[]
     workspace === nothing && return analysis(columns)
     table, positional, named = taken(analysis, columns)
-    roles = grouping(named, table)
-    by = unique(Symbol[column(v) for (_, v) in roles])
-    keys = [NamedTuple{Tuple(by)}(Tuple(table[k][row] for k in by)) for row in eachindex(table[ITEM])]
+    keys = group_keys(table, positional, named)
+    isempty(keys) && return analysis(columns)
     values = map(unique(keys)) do key
         places = sort(unique(table[ITEM][[row for row in eachindex(keys) if isequal(keys[row], key)]]))
-        return Workspace.Computation(analysis, items[places]; group=key)
+        return Computation(GroupAnalysis(analysis), items[places]; group=key)
     end
-    groups = @timed_dbg "plot_results" reduce(vcat, asyncmap(value -> Workspace.evaluate(workspace, value), values); init=NamedTuple[])
-    return Result(analysis.step, groups, positional, roles; scale=setting(analysis, :y, :scale, identity))
+    return joined(@timed_dbg "plot_results" asyncmap(value -> DataBrowserCore.evaluate(workspace, value), values))
 end
 
-# The analysis of one group of points, as the workspace computes it: the groups of the result over
-# the points of `items` in `group`. A fit gives one group, which holds its parameters.
-function (analysis::Analysis)(items::AbstractVector{<:AbstractDataItem}; group::NamedTuple)
+# The group of each row of `table`, as `apply` forms its groups: the values of the roles of
+# categories, such as `color = binned(:Chip)`, each read as its role reads it.
+function group_keys(table, positional, named)::Vector{NamedTuple}
+    roles = grouping(named, table, positional)
+    by = unique(Symbol[column(v) for (_, v) in roles])
+    readers = [roles[findfirst(((_, v),) -> column(v) === k, roles)][2] for k in by]
+    return [NamedTuple{Tuple(by)}(Tuple(category(v, table[k][row]) for (k, v) in zip(by, readers))) for row in eachindex(table[ITEM])]
+end
+
+# The results of the groups of an analysis, as one result. Each group gives the same columns.
+function joined(results::Vector{Result})::Result
+    tables = Tables.columns.(results)
+    table = (; (name => identity.(reduce(vcat, [t[name] for t in tables]; init=Any[])) for name in Base.keys(first(tables)))...)
+    return Result(table, getfield(first(results), :positional), getfield(first(results), :named), getfield(first(results), :keys))
+end
+
+"""
+    GroupAnalysis(analysis)
+
+The analysis of a plot as the workspace computes it, for one group of points. `F` holds the types
+of the functions that its `apply` calls, such as a fit, so that the code revision of the computation
+follows their code: an edit of a fit computes its results again.
+"""
+struct GroupAnalysis{F<:Tuple,A<:Analysis}
+    analysis::A
+end
+GroupAnalysis(analysis::Analysis) =
+    GroupAnalysis{Tuple{(typeof(parts(c)[2]) for c in analysis.step.computations)...},typeof(analysis)}(analysis)
+
+# The result over the points of `items` in `group`.
+function (group_analysis::GroupAnalysis)(items::AbstractVector{<:AbstractDataItem}; group::NamedTuple)::Result
+    analysis = group_analysis.analysis
     table, positional, named = taken(analysis, Tables.columntable(analysis.points(items)))
-    rows = [row for row in eachindex(table[ITEM]) if all(k -> isequal(table[k][row], group[k]), keys(group))]
-    result = Result(analysis.step, map(values -> values[rows], table), positional, named;
-        scale=setting(analysis, :y, :scale, identity))
-    return analysis.step isa Fit ? only(result) : collect(result)
+    keys = group_keys(table, positional, named)
+    rows = [row for row in eachindex(keys) if isequal(keys[row], group)]
+    return Result(analysis.step, map(values -> values[rows], table), positional, named; axes=analysis.axes, form=analysis.form)
 end
 
-# The code that gives the result of an analysis, such as `fit(line, (a = 1,)) of :V, :I by :Chip;
+# The code that gives the result of an analysis, such as `apply(:I => maximum) of :V, :I by :Chip;
 # y scale log10`: the step, the values mapped to x and y, the values that form the groups, the
 # limits and the y scale. Titles, transformations and visuals are left out. The code of the
-# functions the step calls, such as the curve of a fit, is in the type of the analysis instead. The
-# workspace names the result of a group by this code, the items it is of and the group.
-function Workspace.function_name(analysis::Analysis)
+# functions the step calls is in the type of the analysis instead. The workspace names the result of
+# a group by this code, the items it is of and the group.
+function Workspace.function_name(group_analysis::GroupAnalysis)
+    analysis = group_analysis.analysis
     texts = Dict(name => string(value) for (name, value) in analysis.points.columns)
     text(v) = v isa AbstractVector ? "[" * join(text.(v), ", ") * "]" : get(texts, column(v), repr(column(v)))
     by = sort(unique([text(v) for (_, v) in analysis.named]))
@@ -125,18 +169,16 @@ end
 # The computations of two groups are the same when their ids are: the same code, of the same items,
 # for the same group. A plot drawn again, as after a change of its palette, finds the computations it
 # made before.
-Base.isequal(a::Workspace.Computation{<:Analysis}, b::Workspace.Computation{<:Analysis}) = Workspace.id(a) == Workspace.id(b)
-Base.hash(value::Workspace.Computation{<:Analysis}, h::UInt) = hash(Workspace.id(value), h)
-# The code of a fit is its curve, and the code of an aggregate is its first function.
-function Base.which(value::Workspace.Computation{<:Analysis})
-    step = value.f.step
-    found = methods(step isa Fit ? step.curve : first(step.functions))
+Base.isequal(a::Computation{<:GroupAnalysis}, b::Computation{<:GroupAnalysis}) = Workspace.id(a) == Workspace.id(b)
+Base.hash(value::Computation{<:GroupAnalysis}, h::UInt) = hash(Workspace.id(value), h)
+# The code of an `apply` is the function of its first computation.
+function Base.which(value::Computation{<:GroupAnalysis})
+    found = methods(parts(first(value.f.analysis.step.computations))[2])
     return length(found) == 1 ? only(found) : nothing
 end
 
-# TODO: move to DataBrowserRecipes with plots.jl.
-export register_plot!
-export PlotView
+export ItemPlot, MakieView, GraficoView
+public item_plots, figure
 public read_plot_file, write_plot_file
 
 end

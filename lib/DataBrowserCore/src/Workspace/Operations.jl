@@ -305,147 +305,195 @@ rest of a large batch in slices of at most `SLICE_NS`, so that between two slice
 and scripts, as when a source with a million files opens.
 """
 function watch!(workspace::Workspace, opened::OpenSource)::Nothing
-    token = get_token(workspace.cancel_source)
-    report(f) = is_cancellation_requested(token) || onbookkeeper(() -> (f(); changed!(workspace)), workspace)
-    catalog, catalog_file = workspace.catalog, workspace.catalog_file
-    ## The keys of the source items found unchanged, and the ids that this listing removed or gave
-    ## to the bookkeeper: the file may not have their changes yet, so they are not compared again.
-    comparing, kept, handed, incomplete = catalog_file !== nothing, BitSet(), Set{String}(), false
-    ## Once the comparing ends, the missing and stale reads of the unchanged source items run too:
-    ## opening left them without a want (see `finish_opening!`). The bookkeeper takes the
-    ## computations of one page at a time.
-    function want_kept()
-        pages = Int[]
-        report(() -> append!(pages, findall(>(0), catalog.unfinished)))
-        for page in pages
-            report() do
-                for k in unfinished_keys(catalog, page)
-                    catalog.kind[k] == READ && catalog.state[k] in (MISSING, STALE) && catalog.target[k].index in kept && want!(catalog, k, 0x02)
-                end
-            end
-        end
-        comparing = false
-    end
-    function take(changes)
-        changes isa SourceError && return report(() -> opened.error = changes.message)
-        upserts, unchanged, upserted, gone = changes.upserts, empty(changes.upserts), String[], String[]
-        ## The removals come first, as when an id is both removed and upserted in one batch.
-        comparing && union!(handed, changes.removals)
-        ## A session that ended before the list of the source was complete left no fingerprint.
-        comparing && report(() -> incomplete |= catalog.fingerprint[opened.idkey] == 0)
-        isempty(changes.removals) || report(() -> apply!(workspace, opened, SourceChanges(empty(upserts), changes.removals, false)))
-        ## A source item is unchanged when the file gives it to this source, with the same
-        ## fingerprint. Its read keeps the result that it has, and the bookkeeper never sees it.
-        if comparing
-            found = Dict{Int,eltype(upserts)}()
-            upserts = transaction(catalog_file.env; flags=LMDB.MDB_RDONLY) do txn
-                filter(upserts) do source_item
-                    x = String(id(source_item))
-                    k = x in handed ? Int32(0) : LMDB.get(txn, catalog_file.ids, x, Int32, Int32(0))
-                    saved = k == 0 ? UInt128(0) : LMDB.get(txn, catalog_file.listed, Ref(UInt32(k)), UInt128, UInt128(0))
-                    saved == listed_entry(opened.idkey.index, stable_hash(repr(fingerprint(source_item)))) || return (push!(handed, x); true)
-                    found[k] = source_item
-                    return false
-                end
-            end
-            ## The bookkeeper may have given a source item to another source that reported its id in
-            ## this session, before the file has it: such a source item goes to the bookkeeper too,
-            ## which shows that two sources give one id.
-            moved = Int[]
-            report() do
-                for k in keys(found)
-                    catalog.owner[IdKey(k)] == opened.idkey ? (push!(opened.reported, k); push!(opened.seen, k)) : push!(moved, k)
-                end
-            end
-            for k in moved
-                source_item = pop!(found, k)
-                push!(upserts, source_item)
-                push!(handed, String(id(source_item)))
-            end
-            union!(kept, keys(found))
-            opened.gives_again || append!(unchanged, values(found))
-        end
-        ## Each source item that the bookkeeper gets goes to the store of its type, where its read
-        ## finds it (see `Reported`); the catalog keeps only its type.
-        ## TODO: after the first complete batch, a source item that did not change goes to its store
-        ## again each time the source reports it.
-        ## A `MemoryCache` starts empty in each session, so it also gets the unchanged source items of a
-        ## source that has no method to give them again: their reads run when the code changes.
-        ## A store that refuses a source item leaves its read to ask the source for it.
-        filter!(source_item -> workspace.stores[typeof(source_item)] isa MemoryCache, unchanged)
-        places = IdDict{Type,Union{Nothing,AbstractStore}}()
-        for source_item in Iterators.flatten((upserts, unchanged))
-            place = get!(() -> workspace.stores[typeof(source_item)], places, typeof(source_item))
-            place === nothing && continue
-            x = String(id(source_item))
-            try
-                write(place, source_item_revision(x, stable_hash(repr(fingerprint(source_item)))), source_item)
-            catch error
-                @warn("A store refused a source item: its read asks the source for it", type=typeof(source_item), exception=(error, catch_backtrace()), maxlog=1)
-            end
-        end
-        ## The source items of the batch, 64 at a time until the slice ends.
-        next = 1
-        while next <= length(upserts) && !is_cancellation_requested(token)
-            report() do
-                stop = time_ns() + SLICE_NS
-                while next <= length(upserts) && time_ns() < stop
-                    part = next:min(next + 63, length(upserts))
-                    append!(upserted, upsert_batch!(workspace, opened, view(upserts, part)))
-                    next = last(part) + 1
-                end
-            end
-        end
-        ## After a complete batch, the source items of this source that it did not report since its
-        ## last complete batch leave. After the first, they are among those that the file gives to
-        ## this source and that were not unchanged; the bookkeeper sets apart those that it took.
-        if changes.complete && comparing
-            left = Int32[]
-            transaction(catalog_file.env; flags=LMDB.MDB_RDONLY) do txn
-                each_entry(txn, catalog_file.listed) do k, io
-                    owner = (read(io, UInt128) >> 64) % Int32
-                    owner == opened.idkey.index && k != owner && !(k in kept) && push!(left, k)
-                end
-            end
-            report() do
-                for k in left
-                    catalog.owner[IdKey(k)] == opened.idkey && !(k in opened.reported) && push!(gone, catalog.ids[IdKey(k)])
-                end
-            end
-            ## The unchanged source items join a list that the last session left incomplete.
-            incomplete && report() do
-                opened.added = true
-                append!(upserted, (catalog.ids[IdKey(k)] for k in kept if catalog.owner[IdKey(k)] == opened.idkey))
-            end
-            want_kept()
-        else
-            ## TODO(catalog): this reads the owner of every item, and so every page of the items.
-            x, scanned = 1, !changes.complete
-            while !scanned && !is_cancellation_requested(token)
-                report() do
-                    stop = time_ns() + SLICE_NS
-                    while x <= length(catalog.ids) && time_ns() < stop
-                        owner = catalog.owner[IdKey(x)]
-                        owner == opened.idkey && IdKey(x) != opened.idkey && !(x in opened.reported) && push!(gone, catalog.ids[IdKey(x)])
-                        x += 1
-                    end
-                    scanned = x > length(catalog.ids)
-                end
-            end
-        end
-        report(() -> apply!(workspace, opened, SourceChanges(empty(upserts), String[], changes.complete); upserted, gone))
-    end
+    watch = SourceWatch(workspace, opened, get_token(workspace.cancel_source), workspace.catalog_file !== nothing,
+        false, BitSet(), Set{String}())
     try
-        watch_source(opened.source, take; cancel_token=token)
+        watch_source(opened.source, changes -> take_changes!(watch, changes); cancel_token=watch.token)
     catch error
         error isa OperationCanceledException && return nothing
         @error "The source failed" source=id(opened.source) exception=(error, catch_backtrace())
-        report(() -> opened.error = sprint(showerror, error))
+        report(() -> opened.error = sprint(showerror, error), watch)
     end
     ## A source that stops reports nothing more: the workspace has every source item it gets.
-    comparing && want_kept()
-    report(() -> opened.listed = true)
+    watch.comparing && want_kept!(watch)
+    report(() -> opened.listed = true, watch)
     return nothing
+end
+
+"""
+The task of [`watch!`](@ref) for the source `opened`. While it is `comparing`, until the first
+complete batch, the source items that the source reports are compared with `catalog.lmdb`: `kept`
+holds the keys of the source items found unchanged, and `handed` the ids that a listing removed or
+gave to the bookkeeper, which the file may not have yet, so they are not compared again.
+`incomplete` says whether the session before ended before the list of the source was complete.
+"""
+mutable struct SourceWatch
+    const workspace::Workspace
+    const opened::OpenSource
+    const token::CancellationToken
+    comparing::Bool
+    incomplete::Bool
+    const kept::BitSet
+    const handed::Set{String}
+end
+
+# Run `f()` on the bookkeeper, show the change to windows, and return what `f` gives; once the
+# workspace closes, return `closed` without running `f`.
+function report(f, watch::SourceWatch, closed=nothing)
+    is_cancellation_requested(watch.token) && return closed
+    return onbookkeeper(watch.workspace) do
+        result = f()
+        changed!(watch.workspace)
+        return result
+    end
+end
+
+# Run `f(i)` for each `i` from 1 to `last()` on the bookkeeper, in slices of at most `SLICE_NS`, as
+# `in_slices!` does, but from the task of `watch`, which waits for each slice. Stop once the
+# workspace closes.
+function in_slices(f, watch::SourceWatch, last)::Nothing
+    next = 1
+    while next > 0
+        from = next
+        next = report(watch, 0) do
+            n = run_slice(f, from, last)
+            n <= last() ? n : 0
+        end
+    end
+    return nothing
+end
+
+# Once the comparing ends, the missing and stale reads of the unchanged source items run too:
+# opening left them without a want (see `finish_opening!`). The bookkeeper takes the computations
+# of one page at a time.
+function want_kept!(watch::SourceWatch)::Nothing
+    catalog = watch.workspace.catalog
+    for page in report(() -> findall(>(0), catalog.unfinished), watch, Int[])
+        report(watch) do
+            for k in unfinished_keys(catalog, page)
+                catalog.kind[k] == READ && catalog.state[k] in (MISSING, STALE) && catalog.target[k].index in watch.kept && want!(catalog, k, 0x02)
+            end
+        end
+    end
+    watch.comparing = false
+    return nothing
+end
+
+# Take one batch of changes of the source: the removals, then the new and changed source items, then
+# after a complete batch the source items that the source no longer reports.
+function take_changes!(watch::SourceWatch, changes)
+    workspace, opened, catalog = watch.workspace, watch.opened, watch.workspace.catalog
+    changes isa SourceError && return report(() -> opened.error = changes.message, watch)
+    upserts, unchanged, upserted, gone = changes.upserts, empty(changes.upserts), String[], String[]
+    ## The removals come first, as when an id is both removed and upserted in one batch.
+    watch.comparing && union!(watch.handed, changes.removals)
+    ## A session that ended before the list of the source was complete left no fingerprint.
+    watch.comparing && (watch.incomplete |= report(() -> catalog.fingerprint[opened.idkey] == 0, watch, false))
+    isempty(changes.removals) || report(() -> apply!(workspace, opened, SourceChanges(empty(upserts), changes.removals, false)), watch)
+    if watch.comparing
+        upserts, found = compare_saved!(watch, upserts)
+        opened.gives_again || append!(unchanged, values(found))
+    end
+    store_source_items!(workspace, upserts, unchanged)
+    ## The source items of the batch, 64 at a time until the slice ends.
+    isempty(upserts) || in_slices(watch, () -> cld(length(upserts), 64)) do k
+        part = (64(k - 1) + 1):min(64k, length(upserts))
+        append!(upserted, upsert_batch!(workspace, opened, view(upserts, part)))
+    end
+    if changes.complete && watch.comparing
+        append!(gone, left_since_saved(watch))
+        ## The unchanged source items join a list that the last session left incomplete.
+        watch.incomplete && report(watch) do
+            opened.added = true
+            append!(upserted, (catalog.ids[IdKey(k)] for k in watch.kept if catalog.owner[IdKey(k)] == opened.idkey))
+        end
+        want_kept!(watch)
+    elseif changes.complete
+        ## After a later complete batch, the source items of this source that it did not report
+        ## since its last complete batch leave.
+        ## TODO(catalog): this reads the owner of every item, and so every page of the items.
+        in_slices(watch, () -> length(catalog.ids)) do n
+            x = IdKey(n)
+            catalog.owner[x] == opened.idkey && x != opened.idkey && !(n in opened.reported) && push!(gone, catalog.ids[x])
+        end
+    end
+    report(() -> apply!(workspace, opened, SourceChanges(empty(upserts), String[], changes.complete); upserted, gone), watch)
+end
+
+# Compare the source items `upserts` with those that `catalog.lmdb` saved. A source item is
+# unchanged when the file gives it to this source, with the same fingerprint: its read keeps the
+# result that it has, and the bookkeeper never sees it. Return the other source items, and the
+# unchanged ones by their keys.
+function compare_saved!(watch::SourceWatch, upserts::AbstractVector)
+    catalog, catalog_file, opened, handed = watch.workspace.catalog, watch.workspace.catalog_file, watch.opened, watch.handed
+    found = Dict{Int,eltype(upserts)}()
+    changed = transaction(catalog_file.env; flags=LMDB.MDB_RDONLY) do txn
+        filter(upserts) do source_item
+            x = String(id(source_item))
+            k = x in handed ? Int32(0) : LMDB.get(txn, catalog_file.ids, x, Int32, Int32(0))
+            saved = k == 0 ? UInt128(0) : LMDB.get(txn, catalog_file.listed, Ref(UInt32(k)), UInt128, UInt128(0))
+            saved == listed_entry(opened.idkey.index, stable_hash(repr(fingerprint(source_item)))) || return (push!(handed, x); true)
+            found[k] = source_item
+            return false
+        end
+    end
+    ## The bookkeeper may have given a source item to another source that reported its id in this
+    ## session, before the file has it: such a source item goes to the bookkeeper too, which shows
+    ## that two sources give one id.
+    moved = report(watch, Int[]) do
+        others = Int[]
+        for k in keys(found)
+            catalog.owner[IdKey(k)] == opened.idkey ? (push!(opened.reported, k); push!(opened.seen, k)) : push!(others, k)
+        end
+        others
+    end
+    for k in moved
+        source_item = pop!(found, k)
+        push!(changed, source_item)
+        push!(handed, String(id(source_item)))
+    end
+    union!(watch.kept, keys(found))
+    return changed, found
+end
+
+# Write each source item that the bookkeeper gets to the store of its type, where its read finds it
+# (see `Reported`); the catalog keeps only its type. A `MemoryCache` starts empty in each session,
+# so it also gets the `unchanged` source items of a source that has no method to give them again:
+# their reads run when the code changes. A store that refuses a source item leaves its read to ask
+# the source for it.
+# TODO: after the first complete batch, a source item that did not change goes to its store again
+# each time the source reports it.
+function store_source_items!(workspace::Workspace, upserts::AbstractVector, unchanged::AbstractVector)::Nothing
+    filter!(source_item -> workspace.stores[typeof(source_item)] isa MemoryCache, unchanged)
+    places = IdDict{Type,Union{Nothing,AbstractStore}}()
+    for source_item in Iterators.flatten((upserts, unchanged))
+        place = get!(() -> workspace.stores[typeof(source_item)], places, typeof(source_item))
+        place === nothing && continue
+        x = String(id(source_item))
+        try
+            write(place, source_item_revision(x, stable_hash(repr(fingerprint(source_item)))), source_item)
+        catch error
+            @warn("A store refused a source item: its read asks the source for it", type=typeof(source_item), exception=(error, catch_backtrace()), maxlog=1)
+        end
+    end
+    return nothing
+end
+
+# After the first complete batch, the source items of this source that it did not report since its
+# last complete batch: those that the file gives to this source and that were not unchanged. The
+# bookkeeper sets apart those that it took.
+function left_since_saved(watch::SourceWatch)::Vector{String}
+    catalog, catalog_file, opened = watch.workspace.catalog, watch.workspace.catalog_file, watch.opened
+    left = Int32[]
+    transaction(catalog_file.env; flags=LMDB.MDB_RDONLY) do txn
+        each_entry(txn, catalog_file.listed) do k, io
+            owner = (read(io, UInt128) >> 64) % Int32
+            owner == opened.idkey.index && k != owner && !(k in watch.kept) && push!(left, k)
+        end
+    end
+    return report(watch, String[]) do
+        String[catalog.ids[IdKey(k)] for k in left if catalog.owner[IdKey(k)] == opened.idkey && !(k in opened.reported)]
+    end
 end
 
 ## The number of times that a workspace of this process loaded saved edits of code. After each

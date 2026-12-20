@@ -646,6 +646,8 @@ function handle(server::Server, connection::Connection, bytes::Vector{UInt8})
             answer!(connection, id, read_value(server, address, field(message, "part")))
         elseif op == "write"
             write_value(server, address, field(message, "value"))
+            ## A write with a number waits for this answer, or for the error.
+            id == 0 || answer!(connection, id, map_value())
         elseif op == "request"
             result = request(server, connection, address, text(field(message, "name")), field(message, "arguments"))
             answer!(connection, id, map_value("result" => result))

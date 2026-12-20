@@ -32,6 +32,9 @@ export type Part = {
   /** For a structure: a range of its fields. */
   fields?: Span
   mime?: string
+  /** For a plot window: the number of messages that its viewer has applied, and the opening of the window that they came from. */
+  from?: number
+  opened?: number
   /** The kind to cast the value to before the part is taken, such as `table` or `array`. */
   as?: string
 }
@@ -62,8 +65,24 @@ export type Reply = { revision: number; working: boolean; type?: string; represe
   | { kind: 'bytes'; bytes: Uint8Array; range: [number, number]; total: number; start?: number }
   /** The state of a terminal emulator that libghostty-vt saved, which ends at the position `position` of the output. */
   | { kind: 'snapshot'; bytes: Uint8Array; position: number }
-  /** Messages for the viewer of a plot window; `start` is the number of messages that came before the current figure. */
-  | { kind: 'messages'; messages: Uint8Array[]; range: [number, number]; total: number; start: number }
+  /**
+   * The status of a plot window, and messages for its viewer. `start` is the number of messages
+   * that came before the current figure, and `opened` changes when the host opens the window again,
+   * as after a restart of the host. `failed` holds the label and the error of the items that
+   * failed, 100 at most, and `failures` counts them all.
+   */
+  | {
+      kind: 'messages'
+      messages: Uint8Array[]
+      range: [number, number]
+      total: number
+      start: number
+      opened: number
+      state: 'loading' | 'no plot' | 'failed' | 'drawn'
+      message: string
+      failed: [string, string][]
+      failures: number
+    }
   | { kind: 'scalar'; value: unknown }
   | { kind: 'failure'; message: string }
   | { kind: 'structure'; fields: Field[]; total: number }
@@ -111,17 +130,32 @@ export function whole(reply: Reply): any {
   return undefined
 }
 
+/**
+ * A window of this client that follows an address with a value of its own in the host, such as a
+ * plot window, which has a figure of its own: `id` is chosen by the client, and `part` holds what
+ * the host needs to open the window, such as its size. A read or a write with the same id reaches
+ * that window, and the end of the subscription closes it.
+ */
+export interface Window {
+  id: string
+  part: Record<string, unknown>
+}
+
 /** What a renderer uses to reach the workspace. Addresses come from the view it draws. */
 export interface Runtime {
   /**
    * Call `f` when `address` has a new revision. `f` gets the newest revision only, and is not
    * called again until its previous call returned. The function returned stops the calls.
    */
-  subscribe(address: string, f: (revision: number) => unknown): () => void
+  subscribe(address: string, f: (revision: number) => unknown, window?: Window): () => void
   /** Ask for a part of the value at `address`. */
-  read(address: string, part?: Part): Promise<Reply>
-  /** Make a new revision of `address` with `value`. Nothing waits for the host. */
-  write(address: string, value: unknown): void
+  read(address: string, part?: Part, window?: string): Promise<Reply>
+  /**
+   * Make a new revision of `address` with `value`. The promise gives the message of the host when it
+   * refuses the value, such as a setting that is no size, and `undefined` once it has it. A view
+   * that ignores the promise does not wait for the host.
+   */
+  write(address: string, value: unknown, window?: string): Promise<string | undefined>
   /** Ask the host that owns `address` to do what `name` names, such as `terminal.start`, and give its result. */
   request(address: string, name: string, args?: Record<string, unknown>): Promise<any>
 }
@@ -137,6 +171,9 @@ export function connect(url: string): Runtime {
   // Each subscription, read and request without a reply, by its number: its message, and the
   // function that takes each answer.
   const open = new Map<number, { message: Uint8Array<ArrayBuffer>; answer: (reply: any) => void }>()
+  // Each write without an answer, by its number. A write made while the host is away is lost, so
+  // it is not sent again.
+  const writes = new Map<number, (refused: string | undefined) => void>()
   // The parts of each answer that is still arriving, by the same number.
   const parts = new Map<number, Uint8Array[]>()
 
@@ -165,6 +202,8 @@ export function connect(url: string): Runtime {
     socket.binaryType = 'arraybuffer'
     socket.onopen = () => {
       parts.clear()
+      for (const settle of writes.values()) settle('The connection to the host closed before it answered')
+      writes.clear()
       for (const { message } of open.values()) socket.send(message)
     }
     socket.onmessage = ({ data }) => {
@@ -183,18 +222,23 @@ export function connect(url: string): Runtime {
           at += part.length
         }
       }
-      open.get(id)?.answer(unpack(bytes))
+      const reply = unpack(bytes) as any
+      const written = writes.get(id)
+      if (written) {
+        writes.delete(id)
+        written(reply?.op === 'error' ? String(reply.message) : undefined)
+      } else open.get(id)?.answer(reply)
     }
     socket.onclose = () => setTimeout(join, 200)
   }
   join()
 
   return {
-    subscribe(address, f) {
+    subscribe(address, f, window) {
       // The revision that waits for a call of `f`; revisions that arrive during a call replace each other.
       let waiting: number | undefined
       let running = false
-      const id = start({ op: 'subscribe', address }, async ({ revision, message }) => {
+      const id = start({ op: 'subscribe', address, window: window?.id, part: window?.part }, async ({ revision, message }) => {
         if (message) return console.error(message)
         waiting = revision
         if (running) return
@@ -215,10 +259,15 @@ export function connect(url: string): Runtime {
         if (open.delete(id)) send(pack({ op: 'unsubscribe', id }))
       }
     },
-    read: async (address, part = {}) => decode(await ask({ op: 'read', address, part })),
+    read: async (address, part = {}, window) => decode(await ask({ op: 'read', address, part, window })),
     // TODO: a write made while the host or the desktop app is away is lost.
     // TODO: keep the capabilities of the `hello` reply, so that a view can disable what the host lacks.
-    write: (address, value) => send(pack({ op: 'write', address, value }, { ignoreUndefined: true })),
+    write: (address, value, window) =>
+      new Promise(settle => {
+        const id = ++count
+        writes.set(id, settle)
+        send(pack({ op: 'write', address, value, id, window }, { ignoreUndefined: true }))
+      }),
     request: async (address, name, args = {}) => (await ask({ op: 'request', address, name, arguments: args })).result,
   }
 }
@@ -231,9 +280,9 @@ export function connect(url: string): Runtime {
 export function route(host: Runtime, terminals: Runtime): Runtime {
   const of = (address: string) => (address.startsWith('terminal/') ? terminals : host)
   return {
-    subscribe: (address, f) => of(address).subscribe(address, f),
-    read: (address, part) => of(address).read(address, part),
-    write: (address, value) => of(address).write(address, value),
+    subscribe: (address, f, window) => of(address).subscribe(address, f, window),
+    read: (address, part, window) => of(address).read(address, part, window),
+    write: (address, value, window) => of(address).write(address, value, window),
     request: (address, name, args) => of(address).request(address, name, args),
   }
 }

@@ -126,7 +126,7 @@ export default renderer('metadata', (el, rt, view) => {
     moved: () => el.scrollLeft !== left,
     // A read of no items gives the names of the columns, which can change with each revision.
     changed: async () => {
-      names = (await output(rt, view.output, { count: 0 }))?.names ?? []
+      names = (await output(rt, view.output, { range: [0, 0] }))?.names ?? []
       await draw()
     },
   })

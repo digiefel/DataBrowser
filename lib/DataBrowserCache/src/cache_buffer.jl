@@ -24,27 +24,29 @@ end
 function _duckdb_sql_type_maybe(T::Type)::Union{Nothing,String}
     candidates = Type[m for m in Base.uniontypes(T) if m !== Nothing && m !== Missing]
     length(candidates) == 1 || return nothing
-    U = only(candidates)
-    U <: Bool && return "BOOLEAN"
-    U <: Int8 && return "TINYINT"
-    U <: Int16 && return "SMALLINT"
-    U <: Int32 && return "INTEGER"
-    U <: Int64 && return "BIGINT"
-    U <: Int128 && return "HUGEINT"
-    U <: UInt8 && return "UTINYINT"
-    U <: UInt16 && return "USMALLINT"
-    U <: UInt32 && return "UINTEGER"
-    U <: UInt64 && return "UBIGINT"
-    U <: Float32 && return "FLOAT"
-    U <: Float64 && return "DOUBLE"
-    U <: AbstractString && return "VARCHAR"
-    U <: DateTime && return "TIMESTAMP"
-    U <: Date && return "DATE"
-    if U <: AbstractArray
-        inner = _duckdb_sql_type_maybe(eltype(U))
-        return inner === nothing ? nothing : "$(inner)[]"
-    end
-    return nothing
+    return _column_sql(only(candidates))
+end
+
+# The DuckDB column type of the values of the type `T`, which neither `nothing` nor `missing` is.
+_column_sql(::Type) = nothing
+_column_sql(::Type{Bool}) = "BOOLEAN"
+_column_sql(::Type{Int8}) = "TINYINT"
+_column_sql(::Type{Int16}) = "SMALLINT"
+_column_sql(::Type{Int32}) = "INTEGER"
+_column_sql(::Type{Int64}) = "BIGINT"
+_column_sql(::Type{Int128}) = "HUGEINT"
+_column_sql(::Type{UInt8}) = "UTINYINT"
+_column_sql(::Type{UInt16}) = "USMALLINT"
+_column_sql(::Type{UInt32}) = "UINTEGER"
+_column_sql(::Type{UInt64}) = "UBIGINT"
+_column_sql(::Type{Float32}) = "FLOAT"
+_column_sql(::Type{Float64}) = "DOUBLE"
+_column_sql(::Type{<:AbstractString}) = "VARCHAR"
+_column_sql(::Type{<:DateTime}) = "TIMESTAMP"
+_column_sql(::Type{<:Date}) = "DATE"
+function _column_sql(::Type{A}) where {A<:AbstractArray}
+    inner = _duckdb_sql_type_maybe(eltype(A))
+    return inner === nothing ? nothing : "$(inner)[]"
 end
 
 function _duckdb_sql_type(T::Type)::String
@@ -1241,6 +1243,15 @@ Deleted(type::Type) = Deleted(type, nothing)
 pending_type(value) = typeof(value)
 pending_type(deleted::Deleted) = deleted.type
 
+# The value that the queue keeps for a write: a copy, which the caller can no longer change. A
+# deletion stays as it is.
+queued(value) = safe_copy(value)
+queued(deleted::Deleted) = deleted
+
+# Whether the queue holds a value under a key, rather than its deletion.
+holds_value(value) = true
+holds_value(::Deleted) = false
+
 function prepare! end
 
 # Start the task that calls `prepare!(store, key, value)` for each value of `queue`, until `close`.
@@ -1254,7 +1265,7 @@ function start!(queue::WriteQueue, store)::Nothing
 end
 
 function Base.put!(queue::WriteQueue, key::UInt64, value)::Nothing
-    value isa Deleted || (value = safe_copy(value))
+    value = queued(value)
     queue.pending[PendingKey(pending_type(value), key)] = value
     put!(queue.inbox, (key, value))
     return nothing

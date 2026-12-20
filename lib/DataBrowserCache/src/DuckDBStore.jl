@@ -111,12 +111,16 @@ function _fixed_shape(T::Type)::Bool
     known === nothing || return known
     ## A type that holds itself, as a tree of nodes, is not fixed.
     FIXED_SHAPES()[S] = false
-    fixed = isconcretetype(S) && (
-        S <: AbstractVector ? _fixed_shape(eltype(S)) :
-        S <: AbstractDict ? _fixed_shape(keytype(S)) && _fixed_shape(valtype(S)) :
-        !(S <: AbstractArray) && all(_fixed_shape, fieldtypes(S)))
-    return FIXED_SHAPES()[S] = fixed
+    return FIXED_SHAPES()[S] = isconcretetype(S) && _fixed_parts(S)
 end
+
+# Whether the parts of a value of the concrete type `S` all have a fixed shape: the elements of a
+# vector, the keys and values of a dictionary, or the fields of a struct. An array of more than one
+# dimension has none.
+_fixed_parts(::Type{S}) where {S<:AbstractVector} = _fixed_shape(eltype(S))
+_fixed_parts(::Type{S}) where {S<:AbstractDict} = _fixed_shape(keytype(S)) && _fixed_shape(valtype(S))
+_fixed_parts(::Type{<:AbstractArray}) = false
+_fixed_parts(::Type{S}) where {S} = all(_fixed_shape, fieldtypes(S))
 
 # Whether `value`, under the name `name` of a part row, is a cell: its saved form has a DuckDB type,
 # the same as the column of its type, or for a new type, the saved form builds the value again.
@@ -220,7 +224,7 @@ end
 # How messages name the values of type `T`: an item type by its label, which DataBrowserRecipes
 # makes the name of a registration, as in "trace items", and any other type by its name.
 _described(T::Type)::String = "values of type $T"
-_described(T::Type{<:DataBrowserAPI.AbstractDataItem})::String = "$(DataBrowserAPI.label(T)) $(_plural(T))"
+_described(T::Type{<:DataBrowserAPI.AbstractDataItem})::String = "$(DataBrowserAPI.kind(T)) $(_plural(T))"
 _plural(::Type{<:DataBrowserAPI.AbstractDataItem})::String = "items"
 _plural(::Type{<:DataBrowserAPI.AbstractGroup})::String = "groups"
 
@@ -644,7 +648,7 @@ function Base.read(store::DuckDBStore, ::Type{T}, keys::AbstractVector)::Vector{
         found = pending(store.queue, T, UInt64(keys[position]))
         if found === nothing
             push!(remaining, position)
-        elseif !(something(found) isa Deleted)
+        elseif holds_value(something(found))
             items[position] = safe_copy(something(found))
         end
     end
@@ -765,7 +769,7 @@ end
 function Base.haskey(store::DuckDBStore, ::Type{T}, key::Integer)::Bool where {T}
     stored = stored_key(T, key)
     found = pending(store.queue, T, UInt64(key))
-    found === nothing || return !(something(found) isa Deleted)
+    found === nothing || return holds_value(something(found))
     learn!(store, [stored])
     return held(store, stored).layout !== nothing
 end

@@ -2,12 +2,11 @@
 DataBrowser and all its parts, for a project described with the functions of DataBrowserRecipes.
 `using DataBrowser` exports what such a project script calls:
 
-- `define_project`, `register_item!`, `register_collection!` and `register_csv!` of
-  DataBrowserRecipes, which describe the project;
+- `define_project`, `register_item!`, `register_collection!`, `register_csv!` and `register_plot!`
+  of DataBrowserRecipes, which describe the project and its plots;
 - `open_workspace` and `close_workspace!` of DataBrowserCore, which open the project and close it,
   and [`open_browser`](@ref), which shows a workspace in a window of
   DataBrowserLive;
-- `register_plot!` of DataBrowserPlots, which adds a plot for a kind of item;
 - `items` and `query`, which find the ids of the items of a workspace: `items(workspace)` gives
   every id, and `query(workspace, sql)` runs SQL on the tables of the items, such as
   `"SELECT id FROM items WHERE temperature > 300"`;
@@ -56,12 +55,10 @@ include("Precompile.jl")
 # The precompile workload serves a workspace, which sets the flag in the saved image.
 __init__() = (CLOSE_AT_EXIT[] = false; nothing)
 
-# The project
-export define_project, register_item!, register_collection!, register_csv!
-# The workspace and its window
+# The project and its plots
+export define_project, register_item!, register_collection!, register_csv!, register_plot!
+# The workspace and the desktop application
 export open_workspace, close_workspace!, open_browser
-# Plots
-export register_plot!
 # Reading the workspace: `workspace[ids]` gives the items
 export items, query
 # The data of items

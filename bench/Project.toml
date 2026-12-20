@@ -40,6 +40,6 @@ DataBrowserPlots = {path = "../lib/DataBrowserPlots"}
 DataBrowserProfiling = {path = "../lib/DataBrowserProfiling"}
 DataBrowserRecipes = {path = "../lib/DataBrowserRecipes"}
 DataBrowserSources = {path = "../lib/DataBrowserSources"}
-Grafico = {url = "https://github.com/digiefel/Grafico", rev = "2fcc5489fe78a6976fd60df865bbf5c0c9e43665"}
+Grafico = {url = "https://github.com/digiefel/Grafico", rev = "abde548acfeef186c2bb776a223380171756919f"}
 SmoothData = {rev = "main", url = "https://github.com/dgfl-gh/SmoothData"}
 WgpuMakie = {path = "../lib/WgpuMakie"}

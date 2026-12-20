@@ -36,11 +36,15 @@ DataBrowserAPI.label(file::EditorTestFile) = file.sweep.name
 DataBrowserAPI.fingerprint(::EditorTestFile) = 1
 DataBrowserAPI.read(::EditorTestProject, ::EditorTestSource, file::EditorTestFile) = file.sweep
 
+# The output of the view `plot`, which the client window `w` follows.
+const OUTPUT = "view/plot/output"
+
 # The messages of the window `w` that the client has not applied yet, decoded, after which the
 # client confirms them all, as the viewer of DataBrowserLive does.
 function editor_messages(windows)
-    reply = read(windows, "plot/w/output")
-    DataBrowserCore.write!(windows, "plot/w/confirmed", reply.total)
+    window = DataBrowserPlots.client_window(windows, "w")
+    reply = read(window, OUTPUT)
+    DataBrowserCore.write!(window, OUTPUT, Dict("confirmed" => reply.total, "opened" => reply.opened))
     ## Each message is one frame: its length in 4 bytes, then MessagePack.
     return [MsgPack.unpack(message[5:end]) for message in reply.messages]
 end
@@ -56,8 +60,13 @@ function editor_visible_becomes(windows, visible::Bool)
 end
 
 # A command of the plot editor, as the viewer sends it when the user changes the plot.
-editor_command(command) = DataBrowserCore.write!(windows_under_test[], "plot/w/input",
-    MsgPack.pack(Dict("op" => "editor_command", "command" => command)))
+editor_command(command) = viewer_input(windows_under_test[], Dict("op" => "editor_command", "command" => command))
+
+# Send `message` to the window `w`, as its viewer does.
+function viewer_input(windows, message)
+    window = DataBrowserPlots.client_window(windows, "w")
+    DataBrowserCore.write!(window, OUTPUT, Dict("input" => MsgPack.pack(message), "opened" => read(window, OUTPUT).opened))
+end
 const windows_under_test = Ref{Any}()
 
 @testset "a plot built in the plot editor draws the items of its view, and its file keeps it" begin
@@ -65,26 +74,24 @@ const windows_under_test = Ref{Any}()
     project = EditorTestProject(EditorTestSource(sweeps), mktempdir())
     workspace = open_workspace(project; cache=false)
     windows = windows_under_test[] = DataBrowserPlots.plot_windows(workspace)
-    state() = first(read(windows, "plot/w/status").fields).value
+    window() = DataBrowserPlots.client_window(windows, "w")
+    state() = read(window(), OUTPUT).state
     file() = @lock workspace.views.lock workspace.views.values["view/plot/state/file"]
     code() = read(joinpath(project.folder, file()), String)
     # The number of messages before the figure of the window, which a new figure increases.
-    figure() = read(windows, "plot/w/output").start
-    open_window() = DataBrowserCore.request(windows, "plot/w", "plot.open", Dict("view" => "plot", "width" => 400, "height" => 300))
+    figure() = read(window(), OUTPUT).start
+    open_window() = DataBrowserCore.subscribe(_ -> nothing, window(), OUTPUT; width=400, height=300)
     try
         DataBrowserCore.Workspace.wait_workspace_idle!(workspace)
         workspace["shown"] = Selection(["a", "b"])
-        visualize!(workspace, PlotView(; items=workspace["shown"]); id="plot")
+        visualize!(workspace, GraficoView(; items=workspace["shown"]); id="plot")
         open_window()
-        @test timedwait(() -> state() == "no plot", 60) === :ok
 
-        ## A new plot is the code of a new file, and has no lines, so its figure opens with the
-        ## editor, which lists the paths of the items: their metadata and the columns of their data.
-        DataBrowserCore.request(windows, "plot/w", "plot.new", Dict())
+        ## A view without a plot draws an empty one, which has no lines, so its figure opens with
+        ## the editor, which lists the paths of the items: their metadata and the columns of their data.
         @test timedwait(() -> state() == "drawn", 60) === :ok
-        @test file() == "plots/plot.jl"
+        @test file() == ""
         @test read(workspace, "view/plot/label").text == "Plot"
-        @test DataBrowserPlots.read_plot_file(workspace, file()) isa Grafico.Graphic
         messages = editor_messages(windows)
         @test any(m -> get(m, "op", "") == "set_editor_visible" && m["visible"], messages)
         snapshot = last(m["state"] for m in messages if get(m, "op", "") == "sync_editor_state")
@@ -93,12 +100,12 @@ const windows_under_test = Ref{Any}()
         ## Once the user closes the editor, the figure of other items keeps it closed, although the
         ## plot still has no lines.
         drawn = figure()
-        DataBrowserCore.write!(windows, "plot/w/input", MsgPack.pack(Dict("op" => "editor_visibility_changed", "visible" => false)))
+        viewer_input(windows, Dict("op" => "editor_visibility_changed", "visible" => false))
         sleep(1)
         workspace["shown"] = Selection(["b"])
         @test timedwait(() -> figure() != drawn && state() == "drawn", 60) === :ok
         @test editor_visible_becomes(windows, false)
-        DataBrowserCore.write!(windows, "plot/w/input", MsgPack.pack(Dict("op" => "editor_visibility_changed", "visible" => true)))
+        viewer_input(windows, Dict("op" => "editor_visibility_changed", "visible" => true))
         sleep(1)
         drawn = figure()
         workspace["shown"] = Selection(["a", "b"])
@@ -110,8 +117,10 @@ const windows_under_test = Ref{Any}()
         editor_command(Dict("cmd" => "set_mapping", "layer_id" => nothing, "role" => "x", "value_expr" => ":data.x"))
         editor_command(Dict("cmd" => "set_mapping", "layer_id" => nothing, "role" => "y", "value_expr" => ":data.y"))
         editor_command(Dict("cmd" => "add_layer", "plottype_expr" => "Scatter"))
-        @test timedwait(() -> occursin("visual(Scatter)", code()), 60) === :ok
-        @test occursin("mapping(:data.x, :data.y)", code())
+        ## The first edit writes the code to a new file.
+        @test timedwait(() -> file() == "plots/plot.jl" && occursin("visual(Scatter)", code()), 60) === :ok
+        @test DataBrowserPlots.read_plot_file(workspace, file()) isa Grafico.Graphic
+        @test occursin("mapping(x = :data.x, y = :data.y)", code())
         sleep(1)
         @test state() == "drawn"
         @test figure() == drawn
@@ -142,8 +151,11 @@ const windows_under_test = Ref{Any}()
         @test file() == "plots/plot.jl"
         DataBrowserCore.Workspace.wait_workspace_idle!(workspace)
         workspace["shown"] = Selection(["a"])
-        open_window()
+        watch = open_window()
         @test timedwait(() -> state() == "drawn", 60) === :ok
+        ## The end of the subscription closes the window.
+        close(watch)
+        @test_throws ErrorException state()
     finally
         close(windows)
         close_workspace!(workspace)
@@ -155,4 +167,22 @@ end
     # A table made outside `@plot` prints as a comment, so its code gives another plot.
     table = (; x=[1, 2], y=[3, 4])
     @test DataBrowserPlots.faithful_code(@plot data(table) * mapping(:x, :y) * visual(Lines)) === nothing
+end
+
+# The plot of the file of a new plot, read in a workspace that is closed and no longer used.
+function plot_of_closed_workspace(folder::AbstractString)::Grafico.Graphic
+    workspace = open_workspace(EditorTestProject(EditorTestSource(EditorTestSweep[]), folder); cache=false)
+    mkpath(joinpath(folder, "plots"))
+    write(joinpath(folder, "plots", "a.jl"), "@plot mapping(1:3, [2.0, 4.0, 6.0]) begin visual(Lines) end\n")
+    plot = DataBrowserPlots.read_plot_file(workspace, "plots/a.jl")
+    close_workspace!(workspace)
+    return plot
+end
+
+@testset "a closed workspace takes the plots of its files with it" begin
+    kept = length(DataBrowserPlots.PLOT_FILES)
+    @test plot_of_closed_workspace(mktempdir()) isa Grafico.Graphic
+    GC.gc(true)
+    ## Workspaces of the tests above can leave too.
+    @test length(DataBrowserPlots.PLOT_FILES) <= kept
 end
