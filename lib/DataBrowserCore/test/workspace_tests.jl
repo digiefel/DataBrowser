@@ -335,11 +335,27 @@ DataBrowserAPI.project_name(::ManyProject) = "many"
 DataBrowserAPI.sources(::ManyProject) = [EngineSource("engine", 1, false)]
 DataBrowserAPI.read(::ManyProject, ::EngineSource, ::EngineSourceItem) = [EngineItem("item-$n", (x=[n],), Dict()) for n in 1:5000]
 
+# A project whose `process` calls each work for 100 ms, and keep when each call ran.
+struct LongCallsProject <: AbstractProject
+    calls::Base.Lockable{Vector{Tuple{UInt64,UInt64}},ReentrantLock}
+end
+LongCallsProject() = LongCallsProject(Base.Lockable(Tuple{UInt64,UInt64}[]))
+DataBrowserAPI.project_name(::LongCallsProject) = "long calls"
+DataBrowserAPI.sources(::LongCallsProject) = [EngineSource("engine", 1, false)]
+DataBrowserAPI.read(::LongCallsProject, ::EngineSource, ::EngineSourceItem) = [EngineItem("long-$n", (x=[n],), Dict()) for n in 1:9]
+DataBrowserAPI.eager(::LongCallsProject, ::EngineItem) = true
+function DataBrowserAPI.process(project::LongCallsProject, item::EngineItem{:read})
+    started = time_ns()
+    while time_ns() - started < 100_000_000 end
+    @lock project.calls push!(project.calls[], (started, time_ns()))
+    return EngineItem{:processed}(item.key, item.data, item.meta)
+end
+
 # A workspace keeps its catalog and its settings in the folder of the active environment. A test
 # that needs them of its own makes a temporary folder the active environment, then this one again.
 const ENVIRONMENT = Base.active_project()
 
-export ENVIRONMENT, VOLT_SESSION, CLOSED_READS, ClosedProject, DataBrowserAPI, DataOnlyItem, DataOnlyProject, EngineItem, EngineProject, EngineSource, FallbackProject, GatedProject, GatedSource, HELPER_CALLS, HeldRowsProject, HelperProject, LabeledProject, LateProject, LostProject, ManyGatedSource, ManyProject, NamedStream, NamedStreamItem, NamedStreamProject, ObservedProject, PAIR_LOCK, PAIR_REPORT, PairProject, RetypedProject, STREAM_REPORT, STREAM_REPORTS, SharedNameProject, StreamProject, TagProject, TypedProject, W, closed_count, closed_scale, compiled_helper, data, found, helper_scale, id, items, items_of, keyword_caller, keyword_helper, label, lost_count, metadata, process, reads_cache, settled
+export ENVIRONMENT, VOLT_SESSION, CLOSED_READS, ClosedProject, DataBrowserAPI, DataOnlyItem, DataOnlyProject, EngineItem, EngineProject, EngineSource, FallbackProject, GatedProject, GatedSource, HELPER_CALLS, HeldRowsProject, HelperProject, LabeledProject, LateProject, LongCallsProject, LostProject, ManyGatedSource, ManyProject, NamedStream, NamedStreamItem, NamedStreamProject, ObservedProject, PAIR_LOCK, PAIR_REPORT, PairProject, RetypedProject, STREAM_REPORT, STREAM_REPORTS, SharedNameProject, StreamProject, TagProject, TypedProject, W, closed_count, closed_scale, compiled_helper, data, found, helper_scale, id, items, items_of, keyword_caller, keyword_helper, label, lost_count, metadata, process, reads_cache, settled
 
 end
 
@@ -1145,6 +1161,28 @@ end
     try
         settled(ws)
         @test issubset(["item-1", "item-5000"], W.items(ws))
+    finally
+        W.close_workspace!(ws)
+    end
+end
+
+@testitem "long process calls keep every worker busy" setup=[WorkspaceTests] begin
+    # A first opening compiles the code of the workers, so that the second measures only the calls.
+    ws = W.open_workspace(LongCallsProject(); cache=false)
+    settled(ws)
+    W.close_workspace!(ws)
+    project = LongCallsProject()
+    ws = W.open_workspace(project; cache=false)
+    try
+        settled(ws)
+        # The first of two or more workers runs only what a person asks for.
+        workers = count(worker -> worker.lowest < W.INTERACTIVE, ws.workers)
+        calls = @lock project.calls copy(project.calls[])
+        # The time of the calls over the time that the workers had for them, from the first call to
+        # the last: 1 when no worker waited while a call waited.
+        spent = sum(((started, ended),) -> ended - started, calls)
+        elapsed = maximum(last, calls) - minimum(first, calls)
+        @test spent / (elapsed * min(workers, length(calls))) > 0.8
     finally
         W.close_workspace!(ws)
     end
