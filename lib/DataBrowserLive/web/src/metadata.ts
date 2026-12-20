@@ -7,7 +7,8 @@
 import { DataType, type Field } from 'apache-arrow'
 import { commands, keyOf, keys } from './commands'
 import { pick } from './picker'
-import { around, renderer } from './renderer'
+import { howOf, scrolledList } from './list'
+import { renderer } from './renderer'
 import { firstCount, output, whole } from './runtime'
 import { fill, ROW_HEIGHT, WIDTH } from './table'
 
@@ -41,14 +42,6 @@ export default renderer('metadata', (el, rt, view) => {
   el.classList.add('table')
   el.append(header, spacer)
 
-  let top = 0 // the scroll position to draw
-  let written = 1 // the position of the first item on screen last written to the view's state
-  let settling = 0 // the timer that writes the scroll position once the scroll stops
-  let selected: string[] = [] // the ids of the selected rows, as the view's output holds them
-  let cursor = -1 // the number of the row that the keyboard moves from
-  let anchor = -1 // the number of the row where a range selection starts
-  let total = 0 // the number of rows of the whole table
-  let drawn: [number, number] = [0, 0] // the rows drawn, `[first, last)`
   let left = 0 // the horizontal scroll position drawn
   // The state of the view, as the workspace holds it: the width of each resized column in pixels,
   // the names of the columns in the order to show them, the names of the hidden columns, and its
@@ -59,10 +52,8 @@ export default renderer('metadata', (el, rt, view) => {
   let sort = ''
   // The ORDER BY of one column, ascending or descending.
   const sortBy = (name: string, down: boolean) => `"${name.replaceAll('"', '""')}"${down ? ' DESC' : ''}`
-  let waiting = 5 // the number of values of the state that the host has not given yet
+  let waiting = 4 // the number of values of the state that the host has not given yet
   let names: string[] = [] // the name of every column of the input, once the host has given them
-  let drawing = false
-  let again = false
 
   // The columns that the table shows, each with its place: first the ones that the state `order`
   // names, then the others as the input gives them.
@@ -77,107 +68,73 @@ export default renderer('metadata', (el, rt, view) => {
       })
   }
 
-  // Read the rows around the screen of the visible columns and show them. A request made during a read runs once, after it.
-  const draw = async () => {
-    again = true
-    if (drawing || waiting || !names.length) return
-    drawing = true
-    try {
-      while (again) {
-        again = false
-        // A hidden table, as behind a zoomed window, keeps its rows until it shows again.
-        if (!el.clientHeight) break
-        const asked = around(el, top, ROW_HEIGHT)
-        const first = asked[0]
-        left = el.scrollLeft
-        // The columns on screen, and the ones less than WIDTH pixels to the left or right of it, which a
-        // short scroll shows. Every row also carries its id, and its readiness when the input has one.
-        const all = columns()
-        const placed = all.filter(column => column.left + column.width > el.scrollLeft - WIDTH && column.left < el.scrollLeft + el.clientWidth + WIDTH)
-        const found = await output(rt, view.output, {
-          ...firstCount(...asked),
-          columns: [...new Set(['id', ...names.filter(name => name === 'readiness'), ...placed.map(column => column.name)])],
-        })
-        if (!found) continue
-        const fields = new Map<string, Field>(found.cells.schema.fields.map((field: Field) => [field.name, field]))
-        const width = all.reduce((sum, column) => sum + column.width, BUTTON)
-        header.style.width = rows.style.width = spacer.style.width = `${width}px`
-        const values = found.cells.toArray()
-        const typed = placed.map(column => {
-          const type = fields.get(column.name)!.type
-          return { ...column, number: DataType.isInt(type) || DataType.isFloat(type), json: fields.get(column.name)!.metadata.has('json') }
-        })
-        fill(header, rows, typed, first, values.length, (row, column) => values[row][column.name])
-        // Each name has a grip at its right border, which changes the width of the column.
-        for (const name of header.children as Iterable<HTMLElement>) {
-          const column = name.dataset.column ?? ''
-          if (sort === sortBy(column, false)) name.ariaSort = 'ascending'
-          if (sort === sortBy(column, true)) name.ariaSort = 'descending'
-          name.append(Object.assign(document.createElement('i'), { className: 'grip' }))
-        }
-        header.append(marker, button)
-        button.title = [commands.get('metadata.columns')?.title, keyOf('metadata.columns')].filter(Boolean).join(' · ')
-        total = found.total
-        drawn = [first, first + values.length]
-        const chosen = new Set(selected)
-        spacer.style.height = `${total * ROW_HEIGHT}px`
-        for (const [i, row] of ([...rows.children] as HTMLElement[]).entries()) {
-          row.classList.toggle('selected', chosen.has(String(values[i].id)))
-          row.classList.toggle('cursor', first + i === cursor)
-          row.classList.toggle('failed', values[i].readiness === 'FAILED')
-          row.dataset.id = String(values[i].id)
-        }
-        // The element can scroll only now that the spacer has its height.
-        if (el.scrollTop !== top) el.scrollTop = top
-      }
-    } finally {
-      drawing = false
+  // Read the rows `asked` of the visible columns and show them.
+  const show = async (asked: [number, number], chosen: Set<string>, cursor: number) => {
+    const first = asked[0]
+    left = el.scrollLeft
+    // The columns on screen, and the ones less than WIDTH pixels to the left or right of it, which a
+    // short scroll shows. Every row also carries its id, and its readiness when the input has one.
+    const all = columns()
+    const placed = all.filter(column => column.left + column.width > el.scrollLeft - WIDTH && column.left < el.scrollLeft + el.clientWidth + WIDTH)
+    const found = await output(rt, view.output, {
+      ...firstCount(...asked),
+      columns: [...new Set(['id', ...names.filter(name => name === 'readiness'), ...placed.map(column => column.name)])],
+    })
+    if (!found) return undefined
+    const fields = new Map<string, Field>(found.cells.schema.fields.map((field: Field) => [field.name, field]))
+    const width = all.reduce((sum, column) => sum + column.width, BUTTON)
+    header.style.width = rows.style.width = spacer.style.width = `${width}px`
+    const values = found.cells.toArray()
+    const typed = placed.map(column => {
+      const type = fields.get(column.name)!.type
+      return { ...column, number: DataType.isInt(type) || DataType.isFloat(type), json: fields.get(column.name)!.metadata.has('json') }
+    })
+    fill(header, rows, typed, first, values.length, (row, column) => values[row][column.name])
+    // Each name has a grip at its right border, which changes the width of the column.
+    for (const name of header.children as Iterable<HTMLElement>) {
+      const column = name.dataset.column ?? ''
+      if (sort === sortBy(column, false)) name.ariaSort = 'ascending'
+      if (sort === sortBy(column, true)) name.ariaSort = 'descending'
+      name.append(Object.assign(document.createElement('i'), { className: 'grip' }))
     }
+    header.append(marker, button)
+    button.title = [commands.get('metadata.columns')?.title, keyOf('metadata.columns')].filter(Boolean).join(' · ')
+    for (const [i, row] of ([...rows.children] as HTMLElement[]).entries()) {
+      row.classList.toggle('selected', chosen.has(String(values[i].id)))
+      row.classList.toggle('cursor', first + i === cursor)
+      row.classList.toggle('failed', values[i].readiness === 'FAILED')
+      row.dataset.id = String(values[i].id)
+    }
+    return { total: found.total, count: values.length }
   }
 
-  // A vertical scroll reads more rows only when the rows drawn no longer cover the screen and a screen around it.
-  el.onscroll = () => {
-    top = el.scrollTop
-    // The view's state gets the scroll position once the scroll stops: a write at each scroll
-    // event would reach the host 60 times a second, and delay its answers to the reads.
-    clearTimeout(settling)
-    settling = window.setTimeout(() => {
-      const item = Math.floor(top / ROW_HEIGHT) + 1
-      if (item !== written) rt.write(view.state.first, (written = item))
-    }, 300)
-    if (el.scrollLeft !== left || around(el, top, ROW_HEIGHT, drawn, total) !== drawn) draw()
-  }
-  // Select the row number `row`: alone, added to or removed from the selection, or with every row
-  // from the anchor. The selection holds ids, which keep their meaning when the rows change.
-  // TODO(scale): a range asks the host for the id of each of its rows.
-  const select = async (row: number, how: 'one' | 'toggle' | 'range' = 'one') => {
-    if (row < 0 || row >= total) return
-    const from = how === 'range' && anchor >= 0 ? anchor : row
-    // The cursor moves at once, so that the next key starts from it.
-    cursor = row
-    if (how !== 'range') anchor = row
-    const range = await output(rt, view.output, { ...firstCount(Math.min(from, row), Math.max(from, row) + 1), columns: ['id'] })
-    const found: string[] = range ? range.cells.toArray().map((values: any) => String(values.id)) : []
-    if (how !== 'toggle') selected = found
-    else selected = selected.includes(found[0]) ? selected.filter(id => id !== found[0]) : [...selected, found[0]]
-    rt.write(view.outputs.selection, selected)
-    // Keep the row of the cursor on screen, under the header.
-    top = Math.max(Math.min(top, row * ROW_HEIGHT), (row + 2) * ROW_HEIGHT - el.clientHeight)
-    draw()
-  }
+  // The list scrolls the rows and selects them; a horizontal scroll reads the newly visible columns.
+  const list = scrolledList({
+    el,
+    scroller: el,
+    spacer,
+    rt,
+    view,
+    height: ROW_HEIGHT,
+    header: 1,
+    show,
+    ids: async lines => {
+      const range = await output(rt, view.output, { ...firstCount(...lines), columns: ['id'] })
+      return range ? range.cells.toArray().map((values: any) => String(values.id)) : []
+    },
+    ready: () => !waiting && names.length > 0,
+    moved: () => el.scrollLeft !== left,
+    // A read of no items gives the names of the columns, which can change with each revision.
+    changed: async () => {
+      names = (await output(rt, view.output, { count: 0 }))?.names ?? []
+      await draw()
+    },
+  })
+  const draw = list.draw
   rows.onclick = event => {
     const row = (event.target as HTMLElement).closest<HTMLElement>('.row')
-    if (row) select(Number(row.dataset.row), event.shiftKey ? 'range' : event.metaKey || event.ctrlKey ? 'toggle' : 'one')
+    if (row) list.select(Number(row.dataset.row), howOf(event))
   }
-  // The window has the keyboard focus, so the keys arrive there.
-  const parent = el.parentElement
-  const pressed = (event: KeyboardEvent) => {
-    if (!el.isConnected) return parent?.removeEventListener('keydown', pressed)
-    if (event.altKey || event.metaKey || event.ctrlKey || (event.key !== 'ArrowDown' && event.key !== 'ArrowUp')) return
-    select(Math.min(Math.max(cursor + (event.key === 'ArrowDown' ? 1 : -1), 0), total - 1), event.shiftKey ? 'range' : 'one')
-    event.preventDefault()
-  }
-  parent?.addEventListener('keydown', pressed)
 
   // Dragging the grip of a column changes its width, and dragging its name moves the column to
   // where the marker shows. The workspace gets the new width or order once, at the end. A click on
@@ -231,7 +188,6 @@ export default renderer('metadata', (el, rt, view) => {
       draw()
     }),
   )
-  new ResizeObserver(draw).observe(el)
 
   // Take each value of the state from the host, and draw once they are all here. Each of them can
   // also change in the host or in another window.
@@ -248,21 +204,4 @@ export default renderer('metadata', (el, rt, view) => {
   follow(view.state.order, value => (order = [...value]))
   follow(view.state.hidden, value => (hidden = [...value]))
   follow(view.state.sort, value => (sort = String(value ?? '')))
-  // The selection can also change in the host, or in another view that shares it.
-  rt.subscribe(view.outputs.selection, async () => {
-    selected = ((whole(await rt.read(view.outputs.selection)) as unknown[] | null) ?? []).map(String)
-    draw()
-  })
-  // The table starts from the scroll position kept in the state, and writes its own from then on.
-  // TODO: two windows of one view should each keep their own scroll position.
-  rt.read(view.state.first).then(batch => {
-    written = Number(whole(batch) ?? 1)
-    top = (written - 1) * ROW_HEIGHT
-    waiting--
-    // A read of no items gives the names of the columns, which can change with each revision.
-    rt.subscribe(view.output, async () => {
-      names = (await output(rt, view.output, { count: 0 }))?.names ?? []
-      await draw()
-    })
-  })
 })

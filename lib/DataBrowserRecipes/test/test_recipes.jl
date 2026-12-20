@@ -174,7 +174,7 @@ end
     # Whether `f` has a method of the project type `P` for the arguments `types`.
     own(f, P, types...) = any(m -> m.sig.parameters[2] === P, @invokelatest(methods(f, Tuple{P,types...})))
     P = registered([:wafer])
-    wafer = DataBrowserRecipes.NamedCollection{:wafer,:read,0}
+    wafer = DataBrowserRecipes.NamedCollection{:wafer,DataBrowserRecipes.Read}
     group_process(P) = own(process, P, wafer, AbstractVector)
     wafer_eager(P) = own(DataBrowserAPI.eager, P, wafer)
     @test group_process(P) && wafer_eager(P)
@@ -188,7 +188,7 @@ end
         ## The data of an item: a table and numbers.
         register_item!(project, :sweep; read=_ -> (data=DataFrame(V=[0.0, 0.5], I=[1.0, missing]), vstart=0.0, vend=0.5))
         item = @invokelatest read(project, RecipeSource(), RecipeFile("sweep.dat"))
-        C = DataBrowserRecipes.NamedCollection{:device,:processed,1}
+        C = DataBrowserRecipes.NamedCollection{:device,DataBrowserRecipes.Processed{1}}
         empty, full = C("wafer:W1/device:A", "A", "wafer:W1"), C("wafer:W1/device:B", "B", "wafer:W1")
         full.data["a.dat"], full.data["b.dat"] = [1, 2], (x=[3.0],)
         full.member_metadata["a.dat"] = Dict{Symbol,Any}(:count => 2, :name => "a")
