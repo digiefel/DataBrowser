@@ -774,7 +774,7 @@ end
 function needed_values(workspace::Workspace)::Set{UInt64}
     catalog, needed = workspace.catalog, Set{UInt64}()
     for c in unfinished_keys(catalog)
-        catalog.running[c] || catalog.priority[c] > 0 && catalog.state[c] in (MISSING, STALE) || continue
+        will_run(catalog, c) || continue
         kind, argument = catalog.kind[c], catalog.argument[c]
         if kind == READ
             x = catalog.target[c]
@@ -968,14 +968,30 @@ function request!(catalog::Catalog, c::ComputationKey, p::UInt8)::Nothing
     return nothing
 end
 
+# Set the priority of `c` to the higher of its want and its request, and return it. The cache
+# counts the consumers of the inputs of `c` again in this pass (see `needs_inputs`).
+function refresh_priority!(catalog::Catalog, c::ComputationKey)::UInt8
+    p = catalog.priority[c] = max(catalog.want[c], catalog.request[c])
+    push!(catalog.turned, c)
+    return p
+end
+
+# Whether a job for `c` runs, or will run: it has a priority and is missing or stale.
+will_run(catalog::Catalog, c::ComputationKey)::Bool =
+    catalog.running[c] || catalog.priority[c] > 0 && catalog.state[c] in (MISSING, STALE)
+
+# Whether `c` can be decided or start a job now: it is missing or stale, waits for no input, and no
+# job runs for it.
+runnable(catalog::Catalog, c::ComputationKey)::Bool =
+    catalog.state[c] in (MISSING, STALE) && catalog.waiting[c] == 0 && !catalog.running[c]
+
 # Give `c` the priority of its want and request, and the inputs that it waits for the same priority:
 # a computation that waits for nothing is decided (see `decide!`).
 function demand!(catalog::Catalog, c::ComputationKey)::Nothing
     demanded = push!(catalog.demanded, c)
     while !isempty(demanded)
         c = pop!(demanded)
-        p = catalog.priority[c] = max(catalog.want[c], catalog.request[c])
-        push!(catalog.turned, c)
+        p = refresh_priority!(catalog, c)
         ## Its job may wait at a worker, behind others.
         p == INTERACTIVE && catalog.running[c] && (catalog.queue.rush = true)
         catalog.kind[c] == GROUP && catalog.request[c] > 0 && push!(catalog.asks, c)
@@ -1082,7 +1098,7 @@ function mark_dirty!(workspace::Workspace, c::ComputationKey; downstream::Bool=t
         catalog.again[c] = true
     elseif state in (COMPUTED, ERRORED)
         set_state!(workspace, c, STALE)
-        catalog.priority[c] = max(catalog.want[c], catalog.request[c])
+        refresh_priority!(catalog, c)
         downstream && push!(catalog.marks, c)
     end
     return nothing
@@ -1134,9 +1150,7 @@ function propagate!(workspace::Workspace)::Bool
                 change || continue
                 ## A reader that did not wait for `c`, as a group process for a member version that
                 ## got a priority after the group process became stale, runs once more.
-                catalog.changed[reader] = true
-                mark_dirty!(workspace, reader)
-                catalog.waiting[reader] == 0 && push!(catalog.ready, reader)
+                mark_stale!(workspace, reader)
             end
         elseif !isempty(catalog.asks)
             ask_members!(workspace, pop!(catalog.asks))
@@ -1159,7 +1173,7 @@ priority, when it has one, to run.
 """
 function decide!(workspace::Workspace, c::ComputationKey)::Nothing
     catalog = workspace.catalog
-    (catalog.state[c] in (MISSING, STALE) && catalog.waiting[c] == 0 && !catalog.running[c]) || return nothing
+    runnable(catalog, c) || return nothing
     reuse_if_unchanged!(workspace, c) && return nothing
     for e in input_edges(catalog, c)
         input = catalog.edge_input[e]
@@ -1179,9 +1193,8 @@ function settle!(workspace::Workspace, c::ComputationKey, change::Bool)::Nothing
     catalog = workspace.catalog
     catalog.changed[c] = false
     catalog.request[c] = 0x00
-    catalog.priority[c] = catalog.want[c]
+    refresh_priority!(catalog, c)
     delete!(catalog.queue, c)
-    push!(catalog.turned, c)
     push!(catalog.settles, (c, change))
     return nothing
 end
@@ -1194,7 +1207,7 @@ longer needs one, as when an input became stale since.
 """
 function prepare_job!(workspace::Workspace, c::ComputationKey, reports::Vector{Any})::Job
     catalog = workspace.catalog
-    (catalog.state[c] in (MISSING, STALE) && !catalog.running[c] && catalog.waiting[c] == 0) || return NO_JOB
+    runnable(catalog, c) || return NO_JOB
     job = try
         build_job(workspace, c)
     catch
@@ -1313,8 +1326,8 @@ end
 function run_again!(workspace::Workspace, c::ComputationKey)::Nothing
     catalog = workspace.catalog
     set_state!(workspace, c, STALE)
+    refresh_priority!(catalog, c)
     catalog.changed[c] = true
-    catalog.priority[c] = max(catalog.want[c], catalog.request[c])
     catalog.waiting[c] == 0 && push!(catalog.ready, c)
     return nothing
 end

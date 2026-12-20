@@ -763,7 +763,7 @@ function finish_opening!(workspace::Workspace)::Nothing
     ## A read that has to run waits until its source reports the source item, which may have left
     ## while the project was closed (see `watch!`).
     for c in unfinished_keys(catalog)
-        catalog.kind[c] == READ && catalog.state[c] in (MISSING, STALE) && (catalog.want[c] = catalog.priority[c] = 0x00)
+        catalog.kind[c] == READ && catalog.state[c] in (MISSING, STALE) && (catalog.want[c] = 0x00; refresh_priority!(catalog, c))
     end
     start_tasks!(workspace)
     return nothing

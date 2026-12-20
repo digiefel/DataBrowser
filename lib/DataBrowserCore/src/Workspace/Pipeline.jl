@@ -1579,7 +1579,7 @@ function sync_group_call_member!(workspace::Workspace, group::ComputationKey, x:
     catalog = workspace.catalog
     taken = catalog.group_members[group]
     push!(catalog.written.taken, (group, NO_ID))
-    runs(other) = catalog.state[other] == ERRORED || catalog.state[other] in (MISSING, STALE) && (catalog.running[other] || catalog.priority[other] > 0)
+    runs(other) = catalog.state[other] == ERRORED || will_run(catalog, other)
     ## A group without a version to take stands for its members.
     stands(found, count) = count > 0 && found == NO_COMPUTATION
     ## The ids that the change reaches next wait in `followed`, the first one last.
