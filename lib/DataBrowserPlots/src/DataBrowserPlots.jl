@@ -1,9 +1,15 @@
 """
-Plots of selected items. A project adds plots for a kind of item with `register_plot!`, and a
-`PlotView` shows them in a workspace.
+Plots of selected items, as views of a workspace. As for every view, `output(workspace, view)` gives
+what the view shows, here a Makie figure, which [`figure`](@ref) makes from the plot of the view:
 
-A plot declaration of [`Grafico`](@ref), which `@plot` writes and `figure` draws, also takes the
-selected items of a workspace as its data, after `using Grafico`.
+```text
+MakieView    items ──▶ a plot that item_plots gives ───────────────▶ figure ──▶ Makie figure
+GraficoView  items ──▶ a plot made by @plot ──▶ Grafico.figure ──▶ figure ──▶ Makie figure
+```
+
+A project gives plots for a type of item with [`item_plots`](@ref). A plot declaration of
+[`Grafico`](@ref), which `@plot` writes and `figure` draws, takes the selected items of a workspace
+as its data.
 """
 module DataBrowserPlots
 
@@ -13,6 +19,7 @@ import DataBrowserCore.Workspace
 using DataBrowserAPI: AbstractDataItem
 using Base.ScopedValues: ScopedValue, with
 import Grafico
+import Makie
 using Grafico: Analysis, Fit, ITEM, Path, PlotTheme, Points, Result, Graphic,
     category, column, grouping, is_y_scale, mappings, scale_categories, scale_kinds, setting, taken
 import Tables
@@ -55,20 +62,29 @@ function Grafico.sample_columns(items::AbstractVector{<:AbstractDataItem})
     columns = Pair{Symbol,Any}[:label => DataBrowserAPI.label.(shown);
         [name => Path([name])(shown) for name in names if !(name in (:id, :label, :groups, :data))]]
     isempty(items) && return (; columns...)
-    first_data = DataBrowserAPI.data(first(items))
-    if Tables.istable(first_data)
-        table = Tables.columns(first_data)
-        for name in Tables.columnnames(table)
-            push!(columns, Symbol("data.", name) => first(Tables.getcolumn(table, name), 200))
-        end
-    else
-        for name in propertynames(first_data)
-            value = getproperty(first_data, name)
-            push!(columns, Symbol("data.", name) => value isa AbstractVector ? first(value, 200) : [value])
-        end
+    ## The editor lists the paths of the data of the first item. When that item failed, it lists
+    ## the metadata alone.
+    first_data = try
+        DataBrowserAPI.data(first(items))
+    catch error
+        error isa InterruptException && rethrow()
+        return (; columns...)
     end
+    append!(columns, data_columns(first_data))
     return (; columns...)
 end
+
+# The paths that `:data.<name>` reads in `data`, each with its first values: the columns of a
+# table, or the fields of other data.
+data_columns(data) = Tables.istable(data) ? table_columns(Tables.columns(data)) : field_columns(data)
+table_columns(table) =
+    [Symbol("data.", name) => first(Tables.getcolumn(table, name), 200) for name in Tables.columnnames(table)]
+field_columns(data) = [Symbol("data.", name) => sample(getproperty(data, name)) for name in propertynames(data)]
+# TODO: a path reads the fields of data, so `:data.<key>` reads no key of a dictionary; list its
+# keys once paths read them.
+field_columns(::AbstractDict) = Pair{Symbol,Any}[]
+sample(value::AbstractVector) = first(value, 200)
+sample(value) = [value]
 
 Grafico.unnest_items(items::AbstractVector{<:AbstractDataItem}; columns...) =
     Grafico.unnest(; columns..., ITEM => collect(eachindex(items)))
@@ -134,9 +150,8 @@ function Base.which(value::Workspace.Computation{<:Analysis})
     return length(found) == 1 ? only(found) : nothing
 end
 
-# TODO: move to DataBrowserRecipes with plots.jl.
-export register_plot!
-export PlotView
+export ItemPlot, MakieView, GraficoView
+public item_plots, figure
 public read_plot_file, write_plot_file
 
 end
