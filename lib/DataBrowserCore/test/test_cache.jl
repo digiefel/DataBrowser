@@ -98,6 +98,17 @@ end
                 # A client changes it at the address `config`.
                 W.write!(workspace, "config", Dict("cache_memory_limit" => "1 MB"))
                 @test workspace.config.cache_memory_limit == "1 MB" && occursin("1 MB", read(workspace, "config").text)
+                # After a rebuild, a change of the config still reaches the clients and the file.
+                W.rebuild_cache!(workspace)
+                before = W.revision(workspace, "config")
+                W.write!(workspace, "config", Dict("cache_memory_limit" => "2 MB"))
+                @test W.revision(workspace, "config") > before
+            finally
+                W.close_workspace!(workspace)
+            end
+            workspace = W.open_workspace(CacheProject(false))
+            try
+                @test workspace.config.cache_memory_limit == "2 MB"
             finally
                 W.close_workspace!(workspace)
             end

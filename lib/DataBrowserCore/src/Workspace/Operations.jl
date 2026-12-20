@@ -87,23 +87,17 @@ function modify_workspace!(
         try
             ## The sources close before they open again, since the project may give the same ones.
             stop!(workspace)
-            fresh = open_sources(workspace.project) do opened
-                Workspace(workspace.project, opened, workspace.folder, workspace.locked; rebuild,
+            engine = open_sources(workspace.project) do opened
+                EngineState(workspace.project, opened, workspace.folder, workspace.locked; rebuild,
                     cache=something(cache, workspace.disk_cache))
             end
             assigned = @atomic workspace.catalog.assigned
             ## What a browser keeps of the workspace stays: its lock, its shared state, its views, its
-            ## generation. The table `items` comes last, with its catalog: a frame that finds it open
-            ## reads the other fields of the rebuilt workspace.
-            for (n, field) in enumerate(fieldnames(Workspace))
-                field in (:lifecycle_lock, :shared, :shared_lock, :views, :generation, :status, :work, :items) && continue
-                Base.isfieldatomic(Workspace, n) ? setfield!(workspace, field, getfield(fresh, field), :sequentially_consistent) :
-                    setfield!(workspace, field, getfield(fresh, field))
-            end
-            workspace.items = fresh.items
+            ## generation. Everything else is in the engine state, which a frame that reads the
+            ## workspace finds old or new, whole.
+            setfield!(engine.config, :changed, () -> apply_config!(workspace))
+            @atomic workspace.engine = engine
             stopped = false
-            @atomic workspace.status = -1 => WorkspaceStatus()
-            @atomic workspace.work = (0, 0, 0)
             changed!(workspace)
             start!(workspace)
             ## The items that views and scripts assigned stay, such as selections. Without
