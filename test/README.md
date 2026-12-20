@@ -17,6 +17,15 @@ the first run, set up the checkout as [the development setup](../docs/developmen
 - Measure package overhead with fixed inputs and minimal user callbacks. Include throughput,
   latency and memory. Faster execution must not fail a test.
 - Test failures do not prevent Git commits.
+- A test that waits for the workspace calls `wait_workspace_idle!` and then checks once. When the
+  workspace cannot become idle, because a source has not reported every source item or project code
+  is held, the test waits for an event: a new revision of an address it subscribes to, or a
+  condition that the test's own project code notifies. A test never checks again and again until a
+  time limit passes. A bounded wait is kept only where the test checks that something does not block.
+- Engine tests report changes of files with the test source of `lib/DataBrowserCore/test/scanned_folder.jl`,
+  which hands them to the workspace when the test asks. Only the tests of `DirectorySource` wait for
+  the file watcher of the operating system.
+- Tests pass with any number of threads, also Julia's default of one thread for project code.
 
 Callback failures log a concise stacktrace at error level. Set
 `ENV["JULIA_DEBUG"] = "DataBrowserAPI"` to also log the full errors, with every frame.

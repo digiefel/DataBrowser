@@ -73,11 +73,16 @@ end
         W.wait_workspace_idle!(workspace; timeout=60)
         W.visualize!(workspace, W.SmartView(; items=FixedItems(NAMES)); id="data")
         address = "view/data/input/items"
-        # A read never waits: it tells that the data is on its way, and the subscriber reads again.
+        # A read never waits: it tells that the data is on its way, and the subscriber reads again
+        # when the address gets a new revision.
+        revisions = Channel{Int}(Inf)
+        subscription = W.subscribe(revision -> put!(revisions, revision), workspace, address)
         function ready(path...; asked...)
-            found = Ref{Any}()
-            @test timedwait(() -> !(found[] = read(workspace, address; path, asked...)).working, 30) === :ok
-            return found[]
+            while true
+                found = read(workspace, address; path, asked...)
+                found.working || return found
+                take!(revisions)
+            end
         end
         @test read(workspace, address).kind == :items
         @test W.Tables.columntable(ready("frame", "data"; rows=1:2, columns=["current"]).table) == (; current=[1, 2])

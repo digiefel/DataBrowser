@@ -102,13 +102,18 @@ struct GatedProject <: AbstractProject
 end
 DataBrowserAPI.project_name(::GatedProject) = "gated"
 DataBrowserAPI.sources(p::GatedProject) = [p.source]
-struct GatedSource <: AbstractDataSource end
+# A source whose `listed` is notified once the workspace has taken its list.
+struct GatedSource <: AbstractDataSource
+    listed::Base.Event
+end
+GatedSource() = GatedSource(Base.Event())
 struct GatedSourceItem <: AbstractDataSourceItem
     name::String
 end
 DataBrowserAPI.id(::GatedSource) = "gated"
 DataBrowserAPI.label(::GatedSource) = "gated"
-DataBrowserAPI.watch_source(::GatedSource, on_change; cancel_token) = on_change(DataBrowserAPI.SourceChanges(GatedSourceItem.(["folder/a", "folder/b"]); complete=true))
+DataBrowserAPI.watch_source(source::GatedSource, on_change; cancel_token) =
+    (on_change(DataBrowserAPI.SourceChanges(GatedSourceItem.(["folder/a", "folder/b"]); complete=true)); notify(source.listed))
 DataBrowserAPI.id(s::GatedSourceItem) = s.name
 Base.read(::GatedSource, ids::Vector{String}) = GatedSourceItem.(ids)
 DataBrowserAPI.label(s::GatedSourceItem) = s.name
@@ -126,6 +131,13 @@ found(ws, condition) = W.query(ws, "SELECT id FROM items WHERE $condition").id
 function settled(ws)
     W.wait_workspace_idle!(ws; timeout=20)
     @test !W.workspace_status(ws).busy
+end
+
+# After a test defines or deletes a method: check the code at once, as the task that watches the
+# code does twice a second, then wait until the work that the change caused is done.
+function check_code(ws)
+    Base.invokelatest(W.check_code!, ws)
+    settled(ws)
 end
 
 # Its item has the metadata `:input`, of the type of `input`. Its `process` also gives an item whose
@@ -269,10 +281,14 @@ DataBrowserAPI.process(::ClosedProject, i::EngineItem{:read}) =
     [EngineItem{:processed}(string(n), (x=[n * closed_scale()],), Dict()) for n in 1:only(i.data.x)]
 DataBrowserAPI.eager(::ClosedProject, ::EngineItem) = true
 
-struct ManyGatedSource <: AbstractDataSource end
+struct ManyGatedSource <: AbstractDataSource
+    listed::Base.Event
+end
+ManyGatedSource() = ManyGatedSource(Base.Event())
 DataBrowserAPI.id(::ManyGatedSource) = "many gated"
 DataBrowserAPI.label(::ManyGatedSource) = "many gated"
-DataBrowserAPI.watch_source(::ManyGatedSource, on_change; cancel_token) = on_change(DataBrowserAPI.SourceChanges(GatedSourceItem.(string.("item", 1:40)); complete=true))
+DataBrowserAPI.watch_source(source::ManyGatedSource, on_change; cancel_token) =
+    (on_change(DataBrowserAPI.SourceChanges(GatedSourceItem.(string.("item", 1:40)); complete=true)); notify(source.listed))
 Base.read(::ManyGatedSource, ids::Vector{String}) = GatedSourceItem.(ids)
 DataBrowserAPI.read(p::GatedProject, ::ManyGatedSource, s::GatedSourceItem) = DataBrowserAPI.read(p, GatedSource(), s)
 
@@ -292,38 +308,43 @@ DataBrowserAPI.process(::StreamProject, i::EngineItem{:read}) = EngineItem{:proc
 DataBrowserAPI.eager(::StreamProject, ::EngineItem) = true
 
 # A stream whose source items have ids of their own, and which reports them when the test calls
-# `STREAM_REPORT[]`, such as a new source item in place of a lost one.
+# `STREAM_REPORT[]`, such as a new source item in place of a lost one. A test empties `STREAM_REPORT`
+# before it opens a workspace, and `watched_stream` waits until the stream started watching.
 struct NamedStreamItem <: AbstractDataSourceItem
     name::String
 end
 struct NamedStream <: AbstractDataSource end
 struct NamedStreamProject <: AbstractProject end
 const STREAM_REPORT = Ref{Any}(nothing)
+const STREAM_WATCHED = Threads.Condition()
+watched_stream() = @lock STREAM_WATCHED (while STREAM_REPORT[] === nothing; wait(STREAM_WATCHED); end)
 DataBrowserAPI.id(::NamedStream) = "named stream"
 DataBrowserAPI.label(::NamedStream) = "named stream"
 DataBrowserAPI.id(s::NamedStreamItem) = s.name
 DataBrowserAPI.label(s::NamedStreamItem) = s.name
 DataBrowserAPI.fingerprint(s::NamedStreamItem) = s.name
 DataBrowserAPI.sources(::NamedStreamProject) = [NamedStream()]
-DataBrowserAPI.watch_source(::NamedStream, on_change; cancel_token) = (STREAM_REPORT[] = on_change; nothing)
+DataBrowserAPI.watch_source(::NamedStream, on_change; cancel_token) = @lock STREAM_WATCHED (STREAM_REPORT[] = on_change; notify(STREAM_WATCHED); nothing)
 DataBrowserAPI.read(::NamedStreamProject, ::NamedStream, s::NamedStreamItem) = EngineItem("$(s.name)/read", (x=[1],), Dict())
 DataBrowserAPI.process(::NamedStreamProject, i::EngineItem{:read}) = EngineItem{:processed}(replace(i.key, "read" => "processed"), (x=i.data.x .* 2,), Dict())
 DataBrowserAPI.eager(::NamedStreamProject, ::EngineItem) = true
 
 # Two sources that the test makes report source items, each with its function in `PAIR_REPORT`.
+# `watched_pair` waits until both started watching.
 struct PairSource <: AbstractDataSource
     name::String
 end
 struct PairProject <: AbstractProject end
 const PAIR_REPORT = Dict{String,Any}()
 # The sources start watching on several threads at once.
-const PAIR_LOCK = ReentrantLock()
+const PAIR_LOCK = Threads.Condition()
+watched_pair() = @lock PAIR_LOCK (while length(PAIR_REPORT) < 2; wait(PAIR_LOCK); end)
 DataBrowserAPI.id(s::PairSource) = s.name
 DataBrowserAPI.label(s::PairSource) = s.name
 DataBrowserAPI.sources(::PairProject) = [PairSource("A"), PairSource("B")]
 # Each source watches until the workspace closes, as a folder does.
 function DataBrowserAPI.watch_source(s::PairSource, on_change; cancel_token)
-    @lock PAIR_LOCK PAIR_REPORT[s.name] = on_change
+    @lock PAIR_LOCK (PAIR_REPORT[s.name] = on_change; notify(PAIR_LOCK))
     while !W.is_cancellation_requested(cancel_token)
         sleep(0.02)
     end
@@ -339,7 +360,7 @@ DataBrowserAPI.read(::ManyProject, ::EngineSource, ::EngineSourceItem) = [Engine
 # that needs them of its own makes a temporary folder the active environment, then this one again.
 const ENVIRONMENT = Base.active_project()
 
-export ENVIRONMENT, VOLT_SESSION, CLOSED_READS, ClosedProject, DataBrowserAPI, DataOnlyItem, DataOnlyProject, EngineItem, EngineProject, EngineSource, FallbackProject, GatedProject, GatedSource, HELPER_CALLS, HeldRowsProject, HelperProject, LabeledProject, LateProject, LostProject, ManyGatedSource, ManyProject, NamedStream, NamedStreamItem, NamedStreamProject, ObservedProject, PAIR_LOCK, PAIR_REPORT, PairProject, RetypedProject, STREAM_REPORT, STREAM_REPORTS, SharedNameProject, StreamProject, TagProject, TypedProject, W, closed_count, closed_scale, compiled_helper, data, found, helper_scale, id, items, items_of, keyword_caller, keyword_helper, label, lost_count, metadata, process, reads_cache, settled
+export ENVIRONMENT, VOLT_SESSION, CLOSED_READS, ClosedProject, DataBrowserAPI, DataOnlyItem, DataOnlyProject, EngineItem, EngineProject, EngineSource, FallbackProject, GatedProject, GatedSource, HELPER_CALLS, HeldRowsProject, HelperProject, LabeledProject, LateProject, LostProject, ManyGatedSource, ManyProject, NamedStream, NamedStreamItem, NamedStreamProject, ObservedProject, PAIR_REPORT, PairProject, RetypedProject, STREAM_REPORT, STREAM_REPORTS, SharedNameProject, StreamProject, TagProject, TypedProject, W, closed_count, closed_scale, compiled_helper, data, found, helper_scale, id, items, items_of, keyword_caller, keyword_helper, label, lost_count, metadata, process, reads_cache, settled, check_code, watched_pair, watched_stream
 
 end
 
@@ -520,11 +541,12 @@ end
         settled(ws)
         @eval DataBrowserAPI.process(::FallbackProject, i::EngineItem{:read}) =
             EngineItem{:processed}(i.key, i.data, merge(i.meta, Dict(:total => 7)))
-        @test timedwait(() -> W.label(ws, "only") == "only · total 7", 10) === :ok
+        check_code(ws)
+        @test W.label(ws, "only") == "only · total 7"
         @test W.metadata(ws, "only")[:total] == 7
         Base.delete_method(which(DataBrowserAPI.process, Tuple{FallbackProject,EngineItem{:read}}))
-        @test timedwait(() -> W.label(ws, "only") == "only · total ?", 10) === :ok
-        settled(ws)
+        check_code(ws)
+        @test W.label(ws, "only") == "only · total ?"
         @test W.metadata(ws, "only") == Dict(:input => 1)
         @test isempty(found(ws, "total = 7"))
     finally
@@ -542,7 +564,8 @@ end
         @test processed() == [10]
         @eval DataBrowserAPI.process(::LateProject, i::EngineItem{:read}) =
             EngineItem{:processed}(id(i), (x=i.data.x .* 100,), metadata(i))
-        @test timedwait(() -> processed() == [100], 10) === :ok
+        check_code(ws)
+        @test processed() == [100]
     finally
         W.close_workspace!(ws)
     end
@@ -556,8 +579,8 @@ end
         @test metadata(only(W.materialize_items(ws, ["only"])))[:phase] == 1
         # Changed code gives a result with the same data and other metadata.
         @eval DataBrowserAPI.process(::DataOnlyProject, i::EngineItem{:read}) = DataOnlyItem("only", i.data, Dict(:phase => 2))
-        @test timedwait(() -> get(W.metadata(ws, "only"), :phase, 0) == 2, 10) === :ok
-        settled(ws)
+        check_code(ws)
+        @test W.metadata(ws, "only")[:phase] == 2
         @test metadata(only(W.materialize_items(ws, ["only"])))[:phase] == 2
     finally
         W.close_workspace!(ws)
@@ -572,9 +595,7 @@ end
         settled(ws)
         @test calls[] == 1
         @eval DataBrowserAPI.process(::LateProject, i::EngineItem{:read}) = i
-        # The workspace checks the code twice a second.
-        sleep(1.5)
-        settled(ws)
+        check_code(ws)
         @test calls[] == 1
     finally
         W.close_workspace!(ws)
@@ -589,9 +610,9 @@ end
         @test processed() == [2]
         @eval WorkspaceTests helper_scale() = (Threads.atomic_add!(HELPER_CALLS, 1); 3)
         # A value that is not eager is processed again when it is read, not before.
-        sleep(1.5)
+        check_code(ws)
         @test HELPER_CALLS[] == 0
-        @test timedwait(() -> processed() == [3], 10) === :ok
+        @test processed() == [3]
     finally
         W.close_workspace!(ws)
     end
@@ -711,7 +732,8 @@ end
         try
             settled(ws)
             @eval DataBrowserAPI.label(::LabeledProject, ::EngineItem) = $("label $stored")
-            @test timedwait(() -> W.label(ws, "source") == "label $stored", 10) === :ok
+            check_code(ws)
+            @test W.label(ws, "source") == "label $stored"
             @test project.reads == (stored ? 1 : 2)
         finally
             W.close_workspace!(ws)
@@ -883,7 +905,7 @@ end
     project = GatedProject(Base.Event(), GatedSource())
     ws = W.open_workspace(project; cache=false)
     try
-        @test timedwait(() -> length(items_of(ws)) == 2, 20) === :ok
+        wait(project.source.listed)
         @test sort(items_of(ws)) == ["folder/a", "folder/b"]
         notify(project.gate)
         settled(ws)
@@ -914,7 +936,8 @@ end
         try
             project = GatedProject(Base.Event(), ManyGatedSource())
             ws = W.open_workspace(project)
-            @test timedwait(() -> length(items_of(ws)) == 40, 20) === :ok
+            wait(project.source.listed)
+            @test length(items_of(ws)) == 40
             # The workers hold the reads that wait at the gate, and close after the one that runs.
             closing = Threads.@spawn W.close_workspace!(ws)
             sleep(0.5)
@@ -968,9 +991,10 @@ end
         Base.set_active_project(joinpath(depot, "Project.toml"))
         try
             report(items...; removed=String[]) = STREAM_REPORT[](DataBrowserAPI.SourceChanges(NamedStreamItem[items...], removed))
+            STREAM_REPORT[] = nothing
             ws = W.open_workspace(NamedStreamProject())
             try
-                @test timedwait(() -> STREAM_REPORT[] !== nothing, 20) === :ok
+                watched_stream()
                 report(NamedStreamItem("a"))
                 settled(ws)
                 @test data(only(W.materialize_items(ws, ["a/processed"]))).x == [2]
@@ -984,7 +1008,7 @@ end
             @eval DataBrowserAPI.read(::NamedStreamProject, ::NamedStream, s::NamedStreamItem) = EngineItem("$(s.name)/read", (x=[1 + 0],), Dict())
             ws = W.open_workspace(NamedStreamProject())
             try
-                @test timedwait(() -> STREAM_REPORT[] !== nothing, 20) === :ok
+                watched_stream()
                 settled(ws)
                 @test_throws Exception W.materialize_items(ws, ["a/processed"])
                 # The computations of "a" leave, and the next computation that takes the key of its
@@ -1012,7 +1036,7 @@ end
             STREAM_REPORT[] = nothing
             ws = W.open_workspace(NamedStreamProject())
             try
-                @test timedwait(() -> STREAM_REPORT[] !== nothing, 20) === :ok
+                watched_stream()
                 report(NamedStreamItem("a"))
                 settled(ws)
             finally
@@ -1025,7 +1049,7 @@ end
                 EngineItem{:processed}(replace(i.key, "read" => "processed"), (x=i.data.x .* 3,), Dict())
             ws = W.open_workspace(NamedStreamProject())
             try
-                @test timedwait(() -> STREAM_REPORT[] !== nothing, 20) === :ok
+                watched_stream()
                 settled(ws)
                 @test !isempty(ws.catalog.lost)
                 # The stream reports "a" again, as it was: the process runs again on its own.
@@ -1050,7 +1074,7 @@ end
             empty!(PAIR_REPORT)
             ws = W.open_workspace(PairProject())
             try
-                @test timedwait(() -> @lock(PAIR_LOCK, length(PAIR_REPORT)) == 2, 20) === :ok
+                watched_pair()
                 # A sends its whole list, as a folder does, then B reports the same id. Each report
                 # returns once the workspace has taken it.
                 PAIR_REPORT["A"](DataBrowserAPI.SourceChanges([NamedStreamItem("x")]; complete=true))
@@ -1070,12 +1094,11 @@ end
     mktempdir() do depot
         Base.set_active_project(joinpath(depot, "Project.toml"))
         try
-            reported() = timedwait(() -> @lock(PAIR_LOCK, length(PAIR_REPORT)) == 2, 20)
             report(source, items...) = PAIR_REPORT[source](DataBrowserAPI.SourceChanges(NamedStreamItem[items...]; complete=true))
             empty!(PAIR_REPORT)
             ws = W.open_workspace(PairProject())
             try
-                @test reported() === :ok
+                watched_pair()
                 report("A", NamedStreamItem("x"))
                 report("B")
                 settled(ws)
@@ -1087,7 +1110,7 @@ end
             empty!(PAIR_REPORT)
             ws = W.open_workspace(PairProject())
             try
-                @test reported() === :ok
+                watched_pair()
                 report("B", NamedStreamItem("x"))
                 report("A", NamedStreamItem("x"))
                 settled(ws)

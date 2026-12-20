@@ -5,13 +5,16 @@ using DataBrowserCache: DuckDBStore
 import DataBrowserAPI as API
 import DataBrowserCore.Workspace as W
 import Tables
+import DataBrowserAPI
+include("scanned_folder.jl")
 
 struct GroupProject <: API.AbstractProject
     # The file that keeps the readings across openings.
     values::String
-    root::String
+    source::ScannedFolder
 end
-API.sources(project::GroupProject) = [DirectorySource(project.root)]
+GroupProject(values::String, root::String) = GroupProject(values, ScannedFolder(root))
+API.sources(project::GroupProject) = [project.source]
 API.eager(::GroupProject, ::API.AbstractDataItem) = true
 API.project_name(::GroupProject) = "groups"
 
@@ -37,7 +40,7 @@ API.members(file::ReadingFile) = file.members
 API.data(::ReadingFile) = nothing
 
 const READS = Threads.Atomic{Int}(0)
-function API.read(::GroupProject, ::DirectorySource, file::SourceFile)
+function API.read(::GroupProject, ::ScannedFolder, file::SourceFile)
     Threads.atomic_add!(READS, 1)
     ## A file of another kind, such as a note, gives no readings. A file of one line gives a reading
     ## with the id of the file, and a file of several lines a reading for each line, named in the
@@ -61,7 +64,7 @@ API.id(folder::Folder) = folder.name
 API.members(folder::Folder) = folder.members
 API.data(::Folder) = nothing
 API.metadata(folder::Folder) = folder.total === nothing ? Dict{Symbol,Any}() : Dict{Symbol,Any}(:total => folder.total)
-API.read(::GroupProject, source::DirectorySource, folder::SourceDirectory) =
+API.read(::GroupProject, source::ScannedFolder, folder::SourceDirectory) =
     Folder(API.id(folder), API.id.(API.members(source, folder)), nothing)
 
 # The total of the readings of the whole source.
@@ -81,11 +84,14 @@ const GROUP_PROCESSES = Threads.Atomic{Int}(0)
 const FOLDER_RUNS = Threads.Atomic{Int}(0)
 const FOLDER_GATE = Ref(Base.Event())
 notify(FOLDER_GATE[])
+# Notified when a process of a folder as read starts.
+const FOLDER_STARTED = Threads.Condition()
+folder_runs_reach(n) = @lock FOLDER_STARTED (while FOLDER_RUNS[] < n; wait(FOLDER_STARTED); end)
 sum_of(readings) = total_scale() * sum(only(API.data(r).value) for r in readings; init=0.0)
 function API.process(::GroupProject, folder::Folder, readings::AbstractVector{Reading})
     Threads.atomic_add!(GROUP_PROCESSES, 1)
     if folder.total === nothing
-        Threads.atomic_add!(FOLDER_RUNS, 1)
+        @lock FOLDER_STARTED (Threads.atomic_add!(FOLDER_RUNS, 1); notify(FOLDER_STARTED))
         wait(FOLDER_GATE[])
     end
     return Folder(folder.name, folder.members, sum_of(readings))
@@ -126,6 +132,8 @@ function in_workspace(f, root, depot)
 end
 
 total(ws, x) = get(W.metadata(ws, x), :total, nothing)
+# Report the files of the source of `ws` as they are now, and wait until the workspace has done the work.
+changed(ws) = (scan!(only(ws.sources).source); wait_workspace_idle!(ws; timeout=20))
 # The id of the source group of the workspace.
 whole(ws) = API.id(only(ws.sources).source)
 share(ws, x) = get(W.metadata(ws, x), :share, nothing)
@@ -134,13 +142,14 @@ found(ws, sql) = W.query(ws, sql).id
 
 # The readings of this project have no store, so their data stays in the cache only until the group has it.
 struct UnstoredProject <: API.AbstractProject
-    root::String
+    source::ScannedFolder
 end
-API.sources(project::UnstoredProject) = [DirectorySource(project.root)]
+UnstoredProject(root::String) = UnstoredProject(ScannedFolder(root))
+API.sources(project::UnstoredProject) = [project.source]
 API.project_name(::UnstoredProject) = "unstored"
 API.eager(::UnstoredProject, ::ReadingFile) = true
 API.storage(::UnstoredProject, ::Type{Reading}) = nothing
-API.read(::UnstoredProject, source::DirectorySource, file::SourceFile) = API.read(GroupProject("", ""), source, file)
+API.read(::UnstoredProject, source::ScannedFolder, file::SourceFile) = API.read(GroupProject("", source), source, file)
 API.process(::UnstoredProject, file::ReadingFile, readings::AbstractVector{Reading}) =
     Total(API.id(file), API.members(file), sum_of(readings))
 
@@ -202,7 +211,7 @@ end
 # that needs them of its own makes a temporary folder the active environment, then this one again.
 const ENVIRONMENT = Base.active_project()
 
-export ENVIRONMENT, API, FOLDER_GATE, FOLDER_RUNS, GROUP_PROCESSES, MEMBER_PROCESSES, READS, ROUNDS, UnstoredProject, W, conflict_workspace, found, in_workspace, share, total, total_scale, whole, write_files
+export ENVIRONMENT, API, FOLDER_GATE, FOLDER_RUNS, changed, folder_runs_reach, scan!, GROUP_PROCESSES, MEMBER_PROCESSES, READS, ROUNDS, UnstoredProject, W, conflict_workspace, found, in_workspace, share, total, total_scale, whole, write_files
 
 end
 
@@ -219,14 +228,15 @@ end
             @test share(ws, "files/run/a.dat") == 0.125 && share(ws, "files/c.dat") == 0.5
 
             write(joinpath(root, "run", "a.dat"), "a 9")
-            # The shares and the totals come from different rows, which may finish in any order.
-            @test timedwait(() -> share(ws, "files/run/b.dat") == 0.1875 && share(ws, "files/c.dat") == 0.25 &&
-                total(ws, whole(ws)) == 16 && total(ws, "files/run") == 12, 20) === :ok
+            changed(ws)
+            @test share(ws, "files/run/b.dat") == 0.1875 && share(ws, "files/c.dat") == 0.25
+            @test total(ws, whole(ws)) == 16 && total(ws, "files/run") == 12
 
             # A file that comes and a file that goes change the totals of the groups that hold them.
             write(joinpath(root, "run", "d.dat"), "d 2")
             rm(joinpath(root, "run", "a.dat"))
-            @test timedwait(() -> total(ws, "files/run") == 5, 20) === :ok
+            changed(ws)
+            @test total(ws, "files/run") == 5
             @test total(ws, whole(ws)) == 9
         end
     end
@@ -241,17 +251,18 @@ end
             runs = FOLDER_RUNS[]
             try
                 write(joinpath(root, "run", "a.dat"), "a 2")
-                @test timedwait(() -> FOLDER_RUNS[] == runs + 1, 20) === :ok
+                scan!(only(ws.sources).source)
+                folder_runs_reach(runs + 1)
                 # Three changes of its members while it runs.
                 for (file, line) in (("b.dat", "b 6"), ("a.dat", "a 7"), ("b.dat", "b 8"))
                     write(joinpath(root, "run", file), line)
-                    sleep(0.3)
+                    scan!(only(ws.sources).source)
                 end
-                @test timedwait(() -> share(ws, "files/run/a.dat") == 7 / 19 && share(ws, "files/run/b.dat") == 8 / 19, 20) === :ok
             finally
                 notify(FOLDER_GATE[])
             end
             wait_workspace_idle!(ws; timeout=20)
+            @test share(ws, "files/run/a.dat") == 7 / 19 && share(ws, "files/run/b.dat") == 8 / 19
             @test FOLDER_RUNS[] == runs + 2
             @test total(ws, "files/run") == 15 * total_scale()
         end
@@ -284,13 +295,14 @@ end
         write_files(root)
         write(joinpath(root, "c.dat"), "c x")
         in_workspace(root, depot) do ws
-            @test timedwait(() -> !isempty(workspace_status(ws).errors), 20) === :ok
+            @test !isempty(workspace_status(ws).errors)
             @test W.readiness(ws, whole(ws)) == W.FAILED
 
             write(joinpath(root, "c.dat"), "c 4")
-            @test timedwait(() -> share(ws, "files/c.dat") == 0.5, 20) === :ok
+            changed(ws)
+            @test share(ws, "files/c.dat") == 0.5
             @test total(ws, whole(ws)) == 8
-            @test timedwait(() -> isempty(workspace_status(ws).errors), 20) === :ok
+            @test isempty(workspace_status(ws).errors)
         end
     end; end
 end
@@ -320,7 +332,9 @@ end
             @test (READS[], (GROUP_PROCESSES[], MEMBER_PROCESSES[])) == (reads, processes)
 
             @eval GroupTests total_scale() = 2
-            @test timedwait(() -> total(ws, whole(ws)) == 16 && share(ws, "files/run/a.dat") == 0.0625, 20) === :ok
+            Base.invokelatest(W.check_code!, ws)
+            wait_workspace_idle!(ws; timeout=20)
+            @test total(ws, whole(ws)) == 16 && share(ws, "files/run/a.dat") == 0.0625
             @test READS[] == reads
         end
     end

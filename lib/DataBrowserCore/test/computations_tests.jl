@@ -112,14 +112,16 @@ DataBrowserAPI.read(::VectorValueProject, ::ComputationSource, ::ComputationFile
 
 failing_fit(item) = error("deliberate fit failure of $(id(item))")
 
-using DataBrowserSources: DirectorySource, SourceFile
+using DataBrowserSources: SourceFile
+include("scanned_folder.jl")
 struct ReplayProject <: AbstractProject
-    root::String
+    source::ScannedFolder
 end
-DataBrowserAPI.sources(project::ReplayProject) = [DirectorySource(project.root)]
+ReplayProject(root::String) = ReplayProject(ScannedFolder(root))
+DataBrowserAPI.sources(project::ReplayProject) = [project.source]
 DataBrowserAPI.eager(::ReplayProject, ::DataBrowserAPI.AbstractDataItem) = true
 DataBrowserAPI.project_name(::ReplayProject) = "earlier-call-updates"
-DataBrowserAPI.read(::ReplayProject, ::DirectorySource, file::SourceFile) =
+DataBrowserAPI.read(::ReplayProject, ::ScannedFolder, file::SourceFile) =
     VectorValueItem(parse.(Float64, split(read(file.filepath, String))), 2.5)
 DataBrowserAPI.process(::ReplayProject, value::VectorValueItem{:read}) = VectorValueItem{:processed}(2 .* value.data, value.calibration)
 
@@ -227,7 +229,7 @@ DataBrowserAPI.storage(project::SlowStoreProject, ::Type) = project.store
 # that needs them of its own makes a temporary folder the active environment, then this one again.
 const ENVIRONMENT = Base.active_project()
 
-export ENVIRONMENT, CW, ComputationItem, ComputationProject, DataBrowserAPI, EQUAL_INPUTS, EQUAL_READERS, KEPT_CALLS, KeptProject, MemoryCache, PolicyProject, PolicySource, RETURNED_B, RefusingProject, RefusingStore, ReplayProject, SharingProject, SlowStore, SlowStoreProject, UncachedComputationProject, VectorValueItem, VectorValueProject, code_calls, code_increment, data, equal_input, equal_reader, failing_fit, id, kept_total, made_a, made_b, metadata, process, used_b
+export ENVIRONMENT, CW, ComputationItem, ComputationProject, DataBrowserAPI, EQUAL_INPUTS, EQUAL_READERS, KEPT_CALLS, KeptProject, MemoryCache, PolicyProject, PolicySource, RETURNED_B, RefusingProject, RefusingStore, ReplayProject, SharingProject, SlowStore, SlowStoreProject, UncachedComputationProject, scan!, VectorValueItem, VectorValueProject, code_calls, code_increment, data, equal_input, equal_reader, failing_fit, id, kept_total, made_a, made_b, metadata, process, used_b
 
 end
 
@@ -420,13 +422,10 @@ end
             step = only(values(read_call.computations))
             @test evaluate(workspace, step).data == [1.0, 2.0]
             write(path, "3 4")
-            current() = try
-                workspace["vector"].data == [6.0, 8.0]
-            catch
-                false
-            end
-            @test timedwait(current, 60) === :ok
-            @test timedwait(() -> evaluate(workspace, step).data == [3.0, 4.0], 60) === :ok
+            scan!(only(workspace.sources).source)
+            CW.wait_workspace_idle!(workspace)
+            @test workspace["vector"].data == [6.0, 8.0]
+            @test evaluate(workspace, step).data == [3.0, 4.0]
         finally
             CW.close_workspace!(workspace)
         end
@@ -481,12 +480,9 @@ end
             value = Computation(item -> sum(item.data), source)
             @test evaluate(workspace, value) == 6.0
             write(path, "3 4")
-            current() = try
-                evaluate(workspace, value) == 14.0
-            catch
-                false
-            end
-            @test timedwait(current, 60) === :ok
+            scan!(only(workspace.sources).source)
+            CW.wait_workspace_idle!(workspace)
+            @test evaluate(workspace, value) == 14.0
         finally
             CW.close_workspace!(workspace)
         end

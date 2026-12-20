@@ -127,7 +127,8 @@ end
         W.select!(tree, ["b", "c"])
         @test read(workspace, "view/table/selection").values == ["b", "c"]
         W.write!(workspace, "view/table/selection", ["c"])
-        @test timedwait(() -> W.members(W.selection(tree)) == ["c"], 20) === :ok
+        W.wait_workspace_idle!(workspace; timeout=20)
+        @test W.members(W.selection(tree)) == ["c"]
     finally
         W.close_workspace!(workspace)
         rm(joinpath(dirname(Base.active_project()), "databrowser.toml"); force=true)
@@ -212,14 +213,21 @@ end
         put!(source.batches, API.SourceChanges(TreeFile.(["run", "a"])))
         put!(source.batches, API.SourceChanges(TreeFile.(["b"])))
         W.write!(workspace, "view/tree/state/expanded", ["samples", "run"])
-        @test timedwait(() -> lines().id == ["samples", "run", "a", "b"] && all(==("CURRENT"), lines().readiness), 20) === :ok
+        # The workspace is not idle before the source reports every source item, so the test waits
+        # for each new revision of the tree, as a client does.
+        revisions = Channel{Int}(Inf)
+        subscription = W.subscribe(revision -> put!(revisions, revision), workspace, "view/tree/output")
+        while !(lines().id == ["samples", "run", "a", "b"] && all(==("CURRENT"), lines().readiness))
+            take!(revisions)
+        end
+        close(subscription)
         before = lines()
         put!(source.batches, API.SourceChanges(TreeFile[]; complete=true))
         W.wait_workspace_idle!(workspace; timeout=20)
         @test lines() == before
         put!(source.batches, API.SourceChanges(TreeFile.(["c"])))
         W.wait_workspace_idle!(workspace; timeout=20)
-        @test timedwait(() -> lines().id == ["samples", "run", "a", "b", "c"], 20) === :ok
+        @test lines().id == ["samples", "run", "a", "b", "c"]
         @test lines().expanded == [true, true, false, false, false]
     finally
         close(source.batches)
@@ -235,13 +243,20 @@ end
         W.visualize!(workspace, W.TreeView(; expanded=["samples"]); id="tree")
         tree() = API.output(W.views(workspace)["tree"]).items
         # The files wait in the inbox until their reads give items, and the failed read leaves it.
-        @test timedwait(() -> read(workspace, "failed").table.id == ["bad"], 20) === :ok
+        # The other reads wait for `project.opened`, so the workspace is not idle: the test waits for
+        # each new revision of the failed reads, as a client does.
+        revisions = Channel{Int}(Inf)
+        subscription = W.subscribe(revision -> put!(revisions, revision), workspace, "failed")
+        while read(workspace, "failed").table.id != ["bad"]
+            take!(revisions)
+        end
+        close(subscription)
         inbox = read(workspace, "inbox")
         @test inbox.total == 3 && Set(inbox.table.id) == Set(["a", "b", "c"])
         @test tree().id == ["samples"]
         notify(project.opened)
         W.wait_workspace_idle!(workspace; timeout=20)
-        @test timedwait(() -> read(workspace, "inbox").total == 0, 20) === :ok
+        @test read(workspace, "inbox").total == 0
         @test tree().id == ["samples", "a", "b", "c"]
 
         # The failed read shows in its place, or alone.
@@ -254,7 +269,8 @@ end
         # An item keeps its line when its `process` runs.
         before = tree()
         workspace[["b"]]
-        @test timedwait(() -> tree().readiness[3] == "CURRENT", 20) === :ok
+        W.wait_workspace_idle!(workspace; timeout=20)
+        @test tree().readiness[3] == "CURRENT"
         @test tree().id == before.id
     finally
         W.close_workspace!(workspace)

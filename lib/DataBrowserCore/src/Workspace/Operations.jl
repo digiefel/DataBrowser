@@ -265,7 +265,9 @@ end
 
 """
 Block until each source reported every source item, the workspace has no queued or running work,
-and the latest version of the table `items` shows it, and return the workspace. When `timeout` seconds
+the views have taken every change, no function given to `subscribe` runs, the cache has dropped
+what it holds beyond its limit, and the latest version of the table `items` shows it, and return
+the workspace. When `timeout` seconds
 pass while work remains, throw an error. Cache writes still flushing do not delay it: reads overlay
 the write buffer, and closing the workspace drains it.
 """

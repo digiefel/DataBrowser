@@ -387,6 +387,26 @@ Items(catalog::Catalog, table::Task, base::Int, saved::Int, row_byte_limit::Int)
     0, row_byte_limit, base, saved, false))
 
 """
+    Wake()
+
+An event that wakes one task, and that counts how often it was notified and how many of those
+notifications the task has handled, so that [`wait_workspace_idle!`](@ref) knows whether the task
+still has work. `wait` returns the count that the task takes, and the task passes it to `handled!`
+when it is done.
+"""
+mutable struct Wake
+    const event::Base.Event
+    @atomic notified::Int
+    @atomic handled::Int
+end
+Wake() = Wake(Base.Event(true), 0, 0)
+Base.notify(wake::Wake) = (@atomic wake.notified += 1; notify(wake.event); nothing)
+Base.wait(wake::Wake)::Int = (wait(wake.event); @atomic wake.notified)
+handled!(wake::Wake, taken::Int) = (@atomic wake.handled = taken; nothing)
+# Whether the task handled every notification.
+handled(wake::Wake) = (@atomic wake.handled) == (@atomic wake.notified)
+
+"""
 A function that [`subscribe`](@ref) registered for the value at an address. `close(subscription)`
 ends it.
 """
@@ -398,7 +418,7 @@ mutable struct Subscription
     running::Bool
     @atomic closed::Bool
     ## The event of the views, which wakes `tell!` when the subscription closes.
-    const event::Base.Event
+    const event::Wake
 end
 
 """
@@ -454,7 +474,7 @@ mutable struct Views
     failures::Pair{Any,Vector{ComputationKey}}
     ## Notified when the revision of an address may have changed, and when the workspace stops: it
     ## wakes `tell!`.
-    const event::Base.Event
+    const event::Wake
     ## Notified when a view or a value changed, and when the workspace stops: it wakes `save!`.
     const changed::Base.Event
     @atomic closed::Bool
@@ -472,6 +492,10 @@ mutable struct Views
     ## Under `lock`: for each view, the error that its `output` threw last, with the values that it
     ## read with, as `OutputOf` writes them; see `view_output`.
     const thrown::Dict{String,Pair{String,Any}}
+    ## How many tasks of the views run now, for `wait_workspace_idle!`: the functions given to
+    ## `subscribe` (see `call_subscribers!`), and the reads of results and of the data of items (see
+    ## `next_state` and `loaded`).
+    @atomic tasks::Int
 end
 
 # The variant of a list of an order (see Lists.jl): every member of its group (`LIST_ALL`), when the
