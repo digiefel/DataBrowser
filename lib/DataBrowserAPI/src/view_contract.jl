@@ -52,13 +52,13 @@ label(view::AbstractView)::String = uppercasefirst(String(kind(view)))
     output(workspace, view::AbstractView)
 
 What `view` shows, its *output*, computed from the items of `workspace`. A view type that shows
-items of the workspace defines a method, such as a list of the newest items:
+items of the workspace defines a method, such as a list of the items whose id contains a text:
 
 ```julia
-@kwdef struct Newest <: AbstractView
-    count::Int = 10
+@kwdef struct Matching <: AbstractView
+    text::String = ""
 end
-DataBrowserAPI.output(workspace, view::Newest) = last(items(workspace), view.count)
+DataBrowserAPI.output(workspace, view::Matching) = filter(x -> occursin(view.text, id(x)), items(workspace))
 ```
 
 The fields of `view` hold the values of its states, so the method takes no other arguments. The

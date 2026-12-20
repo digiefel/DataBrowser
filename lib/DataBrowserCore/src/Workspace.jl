@@ -150,7 +150,8 @@ function Catalog()
     ## Each field by its name, so that the fields of `Catalog` can come in any order.
     fields = (;
         ids=IdTable(Dict{String,IdKey}(), column(String, "", IdKey, items), ReentrantLock(), IdKey[], nothing),
-        source_item=column(Any, nothing, IdKey, items),
+        source_item_type=column(Type, Nothing, IdKey, items),
+        source_ids=column(Vector{String}, NO_IDS, IdKey, items),
         fingerprint=column(UInt64, UInt64(0), IdKey, items),
         owner=column(IdKey, NO_ID, IdKey, items),
         kind=column(UInt8, 0x00, ComputationKey, computations),
@@ -834,22 +835,16 @@ function finish_opening!(workspace::Workspace)::Nothing
     ## the owner of every item, so it happens only when a source that the catalog saved at the last
     ## opening left, in batches between the other work of the bookkeeper.
     left = catalog_file === nothing ? Int32[] : setdiff(saved_sources(catalog_file), (opened.idkey.index for opened in workspace.sources))
-    next = Int32(isempty(left) ? length(catalog.ids) + 1 : 1)
     ## The catalog saves the new list of sources in the same batch as the last removal of an item of
     ## a source that left, so that a session that ends before removes the rest at the next opening.
     save_sources!() = push!(empty!(catalog.written.sources), join((opened.idkey.index for opened in workspace.sources), ','))
-    function leave_batch()
-        stop = time_ns() + SLICE_NS
-        while next <= length(catalog.ids) && time_ns() < stop
-            x = IdKey(next)
-            isnone(catalog.owner[x]) || any(opened -> opened.idkey == catalog.owner[x], workspace.sources) ||
-                remove_source_item!(workspace, catalog.ids[x])
-            next += Int32(1)
-        end
-        next <= length(catalog.ids) ? post!(leave_batch, workspace) : save_sources!()
+    function leave(n::Int)
+        x = IdKey(n)
+        isnone(catalog.owner[x]) || any(opened -> opened.idkey == catalog.owner[x], workspace.sources) ||
+            remove_source_item!(workspace, catalog.ids[x])
         return nothing
     end
-    isempty(left) ? save_sources!() : post!(leave_batch, workspace)
+    isempty(left) ? save_sources!() : post!(() -> in_slices!(leave, workspace, 1, () -> length(catalog.ids), save_sources!), workspace)
     ## Each view that `databrowser.toml` kept follows its states.
     foreach(id -> stated!(workspace, id, workspace.views.views[id]), workspace.views.order)
     catalog_file === nothing || restore_selections!(workspace)
@@ -869,7 +864,7 @@ function finish_opening!(workspace::Workspace)::Nothing
     ## A read that has to run waits until its source reports the source item, which may have left
     ## while the project was closed (see `watch!`).
     for c in unfinished_keys(catalog)
-        catalog.kind[c] == READ && catalog.state[c] in (MISSING, STALE) && (catalog.want[c] = catalog.priority[c] = 0x00)
+        catalog.kind[c] == READ && catalog.state[c] in (MISSING, STALE) && (catalog.want[c] = 0x00; refresh_priority!(catalog, c))
     end
     start_tasks!(workspace)
     return nothing

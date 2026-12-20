@@ -219,21 +219,7 @@ key is a 1-based integer position across parallel columns:
 Every string id seen during the session — whether of a source item, an item, a group, or the source
 itself — receives an integer *id key* (`1, 2, …`) in `catalog.ids` (`IdTable`) that it keeps until
 the workspace closes. Internally the catalog links computations, items, and groups by these `Int32`
-keys, converting back to string ids only at public boundaries:
-
-| Table | Columns and auxiliary maps | What they hold |
-| --- | --- | --- |
-| `items` | `ids`, `versions`, `value`, `label`, `type`, `source` | `IdTable` mapping string ids and id keys; `VersionTable` holding `latest` (`ComputationKey` of the deepest version, `0` when absent), `older` (shallower versions ordered deepest-first), and `items_count`; `ItemKey` of the deepest version that already has a result (`0` before any version finishes); label, Julia type, and id key of the origin source item. |
-| | `read`, `source_item`, `fingerprint`, `owner` | For a source item (or a source), its `READ` computation key, the type of its `AbstractDataSourceItem` (or, for the source, the vector of the ids of its source items), the `UInt64` hash of its fingerprint, and the id key of its source (for a source, its own key). |
-| | `claims`, `groups`, `parents`, `group_calls`, `members`, `subitems` | Head `ItemKey` of values claiming this id; groups containing this item, groups naming this id in `members(g)`, group computations reading this id, and the id keys of the members of a group; the `ItemKey`s of the values that are parts of its data (`SubItem`s), a new vector at each change so that views read it without the bookkeeper. |
-| `computations` | `kind`, `target`, `input`, `argument`, `group`, `group_value`, `depth`, `origin`, `height` | Call kind (`READ`, `PROCESS`, `GROUP`, `MEMBER`, `EVALUATE`, `ASSIGNED` for an item that `workspace[id] = …` gives); target id key; upstream computation and input `ItemKey`; group id key and group `ItemKey` (for `MEMBER`); chain depth (`0` for `READ`, `-1` for `EVALUATE`); id key of the origin source item; topological `height` strictly above every input computation's height. |
-| | `state`, `running`, `again`, `waiting`, `changed`, `priority`, `want`, `request`, `changes` | Current `State`; whether a worker runs it; whether it turned stale mid-run; count of pending input edges (`waiting`); whether what it reads may have changed since its last run (`changed`); effective, wanted, and requested priority (`0..3`); count of staleness transitions. |
-| | `revision`, `result`, `result_type`, `described` | Hash written when its job ends; hash of its current result (`0` before running or when `ERRORED`); Julia return type; combined code hash of `id`, `label`, `members`, `metadata`, and `eager` for its returned item types. |
-| | `first_value`, `outputs`, `first_call`, `next_call`, `execution` | Head `ItemKey` of its outputs (`outputs == -1` before running or when `ERRORED`, `>= 0` when `COMPUTED`); linked list of downstream pipeline calls; `ComputationExecution` duration and end time from this session. |
-| | `conflicts`, `group_members`, `evaluated`, `computation`, `errors`, `queue` | Conflicting id keys; `GroupCallMembers` state for `GROUP` calls; `Computation` structs for `EVALUATE` calls; `PersistentDict` of error messages; `PriorityQueue` of ready computations. |
-| `edges` | `first_input`, `first_reader`, `edge_input`, `edge_reader`, `next_input`, `prev_input`, `next_reader`, `prev_reader`, `weak`, `pending` | Doubly-linked input and reader edge lists per computation; whether an edge is *weak* (from a member version to a `GROUP` process) and whether its reader currently waits for it (`pending`). |
-| `values` | `idkey`, `maker`, `value_type`, `type_number`, `value_label`, `value_members`, `value_eager`, `value_parent`, `value_parentindices`, `value_revision` | Id key (`0` for `EVALUATE`); producing computation; Julia type and index into `process_methods`; display label; group member ids (or `nothing`); `eager` flag; for a `SubItem`, the id key of its parent and its `parentindices` as sorted ranges per dimension, described once by the worker; `UInt64` store key. |
-| | `next_value`, `next_claim`, `uses` | Next `ItemKey` of the same computation; next `ItemKey` claiming the same id; count of `EVALUATE` computations referencing this `ItemKey`. |
+keys, converting back to string ids only at public boundaries.
 
 When a pipeline computation, edge, or value leaves the workspace — for instance after a source item
 is deleted or a `read` returns different ids — its key goes into `free_computations`, `free_edges`,
@@ -257,8 +243,8 @@ queue of functions on the workspace (`post!` enqueues and returns at once; `onbo
 and waits for the return value). At the start of every `pass!`, the bookkeeper drains the inbox and
 runs those functions in order before processing finished worker jobs.
 
-Every table column is a `Column{T}(default)`, which stores cells in fixed-size pages of 4,096
-(`2^12`) elements that stay in place once allocated. When a write extends past the current pages,
+Every table column is a `Column{T}(default)`, which stores cells in fixed-size pages of elements that
+stay in place once allocated. When a write extends past the current pages,
 `setindex!` allocates a new outer `Memory` array of page references, copies existing page pointers
 into it, allocates new default-filled pages, and swaps `@atomic column.pages` with `:release`
 ordering. Any task can therefore read `column[key]` with a single `:acquire` load while the
@@ -278,11 +264,11 @@ Each worker communicates with the bookkeeper through three single-producer, sing
 queues backed by preallocated `Memory` buffers with cache-line-padded atomic `head` and `tail`
 counters:
 
-- `jobs::Ring{Job}` (capacity 64): jobs pushed by the bookkeeper (up to `DEPTH = 32` in flight per
-  worker) and popped by the worker;
-- `done::Ring{Done}` (capacity 128): completion summaries pushed by the worker and popped by the
+- `jobs::Ring{Job}`: jobs pushed by the bookkeeper (a bounded number in flight per worker) and
+  popped by the worker;
+- `done::Ring{Done}`: completion summaries pushed by the worker and popped by the
   bookkeeper;
-- `outs::Ring{Out}` (capacity 4,096): described output items pushed by the worker for `READ`,
+- `outs::Ring{Out}`: described output items pushed by the worker for `READ`,
   `PROCESS`, `GROUP`, and `MEMBER` jobs (`done.outputs` tells the bookkeeper how many `Out` entries
   belong to each `Done`; once `outs` fills during a job returning thousands of items, remaining
   `Out` descriptions travel in `done.more` so the worker finishes without waiting on the bookkeeper).
@@ -722,7 +708,7 @@ A workspace separates the catalog, computed values, tags, and view settings acro
 | The cache (values whose type has no store, the default) | A `MemoryCache` of the workspace, in Julia RAM, only while something still has to take them (see [What stays in the cache](#what-stays-in-the-cache)) | Lost; computations re-execute on demand when results are read |
 | `DuckDBStore` (`DataBrowserRecipes`, for what `process` gives) | `<folder>/<project name>.values.duckdb` (or project-chosen path) | Kept on disk (even when `open_workspace` receives `cache=false`, since `workspace.stores[T]` calls `storage(project, T)` unconditionally) |
 | Tags (`tags.txt`) | `<folder>/tags.txt`, one section per `project_name` | Written immediately by `tag!` and `untag!` |
-| Views, window layout and project config (`databrowser.toml`) | `<folder>/databrowser.toml`, one section per `project_name` | Written ~1 s after `visualize!`, `write!` or a change of `workspace.config`, and on close |
+| Views, window layout and project config (`databrowser.toml`) | `<folder>/databrowser.toml`, one section per `project_name` | Written shortly after `visualize!`, `write!` or a change of `workspace.config`, and on close |
 
 `<folder>` is `project_folder(project)`, which Core asks for once, when the project opens. The
 default is `dirname(Base.active_project())` at that moment. `define_project` of DataBrowserRecipes
@@ -771,7 +757,7 @@ computations that need the data of `c`, and `held` counts the views and scripts 
 `tell!` finds the items that a view no longer shows, and a plot window says which items it shows with
 `shows!`.
 
-The setting `cache_memory_limit` says how much data the cache holds at most, 1 GB by default. It
+The setting `cache_memory_limit` says how much data the cache holds at most. It
 matters only when the consumers together need more, such as 100 selected items of 50 MB: the
 workspace then drops some of the data, and makes it again when its consumer takes it.
 The setting is part of the config of the project, `workspace.config`, a [`ProjectConfig`](api.md#Project-config).
@@ -804,22 +790,21 @@ by field. A type whose values refer to themselves defines its own method of `saf
 receives. `test_native_storage.jl` checks this for both stores, and `test_computations.jl` for a
 chain of computations whose functions change what they take and what they return.
 
-- **`MemoryCache` (`MemoryCache.jl`).** Wraps `KeyedValues{Tuple{Type,UInt64},Any}`, which no task ever
-  waits for: 4,096 tries, chosen by the hash of the key, that never change once built. A write builds
-  a new path to its value and swaps the root of its trie with one compare-and-swap, and a read
-  follows the root it loads. Each entry keeps the time of its last use. `write` keeps a safe copy
+- **`MemoryCache` (`MemoryCache.jl`).** Wraps `KeyedValues{Tuple{Type,UInt64},Any}`, a hash table
+  that no task ever waits for: a write changes one slot or one entry with a compare-and-swap, and a
+  read takes no lock. Each entry keeps the time of its last use. `write` keeps a safe copy
   with its size, which `byte_size` adds up by following the types of the fields as `safe_copy` does.
   The bookkeeper deletes the values that nothing has to take, and calls `relieve_memory!` in each
   pass for the others: when the cache of the workspace holds more than `cache_memory_limit`, a task
-  drops values until it holds three quarters of it. `drop!` orders them by whether a job that runs
+  drops values until it holds less. `drop!` orders them by whether a job that runs
   or waits takes them (`needed_values`), by the mean time of the jobs that gave values of their type
   (`computed`), to the nearest power of two, and by their last use.
 - **`DuckDBStore` (`DuckDBStore.jl`, `cache_buffer.jl`).** Persists values in a DuckDB database
   keyed by two plain columns, `type` (`VARCHAR`, holding `string(T)`) and `revision` (`UBIGINT`,
   holding the `UInt64` revision). Beyond its queues and DuckDB's page buffer, it keeps in memory
   only the key of each value that it knows, and the place of the data of each item in its tables:
-  `read` takes the id, the type and the metadata of an item from the file. `write` and `delete!` push `(key, value)` onto a bounded `WriteQueue`, a ring of 256
-  places that tasks fill and empty without locks, and a deletion travels as a `Deleted` value, so
+  `read` takes the id, the type and the metadata of an item from the file. `write` and `delete!` push `(key, value)` onto a bounded `WriteQueue`, a ring
+  that tasks fill and empty without locks, and a deletion travels as a `Deleted` value, so
   that one task applies writes and deletions in their order. Meanwhile `pending`, a map without
   locks, gives `read` the value or the deletion that waits. A `prepare!` task drains that
   ring: for an `AbstractDataItem` that `reconstruct(T, id, data, metadata)` can rebuild, it puts

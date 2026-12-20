@@ -85,6 +85,31 @@ const YIELD_NS = 2_000_000
 # The longest that one function given to the bookkeeper runs when it splits a long task into
 # slices, such as comparing a listing of a million source items with the catalog (see `watch!`).
 const SLICE_NS = 1_000_000
+
+# Run `f(i)` for each `i` from `from` while `i <= last()`, until `SLICE_NS` passed, and return the
+# next `i`. The bookkeeper runs it, so `last` reads its tables.
+function run_slice(f, from::Int, last)::Int
+    stop = time_ns() + SLICE_NS
+    i = from
+    while i <= last() && time_ns() < stop
+        f(i)
+        i += 1
+    end
+    return i
+end
+
+"""
+    in_slices!(f, workspace, from, last, then)
+
+Internal. Run `f(i)` for each `i` from `from` to `last()` on the bookkeeper, in slices of at most
+`SLICE_NS`: each slice gives the bookkeeper the next one with [`post!`](@ref), so that windows and
+scripts are served between two slices. `then()` runs after the last slice. The bookkeeper runs it.
+"""
+function in_slices!(f, workspace::Workspace, from::Int, last, then)::Nothing
+    next = run_slice(f, from, last)
+    next <= last() ? post!(() -> in_slices!(f, workspace, next, last, then), workspace) : then()
+    return nothing
+end
 # The values that the queue `outs` of a worker holds.
 const OUTS = 4096
 # The states of a job in the queue of a worker: waiting, taken by the worker, taken back by the
@@ -300,24 +325,23 @@ revision of its last result.
 function run_job!(workspace::Workspace, worker::Worker, job::Job)::Done
     if job.kind == REMAKE
         (@atomicreplace job.f.claimed false => true).success && make_again!(workspace, job.f)
-        return Done(job, false, 0, nothing, nothing, nothing, true, nothing)
+        return remade(job)
     end
     started = time_ns()
     ## A source that fails to give a source item again fails the read, as `read` would.
     arguments = try
         fetch_arguments(workspace, job.arguments)
     catch error
-        error isa LostSourceItem && return Done(job, false, 0, nothing, error, nothing, false, nothing)
-        return Done(job, true, 0, nothing, nothing, current_exceptions(), false,
-            ComputationExecution((time_ns() - started) / 1.0e9, now(), false))
+        error isa LostSourceItem && return source_item_lost(job, error.id)
+        return failed_call(job, 0, nothing, current_exceptions(), failed_execution(started))
     end
     previous = job.previous === nothing ? nothing : only(read_stored(workspace, [job.previous]))
+    ## A job that only describes the values again calls the function when they left their stores.
+    described = job.kind == DESCRIBE && previous !== nothing
     output = try
-        ## A job that only describes the values again calls the function when they left their stores.
-        job.kind == DESCRIBE && previous !== nothing ? something(previous) : call_latest(job.f, arguments, job.settings)
+        described ? something(previous) : call_job(job, arguments)
     catch
-        return Done(job, true, 0, nothing, nothing, current_exceptions(), false,
-            ComputationExecution((time_ns() - started) / 1.0e9, now(), false))
+        return failed_call(job, 0, nothing, current_exceptions(), failed_execution(started))
     end
     execution = job.kind == DESCRIBE ? nothing : ComputationExecution((time_ns() - started) / 1.0e9, now(), true)
     ## A `Bool`, so that the `Done` below is built without a dynamic call.
@@ -325,10 +349,10 @@ function run_job!(workspace::Workspace, worker::Worker, job::Job)::Done
     if job.kind == EVALUATE
         ## `view` and `pick` give values that are made again when needed.
         refused = same || job.f in (view, pick) ? nothing : store_value!(workspace, output, job.revision)
-        refused === nothing || return Done(job, true, 0, nothing, StoreRefused, refused, false, execution)
-        return Done(job, false, 0, nothing, output, nothing, same, execution)
+        refused === nothing || return store_refused(job, 0, nothing, refused, execution)
+        return gave_result(job, 0, nothing, output, same, execution)
     end
-    given = output isa AbstractVector ? output : (output,)
+    given = values_of_output(job, output)
     ## The values keep the revision of the last result when the job gives one `isequal` to it (see
     ## `set_outputs!`). A job that describes the values of `previous` writes nothing, and a result
     ## `isequal` to the last one writes only its groups again, since `isequal` leaves members out,
@@ -337,7 +361,7 @@ function run_job!(workspace::Workspace, worker::Worker, job::Job)::Done
     at = job.kind == DESCRIBE || same ? job.result : job.revision
     last_versions = same ? Dict(String(id(v)) => v for v in (something(previous) isa AbstractVector ?
         something(previous) : (something(previous),)) if v isa AbstractDataItem) : nothing
-    writes = !(job.kind == DESCRIBE && previous !== nothing)
+    writes = !described
     ## The value whose version a `process` takes, for the end of the chain of its id.
     taken = job.kind in (PROCESS, GROUP, MEMBER) ? arguments[2] : nothing
     count, seen, more = 0, length(given) > 1 ? Set{String}() : nothing, nothing
@@ -374,7 +398,7 @@ function run_job!(workspace::Workspace, worker::Worker, job::Job)::Done
             ## takes it reads it there.
             if writes && (!same || x isa AbstractGroup || described_otherwise(get(last_versions, value_id, nothing), out))
                 refused = store_value!(workspace, x, value_revision(value_id, at))
-                refused === nothing || return Done(job, true, count, more, StoreRefused, refused, false, execution)
+                refused === nothing || return store_refused(job, count, more, refused, execution)
             end
             ## Once the queue is full, the values go with the end of the job: the bookkeeper takes
             ## them out of the queue only then.
@@ -386,20 +410,27 @@ function run_job!(workspace::Workspace, worker::Worker, job::Job)::Done
         end
     catch
         ## The values pushed already stay in the queue: the bookkeeper takes them out.
-        return Done(job, true, count, more, nothing, current_exceptions(), false, execution)
+        return failed_call(job, count, more, current_exceptions(), execution)
     end
-    return Done(job, false, count, more, typeof(output), nothing, same, execution)
+    return gave_result(job, count, more, typeof(output), same, execution)
 end
+
+# Call the function of `job` with its fetched `arguments`, in the latest world.
+call_job(job::Job, arguments::Arguments) = call_latest(job.f, arguments, job.settings)
+
+# The execution of a call that started at the `time_ns` `started` and failed.
+failed_execution(started::UInt64) = ComputationExecution((time_ns() - started) / 1.0e9, now(), false)
+
+# The values that the result `output` of `job` gives: the result itself for `evaluate`, also when it
+# is a vector, and each item of a vector for a `read` or a `process`.
+values_of_output(job::Job, @nospecialize(output)) =
+    job.kind != EVALUATE && output isa AbstractVector ? output : (output,)
 
 # Whether the last version `last` of a value has other metadata or other groups than the value
 # that `out` describes, or there is no last version.
 described_otherwise(::Nothing, ::Out)::Bool = true
 described_otherwise(last::AbstractDataItem, out::Out)::Bool =
     !isequal(metadata_dict(metadata(last)), out.metadata) || !isequal(distinct_ids(groups(last)), out.groups)
-
-# The `result` of a `Done` whose job failed because a store refused one of its values: the
-# computation fails until the workspace opens again.
-struct StoreRefused end
 
 # Write `value` to the store of its type under `revision`. Return the errors when the store refuses
 # it, as a `DuckDBStore` refuses metadata that it cannot save.
@@ -768,7 +799,7 @@ end
 function needed_values(workspace::Workspace)::Set{UInt64}
     catalog, needed = workspace.catalog, Set{UInt64}()
     for c in unfinished_keys(catalog)
-        catalog.running[c] || catalog.priority[c] > 0 && catalog.state[c] in (MISSING, STALE) || continue
+        will_run(catalog, c) || continue
         kind, argument = catalog.kind[c], catalog.argument[c]
         if kind == READ
             x = catalog.target[c]
@@ -962,14 +993,30 @@ function request!(catalog::Catalog, c::ComputationKey, p::UInt8)::Nothing
     return nothing
 end
 
+# Set the priority of `c` to the higher of its want and its request, and return it. The cache
+# counts the consumers of the inputs of `c` again in this pass (see `needs_inputs`).
+function refresh_priority!(catalog::Catalog, c::ComputationKey)::UInt8
+    p = catalog.priority[c] = max(catalog.want[c], catalog.request[c])
+    push!(catalog.turned, c)
+    return p
+end
+
+# Whether a job for `c` runs, or will run: it has a priority and is missing or stale.
+will_run(catalog::Catalog, c::ComputationKey)::Bool =
+    catalog.running[c] || catalog.priority[c] > 0 && catalog.state[c] in (MISSING, STALE)
+
+# Whether `c` can be decided or start a job now: it is missing or stale, waits for no input, and no
+# job runs for it.
+runnable(catalog::Catalog, c::ComputationKey)::Bool =
+    catalog.state[c] in (MISSING, STALE) && catalog.waiting[c] == 0 && !catalog.running[c]
+
 # Give `c` the priority of its want and request, and the inputs that it waits for the same priority:
 # a computation that waits for nothing is decided (see `decide!`).
 function demand!(catalog::Catalog, c::ComputationKey)::Nothing
     demanded = push!(catalog.demanded, c)
     while !isempty(demanded)
         c = pop!(demanded)
-        p = catalog.priority[c] = max(catalog.want[c], catalog.request[c])
-        push!(catalog.turned, c)
+        p = refresh_priority!(catalog, c)
         ## Its job may wait at a worker, behind others.
         p == INTERACTIVE && catalog.running[c] && (catalog.queue.rush = true)
         catalog.kind[c] == GROUP && catalog.request[c] > 0 && push!(catalog.asks, c)
@@ -1010,7 +1057,7 @@ function set_state!(workspace::Workspace, c::ComputationKey, state::State)::Noth
         ## `c` leaves the counts of the type that it was counted under, and joins those of the type
         ## that it takes now: the type of its source item, or of the value that it takes.
         argument = catalog.argument[c]
-        catalog.tally[c] = state == REMOVED ? Int32(0) : catalog.kind[c] == READ ? type_number!(workspace, source_item_type(catalog.source_item[catalog.target[c]])) :
+        catalog.tally[c] = state == REMOVED ? Int32(0) : catalog.kind[c] == READ ? type_number!(workspace, read_type(catalog, catalog.target[c])) :
             argument == NO_ITEM ? Int32(0) : catalog.type_number[argument]
     end
     count_state!(catalog, c, state, 1)
@@ -1076,7 +1123,7 @@ function mark_dirty!(workspace::Workspace, c::ComputationKey; downstream::Bool=t
         catalog.again[c] = true
     elseif state in (COMPUTED, ERRORED)
         set_state!(workspace, c, STALE)
-        catalog.priority[c] = max(catalog.want[c], catalog.request[c])
+        refresh_priority!(catalog, c)
         downstream && push!(catalog.marks, c)
     end
     return nothing
@@ -1128,9 +1175,7 @@ function propagate!(workspace::Workspace)::Bool
                 change || continue
                 ## A reader that did not wait for `c`, as a group process for a member version that
                 ## got a priority after the group process became stale, runs once more.
-                catalog.changed[reader] = true
-                mark_dirty!(workspace, reader)
-                catalog.waiting[reader] == 0 && push!(catalog.ready, reader)
+                mark_stale!(workspace, reader)
             end
         elseif !isempty(catalog.asks)
             ask_members!(workspace, pop!(catalog.asks))
@@ -1153,7 +1198,7 @@ priority, when it has one, to run.
 """
 function decide!(workspace::Workspace, c::ComputationKey)::Nothing
     catalog = workspace.catalog
-    (catalog.state[c] in (MISSING, STALE) && catalog.waiting[c] == 0 && !catalog.running[c]) || return nothing
+    runnable(catalog, c) || return nothing
     reuse_if_unchanged!(workspace, c) && return nothing
     for e in input_edges(catalog, c)
         input = catalog.edge_input[e]
@@ -1173,9 +1218,8 @@ function settle!(workspace::Workspace, c::ComputationKey, change::Bool)::Nothing
     catalog = workspace.catalog
     catalog.changed[c] = false
     catalog.request[c] = 0x00
-    catalog.priority[c] = catalog.want[c]
+    refresh_priority!(catalog, c)
     delete!(catalog.queue, c)
-    push!(catalog.turned, c)
     push!(catalog.settles, (c, change))
     return nothing
 end
@@ -1188,7 +1232,7 @@ longer needs one, as when an input became stale since.
 """
 function prepare_job!(workspace::Workspace, c::ComputationKey, reports::Vector{Any})::Job
     catalog = workspace.catalog
-    (catalog.state[c] in (MISSING, STALE) && !catalog.running[c] && catalog.waiting[c] == 0) || return NO_JOB
+    runnable(catalog, c) || return NO_JOB
     job = try
         build_job(workspace, c)
     catch
@@ -1221,7 +1265,7 @@ function apply_done!(workspace::Workspace, worker::Worker, done::Done, reports::
     done.more === nothing || append!(outs, done.more)
     workspace.running -= 1
     workspace.completed += 1
-    job.kind == REMAKE && return nothing
+    done.ending == REMADE && return nothing
     counters = workspace.timeline.counters
     job.kind == READ ? (@atomic :monotonic counters.reads += 1) :
         job.kind in (PROCESS, GROUP, MEMBER) && (@atomic :monotonic counters.processes += 1)
@@ -1233,7 +1277,7 @@ function apply_done!(workspace::Workspace, worker::Worker, done::Done, reports::
     push!(catalog.turned, c)
     push!(catalog.released, c)
     ## The values of a job that failed, or whose computation left, belong to no computation.
-    if (done.failed || catalog.state[c] == REMOVED) && job.kind != DESCRIBE && !done.same
+    if (failed(done) || catalog.state[c] == REMOVED) && job.kind != DESCRIBE && !done.same
         foreach(outs) do out
             workspace.stores[typeof(out.value)] === workspace.stores.cache_values &&
                 delete!(workspace.stores.cache_values, typeof(out.value), value_revision(out.id, job.revision))
@@ -1246,11 +1290,11 @@ function apply_done!(workspace::Workspace, worker::Worker, done::Done, reports::
     ## Neither its store nor its source gave the source item of a read: the read stays stale until
     ## the source reports the source item again, and a request for it fails meanwhile. A report that
     ## came while the read ran put the source item in its store, so the read runs once more.
-    if done.result isa LostSourceItem
+    if done.ending == SOURCE_ITEM_LOST
         if again
             run_again!(workspace, c)
         else
-            catalog.lost[c] = done.result.id
+            catalog.lost[c] = done.lost
             settle!(workspace, c, false)
         end
         return nothing
@@ -1261,7 +1305,7 @@ function apply_done!(workspace::Workspace, worker::Worker, done::Done, reports::
         t = catalog.tally[c]
         t == 0 || (found = catalog.type_counts[t]; found.seconds += done.execution.duration; found.jobs += 1)
         counted = Nothing
-        done.failed || for T in (job.kind == EVALUATE ? (typeof(done.result),) : (typeof(out.value) for out in outs))
+        done.ending == GAVE_RESULT && for T in (job.kind == EVALUATE ? (typeof(done.result),) : (typeof(out.value) for out in outs))
             T === counted && continue
             seconds, jobs = get(workspace.computed, T, (0.0, 0))
             workspace.computed[T] = (seconds + done.execution.duration, jobs + 1)
@@ -1271,8 +1315,8 @@ function apply_done!(workspace::Workspace, worker::Worker, done::Done, reports::
     ## The computation takes the revision of the job only now: one whose job did not end before the
     ## workspace closed keeps the revision of its last result.
     catalog.revision[c] = job.revision
-    if done.failed
-        fail_computation!(workspace, c, done.errors, reports; saved=done.result !== StoreRefused)
+    if failed(done)
+        fail_computation!(workspace, c, something(done.errors), reports; saved=done.ending != STORE_REFUSED)
     elseif catalog.kind[c] == ASSIGNED && !(length(outs) == 1 && only(outs).id == catalog.ids[catalog.target[c]])
         ## A computation assigned to an item gives that item alone.
         fail_computation!(workspace, c, try
@@ -1296,7 +1340,7 @@ function apply_done!(workspace::Workspace, worker::Worker, done::Done, reports::
     if again
         run_again!(workspace, c)
     else
-        settle!(workspace, c, done.failed || !(job.kind == DESCRIBE || done.same))
+        settle!(workspace, c, failed(done) || !(job.kind == DESCRIBE || done.same))
     end
     ## The worker keeps no value of its last job.
     empty!(outs)
@@ -1307,8 +1351,8 @@ end
 function run_again!(workspace::Workspace, c::ComputationKey)::Nothing
     catalog = workspace.catalog
     set_state!(workspace, c, STALE)
+    refresh_priority!(catalog, c)
     catalog.changed[c] = true
-    catalog.priority[c] = max(catalog.want[c], catalog.request[c])
     catalog.waiting[c] == 0 && push!(catalog.ready, c)
     return nothing
 end

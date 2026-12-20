@@ -108,12 +108,12 @@ function signature(workspace::Workspace, c::ComputationKey)::Type
         value = catalog.computation[c]
         return catalog.signatures[(EVALUATE, c.index, Int32(0))] = Tuple{typeof(value.f),map(x -> argument_type(workspace, taken(workspace, c, x)), value.args)...}
     end
-    item = catalog.source_item[catalog.target[c]]
+    x = catalog.target[c]
     key = code_key(workspace, c)
     return get!(catalog.signatures, key) do
         T = key[2]
         P, V = typeof(workspace.project), catalog.process_methods[T].T
-        kind == READ && return Tuple{typeof(read),P,typeof(source_of(workspace, catalog.target[c])),item isa Vector{String} ? Vector{AbstractDataSourceItem} : V}
+        kind == READ && return Tuple{typeof(read),P,typeof(source_of(workspace, x)),is_source(catalog, x) ? Vector{AbstractDataSourceItem} : V}
         kind == PROCESS ? Tuple{typeof(process),P,V} : kind == GROUP ? Tuple{typeof(process),P,V,Members{catalog.process_methods[T].member_type}} :
             Tuple{typeof(process),P,V,Any}
     end
@@ -126,7 +126,7 @@ function code_key(workspace::Workspace, c::ComputationKey)::Tuple{UInt8,Int32,In
     catalog, kind = workspace.catalog, workspace.catalog.kind[c]
     kind == READ || return (kind, catalog.type_number[catalog.argument[c]], Int32(0))
     x = catalog.target[c]
-    return (kind, type_number!(workspace, source_item_type(catalog.source_item[x])), catalog.owner[x].index)
+    return (kind, type_number!(workspace, read_type(catalog, x)), catalog.owner[x].index)
 end
 
 # The code keys of the lists of `catalog.lmdb` that hold the computation `c`, for `confirm_code!`:
@@ -334,8 +334,7 @@ struct Reported
 end
 function Reported(workspace::Workspace, x::IdKey)
     catalog = workspace.catalog
-    item = catalog.source_item[x]
-    return Reported(source_of(workspace, x), item, catalog.ids[x], source_item_revision(catalog.ids[x], catalog.fingerprint[x]))
+    return Reported(source_of(workspace, x), catalog.source_item_type[x], catalog.ids[x], source_item_revision(catalog.ids[x], catalog.fingerprint[x]))
 end
 
 """
@@ -497,6 +496,9 @@ end
 # TODO(scale): a batch of a number of values, whatever their size.
 const MEMBER_BATCH = 256
 
+# The `Members` of a group read their values when the code of the group process reads them.
+fetch_argument(::Workspace, x::Members) = x
+
 # The member values that the group process `c` takes, in the order of its members. A group process
 # that takes a version made by a member process with the same group would make a later version of
 # the group, then of the member, without end: the computation fails.
@@ -545,22 +547,25 @@ script, a worker makes it, in an `INTERACTIVE` job. A part of an item, as `view`
 is made at once, as it takes no time.
 """
 function recompute_unstored!(workspace::Workspace, c::ComputationKey)
-    here = any(worker -> worker.task === current_task(), workspace.workers)
-    remake = onbookkeeper(workspace) do
+    on_worker = any(worker -> worker.task === current_task(), workspace.workers)
+    ## `here` says whether this task makes the result itself: a job of a worker, or a part of an item.
+    remake, here = onbookkeeper(workspace) do
         catalog = workspace.catalog
         at = catalog.result[c]
-        found = get!(workspace.remaking, (c, at)) do
-            places = Dict{String,Tuple{Type,UInt64}}(catalog.ids[catalog.idkey[v]] => (catalog.value_type[v], catalog.value_revision[v]) for v in values_of(catalog, c))
-            new = Remake(Job(workspace, c, catalog.kind[c], nothing, at), places, false, Base.Event(), Base.Event(), 0, nothing)
-            here |= new.job.f in (view, pick, SubItem)
-            here && return new
+        found = get(workspace.remaking, (c, at), nothing)
+        if found !== nothing
+            found.takers += 1
+            return found, on_worker
+        end
+        places = Dict{String,UInt64}(catalog.ids[catalog.idkey[v]] => catalog.value_revision[v] for v in values_of(catalog, c))
+        new = workspace.remaking[(c, at)] = Remake(Job(workspace, c, catalog.kind[c], nothing, at), places, false, Base.Event(), Base.Event(), 1, nothing)
+        makes = on_worker || new.job.f in (view, pick, SubItem)
+        if !makes
             push!(workspace.prepared, Job(c, REMAKE, new, Arguments(), (;), nothing, at, at))
             workspace.running += 1
             catalog.queue.rush = true
-            return new
         end
-        found.takers += 1
-        return found
+        return new, makes
     end
     here || wait(remake.turn)
     ## The workspace that closes wakes the tasks that wait, and no worker makes the result any more.
@@ -581,7 +586,7 @@ function make_again!(workspace::Workspace, remake::Remake)::Nothing
     try
         arguments = fetch_arguments(workspace, job.arguments)
         started = time_ns()
-        output = call_latest(job.f, arguments, job.settings)
+        output = call_job(job, arguments)
         execution = ComputationExecution((time_ns() - started) / 1.0e9, now(), true)
         ## A later run of the computation may have given another result meanwhile: this one is not kept.
         ## The cache keeps it only for another consumer.
@@ -591,11 +596,15 @@ function make_again!(workspace::Workspace, remake::Remake)::Nothing
             catalog.execution[c] = execution
             (true, kept(catalog, c) || consumed(catalog, c))
         end
-        ## The result of `evaluate` is one value, also a vector; a `read` or a `process` gives its items.
-        current && for x in (job.kind != EVALUATE && output isa AbstractVector ? output : (output,))
-            type, revision = job.kind == EVALUATE ? (typeof(x), at) : get(remake.places, id(x), (Nothing, UInt64(0)))
-            place = workspace.stores[type]
-            place === nothing || place === workspace.stores.cache_values && !cached || write(place, revision, x)
+        ## The values go to their stores as the job that first made them wrote them. A store that
+        ## refuses a value it took before fails the script or view that waits.
+        current && for x in values_of_output(job, output)
+            ## A value that the first run did not give has no place.
+            job.kind == EVALUATE || haskey(remake.places, id(x)) || continue
+            revision = job.kind == EVALUATE ? at : remake.places[id(x)]
+            workspace.stores[typeof(x)] === workspace.stores.cache_values && !cached && continue
+            refused = store_value!(workspace, x, revision)
+            refused === nothing || throw(first(refused).exception)
         end
         ## The last consumer can be done before the write.
         cached && post!(() -> push!(workspace.catalog.released, c), workspace)
@@ -891,20 +900,55 @@ The key of a computation with bound arguments (see [`bound`](@ref)): the computa
 there is none.
 """
 function key(workspace::Workspace, value::Computation)::ComputationKey
-    catalog, args = workspace.catalog, value.args
+    catalog = workspace.catalog
     found = get(catalog.evaluated, value, NO_COMPUTATION)
     found == NO_COMPUTATION || return found
-    if value.f === read && length(args) == 3 && args[3] isa Union{AbstractDataSourceItem,AbstractString}
-        return catalog.read[catalog.ids[args[3] isa AbstractString ? args[3] : id(args[3])]]
-    elseif value.f === read && length(args) == 3 && args[3] isa AbstractVector{<:Union{AbstractDataSourceItem,AbstractString}}
-        return catalog.read[catalog.ids[id(args[2])]]
-    elseif value.f === process && length(args) >= 2 && args[2] isa ItemKey
-        v = args[2]
-        kind, group = length(args) == 2 ? (PROCESS, NO_ID) : args[3] isa MemberValues ? (GROUP, NO_ID) :
-            args[3] isa ItemKey ? (MEMBER, catalog.idkey[args[3]]) : (EVALUATE, NO_ID)
-        kind == EVALUATE || return find_call(catalog, kind, catalog.idkey[v], catalog.maker[v], group)
-    end
-    return NO_COMPUTATION
+    return pipeline_key(catalog, value.f, value.args...)
+end
+
+# The key of the computation of the pipeline that calls `f(args...)`, or `NO_COMPUTATION`. Each
+# method undoes one line of `public`.
+pipeline_key(catalog::Catalog, ::typeof(read), project, source, item::AbstractString) = catalog.read[catalog.ids[item]]
+pipeline_key(catalog::Catalog, ::typeof(read), project, source, item::AbstractDataSourceItem) = catalog.read[catalog.ids[id(item)]]
+pipeline_key(catalog::Catalog, ::typeof(read), project, source, ::AbstractVector{<:Union{AbstractDataSourceItem,AbstractString}}) =
+    catalog.read[catalog.ids[id(source)]]
+pipeline_key(catalog::Catalog, ::typeof(process), project, v::ItemKey) =
+    find_call(catalog, PROCESS, catalog.idkey[v], catalog.maker[v], NO_ID)
+pipeline_key(catalog::Catalog, ::typeof(process), project, v::ItemKey, ::MemberValues) =
+    find_call(catalog, GROUP, catalog.idkey[v], catalog.maker[v], NO_ID)
+pipeline_key(catalog::Catalog, ::typeof(process), project, v::ItemKey, group::ItemKey) =
+    find_call(catalog, MEMBER, catalog.idkey[v], catalog.maker[v], catalog.idkey[group])
+pipeline_key(::Catalog, f, args...) = NO_COMPUTATION
+
+# How `bound_keys` treats a computation among the arguments that the workspace does not have:
+# `AddComputations` adds it, as `evaluate` does, and `FindComputations` leaves it as it is.
+struct AddComputations end
+struct FindComputations end
+
+# The computation `value` with bound arguments (see `bound`), and each computation among them
+# replaced by its key, or by the key of the value that it picks.
+bound_keys(workspace::Workspace, policy, value::Computation)::Computation =
+    bound(workspace, Computation(value.f, map(x -> argument_keys(workspace, policy, x), value.args), value.settings))
+
+# The argument `x` with each computation in it replaced by its key. A pick of a value from a
+# computation, `Computation(pick, computation, id)`, becomes the key of that value once the
+# computation gave it.
+function argument_keys(workspace::Workspace, policy, x::Computation{typeof(pick),<:Tuple{Computation,AbstractString}})
+    c = computation_key(workspace, policy, x.args[1])
+    v = c isa ComputationKey ? find_value(workspace, c, workspace.catalog.ids[x.args[2]]) : NO_ITEM
+    v == NO_ITEM || return v
+    return computation_key(workspace, policy, Computation(pick, (c, x.args[2]), x.settings))
+end
+argument_keys(workspace::Workspace, policy, x::Computation) = computation_key(workspace, policy, x)
+argument_keys(workspace::Workspace, policy, x::Tuple) = map(v -> argument_keys(workspace, policy, v), x)
+argument_keys(workspace::Workspace, policy, x::AbstractVector) =
+    any(v -> v isa Union{Computation,Tuple,AbstractVector}, x) ? map(v -> argument_keys(workspace, policy, v), x) : x
+argument_keys(::Workspace, policy, x) = x
+
+computation_key(workspace::Workspace, ::AddComputations, value::Computation) = intern_evaluated!(workspace, value)
+function computation_key(workspace::Workspace, policy::FindComputations, value::Computation)
+    c = key(workspace, bound_keys(workspace, policy, value))
+    return c == NO_COMPUTATION ? value : c
 end
 
 """
@@ -916,15 +960,7 @@ The bookkeeper runs it.
 """
 function intern_evaluated!(workspace::Workspace, value::Computation)::ComputationKey
     catalog = workspace.catalog
-    ## Each computation among the arguments gets its key first.
-    arguments(x::Computation) = (x.f === pick && length(x.args) == 2 && x.args[1] isa Computation && x.args[2] isa AbstractString) ?
-        let c = intern_evaluated!(workspace, x.args[1]), v = find_value(workspace, c, catalog.ids[x.args[2]])
-            v == NO_ITEM ? intern_evaluated!(workspace, Computation(pick, (c, x.args[2]), x.settings)) : v
-        end : intern_evaluated!(workspace, x)
-    arguments(x::Tuple) = map(arguments, x)
-    arguments(x::AbstractVector) = any(v -> v isa Union{Computation,Tuple,AbstractVector}, x) ? map(arguments, x) : x
-    arguments(x) = x
-    b = bound(workspace, Computation(value.f, map(arguments, value.args), value.settings))
+    b = bound_keys(workspace, AddComputations(), value)
     c = key(workspace, b)
     c == NO_COMPUTATION || return c
     c = alloc_computation!(workspace, EVALUATE, NO_ID)
@@ -955,7 +991,7 @@ function public(workspace::Workspace, c::ComputationKey)::Computation
     kind in (EVALUATE, ASSIGNED) && return public(workspace, catalog.computation[c])
     ## A read takes its source item by its id, or for the source, the ids of its source items: the
     ## workspace gets them from their stores or their sources when the read runs.
-    kind == READ && return Computation(read, project, source_of(workspace, x), catalog.source_item[x] isa Vector{String} ? catalog.source_item[x] : catalog.ids[x])
+    kind == READ && return Computation(read, project, source_of(workspace, x), is_source(catalog, x) ? catalog.source_ids[x] : catalog.ids[x])
     value = public(workspace, catalog.argument[c])
     kind == PROCESS && return Computation(process, project, value)
     kind == GROUP && return Computation(process, project, value, MemberValues{catalog.group_members[c].T}(catalog.ids[x]))
@@ -1126,21 +1162,8 @@ function computation(workspace::Workspace, value::Union{AbstractString,AbstractD
 end
 
 # The key of a computation that the workspace has, or 0, without adding it.
-key(workspace::Workspace, value::Computation, ::Nothing) = onbookkeeper(workspace) do
-    ## As `intern_evaluated!` finds the keys of the arguments, without adding computations.
-    function found(x::Computation)
-        if x.f === pick && length(x.args) == 2 && x.args[1] isa Computation && x.args[2] isa AbstractString
-            c = found(x.args[1])
-            v = c isa ComputationKey ? find_value(workspace, c, workspace.catalog.ids[x.args[2]]) : NO_ITEM
-            v == NO_ITEM || return v
-        end
-        c = key(workspace, bound(workspace, Computation(x.f, map(found, x.args), x.settings)))
-        c == NO_COMPUTATION ? x : c
-    end
-    found(x::Tuple) = map(found, x)
-    found(x) = x
-    key(workspace, bound(workspace, Computation(value.f, map(found, value.args), value.settings)))
-end
+key(workspace::Workspace, value::Computation, ::Nothing) =
+    onbookkeeper(() -> key(workspace, bound_keys(workspace, FindComputations(), value)), workspace)
 
 # The time of an execution covers the call of the function, with compilation and waits, and not the
 # evaluation of its inputs or the storage of its result.
