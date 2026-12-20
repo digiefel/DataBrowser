@@ -512,7 +512,7 @@ output(tree).total # 3: the group and its two members
 ```
 
 The state `groupby` says which groups the tree groups by. Each group has a *kind*, the name of the
-type of its value, as `label(T)` gives it. An item shows under its nearest groups of a kind that
+type of its value, as `kind(T)` gives it. An item shows under its nearest groups of a kind that
 the tree groups by, and at the first level when it has none. A group of any other kind is an item
 like any other: it shows as a line at its own place, with nothing under it. The state maps a kind
 to `true` or `false`, and a kind that it does not name follows the project, through

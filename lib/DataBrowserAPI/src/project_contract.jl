@@ -54,7 +54,7 @@ project_folder(::AbstractProject)::String = dirname(Base.active_project())
 project_description(::AbstractProject)::String = ""
 
 """
-The name that the browser shows for the item type whose `label` is `kind`. The default is
+The name that the browser shows for the item type whose `kind` is `kind`. The default is
 `string(kind)`.
 """
 kind_label(::AbstractProject, kind::Symbol)::String = string(kind)

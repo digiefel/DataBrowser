@@ -29,6 +29,7 @@ import DataBrowserAPI:
     data,
     eager,
     groups,
+    kind,
     label,
     members,
     metadata,

@@ -196,7 +196,7 @@ groups_by(workspace::Workspace, T::Type)::Bool =
 # `+` when the project groups by it, and after `-` when it does not, or `nothing` for a type of a
 # value that is not an item.
 group_kind(workspace::Workspace, T::Type)::Union{Nothing,String} =
-    T <: AbstractDataItem ? (groups_by(workspace, T) ? "+" : "-") * String(DataBrowserAPI.label(T)) : nothing
+    T <: AbstractDataItem ? (groups_by(workspace, T) ? "+" : "-") * String(DataBrowserAPI.kind(T)) : nothing
 
 """
     placement(workspace, catalog, x; listed=true) -> (groups, group_kinds)
