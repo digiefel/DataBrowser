@@ -4,7 +4,6 @@ version = "0.1.0-alpha.3"
 authors = ["Davide Lombardo <dlombardo32@gmail.com>"]
 
 [deps]
-RuntimeTransport = "c1f652a6-a0fb-42ef-ae82-a5fc118b253e"
 Arrow = "69666777-d1a9-59fb-9406-91d4454c9d45"
 Artifacts = "56f22d72-fd6d-98f1-02f0-08ddc0907c33"
 CSV = "336ed68f-0bac-5ca0-87d4-7b16caf5d00b"
@@ -23,11 +22,11 @@ Logging = "56ddb016-857b-54e1-b83d-db4d58db5568"
 MsgPack = "99f44e22-a591-53d1-9472-aa23ef4bd671"
 PrecompileTools = "aea7be01-6a6a-4083-8856-8a6e6704d82a"
 REPL = "3fa0cd96-eef1-5676-8a61-b3b8758bbffb"
+RuntimeTransport = "c1f652a6-a0fb-42ef-ae82-a5fc118b253e"
 SHA = "ea8e919c-243c-51af-8825-aaa63cd721ce"
 WgpuMakie = "7c8e2f1a-4b6d-4e9a-8c3f-1d5e7a9b2c4d"
 
 [sources]
-RuntimeTransport = {path = "lib/RuntimeTransport"}
 DataBrowserAPI = {path = "lib/DataBrowserAPI"}
 DataBrowserAnnotations = {path = "lib/DataBrowserAnnotations"}
 DataBrowserCache = {path = "lib/DataBrowserCache"}
@@ -36,7 +35,8 @@ DataBrowserPlots = {path = "lib/DataBrowserPlots"}
 DataBrowserRecipes = {path = "lib/DataBrowserRecipes"}
 DataBrowserSources = {path = "lib/DataBrowserSources"}
 Grafico = {rev = "2fcc5489fe78a6976fd60df865bbf5c0c9e43665", url = "https://github.com/digiefel/Grafico"}
-WgpuMakie = {rev = "v0.1.1", url = "https://github.com/digiefel/WgpuMakie"}
+RuntimeTransport = {path = "lib/RuntimeTransport"}
+WgpuMakie = {rev = "v0.2.0", url = "https://github.com/digiefel/WgpuMakie"}
 
 [compat]
 Arrow = "2.8.1"
@@ -46,4 +46,5 @@ Logging = "1.11.0"
 MsgPack = "1.2.1"
 PrecompileTools = "1.2.1"
 REPL = "1.11.0"
+WgpuMakie = "0.2.0"
 julia = "1.13"
