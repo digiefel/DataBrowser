@@ -94,11 +94,11 @@ end
     DataBrowserRecipes.register_plot!(project, :iv; label="Log", setup=(data, metadata) -> Figure(), draw=(data, metadata, figure) -> nothing)
     DataBrowserRecipes.register_plot!(project, :cv; label="C–V", setup=(data, metadata) -> Figure(), draw=(data, metadata, figure) -> nothing)
     ## The items of the registration `iv`, as `read` gives them and after `process`, have the plots of `iv`.
-    for T in (DataBrowserRecipes.RegisteredDataItem{:iv,:read,0}, DataBrowserRecipes.RegisteredDataItem{:iv,:processed,1})
+    for T in (DataBrowserRecipes.RegisteredDataItem{:iv,DataBrowserRecipes.Read,Any}, DataBrowserRecipes.RegisteredDataItem{:iv,DataBrowserRecipes.Processed{1},Any})
         @test [plot.label for plot in DataBrowserPlots.item_plots(project, T)] == ["I–V", "Log"]
     end
     ## Registering the same kind and label again replaces the plot.
     draw = (data, metadata, figure) -> 1
     DataBrowserRecipes.register_plot!(project, :cv; label="C–V", setup=(data, metadata) -> Figure(), draw)
-    @test only(DataBrowserPlots.item_plots(project, DataBrowserRecipes.RegisteredDataItem{:cv,:read,0})).draw === draw
+    @test only(DataBrowserPlots.item_plots(project, DataBrowserRecipes.RegisteredDataItem{:cv,DataBrowserRecipes.Read,Any})).draw === draw
 end

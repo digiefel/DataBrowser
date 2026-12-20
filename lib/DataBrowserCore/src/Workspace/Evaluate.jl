@@ -649,7 +649,7 @@ function Base.getindex(stores::Stores, type::Type)::Union{Nothing,AbstractStore}
             end
             MemoryCache()
         end
-        place isa DataBrowserCache.DuckDBStore && DataBrowserCache.set_write_limits!(place, write_limits(stores.config))
+        place === nothing || DataBrowserCache.set_write_limits!(place, write_limits(stores.config))
         something(place, stores.cache_values)
     end
 end
@@ -748,10 +748,10 @@ function check_code!(workspace::Workspace)::Nothing
         end
         ## When `DataBrowserAPI.groupby` answers otherwise now for a type, the rows of its values
         ## in `catalog.duckdb` are written again, and the tree views group them so.
-        hooked = @lock workspace.trees copy(workspace.trees[].hooked)
+        hooked = @lock workspace.grouped copy(workspace.grouped[])
         moved = Set{Type}(T for T in keys(hooked) if Base.invokelatest(DataBrowserAPI.groupby, workspace.project, T)::Bool != hooked[T])
         if !isempty(moved)
-            @lock workspace.trees foreach(T -> delete!(workspace.trees[].hooked, T), moved)
+            @lock workspace.grouped foreach(T -> delete!(workspace.grouped[], T), moved)
             for x in eachkey(IdKey, length(catalog.ids))
                 catalog.type[x] in moved && append!(push!(workspace.changed, x), get(catalog.members, x, ()))
             end

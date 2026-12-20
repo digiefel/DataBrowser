@@ -72,7 +72,7 @@ end
 
 # What `process` gives is kept in the `DuckDBStore` of the project. What `read` gives, and every
 # other value, is kept in the default store.
-DataBrowserAPI.storage(project::Project, ::Type{<:RegisteredDataItem{<:Any,:processed}}) = DuckDBStore(project.values)
-DataBrowserAPI.storage(project::Project, ::Type{<:NamedCollection{<:Any,:processed}}) = DuckDBStore(project.values)
+DataBrowserAPI.storage(project::Project, ::Type{<:RegisteredDataItem{<:Any,<:Processed}}) = DuckDBStore(project.values)
+DataBrowserAPI.storage(project::Project, ::Type{<:NamedCollection{<:Any,<:Processed}}) = DuckDBStore(project.values)
 # A tree groups the items by their collections.
 DataBrowserAPI.groupby(::Project, ::Type{<:NamedCollection}) = true

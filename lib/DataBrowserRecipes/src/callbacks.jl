@@ -66,7 +66,7 @@ function _registered_item(
     key = supplied_key === nothing || supplied_key == "" ?
         string(position) : string(supplied_key)
     item_id = "$(source_item_id)#$(kind):$(key)"
-    return RegisteredDataItem{kind,:read,0}(item_id, data, local_metadata)
+    return RegisteredDataItem{kind,Read}(item_id, data, local_metadata)
 end
 
 
@@ -79,11 +79,11 @@ sources(project::Project)::Vector{AbstractDataSource} = project.sources
 Process one item of a registration with its `process` callback, then its `analyze` callback, whose
 metadata the processed item gets. A callback that is `nothing` is left out.
 """
-function _processed_item(item::RegisteredDataItem{K,:read,0}, process, analyze) where {K}
+function _processed_item(item::RegisteredDataItem{K,Read}, process, analyze) where {K}
     data = process === nothing ? item.data : _call(process, CallbackError(:process, K), item.data, item.metadata)
-    analyze === nothing && return RegisteredDataItem{K,:processed,1}(item.id, data, item.metadata)
+    analyze === nothing && return RegisteredDataItem{K,Processed{1}}(item.id, data, item.metadata)
     analysis = @timed_dbg "recipe.analyze" metadata_dict(_call(analyze, CallbackError(:analyze, K), data, item.metadata))
-    return RegisteredDataItem{K,:processed,1}(item.id, data, merge(item.metadata, analysis))
+    return RegisteredDataItem{K,Processed{1}}(item.id, data, merge(item.metadata, analysis))
 end
 
 """
@@ -99,12 +99,12 @@ function _read(::Val{K}, read, expand, id_callback, collection, levels::Tuple, s
     data, read_metadata = _data_and_metadata(@timed_dbg "read" _call(read, CallbackError(:read, K), source_item))
     item_metadata = merge(metadata_dict(metadata(source_item)), read_metadata)
     if expand === nothing
-        items = [RegisteredDataItem{K,:read,0}(id(source_item), data, item_metadata)]
+        items = [RegisteredDataItem{K,Read}(id(source_item), data, item_metadata)]
     else
         entries = @timed_dbg "expand" _call(expand, CallbackError(:expand, K), data, item_metadata)
         entries isa AbstractVector || error(
             "expand callback for registration $K must return a vector; got $(typeof(entries))")
-        items = RegisteredDataItem{K,:read,0}[_registered_item(K, id_callback, entry, item_metadata, id(source_item), position)
+        items = RegisteredDataItem{K,Read}[_registered_item(K, id_callback, entry, item_metadata, id(source_item), position)
             for (position, entry) in pairs(entries)]
     end
     collection === nothing && return expand === nothing ? only(items) : items
@@ -118,7 +118,7 @@ The id of a collection
 starts with the id `source` of the source and names its levels from the top down, as
 `measurements/wafer:W1/device:A`, so each source has collections of its own. The collections at the
 top level are in the group of the source. A collection of a level that no collection registration
-names, a level outside `levels`, is a `NamedCollection{level,:unregistered,0}`.
+names, a level outside `levels`, is a `NamedCollection{level,Unregistered}`.
 """
 function _collections!(items::AbstractVector, collection, source::String, levels::Tuple)::Vector{NamedCollection}
     found = Dict{String,NamedCollection}()
@@ -131,7 +131,7 @@ function _collections!(items::AbstractVector, collection, source::String, levels
         for (level, name) in pairs(path)
             above, x = x, "$x/$level:$name"
             haskey(found, x) || (found[x] = level in levels ?
-                NamedCollection{level,:read,0}(x, string(name), above) : NamedCollection{level,:unregistered,0}(x, string(name), above))
+                NamedCollection{level,Read}(x, string(name), above) : NamedCollection{level,Unregistered}(x, string(name), above))
         end
         isempty(path) || (item.metadata[:collection] = x)
     end
@@ -144,7 +144,7 @@ the processed version of the collection, which holds their results. `levels` hol
 the members, and the `process` and `analyze` callbacks of each collection registration.
 """
 function _processed(collection::NamedCollection{L}, items::AbstractVector, levels::Tuple) where {L}
-    processed = NamedCollection{L,:processed,1}(collection.id, collection.name, collection.group)
+    processed = NamedCollection{L,Processed{1}}(collection.id, collection.name, collection.group)
     for (level, members, process, analyze) in levels
         level === L || continue
         group = members === nothing ? collect(items) : filter(item -> label(typeof(item)) === members, items)
@@ -176,14 +176,14 @@ end
 A registered item gets the new data and the metadata that its collection has for it, one stage
 later.
 """
-_merged(member::RegisteredDataItem{K,S,N}, collection::NamedCollection) where {K,S,N} =
-    RegisteredDataItem{K,:processed,N + 1}(member.id, get(collection.data, member.id, member.data),
+_merged(member::RegisteredDataItem{K,S}, collection::NamedCollection) where {K,S} =
+    RegisteredDataItem{K,next_stage(S)}(member.id, get(collection.data, member.id, member.data),
         merge(member.metadata, get(collection.member_metadata, member.id, Dict{Symbol,Any}())))
 
 """
 A collection gets the new data and the metadata that the collection above it has for the items
 below it, one stage later. Where both have a value, the one above wins.
 """
-_merged(member::NamedCollection{L,S,N}, collection::NamedCollection) where {L,S,N} =
-    NamedCollection{L,:processed,N + 1}(member.id, member.name, member.group,
+_merged(member::NamedCollection{L,S}, collection::NamedCollection) where {L,S} =
+    NamedCollection{L,next_stage(S)}(member.id, member.name, member.group,
         merge(member.data, collection.data), mergewith(merge, member.member_metadata, collection.member_metadata))

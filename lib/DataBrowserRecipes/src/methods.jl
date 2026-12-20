@@ -47,18 +47,41 @@ function forget(f, types::Type...)::Nothing
 end
 
 """
+Whether a registration has callbacks that `process` runs on the value that `read` gives: `process`
+or `analyze`.
+"""
+has_callbacks(r::Union{ItemRecipe,CollectionRecipe})::Bool = r.process !== nothing || r.analyze !== nothing
+
+"""
+The stage of the values that the member `process` of a collection takes from a registration: the
+values after its callbacks, or those that `read` gives when it has none.
+"""
+ready_stage(callbacks::Bool)::Type{<:Stage} = callbacks ? Processed{1} : Read
+
+"""
+Define the member `process` that gives the value `ready` the values of the collection above it, in
+`mod` at `line`, and delete the one that takes `other`, the stage that the registration no longer
+gives the collection.
+"""
+function define_member_process!(mod::Module, line::LineNumberNode, P::Type, ready::Type, other::Type)::Nothing
+    C = NamedCollection{<:Any,<:Processed}
+    forget(process, P, other, C)
+    define(mod, line, :process, [:(::$P), :(member::$ready), :(collection::$C)], :($_merged(member, collection)))
+    return nothing
+end
+
+"""
 Define the methods of one item registration, and delete those it no longer has: the `process` of
 the items that `read` gives, when it has `process` or `analyze`; the member `process` of a
 collection, which takes the item after these callbacks; the `label` of its items; and `eager`.
 """
 function define!(project::Project{N}, r::ItemRecipe) where {N}
-    P, R, D = Project{N}, RegisteredDataItem{r.kind}, RegisteredDataItem{r.kind,:read,0}
-    E, C = RegisteredDataItem{r.kind,:processed,1}, NamedCollection{<:Any,:processed}
-    r.process === r.analyze === nothing ? forget(process, P, D) : define(r.mod, r.registered,
-        :process, [:(::$P), :(item::$D)], :($_processed_item(item, $(r.process), $(r.analyze))))
-    ready, other = r.process === r.analyze === nothing ? (D, E) : (E, D)
-    forget(process, P, other, C)
-    define(r.mod, r.registered, :process, [:(::$P), :(item::$ready), :(collection::$C)], :($_merged(item, collection)))
+    P, R, D = Project{N}, RegisteredDataItem{r.kind}, RegisteredDataItem{r.kind,Read}
+    callbacks = has_callbacks(r)
+    callbacks ? define(r.mod, r.registered, :process, [:(::$P), :(item::$D)],
+        :($_processed_item(item, $(r.process), $(r.analyze)))) : forget(process, P, D)
+    define_member_process!(r.mod, r.registered, P, RegisteredDataItem{r.kind,ready_stage(callbacks)},
+        RegisteredDataItem{r.kind,ready_stage(!callbacks)})
     r.label === nothing ? forget(label, P, R) : define(r.mod, r.registered, :label,
         [:(::$P), :(item::$R)], :(String($_call($(r.label), $(CallbackError(:label, r.kind)), item.data, item.metadata))))
     r.eager ? define(r.mod, r.registered, :eager, [:(::$P), :(::$R)], true) : forget(eager, P, R)
@@ -77,12 +100,11 @@ it changed. A source item with members, such as a folder, gives no item: the ite
 those that its registrations read, and the collections that hold them.
 """
 function define!(project::Project{N}, mod::Module, line::LineNumberNode) where {N}
-    P, C = Project{N}, NamedCollection{<:Any,:processed}
+    P, C = Project{N}, NamedCollection{<:Any,<:Processed}
     registered = Tuple(unique(c.level for c in project.collections))
     forget_levels(P, registered)
     ## The group `process` takes each item after the `process` and `analyze` callbacks of its registration.
-    V = AbstractVector{Union{(r.process === r.analyze === nothing ? RegisteredDataItem{r.kind,:read,0} :
-        RegisteredDataItem{r.kind,:processed,1} for r in project.recipes)...}}
+    V = AbstractVector{Union{(RegisteredDataItem{r.kind,ready_stage(has_callbacks(r))} for r in project.recipes)...}}
     asks = [Expr(:block, r.registered, :($_call($(r.detect), $(CallbackError(:detect, r.kind)), item)::Bool && return $_read(
         $(Val(r.kind)), $(r.read), $(r.expand), $(r.id), $(r.collection), $registered, source, item))) for r in project.recipes]
     group = :(isempty($members(source, item)) || return $AbstractDataItem[])
@@ -92,20 +114,19 @@ function define!(project::Project{N}, mod::Module, line::LineNumberNode) where {
         for c in project.collections]
     ## A collection without a registration passes on the values of the collection above as soon as
     ## that one has them, since the items below may be eager: the merge is cheap.
-    U = NamedCollection{<:Any,:unregistered,0}
+    U = NamedCollection{<:Any,Unregistered}
     define(mod, line, :process, [:(::$P), :(member::$U), :(collection::$C)], :($_merged(member, collection)))
     define(mod, line, :eager, [:(::$P), :(::$U)], true)
     for level in registered
-        L, R, E = NamedCollection{level}, NamedCollection{level,:read,0}, NamedCollection{level,:processed,1}
-        callbacks = any(c -> c.level === level && (c.process !== nothing || c.analyze !== nothing), project.collections)
+        L, R = NamedCollection{level}, NamedCollection{level,Read}
+        callbacks = any(c -> c.level === level && has_callbacks(c), project.collections)
         ## The registrations decide what the group `process` takes, so the one they defined before goes.
         forget(process, P, R, AbstractVector)
         callbacks && define(mod, line, :process, [:(::$P), :(collection::$R), :(items::$V)],
             :($_processed(collection, items, ($(levels...),))))
         ## The member `process` of the collection above takes the collection after the callbacks of its level.
-        ready, other = callbacks ? (E, R) : (R, E)
-        forget(process, P, other, C)
-        define(mod, line, :process, [:(::$P), :(member::$ready), :(collection::$C)], :($_merged(member, collection)))
+        define_member_process!(mod, line, P, NamedCollection{level,ready_stage(callbacks)},
+            NamedCollection{level,ready_stage(!callbacks)})
         any(c -> c.level === level && c.eager, project.collections) ?
             define(mod, line, :eager, [:(::$P), :(::$L)], true) : forget(eager, P, L)
     end

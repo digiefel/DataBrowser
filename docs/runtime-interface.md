@@ -74,7 +74,8 @@ diagram writes each map as JSON.
     {"op":"read","id":2,"address":A,
      "part":{"path":[...],"rows":[first,last],...}}   ─▶
                                                       ◀─ 2: {"kind":K,"revision":N,"working":B,...}
-    {"op":"write","address":A,"value":V}              ─▶
+    {"op":"write","id":4,"address":A,"value":V}       ─▶
+                                                      ◀─ 4: {}
     {"op":"request","id":3,"address":A,
      "name":NAME,"arguments":{...}}                   ─▶
                                                       ◀─ 3: {"result":...}
@@ -101,7 +102,7 @@ together again, and checks the token of each client, for the host and for the de
 | `subscribe` | follows the value at `address` for this client | `{revision}`, at once and at each new revision |
 | `unsubscribe` | stops following the value of the subscription `id` | none |
 | `read` | reads the part `part` of the value at `address` | the kind of the value and the part |
-| `write` | gives the output, the state, the layout or the selection at `address` the value `value` | none |
+| `write` | gives the output, the state, the layout or the selection at `address` the value `value` | `{}` once the host has the value, when the write has an `id`; none without one |
 | `request` | does what `name` names to what `address` names, with `arguments` | `{result}` |
 
 ### Subscribing
@@ -148,16 +149,19 @@ and `representations`, the MIME types that the value can be shown as, among `tex
 `text/html`, `image/svg+xml` and `image/png`. Every value has `text/plain`, so a client can show
 a value of any type, such as a function, as the text that the REPL prints.
 
-Three fields are MessagePack binary fields:
+Every table of a reply, wherever it is, is a MessagePack binary field that holds the table as one
+Arrow IPC stream, and the reply lists the path to each in `tables`: the names of the fields, and
+the positions in lists counted from 0, that lead to it from the top of the reply, such as
+`["table"]` or `["output", "cells"]`. The host writes each column with the Arrow type of its
+cells. Numbers, strings, and lists of them keep their type. A column of another type, such as
+dictionaries, structs or pairs, and a column whose cells have several types, such as numbers and
+strings, hold the JSON text of each cell, and the host marks their Arrow field with the metadata
+key `json`. A pair is the list of its two values.
 
-- `table` holds the rows as one Arrow IPC stream. The host writes each column with the Arrow type
-  of its cells. Numbers, strings, and lists of them keep their type. A column of another type,
-  such as dictionaries, structs or pairs, and a column whose cells have several types, such as
-  numbers and strings, hold the JSON text of each cell, and the host marks their Arrow field with
-  the metadata key `json`. A pair is the list of its two values.
-- `values` holds the elements of the part of an array as an Arrow IPC stream with one column,
-  `values`, in which the first dimension runs fastest, written as a column of `table` is.
-  `shape` is the size of that part.
+Two other fields are binary too:
+
+- `values` holds the elements of the part of an array as a table with one column, `values`, in
+  which the first dimension runs fastest. `shape` is the size of that part.
 - `bytes` holds the bytes as they are.
 
 A read takes the time of the part that it returns, whatever the size of the value. The docstring
@@ -218,13 +222,13 @@ Here the subitem holds the rows 3 to 5 and both columns, after a write of
 | `types` | `table` | one row for each type of value that a computation takes: a read takes a source item, a call of `process` takes an item. The columns are `type`, the name of the type: for an item type, its `label`, and types of one name share a row; `read` and `reads`, the reads done (current or failed) and all of them; `processed` and `processes`, the same for the calls of `process`; `failed`; and `seconds` and `jobs`, the time of the jobs of this session and their number |
 | `errors` | `table` | one row for each computation that failed, ordered by `id`, the item that it gives or the source item that it reads; the other columns are `call`, `read`, `process` or `evaluate`; `summary`, the error: the second line of the message, after the line that names the call, as in `Failed to read a.csv from DirectorySource("data")`; and `message`, with the stack trace |
 | `timeline` | `table` | one row for each second of the last 10 minutes, oldest first: what the engine did in it. `time` is the end of the second, counted from the opening of the workspace; `reads` and `processes` count the reads and the calls of `process` that ended; `workers` is the number of workers that ran a job, on average; `bookkeeper` the seconds of work of the bookkeeper, and `pass` its longest pass; `gc` the seconds of the garbage collector; `queued`, `given` and `unwritten` the longest queues: computations ready to run, jobs at the workers, and results that wait for their stores; `gap` the longest time in which work remained and the items were not published. The other columns are described in `Timeline.jl` |
-| `inbox` | `items` | one row for each source item whose read has given no result yet, in the order of the source, with the columns of the items of a tree view; the read takes `first` and `count` |
+| `inbox` | `items` | one row for each source item whose read has given no result yet, in the order of the source, with the columns of the items of a tree view; the read takes `rows` and `columns` |
 | `failed` | `items` | one row for each source item whose read failed, in the same form |
 | `tags` | `table` | one row for each tag, the highest priority first, with the columns `name`, `color`, as `"#rrggbb"`, and `priority` |
 | `metadata` | `table` | one row for each metadata key, in alphabetical order, with the columns `key`; `number`, whether its values are numbers; and `range`, whether Julia reads them from text and compares them, as numbers and dates |
 | a view, such as `view/metadata` | `view` | `view`, the view as `databrowser.toml` keeps it: an object with the view as it was declared under `view`, with the name of its type under `type`; its `label`; and the value written to each output and state, under `output` and `state`. It gets a new revision when a value of the view is written |
 | an input, such as `view/metadata/input/items` | `items` | one row for each item, with the columns `id`, `label`, `groups`, `tags`, one for each metadata key of the workspace, and `readiness` |
-| the output of a view, such as `view/tree/output` | `output` | `output`, what the view shows, and `tables`, the names of the fields of `output` that are tables, each an Arrow IPC stream. See [The output of a view](#The-output-of-a-view) |
+| the output of a view, such as `view/tree/output` | `output` | `output`, what the view shows, whose tables `tables` lists as for any reply. See [The output of a view](#The-output-of-a-view) |
 | an input with a `path` | the kind of the value that the path reaches | an item, its data, its metadata, or its subitems, as the kind `subitems` |
 | an input with a `path` that starts with the id of an item that failed | `failure` | `message`, the text of the error |
 | an output that holds a selection | `array` or `structure` | the ids of the selected items, as an array, or for parts, one field for each item with the indices of its part; empty when nothing is selected |
@@ -240,7 +244,7 @@ For example, the row of a tree view with the id `tree` in a read of `views` hold
     kind      tree
     inputs    {}
     outputs   {"selection":"view/tree/selection"}
-    state     {"expanded":"view/tree/state/expanded","failed":"view/tree/state/failed","first":"view/tree/state/first","count":"view/tree/state/count","columns":"view/tree/state/columns","group":"view/tree/state/group","groupby":"view/tree/state/groupby","sort":"view/tree/state/sort","filter":"view/tree/state/filter","collapsed":"view/tree/state/collapsed"}
+    state     {"expanded":"view/tree/state/expanded","failed":"view/tree/state/failed","first":"view/tree/state/first","count":"view/tree/state/count","columns":"view/tree/state/columns","group":"view/tree/state/group","groupby":"view/tree/state/groupby","sort":"view/tree/state/sort","filter":"view/tree/state/filter","search":"view/tree/state/search","collapsed":"view/tree/state/collapsed"}
     follows   {}
     selects   {"selection":{"id":"view/tree/selection","of":"items"}}
 ```
@@ -254,7 +258,7 @@ the part on screen, for this read alone. Each other state, such as the sort, has
 ```text
     {"op":"read","id":9,"address":"view/tree/output","part":{"first":101,"count":50}}   ─▶
                               ◀─ 9: {"kind":"output",
-                                  "output":{"first":101,"total":4210,"items":<Arrow IPC stream>},"tables":["items"],...}
+                                  "output":{"first":101,"total":4210,"items":<Arrow IPC stream>},"tables":[["output","items"]],...}
 ```
 
 | `kind` of the view | The output |
@@ -314,8 +318,10 @@ that [Adding and removing views](#Adding-and-removing-views), [REPLs](#REPLs) an
 
 ### Errors
 
-When a subscription, a read or a request fails, the host answers its `id` with
-`{"op":"error","message":"..."}`. A write that fails gets that answer for the `id` 0. A message
+When a subscription, a read, a write or a request fails, the host answers its `id` with
+`{"op":"error","message":"..."}`, and a write without an `id` gets that answer for the `id` 0. So
+a client that sends a write with an `id` learns why the host refused it, such as a setting of
+`config` that is no size. A message
 fails when its address names no value, when the host does not have its `op`, or when the
 operation itself throws. The connection stays open after an error.
 

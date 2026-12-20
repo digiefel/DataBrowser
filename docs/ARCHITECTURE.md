@@ -1106,16 +1106,14 @@ size, and nanosecond modification time). Extending `DataBrowserAPI` generics (`i
 type API: `define_project(name; sources)`, `register_item!`, `register_collection!`, and `register_csv!`
 generate standard `read`, `process`, and `label` methods on `Project{Name}` (`methods.jl`). `read` runs
 the `detect`, `read` and `expand` callbacks. When an item registration includes `process` or
-`analyze` callbacks, these callbacks run inside `process` (scheduled at `INTERACTIVE` priority, or
-1 for an `eager` item) on the `RegisteredDataItem{kind,:read,0}` items that `read`
-gives, and produce `RegisteredDataItem{kind,:processed,1}` items. The stage, the last of these
-parameters, counts the `process` calls that led to a value. What `process` gives goes to the
+`analyze` callbacks, these callbacks run inside `process` on the `RegisteredDataItem` items that
+`read` gives, and produce the next version of each item. A type parameter of the item, its stage,
+says how far it got, so that each `process` method takes it once. What `process` gives goes to the
 `DuckDBStore` of the project, and what `read` gives to the cache of the workspace. The items of a
 registered project are those that its registrations read, and the collections that hold them: a
 folder, or a file that `expand` splits, is no item. The read of the whole source gives the
 `SourceGroup` of every source item. A
-`collection` callback makes each read also give the item's chain of `NamedCollection{level,:read,0}`
-groups, each naming the one above it with `groups`, the top one naming the group of the source. The
+`collection` callback makes each read also give the item's chain of `NamedCollection` groups, each naming the one above it with `groups`, the top one naming the group of the source. The
 ids of these groups start with the id of the source, as `measurements/wafer:W1/device:A`, so each
 source has its own.
 Collection callbacks also define a group `process` per collection level that computes updated

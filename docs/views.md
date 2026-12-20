@@ -569,6 +569,14 @@ show!("id IN (SELECT id FROM tags WHERE tag = 'check')")      # only the items t
 show!("pulse BETWEEN 2 AND 5")
 ```
 
+The state `search` holds words, as a person types them in the text field of the tree. The tree
+shows the items whose label or kind contains one of them, and hides those that contain a word with
+`-`:
+
+```julia
+write!(workspace, "view/tree/state/search", "run, -old")
+```
+
 ## What the workspace keeps between sessions
 
 The workspace keeps the views in `databrowser.toml`, the settings file of the workspace. The

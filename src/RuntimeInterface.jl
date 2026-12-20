@@ -13,13 +13,15 @@
 #     {op: "read", id, address: A,
 #      part: {path: [...], rows: [first, last], ...}}   ─▶
 #                                                       ◀─ {revision: N, working: B, kind: K, ...}
-#     {op: "write", address: A, value: V}               ─▶
+#     {op: "write", id, address: A, value: V}           ─▶
+#                                                       ◀─ {} once the workspace has V
 #     {op: "request", id, address: A,
 #      name: NAME, arguments: {...}}                    ─▶
 #                                                       ◀─ {result: ...}
 # ```
 #
-# Each answer is a MessagePack map too, and travels in parts of at most 1 MB, each a WebSocket
+# A failed read, write or request gets `{op: "error", message: M}` instead. A write without `id`
+# gets no answer. Each answer is a MessagePack map too, and travels in parts of at most 1 MB, each a WebSocket
 # message of its own: the `id` as 4 little-endian bytes, a byte that is 1 in the last part, and
 # the bytes of the part. The answers that wait take turns, one part each, so that a small answer
 # does not wait for the end of a large one.
@@ -141,19 +143,61 @@ end
 # counts from 0 and `last` is left out; `nothing` asks for everything.
 span(x) = x === nothing ? nothing : length(x) == 3 ? (Int(x[1])+1:Int(x[3]):Int(x[2])) : (Int(x[1])+1:Int(x[2]))
 
+# What `wire` writes one reply with: the buffer of the connection, which the first table of the
+# reply takes, whether a table took it, the path of each table in the reply, and the path to the
+# value that `wire` writes now.
+mutable struct Wiring
+    const stream::IOBuffer
+    taken::Bool
+    const tables::Vector{Vector{Any}}
+    const path::Vector{Any}
+end
+Wiring(stream::IOBuffer) = Wiring(stream, false, Vector{Any}[], Any[])
+
 # A field of a read reply as MessagePack holds it: a range as a request gives it, a symbol as its
-# text, bytes as a binary field, and a number that MessagePack has no type for as its text.
-wire(x::Union{Bool,Base.BitInteger64,Base.IEEEFloat}) = x
-wire(x::Union{AbstractString,Nothing}) = x
-wire(::Missing) = nothing
-wire(x::Union{Symbol,AbstractChar}) = string(x)
-wire(x::Number) = string(x)
-wire(x::AbstractUnitRange) = [first(x) - 1, last(x)]
-wire(x::OrdinalRange) = [first(x) - 1, last(x), step(x)]
-wire(x::Vector{UInt8}) = Binary(x)
-wire(x::Union{Tuple,AbstractVector}) = Any[wire(entry) for entry in x]
-wire(x::NamedTuple) = Dict{String,Any}(String(name) => wire(value) for (name, value) in pairs(x))
-wire(x::AbstractDict) = Dict{String,Any}(string(key) => wire(value) for (key, value) in x)
+# text, bytes as a binary field, and a number that MessagePack has no type for as its text. A table
+# is an Arrow IPC stream, and `wiring` adds its path, the names and positions that lead to it from
+# the top of the reply, to the list `tables` of the reply. A position in a list counts from 0.
+wire(x::Union{Bool,Base.BitInteger64,Base.IEEEFloat}, ::Wiring) = x
+wire(x::Union{AbstractString,Nothing}, ::Wiring) = x
+wire(::Missing, ::Wiring) = nothing
+wire(x::Union{Symbol,AbstractChar}, ::Wiring) = string(x)
+wire(x::Number, ::Wiring) = string(x)
+wire(x::AbstractUnitRange, ::Wiring) = [first(x) - 1, last(x)]
+wire(x::OrdinalRange, ::Wiring) = [first(x) - 1, last(x), step(x)]
+wire(x::Vector{UInt8}, ::Wiring) = Binary(x)
+wire(x::Union{Tuple,AbstractVector}, wiring::Wiring) = Any[wire_at(entry, n - 1, wiring) for (n, entry) in enumerate(x)]
+wire(x::NamedTuple, wiring::Wiring) = Dict{String,Any}(String(name) => wire_at(value, String(name), wiring) for (name, value) in pairs(x))
+wire(x::AbstractDict, wiring::Wiring) = Dict{String,Any}(string(key) => wire_at(value, string(key), wiring) for (key, value) in x)
+function wire(x::TablePart, wiring::Wiring)
+    push!(wiring.tables, copy(wiring.path))
+    ## The first table takes the buffer of the connection, which holds one stream at a time.
+    stream = wiring.taken ? IOBuffer() : wiring.stream
+    wiring.taken = true
+    return batch(x, stream)
+end
+
+# `x`, which is at `step` from the value that `wiring` writes now, as `wire` writes it.
+function wire_at(x, step, wiring::Wiring)
+    push!(wiring.path, step)
+    try
+        return wire(x, wiring)
+    finally
+        pop!(wiring.path)
+    end
+end
+
+# The reply to a read, as MessagePack holds it, with the list `tables` of the paths of its tables.
+# The elements of an array go as a table of one column, `values`, with the size of the part read
+# as `shape`.
+function wire_reply(found::NamedTuple, stream::IOBuffer)::Dict{String,Any}
+    haskey(found, :values) &&
+        (found = merge(found, (; values=TablePart([:values], AbstractVector[vec(found.values)]), shape=collect(size(found.values)))))
+    wiring = Wiring(stream)
+    reply = wire(found, wiring)
+    reply["tables"] = wiring.tables
+    return reply
+end
 
 """
     RuntimeServer
@@ -273,21 +317,10 @@ function answer(workspace, repls::REPLs, windows, socket)::Nothing
                     ## The fields that name the part are the keyword arguments of `read`.
                     asked = (Symbol(name) => name in ("rows", "range", "fields") ? span(value) : name == "ranges" ? map(span, value) : value
                         for (name, value) in part)
-                    found = read(target, address; asked...)
-                    reply = wire(Base.structdiff(found, (; table=0, values=0, output=0)))
-                    if haskey(found, :output)
-                        (; output) = found
-                        names = output isa NamedTuple ? [name for name in keys(output) if output[name] isa TablePart] : Symbol[]
-                        ## The first table takes the buffer of the connection, which holds one stream at a time.
-                        tables = Dict{String,Any}(String(name) => batch(output[name], i == 1 ? stream : IOBuffer()) for (i, name) in enumerate(names))
-                        rest = isempty(names) ? wire(output) : wire(NamedTuple(found for found in pairs(output) if !(found.first in names)))
-                        merge!(reply, Dict("output" => isempty(names) ? rest : merge!(rest, tables), "tables" => String.(names)))
-                    end
-                    haskey(found, :table) && (reply["table"] = batch(found.table, stream))
-                    haskey(found, :values) && merge!(reply, Dict("values" => batch(TablePart([:values], AbstractVector[vec(found.values)])), "shape" => collect(size(found.values))))
-                    send(id, reply)
+                    send(id, wire_reply(read(target, address; asked...), stream))
                 elseif op == "write"
                     write!(target, address, message["value"])
+                    id == 0 || send(id, Dict{String,Any}())
                 elseif op == "request"
                     result = request(target, address, message["name"], message["arguments"])
                     send(id, (; result))
