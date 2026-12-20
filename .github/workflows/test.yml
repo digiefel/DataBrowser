@@ -14,11 +14,6 @@ on:
   push:
   workflow_dispatch:
 
-# A new push to a branch stops the run of its earlier push, which then has no benchmark.
-concurrency:
-  group: test-${{ github.ref }}
-  cancel-in-progress: true
-
 env:
   JULIA_VERSION: "1.13"
   JULIA_NUM_THREADS: auto
