@@ -14,7 +14,7 @@ API.reconstruct(::Type{TableItem}, id::AbstractString, data, metadata::Dict) =
 
 struct TextItem <: API.AbstractDataItem
     id::String
-    text::String
+    text::Any
     metadata::Dict
 end
 API.id(item::TextItem) = item.id
@@ -81,6 +81,21 @@ end
         @test (table.data.x, table.data.y, table.metadata[:n]) == ([1.0, 2.0], [3, 4], 2)
         @test !haskey(store, TextItem, 2)
         @test_throws KeyError read(store, TextItem, 2)
+        close(store)
+    end
+end
+
+# A module whose name is not an identifier, as the ones that a notebook or a test runner makes.
+const NOTEBOOK = Core.eval(Main, :(module $(Symbol("##notebook#1")) struct Point; x::Int; y::Int; end end))
+
+@testset "a DuckDB store reads back the data of a type from a module whose name is not an identifier" begin
+    mktempdir() do dir
+        path = joinpath(dir, "values.duckdb")
+        store = DuckDBStore(path)
+        write(store, 1, TextItem("point", NOTEBOOK.Point(1, 2), Dict()))
+        close(store)
+        store = DuckDBStore(path)
+        @test read(store, TextItem, 1).text == NOTEBOOK.Point(1, 2)
         close(store)
     end
 end

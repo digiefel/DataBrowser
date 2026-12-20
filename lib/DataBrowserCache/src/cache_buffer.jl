@@ -617,11 +617,15 @@ parameters written the same way, with a parameter left free written as `<:` and 
 `Vector{<:Real}`. When a parameter is a value that cannot be written so, the type is named without
 its parameters, and `StructUtils.make` must build the value from that.
 """
+# A module or type name as Julia code reads it back: a name that is not an identifier, such as the
+# module `##setup#246` that a notebook or a test runner makes, is written `var"##setup#246"`.
+_written_name(name::Symbol) = Base.isidentifier(name) ? string(name) : "var" * repr(string(name))
+
 function _type_name(T)::String
     T isa Union && return "Core.Union{" * join(_type_name.(Base.uniontypes(T)), ", ") * "}"
     body = Base.unwrap_unionall(T)
     name = Base.typename(body)
-    base = join([string.(fullname(name.module))...; string(name.name)], ".")
+    base = join(_written_name.([fullname(name.module)...; name.name]), ".")
     (body isa DataType && T !== name.wrapper) || return base
     ## `Tuple{}` has no parameters, but its wrapper is `Tuple`.
     isempty(body.parameters) && return base * "{}"
