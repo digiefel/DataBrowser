@@ -1047,7 +1047,7 @@ function name_conflict(catalog::Catalog, v::ItemKey)::Union{Nothing,String}
         types = catalog.name_types[name]
         length(types) > 1 || continue
         others = join((string(U) for U in keys(types) if U !== T), ", ")
-        return "the metadata `$(name)` is a $(T) here and a $(others) in other items"
+        return "metadata type conflict: `$(name)` is a $(T) in item \"$(catalog.ids[catalog.idkey[v]])\" and a $(others) elsewhere"
     end
     return nothing
 end
