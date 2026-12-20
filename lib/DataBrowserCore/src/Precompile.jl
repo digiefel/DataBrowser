@@ -1,5 +1,6 @@
 using PrecompileTools: @compile_workload
 using DataBrowserCache: MemoryCache, DuckDBStore
+import Dates
 
 # A project for the precompile workload: items of tables, from a source in memory. The code of a
 # project compiles when the project first runs. This project runs the code of the engine around it,
@@ -39,9 +40,17 @@ DataBrowserAPI.sources(::PrecompileProject) = [PrecompileSource()]
 DataBrowserAPI.eager(::PrecompileProject, ::PrecompileItem) = true
 DataBrowserAPI.storage(project::PrecompileProject, ::Type{<:PrecompileItem}) =
     project.file === nothing ? MemoryCache() : DuckDBStore(project.file)
+# The metadata of an item has a value of each type that measurement files give in their headers,
+# so that the reads of these columns from `catalog.duckdb` and from a `DuckDBStore` compile here.
+function precompile_header(n::Int)::Dict{Symbol,Any}
+    started = Dates.DateTime(2025, 1, 1) + Dates.Second(n)
+    return Dict{Symbol,Any}(:filename => "item_$n.csv", :number => n, :sample => "S$(n % 3)",
+        :date => Dates.Date(started), :started => started, :temperature_K => 300.0 + n, :valid => isodd(n),
+        :voltages_V => [-1.0, 0.0, 1.0], :channels => [1, 2])
+end
 DataBrowserAPI.read(::PrecompileProject, ::PrecompileSource, item::PrecompileSourceItem) =
     PrecompileItem{:read}(first(splitext(item.id)), (time=collect(1.0:100.0), value=rand(100)),
-        Dict{Symbol,Any}(:filename => item.id))
+        precompile_header(parse(Int, item.id[6:end-4])))
 DataBrowserAPI.process(::PrecompileProject, item::PrecompileItem{:read}) =
     PrecompileItem{:processed}(item.id, (time=item.data.time, value=2 .* item.data.value),
         merge(item.metadata, Dict{Symbol,Any}(:total => sum(item.data.value))))
