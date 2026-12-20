@@ -1,6 +1,7 @@
-# Run the package tests on every push, in parallel jobs:
+# Run the package tests and the engine benchmark on every push, in parallel jobs:
 #
-#     compile ──▶ one job per test group, all at once ──▶ the run passes when every job passes
+#     compile ──┬──▶ one job per test group, all at once
+#               └──▶ benchmark ──▶ bench/status.txt of the commit, on the branch `benchmarks`
 #
 # The job `compile` installs the bench environment and precompiles it once, with
 # `test/runtests.jl precompile`, then saves the compiled code of that commit in the Actions cache.
@@ -14,15 +15,14 @@
 # GitHub, and so is the oldest one past 10 GB for the repository.
 name: test
 
+permissions:
+  # The job `benchmark` pushes to the branch `benchmarks`.
+  contents: write
+
 on:
   push:
-  pull_request:
+    branches-ignore: [benchmarks]
   workflow_dispatch:
-
-# A new push to a branch cancels the run of the push before it.
-concurrency:
-  group: test-${{ github.ref }}
-  cancel-in-progress: true
 
 env:
   JULIA_VERSION: "1.13"
@@ -101,3 +101,51 @@ jobs:
         run: julia --startup-file=no --project=bench -e 'using Pkg; Pkg.instantiate()'
       - name: Test
         run: julia --startup-file=no --project=bench --threads=auto test/runtests.jl ${{ matrix.group }}
+
+  # The engine benchmark of each commit. Its `status.txt` and `timeline.toml` go to the branch
+  # `benchmarks`, into the folder `<commit>/`, with `commit.txt`: the date of the commit and its
+  # branch. The job fails when a measurement fails its limit, after it saved the results.
+  benchmark:
+    needs: compile
+    runs-on: ubuntu-24.04
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          submodules: true
+      - uses: julia-actions/setup-julia@v2
+        with:
+          version: ${{ env.JULIA_VERSION }}
+      - uses: actions/cache/restore@v4
+        with:
+          path: ${{ env.CACHED }}
+          key: compiled-${{ runner.os }}-${{ hashFiles('bench/Manifest.toml') }}-${{ github.sha }}
+          fail-on-cache-miss: true
+      - name: Install the bench environment
+        run: julia --startup-file=no --project=bench -e 'using Pkg; Pkg.instantiate()'
+      - name: Benchmark
+        run: julia --startup-file=no --project=bench --threads=auto test/runtests.jl bench engine
+      - name: Save the results on the branch benchmarks
+        if: always()
+        run: |
+          # The benchmark rewrites status.txt only when it ran to the end.
+          if git diff --quiet -- bench/status.txt; then echo "No new results"; exit 0; fi
+          commit=$(git rev-parse HEAD)
+          date=$(git show -s --format=%cI HEAD)
+          branch=${GITHUB_HEAD_REF:-$GITHUB_REF_NAME}
+          git config user.name "github-actions[bot]"
+          git config user.email "41898333+github-actions[bot]@users.noreply.github.com"
+          if git fetch origin benchmarks; then
+            git worktree add results FETCH_HEAD
+          else
+            git worktree add --orphan -b benchmarks results
+          fi
+          mkdir -p "results/$commit"
+          cp bench/status.txt bench/timeline.toml "results/$commit/"
+          printf 'date %s\nbranch %s\n' "$date" "$branch" > "results/$commit/commit.txt"
+          cd results
+          git add -A
+          git commit -q -m "Benchmark of $commit"
+          for attempt in 1 2 3 4; do
+            git push origin HEAD:benchmarks && break
+            git fetch origin benchmarks && git rebase FETCH_HEAD
+          done
