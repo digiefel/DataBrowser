@@ -8,7 +8,7 @@ import { DataType, type Field } from 'apache-arrow'
 import { commands, keyOf, keys } from './commands'
 import { pick } from './picker'
 import { around, renderer } from './renderer'
-import { output, part, whole } from './runtime'
+import { firstCount, output, whole } from './runtime'
 import { fill, ROW_HEIGHT, WIDTH } from './table'
 
 const MIN_WIDTH = 40
@@ -95,7 +95,7 @@ export default renderer('metadata', (el, rt, view) => {
         const all = columns()
         const placed = all.filter(column => column.left + column.width > el.scrollLeft - WIDTH && column.left < el.scrollLeft + el.clientWidth + WIDTH)
         const found = await output(rt, view.output, {
-          ...part(...asked),
+          ...firstCount(...asked),
           columns: [...new Set(['id', ...names.filter(name => name === 'readiness'), ...placed.map(column => column.name)])],
         })
         if (!found) continue
@@ -156,7 +156,7 @@ export default renderer('metadata', (el, rt, view) => {
     // The cursor moves at once, so that the next key starts from it.
     cursor = row
     if (how !== 'range') anchor = row
-    const range = await output(rt, view.output, { ...part(Math.min(from, row), Math.max(from, row) + 1), columns: ['id'] })
+    const range = await output(rt, view.output, { ...firstCount(Math.min(from, row), Math.max(from, row) + 1), columns: ['id'] })
     const found: string[] = range ? range.cells.toArray().map((values: any) => String(values.id)) : []
     if (how !== 'toggle') selected = found
     else selected = selected.includes(found[0]) ? selected.filter(id => id !== found[0]) : [...selected, found[0]]

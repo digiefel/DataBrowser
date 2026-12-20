@@ -16,7 +16,7 @@ import './tree.css'
 import { around, renderer } from './renderer'
 import { pick } from './picker'
 import { read as readFilter, write as writeFilter, type Condition, type Key } from './filter'
-import { output, part, whole, type Reply } from './runtime'
+import { firstCount, output, whole, type Reply } from './runtime'
 
 const LINE_HEIGHT = 22
 const INDENT = 14
@@ -221,7 +221,7 @@ export default renderer('tree', (el, rt, view) => {
         // A hidden tree, as behind a zoomed window, keeps its lines until it shows again.
         if (!main.clientHeight) break
         const rows = around(main, top, LINE_HEIGHT)
-        const found = await output(rt, view.output, part(...rows))
+        const found = await output(rt, view.output, firstCount(...rows))
         if (!found) continue
         total = found.total
         first = rows[0]
@@ -378,7 +378,7 @@ export default renderer('tree', (el, rt, view) => {
   // Select the items that pass the filters, from every line of the tree.
   // TODO(scale): the read gives every line; ask the host for the ids that pass instead.
   const selectPassing = async () => {
-    const found = await output(rt, view.output, { ...part(0, total), columns: ['id', 'passes'] })
+    const found = await output(rt, view.output, { ...firstCount(0, total), columns: ['id', 'passes'] })
     if (!found) return
     selected = [...new Set<string>(found.items.toArray().filter((row: any) => row.passes).map((row: any) => String(row.id)))]
     rt.write(view.outputs.selection, selected)
@@ -395,7 +395,7 @@ export default renderer('tree', (el, rt, view) => {
     const close = menu(event.clientX, event.clientY, [
       button('Select members', async () => {
         close()
-        const found = await output(rt, view.output, { group: line.id, ...part(0, line.count), columns: ['id'] })
+        const found = await output(rt, view.output, { group: line.id, ...firstCount(0, line.count), columns: ['id'] })
         if (!found) return
         selected = idsOf(found.items)
         rt.write(view.outputs.selection, selected)
@@ -411,7 +411,7 @@ export default renderer('tree', (el, rt, view) => {
     // The cursor moves at once, so that the next key starts from it.
     cursor = line
     if (how !== 'range') anchor = line
-    const range = await output(rt, view.output, { ...part(Math.min(from, line), Math.max(from, line) + 1), columns: ['id'] })
+    const range = await output(rt, view.output, { ...firstCount(Math.min(from, line), Math.max(from, line) + 1), columns: ['id'] })
     const found = range ? idsOf(range.items) : []
     if (how !== 'toggle') selected = found
     else selected = selected.includes(found[0]) ? selected.filter(x => x !== found[0]) : [...selected, found[0]]
@@ -431,7 +431,7 @@ export default renderer('tree', (el, rt, view) => {
     for (let searched = 0; searched < total; ) {
       const at = (start + searched) % total
       const end = Math.min(at + 1000, total)
-      const labels = await output(rt, view.output, { ...part(at, end), columns: ['label'] })
+      const labels = await output(rt, view.output, { ...firstCount(at, end), columns: ['label'] })
       const found = labels ? labels.items.toArray().findIndex((row: any) => String(row.label).toLowerCase().startsWith(typed)) : -1
       if (found >= 0) return select(at + found)
       searched += end - at
@@ -472,7 +472,7 @@ export default renderer('tree', (el, rt, view) => {
     draw()
   })
   rt.subscribe('failed', async () => {
-    const batch = await rt.read('failed', { count: 0 })
+    const batch = await rt.read('failed', { rows: [0, 0] })
     failures = batch.kind === 'items' ? batch.total : 0
     drawBadge()
   })
@@ -484,7 +484,7 @@ export default renderer('tree', (el, rt, view) => {
   const drawInbox = async () => {
     if (!inbox.hidden && !inboxList.clientHeight) return
     const rows = around(inboxList, inboxList.scrollTop, LINE_HEIGHT)
-    const batch = await rt.read('inbox', part(...rows))
+    const batch = await rt.read('inbox', { rows })
     if (batch.kind !== 'items') return
     inbox.hidden = batch.total === 0
     inbox.querySelector('.tree-separator')!.textContent = `Inbox (${batch.total.toLocaleString('en-US')})`
