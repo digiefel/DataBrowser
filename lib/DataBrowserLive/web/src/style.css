@@ -134,6 +134,7 @@ db-window > header button.wire {
   border-radius: 4px;
   color: var(--dim);
   cursor: grab;
+  white-space: nowrap;
 }
 
 db-window > header button.wire:hover {
@@ -166,7 +167,7 @@ db-window > header .kind {
   flex: 1;
 }
 
-db-window > header button:not(.view) {
+db-window > header button:not(.view):not(.wire) {
   display: grid;
   place-items: center;
   width: 20px;
