@@ -85,6 +85,31 @@ const YIELD_NS = 2_000_000
 # The longest that one function given to the bookkeeper runs when it splits a long task into
 # slices, such as comparing a listing of a million source items with the catalog (see `watch!`).
 const SLICE_NS = 1_000_000
+
+# Run `f(i)` for each `i` from `from` while `i <= last()`, until `SLICE_NS` passed, and return the
+# next `i`. The bookkeeper runs it, so `last` reads its tables.
+function run_slice(f, from::Int, last)::Int
+    stop = time_ns() + SLICE_NS
+    i = from
+    while i <= last() && time_ns() < stop
+        f(i)
+        i += 1
+    end
+    return i
+end
+
+"""
+    in_slices!(f, workspace, from, last, then)
+
+Internal. Run `f(i)` for each `i` from `from` to `last()` on the bookkeeper, in slices of at most
+`SLICE_NS`: each slice gives the bookkeeper the next one with [`post!`](@ref), so that windows and
+scripts are served between two slices. `then()` runs after the last slice. The bookkeeper runs it.
+"""
+function in_slices!(f, workspace::Workspace, from::Int, last, then)::Nothing
+    next = run_slice(f, from, last)
+    next <= last() ? post!(() -> in_slices!(f, workspace, next, last, then), workspace) : then()
+    return nothing
+end
 # The values that the queue `outs` of a worker holds.
 const OUTS = 4096
 # The states of a job in the queue of a worker: waiting, taken by the worker, taken back by the
