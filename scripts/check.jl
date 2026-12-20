@@ -124,8 +124,8 @@ function julia_command(arguments; depot)
     julia = Base.julia_cmd()
     if isfile(SYSIMAGE)
         # The sysimage keeps the package versions it was built with, whatever the manifest says.
-        mtime(SYSIMAGE) > mtime(joinpath(BENCH, "Manifest.toml")) ||
-            error("bench/Manifest.toml changed after the sysimage was built: run `julia scripts/sysimage.jl` again")
+        mtime(SYSIMAGE) > mtime(joinpath(ROOT, "Manifest.toml")) ||
+            error("Manifest.toml changed after the sysimage was built: run `julia scripts/sysimage.jl` again")
         julia = Cmd([startswith(arg, "-J") ? "-J$SYSIMAGE" : arg for arg in julia.exec])
     end
     command = `$julia --startup-file=no --project=$BENCH --threads=$(Threads.nthreads()) $arguments`

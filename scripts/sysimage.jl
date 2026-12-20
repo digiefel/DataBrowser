@@ -9,7 +9,7 @@
 #
 # The packages of this repository stay outside the image, so Revise follows their edits, and so does
 # Revise itself, whose `__init__` would otherwise run in every process started with the image. The
-# image keeps the versions it was built with: after a change of `bench/Manifest.toml`, build it
+# image keeps the versions it was built with: after a change of `Manifest.toml`, build it
 # again. Building takes about 8 minutes and up to 6 GB of memory.
 # TODO: Linux and Windows, whose linker options differ.
 using TOML
@@ -23,7 +23,7 @@ const DEPOT = joinpath(BENCH, "results", "depot")
 Sys.isapple() || error("The sysimage is built only on macOS for now")
 
 # The third-party packages that the bench environment, or a package of this repository, names.
-manifest = TOML.parsefile(joinpath(BENCH, "Manifest.toml"))["deps"]
+manifest = TOML.parsefile(joinpath(ROOT, "Manifest.toml"))["deps"]
 entry(name) = only(manifest[name])
 dependencies(name) = (deps = get(entry(name), "deps", String[]); deps isa Dict ? collect(keys(deps)) : deps)
 local_packages = [name for name in keys(manifest) if haskey(entry(name), "path")]

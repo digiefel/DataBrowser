@@ -48,3 +48,25 @@ PrecompileTools = "1.2.1"
 REPL = "1.11.0"
 WgpuMakie = "0.2.0"
 julia = "1.13"
+
+# The packages of this repository and their tests, which share Manifest.toml.
+[workspace]
+projects = [
+    "bench",
+    "lib/DataBrowserAPI",
+    "lib/DataBrowserAnnotations",
+    "lib/DataBrowserCache",
+    "lib/DataBrowserCore",
+    "lib/DataBrowserPlots",
+    "lib/DataBrowserProfiling",
+    "lib/DataBrowserRecipes",
+    "lib/DataBrowserSources",
+    "lib/RuntimeTransport",
+    "lib/DataBrowserAnnotations/test",
+    "lib/DataBrowserCache/test",
+    "lib/DataBrowserPlots/test",
+    "lib/DataBrowserProfiling/test",
+    "lib/DataBrowserRecipes/test",
+    "lib/DataBrowserSources/test",
+    "lib/RuntimeTransport/test",
+]

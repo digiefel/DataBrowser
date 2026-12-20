@@ -1,8 +1,10 @@
 # Tests and performance
 
-Run commands from the repository root. `bench/Manifest.toml` pins dependency versions; Pkg gives
-each package test process only that package's dependencies and `Test`. WgpuMakie comes from the git
-submodule `lib/WgpuMakie`. Before the first run, set up the checkout as
+Run commands from the repository root. The repository is a Julia *workspace*, a set of projects
+that share one `Manifest.toml`: the root `Project.toml` lists the packages under `lib/`, their test
+folders and `bench`, and the root `Manifest.toml` pins the dependency versions of all of them. Pkg
+gives each package test process only that package's dependencies and `Test`. The workspace takes
+WgpuMakie from the release that the root `Project.toml` names. Before the first run, set up the checkout as
 [the development setup](../docs/development.md) shows.
 
 ## Design constraints
@@ -92,7 +94,7 @@ julia scripts/sysimage.jl
 When `bench/depot/sys.dylib` exists, the runner starts every process with it: package tests,
 precompilation and the benchmark. Users run Julia without the image.
 
-The image keeps the versions of the packages it was built with. So when `bench/Manifest.toml`
+The image keeps the versions of the packages it was built with. So when `Manifest.toml`
 changes, the runner stops and asks to build the image again.
 
 ## What runs again

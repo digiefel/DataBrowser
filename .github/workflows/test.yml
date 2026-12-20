@@ -10,7 +10,7 @@
 # for its slowest job instead of the sum of all jobs.
 #
 # The compiled code of Makie and the other registered packages changes only with
-# `bench/Manifest.toml`, so `compile` starts from the cache of an earlier commit and compiles again
+# `Manifest.toml`, so `compile` starts from the cache of an earlier commit and compiles again
 # only the DataBrowser packages and what depends on them. A cache unused for 7 days is deleted by
 # GitHub, and so is the oldest one past 10 GB for the repository.
 name: test
@@ -53,9 +53,9 @@ jobs:
       - uses: actions/cache/restore@v4
         with:
           path: ${{ env.CACHED }}
-          key: compiled-${{ runner.os }}-${{ hashFiles('bench/Manifest.toml') }}-${{ github.sha }}
+          key: compiled-${{ runner.os }}-${{ hashFiles('Manifest.toml') }}-${{ github.sha }}
           restore-keys: |
-            compiled-${{ runner.os }}-${{ hashFiles('bench/Manifest.toml') }}-
+            compiled-${{ runner.os }}-${{ hashFiles('Manifest.toml') }}-
             compiled-${{ runner.os }}-
       - name: Install the bench environment
         run: julia --startup-file=no --project=bench -e 'using Pkg; Pkg.instantiate()'
@@ -64,7 +64,7 @@ jobs:
       - uses: actions/cache/save@v4
         with:
           path: ${{ env.CACHED }}
-          key: compiled-${{ runner.os }}-${{ hashFiles('bench/Manifest.toml') }}-${{ github.sha }}
+          key: compiled-${{ runner.os }}-${{ hashFiles('Manifest.toml') }}-${{ github.sha }}
       # The test groups: each test file of DataBrowserCore alone, and each other package whole.
       - id: groups
         run: |
@@ -95,7 +95,7 @@ jobs:
       - uses: actions/cache/restore@v4
         with:
           path: ${{ env.CACHED }}
-          key: compiled-${{ runner.os }}-${{ hashFiles('bench/Manifest.toml') }}-${{ github.sha }}
+          key: compiled-${{ runner.os }}-${{ hashFiles('Manifest.toml') }}-${{ github.sha }}
           fail-on-cache-miss: true
       - name: Install the bench environment
         run: julia --startup-file=no --project=bench -e 'using Pkg; Pkg.instantiate()'
@@ -118,7 +118,7 @@ jobs:
       - uses: actions/cache/restore@v4
         with:
           path: ${{ env.CACHED }}
-          key: compiled-${{ runner.os }}-${{ hashFiles('bench/Manifest.toml') }}-${{ github.sha }}
+          key: compiled-${{ runner.os }}-${{ hashFiles('Manifest.toml') }}-${{ github.sha }}
           fail-on-cache-miss: true
       - name: Install the bench environment
         run: julia --startup-file=no --project=bench -e 'using Pkg; Pkg.instantiate()'
