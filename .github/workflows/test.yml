@@ -1,0 +1,100 @@
+# Run the package tests on every push, in parallel jobs:
+#
+#     compile ──▶ one job per test group, all at once ──▶ the run passes when every job passes
+#
+# The job `compile` installs the bench environment and precompiles it once, with
+# `test/runtests.jl precompile`, then saves the compiled code of that commit in the Actions cache.
+# Each test job restores that compiled code and runs one group with `test/runtests.jl`: a whole
+# package, or one test file of DataBrowserCore, whose files take most of the time. The run waits
+# for its slowest job instead of the sum of all jobs.
+#
+# The compiled code of Makie and the other registered packages changes only with
+# `bench/Manifest.toml`, so `compile` starts from the cache of an earlier commit and compiles again
+# only the DataBrowser packages and what depends on them. A cache unused for 7 days is deleted by
+# GitHub, and so is the oldest one past 10 GB for the repository.
+name: test
+
+on:
+  push:
+  pull_request:
+  workflow_dispatch:
+
+# A new push to a branch cancels the run of the push before it.
+concurrency:
+  group: test-${{ github.ref }}
+  cancel-in-progress: true
+
+env:
+  JULIA_VERSION: "1.13"
+  # What the jobs share through the Actions cache: the installed packages, artifacts and registries,
+  # and the compiled code in the depot of `test/runtests.jl`, which its processes use.
+  CACHED: |
+    ~/.julia/packages
+    ~/.julia/artifacts
+    ~/.julia/registries
+    ~/.julia/clones
+    bench/results/depot/compiled
+
+jobs:
+  compile:
+    runs-on: ubuntu-24.04
+    outputs:
+      groups: ${{ steps.groups.outputs.groups }}
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          submodules: true
+      - uses: julia-actions/setup-julia@v2
+        with:
+          version: ${{ env.JULIA_VERSION }}
+      - uses: actions/cache/restore@v4
+        with:
+          path: ${{ env.CACHED }}
+          key: compiled-${{ runner.os }}-${{ hashFiles('bench/Manifest.toml') }}-${{ github.sha }}
+          restore-keys: |
+            compiled-${{ runner.os }}-${{ hashFiles('bench/Manifest.toml') }}-
+            compiled-${{ runner.os }}-
+      - name: Install the bench environment
+        run: julia --startup-file=no --project=bench -e 'using Pkg; Pkg.instantiate()'
+      - name: Precompile
+        run: julia --startup-file=no --project=bench --threads=auto test/runtests.jl precompile
+      - uses: actions/cache/save@v4
+        with:
+          path: ${{ env.CACHED }}
+          key: compiled-${{ runner.os }}-${{ hashFiles('bench/Manifest.toml') }}-${{ github.sha }}
+      # The test groups: each test file of DataBrowserCore alone, and each other package whole.
+      - id: groups
+        run: |
+          groups=$(
+            for file in lib/DataBrowserCore/test/test_*.jl; do echo "Core $(basename "$file")"; done
+            for dir in lib/DataBrowser*/test; do
+              name=$(basename "$(dirname "$dir")")
+              case "$name" in DataBrowserCore|DataBrowserLive) ;; *) echo "${name#DataBrowser}" ;; esac
+            done
+          )
+          echo "groups=$(echo "$groups" | jq -R . | jq -sc .)" >> "$GITHUB_OUTPUT"
+
+  test:
+    needs: compile
+    strategy:
+      fail-fast: false
+      matrix:
+        group: ${{ fromJSON(needs.compile.outputs.groups) }}
+    name: ${{ matrix.group }}
+    runs-on: ubuntu-24.04
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          submodules: true
+      - uses: julia-actions/setup-julia@v2
+        with:
+          version: ${{ env.JULIA_VERSION }}
+      - uses: actions/cache/restore@v4
+        with:
+          path: ${{ env.CACHED }}
+          key: compiled-${{ runner.os }}-${{ hashFiles('bench/Manifest.toml') }}-${{ github.sha }}
+          fail-on-cache-miss: true
+      - name: Install the bench environment
+        run: julia --startup-file=no --project=bench -e 'using Pkg; Pkg.instantiate()'
+      - name: Test
+        run: julia --startup-file=no --project=bench --threads=auto test/runtests.jl ${{ matrix.group }}

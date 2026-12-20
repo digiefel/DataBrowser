@@ -68,6 +68,14 @@ data and analysis metadata update without a REPL command or an explicit call to 
 - TODO: measure memory-limit spilling with a workload that checks recovered values. The old stress
   case allocated 150 MiB but only established that two payloads were nonempty.
 
+## Tests on GitHub
+
+On every push, the workflow `.github/workflows/test.yml` runs the package tests on GitHub's Linux
+machines, in parallel jobs. One job precompiles the bench environment, then each test file of
+DataBrowserCore and each other package runs in a job of its own, with the compiled code of that
+first job. The run takes as long as its slowest job. The workflow file explains how the jobs share
+compiled code.
+
 ## Faster runs with a sysimage
 
 A *sysimage* is a file that Julia loads as it starts, here with the third-party packages of the
