@@ -794,14 +794,14 @@ const REMAKE = 0x07
 
 """
 The result of a computation that left its store or the cache, while it is made again: the job that
-makes it, and `places`, the type and the revision of each of its values by their ids. The task that
+makes it, and `places`, the revision of each of its values by their ids. The task that
 sets `claimed` first makes it, so that it is made once, and the others wait for `done`. The task of a
 view or a script first waits for `turn`, which comes when a worker made the result, or stops.
 `takers` counts them, and `result` is then `Some(result)`, or the exception.
 """
 mutable struct Remake
     const job::Job
-    const places::Dict{String,Tuple{Type,UInt64}}
+    const places::Dict{String,UInt64}
     @atomic claimed::Bool
     const turn::Base.Event
     const done::Base.Event
@@ -868,22 +868,47 @@ function positions(index::AbstractVector{<:Integer})
 end
 
 """
-The end of a job, as the worker gives it back: the job, whether it failed, how many values it gave
-(in the ring `outs` of the worker, then in `more` once the ring was full), its result (for a computation of the pipeline, the type of its
-result), the errors of a failure, as `current_exceptions()` gives them, whether the result is `isequal` to the last result,
-and the execution of its function.
+How a job ended. `GAVE_RESULT`: its function returned a result. `FAILED_CALL`: its function, or the
+description of a value it gave, threw. `STORE_REFUSED`: a store refused one of its values, which
+fails the computation until the workspace opens again. `SOURCE_ITEM_LOST`: neither its store nor
+its source could give the source item that a `read` takes. `REMADE`: the job made a result again
+that had left its store (see `Remake`), which changes nothing in the catalog.
+"""
+@enum Ending::UInt8 GAVE_RESULT FAILED_CALL STORE_REFUSED SOURCE_ITEM_LOST REMADE
+
+"""
+The end of a job, as the worker gives it back: the job, how it ended (see `Ending`), how
+many values it gave (in the ring `outs` of the worker, then in `more` once the ring was full), and
+the execution of its function. A job that gave a result also has the result (for a computation of
+the pipeline, the type of its result) and whether it is `isequal` to the last result. A job that
+failed has the errors, as `current_exceptions()` gives them. A job whose source item was lost has
+the id of that source item.
+
+A `Done` is one concrete type, built by `gave_result`, `failed_call`,
+`store_refused`, `source_item_lost` and `remade`, so that the queue of
+ended jobs of a worker holds each `Done` in place and a job's end allocates nothing.
 """
 struct Done
     job::Job
-    failed::Bool
+    ending::Ending
     outputs::Int32
     more::Union{Nothing,Vector{Out}}
     result::Any
     errors::Union{Nothing,Base.ExceptionStack}
     same::Bool
+    lost::String
     execution::Union{Nothing,ComputationExecution}
 end
-const NO_DONE = Done(NO_JOB, false, 0, nothing, nothing, nothing, false, nothing)
+gave_result(job::Job, outputs::Integer, more, @nospecialize(result), same::Bool, execution) =
+    Done(job, GAVE_RESULT, outputs, more, result, nothing, same, "", execution)
+failed_call(job::Job, outputs::Integer, more, errors::Base.ExceptionStack, execution) =
+    Done(job, FAILED_CALL, outputs, more, nothing, errors, false, "", execution)
+store_refused(job::Job, outputs::Integer, more, errors::Base.ExceptionStack, execution) =
+    Done(job, STORE_REFUSED, outputs, more, nothing, errors, false, "", execution)
+source_item_lost(job::Job, id::String) = Done(job, SOURCE_ITEM_LOST, 0, nothing, nothing, nothing, false, id, nothing)
+remade(job::Job) = Done(job, REMADE, 0, nothing, nothing, nothing, false, "", nothing)
+failed(done::Done)::Bool = done.ending == FAILED_CALL || done.ending == STORE_REFUSED
+const NO_DONE = remade(NO_JOB)
 
 """
 One worker task, with the jobs that the bookkeeper gives it and the jobs it gives back, each in a

@@ -550,7 +550,7 @@ function recompute_unstored!(workspace::Workspace, c::ComputationKey)
         catalog = workspace.catalog
         at = catalog.result[c]
         found = get!(workspace.remaking, (c, at)) do
-            places = Dict{String,Tuple{Type,UInt64}}(catalog.ids[catalog.idkey[v]] => (catalog.value_type[v], catalog.value_revision[v]) for v in values_of(catalog, c))
+            places = Dict{String,UInt64}(catalog.ids[catalog.idkey[v]] => catalog.value_revision[v] for v in values_of(catalog, c))
             new = Remake(Job(workspace, c, catalog.kind[c], nothing, at), places, false, Base.Event(), Base.Event(), 0, nothing)
             here |= new.job.f in (view, pick, SubItem)
             here && return new
@@ -581,7 +581,7 @@ function make_again!(workspace::Workspace, remake::Remake)::Nothing
     try
         arguments = fetch_arguments(workspace, job.arguments)
         started = time_ns()
-        output = call_latest(job.f, arguments, job.settings)
+        output = call_job(job, arguments)
         execution = ComputationExecution((time_ns() - started) / 1.0e9, now(), true)
         ## A later run of the computation may have given another result meanwhile: this one is not kept.
         ## The cache keeps it only for another consumer.
@@ -591,11 +591,15 @@ function make_again!(workspace::Workspace, remake::Remake)::Nothing
             catalog.execution[c] = execution
             (true, kept(catalog, c) || consumed(catalog, c))
         end
-        ## The result of `evaluate` is one value, also a vector; a `read` or a `process` gives its items.
-        current && for x in (job.kind != EVALUATE && output isa AbstractVector ? output : (output,))
-            type, revision = job.kind == EVALUATE ? (typeof(x), at) : get(remake.places, id(x), (Nothing, UInt64(0)))
-            place = workspace.stores[type]
-            place === nothing || place === workspace.stores.cache_values && !cached || write(place, revision, x)
+        ## The values go to their stores as the job that first made them wrote them. A store that
+        ## refuses a value it took before fails the script or view that waits.
+        current && for x in values_of_output(job, output)
+            ## A value that the first run did not give has no place.
+            job.kind == EVALUATE || haskey(remake.places, id(x)) || continue
+            revision = job.kind == EVALUATE ? at : remake.places[id(x)]
+            workspace.stores[typeof(x)] === workspace.stores.cache_values && !cached && continue
+            refused = store_value!(workspace, x, revision)
+            refused === nothing || throw(first(refused).exception)
         end
         ## The last consumer can be done before the write.
         cached && post!(() -> push!(workspace.catalog.released, c), workspace)
