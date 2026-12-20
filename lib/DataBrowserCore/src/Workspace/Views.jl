@@ -1334,8 +1334,8 @@ of a range of rows takes the time of these rows, after a change of the errors or
 
 **The inbox and the failed reads.** The address `inbox` gives the source items whose read has
 given no result yet, and the address `failed` those whose read failed, as a reply of the kind
-`:items`, with the columns of the items of a [`TreeView`](@ref), in the order of the source. A read takes `first`
-and `count`, as a `TreeView` does. A tree shows the source items of neither, unless its state `failed` says
+`:items`, with the columns of the items of a [`TreeView`](@ref), in the order of the source. A read takes `rows`
+and `columns`, as a table does. A tree shows the source items of neither, unless its state `failed` says
 so. A read takes the time of the items that it gives, and after a change
 of the list, of the length of the list.
 
@@ -1504,10 +1504,11 @@ function read_address(workspace::Workspace, ::Val{:timeline}; rows=nothing, colu
 end
 
 # The source items whose read has given no result yet, or whose read failed, in the order of the source.
-read_address(workspace::Workspace, ::Val{:inbox}; rows=nothing, columns=nothing, asked...) = read_shelf(workspace, "inbox", columns; asked...)
-read_address(workspace::Workspace, ::Val{:failed}; rows=nothing, columns=nothing, asked...) = read_shelf(workspace, "failed", columns; asked...)
-function read_shelf(workspace::Workspace, shelf::String, columns; asked...)
-    shown = page(workspace; shelf, id="/$shelf", asked...)
+read_address(workspace::Workspace, ::Val{:inbox}; rows=nothing, columns=nothing, _...) = read_shelf(workspace, "inbox", rows, columns)
+read_address(workspace::Workspace, ::Val{:failed}; rows=nothing, columns=nothing, _...) = read_shelf(workspace, "failed", rows, columns)
+function read_shelf(workspace::Workspace, shelf::String, rows, columns)
+    shown = rows === nothing ? page(workspace; shelf, id="/$shelf") :
+        page(workspace; shelf, id="/$shelf", first=first(rows), count=length(rows))
     return (; kind=:items, table=tree_items(workspace, shown, something(columns, ())), shown.total)
 end
 
