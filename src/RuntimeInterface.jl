@@ -31,22 +31,27 @@
 # the workspace. A message with a field `window`, the id of a window of the client, goes to that
 # window: the host keeps a figure for each window that shows a `MakieView` or a `GraficoView`, as
 # `client_window` of DataBrowserPlots describes. Its subscription to `view/<id>/output`, whose
-# `part` holds the size of the window, opens the window, and the end of the subscription closes it. The request `view.add` at `views` adds a view of a
+# `part` holds the size of the window, opens the window, and the end of the subscription closes it.
+# DEPRECATED: plot views are the only views with a protocol of their own; they will get an output
+# as every other view has, and the field `window` then goes away. The request `view.add` at `views` adds a view of a
 # type that `viewtypes` lists, or a view as `databrowser.toml` keeps it, and `view.remove` at
 # `view/<id>` removes the view `id`.
 #
-# An *address* names a value of the workspace, such as `views` or `view/metadata1/output`, and a
-# *revision* is a number that increases each time the value changes: see `subscribe`, `read` and
-# `write!` of DataBrowserCore, which answer these messages. The address `layout` holds one value
+# An *address* names a value of the workspace, such as `views`, `view/metadata1/output` or
+# `item/a.csv`, and continues into the value, as a path continues into a folder:
+# `view/data/output/items/a.csv/output` is a piece of the output of the view `data`. A *revision* is a
+# number that increases each time the value changes: see `subscribe`, `read` and `write!` of
+# DataBrowserCore, which answer these messages. A subscription to a piece hears of a revision only
+# when that piece changed. The address `layout` holds one value
 # for the client to keep which windows it shows, and where: a write gives it any value that JSON
 # can hold, and a read returns that value as JSON text.
 #
 # A read gives a part of a value of any type. `part` is an open map: its fields are the keyword
-# arguments of `read` of DataBrowserCore, which name the part: `path`, `range`, `rows`, `columns`,
-# `sort`, `ranges`, `fields` and `mime`. A list, such as `errors` or the inbox, takes `range`, and a
+# arguments of `read` of DataBrowserCore, which name the part: `range`, `rows`, `columns`,
+# `sort`, `ranges`, `fields`, `mime` and `as`. A list, such as `errors` or the inbox, takes `range`, and a
 # table that is the data of an item takes `rows`. The answer is an open map too: beside `revision`
 # and `working`, it holds `kind`, the kind of the value, and the fields that `read` returns for that
-# kind. For the output of a view, at `view/<id>/output`, the other fields of `part` are values of
+# kind. For the whole output of a view, at `view/<id>/output`, the other fields of `part` are values of
 # its states, such as `range`, for this read alone. Four things differ from Julia:
 #
 # - A range is `[first, last]`, where `first` counts from 0 and `last` is left out, or
@@ -55,7 +60,9 @@
 #   whose cells have several types, such as numbers and strings, holds the JSON text of each cell,
 #   and its Arrow field has the metadata `json`.
 # - `output`, what `output(workspace, view)` returns, is a map for a named tuple. `tables` names the fields of this
-#   map that hold a table, each an Arrow IPC stream as above.
+#   map that hold a table, each an Arrow IPC stream as above. An entry of the output of a
+#   `SmartView`, which holds the data of an item only when a read reaches it, is a map of its `id`
+#   and its `label`.
 # - `values`, the elements of an array, is an Arrow IPC stream with one column `values`, which
 #   holds the elements with the first dimension running fastest, and `shape` gives the size of
 #   that part of the array. `bytes` is a binary field.
@@ -171,6 +178,7 @@ wire(x::Vector{UInt8}, ::Wiring) = Binary(x)
 wire(x::Union{Tuple,AbstractVector}, wiring::Wiring) = Any[wire_at(entry, n - 1, wiring) for (n, entry) in enumerate(x)]
 wire(x::NamedTuple, wiring::Wiring) = Dict{String,Any}(String(name) => wire_at(value, String(name), wiring) for (name, value) in pairs(x))
 wire(x::AbstractDict, wiring::Wiring) = Dict{String,Any}(string(key) => wire_at(value, string(key), wiring) for (key, value) in x)
+wire(x::Union{DataBrowserCore.Workspace.ItemShown,DataBrowserCore.Workspace.ResultShown}, wiring::Wiring) = wire(DataBrowserCore.Workspace.brief(x), wiring)
 function wire(x::TablePart, wiring::Wiring)
     push!(wiring.tables, copy(wiring.path))
     ## The first table takes the buffer of the connection, which holds one stream at a time.

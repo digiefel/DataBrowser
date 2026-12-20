@@ -15,12 +15,11 @@ import { tableFromIPC, type Table } from 'apache-arrow'
 export type Span = [number, number] | [number, number, number]
 
 /**
- * The part of a value to read, in the terms of its kind; a part left out is the whole. `path`
- * leads from the value at the address to the value to read, such as `[id, 'data']` for the data
- * of an item of an input. `mime` asks for a representation of the value in place of a part.
+ * The part of a value to read, in the terms of its kind; a part left out is the whole. `mime` asks
+ * for a representation of the value in place of a part. A piece of a value, such as the data of an
+ * item, has an address of its own: see `at`.
  */
 export type Part = {
-  path?: string[]
   /** For a table that is data: a range of its rows. */
   rows?: Span
   /** For a table or a list: the names of the columns. */
@@ -92,6 +91,14 @@ export type Reply = { revision: number; working: boolean; type?: string; represe
   /** A view as `databrowser.toml` keeps it, which the request `view.add` takes back. */
   | { kind: 'view'; view: Record<string, unknown> }
 )
+
+/**
+ * The address that continues from `address` into its value by `words`, each a name of a field, a
+ * key of a dictionary, a column, the number of an element or the id of an item, such as
+ * `at('item/a.csv', 'data', 'x')`. A word may hold any character: `/` and `%` are written as `%2F`
+ * and `%25`, as `encodeURIComponent` writes them.
+ */
+export const at = (address: string, ...words: string[]) => [address, ...words.map(encodeURIComponent)].join('/')
 
 /** What the view at `address` shows, such as `view/tree/output`, with the values `state` in place of those of its states. */
 export async function output(rt: Runtime, address: string, state: State): Promise<any> {

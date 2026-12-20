@@ -50,8 +50,10 @@ label(view::AbstractView)::String = uppercasefirst(String(kind(view)))
 
 """
     output(workspace, view::AbstractView)
+    output(value, view::AbstractDataView)
 
-What `view` shows, its *output*, computed from the items of `workspace`. A view type that shows
+What `view` shows, its *output*: for a view of the workspace, computed from the items of
+`workspace`, and for a data view, from one value (see [`AbstractDataView`](@ref)). A view type that shows
 items of the workspace defines a method, such as a list of the items whose id contains a text:
 
 ```julia
@@ -63,9 +65,39 @@ DataBrowserAPI.output(workspace, view::Matching) = filter(x -> occursin(view.tex
 
 The fields of `view` hold the values of its states, so the method takes no other arguments. The
 workspace computes the output as a computation, keeps the result, and computes it again when the
-items or the states change. A client reads it at the address `view/<id>/output`.
+items or the states change. A client reads it at the address `view/<id>/output`, and a piece of it
+at the address that continues into it, such as `view/<id>/output/total` for the field `total` of a
+named tuple.
 """
 function output end
+
+"""
+Supertype for data views. A *data view* shows one value, such as the data of an item: a table, an
+image, a text. It defines `output(value, view)`, what a window needs to draw `value`, and its fields
+are its state:
+
+```julia
+struct Shouting <: AbstractDataView end
+DataBrowserAPI.output(text::AbstractString, ::Shouting) = uppercase(text)
+
+output("some text", Shouting())   # a data view needs no workspace: "SOME TEXT"
+```
+
+A data view is no view of the workspace: a `SmartView` of DataBrowserCore shows the data of its
+items, each value through the data view that the user chose for its type or else the one that
+`AbstractDataView(value)` gives. A data view can show every value for which `output` has a
+method, so the methods say which views a user can choose for a value.
+
+    AbstractDataView(value) -> AbstractDataView
+
+The data view that shows `value` until the user chooses another one. DataBrowserCore defines it for
+tables, arrays, texts and other values, and a package or a project adds a method for its own types:
+
+```julia
+DataBrowserAPI.AbstractDataView(::Spectrum) = SpectrumView()
+```
+"""
+abstract type AbstractDataView end
 
 """
 Supertype for where the value of an input of a view comes from: [`SelectedItems`](@ref),
@@ -187,11 +219,11 @@ Base.convert(::Type{SelectionOutput{T}}, selection::Selection) where {T} = isemp
 """
     cast(::Val{kind}, value)
 
-`value` as a value of the kind `kind`, so that a view can show it: a `TableView` asks for a
-`:table` in place of a value that is neither a table nor an array, and an `ImageView` for an
-`:array` in place of a value that is no array and has no image of its own. `read` of
-DataBrowserCore lists the kinds. It calls `cast` when a read asks for another kind with the option
-`as`, and it then gives the part of the result that the read asks for.
+`value` as a value of the kind `kind`, so that a data view can show it: the output of a `TableView`
+is a `:table` in place of a value that is neither a table nor an array, and that of an `ImageView`
+an `:array` in place of a value that is no array and has no image of its own. `read` of
+DataBrowserCore lists the kinds. It also calls `cast` when a read asks for another kind with the
+option `as`, and it then gives the part of the result that the read asks for.
 
 DataBrowserCore casts a table to an array, which holds its cells, and a structure, such as a struct
 or a dictionary, to a table with one row for each field. Any other cast throws. A project adds a

@@ -1022,16 +1022,20 @@ the workspace, which keeps it across sessions in `databrowser.toml` even while z
 connected ([Views](views.md)). `output(workspace, view)` returns what a view shows: each type of view that lists items
 has a method of it, which takes its items from one internal function, `page`.
 
-Every input, output, and state of a view has an *address*, a path string such as
-`view/metadata/input/items`, and an integer revision counter incremented on each change. Three
-functions access them: `subscribe(f, workspace, address)` runs `f(revision)` on the `:interactive`
-thread initially and whenever the revision advances (coalescing intermediate updates while `f`
-runs), `read(workspace, address; path, asked...)` returns a slice of the value (such as visible
-table rows, strided array ranges, or `path=[id, "data"]` for an item's payload, returning `missing`
-with `working=true` while an item computes or loads from its store and caching the 16 most recently
-loaded items in `views.loaded`), and `write!(workspace, address, value)` updates an output, a
-state, or `layout`. A background task (`tell!`) wakes on `Version` publishes, `Shared` updates, and
-`write!` calls, advancing only the inputs whose items or linked outputs changed.
+Every input, output, and state of a view has an *address*, a string such as
+`view/metadata/input/items`, and a revision that increases on each change. An address continues
+into its value, as the path of a file continues into a folder: `view/metadata/output/total` is one
+field of the output, and `item/{item}/data` is the data of an item. Three functions access them:
+`subscribe(f, workspace, address)` calls `f` whenever the value at the address changes, a piece of
+a value included; `read(workspace, address; asked...)` returns the part of the value that a window
+needs, and never waits for an item to compute or load; and `write!(workspace, address, value)`
+updates an output, a state, or `layout`. A background task (`tell!`) follows the workspace and the
+writes, and gives a new revision only to the values that changed.
+
+A data view (`AbstractDataView`) turns one value into what a client draws, such as a table or an
+image. A `SmartView` shows the data of each of its items through the data view that the user chose
+for the type of the value, or a default one, so a project adds a way to look at its data with one
+type and one method of `output`.
 
 `serve(workspace)` in `DataBrowser` exposes `subscribe`, `read`, and `write!` over a WebSocket
 through the *runtime interface*, a MessagePack and Arrow IPC protocol
@@ -1062,7 +1066,8 @@ viewer of WgpuMakie, compiled to WebAssembly.
 | [Views](views.md) | Declaring views, inputs, links, addresses, and `subscribe`, `read`, and `write!` |
 | [The runtime interface](runtime-interface.md) | WebSocket messages, MessagePack, Arrow tables, terminals, and writing renderers |
 | [`view_contract.jl`](code/lib/DataBrowserAPI/src/view_contract.md) | `AbstractView`, `ViewInput`, `SelectedItems`, `FixedItems`, `Link`, `Computed`, `SelectionOutput`, and `ViewOutput` |
-| [`Views.jl`](code/lib/DataBrowserCore/src/Workspace/Views.md) | `MetadataTable`, `SmartView` and the other view types that show data, `visualize!`, `tell!`, `loaded`, `read`, `write!`, and `databrowser.toml` |
+| [`Views.jl`](code/lib/DataBrowserCore/src/Workspace/Views.md) | `MetadataTable`, `visualize!`, `tell!`, addresses, `read`, `write!`, and `databrowser.toml` |
+| [`DataViews.jl`](code/lib/DataBrowserCore/src/Workspace/DataViews.md) | `SmartView` and the data views that it chooses among |
 | [`Tree.jl`](code/lib/DataBrowserCore/src/Workspace/Tree.md) | `TreeView`, the inbox and the failed reads, and where an item shows in a tree: its nearest groups and their kinds, which the bookkeeper writes to `catalog.duckdb` |
 | [`RuntimeInterface.jl`](code/src/RuntimeInterface.md) | `serve` and the answers to each WebSocket client |
 

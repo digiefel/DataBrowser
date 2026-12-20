@@ -46,10 +46,10 @@ tree = visualize!(workspace, TreeView(; selection=Selection(files)); id="tree")
 visualize!(workspace, MetadataTable(; selection=selection(tree)); id="metadata")
 visualize!(workspace, MakieView(; items=selection(tree)); id="plot")
 # The view `data` shows the data of the selected items. The rows selected in it make one subitem of
-# each item, whose data the table `part` shows. Every window that shows the data of an item as a
+# each item, whose data the view `part` shows as tables. Every window that shows the data of an item as a
 # table highlights the rows selected in it.
 smart = visualize!(workspace, SmartView(; items=selection(tree)); id="data")
-visualize!(workspace, TableView(; items=selection(smart)); id="part")
+visualize!(workspace, SmartView(TableView(); items=selection(smart)); id="part")
 
 browser = open_browser(workspace)
 while !isinteractive() && isopen(browser)

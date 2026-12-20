@@ -1,5 +1,5 @@
-// The display `text`: a text, read in pieces as it scrolls; bytes as hexadecimal numbers; a single
-// value; or the text that the REPL prints for any other value.
+// The display of a TextView: a text, read in pieces as it scrolls; bytes as hexadecimal numbers; or
+// a single value. The host gives the text that the REPL prints for any other value.
 
 import { display, element } from './data'
 import { cell } from './table'
@@ -7,9 +7,7 @@ import { cell } from './table'
 const TEXT = 1 << 16 // the number of bytes of a text read at once
 const BYTES = 1 << 12 // the number of bytes shown
 
-display('text', {
-  // A structure without fields, such as a function, has nothing else to show.
-  fits: probe => probe.kind === 'text' || probe.kind === 'bytes' || probe.kind === 'scalar' || (probe.kind === 'structure' && probe.total === 0),
+display('TextView', {
   draw(body, { probe, read }) {
     if (probe.kind === 'text') {
       // The text is read in pieces: the next piece follows when the end of the last one scrolls into sight.
@@ -41,15 +39,9 @@ display('text', {
           lines.push(at.toString(16).padStart(8, '0') + '  ' + [...reply.bytes.subarray(at, at + 16)].map(byte => byte.toString(16).padStart(2, '0')).join(' '))
         body.replaceChildren(element('pre', 'value-text', lines.join('\n')), element('div', 'value-note', `${reply.total} bytes`))
       }
-    if (probe.kind === 'scalar') {
-      const shown = cell(probe.value)
-      shown.classList.add('value-scalar')
-      body.replaceChildren(shown)
-      return async () => {}
-    }
-    return async () => {
-      const reply = await read({ mime: 'text/plain' })
-      if (reply.kind === 'representation') body.replaceChildren(element('pre', 'value-text', new TextDecoder().decode(reply.bytes)))
-    }
+    const shown = cell(probe.kind === 'scalar' ? probe.value : null)
+    shown.classList.add('value-scalar')
+    body.replaceChildren(shown)
+    return async () => {}
   },
 })

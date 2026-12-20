@@ -254,6 +254,11 @@ the id. The guide to the runtime interface describes the messages:
 - `write!(window, address, value)` takes a map with `confirmed`, the number of messages that the
   client has applied; `input`, the bytes of a message of the viewer, such as the axis limits after
   a zoom; or `width` and `height`, the new size of the window.
+
+!!! warning "Deprecated"
+    A plot window is the only view whose client reads its output through a protocol of its own,
+    and not as a value of the workspace. Plot views will get an output as every other view has, and
+    `client_window` then goes away. TODO: see the extension of WgpuMakie in DataBrowserPlots.
 """
 function client_window end
 

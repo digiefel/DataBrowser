@@ -103,6 +103,27 @@ Base.set_active_project(joinpath(mktempdir(), "Project.toml"))
         all_items = DataBrowserAPI.output(metadata; columns=["label"])
         page = DataBrowserAPI.output(metadata; range=2:3, columns=["label"], sort="label DESC")
         @test page.total == all_items.total && page.cells.label == sort(all_items.cells.label; rev=true)[2:3]
+
+        # An address continues into its value: a piece of an output, of a state and of an item.
+        @test read(workspace, "view/metadata7/output/total").value == all_items.total
+        @test read(workspace, "view/metadata7/output/names/2").text == "label"
+        @test W.split_address("item/lab%2Frun 1/data/x") == ("item/lab%2Frun 1", ["data", "x"])
+        @test timedwait(() -> !read(workspace, "item/w1/data").working, 20) === :ok
+        @test read(workspace, "item/w1/data").text == "w1"
+        @test read(workspace, "item/w1/metadata/lot").text == "Lw1"
+        @test read(workspace, "view/linked/input/items/w1/metadata/lot").text == "Lw1"
+        @test_throws Exception read(workspace, "item/w9")
+        # A subscriber of a piece wakes only when the piece changes, not at each revision of the value.
+        W.write!(workspace, "view/table/state/widths", Dict("lot" => 200))
+        pieces = Channel{Int}(Inf)
+        W.subscribe(revision -> put!(pieces, revision), workspace, "view/table/state/widths/lot")
+        take!(pieces)
+        W.write!(workspace, "view/table/state/widths", Dict("lot" => 200, "id" => 50))
+        W.write!(workspace, "view/table/state/widths", Dict("lot" => 300))
+        @test take!(pieces) == W.revision(workspace, "view/table/state/widths")
+        @test read(workspace, "view/table/state/widths/lot").value == 300
+        sleep(0.5)
+        @test !isready(pieces)
         # Its kind and the smallest number free among the views of that kind; a view removed in
         # this session keeps its id, for a client that adds it again.
         @test id(W.visualize!(workspace, W.MetadataTable())) == "metadata1"
@@ -175,6 +196,13 @@ end
         @test isempty(readdir(outside))
         W.visualize!(workspace, W.CodeView(; file="plots/a.jl"); id="code")
         @test read(workspace, "view/code/state/file").text == "plots/a.jl"
+        # The output of the code view is the text of its file, and follows the changes of the file.
+        @test read(workspace, "view/code/output").output == "3 + 3\n"
+        shown = Channel{String}(Inf)
+        W.subscribe(_ -> put!(shown, read(workspace, "view/code/output").output), workspace, "view/code/output")
+        @test take!(shown) == "3 + 3\n"
+        W.write!(workspace, "file/plots/a.jl", "4 + 4\n")
+        @test timedwait(() -> isready(shown) && take!(shown) == "4 + 4\n", 10) === :ok
 
         # A view without a label shows the name that its type gives, which follows its states; a
         # written label replaces it, and an empty label brings it back.
@@ -213,7 +241,7 @@ slow_count(picked) = (sleep(0.3); (; count=[length(picked)]))
     try
         W.wait_workspace_idle!(workspace; timeout=20)
         W.visualize!(workspace, W.MetadataTable(); id="table")
-        W.visualize!(workspace, W.TableView(; items=Computed(lots, FixedItems(["w1", "w2"]), Link("table", :selection))); id="lots")
+        W.visualize!(workspace, W.SmartView(; items=Computed(lots, FixedItems(["w1", "w2"]), Link("table", :selection))); id="lots")
         W.write!(workspace, "view/table/selection", ["w1"])
         # Each time the subscriber wakes, it keeps the result that is ready.
         results = Channel{Any}(Inf)
@@ -235,7 +263,7 @@ slow_count(picked) = (sleep(0.3); (; count=[length(picked)]))
         @test last == (; lot=["Lw1", "Lw2"])
 
         # While the output is written more often than the function takes to run, results arrive.
-        W.visualize!(workspace, W.TableView(; items=Computed(slow_count, Link("table", :selection))); id="slow")
+        W.visualize!(workspace, W.SmartView(; items=Computed(slow_count, Link("table", :selection))); id="slow")
         counts = Channel{Any}(Inf)
         W.subscribe(workspace, "view/slow/input/items") do _
             found = read(workspace, "view/slow/input/items")
@@ -291,7 +319,7 @@ end
         W.visualize!(workspace, W.MetadataTable(; items=Link("other", :selection)); id="table")
         W.write!(workspace, "view/table/selection", ["w1"])
         W.write!(workspace, "view/table/state/range", 120:219)
-        W.visualize!(workspace, W.TableView(; items=Computed(lots, FixedItems(["w1"]), Link("table", :selection))); id="lots")
+        W.visualize!(workspace, W.SmartView(; items=Computed(lots, FixedItems(["w1"]), Link("table", :selection))); id="lots")
         W.write!(workspace, "view/table/state/widths", Dict("lot" => 200))
         # The layout has a revision for each write.
         told = Channel{Int}(Inf)

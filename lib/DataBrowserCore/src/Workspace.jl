@@ -65,7 +65,7 @@ import DataBrowserAPI:
     select!,
     selection,
     watch_source
-import DataBrowserAPI: AbstractView, ViewInput, ViewOutput, SelectionOutput, SelectedItems, FixedItems, Link, Computed, kind, output
+import DataBrowserAPI: AbstractView, AbstractDataView, ViewInput, ViewOutput, SelectionOutput, SelectedItems, FixedItems, Link, Computed, kind, output
 
 
 """
@@ -393,6 +393,12 @@ ends it.
 mutable struct Subscription
     const f::Any
     const address::String
+    ## The base of `address`, whose revision the subscription follows (see `split_address`).
+    const base::String
+    ## For an address that continues into a value: the function that gives what the value at
+    ## `address` follows from, and what it gave before the last call of `f`; see `subscribe`.
+    const stamp_of::Any
+    stamp::Any
     ## Under the lock of the views: the last revision given to `f`, and whether a call of `f` runs.
     sent::Int
     running::Bool
@@ -763,7 +769,7 @@ Base.propertynames(::Workspace, private::Bool=false) =
 # for values of its own types in computations and in `databrowser.toml`. These names are public, so
 # their meaning is kept, and unexported, because a project script has no use for them.
 public project, Readiness, CURRENT, WORKING, UNPROCESSED, OUTDATED, FAILED, readiness, valuetype, items,
-    label, processed, current_view, shows!, revision, CODE_CHANGED, stored, function_name, id
+    label, processed, current_view, shows!, revision, CODE_CHANGED, stored, function_name, id, item_address
 
 """
     project(workspace) -> AbstractProject
@@ -940,6 +946,7 @@ include("Workspace/Status.jl")
 include("Workspace/Calls.jl")
 include("Workspace/Values.jl")
 include("Workspace/Views.jl")
+include("Workspace/DataViews.jl")
 include("Workspace/Files.jl")
 include("Workspace/Lists.jl")
 include("Workspace/Orders.jl")

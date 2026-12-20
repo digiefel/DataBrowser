@@ -29,7 +29,11 @@ const WATCH = get(ENV, "SESSION_WATCH_TREE", "1") == "1"
 const OUT = mkpath(joinpath(@__DIR__, "..", "results", "session-$(REAL ? "real" : ITEMS)-$(THREADS)t" *
     (haskey(ENV, "SESSION_TREE_MIB") ? "-tree$(ENV["SESSION_TREE_MIB"])" : "") * (WATCH ? "" : "-unwatched") * (TRACE ? "-trace" : "")))
 const FOLDER = REAL ? dirname(PROJECT) : mktempdir()
-const TREE, DATA = "view/tree/output", "view/data/input/items"
+const TREE, DATA = "view/tree/output", "view/data/output"
+# The address of the output of the data view that shows the data of the item `x` in the view `data`:
+# the address of the output of the view continues into it, with `/` and `%` of the id written as
+# `%2F` and `%25`.
+data_of(x) = "$DATA/items/$(replace(x, "%" => "%25", "/" => "%2F"))/output"
 const PAGE = 99
 if !REAL
     cp(joinpath(@__DIR__, "smooth.jl"), joinpath(FOLDER, "smooth.jl"))
@@ -96,7 +100,7 @@ function show_data(client, x)
     started = time()
     while true
         before = revision(client, DATA)
-        reply = read(client, DATA; path=[x, "data"], rows=[0, 40])
+        reply = read(client, data_of(x); rows=[0, 40])
         if !reply["working"]
             haskey(reply, "table") || REAL || error("The data of $x is no table: $reply")
             return time() - started, reply
@@ -304,7 +308,7 @@ function follow_result(client, x, old; timeout=60)
     started, odd = time(), Ref("")
     while time() - started < timeout
         before = revision(client, DATA)
-        reply = read(client, DATA; path=[x, "data"], rows=[0, 40])
+        reply = read(client, data_of(x); rows=[0, 40])
         ## While the new version is computed, the item can have no data.
         !reply["working"] && haskey(reply, "table") && reply["table"] != old && return time() - started, reply["table"]
         reply["working"] || haskey(reply, "table") || (odd[] = string(reply))
@@ -328,7 +332,7 @@ function redefine(client, host, session, name)
     tell(host, "profile", "profiling")
     started = time()
     tell(host, "redefine src/PUND.jl $name", "redefined")
-    while !read(client, DATA; path=[x, "data"], rows=[0, 40])["working"]
+    while !read(client, data_of(x); rows=[0, 40])["working"]
         time() - started > 30 && return record(session, "edit of $name: never recomputed", nothing)
         sleep(0.005)
     end
@@ -356,7 +360,7 @@ function edit(client, host, session)
     while true
         ## A read of an item that the workspace does not have yet gives an error.
         try
-            read(client, DATA; path=["lab/run$(lpad(ITEMS + 1, 8, '0'))", "data"], rows=[0, 40])["working"] || break
+            read(client, data_of("lab/run$(lpad(ITEMS + 1, 8, '0'))"); rows=[0, 40])["working"] || break
         catch error
             error isa ErrorException && occursin("no item", error.msg) || rethrow()
         end

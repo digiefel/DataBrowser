@@ -135,6 +135,7 @@ what it shows. [Views](views.md) explains how to declare a view and where its in
 
 ```@docs
 DataBrowserAPI.AbstractView
+DataBrowserAPI.AbstractDataView
 DataBrowserAPI.kind
 DataBrowserAPI.output
 DataBrowserAPI.ViewInput

@@ -99,8 +99,8 @@ needs only its Julia code in a client that has a Makie backend (section 7).
 
 | | Workspace view | Data view |
 | --- | --- | --- |
-| Supertype | `AbstractView` | `AbstractDataView` (new) |
-| The author defines | `output(workspace, view)`, today | `output(data, view)` |
+| Supertype | `AbstractView` | `AbstractDataView`, today |
+| The author defines | `output(workspace, view)`, today | `output(data, view)`, today |
 | It can use | all of the workspace | its own fields and one value |
 | A script opens it with | `visualize!(workspace, view)` | `visualize!(workspace, SmartView(view; items))` |
 | Core computes its output again when | its fields, its code or its items change (section 3.6) | its state, its code or the value changes |
@@ -183,44 +183,16 @@ selection of the tree: a click on an item in the graph also selects it in the tr
 then shows the links of that item. The client calculates where the items go, so dragging one needs no
 call to Julia. `count` limits the size of the graph, even when a group has a million members.
 
-### 2.4 Data views
+### 2.4 Data views with state
 
-A `SmartView` holds the items, what is selected in their data, and the data views that the person
-chose:
-
-```julia
-Base.@kwdef struct SmartView <: AbstractView
-    items::Union{Vector{String},Computation} = String[]
-    selection::Vector{SubItem} = SubItem[]   # the parts selected in the data of each item
-    views::Dict{String,AbstractDataView} = Dict{String,AbstractDataView}()   # by the name of a type of data
-    first::Int = 1                   # the first item to show
-    count::Int = 20                  # the largest number of items to show
-end
-SmartView(view::AbstractDataView; options...) = SmartView(; views=Dict("Any" => view), options...)
-```
-
-For each value, it uses the view saved in `views` under the name of the value's type. If there is
-none, it uses the one saved under `"Any"`, and otherwise the default. So
-`SmartView(TableView(); items=selection(tree))` shows every item as a table, and `SmartView` lets a
-person pick another view for one type. Each choice includes the state of the view, such as its zoom,
-which all values of that type in the window share. The view picker lists the views that have a method
-for the value. If a saved view has no method for a new value, its section says so and offers the
-picker.
-
-The default view comes from a function with one method for each type of data. Julia uses the same
-pattern when `IndexStyle(array)` chooses how to index an array: a call to the abstract type returns
-a concrete value.
-
-```julia
-AbstractDataView(data) = showable("image/png", data) ? ImageView() :
-    showable("text/html", data) ? PageView() : StructureView()
-AbstractDataView(::Tables.Columns) = TableView()
-AbstractDataView(::AbstractArray) = TableView()
-AbstractDataView(::Union{AbstractString,Number,Symbol,Nothing,Missing}) = TextView()
-```
-
-Core defines these methods. A package can add one for its own type of data, and a project's script
-can add one for any type, because it has the last word on that project's defaults.
+Today a `SmartView` chooses a data view for each value, as the docstrings of `SmartView` and
+`AbstractDataView` describe, and the data views that DataBrowser provides have no fields: the output
+is the value, or a cast of it, and a client reads it in parts with the keywords of `read`, such as
+`rows` and `ranges`. In this proposal, a data view has state that says which part of the value to
+return, so its `output` does the slicing and those keywords go (section 8). Each choice that the
+`SmartView` saves in `views` includes the state of the view, such as its zoom, which all values of
+that type in the window share. If a saved view has no method for a new value, its section says so
+and offers the picker.
 
 Tables need one more rule, because Julia has no common supertype for them. Tables.jl, which Core
 already uses, has the type `Tables.Columns`, which wraps any table and reads it by column. When data
@@ -230,7 +202,7 @@ table once, when it loads its data. `TableView` therefore works with a `DataFram
 tuples and every other Tables.jl table. `PageView`, whose method has no type on its argument, gets
 the original `DataFrame`, with its own HTML.
 
-Here are the data parts of four more views:
+Here are four data views with state:
 
 ```julia
 Base.@kwdef struct TableView <: AbstractDataView
@@ -295,14 +267,12 @@ computations (section 3), and section 7 lists the names used in JavaScript. Thes
 
 | New name | Why it is needed |
 | --- | --- |
-| `AbstractDataView`, and a method of it for data | sets apart the two methods of `output`, and gives the default view for a type of data |
 | `GraphView`, `SignalView`, `MeshView` | new types of view; the other view types exist today |
-| the state fields shown above, and `SmartView(view; options...)` | hold what a window asks for; the constructor is like `GraficoView(plot; items)` today |
+| the state fields shown above | hold what a window asks for |
 | `output(data, view)` | the method of a data view, which the view author defines, beside `output(workspace, view)` of today |
 | `workspace[input]` | a new method that returns the value of an input, for use in a workspace view: the items as `workspace[ids]` gives them, or the result of the computation that the input names |
 | `members(workspace, id)` | a new method, which returns the ids of the members of a group from Core's tables, without loading data. `groups(workspace, id)` exists today, but is internal; it becomes public |
 | `write!(tree; state...)`, `subscribe(f, tree)` | new methods for the `ViewHandle` that `visualize!` returns, here called `tree`, so that a script or a Julia client needs no addresses, as `output(tree; state...)` today |
-| `"view/<id>/data/<item id>"` | the address of the output for one value in a `SmartView`. The address `"view/<id>/output"` exists today. |
 
 `workspace[input]` waits for its items, as `workspace[ids]` does. It leaves out items that failed,
 so that one failed item does not hide the others, and Core sends the names of the failed items and
@@ -413,7 +383,7 @@ data of the item `run 12`.
    (section 5). If the range has changed, DBLive sends this message. The example writes it as JSON:
 
    ```json
-   {"op": "read", "request": 12, "replaces": 11, "address": "view/data/data/run 12",
+   {"op": "read", "request": 12, "replaces": 11, "address": "view/data/output/items/run 12/output",
     "state": {"from": 49283072, "to": 51380224, "pieces": 8000}, "known": "9f3c"}
    ```
 
@@ -439,9 +409,9 @@ data of the item `run 12`.
 
 For a workspace view, the address ends with `output`, step 4 does not load any data, and the worker
 calls `output(workspace, view)`. Scripts and Julia clients follow the same path through
-`output(tree; first=101, count=50)`, without messages. `read(workspace, address; path, state)` does
-the same with an address. Its existing keyword `path` still opens a value inside the data, such as
-a field of a struct.
+`output(tree; first=101, count=50)`, without messages. `read(workspace, address; state)` does
+the same with an address, which continues into a value inside the data, such as a field of a
+struct, as it does today.
 
 ### 3.5 Where output is computed
 
@@ -457,7 +427,7 @@ and DBLive sends the request again for each subscription:
 
 | Address | Its revision goes up after a change of |
 | --- | --- |
-| `"view/<id>/data/<item id>"` | the value, the view used for it, its saved state or its code |
+| `"view/<id>/output/items/<item id>/output"` | the value, the view used for it, its saved state or its code |
 | `"view/<id>/output"`, with inputs | the items of an input, the result of a computation that is an input, the fields of the view or its code |
 | `"view/<id>/output"`, without inputs | any item or tag in the workspace, or the fields of the view or its code |
 
@@ -916,19 +886,17 @@ DBLive. Signing in to the site happens in the web view, whose profile keeps it.
 
 | Where | Change | Deleted |
 | --- | --- | --- |
-| DataBrowserAPI | `AbstractDataView` and its default method | `kind`, `cast`, `ViewInput`, `FixedItems`, `SelectedItems`, `Link`, `Computed`, `SelectionOutput`, `ViewOutput` |
-| Core | `output` methods for its data views; the address `computation/<key>` of each computation that a view or a client uses, the address `computations` and the request `computation.add`; the address for data; `workspace[input]`, and `members` and `groups` as described above; conditions in Julia, `search`, and named functions in SQL; values for views kept up to a total size, and wrapped once as a table if they are one; an end to waits for replaced reads | reading an input by its address; the keywords of `read` that slice values or turn them into others (`rows`, `columns`, `ranges`, `mime` and `as`), and `part`, which does the slicing, where workspace addresses don't use them; the separate code for each type of input; the fields `items` and `selection` of `TableView`, and `items` of the other views that show data; `expanded` of `SmartView`, which its `StructureView` keeps instead |
+| DataBrowserAPI | | `kind`, `cast`, `ViewInput`, `FixedItems`, `SelectedItems`, `Link`, `Computed`, `SelectionOutput`, `ViewOutput` |
+| Core | state for its data views; the address `computation/<key>` of each computation that a view or a client uses, the address `computations` and the request `computation.add`; `workspace[input]`, and `members` and `groups` as described above; conditions in Julia, `search`, and named functions in SQL; values for views kept up to a total size, and wrapped once as a table if they are one; an end to waits for replaced reads | reading an input by its address; the keywords of `read` that slice values or turn them into others (`rows`, `columns`, `ranges`, `mime` and `as`), and `part`, which does the slicing, where workspace addresses don't use them; the separate code for each type of input; `expanded` of `SmartView`, which its `StructureView` keeps instead |
 | the host | `state`, `replaces`, `known` and `unchanged`; replies to writes; typed arrays and figures in any output | |
 | DataBrowserPlots and Grafico | the state `mime` of `MakieView` and `GraficoView`; `results` | the state field `plots` |
-| DBLive | `view` with its functions, for module and page mods; `export` and `commands` of a mod; extensions for other web apps; a picker for data views and one for conditions | `display`, `fits`, `as` and the empty read that tries out each value; the limit of 20 items, because `SmartView` reads them in pages |
+| DBLive | `view` with its functions, for module and page mods; `export` and `commands` of a mod; extensions for other web apps; a picker for conditions | `display` and the empty read that learns the kind of each output |
 
 The existing functions `visualize!`, `select!`, `selection` and selections of
 parts of data still work as they do today. `SmartView` still highlights selected data, through the
-existing read of subitems at its data address, and sends the indices that the person selects. In a
-`SmartView`, the id of a section is the id of its item, or empty when a computation gives a single
-value. `write!(workspace, "view/<id>", state)` changes several state fields at once, and
-`write!(workspace, "view/<id>/data/<item id>", state)` changes the view saved for that type of data.
-If the view is still the default, the write saves it under the name of that type. In
+existing read of `item/<id>/subitems`, and sends the indices that the person selects.
+`write!(workspace, "view/<id>", state)` changes several state fields at once, and a write to
+`view/<id>/state/views/<type>` changes the state of the data view saved for that type of data. In
 `viewtypes`, the column `kind` goes away and data views are added. A person who picks a data view in
 `New view` gets a `SmartView` that uses it. In the window, `TreeView` uses the column names of
 `columns`, and a command such as "select the members" reads only the ids with

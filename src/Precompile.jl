@@ -40,7 +40,7 @@ function _precompile_browser(workspace, ids)::Nothing
     messages = Dict{String,Any}[
         (Dict("op" => "subscribe", "address" => address) for address in
             ("views", "layout", "status", "failed", "inbox", "view/tree/output", "view/tree/selection",
-             "view/tree/state/expanded", "view/metadata/output", "view/data/input/items"))...,
+             "view/tree/state/expanded", "view/metadata/output", "view/data/output"))...,
         (Dict("op" => "read", "address" => address) for address in
             ("layout", "views", "status", "types", "view/tree/state/range", "view/tree/state/expanded",
              "view/tree/state/failed", "view/tree/selection", "view/metadata/state/range",
@@ -63,10 +63,12 @@ function _precompile_browser(workspace, ids)::Nothing
         Dict("op" => "write", "address" => "view/metadata/state/sort", "value" => "label DESC"),
         Dict("op" => "read", "address" => "view/metadata/state/sort"),
         Dict("op" => "read", "address" => "view/metadata/output", "range" => [0, 50], "columns" => ["id", "readiness", "label"], "sort" => "label DESC"),
-        Dict("op" => "read", "address" => "view/data/input/items", "range" => [0, 20], "columns" => ["id", "label"]),
-        (Dict("op" => "read", "address" => "view/data/input/items", "path" => [id], "rows" => [0, 0],
+        ## The SmartView: its items, then the entry of each item and a read of no part of its output.
+        Dict("op" => "read", "address" => "view/data/output"),
+        (Dict("op" => "read", "address" => "view/data/output/items/$(DataBrowserCore.Workspace.escape_word(id))") for id in first_ids)...,
+        (Dict("op" => "read", "address" => "view/data/output/items/$(DataBrowserCore.Workspace.escape_word(id))/output", "rows" => [0, 0],
             "ranges" => [[0, 0]], "range" => [0, 0], "fields" => [0, 0]) for id in first_ids)...,
-        Dict("op" => "read", "address" => "view/data/input/items", "path" => [first(filter(id -> endswith(id, ".csv"), ids)), "subitems"]),
+        Dict("op" => "read", "address" => DataBrowserCore.Workspace.item_address(first(filter(id -> endswith(id, ".csv"), ids))) * "/subitems"),
     ]
     ## A page gives each message a number, and a read the fields that name its part in `part`.
     for (id, message) in enumerate(messages)
