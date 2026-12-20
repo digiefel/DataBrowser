@@ -168,7 +168,7 @@ item, with a color for each value of the metadata `star`:
 
 ```julia
 using Makie, Grafico
-plot = @plot mapping(:data.time, :data.brightness; color = :star) begin
+plot = @plot mapping(:data.time, :data.brightness; color = binned(:star)) begin
     visual(Scatter; markersize = 4)
 end
 visualize!(workspace, GraficoView(plot; items=selection(tree)); id="brightness")

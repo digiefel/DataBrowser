@@ -93,10 +93,10 @@ workspace = open_workspace(project; cache=false)
 wait_workspace_idle!(workspace)
 all_stars = sort(filter(x -> endswith(x, ".csv"), items(workspace)))
 
-over_time = @plot mapping(:data.time => "Time (days)", :data.brightness => "Brightness"; color = :star => "Star") begin
+over_time = @plot mapping(:data.time => "Time (days)", :data.brightness => "Brightness"; color = binned(:star) => "Star") begin
     visual(Scatter; markersize = 4)
 end
-one_orbit = @plot mapping(:data.phase => "Part of the orbit", :data.flat => "Brightness"; color = :star => "Star") begin
+one_orbit = @plot mapping(:data.phase => "Part of the orbit", :data.flat => "Brightness"; color = binned(:star) => "Star") begin
     visual(Scatter; markersize = 5, alpha = 0.5)
 end
 planets = @plot mapping(:period => "Period (days)", :radius => "Radius of the planet / radius of the star") begin

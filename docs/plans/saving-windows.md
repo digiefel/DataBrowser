@@ -10,7 +10,7 @@ rule decides which of them wins. This page describes the problem and the questio
 A script adds a plot and places its window:
 
 ```julia
-plot = @plot mapping(:data.time, :data.brightness; color = :star) begin
+plot = @plot mapping(:data.time, :data.brightness; color = binned(:star)) begin
     visual(Scatter; markersize = 4)
 end
 visualize!(workspace, GraficoView(plot); id="time", label="Brightness")

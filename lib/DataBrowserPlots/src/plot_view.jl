@@ -61,7 +61,7 @@ for each value of the metadata `star`. A plot with data of its own, such as `dat
 that data in place of the items:
 
 ```julia
-plot = @plot mapping(:data.time, :data.brightness; color = :star) begin
+plot = @plot mapping(:data.time, :data.brightness; color = binned(:star)) begin
     visual(Scatter; markersize = 4)
 end
 visualize!(workspace, GraficoView(plot; items=selection(tree)); id="brightness")

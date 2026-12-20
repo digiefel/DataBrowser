@@ -110,7 +110,7 @@ const windows_under_test = Ref{Any}()
         ## The first edit writes the code to a new file.
         @test timedwait(() -> file() == "plots/plot.jl" && occursin("visual(Scatter)", code()), 60) === :ok
         @test DataBrowserPlots.read_plot_file(workspace, file()) isa Grafico.Graphic
-        @test occursin("mapping(:data.x, :data.y)", code())
+        @test occursin("mapping(x = :data.x, y = :data.y)", code())
         sleep(1)
         @test state() == "drawn"
         @test figure() == drawn

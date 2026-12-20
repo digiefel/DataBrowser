@@ -576,10 +576,10 @@ Views are declared in Julia and drawn by the renderers of each client. [Views](v
 
 - [x] `@plot header begin ... end` declares one panel: a header that every layer shares, and one
   layer per line. Named layers, whose results later lines use, remain open.
-- [x] `fit(curve, starts) * visual(Lines)` fits a curve to the header's points, once for each
-  group of its categorical roles, and draws it on the header's axes and roles. Each group is a
-  `Computation` of the workspace, which computes it again when one of its items changes;
-  `name = fit(...)` keeps the results for later lines.
+- [x] `apply(columns => f) * visual(Lines)` calls a Julia function on the header's points, once
+  for each group of its categorical roles, and draws its result on the header's axes and roles.
+  Each group is a `Computation` of the workspace, which computes it again when one of its items
+  or the function's code changes.
 - [x] `scales(color = ...)` and `legend(color = "$(:Chip): Rc = $(contacts.Rc) Ω")` lines in
   `@plot`. The legend has a section per role; roles share a section when one determines the
   others; `legend(merge = (:color, :linestyle))` or `merge = true` merges them on request. A text

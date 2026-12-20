@@ -1,6 +1,6 @@
 using CSV
 using DataFrames: DataFrame, nrow
-using Grafico: @plot, mapping, visual
+using Grafico: @plot, binned, mapping, visual
 
 # A project for the precompile workload, on the CSV files of `PRECOMPILE_FIXTURES`. The functions of
 # a user's project compile when the project first runs; this project runs the package code around
@@ -99,7 +99,7 @@ end
 # Open a plot window that draws a plot of the selected items, as DataBrowserLive does, so that the
 # first plot of a session comes from compiled code.
 function _precompile_plot(workspace)::Nothing
-    plot = @plot mapping(:data.Current_A => "Current (A)", :data.VoltageHigh_V; color = :filename) begin
+    plot = @plot mapping(:data.Current_A => "Current (A)", :data.VoltageHigh_V; color = binned(:filename)) begin
         visual(WgpuMakie.Makie.Scatter; markersize = 4)
     end
     visualize!(workspace, GraficoView(plot; items=selection(views(workspace)["tree"])); id="plot")
