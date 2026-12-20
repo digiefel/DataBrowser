@@ -1,11 +1,14 @@
-// The declaration is in Julia: kind :plot, input items, state plot and plots.
-// The state `plot` holds a plot made by `@plot`, or the label of a registered plot. The state
-// `plots` holds the labels of the registered plots that fit the items, and the command
-// `plot.choose` writes the one that the user picks among them to the state `plot`. The picker also
-// offers a new plot made by `@plot`, which the host makes with the request `plot.new`, and which the
-// user builds in the plot editor of the viewer. The state `file` holds the path of the file whose code
-// makes the plot, such as `plots/plot.jl`, and the button `Code` opens a code view of that file beside
-// the window.
+// The declarations are in Julia: kind :makie, input items, state plot, plots and limits; kind
+// :grafico, input items, state plot, file and limits. Both views show a Makie figure.
+//
+// A MakieView shows a plot that the project gives for the type of its items. Its state `plots`
+// holds the labels of the plots that fit the items, and the command `plot.choose` writes the one
+// that the user picks among them to the state `plot`.
+//
+// A GraficoView shows a plot made by `@plot`, which the user builds in the plot editor of the
+// viewer. Its state `file` holds the path of the file whose code makes the plot, such as
+// `plots/grafico1.jl`, and the button with the name of the file opens a code view of that file
+// beside the window.
 //
 // Each window that shows the view is a plot window of the host, with a figure of its own. The
 // host makes the messages that draw the figure, and the viewer of WgpuMakie draws them:
@@ -18,8 +21,8 @@
 import { openViewer } from '../viewer/viewer.js'
 import { commands } from './commands'
 import { pick } from './picker'
-import { renderer } from './renderer'
-import { whole } from './runtime'
+import { renderer, type View } from './renderer'
+import { whole, type Runtime } from './runtime'
 
 // For each plot on screen, the function that opens the picker of its plots.
 const choosers = new WeakMap<Element, () => void>()
@@ -30,13 +33,58 @@ commands.set('plot.choose', {
   run: () => choosers.get(document.querySelector('db-window.focused .plot')!)?.(),
 })
 
-export default renderer('plot', (el, rt, view) => {
+// The button that opens the picker of the plots of a MakieView.
+function makie(el: HTMLElement, rt: Runtime, view: View): HTMLElement {
   const chosen = document.createElement('button')
+  chosen.className = 'choose'
   chosen.dataset.command = 'plot.choose'
+  // The host draws the plot of the state `plot`, or the first plot that fits while the state is empty.
+  let plots: string[] = []
+  let plot = ''
+  const label = () => (chosen.textContent = (plot ? plots.find(value => value === plot) : plots[0]) ?? 'No plot')
+  rt.subscribe(view.state.plots, async () => {
+    plots = [...(whole(await rt.read(view.state.plots)) ?? [])].map(String)
+    label()
+  })
+  rt.subscribe(view.state.plot, async () => {
+    const reply = await rt.read(view.state.plot)
+    plot = reply.kind === 'text' ? reply.text : ''
+    label()
+  })
+  choosers.set(el, () =>
+    pick(
+      'Plot',
+      plots.map(value => ({ label: value, value })),
+      value => rt.write(view.state.plot, value),
+    ),
+  )
+  return chosen
+}
+
+// The button with the name of the file of a GraficoView, which opens the code of the file beside
+// the window. A view gets its file at the first edit in the plot editor.
+function grafico(el: HTMLElement, rt: Runtime, view: View): HTMLElement {
   const code = document.createElement('button')
-  code.className = 'code'
-  code.textContent = 'Code'
   code.title = 'Show the code of the plot'
+  let file = ''
+  rt.subscribe(view.state.file, async () => {
+    const reply = await rt.read(view.state.file)
+    file = reply.kind === 'text' ? reply.text : ''
+    code.textContent = file.split('/').at(-1)!
+    code.hidden = !file
+  })
+  code.onclick = event => {
+    event.stopPropagation()
+    el.dispatchEvent(new CustomEvent('db-open', { bubbles: true, detail: { kind: 'code', settings: { file } } }))
+  }
+  return code
+}
+
+renderer('makie', (el, rt, view) => draw(el, rt, view, makie(el, rt, view)))
+renderer('grafico', (el, rt, view) => draw(el, rt, view, grafico(el, rt, view)))
+
+// Draw the figure of the view in `el`, below `button` and the status, with a spinner while it loads.
+function draw(el: HTMLElement, rt: Runtime, view: View, button: HTMLElement) {
   const status = document.createElement('span')
   const figure = document.createElement('div')
   // A spinner in the middle of the figure while the host draws it.
@@ -45,52 +93,7 @@ export default renderer('plot', (el, rt, view) => {
   loading.title = 'Loading'
   loading.hidden = true
   el.classList.add('plot')
-  el.append(chosen, code, status, figure, loading)
-
-  // The host draws the plot of the state `plot`, or the first plot that fits while the state is empty.
-  let plots: string[] = []
-  let plot = ''
-  let grafico = false // whether the state `plot` holds a plot made by `@plot`
-  let file = '' // the file of the plot, which the host draws in place of the state `plot`
-  const label = () => {
-    chosen.textContent = file
-      ? file.split('/').at(-1)!
-      : grafico ? 'Grafico plot' : ((plot ? plots.find(value => value === plot) : plots[0]) ?? 'No plot')
-    code.hidden = !file
-  }
-  rt.subscribe(view.state.file, async () => {
-    const reply = await rt.read(view.state.file)
-    file = reply.kind === 'text' ? reply.text : ''
-    label()
-  })
-  // The window that shows the code opens beside this one.
-  code.onclick = event => {
-    event.stopPropagation()
-    el.dispatchEvent(new CustomEvent('db-open', { bubbles: true, detail: { kind: 'code', settings: { file } } }))
-  }
-  rt.subscribe(view.state.plots, async () => {
-    plots = [...(whole(await rt.read(view.state.plots)) ?? [])].map(String)
-    label()
-  })
-  rt.subscribe(view.state.plot, async () => {
-    const reply = await rt.read(view.state.plot)
-    grafico = reply.kind !== 'text'
-    plot = reply.kind === 'text' ? reply.text : ''
-    label()
-  })
-  const NEW = { new: true }
-  choosers.set(el, () =>
-    pick<string | typeof NEW>(
-      'Plot',
-      [...plots.map(value => ({ label: value, value })), { label: 'New Grafico plot', value: NEW }],
-      value => {
-        if (value === NEW) return rt.request(address, 'plot.new')
-        // A registered plot takes the place of the file.
-        rt.write(view.state.file, '')
-        rt.write(view.state.plot, value)
-      },
-    ),
-  )
+  el.append(button, status, figure, loading)
 
   const address = `plot/${crypto.randomUUID()}`
   // The size of the figure: the part of the window that the viewer leaves to it, or the whole window
@@ -172,4 +175,4 @@ export default renderer('plot', (el, rt, view) => {
     if (!viewer) rt.write(`${address}/size`, size())
   })
   observer.observe(figure)
-})
+}

@@ -13,7 +13,7 @@ A script adds a plot and places its window:
 plot = @plot mapping(:data.time, :data.brightness; color = :star) begin
     visual(Scatter; markersize = 4)
 end
-visualize!(workspace, PlotView(plot); id="time", label="Brightness")
+visualize!(workspace, GraficoView(plot); id="time", label="Brightness")
 write!(workspace, "layout", (; id="w-time", view="time"))
 open_browser(workspace)
 ```

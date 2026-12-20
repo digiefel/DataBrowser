@@ -52,7 +52,7 @@ from a script. This page makes the computation the one way in which Core works o
 | find items, or see how items are linked | a `TreeView`, a `GraphView`, or other workspace views |
 | see the data of one or more items, each in its own section | a `SmartView`, which chooses a data view for each value; the user can pick another one for each type of data |
 | see the metadata of all or selected items | a `MetadataTable` |
-| plot items together, from their data and metadata | a `PlotView` |
+| plot items together, from their data and metadata | a `MakieView` or a `GraficoView` |
 | see several items in any other way, such as in one table | a function that combines them, or a workspace view (section 6) |
 | see something in a new way | a view that they or an agent write, which appears when its files are saved |
 
@@ -297,7 +297,7 @@ computations (section 3), and section 7 lists the names used in JavaScript. Thes
 | --- | --- |
 | `AbstractDataView`, and a method of it for data | sets apart the two methods of `output`, and gives the default view for a type of data |
 | `GraphView`, `SignalView`, `MeshView` | new types of view; the other view types exist today |
-| the state fields shown above, and `SmartView(view; options...)` | hold what a window asks for; the constructor is like `PlotView(plot; items)` today |
+| the state fields shown above, and `SmartView(view; options...)` | hold what a window asks for; the constructor is like `GraficoView(plot; items)` today |
 | `output(data, view)` | the method of a data view, which the view author defines, beside `output(workspace, view)` of today |
 | `workspace[input]` | a new method that returns the value of an input, for use in a workspace view: the items as `workspace[ids]` gives them, or the result of the computation that the input names |
 | `members(workspace, id)` | a new method, which returns the ids of the members of a group from Core's tables, without loading data. `groups(workspace, id)` exists today, but is internal; it becomes public |
@@ -662,20 +662,11 @@ values that it keeps by their total size in bytes. Today, it limits their number
 
 ## 6. Plots, and how items and metadata combine
 
-### 6.1 The plot view
+### 6.1 The plot views
 
-`PlotView` is a workspace view. A plot takes several items, uses both their data and their metadata,
-and runs its fits in the workspace, so it needs the workspace. Its Julia part is:
-
-```julia
-Base.@kwdef struct PlotView <: AbstractView
-    items::Union{Vector{String},Computation} = String[]
-    plot::Union{String,Graphic} = ""            # as today: a label, or a plot made by `@plot`
-    limits::Vector{Vector{Float64}} = []        # for each axis: x from, x to, y from, y to; empty is automatic
-    mime::String = ""                           # with a MIME type, return the bytes of a file instead
-end
-PlotView(plot::Graphic; options...) = PlotView(; plot, options...)
-```
+`MakieView` and `GraficoView` are workspace views. A plot takes several items, uses both their data
+and their metadata, and runs its fits in the workspace, so it needs the workspace. Each view gains
+the state `mime`: with a MIME type, its `output` returns the bytes of a file instead of a figure.
 
 Its `read` does what a plot window does today. It finds the plot from the types of the items, without
 loading their data, calls the existing `Grafico.figure(plot, workspace, ids)`, and applies `limits`
@@ -688,9 +679,9 @@ that can write it, such as CairoMakie for SVG.
 - `@plot` is for the person using the app or an agent. It maps data and metadata without any code
   for each project: `@plot mapping(:data.time, :data.brightness; color = :star)` colors each item by
   its metadata value `star`.
-- `register_plot!` is for a project author who writes plots for one type of item. Its functions
+- `item_plots`, or `register_plot!` of DataBrowserRecipes, is for a project author who writes plots for one type of item. Their functions
   `setup` and `draw` still get data and metadata. They never become methods of a view, and
-  `PlotView` lists them.
+  `MakieView` lists them.
 
 The figure waits for every item that did not fail, so that it does not fit and draw again after
 each one. Until then, the window keeps its last figure. The client zooms and pans a figure itself and then writes its limits. DBLive reads
@@ -737,7 +728,7 @@ same curve function.
 | each value in its own section | nobody | `SmartView` |
 | one value made from several items, with or without metadata | the person or project author | a computation (section 3.1), shown in a `SmartView` |
 | several items in one drawing, with only what is on screen | view author | a workspace view, which can call the `read` of a data view |
-| a plot of items | the person or project author | `PlotView`, with `@plot` or `register_plot!` |
+| a plot of items | the person or project author | `GraficoView` with `@plot`, or `MakieView` with `register_plot!` |
 
 For example, the function `together` of section 3.1 makes one table from data and metadata, where
 each value of `brightness` gets its item's value of `star`:
@@ -888,7 +879,7 @@ their own language, and a Julia client gets the output itself.
 ### 7.3 Makie and other clients
 
 When output has a Makie figure, the host keeps it for that window and sends the messages of
-WgpuMakie, as it does today for a `PlotView`. The viewer of WgpuMakie in DBLive draws the figure and
+WgpuMakie, as it does today for a `MakieView` or a `GraficoView`. The viewer of WgpuMakie in DBLive draws the figure and
 handles zooming and panning itself. Plot windows keep these messages, and only the source of the
 figure changes: a `read`. A view whose output is a figure, or has one under `figure`,
 needs no mod: DBLive shows the figure. A Julia client shows it in its own Makie backend.
@@ -929,7 +920,7 @@ DBLive. Signing in to the site happens in the web view, whose profile keeps it.
 | DataBrowserAPI | `AbstractDataView` and its default method | `kind`, `cast`, `ViewInput`, `FixedItems`, `SelectedItems`, `Link`, `Computed`, `SelectionOutput`, `ViewOutput` |
 | Core | `output` methods for its data views; the address `computation/<key>` of each computation that a view or a client uses, the address `computations` and the request `computation.add`; the address for data; `workspace[input]`, and `members` and `groups` as described above; conditions in Julia, `search`, and named functions in SQL; values for views kept up to a total size, and wrapped once as a table if they are one; an end to waits for replaced reads | reading an input by its address; the keywords of `read` that slice values or turn them into others (`rows`, `columns`, `ranges`, `mime` and `as`), and `part`, which does the slicing, where workspace addresses don't use them; the separate code for each type of input; the fields `items` and `selection` of `TableView`, and `items` of the other views that show data; `expanded` of `SmartView`, which its `StructureView` keeps instead |
 | the host | `state`, `replaces`, `known` and `unchanged`; replies to writes; typed arrays and figures in any output | `plot.open` for the id of a view: a plot window now opens for a figure |
-| DataBrowserPlots and Grafico | `PlotView` as a view with a `output` method, its `limits` and `mime`; `results` | the state field `plots` |
+| DataBrowserPlots and Grafico | the state `mime` of `MakieView` and `GraficoView`; `results` | the state field `plots` |
 | DBLive | `view` with its functions, for module and page mods; `export` and `commands` of a mod; extensions for other web apps; a picker for data views and one for conditions | `display`, `fits`, `as` and the empty read that tries out each value; the limit of 20 items, because `SmartView` reads them in pages |
 
 The existing functions `visualize!`, `select!`, `selection` and selections of
@@ -1016,11 +1007,42 @@ These smaller variants of the proposed model were also considered:
 
 ## 10. Choices to make
 
-1. **Metadata in data views.** This proposal gives them none, because that keeps them the easiest to
-   write. A view that shows data with metadata is a workspace view, or uses a function that puts
-   metadata in its data. If most views made on the spot need metadata, it may be worth adding it to
-   data views after all.
-2. **Zoom and scrolling between items.** In this proposal, all values of the same type in a
+1. **How a plot gets the data and the metadata of several items.** Take a plot of the I–V sweeps
+   of the selected devices: one line for each item, from its data, with a color for each value of
+   its metadata `device`. Its author wants to write only this, with plain Julia values:
+
+   ```julia
+   draw(sweeps, devices)    # sweeps: the data of each item, any Julia value; devices: its metadata
+   ```
+
+   Neither kind of view gives that:
+
+   | | gets | handles by itself |
+   | --- | --- | --- |
+   | data view, `output(data, view)` | the data of one item | nothing |
+   | workspace view, `output(workspace, view)` | the whole workspace | which items are computed, running or failed; asking for the others; loading their data; keeping it in the cache |
+
+   This is a fault of the contract. Because neither kind fits, the plot views had to become
+   workspace views, and DataBrowserPlots now copies what Core does for the other views (its
+   `fitting`). The open question is how a view asks for the data and the metadata of several
+   items, and only the parts it uses, while Core does the waiting and the loading.
+2. **Who draws a view, the host or the client.** Today the two draw differently:
+
+   ```text
+   plot:   Julia host: data ──▶ Makie figure ──▶ WgpuMakie messages ──▶ client: viewer draws them
+           zoom, hover, plot editor: in the viewer, and each zoom or edit goes back to the host
+   table:  Julia host: data ──▶ client: renderer in TypeScript draws the rows
+           scrolling: in the client, which reads the next rows from the host
+   ```
+
+   A view drawn by the host is one Julia function, but every interaction that changes it waits for
+   the host, and each window needs a figure of its own in the host (the addresses `plot/<id>`). A
+   view drawn by the client answers at once, but its author writes it in the client's language, for
+   each client, and the host has to send it its values in a form that client reads. Neither fits
+   every view: an I–V plot with fits wants Julia, a table of a million rows wants to scroll in the
+   client. The open question is how one view contract covers both, and how an author chooses
+   without writing a view twice.
+3. **Zoom and scrolling between items.** In this proposal, all values of the same type in a
    `SmartView` share them. They stay as they are when another item is selected, which helps to
    compare similar signals or images. The other choice is to save them for each item. Each one then
    opens where the person left it, but the settings file grows with each item viewed.
