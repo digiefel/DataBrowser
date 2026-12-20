@@ -243,8 +243,8 @@ queue of functions on the workspace (`post!` enqueues and returns at once; `onbo
 and waits for the return value). At the start of every `pass!`, the bookkeeper drains the inbox and
 runs those functions in order before processing finished worker jobs.
 
-Every table column is a `Column{T}(default)`, which stores cells in fixed-size pages of 4,096
-(`2^12`) elements that stay in place once allocated. When a write extends past the current pages,
+Every table column is a `Column{T}(default)`, which stores cells in fixed-size pages of elements that
+stay in place once allocated. When a write extends past the current pages,
 `setindex!` allocates a new outer `Memory` array of page references, copies existing page pointers
 into it, allocates new default-filled pages, and swaps `@atomic column.pages` with `:release`
 ordering. Any task can therefore read `column[key]` with a single `:acquire` load while the
@@ -264,11 +264,11 @@ Each worker communicates with the bookkeeper through three single-producer, sing
 queues backed by preallocated `Memory` buffers with cache-line-padded atomic `head` and `tail`
 counters:
 
-- `jobs::Ring{Job}` (capacity 64): jobs pushed by the bookkeeper (up to `DEPTH = 32` in flight per
-  worker) and popped by the worker;
-- `done::Ring{Done}` (capacity 128): completion summaries pushed by the worker and popped by the
+- `jobs::Ring{Job}`: jobs pushed by the bookkeeper (a bounded number in flight per worker) and
+  popped by the worker;
+- `done::Ring{Done}`: completion summaries pushed by the worker and popped by the
   bookkeeper;
-- `outs::Ring{Out}` (capacity 4,096): described output items pushed by the worker for `READ`,
+- `outs::Ring{Out}`: described output items pushed by the worker for `READ`,
   `PROCESS`, `GROUP`, and `MEMBER` jobs (`done.outputs` tells the bookkeeper how many `Out` entries
   belong to each `Done`; once `outs` fills during a job returning thousands of items, remaining
   `Out` descriptions travel in `done.more` so the worker finishes without waiting on the bookkeeper).
@@ -708,7 +708,7 @@ A workspace separates the catalog, computed values, tags, and view settings acro
 | The cache (values whose type has no store, the default) | A `MemoryCache` of the workspace, in Julia RAM, only while something still has to take them (see [What stays in the cache](#what-stays-in-the-cache)) | Lost; computations re-execute on demand when results are read |
 | `DuckDBStore` (`DataBrowserRecipes`, for what `process` gives) | `<folder>/<project name>.values.duckdb` (or project-chosen path) | Kept on disk (even when `open_workspace` receives `cache=false`, since `workspace.stores[T]` calls `storage(project, T)` unconditionally) |
 | Tags (`tags.txt`) | `<folder>/tags.txt`, one section per `project_name` | Written immediately by `tag!` and `untag!` |
-| Views, window layout and project config (`databrowser.toml`) | `<folder>/databrowser.toml`, one section per `project_name` | Written ~1 s after `visualize!`, `write!` or a change of `workspace.config`, and on close |
+| Views, window layout and project config (`databrowser.toml`) | `<folder>/databrowser.toml`, one section per `project_name` | Written shortly after `visualize!`, `write!` or a change of `workspace.config`, and on close |
 
 `<folder>` is `project_folder(project)`, which Core asks for once, when the project opens. The
 default is `dirname(Base.active_project())` at that moment. `define_project` of DataBrowserRecipes
@@ -757,7 +757,7 @@ computations that need the data of `c`, and `held` counts the views and scripts 
 `tell!` finds the items that a view no longer shows, and a plot window says which items it shows with
 `shows!`.
 
-The setting `cache_memory_limit` says how much data the cache holds at most, 1 GB by default. It
+The setting `cache_memory_limit` says how much data the cache holds at most. It
 matters only when the consumers together need more, such as 100 selected items of 50 MB: the
 workspace then drops some of the data, and makes it again when its consumer takes it.
 The setting is part of the config of the project, `workspace.config`, a [`ProjectConfig`](api.md#Project-config).
@@ -790,22 +790,21 @@ by field. A type whose values refer to themselves defines its own method of `saf
 receives. `test_native_storage.jl` checks this for both stores, and `test_computations.jl` for a
 chain of computations whose functions change what they take and what they return.
 
-- **`MemoryCache` (`MemoryCache.jl`).** Wraps `KeyedValues{Tuple{Type,UInt64},Any}`, which no task ever
-  waits for: 4,096 tries, chosen by the hash of the key, that never change once built. A write builds
-  a new path to its value and swaps the root of its trie with one compare-and-swap, and a read
-  follows the root it loads. Each entry keeps the time of its last use. `write` keeps a safe copy
+- **`MemoryCache` (`MemoryCache.jl`).** Wraps `KeyedValues{Tuple{Type,UInt64},Any}`, a hash table
+  that no task ever waits for: a write changes one slot or one entry with a compare-and-swap, and a
+  read takes no lock. Each entry keeps the time of its last use. `write` keeps a safe copy
   with its size, which `byte_size` adds up by following the types of the fields as `safe_copy` does.
   The bookkeeper deletes the values that nothing has to take, and calls `relieve_memory!` in each
   pass for the others: when the cache of the workspace holds more than `cache_memory_limit`, a task
-  drops values until it holds three quarters of it. `drop!` orders them by whether a job that runs
+  drops values until it holds less. `drop!` orders them by whether a job that runs
   or waits takes them (`needed_values`), by the mean time of the jobs that gave values of their type
   (`computed`), to the nearest power of two, and by their last use.
 - **`DuckDBStore` (`DuckDBStore.jl`, `cache_buffer.jl`).** Persists values in a DuckDB database
   keyed by two plain columns, `type` (`VARCHAR`, holding `string(T)`) and `revision` (`UBIGINT`,
   holding the `UInt64` revision). Beyond its queues and DuckDB's page buffer, it keeps in memory
   only the key of each value that it knows, and the place of the data of each item in its tables:
-  `read` takes the id, the type and the metadata of an item from the file. `write` and `delete!` push `(key, value)` onto a bounded `WriteQueue`, a ring of 256
-  places that tasks fill and empty without locks, and a deletion travels as a `Deleted` value, so
+  `read` takes the id, the type and the metadata of an item from the file. `write` and `delete!` push `(key, value)` onto a bounded `WriteQueue`, a ring
+  that tasks fill and empty without locks, and a deletion travels as a `Deleted` value, so
   that one task applies writes and deletions in their order. Meanwhile `pending`, a map without
   locks, gives `read` the value or the deletion that waits. A `prepare!` task drains that
   ring: for an `AbstractDataItem` that `reconstruct(T, id, data, metadata)` can rebuild, it puts
