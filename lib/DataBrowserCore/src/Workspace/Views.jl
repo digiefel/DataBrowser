@@ -1467,7 +1467,7 @@ function read_address(workspace::Workspace, ::Val{:status}; rows=nothing, column
     ## asked for; the workers, and those with a job now.
     return part(JSON.json((; label, busy, finding=!sources_listed(workspace),
         version.counts.sources, version.counts.read, version.counts.items, completed, total,
-        errors=length(version.errors), workers=length(workspace.workers),
+        errors=length(version.errors), workers=count(worker -> !worker.spare, workspace.workers),
         working=count(worker -> (@atomic worker.started) != 0, workspace.workers), heap=Base.gc_live_bytes(),
         cache=workspace.stores.cache_values.bytes[])); asked...)
 end

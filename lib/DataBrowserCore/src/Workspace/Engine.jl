@@ -40,10 +40,12 @@
 # thread for project code, the two workers are two tasks on that thread: while a background call
 # waits, for a file or for another computation, the first worker runs what a person selects; a
 # background call that computes without waiting holds the thread until it ends.
-# TODO: when every background worker runs a call that waits, as reads of a slow network drive do,
-# the other background work waits too, even with free threads; the tree test of the inbox shows it
-# with one thread. A worker whose call waits could hand its queue to an extra worker, as Go's
-# scheduler does when a goroutine blocks.
+#
+# When the call of every background worker has run for `HAND_OFF_SECONDS`, as calls that wait for a
+# slow network drive do, and other background work waits, the bookkeeper makes one more worker
+# active, as Go's scheduler starts a thread when a goroutine blocks. The extra worker steals the
+# jobs that wait, and stops when it finds none. If the long calls compute instead, the extra worker
+# runs only when a thread is free.
 #
 # ```text
 #   worker 1, from INTERACTIVE           ▐ what a person selected ▌
@@ -89,6 +91,10 @@
 
 # The jobs in the queue of a worker, at most.
 const DEPTH = 32
+# How long the call of every background worker runs before the bookkeeper makes a spare worker
+# active, and the most spare workers for each background worker.
+const HAND_OFF_SECONDS = 0.2
+const SPARES_PER_WORKER = 4
 # How long a task that finds no work looks again before it sleeps.
 const SPIN_NS = 50_000
 # The longest time that the bookkeeper keeps the interactive thread while it has work (see `bookkeep!`).
@@ -232,15 +238,16 @@ end
     start_workers!(workspace)
 
 Start the bookkeeper and the workers of the workspace: one worker for each Julia thread that runs
-project code, and at least two. The first accepts only `INTERACTIVE` jobs. The bookkeeper runs on the interactive thread when Julia has one,
+project code, and at least two, and `SPARES_PER_WORKER` spare workers for each background worker.
+The first accepts only `INTERACTIVE` jobs. The bookkeeper runs on the interactive thread when Julia has one,
 where no project code runs, so that a long job never holds up the results of the others.
 """
 function start_workers!(workspace::Workspace)::Nothing
     interactive = Threads.nthreads(:interactive) > 0
     interactive || @warn("Julia runs without an interactive thread: a client waits while a computation runs. Start Julia with `--threads=auto,1`.", maxlog=1)
     count = max(2, Threads.nthreads(:default) - !interactive)
-    for n in 1:count
-        worker = new_worker(n == 1 ? INTERACTIVE : 0x01)
+    for n in 1:count + SPARES_PER_WORKER * (count - 1)
+        worker = new_worker(n == 1 ? INTERACTIVE : 0x01, n > count)
         worker.task = Threads.@spawn work!(workspace, worker)
         push!(workspace.workers, worker)
     end
@@ -267,9 +274,10 @@ function stop_workers!(workspace::Workspace)::Nothing
     return nothing
 end
 
-# A worker that accepts jobs of the priority `lowest` or a higher one, with empty queues.
-new_worker(lowest::UInt8)::Worker =
-    Worker(lowest, 0, Ring{Job}(2DEPTH, NO_JOB), Ring{Done}(4DEPTH, NO_DONE), Ring{Out}(OUTS, NO_OUT),
+# A worker that accepts jobs of the priority `lowest` or a higher one, with empty queues; a `spare`
+# starts inactive.
+new_worker(lowest::UInt8, spare::Bool)::Worker =
+    Worker(lowest, spare, !spare, 0, Ring{Job}(2DEPTH, NO_JOB), Ring{Done}(4DEPTH, NO_DONE), Ring{Out}(OUTS, NO_OUT),
         Base.Event(true), false, false, 0, 0, NO_JOB, no_claims(2DEPTH), 0, Tuple{Int,Job}[], Out[], nothing)
 
 # Wake a task that sleeps, or that is about to: the fence orders the push of a job before the read
@@ -309,6 +317,8 @@ function work!(workspace::Workspace, worker::Worker)::Nothing
                 now = time_ns()
                 idle == 0 && (idle = now)
                 now - idle < SPIN_NS && (yield(); continue)
+                ## A spare stops taking jobs; one in its queue goes to a worker that steals it.
+                worker.spare && (@atomic worker.active = false)
                 ## The worker looks again once `sleeping` is set: a job given meanwhile wakes it.
                 @atomic worker.sleeping = true
                 Threads.atomic_fence()
@@ -364,6 +374,7 @@ back is half full steals nothing either, until the bookkeeper empties it.
 function steal!(workspace::Workspace, worker::Worker)::Job
     workers = workspace.workers
     worker.lowest == INTERACTIVE && length(workers) > 1 && return NO_JOB
+    (@atomic worker.active) || return NO_JOB
     done = worker.done
     (@atomic :monotonic done.head.value) - (@atomic :acquire done.tail.value) > (done.mask + 1) ÷ 2 && return NO_JOB
     job = NO_JOB
@@ -390,6 +401,7 @@ end
 function wake_thief!(workspace::Workspace)::Nothing
     for worker in workspace.workers
         worker.lowest == INTERACTIVE && length(workspace.workers) > 1 && continue
+        (@atomic worker.active) || continue
         (@atomic :monotonic worker.sleeping) || continue
         wake!(worker)
         return nothing
@@ -587,8 +599,11 @@ function bookkeep!(workspace::Workspace)::Nothing
             Threads.atomic_fence()
             if all(worker -> isempty(worker.done), workspace.workers) && isempty(workspace.inbox) && !(@atomic workspace.stopping)
                 release_memory!(workspace)
-                ## Items that changed are published after `PUBLISH_INTERVAL`.
+                ## Items that changed are published after `PUBLISH_INTERVAL`, and while a job runs,
+                ## the bookkeeper looks again after `HAND_OFF_SECONDS` (see `hand_off!`).
                 delay = !isempty(workspace.changed) ? PUBLISH_INTERVAL : 0.0
+                any(worker -> (@atomic worker.started) != 0, workspace.workers) &&
+                    (delay = delay == 0 ? HAND_OFF_SECONDS : min(delay, HAND_OFF_SECONDS))
                 timer = delay > 0 ? Timer(_ -> notify(workspace.wake), delay) : nothing
                 wait(workspace.wake)
                 timer === nothing || close(timer)
@@ -666,7 +681,9 @@ function pass!(workspace::Workspace; dispatch::Bool=true)::Bool
     dispatch || foreach(remake -> notify(remake.turn), values(workspace.remaking))
     if dispatch
         busy |= revoke!(workspace)
+        busy |= hand_off!(workspace)
         for worker in workspace.workers
+            (@atomic worker.active) || continue
             given = false
             ## A worker whose job waits for other results gets no other job.
             (@atomic worker.waiting) > 0 && continue
@@ -819,6 +836,30 @@ function apply_nested!(workspace::Workspace, worker::Worker, done::Done)::Nothin
     propagate!(workspace)
     foreach(report -> DataBrowserAPI.report_error(report...), reports)
     return nothing
+end
+
+"""
+    hand_off!(workspace) -> Bool
+
+Internal. When the job of every active background worker has run for `HAND_OFF_SECONDS` and
+other background work waits, make one spare worker active, and return whether it did. The
+bookkeeper runs it.
+"""
+function hand_off!(workspace::Workspace)::Bool
+    now, workers = time_ns(), workspace.workers
+    running = filter(worker -> worker.lowest < INTERACTIVE && (@atomic worker.active), workers)
+    all(running) do worker
+        started = @atomic worker.started
+        started != 0 && now - started > HAND_OFF_SECONDS * 1e9
+    end || return false
+    ## The work that waits: jobs behind the ones that run, or not given to a worker yet.
+    (any(worker -> worker.out > ((@atomic worker.started) != 0), workers) || !isempty(workspace.prepared) ||
+        !isempty(workspace.catalog.queue)) || return false
+    found = findfirst(worker -> worker.spare && !(@atomic worker.active), workers)
+    found === nothing && return false
+    @atomic workers[found].active = true
+    wake!(workers[found])
+    return true
 end
 
 """

@@ -1199,7 +1199,7 @@ end
     try
         settled(ws)
         # The first of two or more workers runs only what a person asks for.
-        workers = count(worker -> worker.lowest < W.INTERACTIVE, ws.workers)
+        workers = count(worker -> worker.lowest < W.INTERACTIVE && !worker.spare, ws.workers)
         calls = @lock project.calls copy(project.calls[])
         # The time of the calls over the time that the workers had for them, from the first call to
         # the last: 1 when no worker waited while a call waited.

@@ -293,8 +293,10 @@ calls run:
 
 There are always at least two workers. When Julia has a single thread for project code, the two
 workers take turns on it: while a background call waits, for a file or for another computation,
-what a person selects runs. Since jobs wait at the workers too, the bookkeeper takes back those of
-lower priority when an interactive job comes.
+what a person selects runs. When every background call runs long, as calls that wait for a slow
+drive do, the engine adds a worker for the background work that waits, and removes it when the
+work is done. Since jobs wait at the workers too, the bookkeeper takes back those of lower priority
+when an interactive job comes.
 
 When a view or a script needs data that left the cache, the engine makes it again as interactive
 work. A job that needs such data makes it itself. Either way, tasks that need the same data have it
