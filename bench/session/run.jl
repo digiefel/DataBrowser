@@ -33,7 +33,7 @@ const TREE, DATA = "view/tree/output", "view/data/output"
 # The address of the output of the data view that shows the data of the item `x` in the view `data`:
 # the address of the output of the view continues into it, with `/` and `%` of the id written as
 # `%2F` and `%25`.
-data_of(x) = "$DATA/items/$(replace(x, "%" => "%25", "/" => "%2F"))/output"
+data_of(x) = "$DATA/$(replace(x, "%" => "%25", "/" => "%2F"))"
 const PAGE = 99
 if !REAL
     cp(joinpath(@__DIR__, "smooth.jl"), joinpath(FOLDER, "smooth.jl"))

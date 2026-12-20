@@ -24,7 +24,8 @@ from a script. This page makes the computation the one way in which Core works o
   that the person picked, and the selection of a plot is the region that the person drew on it.
   Every other field of a view is state.
 - A *workspace view* reads the workspace. A *data view* reads one value, such as a table, an image or
-  a signal, and the workspace view `SmartView` shows data views for the items that a person selects.
+  a signal, for each of the items that a person selects; the data view `SmartView` routes each value
+  to the data view that fits it.
 - A renderer keeps the output that it has, draws from it at each frame, and asks for other output
   by giving other values for the fields of the struct. DataBrowser does the rest: loading, waiting,
   updates, errors, code changes and saving.
@@ -102,7 +103,7 @@ needs only its Julia code in a client that has a Makie backend (section 7).
 | Supertype | `AbstractView` | `AbstractDataView`, today |
 | The author defines | `output(workspace, view)`, today | `output(data, view)`, today |
 | It can use | all of the workspace | its own fields and one value |
-| A script opens it with | `visualize!(workspace, view)` | `visualize!(workspace, SmartView(view; items))` |
+| A script opens it with | `visualize!(workspace, view; id)` | `visualize!(workspace, view; items, id)`, today |
 | Core computes its output again when | its fields, its code or its items change (section 3.6) | its state, its code or the value changes |
 
 The last column is what makes data views easy to write. Their `output` gets a value that is already
@@ -131,7 +132,7 @@ A field keeps the meaning it has today:
   `GraphView(; selection=selection(tree))`, shares it: both views write the same selection.
   `SelectionOutput` and `ViewOutput` go away.
 - Every other field is *state*, such as the sort order or the range on screen. All fields of a data
-  view are state. `SmartView` holds the items and the selection for its data views.
+  view are state; Core gives every data view its input `items` and its `selection`.
 
 The method `output` takes no keywords, because the state of a view already says what it returns. A
 renderer knows the size of its window and what is on screen, so it gives the values of some state
@@ -185,14 +186,10 @@ call to Julia. `count` limits the size of the graph, even when a group has a mil
 
 ### 2.4 Data views with state
 
-Today a `SmartView` chooses a data view for each value, as the docstrings of `SmartView` and
-`AbstractDataView` describe, and the data views that DataBrowser provides have no fields: the output
-is the value, or a cast of it, and a client reads it in parts with the keywords of `read`, such as
-`rows` and `ranges`. In this proposal, a data view has state that says which part of the value to
-return, so its `output` does the slicing and those keywords go (section 8). Each choice that the
-`SmartView` saves in `views` includes the state of the view, such as its zoom, which all values of
-that type in the window share. If a saved view has no method for a new value, its section says so
-and offers the picker.
+In this proposal, a data view has state that says which part of the value to return, such as its
+zoom, so its `output` does the slicing and the keywords of `read` that slice, such as `rows` and
+`ranges`, go (section 8). If the data view that a `SmartView` saved for a type has no method for a
+new value, its section says so and offers the picker.
 
 Tables need one more rule, because Julia has no common supertype for them. Tables.jl, which Core
 already uses, has the type `Tables.Columns`, which wraps any table and reads it by column. When data
@@ -297,7 +294,7 @@ its own, or an argument of another computation:
 ```julia
 together(stars) = flatten(DataFrame(star = [metadata(x)[:star] for x in stars],
                                      brightness = [data(x).brightness for x in stars]), :brightness)
-visualize!(workspace, SmartView(TableView(); items=Computation(together, selection(tree))))
+visualize!(workspace, TableView(); items=Computation(together, selection(tree)), id="together")
 visualize!(workspace, MetadataTable(; items=selection(tree)))
 ```
 
@@ -706,11 +703,11 @@ each value of `brightness` gets its item's value of `star`:
 together(stars) = flatten(DataFrame(star = [metadata(x)[:star] for x in stars],
                                      brightness = [data(x).brightness for x in stars]), :brightness)
 stars = Computation(together, selection(tree))
-visualize!(workspace, SmartView(TableView(); items=stars))
+visualize!(workspace, TableView(); items=stars, id="stars")
 ```
 
 `together` runs on a worker. The workspace updates and keeps its result, which has no metadata of
-its own when it reaches `TableView`. With `SmartView(; items=stars)`, a person can choose any view
+its own when it reaches `TableView`. With `SmartView()` in place of `TableView()`, a person can choose any view
 for the table, and a plot or a script can use the same result.
 
 With long signals, such a function would copy every value. The view below returns only what is on
@@ -887,7 +884,7 @@ DBLive. Signing in to the site happens in the web view, whose profile keeps it.
 | Where | Change | Deleted |
 | --- | --- | --- |
 | DataBrowserAPI | | `kind`, `cast`, `ViewInput`, `FixedItems`, `SelectedItems`, `Link`, `Computed`, `SelectionOutput`, `ViewOutput` |
-| Core | state for its data views; the address `computation/<key>` of each computation that a view or a client uses, the address `computations` and the request `computation.add`; `workspace[input]`, and `members` and `groups` as described above; conditions in Julia, `search`, and named functions in SQL; values for views kept up to a total size, and wrapped once as a table if they are one; an end to waits for replaced reads | reading an input by its address; the keywords of `read` that slice values or turn them into others (`rows`, `columns`, `ranges`, `mime` and `as`), and `part`, which does the slicing, where workspace addresses don't use them; the separate code for each type of input; `expanded` of `SmartView`, which its `StructureView` keeps instead |
+| Core | state for its data views; the address `computation/<key>` of each computation that a view or a client uses, the address `computations` and the request `computation.add`; `workspace[input]`, and `members` and `groups` as described above; conditions in Julia, `search`, and named functions in SQL; values for views kept up to a total size, and wrapped once as a table if they are one; an end to waits for replaced reads | reading an input by its address; the keywords of `read` that slice values or turn them into others (`rows`, `columns`, `ranges`, `mime` and `as`), and `part`, which does the slicing, where workspace addresses don't use them; the separate code for each type of input |
 | the host | `state`, `replaces`, `known` and `unchanged`; replies to writes; typed arrays and figures in any output | |
 | DataBrowserPlots and Grafico | the state `mime` of `MakieView` and `GraficoView`; `results` | the state field `plots` |
 | DBLive | `view` with its functions, for module and page mods; `export` and `commands` of a mod; extensions for other web apps; a picker for conditions | `display` and the empty read that learns the kind of each output |
@@ -897,8 +894,7 @@ parts of data still work as they do today. `SmartView` still highlights selected
 existing read of `item/<id>/subitems`, and sends the indices that the person selects.
 `write!(workspace, "view/<id>", state)` changes several state fields at once, and a write to
 `view/<id>/state/views/<type>` changes the state of the data view saved for that type of data. In
-`viewtypes`, the column `kind` goes away and data views are added. A person who picks a data view in
-`New view` gets a `SmartView` that uses it. In the window, `TreeView` uses the column names of
+`viewtypes`, the column `kind` goes away. In the window, `TreeView` uses the column names of
 `columns`, and a command such as "select the members" reads only the ids with
 `view.read({ group, count, columns: ['id'] })`.
 

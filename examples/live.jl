@@ -48,8 +48,8 @@ visualize!(workspace, MakieView(; items=selection(tree)); id="plot", replace=tru
 # The view `data` shows the data of the selected items. The rows selected in it make one subitem of
 # each item, whose data the view `part` shows as tables. Every window that shows the data of an item as a
 # table highlights the rows selected in it.
-smart = visualize!(workspace, SmartView(; items=selection(tree)); id="data", replace=true)
-visualize!(workspace, SmartView(TableView(); items=selection(smart)); id="part", replace=true)
+smart = visualize!(workspace, SmartView(); items=selection(tree), id="data", replace=true)
+visualize!(workspace, TableView(); items=selection(smart), id="part", replace=true)
 
 browser = open_browser(workspace)
 while !isinteractive() && isopen(browser)

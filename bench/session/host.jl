@@ -41,7 +41,7 @@ if isempty(read(workspace, "views").table.id)
     tree = visualize!(workspace, TreeView(); id="tree")
     visualize!(workspace, MetadataTable(; selection=selection(tree)); id="metadata")
     visualize!(workspace, MakieView(; items=selection(tree)); id="plot")
-    visualize!(workspace, SmartView(; items=selection(tree)); id="data")
+    visualize!(workspace, SmartView(); items=selection(tree), id="data")
 end
 say("views")
 const server = DataBrowser.serve(workspace)

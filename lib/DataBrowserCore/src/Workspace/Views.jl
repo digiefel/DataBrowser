@@ -60,8 +60,8 @@
 A view of kind `:metadata`: one table of the metadata of every item of the workspace, or with the input
 `items`, of these items alone. It has one row for each item, groups included,
 and one column for its id, its label, its groups, its tags, each metadata key of the workspace and
-its readiness. A client shows the row of an item that failed as failed. A [`SmartView`](@ref)
-shows the data of items. The output `selection` holds the ids of the items selected in the table,
+its readiness. A client shows the row of an item that failed as failed. A data view, such as a
+[`TableView`](@ref), shows the data of items. The output `selection` holds the ids of the items selected in the table,
 as a [`Selection`](@ref), which the table can share with a tree.
 
 The other fields are the state of the table. A client writes them as a person changes the table,
@@ -726,7 +726,7 @@ end
 close(subscription)
 ```
 
-An address that continues into a value, such as `view/data/output/items/a.csv`, has the revision of
+An address that continues into a value, such as `view/data/output/a.csv`, has the revision of
 the address of that value, but `f` is called only when the piece itself changed. At each new revision, the
 workspace reaches the piece as a read does, which computes the output of a view and loads the data of
 an item when needed, and compares it with the piece before. A piece that holds the data of an item
@@ -1086,7 +1086,7 @@ showing(address::AbstractString)::Bool = view_address(address) !== nothing || is
 # value of that input. The computation of `f` reads it as it reads any other computation:
 #
 # ```text
-#     SmartView(; items=Computed(points_in, selection(tree), Link("plot", :brush)))
+#     visualize!(workspace, TableView(); items=Computed(points_in, selection(tree), Link("plot", :brush)), id="table1")
 #
 #     identity(SelectedItems("view/tree/selection")) ──┐
 #                                                             ├─▶ points_in(...) ──▶ view/table1/input/items
@@ -1150,11 +1150,11 @@ end
 #     read(workspace, "item/map 3/data"; ranges=[1:30])         the first 30 rows of its data, a matrix
 #     read(workspace, "item/map 3/metadata/pulse")              a value of its metadata
 #     read(workspace, "view/data1/input/items")                 the items of an input, with their metadata
-#     read(workspace, "view/data1/output/items/map 3/output")   what a SmartView shows of the item
+#     read(workspace, "view/table1/output/map 3")               what a data view shows of the item
 # ```
 #
 # The workspace keeps the data that a read loaded while a client follows it: while the output of a
-# view that shows the item, such as a [`SmartView`](@ref), holds the item, or while a function
+# data view, such as a [`TableView`](@ref), holds the item, or while a function
 # subscribes to the address of the item. A read of the address of an item that nothing follows
 # keeps the data among the items that the reads loaded last. The address that the read named gets a
 # new revision when the data is there.
@@ -1414,8 +1414,9 @@ read(workspace, "view/metadata/output"; range=1:30, columns=["label", "pulse"], 
 ```
 
 The address gets a new revision when an item of an input of the view changes, or when any item of the workspace changes for a
-view without inputs, and when a state of the view is written. A [`SmartView`](@ref) shows the data of items through
-data views, whose output a read reaches through the output of the `SmartView`, at `view/{view}/output/items/{item}`.
+view without inputs, and when a state of the view is written. A data view, such as a [`TableView`](@ref), shows the
+data of items: its output lists them, and continues by the id of an item into what the data view shows of its data, at
+`view/{view}/output/{item}`.
 
 **The data of an item.** The address `item/{item}/data` gives the [`data`](@ref) of the latest
 version of the item, which is the result of the project's `read` or of the last
@@ -1553,8 +1554,9 @@ end
 function read_address(workspace::Workspace, ::Val{:viewtypes}; range=nothing, columns=nothing, _...)
     views = workspace.views
     ## The concrete subtypes of `AbstractView`, in every loaded module, that `kind` names and
-    ## that their keyword constructor makes with no arguments. A script may have defined the
-    ## type and its methods after this task started, so the search runs in the latest world.
+    ## that their keyword constructor makes with no arguments, and the data views, whose kind is
+    ## `data`. A script may have defined the type and its methods after this task started, so the
+    ## search runs in the latest world.
     types = Base.invokelatest() do
         types, parents = Pair{String,String}[], Any[AbstractView]
         while !isempty(parents)
@@ -1563,6 +1565,7 @@ function read_address(workspace::Workspace, ::Val{:viewtypes}; range=nothing, co
                     isconcretetype(T) && hasmethod(T, Tuple{}) && hasmethod(kind, Tuple{Type{T}}) && push!(types, String(kind(T)) => qualified(T))
             end
         end
+        append!(types, ["data" => qualified(T) for T in data_view_types()])
         sort!(types)
     end
     ## The view types that clients described follow, by their names.
@@ -2001,7 +2004,7 @@ linked(workspace::Workspace, ::Type{T}, x::Union{Nothing,AbstractString}) where 
 # that a client described, or else the view that the keyword constructor of the Julia type makes.
 function default_view(workspace::Workspace, type::AbstractString)::AbstractView
     described = @lock workspace.views.lock get(workspace.views.described, type, nothing)
-    return described === nothing ? named(type)() : described
+    return described === nothing ? as_view(named(type)()) : described
 end
 function linked(workspace::Workspace, view::AbstractView, x::Union{Nothing,AbstractString})
     views = workspace.views
@@ -2536,8 +2539,8 @@ function restored(views::Views, entry::AbstractDict, whose::AbstractString)
     catch
         nothing
     end
-    T isa DataType && T <: AbstractView && isconcretetype(T) && hasmethod(T, Tuple{}) || return nothing
-    defaults = T()
+    T isa DataType && (T <: AbstractView || T <: AbstractDataView) && isconcretetype(T) && hasmethod(T, Tuple{}) || return nothing
+    defaults = as_view(T())
     ## The value of the field `name`, of type `F`, from what `entry` keeps, or `default`.
     function setting(name, F, saved, default)
         try

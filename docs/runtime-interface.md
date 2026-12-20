@@ -641,22 +641,27 @@ When a window closes, the client ends the subscriptions that its renderer made t
 
 ### Showing the data of items
 
-A `SmartView` shows the data of each item of its input `items`, whatever its type. In Julia, a
-*data view* is a type, such as `TableView`, whose `output(value, view)` turns one value into what a
-client draws. For each value, the `SmartView` chooses a data view: the one that the user chose for
-the type of the value, kept in its state `views`, or else the one that `AbstractDataView(value)`
-gives. Its output lists the items, and continues into one entry for each item:
+A *data view*, such as a `TableView`, shows the data of each item of its input `items`, whatever
+its type. In Julia, a data view is a type whose `output(value, view)` turns one value into what a
+client draws. A `SmartView` is a data view that routes each value to another one: the data view that
+the user chose for the type of the value, kept in its state `views`, or else the one that
+`AbstractDataView(value)` gives. Every data view has the kind `data`. Its output lists the items, and
+continues by the id of an item into what the view shows of its data:
 
 | Address | The value |
 | --- | --- |
-| `view/data/output` | `total`, the number of items, and `items`, the id and label of each item in the state `range` |
-| `view/data/output/items/a.csv` | the entry of `a.csv`: `label`; `type`, the type of its data; `view`, the name of the chosen data view; `views`, the data views that fit the value; and `itself`, whether the output is the data itself |
-| `view/data/output/items/a.csv/output` | the output of the chosen data view, read in parts |
+| `view/{view}/output` | `total`, the number of items, and `items`, the id and label of each item in the state `range` |
+| `view/{view}/output/{item}` | the output of the data view that shows the data of the item, read in parts |
 
-`lib/DataBrowserLive/web/src/data.ts` draws one section for each item, with its label and the
-type of its data. Each section subscribes to the entry of its item, which gets a new revision only
-when the item or its data view changes. A *display*, the client part of one data view, draws the
-output below them:
+A read of `view/{view}/output/{item}` gives, beside the part, `shown`: `view`, the name of the data
+view that shows the value; `type`, the type of the value; `views`, the data views that a `SmartView`
+can choose for the value; `itself`, whether the output is the data itself; and `state`, the data view
+with the value of each of its states.
+
+`lib/DataBrowserLive/web/src/data.ts` is the renderer of the kind `data`. It draws one section for
+each item, with its label and the type of its data. Each section subscribes to the address of its
+item, which gets a new revision only when the item or its data view changes. A *display*, the client
+part of one data view, draws the output below them:
 
 | Display | What it shows | What it reads |
 | --- | --- | --- |
@@ -664,7 +669,7 @@ output below them:
 | `ImageView` | the PNG or SVG image of the value, or an array with one pixel for each element | the image, or the elements of the array, with a step when it has more than 1024 in a dimension |
 | `TextView` | a text, bytes in hexadecimal, or a single value | the text in pieces as it scrolls, or the first bytes |
 | `PageView` | the HTML page of the value, in a sandboxed frame | the page |
-| `StructureView` | one line for each field, which opens to show the value of the field | the first 200 fields, and the entry of each open field, at the address of the output followed by the name of the field |
+| `StructureView` | one line for each field, which opens to show the value of the field | the first 200 fields, and each open field, at the address of the item followed by the name of the field |
 
 `data.ts` first reads the output with a part that has no entries, to learn its kind and size. A new
 display needs one call of the function `display`, with the name of its data view. This one draws
@@ -679,12 +684,13 @@ display('JSONView', {
 })
 ```
 
-`draw` returns the function that draws the value again after a new revision. In the title of each
-item, `smart.ts` adds a button that picks another data view among `views`, or "Automatic". The
+`draw` returns the function that draws the value again after a new revision. In a `SmartView`,
+the title of each item has a button that picks another data view among `views`, or "Automatic". The
 choice is a write to the piece of the state `views` for the type of the value, such as
 `view/data/state/views/Matrix%7BFloat64%7D`, and `null` removes it.
 
-The state `expanded` holds the keys of the open fields.
+The state `expanded` of a `StructureView` holds the keys of the open fields. In a `SmartView`, it is
+part of the data view that the state `views` keeps for the type of the value.
 
 `rows.ts` selects rows. A person selects the rows of a table with the mouse, and the view writes
 them to its output `selection` once, at the release of the mouse: `{"a.csv":[[3,4,5],":"]}` for rows

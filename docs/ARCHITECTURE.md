@@ -1033,9 +1033,10 @@ updates an output, a state, or `layout`. A background task (`tell!`) follows the
 writes, and gives a new revision only to the values that changed.
 
 A data view (`AbstractDataView`) turns one value into what a client draws, such as a table or an
-image. A `SmartView` shows the data of each of its items through the data view that the user chose
-for the type of the value, or a default one, so a project adds a way to look at its data with one
-type and one method of `output`.
+image. Like any view, it follows a selection and shows the data of each of its items; the workspace
+gives every data view its items, the part on screen and the rows that a user selects, so a project
+adds a way to look at its data with one type and one method of `output`. A `SmartView` is a data
+view that routes each value to the data view that the user chose for its type, or a default one.
 
 `serve(workspace)` in `DataBrowser` exposes `subscribe`, `read`, and `write!` over a WebSocket
 through the *runtime interface*, a MessagePack and Arrow IPC protocol
@@ -1067,7 +1068,7 @@ viewer of WgpuMakie, compiled to WebAssembly.
 | [The runtime interface](runtime-interface.md) | WebSocket messages, MessagePack, Arrow tables, terminals, and writing renderers |
 | [`view_contract.jl`](code/lib/DataBrowserAPI/src/view_contract.md) | `AbstractView`, `ViewInput`, `SelectedItems`, `FixedItems`, `Link`, `Computed`, `SelectionOutput`, and `ViewOutput` |
 | [`Views.jl`](code/lib/DataBrowserCore/src/Workspace/Views.md) | `MetadataTable`, `visualize!`, `tell!`, addresses, `read`, `write!`, and `databrowser.toml` |
-| [`DataViews.jl`](code/lib/DataBrowserCore/src/Workspace/DataViews.md) | `SmartView` and the data views that it chooses among |
+| [`DataViews.jl`](code/lib/DataBrowserCore/src/Workspace/DataViews.md) | the data views, which follow a selection, and `SmartView`, which routes each value to one of them |
 | [`Tree.jl`](code/lib/DataBrowserCore/src/Workspace/Tree.md) | `TreeView`, the inbox and the failed reads, and where an item shows in a tree: its nearest groups and their kinds, which the bookkeeper writes to `catalog.duckdb` |
 | [`RuntimeInterface.jl`](code/src/RuntimeInterface.md) | `serve` and the answers to each WebSocket client |
 

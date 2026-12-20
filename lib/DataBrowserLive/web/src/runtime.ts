@@ -48,12 +48,21 @@ export type State = Record<string, unknown>
 export type Field = { name: string; kind: string; summary: string; value: unknown }
 
 /**
+ * How a data view shows a value, which a read of what a data view shows of an item gives beside the
+ * part: `view`, the name of the data view with its modules; `type`, the name of the type of the
+ * value; `views`, the data views that a SmartView can choose for the value; `itself`, whether the
+ * output is the value itself, so that a selected row is a row of the value; and `state`, the data
+ * view with the value of each of its states, such as `expanded`.
+ */
+export type Shown = { view: string; type: string; views: string[]; itself: boolean; state: Record<string, unknown> }
+
+/**
  * The reply to a read. `kind` says what kind of value the reply holds, and so which fields it has.
  * `working` tells that a later value is on its way, and a new revision then follows. A value
  * also has `type`, the name of its Julia type, and `representations`, the MIME types that it
  * can be shown as.
  */
-export type Reply = { revision: number; working: boolean; type?: string; representations?: string[] } & (
+export type Reply = { revision: number; working: boolean; type?: string; representations?: string[]; shown?: Shown } & (
   | { kind: 'table' | 'items' | 'views'; table: Table; total: number; columns?: string[] }
   /** The elements in `values`, the first dimension running fastest; `shape` is the size of the part, and `size` of the whole array. With `json`, each element is JSON text. */
   /** What the view shows, as the method `output(workspace, view)` of its type returns it. */

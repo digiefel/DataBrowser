@@ -34,7 +34,7 @@ function _precompile_browser(workspace, ids)::Nothing
     tree = visualize!(workspace, TreeView(); id="tree")
     visualize!(workspace, MetadataTable(; selection=selection(tree)); id="metadata")
     visualize!(workspace, MakieView(; items=selection(tree)); id="plot")
-    visualize!(workspace, SmartView(; items=selection(tree)); id="data")
+    visualize!(workspace, SmartView(); items=selection(tree), id="data")
     precompile(open_browser, (typeof(workspace),))
     first_ids = first(ids, 2)
     messages = Dict{String,Any}[
@@ -44,7 +44,7 @@ function _precompile_browser(workspace, ids)::Nothing
         (Dict("op" => "read", "address" => address) for address in
             ("layout", "views", "status", "types", "view/tree/state/range", "view/tree/state/expanded",
              "view/tree/state/failed", "view/tree/selection", "view/metadata/state/range",
-             "view/data/state/views", "view/data/state/expanded", "view/plot/state/plots",
+             "view/data/state/views", "view/plot/state/plots",
              "view/plot/state/plot"))...,
         Dict("op" => "read", "address" => "timeline", "columns" => ["time", "reads"]),
         Dict("op" => "read", "address" => "errors", "range" => [0, 10], "columns" => ["id", "call", "summary"]),
@@ -63,10 +63,10 @@ function _precompile_browser(workspace, ids)::Nothing
         Dict("op" => "write", "address" => "view/metadata/state/sort", "value" => "label DESC"),
         Dict("op" => "read", "address" => "view/metadata/state/sort"),
         Dict("op" => "read", "address" => "view/metadata/output", "range" => [0, 50], "columns" => ["id", "readiness", "label"], "sort" => "label DESC"),
-        ## The SmartView: its items, then the entry of each item and a read of no part of its output.
+        ## The SmartView: its items, then what it shows of each item, whole and as no part.
         Dict("op" => "read", "address" => "view/data/output"),
-        (Dict("op" => "read", "address" => "view/data/output/items/$(DataBrowserCore.Workspace.escape_word(id))") for id in first_ids)...,
-        (Dict("op" => "read", "address" => "view/data/output/items/$(DataBrowserCore.Workspace.escape_word(id))/output", "rows" => [0, 0],
+        (Dict("op" => "read", "address" => "view/data/output/$(DataBrowserCore.Workspace.escape_word(id))") for id in first_ids)...,
+        (Dict("op" => "read", "address" => "view/data/output/$(DataBrowserCore.Workspace.escape_word(id))", "rows" => [0, 0],
             "ranges" => [[0, 0]], "range" => [0, 0], "fields" => [0, 0]) for id in first_ids)...,
         Dict("op" => "read", "address" => DataBrowserCore.Workspace.item_address(first(filter(id -> endswith(id, ".csv"), ids))) * "/subitems"),
     ]

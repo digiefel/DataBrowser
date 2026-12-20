@@ -39,7 +39,7 @@
 #
 # An *address* names a value of the workspace, such as `views`, `view/metadata1/output` or
 # `item/a.csv`, and continues into the value, as a path continues into a folder:
-# `view/data/output/items/a.csv/output` is a piece of the output of the view `data`. A *revision* is a
+# `view/data/output/a.csv` is a piece of the output of the view `data`. A *revision* is a
 # number that increases each time the value changes: see `subscribe`, `read` and `write!` of
 # DataBrowserCore, which answer these messages. A subscription to a piece hears of a revision only
 # when that piece changed. The address `layout` holds one value
@@ -60,9 +60,9 @@
 #   whose cells have several types, such as numbers and strings, holds the JSON text of each cell,
 #   and its Arrow field has the metadata `json`.
 # - `output`, what `output(workspace, view)` returns, is a map for a named tuple. `tables` names the fields of this
-#   map that hold a table, each an Arrow IPC stream as above. An entry of the output of a
-#   `SmartView`, which holds the data of an item only when a read reaches it, is a map of its `id`
-#   and its `label`.
+#   map that hold a table, each an Arrow IPC stream as above. The output of a data view, which
+#   holds the data of an item only when a read reaches it, is a map of `total` and `items`, the `id`
+#   and the `label` of each item.
 # - `values`, the elements of an array, is an Arrow IPC stream with one column `values`, which
 #   holds the elements with the first dimension running fastest, and `shape` gives the size of
 #   that part of the array. `bytes` is a binary field.
@@ -178,7 +178,7 @@ wire(x::Vector{UInt8}, ::Wiring) = Binary(x)
 wire(x::Union{Tuple,AbstractVector}, wiring::Wiring) = Any[wire_at(entry, n - 1, wiring) for (n, entry) in enumerate(x)]
 wire(x::NamedTuple, wiring::Wiring) = Dict{String,Any}(String(name) => wire_at(value, String(name), wiring) for (name, value) in pairs(x))
 wire(x::AbstractDict, wiring::Wiring) = Dict{String,Any}(string(key) => wire_at(value, string(key), wiring) for (key, value) in x)
-wire(x::Union{DataBrowserCore.Workspace.ItemShown,DataBrowserCore.Workspace.ResultShown}, wiring::Wiring) = wire(DataBrowserCore.Workspace.brief(x), wiring)
+wire(x::DataBrowserCore.Workspace.ShownItems, wiring::Wiring) = wire(DataBrowserCore.Workspace.brief(x), wiring)
 function wire(x::TablePart, wiring::Wiring)
     push!(wiring.tables, copy(wiring.path))
     ## The first table takes the buffer of the connection, which holds one stream at a time.

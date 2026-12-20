@@ -251,7 +251,7 @@ function open_browser(workspace)::Browser
         tree = visualize!(workspace, TreeView(); id="tree")
         visualize!(workspace, MetadataTable(; selection=selection(tree)); id="metadata")
         visualize!(workspace, MakieView(; items=selection(tree)); id="plot")
-        visualize!(workspace, SmartView(; items=selection(tree)); id="data")
+        visualize!(workspace, SmartView(); items=selection(tree), id="data")
     end
     server = serve(workspace)
     app = desktop_app()

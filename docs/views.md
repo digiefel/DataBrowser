@@ -114,7 +114,9 @@ DataBrowser provides these view types:
 | `TreeView` | `:tree` | | `selection` | `range`, `columns`, `group`, `expanded`, `failed`, `groupby`, `sort`, `filter`, `collapsed` |
 | `MakieView` | `:makie` | `items` | | `plot`, `plots`, `limits` |
 | `GraficoView` | `:grafico` | `items` | | `plot`, `file`, `limits` |
-| `SmartView` | `:smart` | `items` | `selection` | `views`, `expanded`, `range` |
+| `TableView`, `ImageView`, `TextView`, `PageView` | `:data` | `items` | `selection` | `range` |
+| `StructureView` | `:data` | `items` | `selection` | `range`, `expanded` |
+| `SmartView` | `:data` | `items` | `selection` | `range`, `views` |
 | `CodeView` | `:code` | | | `file` |
 
 A `MetadataTable` shows one row for each item of the workspace, groups included, with the metadata
@@ -137,12 +139,16 @@ writes the code of the plot there after each edit. A `CodeView` shows the code o
 its output is the text of the file. As for every view, `output(workspace, view)` gives what a plot
 view shows: its Makie figure, as `output(workspace, view).figure`.
 
-A `SmartView` shows the data of each item, which is a value of any type, through a *data view*, a
-type that turns one value into what a client draws, with a method `output(value, view)`.
-DataBrowser provides five data views: a `TableView` shows a value as a table, or an array as a grid,
-an `ImageView` as an image, a `TextView` as text, a `PageView` as an HTML page, and a
-`StructureView` as a list of fields. For each value, the `SmartView` uses the data view that the
-user chose for the type of the value, kept in its state `views`, or else the one that
+A *data view* shows the data of each of its items, which is a value of any type, through a method
+`output(value, view)` that turns one value into what a client draws. DataBrowser provides five data
+views: a `TableView` shows a value as a table, or an array as a grid, an `ImageView` as an image, a
+`TextView` as text, a `PageView` as an HTML page, and a `StructureView` as a list of fields. Like
+any view, a data view follows a selection, and the workspace gives every data view its input
+`items`, its state `range` and its output `selection`, the rows that a user selects. The author of a
+data view writes only its own state, such as `expanded` of a `StructureView`.
+
+A `SmartView` is a data view that routes each value to another data view: the one that the user
+chose for the type of the value, kept in its state `views`, or else the one that
 `AbstractDataView(value)` gives. A project adds a data view of its own as a subtype of
 `AbstractDataView` with a method of `output`:
 
@@ -151,10 +157,11 @@ struct SpectrumView <: AbstractDataView end
 DataBrowserAPI.output(spectrum::Spectrum, ::SpectrumView) = (; spectrum.energy, spectrum.counts)
 DataBrowserAPI.AbstractDataView(::Spectrum) = SpectrumView()      # the data view chosen at first
 
-visualize!(workspace, SmartView(SpectrumView(); items=selection(tree)); id="spectra")
+visualize!(workspace, SpectrumView(); items=selection(tree), id="spectra")   # every item as a spectrum
+visualize!(workspace, SmartView(); items=selection(tree), id="data")         # each item as what fits it
 ```
 
-`SmartView(view; items)` starts with `view` chosen for every type of value. The
+`SmartView(view)` starts with `view` chosen for every type of value. The
 section [Showing data as another kind](#Showing-data-as-another-kind) says what happens when a value
 does not suit a data view.
 
@@ -295,14 +302,14 @@ input, it throws: use `FixedItems(ids)` for items that stay the same.
 
 ## Selecting parts of data
 
-In a `SmartView`, a user selects rows of the tables that items hold. The members
+In a data view, a user selects rows of the tables that items hold. The members
 of its selection are *subitems*, one for each item with a selected part. A subitem is an item whose
 data is a view of the data of its parent, as `view(item, indices...)` makes it, and it follows the
 latest version of the parent. Here, rows 3 to 5 of the table of one file are selected, with all its
 columns:
 
 ```julia
-table = visualize!(workspace, SmartView(TableView(); items=selection(tree)); id="table")
+table = visualize!(workspace, TableView(); items=selection(tree), id="table")
 select!(table, [view(workspace["TASE/a.csv"], 3:5, :)])
 ```
 

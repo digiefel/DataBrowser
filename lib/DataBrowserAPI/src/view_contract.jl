@@ -40,11 +40,13 @@ kind(view::AbstractView)::Symbol = kind(typeof(view))
 
 """
     label(view::AbstractView) -> String
+    label(view::AbstractDataView) -> String
 
 The name that a client shows for `view` until a person names it, such as in the title of its
 window. `view` holds the current value of each state, so the name can follow what the view
 shows, as a plot view shows the name of its plot. The default is the kind of the view as a word,
-such as `"Table"` for the kind `:table`. A view type defines a method for a better name.
+such as `"Table"` for the kind `:table`, and for a data view, the name of its type without `View`,
+such as `"Table"` for `TableView`. A view type defines a method for a better name.
 """
 label(view::AbstractView)::String = uppercasefirst(String(kind(view)))
 
@@ -83,10 +85,13 @@ DataBrowserAPI.output(text::AbstractString, ::Shouting) = uppercase(text)
 output("some text", Shouting())   # a data view needs no workspace: "SOME TEXT"
 ```
 
-A data view is no view of the workspace: a `SmartView` of DataBrowserCore shows the data of its
-items, each value through the data view that the user chose for its type or else the one that
-`AbstractDataView(value)` gives. A data view can show every value for which `output` has a
-method, so the methods say which views a user can choose for a value.
+In a workspace, a data view follows a selection as any view does, and shows the data of each of
+its items: `visualize!(workspace, Shouting(); items=selection(tree), id="loud")`. The workspace
+gives every data view the fields for its items, so its author writes only its state and `output`. A
+`SmartView` of DataBrowserCore is a data view that shows each value through the data view that the
+user chose for its type, or else the one that `AbstractDataView(value)` gives. A data view can show
+every value for which `output` has a method, so the methods say which data views a user can choose
+for a value.
 
     AbstractDataView(value) -> AbstractDataView
 
@@ -98,6 +103,7 @@ DataBrowserAPI.AbstractDataView(::Spectrum) = SpectrumView()
 ```
 """
 abstract type AbstractDataView end
+label(view::AbstractDataView)::String = replace(String(nameof(typeof(view))), r"View$" => "")
 
 """
 Supertype for where the value of an input of a view comes from: [`SelectedItems`](@ref),

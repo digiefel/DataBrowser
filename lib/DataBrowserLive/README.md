@@ -31,10 +31,9 @@ its own. The design is in
 | `web/src/table.ts` | What every table draws with: its cells, its header and its rows |
 | `web/src/plot.ts` | The renderer of the kind `plot`: it opens a plot window of the host, and draws its messages with the web viewer of WgpuMakie, which `copy-viewer.jl` copies into `viewer/` |
 | `web/src/code.ts` | The renderer of the kind `code`: the code of a file of the project, with the number of each line, again each time the file changes |
-| `web/src/data.ts` | The SmartView: one section for each item, which shows the output of the data view that the host chose for its data, and the list of displays, one for each data view |
+| `web/src/data.ts` | The renderer of the kind `data`, for every data view: one section for each item, which shows the output of the data view that shows its data, the button of a `SmartView` that chooses another data view for a type of value, and the list of displays, one for each data view |
 | `web/src/rows.ts` | The rows that a person selects in a table of data, and the cells that subitems hold |
 | `web/src/grid.ts`, `web/src/image.ts`, `web/src/text.ts`, `web/src/page.ts`, `web/src/structure.ts` | One display each, for the data views `TableView`, `ImageView`, `TextView`, `PageView` and `StructureView`: a table or a grid, an image, text, an HTML page, and the fields of a structure |
-| `web/src/smart.ts` | The renderer of the kind `smart`, with the button that chooses another data view for a type of value |
 | `web/src/terminal.ts` | The renderer of the kind `terminal`: it starts the process, draws what the process prints, and sends it the keys |
 | `web/src/ghostty.ts` | The terminal emulator: the program that turns the bytes printed by a process into a screen of cells with colors. It is libghostty-vt, the emulator of the terminal Ghostty, compiled to WebAssembly |
 | `web/fetch-ghostty-vt.mjs` | Downloads `web/src/ghostty-vt.wasm`, the release 1.0.1 of libghostty-vt, at `npm install`, and checks its SHA-256 |
@@ -180,11 +179,11 @@ a third time to remove the sort. Drag a header to move its column, and drag the 
 header to change the width of its column. The workspace keeps the widths, the order, the hidden
 columns and the sort, as the state of the view.
 
-In a `SmartView`, on the table that an item holds: click a row to select it, drag across rows to select them,
+In a data view, such as a `TableView` or a `SmartView`, on the table that an item holds: click a row to select it, drag across rows to select them,
 click with Shift to select every row from the last one clicked, and click with Cmd or Ctrl to add
 rows to the selection or remove one. Cmd-A or Ctrl-A selects every row of every table of the view,
 and Escape or a click beside the rows clears the selection. The view writes the selection
-once, when you release the mouse. A `SmartView` that follows the selection then shows the selected
+once, when you release the mouse. A data view that follows the selection then shows the selected
 rows, and every window that shows the data of the item as a table tints them. In
 `examples/live.jl`, the views `data` and `part` show this.
 

@@ -90,45 +90,53 @@ end
         @test occursin("broken on purpose", ready("item/broken/data/x").message)
 
         # The SmartView lists its items, and gives the data of each through the data view that fits it.
-        W.visualize!(workspace, W.SmartView(; items=FixedItems(NAMES)); id="data")
+        W.visualize!(workspace, W.SmartView(); items=FixedItems(NAMES), id="data")
         address = "view/data/input/items"
         @test read(workspace, address).kind == :items
         rows = read(workspace, address; columns=["id", "readiness"]).table
         @test rows.readiness[findfirst(==("broken"), rows.id)] == "FAILED"
         listed = read(workspace, "view/data/output").output
         @test listed.total == length(NAMES) && [entry.id for entry in listed.items] == NAMES
-        views = Dict(name => last(split(ready("view/data/output/items/$name/view").text, '.')) for name in NAMES if name != "broken")
+        # A read of no part gives how the value is shown, whatever its size.
+        shown(name) = ready("view/data/output/$name"; rows=1:0, ranges=[1:0], range=1:0, fields=1:0).shown
+        views = Dict(name => last(split(shown(name).view, '.')) for name in NAMES if name != "broken")
         @test views == Dict("frame" => "TableView", "cube" => "TableView", "huge" => "TableView", "image" => "TableView",
             "note" => "TextView", "bytes" => "TextView", "model" => "TextView", "trace" => "StructureView", "settings" => "StructureView")
-        @test ready("view/data/output/items/note/type").text == "String"
-        @test "DataBrowserCore.Workspace.ImageView" in ready("view/data/output/items/image/views").values
-        @test ready("view/data/output/items/frame/output"; rows=1:1, columns=["current"]).table.current == [1]
-        @test ready("view/data/output/items/model/output"; range=1:3).text == "sin"
-        @test occursin("broken on purpose", ready("view/data/output/items/broken/output").message)
+        @test shown("note").type == "String"
+        @test "DataBrowserCore.Workspace.ImageView" in shown("image").views
+        @test ready("view/data/output/frame"; rows=1:1, columns=["current"]).table.current == [1]
+        @test ready("view/data/output/model"; range=1:3).text == "sin"
+        @test occursin("broken on purpose", ready("view/data/output/broken").message)
         # A field of a structure shows through the data view that fits its value.
-        @test ready("view/data/output/items/trace/output/points/view").text == "DataBrowserCore.Workspace.TableView"
-        @test ready("view/data/output/items/trace/output/points/output"; ranges=[1:1]).values == [1.0 2.0]
+        @test ready("view/data/output/trace/points"; ranges=[1:0]).shown.view == "DataBrowserCore.Workspace.TableView"
+        @test ready("view/data/output/trace/points"; ranges=[1:1]).values == [1.0 2.0]
         # The user chooses another data view for a type.
         W.write!(workspace, "view/data/state/views/Matrix{UInt8}", Dict("type" => "DataBrowserCore.Workspace.ImageView"))
-        @test ready("view/data/output/items/image/view").text == "DataBrowserCore.Workspace.ImageView"
+        @test shown("image").view == "DataBrowserCore.Workspace.ImageView"
         @test ready("view/data/state/views/Matrix{UInt8}").kind == :structure
         # A cast of a structure to a table, by the data view.
         W.write!(workspace, "view/data/state/views", Dict{String,DataBrowserAPI.AbstractDataView}("Dict{String, Any}" => W.TableView()))
-        @test sort(ready("view/data/output/items/settings/output"; columns=["name"]).table.name) == ["channels", "gain", "probe"]
-        @test ready("view/data/output/items/image/view").text == "DataBrowserCore.Workspace.TableView"
+        @test sort(ready("view/data/output/settings"; columns=["name"]).table.name) == ["channels", "gain", "probe"]
+        @test shown("image").view == "DataBrowserCore.Workspace.TableView"
         # A write of `nothing` to the entry of a type takes the choice back.
         W.write!(workspace, "view/data/state/views/Dict{String, Any}", nothing)
-        @test ready("view/data/output/items/settings/view").text == "DataBrowserCore.Workspace.StructureView"
+        @test shown("settings").view == "DataBrowserCore.Workspace.StructureView"
+
+        # Every data view follows its items, and shows each through itself.
+        W.visualize!(workspace, W.TableView(); items=FixedItems(["frame", "settings"]), id="table")
+        @test ready("view/table/output").output.total == 2
+        @test ready("view/table/output/settings"; rows=1:0).shown.view == "DataBrowserCore.Workspace.TableView"
+        @test isempty(ready("view/table/output/settings"; rows=1:0).shown.views)
 
         # A subscriber of the entry of an item wakes when its data is there, and not at a change of another item.
-        W.visualize!(workspace, W.SmartView(; items=FixedItems(["settings", "note"])); id="late")
+        W.visualize!(workspace, W.SmartView(); items=FixedItems(["settings", "note"]), id="late")
         kinds = Channel{Symbol}(Inf)
-        W.subscribe(workspace, "view/late/output/items/settings") do _
-            found = read(workspace, "view/late/output/items/settings/output")
+        W.subscribe(workspace, "view/late/output/settings") do _
+            found = read(workspace, "view/late/output/settings")
             found.working || put!(kinds, found.kind)
         end
         @test take!(kinds) == :structure
-        @test timedwait(() -> !read(workspace, "view/late/output/items/note/output").working, 30) === :ok
+        @test timedwait(() -> !read(workspace, "view/late/output/note").working, 30) === :ok
         sleep(0.5)
         @test !isready(kinds)
     finally
